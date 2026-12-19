@@ -843,7 +843,18 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
         src.push(frame)
         source = sink.pull()
     rgb = source.to_ndarray(format = "gbrpf32le", **color)[: frame.height, : frame.width]
-    return Image.fromarray(h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3]), "RGB")
+    pixels = h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3])
+    # swscale 8 (PyAV 15.1) tints gray -> gbrpf32le green; a monochrome frame has no chroma.
+    if (
+        name.startswith(("gray", "ya"))
+        and os.environ.get("UNSLOTH_H3_REF_VIDEO_GRAY", "1") != "0"
+        and (
+            not np.array_equal(pixels[..., 0], pixels[..., 1])
+            or not np.array_equal(pixels[..., 0], pixels[..., 2])
+        )
+    ):
+        return frame.to_image()
+    return Image.fromarray(pixels, "RGB")
 
 
 def h3_rotation_quarter_turns(rotation: Any) -> int:

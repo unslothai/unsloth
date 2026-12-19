@@ -16,6 +16,9 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 torch = pytest.importorskip("torch")
+
+# torch 2.16 dropped the public torch.jit.trace.
+_jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
 pytest.importorskip("triton")
 
 from torch.overrides import TorchFunctionMode  # noqa: E402
@@ -99,7 +102,7 @@ def test_heads_major_declines_under_a_function_mode(hm_spy):
 
 def test_heads_major_declines_under_jit_trace(hm_spy):
     t1, t2 = _bshd(), _bshd() * 2
-    traced = torch.jit.trace(lambda x: A._heads_major(x) * 1, (t1,), check_trace = False)
+    traced = _jit_trace(lambda x: A._heads_major(x) * 1, (t1,), check_trace = False)
     assert hm_spy == [] and not A._HM_FAILED[0]
     assert torch.equal(traced(t2), t2.permute(0, 2, 1, 3).contiguous().permute(0, 2, 1, 3))
 
@@ -126,7 +129,7 @@ def test_flux3_declines_under_a_function_mode_and_jit_trace(fake_cuda):
         seen.append(qr.eligible(x, *args[1:]))
         return x * 1
 
-    torch.jit.trace(body, (args[0],), check_trace = False)
+    _jit_trace(body, (args[0],), check_trace = False)
     assert seen == [False]
 
 
@@ -175,5 +178,5 @@ def test_rowmod_declines_under_a_function_mode_and_jit_trace(rowmod):
     with _PlusOneContiguous():
         assert not R._use(x, idx, s1, s0)
         R.modulate(x, s1, s0, idx)
-    torch.jit.trace(lambda a: R.modulate(a, s1, s0, idx), (x,), check_trace = False)
+    _jit_trace(lambda a: R.modulate(a, s1, s0, idx), (x,), check_trace = False)
     assert rowmod == []

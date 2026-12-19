@@ -761,13 +761,21 @@ def _stream_fit_need_mib(parts: tuple[list, list, list]) -> int:
     )
 
 
+# "0": the fit tier keeps only a Linux file-view table on the host (Windows 8 GB cards then encode on the CPU).
+FIT_HOST_TABLE_ENV = "UNSLOTH_LTX25_TE_FIT_HOST_TABLE"
+
+
 def _hold_embedding_on_host(config: dict, model: Any, device: str) -> None:
-    """What ``_run_encode`` does before a card encode, done before the plan prices the streamed need."""
+    """What ``_run_encode`` does before a card encode, done before the plan prices the streamed need. The fit tier makes
+    no host copy, so a table that is not a file view (every table on Windows) may stay on the host too."""
     if "_embed_host_bytes" in config or not _discrete_card(device) or not _onloads_whole(model):
         return
     from core.inference.diffusion_te_embed_host import keep_on_host
 
-    config["_embed_host_bytes"] = keep_on_host(model)
+    held = keep_on_host(model)
+    if not held and (os.environ.get(FIT_HOST_TABLE_ENV) or "").strip() != "0":
+        held = keep_on_host(model, mapped_only = False)
+    config["_embed_host_bytes"] = held
 
 
 def _encode_plan(

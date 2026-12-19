@@ -10,6 +10,9 @@ import re
 import pytest
 
 torch = pytest.importorskip("torch")
+
+# torch 2.16 dropped the public torch.jit.trace.
+_jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
 F = torch.nn.functional
 f2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
 q21 = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
@@ -659,9 +662,7 @@ def test_q21_declines_under_jit_trace(engaged):
         assert G.STATS["qk_norm_rope"] == 2
         G.reset_stats()
         # a raw shader write is invisible to the tracer: the traced graph must hold the stock ops
-        torch.jit.trace(
-            lambda h, m: block(h, m, rotary_emb = freqs), (hs, modulation), check_trace = False
-        )
+        _jit_trace(lambda h, m: block(h, m, rotary_emb = freqs), (hs, modulation), check_trace = False)
     assert G.STATS["qk_norm_rope"] == 0 and G.STATS["adaln"] == 0
 
 
