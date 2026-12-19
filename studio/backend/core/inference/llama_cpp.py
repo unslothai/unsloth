@@ -4167,19 +4167,137 @@ def _extract_reasoning_effort_levels(chat_template: str, levels = _REASONING_EFF
 
 
 # Only a validation guard: a plain membership branch can group levels or reject the ones it names.
-_REASONING_EFFORT_ALLOWLIST_RE = re.compile(
-    r"\{%-?\s*(?:if|elif)\s+(?:reasoning_effort\s+is\s+not\s+none\s+and\s+)?"
-    r"reasoning_effort\s+not\s+in\s+(?:\[([^\]]*)\]|\(([^)]*)\))\s*-?%\}\s*"
+_REASONING_EFFORT_GUARD_RE = re.compile(
+    r"\{%-?\s*(?:if|elif)\s+((?:(?!%\}).)*?\breasoning_effort\s+(?:not\s+)?in\b(?:(?!%\}).)*?)"
+    r"\s*-?%\}\s*"
     r"(?:\{%-?\s*if\s+reasoning_effort\s+is\s+none\s*-?%\}\s*)?"
-    r"\{\{-?\s*raise_exception\("
+    r"\{\{-?\s*raise_exception\(",
+    re.DOTALL,
 )
+# The whole condition must be one of these shapes; anything else (filters, concatenation, extra
+# clauses) is treated as unreadable rather than parsed from a prefix.
+_REASONING_EFFORT_RHS = (
+    r"(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|([A-Za-z_]\w*)(?:\s*\.\s*keys\s*\(\s*\))?)"
+)
+_REASONING_EFFORT_TYPE_CHECK = (
+    r"(?:reasoning_effort\s+is\s+(?:not\s+none|defined|string)\s+and\s+)?"
+)
+_REASONING_EFFORT_ALLOW_FORMS = (
+    re.compile(
+        _REASONING_EFFORT_TYPE_CHECK + r"reasoning_effort\s+not\s+in\s+" + _REASONING_EFFORT_RHS
+    ),
+    re.compile(r"not\s+reasoning_effort\s+in\s+" + _REASONING_EFFORT_RHS),
+    re.compile(
+        r"not\s*\(\s*"
+        + _REASONING_EFFORT_TYPE_CHECK
+        + r"reasoning_effort\s+in\s+"
+        + _REASONING_EFFORT_RHS
+        + r"\s*\)"
+    ),
+)
+_REASONING_EFFORT_DENY_FORM = re.compile(
+    _REASONING_EFFORT_TYPE_CHECK + r"reasoning_effort\s+in\s+" + _REASONING_EFFORT_RHS
+)
+_SCOPE_TAG_RE = re.compile(
+    r"\{%-?\s*(?:(end)?(?:if|for|macro|call|filter|with|block)|(else|elif))\b"
+)
+_QUOTED_STRING_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+_QUOTED_KEY_RE = re.compile(r"""(?:'([^']*)'|"([^"]*)")\s*:""")
+
+
+_STR = r"""\s*(?:'[^']*'|"[^"]*")\s*"""
+_CONST = r"""\s*(?:'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|true|false|none|True|False|None)\s*"""
+_CONSTANT_SEQUENCE_RE = re.compile(rf"(?:{_STR}(?:,{_STR})*,?)?\s*")
+_CONSTANT_MAPPING_RE = re.compile(rf"(?:{_STR}:{_CONST}(?:,{_STR}:{_CONST})*,?)?\s*")
+
+
+def _literal_members(literal: str, is_mapping_or_set: bool) -> Optional[list]:
+    """Members of a list / tuple / set of strings, or the keys of a dict with constant values; None
+    when the collection holds anything else (filters, variables, calls)."""
+    if is_mapping_or_set and _QUOTED_KEY_RE.search(literal):
+        if not _CONSTANT_MAPPING_RE.fullmatch(literal):
+            return None
+        return [m.group(1) or m.group(2) or "" for m in _QUOTED_KEY_RE.finditer(literal)]
+    if not _CONSTANT_SEQUENCE_RE.fullmatch(literal):
+        return None
+    return [m.group(1) or m.group(2) or "" for m in _QUOTED_STRING_RE.finditer(literal)]
+
+
+def _set_variable_members(chat_template: str, name: str, before: int) -> Optional[list]:
+    """Members of the last `{% set name = ... %}` ahead of the guard when it is a literal, else None."""
+    assignment = re.compile(r"\{%-?\s*set\s+" + re.escape(name) + r"\s*=")
+    last = None
+    for last in assignment.finditer(chat_template, 0, before):
+        pass
+    if last is None:
+        return None
+    # An assignment inside an if / loop / macro / with that closed before the guard, or in a sibling branch,
+    # may not be the value it sees.
+    depth = 0
+    for tag in _SCOPE_TAG_RE.finditer(chat_template, last.end(), before):
+        if tag.group(2):
+            # A sibling branch at the assignment's level never ran it.
+            if depth == 0:
+                return None
+            continue
+        depth += -1 if tag.group(1) else 1
+        if depth < 0:
+            return None
+    literal = re.compile(r"\s*(?:\[(.*?)\]|\((.*?)\)|\{(.*?)\})\s*-?%\}", re.DOTALL)
+    found = literal.match(chat_template, last.end(), before)
+    if found is None:
+        return None
+    if found.group(3) is not None:
+        return _literal_members(found.group(3), True)
+    return _literal_members(found.group(1) if found.group(1) is not None else found.group(2), False)
+
+
+@functools.lru_cache(maxsize = 16)
+def _reasoning_effort_guard(chat_template: str):
+    """("allow", levels) for a parsed raising allowlist, ("deny", levels) for a raising denylist,
+    ("unknown", ()) for a raising membership guard whose set cannot be read, else (None, ())."""
+    scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
+    unknown, denied = False, None
+    for guard in _REASONING_EFFORT_GUARD_RE.finditer(chat_template):
+        condition = guard.group(1).strip()
+        allows, membership = True, None
+        for form in _REASONING_EFFORT_ALLOW_FORMS:
+            membership = form.fullmatch(condition)
+            if membership is not None:
+                break
+        if membership is None:
+            allows, membership = False, _REASONING_EFFORT_DENY_FORM.fullmatch(condition)
+        if membership is None:
+            unknown = True
+            continue
+        as_list, as_tuple, as_braces, as_name = membership.groups()
+        if as_list is not None:
+            members = _literal_members(as_list, False)
+        elif as_tuple is not None:
+            members = _literal_members(as_tuple, False)
+        elif as_braces is not None:
+            members = _literal_members(as_braces, True)
+        else:
+            members = _set_variable_members(chat_template, as_name, guard.start())
+        levels = [level for level in scale if members is not None and level in members]
+        if not allows:
+            if levels:
+                # A later guard may still name the allowlist.
+                denied = denied or tuple(levels)
+            else:
+                unknown = True
+        elif levels:
+            return "allow", tuple(levels)
+        else:
+            unknown = True
+    if unknown:
+        return "unknown", ()
+    return ("deny", denied) if denied else (None, ())
 
 
 def _reasoning_effort_allowlist(chat_template: str) -> list:
-    match = _REASONING_EFFORT_ALLOWLIST_RE.search(chat_template)
-    levels = (match.group(1) or match.group(2) or "") if match else ""
-    scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
-    return _extract_reasoning_effort_levels(levels, scale)
+    kind, levels = _reasoning_effort_guard(chat_template)
+    return list(levels) if kind == "allow" else []
 
 
 def _template_off_alias(chat_template: Optional[str]) -> Optional[str]:
@@ -4226,6 +4344,15 @@ def _fit_reasoning_effort_to_template(
         for level in (*_TEMPLATE_OFF_EFFORT_ALIASES, "none"):
             if level in allowed:
                 return level
+    if not allowed and isinstance(effort, str):
+        # The template validates reasoning_effort against a set this parser cannot read: a level it
+        # never quotes is likely rejected, and omitting the kwarg keeps the template's own default
+        # rather than failing the render.
+        kind, _ = _reasoning_effort_guard(chat_template or "")
+        if kind == "unknown" and effort not in _extract_reasoning_effort_levels(
+            chat_template or "", (effort,)
+        ):
+            return None
     if not allowed or effort in allowed:
         return effort
     return _clamp_reasoning_effort_to_levels("none" if effort_off else effort, allowed) or effort
@@ -16109,6 +16236,8 @@ class LlamaCppBackend:
                 ),
                 thinking_off = not effort and not enable_thinking,
             )
+            if effort is None:
+                return {}
             return _coerce_reasoning_effort(
                 getattr(self, "_architecture", None), {"reasoning_effort": effort}
             )
@@ -16373,18 +16502,27 @@ class LlamaCppBackend:
             elif self._reasoning_style == "reasoning_effort":
                 _levels = getattr(self, "_reasoning_effort_levels", None) or ()
                 _template = _rendered_chat_template(self)
-                reasoning_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
+                fitted_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
+                if fitted_effort is None and reasoning_effort == "minimal":
+                    fitted_effort = _fit_reasoning_effort_to_template(_template, "low")
+                reasoning_effort = fitted_effort
                 basic = ("none", "low", "medium", "high")
                 if reasoning_effort in (*basic, *_levels, *_TEMPLATE_OFF_EFFORT_ALIASES):
                     kwargs["reasoning_effort"] = reasoning_effort
                 elif reasoning_effort == "minimal":
                     kwargs["reasoning_effort"] = "low"
-                elif enable_thinking is not None:
-                    kwargs["reasoning_effort"] = _fit_reasoning_effort_to_template(
-                        _template,
-                        "high" if enable_thinking else _thinking_off_effort(_template),
-                        thinking_off = not enable_thinking,
+                elif (
+                    enable_thinking is not None
+                    and (
+                        fitted := _fit_reasoning_effort_to_template(
+                            _template,
+                            "high" if enable_thinking else _thinking_off_effort(_template),
+                            thinking_off = not enable_thinking,
+                        )
                     )
+                    is not None
+                ):
+                    kwargs["reasoning_effort"] = fitted
             else:
                 if enable_thinking is not None:
                     kwargs["enable_thinking"] = enable_thinking
