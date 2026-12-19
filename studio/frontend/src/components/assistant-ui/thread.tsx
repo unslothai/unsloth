@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readSelectionNext, selectedTextWithin } from "@/features/chat/voice/read-aloud-selection";
 import "@/i18n/en/surfaces";
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
@@ -9599,7 +9600,21 @@ const AssistantActionBar: FC = () => {
         {ttsEnabled && (
           <MessagePrimitive.If speaking={false}>
             <ActionBarPrimitive.Speak asChild={true}>
-              <TooltipIconButton tooltip={t("messageActions.readAloud")} aria-label={t("messageActions.readAloud")}>
+              <TooltipIconButton
+                tooltip={t("messageActions.readAloud")}
+                aria-label={t("messageActions.readAloud")}
+                // Capture runs before Speak's click handler, so the adapter reads only this reply's selection.
+                onClickCapture={(event) =>
+                  readSelectionNext(
+                    selectedTextWithin(
+                      event.currentTarget
+                        .closest(".aui-assistant-message-root")
+                        ?.querySelector(".aui-assistant-message-content") ?? null,
+                      window.getSelection(),
+                    ),
+                  )
+                }
+              >
                 <HugeiconsIcon icon={ReadAloudIcon} strokeWidth={1.75} className="size-icon" />
               </TooltipIconButton>
             </ActionBarPrimitive.Speak>
