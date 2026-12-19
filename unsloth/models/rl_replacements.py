@@ -6951,6 +6951,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
             _pg_use = False
             _pg_skip_pk = False  # once a shape is PG-verified, skip the full-row forward
             _pg_forward_fn = None  # deferred PG forward (runs at the verify site below)
+            _pg_vision = False  # image prompts on the stream (unsloth_zoo.grpo_vision_prefix)
             _pg_num_gen = getattr(self, "num_generations", None)
             # Env gates hoisted to module level (mirrored via RL_PRE_ITEMS). vLLM still runs the old-policy logprob forward, so PG helps.
             _pg_engage = (
@@ -6967,13 +6968,22 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 try:
                     # Skip softcap models (the flex kernel never applies attn_logit_softcapping) and hybrid SSM / MoE models: only the threaded attention forwards get shared-prefix isolation, so a decoder that does not forward prefix_seg_info leaks suffixes across completions. PG also rides on sequence packing, so it needs the same zoo masked-column guard.
                     _pg_cfg = getattr(unwrapped_model, "config", None)
+                    if pixel_values is not None:
+                        # Image prompts ride the stream when unsloth_zoo has the vision helpers (older zoo: no).
+                        try:
+                            from unsloth_zoo.grpo_vision_prefix import grpo_vision_prefix_supported
+                            _pg_vision = grpo_vision_prefix_supported(
+                                unwrapped_model, vision_inputs, input_ids.shape[0]
+                            )
+                        except ImportError:
+                            _pg_vision = False
                     _pg_engage = (
                         # Given the model, also requires prefix_seg_info_applied(model).
                         _pg_enabled_fn(unwrapped_model)
                         and UNSLOTH_ZOO_HAS_MASKED_COL_GUARD
-                        and pixel_values is None
+                        and (pixel_values is None or _pg_vision)
                         and token_type_ids is None
-                        and mm_token_type_ids is None
+                        and (mm_token_type_ids is None or _pg_vision)
                         and _pg_num_gen is not None
                         and _pg_num_gen >= 2
                         and not getattr(_pg_cfg, "attn_logit_softcapping", None)
@@ -7008,14 +7018,29 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     )
                     if not (isinstance(_pg_sw, int) and _pg_sw > 0):
                         _pg_sw = None
-                    _pg_layout = _pg_build_layout(
-                        input_ids,
-                        logits_to_keep,
-                        _pg_pad,
-                        _pg_num_gen,
-                        left_pad_tokens_per_prompt,
-                        max_segment_cap = _pg_sw,
-                    )
+                    if _pg_vision:
+                        # Rows share a prefix only when their images are equal too.
+                        from unsloth_zoo.grpo_vision_prefix import grpo_vision_prefix_layout
+                        _pg_layout = grpo_vision_prefix_layout(
+                            unwrapped_model,
+                            _pg_build_layout,
+                            input_ids,
+                            attention_mask,
+                            vision_inputs,
+                            logits_to_keep,
+                            _pg_pad,
+                            _pg_num_gen,
+                            max_segment_cap = _pg_sw,
+                        )
+                    else:
+                        _pg_layout = _pg_build_layout(
+                            input_ids,
+                            logits_to_keep,
+                            _pg_pad,
+                            _pg_num_gen,
+                            left_pad_tokens_per_prompt,
+                            max_segment_cap = _pg_sw,
+                        )
                     _pg_unsafe = getattr(
                         unwrapped_model, "_unsloth_prefix_grouper_nograd_unsafe", None
                     )
@@ -7045,7 +7070,11 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 ):
                                     _pg_hidden = unwrapped_model(
                                         input_ids = _pg_layout.flat_ids,
-                                        position_ids = _pg_layout.position_ids,
+                                        # image prompts: rotary positions and each group's images
+                                        **(
+                                            getattr(_pg_layout, "forward_kwargs", None)
+                                            or {"position_ids": _pg_layout.position_ids}
+                                        ),
                                         prefix_seg_info = _pg_layout.prefix_seg_info,
                                         use_cache = False,
                                     ).logits
@@ -7549,6 +7578,71 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         if UNSLOTH_ENABLE_LOGGING:
                             print(
                                 f"[Unsloth] GRPO PrefixGrouper (no-grad) verify failed (fell back to packed): {_pg_err3!r}",
+                                flush = True,
+                            )
+                elif _pg_vision:
+                    # Images: packing is off, so the stream is checked against the padded full-row forward itself.
+                    try:
+                        from unsloth_zoo.grpo_vision_prefix import (
+                            grpo_vision_prefix_record,
+                            grpo_vision_prefix_verify,
+                        )
+
+                        def _pg_vision_score(_pg_h, _pg_ids):
+                            # The scorer extract_logps is given: both sides of the check go through it.
+                            return chunked_hidden_states_selective_log_softmax(
+                                _pg_h,
+                                lm_head,
+                                _pg_ids,
+                                max(1, total_rows * multiplier),
+                                logit_scale_multiply,
+                                logit_scale_divide,
+                                logit_softcapping,
+                                temperature,
+                            )
+
+                        _pg_diff, _pg_diff_mean = grpo_vision_prefix_verify(
+                            unwrapped_model,
+                            _pg_layout,
+                            input_ids,
+                            attention_mask,
+                            vision_inputs,
+                            logits_to_keep,
+                            batch_size,
+                            _pg_vision_score,
+                            torch.amp.autocast(
+                                device_type = DEVICE_TYPE_TORCH,
+                                dtype = self._autocast_dtype,
+                                enabled = getattr(self, "_autocast_enabled", True),
+                            ),
+                        )
+                        if UNSLOTH_ENABLE_LOGGING:
+                            print(
+                                f"[Unsloth] GRPO PrefixGrouper (no-grad) verify: sig={_pg_layout.signature} "
+                                f"shared-prefix vs full-row-padded max|d|={_pg_diff:.4f} mean|d|={_pg_diff_mean:.4f}",
+                                flush = True,
+                            )
+                        if grpo_vision_prefix_record(
+                            unwrapped_model,
+                            _pg_layout,
+                            _pg_diff,
+                            _pg_tol_ok(),
+                            _PG_TOL_KILL,
+                            kind = "nograd",
+                        ):
+                            _pg_result = _pg_forward_fn()
+                            _pg_use = True
+                    except Exception as _pg_err3:
+                        _pg_result = None
+                        _pg_use = False
+                        if isinstance(_pg_err3, torch.cuda.OutOfMemoryError):
+                            torch.cuda.empty_cache()
+                        os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = (
+                            "0" if _unsloth_head_hooked else "1"
+                        )
+                        if UNSLOTH_ENABLE_LOGGING:
+                            print(
+                                f"[Unsloth] GRPO PrefixGrouper (no-grad) vision verify failed (fell back to padded): {_pg_err3!r}",
                                 flush = True,
                             )
                 # No packed reference (packing off or failed) means this cannot be verified, so fall back.
