@@ -8,7 +8,11 @@ from core.inference import task_list
 from core.inference import tools as tools_mod
 
 
-def _selected(enabled, ui_events = True, tools_on = True):
+def _selected(
+    enabled,
+    ui_events = True,
+    tools_on = True,
+):
     import routes.inference as routes_mod
 
     payload = types.SimpleNamespace(
