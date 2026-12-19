@@ -144,3 +144,45 @@ def test_final_pass_releases_unclosed_ordinary_json_at_end(monkeypatch):
     text = '{"answer": [1, 2'
     shown = _final_pass(monkeypatch, text)
     assert shown[-1] == text
+
+
+@pytest.mark.parametrize("value", ['[["]"],{"name":"x"},[1,2]]', '{"a":{"name":"}"},"b":1}'])
+def test_stream_json_data_resumes_until_first_value_closes(value):
+    from core.inference.llama_cpp import _StreamingJsonData
+
+    scan = _StreamingJsonData()
+    text = '{"results":' + value
+    for k in range(text.index(":") + 2, len(text)):
+        assert scan.incomplete(text[:k])
+    # A late key can now be a real call. Do not bypass the existing classifier.
+    assert not scan.incomplete(text + ',"name":"web_search"}')
+    assert not scan.incomplete('{"na\\u006de":[')
+    assert not scan.incomplete('{"function":{')
+    assert scan.incomplete('{"results":["abc' + chr(92))
+    assert scan.incomplete('{"results":["abc' + chr(92) + '"]')
+    assert not scan.incomplete('{"results":["abc' + chr(92) + '"]"]')
+    assert scan.incomplete('{"results":[[1],')
+    assert not scan.incomplete('{"results":[1],"name":"web_search"')
+
+
+def test_final_pass_stream_json_data_keeps_nested_names(monkeypatch):
+    from core.inference import llama_cpp
+
+    answer = json.dumps({"rows": [{"name": "web_search", "kinds": ["nested"]}] * 600})
+    old = llama_cpp.strip_leading_bare_json_call
+    calls = []
+
+    def record(text, *args, **kwargs):
+        calls.append(text)
+        return old(text, *args, **kwargs)
+
+    monkeypatch.setattr(llama_cpp, "strip_leading_bare_json_call", record)
+    monkeypatch.setattr(llama_cpp, "_STREAM_JSON_DATA", False)
+    baseline = _final_pass(monkeypatch, answer, step = 231)
+    assert any(16384 <= len(t) < len(answer) for t in calls)
+    calls.clear()
+    monkeypatch.setattr(llama_cpp, "_STREAM_JSON_DATA", True)
+    assert _final_pass(monkeypatch, answer, step = 231) == baseline
+    assert baseline[-1] == answer
+    assert not any(16384 <= len(t) < len(answer) for t in calls)
+    assert answer in calls
