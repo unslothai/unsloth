@@ -8162,6 +8162,114 @@ _AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
 # Free VRAM beside the target before Auto fetches the sidecar: 2.5 GiB, so 16 GB cards do not fetch then drop it.
 _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 
+# The projector's VRAM residency is priced at _MMPROJ_FIT_FLOOR_CTX (8192), but an Auto file drafter
+# (DFlash, DSpark, an MTP sidecar) is kept only down to _FAST_MTP_MIN_CTX (65536). Between the two the
+# projector stayed on the GPU and the drafter was dropped (Muse Glimmer 1.5 on a 24 GB Linux card:
+# ngram-mod instead of DFlash, 1.7-2x slower decode). The drafter wins instead: Auto prices the
+# projector at the drafter's floor and, when only that floor fails, first launches the model's Q8_0
+# projector on the GPU (fetched beside the projector on repo loads; a Muse image turn takes 2.8 s
+# against 4.6 s stock), else runs the projector on the CPU (--no-mmproj-offload; a Muse image then
+# encodes in about 25 s). A projector the user passed with --mmproj is pinned, never replaced.
+# UNSLOTH_MMPROJ_DRAFTER_FLOOR: unset / "q8": that default; "0" / "off": the stock plan;
+#   "1" / "cpu": skip the Q8_0 step and run the projector on the CPU.
+_MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
+_MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
+
+
+def _mmproj_drafter_floor_mode(env: Optional[Mapping[str, str]] = None) -> str:
+    """``"off"`` (stock), ``"cpu"`` (projector on the CPU) or ``"q8"`` (the default: Q8_0 projector
+    on the GPU, else the projector on the CPU)."""
+    raw = str((os.environ if env is None else env).get(_MMPROJ_DRAFTER_FLOOR_ENV) or "")
+    raw = raw.strip().lower()
+    if raw in ("0", "off", "false", "no", "none"):
+        return "off"
+    if raw in ("1", "on", "true", "yes", "cpu", "all", "all-cpu"):
+        return "cpu"
+    # Unset, "q8", "all-q8" (or unrecognised): the default.
+    return "q8"
+
+
+def _mmproj_q8_mode(mode: str) -> bool:
+    """Whether ``mode`` may swap in a Q8_0 projector (and so fetch one on repo loads)."""
+    return mode == "q8"
+
+
+def _mmproj_drafter_kind(
+    *,
+    auto_drafter: bool,
+    effective: Optional[str],
+    draft_file: bool,
+    embedded_mtp: bool,
+    mla: bool,
+    fast_mla: bool,
+) -> Optional[str]:
+    """The Auto drafter the projector may give way to, named as the planner's drop rule names it:
+    a file drafter or fast MLA head is kept down to _FAST_MTP_MIN_CTX, another embedded MTP head
+    only for a small context trim. None: no Auto drafter (or an MLA head Auto does not keep)."""
+    if not auto_drafter:
+        return None
+    if effective == "dspark":
+        return "DSpark drafter"
+    if effective == "dflash":
+        return "DFlash drafter"
+    if draft_file:
+        return "MTP drafter"
+    if embedded_mtp and (not mla or fast_mla):
+        return "embedded MTP head" if not mla else "embedded MLA MTP head"
+    return None
+
+
+def _mmproj_drafter_kept(kind: Optional[str], ctx_without: int, ctx_with: int) -> bool:
+    """Whether the planner keeps a ``kind`` drafter given the target-only and with-drafter contexts."""
+    if not kind or ctx_with <= 0:
+        return False
+    if ctx_with >= ctx_without:
+        return True
+    if kind == "embedded MTP head":
+        return _embedded_mtp_pays_ctx(ctx_without, ctx_with)
+    return _drafter_file_pays_ctx(ctx_without, ctx_with)
+
+
+def _mmproj_pairing_stem(name: str) -> str:
+    stem = Path(name).name.lower()
+    if stem.endswith(".gguf"):
+        stem = stem[: -len(".gguf")]
+    return _MMPROJ_QUANT_TAG_RE.sub("", stem)
+
+
+def _pick_mmproj_q8_sibling(candidates: Iterable[str], projector: Optional[str]) -> Optional[str]:
+    """The Q8_0 projector among ``candidates`` paired with ``projector`` (same name but the
+    precision tag), else None; None when ``projector`` already is one."""
+    if not projector:
+        return None
+    name = Path(projector).name
+    if "mmproj" not in name.lower() or name.lower().endswith("q8_0.gguf"):
+        return None
+    stem = _mmproj_pairing_stem(name)
+    hits = sorted(
+        c
+        for c in candidates
+        if "/" not in str(c).replace("\\", "/")
+        and Path(c).name.lower().endswith("q8_0.gguf")
+        and "mmproj" in Path(c).name.lower()
+        and _mmproj_pairing_stem(c) == stem
+    )
+    return hits[0] if hits else None
+
+
+def _mmproj_q8_sibling(projector: Optional[str]) -> Optional[str]:
+    """A non-empty Q8_0 projector file beside ``projector`` with the same pairing stem, else None."""
+    if not projector:
+        return None
+    try:
+        parent = Path(projector).parent
+        pick = _pick_mmproj_q8_sibling((p.name for p in parent.iterdir()), projector)
+        if pick and (parent / pick).is_file() and (parent / pick).stat().st_size > 0:
+            return str(parent / pick)
+    except OSError:
+        return None
+    return None
+
 
 def _auto_dflash_mode() -> str:
     """``"on"`` (always), ``"off"`` (never) or ``"spill"`` (unset: only a predicted CUDA spill)."""
@@ -35702,6 +35810,8 @@ class LlamaCppBackend:
             )
             self._dflash_retry_needed = False
             model_path = _preflight_model_path
+            # A Q8_0 projector fetched for the drafter-floor plan (UNSLOTH_MMPROJ_DRAFTER_FLOOR); the plan decides whether it launches.
+            _mmproj_q8_fetched: Optional[str] = None
             try:
                 if hf_repo:
                     # Scope HF_HUB_OFFLINE to the download block only when DNS is dead.
@@ -35796,6 +35906,35 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
+                        # The Q8_0 projector the drafter-floor plan may launch instead of the stock
+                        # one; only beside an Auto file drafter, and never for a user --mmproj.
+                        if (
+                            is_vision
+                            and mmproj_path
+                            and model_path
+                            and _spec_canon == "auto"
+                            and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
+                            and not _extra_args_set_spec_type(extra_args)
+                            and not extra_args_disable_mmproj(extra_args)
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                            and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
+                            and not _mmproj_q8_sibling(mmproj_path)
+                        ):
+                            _q8_for = mmproj_path
+                            try:
+                                _mmproj_q8_fetched = self._download_companion_gguf(
+                                    hf_repo = hf_repo,
+                                    hf_token = hf_token,
+                                    pick = lambda names, _p = _q8_for: _pick_mmproj_q8_sibling(
+                                        names, _p
+                                    ),
+                                    label = "mmproj Q8_0",
+                                    cancel_event = download_cancel_event,
+                                    near_path = model_path,
+                                )
+                            except Exception as exc:  # noqa: BLE001 - optional companion
+                                logger.debug("Q8_0 projector fetch failed: %s", exc)
+                                _mmproj_q8_fetched = None
                 elif gguf_path:
                     if not Path(gguf_path).is_file():
                         raise FileNotFoundError(f"GGUF file not found: {gguf_path}")
@@ -38225,7 +38364,13 @@ class LlamaCppBackend:
                         # probe is never more optimistic than the placement it gates.
                         _mm_split_aware = self._can_estimate_kv()
 
-                        def _mm_probe_needs_fit(need: int, devices: list) -> bool:
+                        def _mm_probe_needs_fit(
+                            need: int,
+                            devices: list,
+                            ctx: Optional[int] = None,
+                        ) -> bool:
+                            # ctx: the context the probe prices at (default the projector floor).
+                            _probe_ctx_at = _mm_floor_ctx if ctx is None else ctx
                             return (
                                 self._select_gpus_split_aware(
                                     need,
@@ -38233,9 +38378,9 @@ class LlamaCppBackend:
                                     usable_fraction = _mm_frac,
                                     total_by_idx = total_by_idx,
                                     per_device_overhead_bytes = _pipeline_overhead_bytes
-                                    + _cc_bytes(_mm_floor_ctx),
+                                    + _cc_bytes(_probe_ctx_at),
                                     min_gpus = _layer_min_gpus,
-                                    split_extra_bytes = _cc_split_extra(_mm_floor_ctx),
+                                    split_extra_bytes = _cc_split_extra(_probe_ctx_at),
                                     shared_gpu_ids = _shared_gpu_ids,
                                 )
                                 if _mm_split_aware
@@ -38275,6 +38420,112 @@ class LlamaCppBackend:
                                 _mm_pin_deferred = True
                             else:
                                 _apply_mmproj_cpu_pin(_mm_floor_ctx)
+
+                        # UNSLOTH_MMPROJ_DRAFTER_FLOOR (on by default): the drafter outranks the
+                        # projector's VRAM. When an Auto drafter (DFlash, DSpark, an MTP sidecar or
+                        # an embedded MTP head) would be dropped only because the projector is on the
+                        # GPU, the projector gives way: its Q8_0 sibling on the GPU, else the CPU.
+                        # Nothing moves when the drafter is kept anyway or is lost either way.
+                        _mm_df_mode = _mmproj_drafter_floor_mode()
+                        _mm_df_kind = _mmproj_drafter_kind(
+                            auto_drafter = bool(
+                                _mm_mtp_on_gpu
+                                and _auto_studio_mtp
+                                and _spec_canon_requested == "auto"
+                            ),
+                            effective = _mtp_effective,
+                            draft_file = bool(mtp_draft_path),
+                            embedded_mtp = bool(_engaged_is_mtp and self._nextn_predict_layers),
+                            mla = self._kv_lora_rank is not None,
+                            fast_mla = _arch_has_fast_mla_mtp(getattr(self, "_architecture", None)),
+                        )
+                        if (
+                            _mm_df_mode != "off"
+                            and _mm_df_kind is not None
+                            and not explicit_ctx
+                            and not _mm_needs_fit
+                            and not tensor_parallel
+                            and effective_ctx > _mm_floor_ctx
+                            and self._can_estimate_kv()
+                        ):
+
+                            def _mm_fits_at(
+                                ctx: int,
+                                proj: int,
+                                drafter: bool = True,
+                            ) -> bool:
+                                need = (
+                                    gguf_size
+                                    - _host_input_bytes_now(gguf_size)
+                                    + proj
+                                    + _compute_buffer_pipeline
+                                    + self._CUDA_CONTEXT_RESERVE_BYTES
+                                    + int(proj * (self._MMPROJ_VRAM_SAFETY - 1.0))
+                                    + _kv_bytes(ctx)
+                                    + _cc_bytes(ctx)
+                                )
+                                if drafter:
+                                    need += self._MTP_DRAFT_COMPUTE_BYTES + _mtp_bytes(ctx)
+                                # The block is gated on _can_estimate_kv, so the probe is split-aware.
+                                return not _mm_probe_needs_fit(need, _mm_budgeted_gpus, ctx)
+
+                            def _mm_max_ctx(proj: int, drafter: bool) -> int:
+                                # Largest context (256 steps) that fits; 0 when none does.
+                                lo, hi = 0, effective_ctx // 256
+                                while lo < hi:
+                                    mid = (lo + hi + 1) // 2
+                                    if _mm_fits_at(mid * 256, proj, drafter):
+                                        lo = mid
+                                    else:
+                                        hi = mid - 1
+                                return lo * 256
+
+                            def _mm_keeps_drafter(proj: int) -> bool:
+                                return _mmproj_drafter_kept(
+                                    _mm_df_kind,
+                                    _mm_max_ctx(proj, False),
+                                    _mm_max_ctx(proj, True),
+                                )
+
+                            if not _mm_keeps_drafter(mmproj_size) and _mm_keeps_drafter(0):
+                                # Never replace a projector the user passed with --mmproj.
+                                _mm_q8 = (
+                                    (_mmproj_q8_fetched or _mmproj_q8_sibling(launch_mmproj_path))
+                                    if _mmproj_q8_mode(_mm_df_mode)
+                                    and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                                    else None
+                                )
+                                _mm_q8_bytes = self._mmproj_vram_bytes(_mm_q8) if _mm_q8 else 0
+                                if (
+                                    _mm_q8
+                                    and 0 < _mm_q8_bytes < mmproj_size
+                                    and _mm_keeps_drafter(_mm_q8_bytes)
+                                ):
+                                    logger.info(
+                                        "Auto: using the Q8_0 vision projector %s (%.1f GB) instead "
+                                        "of %s (%.1f GB) so the %s fits beside it (%s=0 keeps the "
+                                        "stock projector and drops the drafter).",
+                                        Path(_mm_q8).name,
+                                        _mm_q8_bytes / 1e9,
+                                        Path(launch_mmproj_path).name,
+                                        mmproj_size / 1e9,
+                                        _mm_df_kind,
+                                        _MMPROJ_DRAFTER_FLOOR_ENV,
+                                    )
+                                    model_size += _mm_q8_bytes - mmproj_size
+                                    mmproj_size = _mm_q8_bytes
+                                    launch_mmproj_path = _mm_q8
+                                else:
+                                    logger.info(
+                                        "Auto: the vision projector leaves no room for the %s; "
+                                        "running the projector on the CPU instead to keep the "
+                                        "drafter. Image encoding gets much slower (about 25 s per "
+                                        "image for Muse Glimmer); %s=0 keeps the projector on the GPU "
+                                        "and drops the drafter.",
+                                        _mm_df_kind,
+                                        _MMPROJ_DRAFTER_FLOOR_ENV,
+                                    )
+                                    _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
                     # An OOM recovery adds no drafter the crashed load did not run.
                     if (
