@@ -4571,6 +4571,15 @@ html[data-chat-font] .aui-root {
 	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) :is(svg, .plus-item-label) {
 		color: var(--primary) !important;
 	}
+	/* A secondary action inside a row (the MCP tools gear) keeps its own color, not the row's on/hover tint. */
+	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) [data-plain-action][data-plain-action][data-plain-action],
+	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) [data-plain-action][data-plain-action][data-plain-action] svg {
+		color: var(--muted-foreground) !important;
+	}
+	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) [data-plain-action][data-plain-action][data-plain-action]:hover,
+	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) [data-plain-action][data-plain-action][data-plain-action]:hover svg {
+		color: var(--foreground) !important;
+	}
 
 	.unsloth-plus-menu :is(
 			[data-slot="dropdown-menu-item"],

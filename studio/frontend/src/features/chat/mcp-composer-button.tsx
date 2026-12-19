@@ -139,6 +139,8 @@ const MCP_PRESETS: readonly McpPreset[] = [
   },
 ] as const;
 
+const UNSLOTH_APP_DESCRIPTION = "Ask it to load models, make images, train and export";
+
 const PRESET_LOGOS: Partial<Record<string, string>> = {
   "unsloth-studio": "rounded.png",
   "unsloth-docs": "sticker.png",
@@ -641,10 +643,11 @@ export function useMcpMenu({
     const added = newlyEnabledExamples(before, now, usePlusMenuPrefsStore.getState().usedMcpExamples);
     if (added.length > 0) noteMcpExamples(added);
   }, [examplesOnKey, serversLoaded]);
-  const renderPresetRow = (preset: McpPreset) => {
+  const renderPresetRow = (preset: McpPreset, inApps?: { key: string; description: string }) => {
     const norm = normalizeMcpUrl(preset.url);
     return renderRow({
-      key: preset.id,
+      key: inApps?.key ?? preset.id,
+      description: inApps?.description,
       label: preset.label ?? preset.displayName,
       url: preset.url,
       displayName: preset.displayName,
@@ -659,6 +662,7 @@ export function useMcpMenu({
               <button
                 type="button"
                 aria-label={t("settings.mcp.tools.title")}
+                data-plain-action=""
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
@@ -686,7 +690,11 @@ export function useMcpMenu({
         <img
           src={`${import.meta.env.BASE_URL}${PRESET_LOGOS[preset.id]}`}
           alt=""
-          className={cn("size-(--icon-size) shrink-0", preset.id === MCP_PINNED_PRESET && "rounded-[5px]")}
+          className={cn(
+            inApps ? "size-[calc(16px*var(--ui-space-scale,1))]" : "size-(--icon-size)",
+            "shrink-0",
+            preset.id === MCP_PINNED_PRESET && "rounded-[35%]",
+          )}
         />
       ) : undefined,
     });
@@ -801,8 +809,18 @@ export function useMcpMenu({
     closeRef.current = onClose;
     const addLabel = t("chatComposer.addConnectors");
     const add = matchesPlusQuery("addConnectors", query, addLabel);
+    const unsloth = presets.find((preset) => preset.id === MCP_PINNED_PRESET);
+    // Listed with the apps too: few people know chat can drive Unsloth itself.
+    const unslothRow =
+      unsloth && matchesPlusQuery("unslothApp", query, `${unsloth.label ?? unsloth.displayName} ${UNSLOTH_APP_DESCRIPTION}`)
+        ? renderPresetRow(unsloth, { key: "apps-unsloth-studio", description: UNSLOTH_APP_DESCRIPTION })
+        : null;
+    const appIds = rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(
+      ({ entry }) => entry?.id,
+    );
+    const suggestedEntries = menuSuggestedConnectors(servers, catalog, query);
     const rows = renderAppRows(query);
-    const suggested = menuSuggestedConnectors(servers, catalog, query).map((entry) => (
+    const suggested = suggestedEntries.map((entry) => (
       <DropdownMenuItem key={`suggested-${entry.id}`} data-mcp-suggested={entry.id} onSelect={() => openConnectorEntry(entry.id)}>
         <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-[calc(16px*var(--ui-space-scale,1))]" />
         <PlusItemText label={entry.name} description={entry.description.split(". ")[0].replace(/\.$/, "")} />
@@ -811,12 +829,17 @@ export function useMcpMenu({
         </span>
       </DropdownMenuItem>
     ));
-    if (rows.length === 0 && suggested.length === 0 && !add) return null;
+    const items = [...rows, ...suggested];
+    if (unslothRow) {
+      // Right under Gmail, connected or suggested; first when Gmail is not listed.
+      const gmail = [...appIds, ...suggestedEntries.map((entry) => entry.id)].indexOf("gmail");
+      items.splice(gmail + 1, 0, unslothRow);
+    }
+    if (items.length === 0 && !add) return null;
     return (
       <>
         {query ? null : <PlusMenuSection>{t("settings.tabs.connectors")}</PlusMenuSection>}
-        {rows}
-        {suggested}
+        {items}
         {add ? (
           <DropdownMenuItem onSelect={() => openConnectors()}>
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
