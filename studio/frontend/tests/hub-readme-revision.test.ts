@@ -6,6 +6,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import type * as HfReadme from "../src/features/hub/lib/hf-readme.ts";
 import { LruMap } from "../src/features/hub/lib/lru-map.ts";
+import {
+  ABSOLUTE_URL_RE,
+  resolveReadmeRelativeUrl,
+} from "../src/features/hub/lib/rehype-readme-urls.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 function readme(status: (url: string) => number) {
@@ -22,6 +26,7 @@ function readme(status: (url: string) => number) {
       },
       "@/features/hub/lib/token-fingerprint": { fingerprintToken: () => "" },
       "@/lib/hf-endpoint": { getHfEndpoint: () => "https://huggingface.co" },
+      "./rehype-readme-urls": { ABSOLUTE_URL_RE, resolveReadmeRelativeUrl },
       streamdown: { defaultUrlTransform: (url: string) => url },
     },
   );
