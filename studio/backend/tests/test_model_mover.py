@@ -1964,9 +1964,7 @@ def test_move_rejects_base_dir_with_external_peft_adapter(move_env):
 
     # Leaving a compatibility symlink keeps the external PEFT adapter valid.
     result = asyncio.run(
-        model_mover.move_local_model_response(
-            str(base_dir), str(folder_b), leave_symlink = True
-        )
+        model_mover.move_local_model_response(str(base_dir), str(folder_b), leave_symlink = True)
     )
     assert result.symlink_created is True
     assert base_dir.is_symlink()
