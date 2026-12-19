@@ -11,6 +11,12 @@
 
 export const STATIC_GLASS_ATTR = "data-glass-static";
 const HOST = '[data-slot="sidebar-inner"]';
+// Pinned under the Desktop title bar (Windows, Linux) the glass is the frame's 100vw ::before, masked to the column and strip.
+const FRAME = '[data-slot="sidebar-container"][data-windows-glass-frame]';
+const MASK_PROPS = ["image", "size", "position", "repeat", "origin", "clip", "composite", "mode"].flatMap((p) => [
+  `mask-${p}`,
+  `-webkit-mask-${p}`,
+]);
 const POLL_MS = 300;
 /** A layout must hold this long before the copy replaces the live blur. */
 export const STABLE_MS = 400;
@@ -85,12 +91,12 @@ const fillOf = (style: CSSStyleDeclaration): string | null => {
   return TRANSPARENT.has(style.backgroundColor) ? "" : style.backgroundColor;
 };
 
-/** Backgrounds painted under and over the wallpaper inside the host's column, bottom first; null if any is an image. */
-function columnFills(host: HTMLElement, wallpaper: HTMLElement): { under: string[]; over: string[] } | null {
+/** Backgrounds painted under and over the wallpaper under the glass, bottom first; null if any is an image. */
+function columnFills(from: HTMLElement | null, wallpaper: HTMLElement): { under: string[]; over: string[] } | null {
   const workspace = wallpaper.parentElement;
   if (!workspace) return null;
   const over: string[] = [];
-  let node = host.parentElement;
+  let node = from;
   for (; node && node !== workspace; node = node.parentElement) {
     const fill = fillOf(getComputedStyle(node));
     if (fill === null) return null;
@@ -116,14 +122,50 @@ const pseudoOff = (el: HTMLElement) => PSEUDOS.filter((p) => getComputedStyle(el
 
 const layers = (fills: string[]) => fills.map((c) => `linear-gradient(${c}, ${c})`).reverse().join(", ");
 
-function blocked(host: HTMLElement, wallpaper: HTMLElement): boolean {
+/** The element whose glass the copy replaces: the frame (glass on its ::before) or the sidebar itself. */
+interface Target {
+  host: HTMLElement;
+  frame: boolean;
+}
+
+function findTarget(): Target | null {
+  const frame = document.querySelector<HTMLElement>(FRAME);
+  if (frame) return { host: frame, frame: true };
+  const host = document.querySelector<HTMLElement>(HOST);
+  return host ? { host, frame: false } : null;
+}
+
+const glassStyle = (t: Target) => getComputedStyle(t.host, t.frame ? "::before" : null);
+
+/** The glass's box in viewport pixels: the frame's ::before resolves to pixels as an absolutely placed box. */
+function glassRect(t: Target): { left: number; top: number; width: number; height: number } {
+  const r = t.host.getBoundingClientRect();
+  if (!t.frame) return { left: r.left, top: r.top, width: r.width, height: r.height };
+  const cs = glassStyle(t);
+  return {
+    left: r.left + (parseFloat(cs.left) || 0),
+    top: r.top + (parseFloat(cs.top) || 0),
+    width: parseFloat(cs.width) || 0,
+    height: parseFloat(cs.height) || 0,
+  };
+}
+
+const maskOf = (t: Target) => (t.frame ? MASK_PROPS.map((p) => glassStyle(t).getPropertyValue(p)).join(";") : "");
+
+function blocked(t: Target, wallpaper: HTMLElement): boolean {
+  const host = t.host;
   return (
     // Above 1x Chromium samples the right edge of a backdrop-filter neither mirrored nor from its neighbours:
     // the copy differs there by up to 96/255 on a striped wallpaper, so scaled or zoomed windows keep the live blur.
     window.devicePixelRatio !== 1 ||
     !wallpaper.isConnected ||
     !wallpaper.parentElement?.contains(host) ||
-    host.closest('[data-windows-glass-frame], [data-mobile="true"]') !== null ||
+    (t.frame
+      ? glassStyle(t).content === "none" ||
+        // The docked Run settings panel sits under the frame's column on the right: its text is in the backdrop.
+        parseFloat(getComputedStyle(host).getPropertyValue("--studio-chat-settings-docked-width")) > 0
+      : host.closest('[data-windows-glass-frame]') !== null) ||
+    host.closest('[data-mobile="true"]') !== null ||
     host.hasAttribute("data-glass-lens-host") ||
     host.closest('[data-slot="sidebar"]')?.getAttribute("data-variant") !== "sidebar" ||
     document.querySelector('[data-slot="page-wallpaper-blur"]') !== null ||
@@ -145,10 +187,10 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     engaged = null;
   };
 
-  const build = (host: HTMLElement, filter: string, fills: { under: string[]; over: string[] }) => {
-    const container = host.parentElement as HTMLElement;
+  const build = (t: Target, filter: string, fills: { under: string[]; over: string[] }) => {
+    const container = (t.frame ? t.host : t.host.parentElement) as HTMLElement;
     const c = container.getBoundingClientRect();
-    const hr = host.getBoundingClientRect();
+    const hr = glassRect(t);
     const wr = wallpaper.getBoundingClientRect();
     const opacity = getComputedStyle(wallpaper).opacity;
     const off = pseudoOff(wallpaper);
@@ -162,6 +204,12 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
       width: `${hr.width}px`,
       height: `${hr.height}px`,
     });
+    if (t.frame) {
+      // Under the frame's ::before (z-index 1), which keeps its fill and sheen, and cut to the same shape.
+      layer.style.zIndex = "0";
+      const cs = glassStyle(t);
+      for (const p of MASK_PROPS) layer.style.setProperty(p, cs.getPropertyValue(p));
+    }
     const group = document.createElement("div");
     group.className = "glass-static-copy";
     Object.assign(group.style, {
@@ -207,26 +255,27 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
   };
 
   const sync = () => {
-    const host = document.querySelector<HTMLElement>(HOST);
+    const t = findTarget();
+    const host = t?.host;
     if (engaged && engaged.host !== host) disengage();
-    if (!host?.parentElement || blocked(host, wallpaper)) {
+    if (!t || !host?.parentElement || blocked(t, wallpaper)) {
       disengage();
       pending = null;
       return;
     }
     const filter = engaged
       ? engaged.filter
-      : getComputedStyle(host).backdropFilter || getComputedStyle(host).getPropertyValue("-webkit-backdrop-filter");
-    const fills = filter && filter !== "none" ? columnFills(host, wallpaper) : null;
+      : glassStyle(t).backdropFilter || glassStyle(t).getPropertyValue("-webkit-backdrop-filter");
+    const fills = filter && filter !== "none" ? columnFills(t.frame ? host : host.parentElement, wallpaper) : null;
     if (!fills) {
       disengage();
       pending = null;
       return;
     }
-    const hr = host.getBoundingClientRect();
+    const hr = glassRect(t);
     const wr = wallpaper.getBoundingClientRect();
     const key = [
-      hr.left, hr.top, hr.width, hr.height,
+      t.frame, maskOf(t), hr.left, hr.top, hr.width, hr.height,
       wr.left, wr.top, wr.width, wr.height,
       getComputedStyle(wallpaper).opacity, pseudoOff(wallpaper).join(), filter, fills.under.join(), fills.over.join(), version,
     ].join("|");
@@ -246,8 +295,9 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     if (now - pending.since < STABLE_MS) return;
     pending = null;
     // Copy and switch in one task, so no frame shows both blurs or neither.
-    const layer = build(host, filter, fills);
-    host.parentElement.insertBefore(layer, host.parentElement.firstChild);
+    const layer = build(t, filter, fills);
+    const container = t.frame ? host : host.parentElement;
+    container.insertBefore(layer, container.firstChild);
     host.setAttribute(STATIC_GLASS_ATTR, "");
     engaged = { host, layer, key, filter };
   };

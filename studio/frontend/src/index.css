@@ -9126,6 +9126,10 @@ html:not(.dark) .glass-lens-rim .glass-lens-copy {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
+[data-windows-glass-frame][data-glass-static]::before {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
 .glass-static {
   position: absolute;
   overflow: hidden;
