@@ -171,3 +171,96 @@ def test_text_only_overlap_is_refilled(drive):
     out = drive.run({"query": "q", "pageSize": 1, "pageToken": ref})
     assert [f["id"] for f in _body(out)["files"]] == ["c"]
     assert [c["pageSize"] for c in drive.calls[1:]] == [1, 2]
+
+
+def test_external_provider_loop_repairs_placeholder_in_one_batch(monkeypatch):
+    import asyncio
+    import threading
+
+    from core.inference import studio_tool_loop as loop_mod
+    from storage import mcp_servers_db
+
+    name = "mcp__drv__search_files"
+    spec = {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": "",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+        },
+    }
+    page = _page(["a", "b"], token = "studio-page-abcdef1234")
+    first_result = mcp_connectors.describe_search_page(
+        DRIVE, "search_files", page.structured_content, page.content[0].text
+    )
+    executed = []
+
+    def execute(tool, arguments, **kwargs):
+        executed.append(dict(arguments))
+        return first_result if len(executed) == 1 else "ok"
+
+    monkeypatch.setattr(loop_mod, "execute_tool", execute)
+    monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    monkeypatch.setattr(loop_mod, "is_high_risk_tool_call", lambda *a: False)
+    monkeypatch.setattr(
+        mcp_servers_db, "get_server_for_tool", lambda key: {"connector_id": "google-drive"}
+    )
+
+    def delta(index, args):
+        call = {
+            "index": index,
+            "id": f"c{index}",
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)},
+        }
+        return "data: " + json.dumps({"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]})
+
+    finish = "data: " + json.dumps(
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
+    )
+    turns = [
+        [
+            delta(0, {"query": "q"}),
+            delta(1, {"query": "q", "pageToken": "NEXT_PAGE_TOKEN"}),
+            finish,
+        ],
+        ["data: [DONE]"],
+    ]
+
+    class Transport:
+        heals_text_tool_calls = False
+
+        def stream(self, **kwargs):
+            lines = turns.pop(0) if turns else ["data: [DONE]"]
+
+            async def gen():
+                for line in lines:
+                    yield line
+
+            return gen()
+
+    async def collect():
+        agen = loop_mod.stream_with_studio_tools(
+            Transport(),
+            run = loop_mod.ToolLoopRun(
+                messages = [{"role": "user", "content": "hi"}],
+                session_id = "s1",
+                thread_id = "t1",
+                model = "m",
+            ),
+            policy = loop_mod.ToolLoopPolicy(
+                tools = [spec],
+                max_calls = 25,
+                timeout = 300,
+                permission_mode = "off",
+                confirm_calls = False,
+                bypass_permissions = False,
+                rag_scope = None,
+            ),
+            cancel_event = threading.Event(),
+        )
+        async for _ in agen:
+            pass
+
+    asyncio.new_event_loop().run_until_complete(collect())
+    assert [args.get("pageToken") for args in executed] == [None, "studio-page-abcdef1234"]
