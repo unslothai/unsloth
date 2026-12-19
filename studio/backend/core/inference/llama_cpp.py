@@ -8396,6 +8396,14 @@ def _qwen4_mtp_head_updated(path: Optional[str]) -> bool:
 
 # Nemotron-H also zeroes head_count_kv on its MLP/MoE layers; its SSM layers have no FFN.
 _SSM_FFN_FREE_LAYER_ARCHS = frozenset({"nemotron_h", "nemotron_h_moe"})
+# Householder SSMs (llama_hparams::ssm_householder_count, set by the arch loader, not the GGUF): arch -> count.
+_SSM_HOUSEHOLDER_ARCHS = {"nemochonk": 3}
+# Targets with an indexer key cache (llama_memory_hybrid_idx, llama-model.cpp needs_mem_idx).
+_INDEXER_KV_ARCHS = frozenset({"qwen4exp", "nemochonk"})
+# MTP drafts whose nextn block has no compress ratio, so its draft context gets no indexer cache.
+_MTP_NO_INDEXER_ARCHS = frozenset({"nemochonk"})
+# Separate MTP sidecars whose draft context holds only the nextn block (attention, no recurrent state).
+_MTP_NEXTN_ONLY_DRAFT_ARCHS = frozenset({"qwen4exp", "nemochonk"})
 
 
 # Listed archs drop MTP/NextN from target KV; unlisted keep all, since under-reserving OOMs.
@@ -27246,6 +27254,11 @@ class LlamaCppBackend:
         d_state = int(d_state_raw or 0)
         n_group = int(n_group_raw or 0)
         d_conv = int(d_conv_raw or 0)
+        if getattr(self, "_architecture", None) in _SSM_HOUSEHOLDER_ARCHS:
+            # llama_hparams::n_embd_r / n_embd_s with ssm_householder_count (NemoChonk sets 3).
+            q = n_group * d_state
+            r = _SSM_HOUSEHOLDER_ARCHS[self._architecture]
+            return n_recurrent, q + r * (q + d_inner), d_conv, d_state * d_state * n_group
         return n_recurrent, d_inner + 2 * n_group * d_state, d_conv, d_state * d_inner
 
     def _mamba_recurrent_state_bytes(
@@ -27297,8 +27310,9 @@ class LlamaCppBackend:
 
     def _indexer_kv_bytes_per_cell(self, n_attn_layers: int, bpe_k: float) -> float:
         """Per-cell indexer key bytes as llama-memory-hybrid-idx.cpp sizes them: K only, one head per
-        attention layer, row doubled (raw | pooled) when any compress ratio is nonzero. 0 off qwen4exp."""
-        if getattr(self, "_architecture", None) != "qwen4exp":
+        attention layer, row doubled (raw | pooled) when any compress ratio is nonzero. 0 off
+        _INDEXER_KV_ARCHS."""
+        if getattr(self, "_architecture", None) not in _INDEXER_KV_ARCHS:
             return 0.0
         key_len = getattr(self, "_indexer_key_length", None)
         if not key_len or n_attn_layers <= 0:
@@ -27309,6 +27323,12 @@ class LlamaCppBackend:
         else:
             pooled = bool(ratios)
         return float(n_attn_layers * key_len * (2 if pooled else 1) * bpe_k)
+
+    def _per_layer_attention_count(self, n_layers: int) -> int:
+        """Attention layers (head_count_kv > 0) of a per-layer head_count_kv header; 0 without one."""
+        if not getattr(self, "_n_kv_heads_by_layer", None):
+            return 0
+        return sum(1 for i in range(max(0, n_layers)) if self._kv_heads_for_layer(i, 1) > 0)
 
     def _indexer_kv_bytes(
         self,
@@ -27321,12 +27341,15 @@ class LlamaCppBackend:
         """Whole indexer key cache of the target at n_ctx, laid out like the hybrid path of
         _estimate_kv_cache_bytes (same attention layers, cells and streams)."""
         fai = getattr(self, "_full_attention_interval", None)
-        if getattr(self, "_ssm_inner_size", None) is None or fai is None or n_ctx <= 0:
+        if getattr(self, "_ssm_inner_size", None) is None or n_ctx <= 0:
             return 0
         n_layers = self._n_layers or 0
         if self._target_kv_excludes_nextn():
             n_layers = max(1, n_layers - (self._nextn_predict_layers or 0))
-        n_attn = -(-n_layers // fai) if fai > 0 else n_layers
+        if fai is not None:
+            n_attn = -(-n_layers // fai) if fai > 0 else n_layers
+        else:
+            n_attn = self._per_layer_attention_count(n_layers)
         _, streams, cells_per_stream = _kv_cache_cell_layout(n_ctx, n_parallel, kv_unified)
         per_cell = self._indexer_kv_bytes_per_cell(n_attn, _kv_bytes_per_elem(cache_type_kv))
         return int(per_cell * cells_per_stream * streams)
@@ -27359,7 +27382,9 @@ class LlamaCppBackend:
                 self._kv_value_length_swa,
             )
         per_cell = nextn * (n_kv * k_len * bpe_k + v_width * bpe_v)
-        per_cell += self._indexer_kv_bytes_per_cell(nextn, bpe_k)
+        # llama.cpp gives the MTP context an indexer cache only for a compressed (QSA) nextn block.
+        if getattr(self, "_architecture", None) not in _MTP_NO_INDEXER_ARCHS:
+            per_cell += self._indexer_kv_bytes_per_cell(nextn, bpe_k)
         return int(per_cell * cells_per_stream * streams)
 
     def _kv_step_head_dims_ok(self) -> bool:
@@ -27559,6 +27584,10 @@ class LlamaCppBackend:
                 layer_n_kv = self._kv_heads_for_layer(layer_idx, n_kv)
                 v_width = layer_n_kv * val_len if padded_v_width is None else padded_v_width
                 bytes_per_cell += layer_n_kv * key_len * bpe_k + v_width * bpe_v
+            # NemoChonk: an indexer key cache beside every attention layer (llama_memory_hybrid_idx).
+            bytes_per_cell += self._indexer_kv_bytes_per_cell(
+                self._per_layer_attention_count(n_layers_kv), bpe_k
+            )
             return int(total_cells * bytes_per_cell) + ssm_state
 
         # Path 5: Legacy fallback (old GGUFs without explicit dimensions)
@@ -27645,7 +27674,7 @@ class LlamaCppBackend:
             # The sidecar header describes the whole model, but the MTP draft context holds only the nextn block.
             if (
                 nextn_only
-                and getattr(db, "_architecture", None) == "qwen4exp"
+                and getattr(db, "_architecture", None) in _MTP_NEXTN_ONLY_DRAFT_ARCHS
                 and db._nextn_predict_layers
             ):
                 return db._nextn_kv_bytes(
