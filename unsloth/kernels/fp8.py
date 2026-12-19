@@ -847,6 +847,14 @@ def _fp8_tma_gemm_self_check(index):
     return ok
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        raw = (os.environ.get(name) or "").strip()
+        return int(raw) if raw else default
+    except ValueError:
+        return default
+
+
 # cuBLASLt 1x128 x 128x128 block-scaled FP8 GEMM via F.scaled_mm (torch >= 2.10, cuBLASLt >= 12.9); torch
 # refuses this recipe off sm_90. Below _MIN_M rows the Triton / torchao kernels are as fast or faster.
 _FP8_CUBLAS_BLOCKWISE = os.environ.get("UNSLOTH_FP8_CUBLAS_BLOCKWISE", "1").strip().lower() not in (
@@ -855,7 +863,7 @@ _FP8_CUBLAS_BLOCKWISE = os.environ.get("UNSLOTH_FP8_CUBLAS_BLOCKWISE", "1").stri
     "no",
     "off",
 )
-_FP8_CUBLAS_BLOCKWISE_MIN_M = int(os.environ.get("UNSLOTH_FP8_CUBLAS_BLOCKWISE_MIN_M", "1024"))
+_FP8_CUBLAS_BLOCKWISE_MIN_M = _env_int("UNSLOTH_FP8_CUBLAS_BLOCKWISE_MIN_M", 1024)
 _FP8_CUBLAS_BLOCKWISE_OFF = set()  # device indices where the cuBLASLt call failed once
 _SCALING_TYPE = getattr(F, "ScalingType", None)
 _HAS_CUBLAS_BLOCKWISE = callable(getattr(F, "scaled_mm", None)) and all(
