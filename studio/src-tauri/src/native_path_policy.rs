@@ -884,27 +884,33 @@ pub fn refresh_path_fingerprint(
 }
 
 #[cfg(unix)]
-fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
-    use std::os::unix::fs::MetadataExt;
-
+pub(crate) fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
     let metadata = fs::metadata(path).map_err(|e| format!("Path is no longer available: {e}"))?;
-    Ok((
+    Ok(unix_identity(&metadata))
+}
+
+#[cfg(unix)]
+fn unix_identity(metadata: &fs::Metadata) -> (String, String) {
+    use std::os::unix::fs::MetadataExt;
+    (
         format!("{:x}", metadata.dev()),
         format!("{:x}", metadata.ino()),
-    ))
+    )
+}
+
+/// The identity of an already open file, so a path swapped after the open cannot pass.
+#[cfg(unix)]
+pub(crate) fn open_file_identity(file: &fs::File) -> Result<(String, String), String> {
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("Path is no longer available: {e}"))?;
+    Ok(unix_identity(&metadata))
 }
 
 #[cfg(windows)]
-fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
-    use std::mem::zeroed;
+pub(crate) fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
-    };
 
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let file = fs::OpenOptions::new()
@@ -912,6 +918,20 @@ fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(|e| format!("Path is no longer available: {e}"))?;
+    open_file_identity(&file)
+}
+
+/// The identity of an already open file, so a path swapped after the open cannot pass.
+#[cfg(windows)]
+pub(crate) fn open_file_identity(file: &fs::File) -> Result<(String, String), String> {
+    use std::mem::zeroed;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
+    };
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
     let ok = unsafe {
         GetFileInformationByHandle(file.as_raw_handle() as _, std::ptr::addr_of_mut!(info))

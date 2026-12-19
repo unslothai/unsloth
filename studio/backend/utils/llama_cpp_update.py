@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -35,7 +36,9 @@ from utils.prebuilt import freshness_flow as _freshness_flow
 from utils.prebuilt import single_flight
 from utils.prebuilt import update_flow as _flow
 from utils.prebuilt.llama_backend import (
+    PARKABLE_BACKENDS,
     REQUESTABLE_BACKENDS,
+    backend_cache_slot,
     environment_backend_override,
     marker_backend,
     marker_backend_request,
@@ -632,7 +635,29 @@ def _env_backend_override() -> Optional[str]:
     )
 
 
-def _backend_options(resolved: Optional[dict], assets: Optional[dict] = None) -> list[dict]:
+def _parked_builds(install_dir: Optional[Path]) -> set[tuple]:
+    parked = set()
+    if install_dir is None:
+        return parked
+    for backend in PARKABLE_BACKENDS:
+        try:
+            marker = json.loads(
+                (backend_cache_slot(install_dir, backend) / _INSTALL_MARKER_NAME).read_text(
+                    encoding = "utf-8"
+                )
+            )
+        except (OSError, ValueError):
+            continue
+        if isinstance(marker, dict):
+            parked.add((marker.get("asset"), marker.get("release_tag") or marker.get("tag")))
+    return parked
+
+
+def _backend_options(
+    resolved: Optional[dict],
+    assets: Optional[dict] = None,
+    parked: frozenset = frozenset(),
+) -> list[dict]:
     """Normalize a resolver payload into the options the picker and the switch planner both read, so both judge a request against the same list."""
     options = []
     for entry in (resolved or {}).get("backends") or []:
@@ -649,7 +674,11 @@ def _backend_options(resolved: Optional[dict], assets: Optional[dict] = None) ->
                 "unavailable_detail": entry.get("detail"),
                 "resolved_backend": normalize_backend(entry.get("resolved_backend")),
                 "release_tag": entry.get("release_tag"),
-                "download_size_bytes": (assets or {}).get(asset) if asset else None,
+                "download_size_bytes": (
+                    (assets or {}).get(asset)
+                    if asset and (asset, entry.get("release_tag")) not in parked
+                    else None
+                ),
             }
         )
     return options
@@ -802,7 +831,7 @@ def get_backend_status(*, force_refresh: bool = False, max_age: Optional[float] 
         assets = latest_release_assets(repo, force_refresh = force_refresh, **reuse)
     except Exception as exc:  # pragma: no cover - network defensive
         logger.debug("llama backend: asset size lookup failed", error = str(exc))
-    options = _backend_options(resolved, assets)
+    options = _backend_options(resolved, assets, _parked_builds(_install_dir_for(binary)))
     _explain_unavailable_options(options)
     status["options"] = options
     status["selection_applied"] = _selection_applied(
@@ -958,6 +987,22 @@ def _run_llama_phase(
         )
         # A migration asks for "auto", so it can land back where it started (the ROCm fallback behind the preference), which would read as applied and be re-offered.
         migration_kept = bool(migration_target) and new_backend != migration_target
+        # A plain update re-runs Automatic detection, which can land another backend (Vulkan to ROCm on a Strix Halo, #24472); say so instead of switching silently.
+        prior_backend = marker_backend(prior_marker)
+        backend_moved = (
+            backend_request is None
+            and not migration_target
+            and prior_backend is not None
+            and new_backend is not None
+            and new_backend != prior_backend
+        )
+        if backend_moved:
+            logger.warning(
+                "llama update: automatic backend selection changed the llama.cpp backend",
+                from_backend = prior_backend,
+                to_backend = new_backend,
+                to_tag = new_tag,
+            )
         logger.info(
             "llama update: success",
             to_tag = new_tag,
@@ -988,6 +1033,14 @@ def _run_llama_phase(
             )
         else:
             message = f"Updated llama.cpp to {new_tag}.{reload_hint}"
+            if backend_moved:
+                _names = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": "CPU"}
+                _was = _names.get(prior_backend, prior_backend)
+                message += (
+                    f" Automatic backend selection moved llama.cpp from {_was} to "
+                    f"{_names.get(new_backend, new_backend)}; choose {_was} in Settings to "
+                    "switch back."
+                )
             docker_note = _docker_persistence_note(install_dir)
             if docker_note:
                 message += f" {docker_note}"

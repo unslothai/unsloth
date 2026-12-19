@@ -3,8 +3,19 @@
 
 // Sleeps between draws, not a rAF per frame: each main-thread frame restyles every CSS-animated element, even compositor-driven ones.
 
-const FPS = 30;
-const FRAME_MS = 1000 / FPS;
+import { softwareCompositing } from "../chat-background/software-compositing.ts";
+
+// Painting in software redraws the whole window for every holiday frame (#24446), so there it runs at half rate.
+function softwarePaint(): boolean {
+  const c = typeof document === "undefined" ? undefined : document.documentElement?.classList;
+  if (!c) return false;
+  return c.contains("webkit-cpu-paint") || c.contains("webkit-no-compositing") || softwareCompositing();
+}
+
+export function holidayFrameMs(): number {
+  return softwarePaint() ? 1000 / 15 : 1000 / 30;
+}
+
 // Wake-up lead before a draw's vsync, calibrated to half a vsync (a fixed 10 ms woke 120 Hz draws twice).
 const MAX_VSYNC_MS = 20;
 const START_EARLY_MS = 8;
@@ -72,10 +83,11 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let last = 0;
 
 function schedule(now: number): void {
+  const frameMs = holidayFrameMs();
   if (raf || timer !== undefined || subscribers.size === 0) {
     return;
   }
-  const wait = FRAME_MS - 1 - (now - last) - early;
+  const wait = frameMs - 1 - (now - last) - early;
   if (wait <= 0) {
     raf = requestAnimationFrame(tick);
     return;
@@ -89,15 +101,16 @@ function schedule(now: number): void {
 }
 
 function tick(now: number): void {
+  const frameMs = holidayFrameMs();
   raf = 0;
   const vsync = now - prevTick;
   const chained = wokeEarly;
   prevTick = now;
-  wokeEarly = now - last < FRAME_MS - 1;
+  wokeEarly = now - last < frameMs - 1;
   if (!wokeEarly) {
     if (chained && vsync < MAX_VSYNC_MS) {
-      early = Math.max(0, FRAME_MS - 1 - (now - last) + vsync / 2);
-    } else if (now - last >= FRAME_MS * 1.5 - 1) {
+      early = Math.max(0, frameMs - 1 - (now - last) + vsync / 2);
+    } else if (now - last >= frameMs * 1.5 - 1) {
       early = START_EARLY_MS;
     }
     last = now;

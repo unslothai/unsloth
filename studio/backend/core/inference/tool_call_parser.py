@@ -1597,6 +1597,7 @@ _STREAM_XML_TOOL_CALL = re.compile(r"<tool_call(?=>|\|>)")
 
 # Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
 _STREAM_PLAIN_ARGS = os.environ.get("UNSLOTH_STUDIO_STREAM_PLAIN_ARGS", "1").strip() != "0"
+_JSON_NAME_OFFSETS = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_OFFSET", "1").strip() != "0"
 _STREAM_NAMED_CALL = os.environ.get("UNSLOTH_STUDIO_STREAM_NAMED_CALL", "1").strip() != "0"
 _PLAIN_ARGS_OTHER = tuple(s for s in _STRIP_SENTINELS if s not in ("[ARGS]", "call")) + (
     "</tool_call",
@@ -3620,10 +3621,14 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
 
 
+_STREAM_JSON_ARRAY = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_ARRAY", "1").strip() != "0"
+
+
 def _top_level_bare_json_name(probe: str) -> Optional[str]:
     """Top-level name of a bare-JSON object, skipping nested ones; truncated tail yields the name so far."""
     if not probe.startswith("{"):
         return None
+    # Passing a start index to raw_decode avoids a suffix copy per field of long objects.
     decoder = json.JSONDecoder()
     function_value = None  # the ``"function"`` alias, used only if no ``"name"`` key
     name_value = None  # last top-level ``"name"``, which is the one json.loads keeps
@@ -3638,12 +3643,15 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
         if probe[i] != '"':
             return name_value or function_value
         try:
-            key, consumed = decoder.raw_decode(probe[i:])
+            if _JSON_NAME_OFFSETS:
+                key, i = decoder.raw_decode(probe, i)
+            else:
+                key, consumed = decoder.raw_decode(probe[i:])
+                i += consumed
         except (json.JSONDecodeError, ValueError):
             return name_value or function_value
         if not isinstance(key, str):
             return name_value or function_value
-        i += consumed
         while i < n and probe[i] in " \t\r\n":
             i += 1
         if i >= n or probe[i] != ":":
@@ -3653,22 +3661,28 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
             i += 1
         if key == "name" and i < n:
             try:
-                value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    value, i = decoder.raw_decode(probe, i)
+                else:
+                    value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 return name_value or function_value
             # Recorded, not returned: json.loads keeps the LAST duplicate, and a falsey last name still
             # overwrites, matching ``obj.get("name") or obj.get("function")``.
             name_value = value if isinstance(value, str) else ""
-            i += consumed
             continue
         if key == "function" and i < n:
             # Like ``name``, the last duplicate ``function`` is the one json.loads keeps.
             try:
-                value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    value, i = decoder.raw_decode(probe, i)
+                else:
+                    value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 return name_value or function_value
             function_value = value if isinstance(value, str) else ""
-            i += consumed
             continue
         # A truncated value cannot prove a further name exists; report what was found.
         if i < n and probe[i] == "{":
@@ -3677,13 +3691,20 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
                 return name_value or function_value
             i = end + 1
         elif i < n and probe[i] == "[":
+            # Only ']' can close the array, so with no ']' ahead it never closes.
+            if _STREAM_JSON_ARRAY and probe.find("]", i + 1) < 0:
+                return name_value or function_value
             end = _balanced_bracket_end(probe, i)
             if end is None:
                 return name_value or function_value
             i = end + 1
         else:
             try:
-                _value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    _value, i = decoder.raw_decode(probe, i)
+                else:
+                    _value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 # Resync instead of giving up: junk before the name key hid a blocked call.
                 nxt = _next_top_level_comma(probe, i, n)
@@ -3691,7 +3712,6 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
                     return name_value or function_value
                 i = nxt + 1
                 continue
-            i += consumed
     return name_value or function_value
 
 

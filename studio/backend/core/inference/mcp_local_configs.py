@@ -62,6 +62,16 @@ def _codex_servers(config: dict, warnings: list[str]) -> dict:
             headers["Authorization"] = "Bearer ${" + str(table["bearer_token_env_var"]) + "}"
         if headers:
             spec["headers"] = headers
+        oauth = {key: table[key] for key in ("scopes", "oauth_resource") if key in table}
+        # Codex sends a configured token instead of signing in, so its OAuth settings go unused.
+        if oauth and not any(key.strip().lower() in CREDENTIAL_HEADERS for key in headers):
+            registration = spec.get("oauth", {})
+            if not isinstance(registration, dict) or any(
+                registration.get(key, value) != value for key, value in oauth.items()
+            ):
+                warnings.append(f"Codex · {name} has conflicting OAuth settings.")
+                continue
+            spec["oauth"] = {**registration, **oauth}
         servers[name] = spec
     return {"mcpServers": servers}
 
@@ -272,6 +282,11 @@ def discover(env, warnings: list[str], sources: dict[str, str]):
                 }
                 if not entry.is_stdio:
                     provider = connector(entry)
+                    if provider and (entry.scopes or entry.oauth_resource):
+                        warnings.append(
+                            f"{app} · {name} uses {provider.name}’s built-in OAuth settings. "
+                            "Custom scopes and resources will not be imported."
+                        )
                     needs_client = provider and provider.id in needs_registration
                     info.update(
                         disabled = not entry.is_enabled,

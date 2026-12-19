@@ -795,6 +795,27 @@ def _padded_to_packed(inputs, ids, mask):
     return out
 
 
+_PACKED_FLASH_DEVICE = {}
+
+
+def _packed_rows_graphable_here():
+    """False where static packed graphs (aten flash varlen, NVIDIA sm80+ only) never run: bucketing only adds pad tokens."""
+    try:
+        if not torch.cuda.is_available():
+            return True
+        if is_rocm_torch(torch):
+            return False
+        index = torch.cuda.current_device()
+        if index not in _PACKED_FLASH_DEVICE:
+            _PACKED_FLASH_DEVICE[index] = (
+                torch.cuda.get_device_capability(index)[0] >= 8
+                and getattr(torch.backends.cuda, "is_flash_attention_available", lambda: True)()
+            )
+        return _PACKED_FLASH_DEVICE[index]
+    except Exception:
+        return True
+
+
 def _router_aux_loss_on(model, inputs):
     """The MoE router auxiliary loss runs on this batch (output_router_logits per call or on the config)."""
     if inputs.get("output_router_logits"):
@@ -862,6 +883,9 @@ def bucket_training_inputs(
             and isinstance(inputs.get("position_ids"), torch.Tensor)
             and inputs.get("cu_seqlens") is None
         )
+        if packed and not _packed_rows_graphable_here():
+            BUCKET_STATS["kept"] += 1
+            return inputs
         if packed and _router_aux_loss_on(model, inputs):
             # The load balancing loss counts every token of packed_seq_lengths: a pad document would join it.
             BUCKET_STATS["kept"] += 1

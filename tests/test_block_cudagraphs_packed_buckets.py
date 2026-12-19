@@ -458,3 +458,34 @@ def test_packed_row_buckets_past_max_seq_length(monkeypatch):
     assert out["input_ids"].shape == (1, 160)
     padded = bc.bucket_training_inputs(model, _padded((90, 60), L = 90), pack_padded = True)
     assert padded["input_ids"].shape == (1, 160)
+
+
+@pytest.mark.parametrize(
+    "major, hip, version, padded",
+    [
+        (7, None, "2.10.0+cu128", False),
+        (8, None, "2.10.0+cu128", True),
+        (9, "7.1", "2.10.0+rocm7.1", False),
+        (11, None, "2.10.0+rocm7.1", False),
+    ],
+)
+def test_packed_rows_unpadded_where_flash_varlen_cannot_run(
+    monkeypatch, major, hip, version, padded
+):
+    """A T4 / V100 / ROCm device (also a +rocm wheel leaving torch.version.hip unset) never graphs a static packed row."""
+    monkeypatch.setattr(bc, "_PACKED_FLASH_DEVICE", {}, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch, "__version__", version)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda index = None: (major, 5 if major == 7 else 0)
+    )
+    monkeypatch.setattr(
+        torch.backends.cuda, "is_flash_attention_available", lambda: True, raising = False
+    )
+    for batch in (_packed(), _packed(flash = True)):
+        out = bc.bucket_training_inputs(_Model().train(), batch)
+        assert out["input_ids"].shape == ((1, 112) if padded else (1, 100))
+        assert out["packed_seq_lengths"].tolist() == ([60, 40, 12] if padded else [60, 40])
+    assert (bc.BUCKET_STATS["extra_tokens"] > 0) == padded
