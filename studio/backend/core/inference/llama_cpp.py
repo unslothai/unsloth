@@ -45997,6 +45997,10 @@ class LlamaCppBackend:
                     # Auto's own "off" for a load that pages from disk: keep the ask so Auto /load does not relaunch.
                     self._requested_spec_mode = "auto"
                     self._spec_fallback_reason = "drafter_moe_spill"
+                    # "off" returns before the kind is set; the reuse check picks the sidecar path to compare by it.
+                    self._spec_drafter_kind = (
+                        _spec_canon if _spec_canon in ("dspark", "dflash") else "mtp"
+                    )
                 self._settle_spec_drafter_kind()
                 # Draft KV dtype (the requested one, else the main KV type) applies only when a draft context runs, judged on flags actually built; unknown values are dropped since llama-server exits
                 if (

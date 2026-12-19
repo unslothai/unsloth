@@ -119,6 +119,18 @@ def test_auto_drops_dspark_when_the_load_pages_from_disk(tmp_path, monkeypatch):
     assert "--spec-type" not in cmd or cmd[cmd.index("--spec-type") + 1] == "none"
     assert backend.spec_fallback_reason == "drafter_moe_spill"
     assert backend._requested_spec_mode == "auto"
+    assert backend.spec_drafter_kind == "dspark"
+    # The same Auto request reuses the server instead of reloading the disk-backed weights.
+    same = lc.GgufLoadIntent(
+        gguf_path = str(gguf),
+        model_identifier = "test",
+        dspark_draft_path = str(sidecar),
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        speculative_type = "auto",
+    )
+    assert backend._runtime_matches_intent(same, None)
 
 
 @pytest.mark.parametrize("case", ["kill_switch", "explicit_dspark", "ram_holds_it"])
