@@ -71,7 +71,8 @@ _HTML_BLOCK_TAGS = frozenset(
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 # atomic inline boxes separate neighbouring text without breaking the line
-_HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
+_HTML_BOX_TAGS = frozenset(("button", "img", "select"))
+_HTML_TEXT_INPUT_TYPES = frozenset(("text", "search", "tel", "url", "email"))
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -474,8 +475,17 @@ class _Stripper(HTMLParser):
                 self._lists[-1][2].append(item)
                 self._label = f"\ue000{self.nonce}.{len(self.labels)}\ue001 "
                 self.labels.append("")
-        elif tag == "input" and (dict(attrs).get("type") or "").lower() in ("checkbox", "radio"):
-            self.handle_data(" ☒ " if "checked" in dict(attrs) else " ☐ ")
+        elif tag == "input" and not self._skip:
+            # HTML keeps the first occurrence of a duplicate attribute.
+            input_attrs = dict(reversed(attrs))
+            input_type = (input_attrs.get("type") or "text").lower()
+            if input_type in ("checkbox", "radio"):
+                self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
+            elif input_type in _HTML_TEXT_INPUT_TYPES and (value := input_attrs.get("value")):
+                value = value.replace("\r", "").replace("\n", "")
+                self.handle_data(f" {value} ")
+            elif not self._pre:
+                self._line.append(" ")
         elif tag in _HTML_BOX_TAGS and not self._skip and not self._pre:
             self._line.append(" ")
         elif tag == "tspan" and not self._skip and any(k in ("x", "y") for k, _ in attrs):
