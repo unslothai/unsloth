@@ -25,7 +25,11 @@ import {
   orderBySection,
   pickerAlignOffset,
   pickerDropOffset,
+  PICKER_EDGE,
+  PICKER_RESIZE_MIN_H,
+  PICKER_RESIZE_MIN_W,
   pickerMinHeight,
+  pickerResize,
   pickerSide,
   pickerWidth,
   pickerZoomOut,
@@ -766,7 +770,7 @@ test("the open picker has one fixed height on every tab, whatever each tab lists
   assert.doesNotMatch(pickerCss, /^\s*--picker-floor:/m);
   assert.match(
     picker,
-    /openSide !== "bottom" &&\s+"\[--picker-floor:var\(--radix-popover-content-available-height\)\]"/,
+    /openSide !== "bottom" &&\s+shift\.y === 0 &&\s+"\[--picker-floor:var\(--radix-popover-content-available-height\)\]"/,
   );
   const css = readSrc("index.css");
   assert.match(
@@ -800,6 +804,57 @@ test("the picker height follows the screen: 420px short landscape, 440px most wi
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   assert.match(picker, /"--picker-min-base": `\$\{pickerMinBase\}px`/);
+});
+
+test("a resize drag moves only the grabbed edges, inside the window", () => {
+  const viewport = { width: 1440, height: 900 };
+  const offset = { x: 0, y: 0 };
+  // Opening up, right-aligned to the chip: anchored at its top, so the bottom edge stays put.
+  const up = {
+    start: { left: 600, top: 352, width: 400, height: 440 },
+    offset,
+    trigger: { left: 900, right: 1000, top: 800, bottom: 830 },
+    side: "top" as const,
+    align: "end" as const,
+    viewport,
+  };
+  const drag = (over: Partial<Parameters<typeof pickerResize>[0]>) =>
+    pickerResize({ ...up, edges: {}, dx: 0, dy: 0, ...over });
+  assert.deepEqual(drag({ edges: { n: true }, dy: -100 }), { width: 400, height: 540, x: 0, y: 0 });
+  assert.deepEqual(drag({ edges: { s: true }, dy: 50 }), { width: 400, height: 490, x: 0, y: 50 });
+  assert.deepEqual(drag({ edges: { w: true }, dx: -100 }), { width: 500, height: 440, x: 0, y: 0 });
+  assert.deepEqual(drag({ edges: { e: true }, dx: 100 }), { width: 500, height: 440, x: 100, y: 0 });
+  // Window top and the minimum size bound it.
+  assert.equal(drag({ edges: { n: true }, dy: -1000 }).height, 792 - PICKER_EDGE);
+  assert.equal(drag({ edges: { e: true }, dx: -500 }).width, PICKER_RESIZE_MIN_W);
+  assert.equal(drag({ edges: { s: true }, dy: -500 }).height, PICKER_RESIZE_MIN_H);
+  // A second drag starts from the first one's offset.
+  assert.deepEqual(
+    drag({
+      start: { left: 600, top: 352, width: 500, height: 440 },
+      offset: { x: 100, y: 0 },
+      edges: { s: true, e: true },
+      dx: 20,
+      dy: 30,
+    }),
+    { width: 520, height: 470, x: 120, y: 30 },
+  );
+  // Opening down, left-aligned: the top edge stays put while there is room below.
+  const down = {
+    ...up,
+    start: { left: 100, top: 138, width: 400, height: 440 },
+    trigger: { left: 100, right: 200, top: 100, bottom: 130 },
+    side: "bottom" as const,
+    align: "start" as const,
+  };
+  assert.deepEqual(
+    pickerResize({ ...down, edges: { n: true }, dx: 0, dy: 40 }),
+    { width: 400, height: 400, x: 0, y: 40 },
+  );
+  assert.deepEqual(
+    pickerResize({ ...down, edges: { s: true }, dx: 0, dy: 200 }),
+    { width: 400, height: 640, x: 0, y: 0 },
+  );
 });
 
 test("opening down, a panel short of room rides up over the composer", () => {

@@ -221,6 +221,7 @@ import {
   type InputHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type Ref,
   memo,
@@ -285,6 +286,8 @@ import {
   matchesFormat,
   orderBySection,
   pickerAlignOffset,
+  type PickerEdges,
+  pickerResize,
   pickerSide,
   expandQuantFavorites,
   favoritePinKey,
@@ -364,6 +367,46 @@ function writeExpanded(expanded: boolean): void {
     // Storage blocked.
   }
 }
+
+const SIZE_KEY = "unsloth_composer_picker_size";
+type PickerSize = { w: number | null; h: number | null };
+const DEFAULT_SIZE: PickerSize = { w: null, h: null };
+
+function readSize(): PickerSize {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null");
+    const px = (v: unknown) =>
+      typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+    return raw && typeof raw === "object"
+      ? { w: px(raw.w), h: px(raw.h) }
+      : DEFAULT_SIZE;
+  } catch {
+    return DEFAULT_SIZE;
+  }
+}
+
+function writeSize(size: PickerSize): void {
+  try {
+    if (size.w === null && size.h === null) {
+      localStorage.removeItem(SIZE_KEY);
+    } else {
+      localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+    }
+  } catch {
+    // Storage blocked.
+  }
+}
+
+const RESIZE_HANDLES: { edges: PickerEdges; className: string }[] = [
+  { edges: { n: true }, className: "inset-x-4 top-0 h-1.5 cursor-ns-resize" },
+  { edges: { s: true }, className: "inset-x-4 bottom-0 h-1.5 cursor-ns-resize" },
+  { edges: { w: true }, className: "inset-y-4 left-0 w-1.5 cursor-ew-resize" },
+  { edges: { e: true }, className: "inset-y-4 right-0 w-1.5 cursor-ew-resize" },
+  { edges: { n: true, w: true }, className: "top-0 left-0 size-3 cursor-nwse-resize" },
+  { edges: { n: true, e: true }, className: "top-0 right-0 size-3 cursor-nesw-resize" },
+  { edges: { s: true, w: true }, className: "bottom-0 left-0 size-3 cursor-nesw-resize" },
+  { edges: { s: true, e: true }, className: "right-0 bottom-0 size-3 cursor-nwse-resize" },
+];
 
 const BACKGROUND_SCAN_START_MS = 4000;
 const pickerUpdates = createPickerUpdates();
@@ -4105,6 +4148,88 @@ export function ComposerModelPicker({
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const [dropOffset, setDropOffset] = useState(PICKER_GAP);
   const dropsDown = openSide === "bottom";
+  const [size, setSize] = useState(readSize);
+  // Per opening: the next one re-anchors to the trigger at the remembered size.
+  const [shift, setShift] = useState({ x: 0, y: 0 });
+  const resizing = useRef<{
+    edges: PickerEdges;
+    x: number;
+    y: number;
+    start: { left: number; top: number; width: number; height: number };
+    offset: { x: number; y: number };
+    trigger: DOMRect;
+    size: PickerSize;
+  } | null>(null);
+  const startResize = (
+    edges: PickerEdges,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    const trigger = triggerRef.current;
+    if (!(panel && trigger) || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const rect = panel.getBoundingClientRect();
+    resizing.current = {
+      edges,
+      x: event.clientX,
+      y: event.clientY,
+      start: {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      },
+      offset: shift,
+      trigger: trigger.getBoundingClientRect(),
+      size,
+    };
+  };
+  const moveResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = resizing.current;
+    if (!drag) {
+      return;
+    }
+    const next = pickerResize({
+      edges: drag.edges,
+      start: drag.start,
+      offset: drag.offset,
+      dx: event.clientX - drag.x,
+      dy: event.clientY - drag.y,
+      trigger: drag.trigger,
+      side: openSide,
+      align,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    });
+    drag.size = {
+      w: drag.edges.e || drag.edges.w ? next.width : drag.size.w,
+      h: drag.edges.n || drag.edges.s ? next.height : drag.size.h,
+    };
+    setSize(drag.size);
+    setShift({ x: next.x, y: next.y });
+    // Set with the size, not after its ResizeObserver, so the panel never jumps for a frame.
+    setAlignOffset(
+      pickerAlignOffset(align, drag.trigger, next.width, window.innerWidth),
+    );
+    if (dropsDown) {
+      setDropOffset(
+        pickerDropOffset(drag.trigger.bottom, next.height, window.innerHeight),
+      );
+    }
+  };
+  const endResize = () => {
+    const drag = resizing.current;
+    resizing.current = null;
+    if (drag) {
+      writeSize(drag.size);
+    }
+  };
+  const resetSize = () => {
+    setSize(DEFAULT_SIZE);
+    setShift({ x: 0, y: 0 });
+    writeSize(DEFAULT_SIZE);
+  };
   // Layout effect: the first painted frame must already have the measured offset.
   useLayoutEffect(() => {
     if (!(open && dropsDown && panel)) {
@@ -4167,6 +4292,7 @@ export function ComposerModelPicker({
       const rect = trigger?.getBoundingClientRect() ?? null;
       setOpenSide(pickerSide(side, rect, window.innerHeight));
       setDropOffset(PICKER_GAP);
+      setShift({ x: 0, y: 0 });
       const scale = trigger
         ? Number.parseFloat(
             getComputedStyle(trigger).getPropertyValue("--ui-space-scale"),
@@ -4187,7 +4313,7 @@ export function ComposerModelPicker({
         pickerAlignOffset(
           align,
           rect,
-          pickerWidth(window.innerWidth, scale, zoomOut),
+          size.w ?? pickerWidth(window.innerWidth, scale, zoomOut),
           window.innerWidth,
         ),
       );
@@ -6160,6 +6286,9 @@ export function ComposerModelPicker({
     ? viewed.slice(EXT_PREFIX.length)
     : null;
 
+  const fixedHeight = configTarget !== null || isExpanded;
+  const resizable = !smallScreen;
+
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <Tooltip
@@ -6289,6 +6418,13 @@ export function ComposerModelPicker({
           {
             "--picker-zoom-out": pickerZoomOutState,
             "--picker-min-base": `${pickerMinBase}px`,
+            ...(resizable && size.w !== null && { width: size.w }),
+            ...(resizable &&
+              fixedHeight &&
+              size.h !== null && { height: size.h }),
+            ...((shift.x !== 0 || shift.y !== 0) && {
+              translate: `${shift.x}px ${shift.y}px`,
+            }),
           } as CSSProperties
         }
         data-tour="chat-model-selector-popover"
@@ -6304,7 +6440,9 @@ export function ComposerModelPicker({
         className={cn(
           monoIcons && "picker-mono",
           "unsloth-plus-menu composer-model-picker relative w-(--composer-picker-w) gap-0 overflow-hidden p-2",
+          // The available height is measured from the anchored spot, which a dragged-down panel left.
           openSide !== "bottom" &&
+            shift.y === 0 &&
             "[--picker-floor:var(--radix-popover-content-available-height)]",
           configTarget || isExpanded
             ? "h-(--composer-picker-min-h) max-h-[var(--picker-floor,calc(100dvh-16px))]"
@@ -6370,6 +6508,7 @@ export function ComposerModelPicker({
             </div>
             <ListScrollbar
               target={settingsRef}
+              className="z-30"
               edge={true}
               stopAt="[data-pinned-footer]"
             />
@@ -6744,7 +6883,7 @@ export function ComposerModelPicker({
                 </div>
               ) : null}
             </div>
-            <ListScrollbar target={listRef} />
+            <ListScrollbar target={listRef} className="z-30" />
           </>
         ) : (
           <div className="group/collapsed flex h-[calc(32px*var(--ui-space-scale,1))] w-full shrink-0 items-center max-md:h-10">
@@ -6921,6 +7060,23 @@ export function ComposerModelPicker({
             }}
           />
         ) : null}
+        {resizable
+          ? RESIZE_HANDLES.filter(
+              (handle) => fixedHeight || !(handle.edges.n || handle.edges.s),
+            ).map((handle) => (
+              <div
+                key={handle.className}
+                aria-hidden={true}
+                data-picker-resize-handle=""
+                className={cn("absolute z-20 touch-none", handle.className)}
+                onPointerDown={(event) => startResize(handle.edges, event)}
+                onPointerMove={moveResize}
+                onPointerUp={endResize}
+                onPointerCancel={endResize}
+                onDoubleClick={resetSize}
+              />
+            ))
+          : null}
       </PopoverContent>
       {connectedSettings && pageActive
         ? renderConnectedSettings(connectedSettings.row, connectedSettings.view)
