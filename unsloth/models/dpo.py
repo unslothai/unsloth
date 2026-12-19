@@ -677,13 +677,15 @@ def unsloth_fused_orpo_concatenated_forward(
 
     if need_nll:
         chosen_nll = nll_mask[:len_chosen]
-        nll_loss = -(per_token_logps[:len_chosen] * chosen_nll).sum() / chosen_nll.sum()
+        nll_loss = -(per_token_logps[:len_chosen] * chosen_nll).sum() / chosen_nll.sum().clamp(
+            min = 1
+        )
     else:
         nll_loss = torch.tensor(0.0).to(trainer.accelerator.device)
 
     logps = (per_token_logps * logps_mask).sum(-1)
     if average_log_prob:
-        logps = logps / logps_mask.sum(-1)
+        logps = logps / logps_mask.sum(-1).clamp(min = 1)
     chosen_logps = logps[:len_chosen]
     rejected_logps = logps[len_chosen:]
 
