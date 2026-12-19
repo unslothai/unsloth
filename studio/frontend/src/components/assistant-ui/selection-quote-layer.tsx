@@ -424,6 +424,7 @@ export const SelectionQuoteLayer: FC<{
                   <Mark
                     key={quote.id}
                     outline={false}
+                    compact={true}
                     box={box}
                     number={index + 1}
                     label={

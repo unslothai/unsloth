@@ -10,7 +10,7 @@ import {
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type FC, useState } from "react";
+import { type FC, useLayoutEffect, useRef, useState } from "react";
 
 import { CARD_EDGE, CARD_SURFACE } from "@/components/assistant-ui/attachment";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
@@ -40,6 +40,22 @@ import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
 const LIST_PANEL = "w-[min(30rem,calc(100vw-32px))] gap-0 p-1.5";
+const CHIP =
+  "inline-flex h-9 w-full items-center gap-1.5 rounded-full px-3.5 text-left text-sm transition-colors";
+const CHIP_GAP = 8;
+// The more button, the row's gap before it, and the chip strip's end padding.
+const MORE_RESERVE = 36 + 2 + 8;
+
+const ChipFace: FC<{ text: string }> = ({ text }) => (
+  <>
+    <HugeiconsIcon
+      icon={Comment01Icon}
+      strokeWidth={1.75}
+      className="size-4 shrink-0 text-muted-foreground"
+    />
+    <span className="truncate">{quoteChipLabel(text)}</span>
+  </>
+);
 
 export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
   threadKey,
@@ -49,6 +65,40 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
     (s) => s.byThread[threadKey] ?? EMPTY_QUOTES,
   );
   const [listOpen, setListOpen] = useState(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState(quotes.length);
+  // Chips that do not fit fold into a "+N" button, measured from an invisible copy of the row.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the chips change.
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const measure = measureRef.current;
+    if (!row || !measure) {
+      return;
+    }
+    const fit = () => {
+      const style = getComputedStyle(row);
+      const room =
+        row.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight) -
+        MORE_RESERVE;
+      let used = 0;
+      let count = 0;
+      for (const chip of measure.children) {
+        used += (count ? CHIP_GAP : 0) + (chip as HTMLElement).offsetWidth;
+        if (used > room) {
+          break;
+        }
+        count += 1;
+      }
+      setShown(Math.max(1, count));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [quotes]);
   if (quotes.length === 0) {
     if (listOpen) {
       setListOpen(false);
@@ -60,20 +110,36 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
   return (
     <Popover open={listOpen} onOpenChange={setListOpen}>
       <PopoverAnchor asChild={true}>
-        <div className="aui-composer-quotes mb-[calc(0.5rem*var(--ui-space-scale,1))] flex w-full min-w-0 flex-row items-center gap-0.5 px-1.5 pb-1">
-          <div className="flex min-w-0 flex-row items-center gap-2 overflow-hidden pt-1 pr-1">
+        <div
+          ref={rowRef}
+          className="aui-composer-quotes relative mb-[calc(0.5rem*var(--ui-space-scale,1))] flex w-full min-w-0 flex-row items-center gap-0.5 px-1.5 pb-1"
+        >
+          <div
+            ref={measureRef}
+            aria-hidden={true}
+            className="pointer-events-none invisible absolute top-0 left-0 flex gap-2"
+          >
             {quotes.map((quote) => (
+              <span
+                key={quote.id}
+                className={cn(
+                  CHIP,
+                  "w-auto max-w-56 border border-transparent",
+                )}
+              >
+                <ChipFace text={quote.text} />
+              </span>
+            ))}
+          </div>
+          <div className="flex min-w-0 flex-row items-center gap-2 overflow-hidden pt-2 pr-2">
+            {quotes.slice(0, shown).map((quote) => (
               <div
                 key={quote.id}
                 className="group/quote-chip relative min-w-0 max-w-56 shrink-0"
               >
                 <button
                   type="button"
-                  className={cn(
-                    "inline-flex h-9 w-full items-center gap-1.5 rounded-full px-3.5 text-left text-sm transition-colors",
-                    CARD_EDGE,
-                    CARD_SURFACE,
-                  )}
+                  className={cn(CHIP, CARD_EDGE, CARD_SURFACE)}
                   title={
                     quote.comment
                       ? `${quote.text}\n\n${quote.comment}`
@@ -81,12 +147,7 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                   }
                   onClick={() => setListOpen(true)}
                 >
-                  <HugeiconsIcon
-                    icon={Comment01Icon}
-                    strokeWidth={1.75}
-                    className="size-4 shrink-0 text-muted-foreground"
-                  />
-                  <span className="truncate">{quoteChipLabel(quote.text)}</span>
+                  <ChipFace text={quote.text} />
                 </button>
                 <Button
                   type="button"
@@ -94,12 +155,12 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                   size="icon"
                   aria-label={t("chatComposer.quotes.remove")}
                   onClick={() => store().remove(threadKey, quote.id)}
-                  className="absolute -top-1 -right-1 size-4 min-h-0 min-w-0 rounded-full border-0 bg-background p-0 text-muted-foreground opacity-0 shadow-[0_1px_3px_rgba(0,0,0,0.18)] ring-1 ring-border transition-opacity hover:bg-background! hover:text-foreground focus-visible:opacity-100 group-hover/quote-chip:opacity-100 [@media(pointer:coarse)]:opacity-100"
+                  className="absolute -top-0.5 -right-0.5 size-3.5 min-h-0 min-w-0 rounded-full border-0 bg-background p-0 text-muted-foreground opacity-0 shadow-[0_1px_3px_rgba(0,0,0,0.18)] ring-1 ring-border transition-opacity hover:bg-background! hover:text-foreground focus-visible:opacity-100 group-hover/quote-chip:opacity-100 [@media(pointer:coarse)]:opacity-100"
                 >
                   <HugeiconsIcon
                     icon={Cancel01Icon}
                     strokeWidth={2.5}
-                    className="size-2.5"
+                    className="size-2"
                   />
                 </Button>
               </div>
@@ -113,13 +174,20 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                   variant="ghost"
                   size="icon"
                   aria-label={t("chatComposer.quotes.more")}
-                  className="size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:text-foreground"
+                  className={cn(
+                    "mt-2 aspect-square size-9 min-w-9 shrink-0 rounded-full p-0 text-muted-foreground hover:text-foreground aria-expanded:text-foreground",
+                    quotes.length > shown && "btn-fill text-sm tabular-nums",
+                  )}
                 >
-                  <HugeiconsIcon
-                    icon={MoreHorizontalIcon}
-                    strokeWidth={1.75}
-                    className="size-icon"
-                  />
+                  {quotes.length > shown ? (
+                    `+${quotes.length - shown}`
+                  ) : (
+                    <HugeiconsIcon
+                      icon={MoreHorizontalIcon}
+                      strokeWidth={1.75}
+                      className="size-icon"
+                    />
+                  )}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent

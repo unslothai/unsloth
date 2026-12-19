@@ -23,6 +23,7 @@ export function Mark({
   number,
   onOpen,
   outline = true,
+  compact = false,
 }: {
   box: Box;
   label: string;
@@ -30,6 +31,8 @@ export function Mark({
   onOpen?: () => void;
   /** Off: only the numbered bubble, at the box's top right. */
   outline?: boolean;
+  /** A smaller bubble, for marks over chat text. */
+  compact?: boolean;
 }) {
   return (
     <>
@@ -46,8 +49,15 @@ export function Mark({
         title={label}
         onClick={onOpen}
         disabled={!onOpen}
-        className="pointer-events-auto absolute flex size-8 animate-in cursor-pointer items-center justify-center rounded-full rounded-bl-[4px] bg-primary text-ui-13 font-semibold tabular-nums text-primary-foreground shadow-md ring-2 ring-background transition-transform fade-in-0 zoom-in-50 duration-150 hover:scale-110 disabled:cursor-default"
-        style={{ left: box.left + box.width - 14, top: box.top - 18 }}
+        className={cn(
+          "pointer-events-auto absolute flex animate-in cursor-pointer items-center justify-center rounded-full rounded-bl-[4px] bg-primary font-semibold tabular-nums text-primary-foreground shadow-md ring-2 ring-background transition-transform fade-in-0 zoom-in-50 duration-150 hover:scale-110 disabled:cursor-default",
+          compact ? "size-6 text-[11px]" : "size-8 text-ui-13",
+        )}
+        style={
+          compact
+            ? { left: box.left + box.width - 10, top: box.top - 14 }
+            : { left: box.left + box.width - 14, top: box.top - 18 }
+        }
       >
         {number}
       </button>
