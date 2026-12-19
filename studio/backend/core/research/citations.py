@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import reference
 from markdown_it.rules_inline.backticks import backtick
+from markdown_it.rules_inline.link import link
 
 from core.research.redaction import _escape_link_destination
 
@@ -33,6 +36,10 @@ _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
 # \x00 stops a URL glued to masked code from swallowing its placeholder.
 # Any case: a browser reads `HTTPS://` as https too.
 _RAW_URL = re.compile(r"https?://[^\s<>\x00]+", re.IGNORECASE)
+_HTTP_SCHEME = re.compile(r"^https?://", re.IGNORECASE)
+_LINE_BREAK = re.compile(r"\r\n?|\n")
+_LIST_MARKER_END = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])[ \t]+$")
+_REFERENCE_DEFINITION_MARKER = "\x00research-reference-definition\x00"
 # A kind missing from the restore pattern leaks a raw sentinel; [0-9] avoids other digits.
 _PLACEHOLDER_KINDS = ("research-code", "research-citation")
 _PLACEHOLDER = re.compile(rf"\x00(?:{'|'.join(_PLACEHOLDER_KINDS)})-[0-9]+\x00")
@@ -79,7 +86,7 @@ def _record_code_span(state, silent: bool) -> bool:
         matched
         and not silent
         # Block's own source only: the image rule re-enters with alt text.
-        and state.src is state.env.get("code_source")
+        and state.src is state.env.get("span_source")
         and len(state.tokens) > count
         and state.tokens[-1].type == "code_inline"
     ):
@@ -87,9 +94,37 @@ def _record_code_span(state, silent: bool) -> bool:
     return matched
 
 
+def _record_reference_link(state, silent: bool) -> bool:
+    if silent or not state.env.get("web_references"):
+        return link(state, silent)
+    start = state.pos
+    first_token = len(state.tokens) + bool(state.pending)
+    matched = link(state, silent)
+    if matched and state.src is state.env.get("span_source"):
+        token = state.tokens[first_token]
+        label = token.meta.get("label")
+        if label in state.env["web_references"]:
+            label_end = state.md.helpers.parseLinkLabel(state, start, True)
+            state.env["reference_spans"].append(
+                (start, label_end, state.pos, token.attrGet("href"))
+            )
+    return matched
+
+
+def _record_reference_definition(state, start_line: int, end_line: int, silent: bool) -> bool:
+    matched = reference(state, start_line, end_line, silent)
+    if matched and not silent:
+        start = state.bMarks[start_line] + state.tShift[start_line]
+        line_start = state.src.rfind("\n", 0, start) + 1
+        state.env["reference_prefix_lengths"][start_line] = start - line_start
+    return matched
+
+
 # Tables enabled to match the renderer, else backticks pair across cells.
-_CODE_MARKDOWN = MarkdownIt("commonmark").enable("table").disable("inline")
+_CODE_MARKDOWN = MarkdownIt("commonmark", {"store_labels": True}).enable("table").disable("inline")
+_CODE_MARKDOWN.block.ruler.at("reference", _record_reference_definition)
 _CODE_MARKDOWN.inline.ruler.at("backticks", _record_code_span)
+_CODE_MARKDOWN.inline.ruler.at("link", _record_reference_link)
 
 
 def _footnote_content_lines(lines: list[str]) -> set[int]:
@@ -110,21 +145,95 @@ def _footnote_content_lines(lines: list[str]) -> set[int]:
     return covered
 
 
-def _mask_code(text: str, placeholders: dict[str, str]) -> str:
+def _mask_code(
+    text: str,
+    placeholders: dict[str, str],
+    *,
+    cite_reference: Callable[[str], str | None] | None = None,
+) -> str:
     # Do this first: CommonMark maps NUL to U+FFFD, so a report cannot spell a token; offsets unchanged.
     text = text.replace("\x00", "\ufffd")
-    offsets = [0, *(match.end() for match in re.finditer(r"\r\n?|\n", text))]
+    offsets = [0, *(match.end() for match in _LINE_BREAK.finditer(text))]
     if offsets[-1] != len(text):
         offsets.append(len(text))
     lines = [text[offsets[number] : offsets[number + 1]] for number in range(len(offsets) - 1)]
     footnote_content = _footnote_content_lines(lines)
     spans = []
+    block_env = {"reference_prefix_lengths": {}}
+    tokens = _CODE_MARKDOWN.parse(text, block_env)
+    references = block_env.get("references", {})
+    web_references = {
+        label
+        for label, ref in references.items()
+        if cite_reference is not None
+        and not label.startswith("^")
+        and _HTTP_SCHEME.match(ref["href"])
+    }
+    inline_references = (
+        {label: ref for label, ref in references.items() if not label.startswith("^")}
+        if web_references
+        else {}
+    )
+    # The table parser removes the backslash from escaped pipes before parsing a cell.
+    table_references = {label.replace("|", r"\|"): ref for label, ref in inline_references.items()}
+    table_web_references = {label.replace("|", r"\|") for label in web_references}
+    # Consume definitions after resolving their uses, including duplicates and definitions in Sources.
+    definitions = [references[label] for label in web_references]
+    definitions.extend(
+        ref for ref in block_env.get("duplicate_refs", ()) if ref["label"] in web_references
+    )
+    for ref in definitions:
+        first_line, after_definition = ref["map"]
+        line_start = offsets[first_line]
+        start = line_start + block_env["reference_prefix_lengths"][first_line]
+        prefix = text[line_start:start]
+        end = start + len(text[start : offsets[after_definition]].rstrip("\r\n"))
+        replacement = _REFERENCE_DEFINITION_MARKER
+        if _LIST_MARKER_END.search(prefix):
+            # An empty list marker cannot interrupt a paragraph. Keep an invisible block in the item.
+            replacement = "<!-- -->" + replacement
+        spans.append((start, end, replacement))
 
-    def record_inline(start: int, end: int) -> None:
+    def record_inline(
+        start: int,
+        end: int,
+        *,
+        content: str = "",
+        in_cell: bool = False,
+    ) -> None:
         source = text[start:end]
-        env = {"code_source": source, "code_spans": []}
+        if web_references and "\n" in content:
+            # Block quote/list prefixes are absent from the parsed content. Blank those prefixes
+            # before matching a multiline reference so the recorded offsets still index the report.
+            line_starts = (match.end() for match in _LINE_BREAK.finditer(source))
+            pieces = []
+            cursor = 0
+            for line_start, original, line in zip(
+                line_starts, _LINE_BREAK.split(source)[1:], content.split("\n")[1:]
+            ):
+                prefix_length = original.find(line)
+                if prefix_length > 0:
+                    pieces.extend((source[cursor:line_start], " " * prefix_length))
+                    cursor = line_start + prefix_length
+            pieces.append(source[cursor:])
+            source = "".join(pieces)
+        env = {
+            "span_source": source,
+            "code_spans": [],
+            "references": table_references if in_cell else inline_references,
+            "web_references": table_web_references if in_cell else web_references,
+            "reference_spans": [],
+        }
         _CODE_MARKDOWN.inline.parse(source, _CODE_MARKDOWN, env, [])
-        spans.extend((start + first, start + last) for first, last in env["code_spans"])
+        spans.extend((start + first, start + last, None) for first, last in env["code_spans"])
+        if cite_reference is not None:
+            for first, label_end, last, url in env["reference_spans"]:
+                if citation := cite_reference(url):
+                    spans.append((start + first, start + last, citation))
+                else:
+                    # Keep the visible label in the normal validation pass, including any code in it.
+                    spans.append((start + first, start + first + 1, ""))
+                    spans.append((start + label_end, start + last, ""))
 
     def record_row(start: int, end: int) -> None:
         """Cuts at unescaped pipes, as the renderer splits rows, so a code span stays inside one cell."""
@@ -136,12 +245,12 @@ def _mask_code(text: str, placeholders: dict[str, str]) -> str:
             elif text[index] == "\\":
                 escaped = True
             elif text[index] == "|":
-                record_inline(cell, index)
+                record_inline(cell, index, in_cell = True)
                 cell = index + 1
-        record_inline(cell, end)
+        record_inline(cell, end, in_cell = True)
 
     in_table = False
-    for token in _CODE_MARKDOWN.parse(text):
+    for token in tokens:
         if token.type == "table_open":
             in_table = True
         elif token.type == "table_close":
@@ -157,18 +266,21 @@ def _mask_code(text: str, placeholders: dict[str, str]) -> str:
         if token.type in {"fence", "code_block"}:
             # Keep the following heading on its own line while the block is masked.
             end = start + len(text[start:end].rstrip("\r\n"))
-            spans.append((start, end))
+            spans.append((start, end, None))
         elif token.type == "tr_open":
             record_row(start, end)
         elif token.type == "inline" and not in_table:
-            record_inline(start, end)
+            record_inline(start, end, content = token.content)
     pieces = []
     cursor = 0
-    for start, end in sorted(spans):
+    for start, end, replacement in sorted(spans, key = lambda span: (span[0], -span[1])):
+        if start < cursor:
+            continue
         pieces.append(text[cursor:start])
-        token = _placeholder("research-code", len(placeholders))
-        placeholders[token] = text[start:end]
-        pieces.append(token)
+        if replacement is None:
+            replacement = _placeholder("research-code", len(placeholders))
+            placeholders[replacement] = text[start:end]
+        pieces.append(replacement)
         cursor = end
     pieces.append(text[cursor:])
     return "".join(pieces)
@@ -197,7 +309,11 @@ def _is_source_list(body: str) -> bool:
         if not text or _HEADING.fullmatch(line):
             continue
         entry = _SOURCE_ENTRY_PREFIX.sub("", text).removeprefix("**").removesuffix("**")
-        if not (_SOURCE_LINK.fullmatch(entry) or _DOCUMENT_CITATION.fullmatch(entry)):
+        if not (
+            text.endswith(_REFERENCE_DEFINITION_MARKER)
+            or _SOURCE_LINK.fullmatch(entry)
+            or _DOCUMENT_CITATION.fullmatch(entry)
+        ):
             return False
         has_reference = True
     return has_reference
@@ -231,17 +347,15 @@ def _strip_source_lists(report: str) -> str:
     return "".join(pieces)
 
 
-def _validate_masked_sources(report: str, sources: list[dict], placeholders: dict[str, str]) -> str:
+def _validate_web_sources(report: str, sources: list[dict], placeholders: dict[str, str]) -> str:
     source_by_url = {
         str(source.get("url") or ""): source for source in sources if source.get("url")
     }
     source_urls = list(source_by_url)
 
-    report = _strip_source_lists(report)
-
     def catalog_url(url: str) -> str | None:
         # The scheme is case-insensitive; the catalog spells it in lower case.
-        lowered = re.sub(r"^https?://", lambda m: m.group(0).lower(), url, flags = re.IGNORECASE)
+        lowered = _HTTP_SCHEME.sub(lambda m: m.group(0).lower(), url)
         return url if url in source_by_url else lowered if lowered in source_by_url else None
 
     def citation(url: str) -> str | None:
@@ -253,6 +367,18 @@ def _validate_masked_sources(report: str, sources: list[dict], placeholders: dic
         token = _placeholder("research-citation", len(placeholders))
         placeholders[token] = f"[{title}]({_escape_link_destination(url)})"
         return token
+
+    def reference_key(url: str) -> str:
+        lowered = _HTTP_SCHEME.sub(lambda m: m.group(0).lower(), url)
+        return _CODE_MARKDOWN.normalizeLink(lowered)
+
+    reference_urls: dict[str, str] = {}
+    for url in source_urls:
+        reference_urls.setdefault(reference_key(url), url)
+
+    def cite_reference(url: str) -> str | None:
+        # MarkdownIt normalizes the parsed destination. Emit the catalog spelling on a match.
+        return citation(catalog_url(url) or reference_urls.get(reference_key(url), url))
 
     def replace_markdown_links(text: str) -> str:
         pieces = []
@@ -336,6 +462,8 @@ def _validate_masked_sources(report: str, sources: list[dict], placeholders: dic
         # Keep the trimmed tail so dropping the URL cannot unbalance the prose.
         return raw[len(core) :]
 
+    report = _strip_source_lists(_mask_code(report, placeholders, cite_reference = cite_reference))
+    report = report.replace(_REFERENCE_DEFINITION_MARKER, "")
     validated = replace_markdown_links(report)
     validated = _AUTOLINK.sub(replace_autolink, validated)
     validated = _NUMBERED_CITATION.sub(replace_number, validated)
@@ -346,7 +474,7 @@ def _validate_masked_sources(report: str, sources: list[dict], placeholders: dic
 def _validate_report_sources(report: str, sources: list[dict]) -> str:
     """canonicalize citations and remove model-authored source lists."""
     placeholders: dict[str, str] = {}
-    validated = _validate_masked_sources(_mask_code(report, placeholders), sources, placeholders)
+    validated = _validate_web_sources(report, sources, placeholders)
     return _restore_placeholders(validated, placeholders)
 
 
@@ -401,6 +529,6 @@ def _validate_report_document_sources(report: str, sources: list[dict]) -> str:
 def _validate_report(report: str, sources: list[dict], document_sources: list[dict]) -> str:
     # Mask once: removing a URL-only line may split a paragraph and turn an indented citation into code.
     placeholders: dict[str, str] = {}
-    validated = _validate_masked_sources(_mask_code(report, placeholders), sources, placeholders)
+    validated = _validate_web_sources(report, sources, placeholders)
     validated = _validate_masked_document_sources(validated, document_sources, placeholders)
     return _restore_placeholders(validated, placeholders)
