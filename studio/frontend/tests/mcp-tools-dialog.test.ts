@@ -167,6 +167,7 @@ test("each tool shows the icon its feature already has in the app", () => {
     start_training: "TestTubeOutlineIcon",
     list_media: "LibrariesIcon",
     voices: "MicIcon",
+    cancel: "StopIcon",
   };
   for (const [name, icon] of Object.entries(icons)) {
     assert.match(TOOLS, new RegExp(`\\n  ${name}: ${icon},`), name);

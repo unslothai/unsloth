@@ -24,6 +24,7 @@ import {
   Settings01Icon,
   TestTubeOutlineIcon,
 } from "@/lib/hugeicons-derived";
+import { StopIcon } from "@/lib/media-control-icons";
 import { MicIcon } from "@/lib/mic-icon";
 import { PlayIcon } from "@/lib/play-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -42,7 +43,6 @@ import {
   McpServerIcon,
   RemoveCircleIcon,
   SpeechToTextIcon,
-  StopIcon,
   Task01Icon,
   TaskDone01Icon,
 } from "@hugeicons/core-free-icons";
@@ -127,10 +127,10 @@ function GroupToggle({
         )
       }
       className={cn(
-        "group/toggle flex shrink-0 cursor-pointer items-center gap-2 rounded-full pe-3 text-start outline-none transition-colors duration-150 focus-visible:ring-3 focus-visible:ring-ring/40 motion-reduce:transition-none",
+        "group/toggle flex shrink-0 cursor-pointer items-center gap-2 rounded-full ps-3.5 pe-2.5 text-start outline-none transition-colors duration-150 focus-visible:ring-3 focus-visible:ring-ring/40 motion-reduce:transition-none",
         prominent
-          ? "min-h-11 gap-2.5 bg-wash-4 ps-4 hover:bg-wash-6"
-          : "min-h-8 ps-3 hover:bg-wash-4",
+          ? "min-h-11 gap-2.5 bg-wash-4 ps-5 pe-5 hover:bg-wash-6"
+          : "min-h-8 hover:bg-wash-4",
       )}
     >
       <span
@@ -325,7 +325,7 @@ export function McpToolsDialog({
               </section>
           ))}
           {footnote ? (
-            <p className="px-3 text-xs leading-snug text-muted-foreground">
+            <p className="px-3.5 text-xs leading-snug text-muted-foreground">
               {footnote}
             </p>
           ) : null}
