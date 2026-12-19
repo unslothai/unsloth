@@ -3621,6 +3621,9 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
 
 
+_STREAM_JSON_ARRAY = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_ARRAY", "1").strip() != "0"
+
+
 def _top_level_bare_json_name(probe: str) -> Optional[str]:
     """Top-level name of a bare-JSON object, skipping nested ones; truncated tail yields the name so far."""
     if not probe.startswith("{"):
@@ -3688,6 +3691,11 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
                 return name_value or function_value
             i = end + 1
         elif i < n and probe[i] == "[":
+            # The final answer can contain a growing array of records with nested "name" keys.
+            # This scanner counts only square brackets. With no possible close its result is
+            # already known, including the name or alias found before the unfinished field.
+            if _STREAM_JSON_ARRAY and probe.find("]", i + 1) < 0:
+                return name_value or function_value
             end = _balanced_bracket_end(probe, i)
             if end is None:
                 return name_value or function_value
