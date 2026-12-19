@@ -463,7 +463,15 @@ def _telegram_tools(api, read, write):
         return {"sent": True, **_pick(sent, "message_id date message_thread_id")}
 
 
-def fit_page(tool_name, arguments, result, fallback, fit):
+def fit_page(
+    tool_name,
+    arguments,
+    result,
+    fallback,
+    fit,
+    *,
+    oauth_session = None,
+):
     """Fit a complete native page, accounting for JSON escaping and the actual chat budget."""
     if tool_name not in ("read_file", "search_files", "list_files", "list_active_threads"):
         return fallback
@@ -479,11 +487,22 @@ def fit_page(tool_name, arguments, result, fallback, fit):
         key = "threads"
     else:
         key = "files"
+    if tool_name == "list_files" and "folder_totals" in data:
+        # Optional metadata must never crowd the last entry out of a tight context.
+        totals = data.pop("folder_totals")
+        compact = json.dumps(data, ensure_ascii = False, separators = (",", ":"))
+        if fit(compact) == compact:
+            return compact
+        data["folder_totals"] = totals
     rows = data.get(key)
     if not isinstance(rows, str if key == "text" else list):
         return fallback
     # A partial provider page must be resumed before passing on its cursor.
-    lo, hi = 1, len(rows) - 1
+    if key == "files":
+        from . import mcp_dropbox_pages
+        cursor = mcp_dropbox_pages.new_cursor()
+    # Files may all go out: the remainder then holds only Dropbox's own cursor.
+    lo, hi = 1, len(rows) - (key != "files")
     best = None
     while lo <= hi:
         count = (lo + hi) // 2
@@ -493,13 +512,28 @@ def fit_page(tool_name, arguments, result, fallback, fit):
         elif key == "threads":
             page["next_after"] = rows[count - 1]["id"]
         else:
-            page["next_page_offset"] = int(arguments.get("page_offset") or 0) + count
+            page["cursor"] = cursor
         encoded = json.dumps(page, ensure_ascii = False, separators = (",", ":"))
         if fit(encoded) == encoded:
             best = encoded
+            consumed = count
             lo = count + 1
         else:
             hi = count - 1
+    if best and key == "files":
+        # A fresh listing or search may be reordered, even for the same provider cursor.
+        # Release Dropbox's own cursor only after the remaining entries are delivered.
+        if tool_name == "list_files" and not arguments.get("cursor") and not data.get("cursor"):
+            tags = [row.get(".tag") for row in rows]
+            if all(tag in ("file", "folder") for tag in tags):
+                data["folder_totals"] = {
+                    "items": len(tags),
+                    "files": tags.count("file"),
+                    "folders": tags.count("folder"),
+                }
+        data["files"] = rows[consumed:]
+        if not mcp_dropbox_pages.remember(cursor, oauth_session, tool_name, data):
+            return fit("Error: Cannot retain the remaining Dropbox results. Retry with more space.")
     return best or fit("Error: Not enough context for one complete result. Free space and retry.")
 
 
@@ -507,19 +541,27 @@ def _dropbox_tools(api, read):
     def item(row):
         return _pick(row, ".tag id name path_display size server_modified")
 
+    def page(result, rows):
+        return {
+            "files": [item(row) for row in rows],
+            "cursor": result.get("cursor") if result.get("has_more") else None,
+        }
+
     @read
     async def list_files(path: str = "", cursor: str = ""):
         """Browse a Dropbox folder, starting at root. Pass the returned cursor for the next page."""
         if cursor:
+            from . import mcp_dropbox_pages
+
+            saved = mcp_dropbox_pages.resume(cursor, api.oauth.get("oauth_session"), "list_files")
+            if saved is not None:
+                return saved
             result = await api.request("/files/list_folder/continue", body = {"cursor": cursor})
         else:
             result = await api.request(
                 "/files/list_folder", body = {"path": path.rstrip("/"), "limit": 50}
             )
-        return {
-            "files": [item(r) for r in result["entries"]],
-            "cursor": result["cursor"] if result["has_more"] else None,
-        }
+        return page(result, result["entries"])
 
     @read
     async def search_files(
@@ -527,17 +569,19 @@ def _dropbox_tools(api, read):
         limit: int = 20,
         cursor: str = "",
     ):
-        """Search Dropbox for files by keyword. Use the result path to read a file."""
+        """Search Dropbox by keyword. Repeat the query with the returned cursor for more files."""
         if cursor:
+            from . import mcp_dropbox_pages
+
+            saved = mcp_dropbox_pages.resume(cursor, api.oauth.get("oauth_session"), "search_files")
+            if saved is not None:
+                return saved
             result = await api.request("/files/search/continue_v2", body = {"cursor": cursor})
         else:
             result = await api.request(
                 "/files/search_v2", body = {"query": query, "options": {"max_results": _limit(limit)}}
             )
-        return {
-            "files": [item(m["metadata"]["metadata"]) for m in result["matches"]],
-            "cursor": result.get("cursor") if result.get("has_more") else None,
-        }
+        return page(result, (m["metadata"]["metadata"] for m in result["matches"]))
 
     @read
     async def read_file(path: str, offset: int = 0):

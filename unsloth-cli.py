@@ -50,7 +50,15 @@ def _prepare_device_map(is_mlx):
     if is_mlx:
         return None, False
 
+    import unsloth
+
+    if getattr(unsloth, "_IS_CPU_BACKEND", False):
+        # Importing unsloth.models normally loads Triton kernels.
+        from unsloth._cpu_init import _import_without_triton
+        return _import_without_triton("models.loader_utils").prepare_device_map()
+
     from unsloth.models.loader_utils import prepare_device_map
+
     return prepare_device_map()
 
 
