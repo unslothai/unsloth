@@ -79,6 +79,7 @@ import {
 } from "./api/mcp-servers-api";
 import type { EditorMcpId } from "./api/mcp-servers-api";
 import { BlenderMcpSetup } from "./blender-mcp-setup";
+import { EditorLogo } from "./editor-preview/editor-logo";
 import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
 import { EDITOR_MCP } from "./editor-mcp-catalog";
 import { EditorMcpSetup } from "./editor-mcp-setup";
@@ -419,6 +420,7 @@ export function useMcpMenu({
         }}
         className={enabled ? "relative text-primary font-medium" : "relative"}
       >
+        <EditorLogo editor={id} />
         <span className="truncate">{EDITOR_MCP[id].name}</span>
         {enabled ? (
           <HugeiconsIcon
@@ -647,6 +649,7 @@ export function useMcpMenu({
       }}
       className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
     >
+      <EditorLogo editor="blender" />
       <span className="truncate">Blender</span>
       {blenderEnabled ? <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
@@ -803,7 +806,10 @@ export function useMcpMenu({
           showCloseButton={!blenderBusy}
         >
           <DialogHeader>
-            <DialogTitle>Blender MCP</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <EditorLogo editor="blender" className="size-5" />
+              Blender MCP
+            </DialogTitle>
             <DialogDescription>
               Let the model control Blender through MCP.
             </DialogDescription>
@@ -831,7 +837,10 @@ export function useMcpMenu({
           showCloseButton={!editorBusy}
         >
           <DialogHeader>
-            <DialogTitle>{EDITOR_MCP[editorShown].name} MCP</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <EditorLogo editor={editorShown} className="size-5" />
+              {EDITOR_MCP[editorShown].name} MCP
+            </DialogTitle>
             <DialogDescription>
               Let the model control {EDITOR_MCP[editorShown].name} through MCP.
             </DialogDescription>
