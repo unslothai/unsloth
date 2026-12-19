@@ -16,35 +16,39 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
-import { AiSpeechIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { FolderExportIcon } from "@/lib/folder-icons";
+import {
+  AiSpeechIcon,
+  FileSearchIcon,
+  MessageCircleIcon,
+  Settings01Icon,
+  TestTubeOutlineIcon,
+} from "@/lib/hugeicons-derived";
+import { MicIcon } from "@/lib/mic-icon";
+import { PlayIcon } from "@/lib/play-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
-  AiBrain01Icon,
-  Album02Icon,
-  Cancel01Icon,
+  ActivityIcon,
+  AiMagicIcon,
   ChartLineData01Icon,
-  CheckmarkSquare02Icon,
   ChefHatIcon,
-  DashboardSpeed01Icon,
-  Database01Icon,
+  Database02Icon,
   Download01Icon,
   FlimSlateIcon,
   HeadphonesIcon,
-  Image03Icon,
-  LayersIcon,
+  ImageIcon,
+  LibrariesIcon,
   McpServerIcon,
-  Message01Icon,
-  Mic01Icon,
-  PackageIcon,
-  PlayCircleIcon,
-  SlidersHorizontalIcon,
+  RemoveCircleIcon,
   SpeechToTextIcon,
   StopIcon,
+  Task01Icon,
   TaskDone01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
+  type ComponentType,
   type ReactElement,
   useEffect,
   useState,
@@ -56,34 +60,43 @@ import {
   mcpToolLabelKey,
 } from "./mcp-tool-labels";
 
-const TOOL_ICONS: Readonly<Record<string, IconSvgElement>> = {
-  studio_status: DashboardSpeed01Icon,
-  list_models: AiBrain01Icon,
-  load_model: PlayCircleIcon,
-  unload_model: StopIcon,
-  plan_load: SlidersHorizontalIcon,
+type ToolIcon = IconSvgElement | ComponentType<{ className?: string; strokeWidth?: number }>;
+
+// The icon each feature already has elsewhere in the app (sidebar, composer, settings).
+const TOOL_ICONS: Readonly<Record<string, ToolIcon>> = {
+  studio_status: ActivityIcon,
+  list_models: AiMagicIcon,
+  load_model: PlayIcon,
+  unload_model: RemoveCircleIcon,
+  plan_load: Settings01Icon,
   download_model: Download01Icon,
-  chat: Message01Icon,
-  embed: LayersIcon,
-  system_one: CheckmarkSquare02Icon,
-  generate_image: Image03Icon,
+  chat: MessageCircleIcon,
+  embed: FileSearchIcon,
+  system_one: TaskDone01Icon,
+  generate_image: ImageIcon,
   generate_audio: AiSpeechIcon,
   transcribe: SpeechToTextIcon,
   analyze_audio: HeadphonesIcon,
   generate_video: FlimSlateIcon,
   run_recipe: ChefHatIcon,
-  get_job: TaskDone01Icon,
-  datasets: Database01Icon,
+  get_job: Task01Icon,
+  datasets: Database02Icon,
   start_training: TestTubeOutlineIcon,
   list_training_runs: ChartLineData01Icon,
-  export_model: PackageIcon,
-  list_media: Album02Icon,
-  voices: Mic01Icon,
-  cancel: Cancel01Icon,
+  export_model: FolderExportIcon,
+  list_media: LibrariesIcon,
+  voices: MicIcon,
+  cancel: StopIcon,
 };
 
-function toolIcon(name: string): IconSvgElement {
-  return Object.hasOwn(TOOL_ICONS, name) ? TOOL_ICONS[name] : McpServerIcon;
+function ToolGlyph({ name }: { name: string }): ReactElement {
+  const icon = Object.hasOwn(TOOL_ICONS, name) ? TOOL_ICONS[name] : McpServerIcon;
+  if (Array.isArray(icon)) {
+    return <HugeiconsIcon icon={icon} strokeWidth={1.75} />;
+  }
+  // Lucide-style components (PlayIcon) are forwardRef objects, not functions.
+  const Icon = icon as ComponentType<{ className?: string; strokeWidth?: number }>;
+  return <Icon strokeWidth={1.75} />;
 }
 
 /** One row for many tools: the whole row is the button, and its right side says what a click does. */
@@ -169,7 +182,7 @@ function ToolChip({
       )}
     >
       <span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-4">
-        <HugeiconsIcon icon={toolIcon(tool.name)} strokeWidth={1.75} />
+        <ToolGlyph name={tool.name} />
       </span>
       <span
         className={cn(

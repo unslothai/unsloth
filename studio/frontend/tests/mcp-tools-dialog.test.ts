@@ -155,6 +155,25 @@ test("each tool is a checkbox pill with its own icon", () => {
   }
 });
 
+test("each tool shows the icon its feature already has in the app", () => {
+  const icons: Record<string, string> = {
+    studio_status: "ActivityIcon",
+    list_models: "AiMagicIcon",
+    chat: "MessageCircleIcon",
+    generate_image: "ImageIcon",
+    generate_audio: "AiSpeechIcon",
+    generate_video: "FlimSlateIcon",
+    run_recipe: "ChefHatIcon",
+    start_training: "TestTubeOutlineIcon",
+    list_media: "LibrariesIcon",
+    voices: "MicIcon",
+  };
+  for (const [name, icon] of Object.entries(icons)) {
+    assert.match(TOOLS, new RegExp(`\\n  ${name}: ${icon},`), name);
+  }
+  assert.match(TOOLS, /<ToolGlyph name=\{tool\.name\} \/>/);
+});
+
 test("saves flip at once, a late reply never undoes a newer change, and a rejected one resyncs", () => {
   const save = SECTION.slice(
     SECTION.indexOf("const saveTools = async"),
