@@ -166,7 +166,6 @@ PROFILES = {
         "vram_used_mib": 512,
         "env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"},
     },
-    # #24171: 28,200 MiB free is where unchunked pricing reproduces the reported 77,056-token ceiling.
     "i24171": {
         "card": "Intel(R) Arc(TM) Pro B70 Graphics",
         "ctx": 180224,
