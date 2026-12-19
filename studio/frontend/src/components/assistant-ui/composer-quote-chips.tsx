@@ -62,8 +62,8 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
   return (
     <Popover open={listOpen} onOpenChange={setListOpen}>
       <PopoverAnchor asChild={true}>
-        <div className="aui-composer-quotes mb-[calc(0.5rem*var(--ui-space-scale,1))] flex w-full min-w-0 flex-row items-center gap-2 px-1.5 pb-1">
-          <div className="flex min-w-0 flex-1 flex-row items-center gap-2 overflow-hidden pt-1.5 pr-1.5">
+        <div className="aui-composer-quotes mb-[calc(0.5rem*var(--ui-space-scale,1))] flex w-full min-w-0 flex-row items-center gap-0.5 px-1.5 pb-1">
+          <div className="flex min-w-0 flex-row items-center gap-2 overflow-hidden pt-1.5 pr-1.5">
             {/* Padded so the overflow clip leaves room for each chip's corner remove button. */}
             {quotes.map((quote) => (
               <div
@@ -109,7 +109,8 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
               </div>
             ))}
           </div>
-          {quotes.length > 1 ? (
+          {/* Right after the last chip, not pinned to the composer edge. */}
+          {quotes.length > 0 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild={true}>
                 <Button
@@ -117,7 +118,7 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                   variant="ghost"
                   size="icon"
                   aria-label={t("chatComposer.quotes.more")}
-                  className="btn-fill size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                  className="mt-1.5 size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:text-foreground"
                 >
                   <HugeiconsIcon
                     icon={MoreHorizontalIcon}

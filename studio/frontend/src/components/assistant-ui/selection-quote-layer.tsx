@@ -236,9 +236,10 @@ export const SelectionQuoteLayer: FC<{
     },
     [editingId],
   );
-  useEffect(() => {
+  // In the commit that mounts the form, so the first keystroke after Add to chat lands in it.
+  useLayoutEffect(() => {
     if (editingId) {
-      requestAnimationFrame(() => inputRef.current?.focus());
+      inputRef.current?.focus();
     }
   }, [editingId]);
 
@@ -411,7 +412,7 @@ export const SelectionQuoteLayer: FC<{
     }
     const store = useSelectionQuotes.getState();
     const id = store.add(threadKey, picked.text, picked.range);
-    store.openEditor({ threadKey, id, fresh: true });
+    store.openEditor({ threadKey, id });
     document.getSelection()?.removeAllRanges();
     setPicked(null);
   }, [picked, threadKey]);

@@ -7,8 +7,7 @@ import type { QuoteParts } from "./quote-prompt";
 
 export type SelectionQuote = QuoteParts & { id: string };
 
-// fresh: opened by Add to chat, so the comment bar shows instead of the edit card.
-type QuoteEditor = { threadKey: string; id: string; fresh?: boolean };
+type QuoteEditor = { threadKey: string; id: string };
 
 type SelectionQuotesState = {
   // Keyed by the thread list item id, which stays put when a new chat is first saved.
