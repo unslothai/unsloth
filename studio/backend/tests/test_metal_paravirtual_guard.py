@@ -1810,8 +1810,6 @@ def test_a_gemma_mtp_cache_drop_keeps_the_auto_ask():
 
 
 def test_a_disk_spill_drop_keeps_the_auto_ask():
-    """Auto's own "off" for a MoE that pages from disk restores Auto and records why, so an
-    Auto /load does not relaunch; the drafter kind is the one the reuse check compares by."""
     for canon, kind in (("auto", "mtp"), ("dspark", "dspark"), ("dflash", "dflash")):
         backend = llama_cpp.LlamaCppBackend()
         assert (
