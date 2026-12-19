@@ -931,6 +931,24 @@ def test_staged_checkpoint_copies_tokenizer_subfolders_and_resolves_a_relative_s
         save_mod._drop_staged_checkpoint(staged)
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "symlinked Hub cache layout")
+def test_staged_hub_snapshot_links_the_blob_not_its_relative_symlink(tmp_path):
+    repo = tmp_path / "hub" / "models--org--m"
+    (repo / "blobs").mkdir(parents = True)
+    (repo / "blobs" / "abc").write_bytes(b"WEIGHTS")
+    snapshot = repo / "snapshots" / "rev"
+    snapshot.mkdir(parents = True)
+    os.symlink("../../blobs/abc", snapshot / "model.safetensors")
+
+    staged = save_mod._stage_reused_checkpoint(
+        str(snapshot), str(tmp_path / "a" / "b" / "out_gguf")
+    )
+    try:
+        assert open(os.path.join(staged, "model.safetensors"), "rb").read() == b"WEIGHTS"
+    finally:
+        save_mod._drop_staged_checkpoint(staged)
+
+
 @pytest.mark.parametrize("links", ["hard", "symbolic", "none"])
 def test_preflight_prices_a_staged_copy_only_when_nothing_can_link(monkeypatch, tmp_path, links):
     checkpoint = tmp_path / "checkpoint"

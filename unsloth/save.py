@@ -4867,7 +4867,7 @@ def _staged_checkpoint_copy_bytes(
         try:
             for link in (os.link, os.symlink):
                 try:
-                    link(linked[0][0], os.path.join(scratch, link.__name__))
+                    link(os.path.realpath(linked[0][0]), os.path.join(scratch, link.__name__))
                     return 0
                 except OSError:
                     continue
@@ -4901,9 +4901,11 @@ def _stage_reused_checkpoint(source, gguf_directory):
                 os.mkdir(dst)
                 _stage(src, dst)
             elif _gguf_stage_links(name, os.path.getsize(src)):
+                # Linux os.link hard-links a symlink itself, and a Hub snapshot's relative one breaks once moved.
+                target = os.path.realpath(src)
                 for link in (os.link, os.symlink):
                     try:
-                        link(src, dst)
+                        link(target, dst)
                         break
                     except OSError:
                         continue
