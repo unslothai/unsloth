@@ -267,3 +267,12 @@ test("painting in software halves the holiday clock; with a GPU it stays at 30 a
     compositing.resetSoftwareCompositing();
   }
 });
+
+test("ember drag follows elapsed time, so the 15 a second clock moves embers like the 30 a second one", async () => {
+  const { emberDrag30 } = await import("../src/features/holiday/fireside-embers.ts");
+  assert.deepEqual(emberDrag30(1 / 30), [0.96, 0.995, 0.97]);
+  const half = emberDrag30(1 / 15);
+  const [s30, e30, x30] = emberDrag30(1 / 30);
+  for (const [got, want] of [[half[0], s30 ** 2], [half[1], e30 ** 2], [half[2], x30 ** 2]])
+    assert.ok(Math.abs(got - want) < 1e-12);
+});
