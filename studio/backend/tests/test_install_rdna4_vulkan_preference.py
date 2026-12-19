@@ -37,6 +37,8 @@ def _clean_env(monkeypatch):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", lambda: True)
     monkeypatch.setattr(ilp, "_kfd_rdna4_min_vram_bytes", lambda: 32 * GIB)
+    # Linux gfx1151 keeps ROCm when /dev/kfd is usable; these cases pin the Vulkan APU route.
+    monkeypatch.setattr(ilp, "_kfd_usable", lambda: False)
 
 
 def _host(

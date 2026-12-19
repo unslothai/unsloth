@@ -129,6 +129,10 @@ WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 # Vulkan beats HIP on these APUs; an allowlist because CDNA ships no Vulkan ICD.
 # gfx1152 / gfx1153 (Krackan Point): no ROCm bundle; a gfx1150 one under HSA_OVERRIDE gave wrong output.
 VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
+# Linux Strix Halo: the r14.2 HIP bundle now beats Vulkan (Qwen4-35B-A3B UD-Q4_K_XL, Studio Auto argv,
+# 3 rounds: pp8k +24%, decode +4-9%), so Linux keeps ROCm there when /dev/kfd is usable. Windows is
+# unchanged. UNSLOTH_LINUX_APU_ROCM=0 restores Vulkan. gfx1150 / gfx1152 / gfx1153 are unmeasured.
+LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS = frozenset({"gfx1151"})
 
 # Linux discrete RDNA 4: Vulkan (RADV) decodes faster than ROCm on a 32 GB R9700. The VRAM floor
 # exists because 16 GB cards spill MoE experts to RAM, where ROCm won and the MoE expert cache is
@@ -10745,7 +10749,29 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
     targets = list(dict.fromkeys([*_host_rocm_gfx_targets(host), active]))
     if not all(target in VULKAN_PREFERRED_GFX_TARGETS for target in targets):
         return False
+    if _linux_apu_keeps_rocm(host, targets):
+        return False
     return _amd_vulkan_icd_present()
+
+
+def _linux_apu_keeps_rocm(host: HostInfo, targets: list) -> bool:
+    """Linux gfx1151 stays on the ROCm bundle when its runtime can open /dev/kfd; UNSLOTH_LINUX_APU_ROCM=0 opts out."""
+    if not host.is_linux:
+        return False
+    raw = (os.environ.get("UNSLOTH_LINUX_APU_ROCM") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if not all(target in LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS for target in targets):
+        return False
+    return _kfd_usable()
+
+
+def _kfd_usable() -> bool:
+    """The bundle ships its own HIP runtime; without read/write on /dev/kfd (render group) it cannot start."""
+    try:
+        return os.access(_KFD_DEVICE, os.R_OK | os.W_OK)
+    except OSError:
+        return False
 
 
 def _rdna4_vulkan_setting() -> bool | None:
