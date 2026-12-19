@@ -70,15 +70,16 @@ test("the sidebar drops its live blur only while the copy is mounted, and stays 
 // --- lifecycle, on a DOM just big enough for static-glass.ts ------------------------------------------
 
 type Rect = { left: number; top: number; width: number; height: number };
+class Style {
+  setProperty(p: string, v: string) {
+    (this as unknown as Record<string, string>)[p] = v;
+  }
+}
 class El {
   attrs = new Map<string, string>();
   children: El[] = [];
   parentElement: El | null = null;
-  style: Record<string, string> & { setProperty?: (p: string, v: string) => void } = {
-    setProperty(this: Record<string, string>, p: string, v: string) {
-      this[p] = v;
-    },
-  };
+  style = new Style() as Style & Record<string, string>;
   className = "";
   pseudo: Record<string, Record<string, string>> = {};
   computed: Record<string, string> = { backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", opacity: "1", backdropFilter: "none" };
