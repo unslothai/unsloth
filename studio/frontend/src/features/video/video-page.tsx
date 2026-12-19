@@ -39,6 +39,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 
 import { AdvancedDisclosure } from "@/components/advanced-disclosure";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
+import { GalleryItemMetadata } from "@/components/gallery-item-metadata";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MediaViewer } from "@/components/media-viewer";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -65,6 +66,7 @@ import {
   chatAboutMedia,
   revealInFolder,
   useLibraryFavorites,
+  useLibrarySettingsStore,
   useRevealLabel,
 } from "@/features/library";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
@@ -1036,6 +1038,7 @@ const VideoStripTile = memo(function VideoStripTile({
   favorite,
   dragging,
   cueEdge,
+  showMetadata,
   actions,
 }: {
   video: GalleryVideo;
@@ -1046,6 +1049,7 @@ const VideoStripTile = memo(function VideoStripTile({
   favorite: boolean;
   dragging: boolean;
   cueEdge: StripDropCue["edge"] | null;
+  showMetadata: boolean;
   actions: VideoStripTileActionsBox;
 }) {
   const id = video.id;
@@ -1057,79 +1061,87 @@ const VideoStripTile = memo(function VideoStripTile({
       onDragStart={(event: DragEvent<HTMLElement>) => actions.get().tileProps(id).onDragStart(event)}
       onDragEnd={() => actions.get().tileProps(id).onDragEnd()}
       onKeyDown={(event: ReactKeyboardEvent<HTMLElement>) => actions.get().tileProps(id).onKeyDown(event)}
-      className={cn("group relative h-16 w-24 shrink-0", dragging && "opacity-40")}
+      className={cn("group flex w-24 shrink-0 flex-col", dragging && "opacity-40")}
     >
-      {cueEdge && <StripDropLine edge={cueEdge} />}
-      <Tooltip>
-      <TooltipTrigger asChild={true}>
-      <button
-        type="button"
-        onClick={() => actions.get().select(id)}
-        className="relative flex size-full flex-col justify-end overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {thumbnail ? (
-          <img
-            src={thumbnail}
-            alt=""
-            draggable={false}
-            onError={() => actions.get().posterError(id)}
-            className="absolute inset-0 size-full object-cover"
-          />
-        ) : thumbnailFailed ? (
-          <span className="absolute inset-0 flex items-center justify-center">
-            <HugeiconsIcon
-              icon={FlimSlateIcon}
-              className="size-4 text-muted-foreground"
+      <div className="relative h-16 w-24 shrink-0">
+        {cueEdge && <StripDropLine edge={cueEdge} />}
+        <Tooltip>
+        <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          onClick={() => actions.get().select(id)}
+          className="relative flex size-full flex-col justify-end overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {thumbnail ? (
+            <img
+              src={thumbnail}
+              alt=""
+              draggable={false}
+              onError={() => actions.get().posterError(id)}
+              className="absolute inset-0 size-full object-cover"
             />
+          ) : thumbnailFailed ? (
+            <span className="absolute inset-0 flex items-center justify-center">
+              <HugeiconsIcon
+                icon={FlimSlateIcon}
+                className="size-4 text-muted-foreground"
+              />
+            </span>
+          ) : (
+            <span className="absolute inset-0 flex items-center justify-center">
+              <Spinner className="size-4 text-muted-foreground" />
+            </span>
+          )}
+          {/* A terse caption strip so cards read at a glance. Left/bottom padding clears the rounded
+              corner and the selection border. */}
+          <span className="relative z-10 truncate bg-gradient-to-t from-black/70 to-transparent px-2 pb-1 pt-2 text-left text-ui-9 font-medium leading-none text-white">
+            {clipMeta(video)}
           </span>
-        ) : (
-          <span className="absolute inset-0 flex items-center justify-center">
-            <Spinner className="size-4 text-muted-foreground" />
+          {selected && (
+            <span className="pointer-events-none absolute inset-0 z-20 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
+          )}
+        </button>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-xs">
+          {video.prompt}
+          <span className="mt-0.5 block opacity-70">
+            seed {video.seed} - {clipMeta(video)}
+            {CONDITIONING_LABELS[video.conditioning ?? ""]
+              ? ` - ${CONDITIONING_LABELS[video.conditioning ?? ""]}`
+              : ""}
           </span>
+        </TooltipContent>
+        </Tooltip>
+        {video.pinned && (
+          <GalleryPinBadge
+            noun="video"
+            className="left-0.5 top-0.5 z-30"
+            onUnpin={() => actions.get().togglePin(id, false)}
+          />
         )}
-        {/* A terse caption strip so cards read at a glance. Left/bottom padding clears the rounded
-            corner and the selection border. */}
-        <span className="relative z-10 truncate bg-gradient-to-t from-black/70 to-transparent px-2 pb-1 pt-2 text-left text-ui-9 font-medium leading-none text-white">
-          {clipMeta(video)}
-        </span>
-        {selected && (
-          <span className="pointer-events-none absolute inset-0 z-20 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
-        )}
-      </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-xs">
-        {video.prompt}
-        <span className="mt-0.5 block opacity-70">
-          seed {video.seed} - {clipMeta(video)}
-          {CONDITIONING_LABELS[video.conditioning ?? ""]
-            ? ` - ${CONDITIONING_LABELS[video.conditioning ?? ""]}`
-            : ""}
-        </span>
-      </TooltipContent>
-      </Tooltip>
-      {video.pinned && (
-        <GalleryPinBadge
-          noun="video"
-          className="left-0.5 top-0.5 z-30"
-          onUnpin={() => actions.get().togglePin(id, false)}
-        />
-      )}
-      <div className="absolute right-0.5 top-0.5 z-30">
-        <GalleryItemMenu
-          variant="overlay"
-          noun="video"
-          active={active}
-          pinned={Boolean(video.pinned)}
-          archived={Boolean(video.archived)}
-          favorite={favorite}
-          onToggleFavorite={() => actions.get().toggleFavorite(`video:${id}`)}
-          onTogglePin={() => actions.get().togglePin(id, !video.pinned)}
-          onToggleArchive={() => actions.get().archive(id)}
-          onDelete={() => actions.get().remove(id)}
-          onDownload={() => actions.get().download(video)}
-          onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
-        />
+        <div className="absolute right-0.5 top-0.5 z-30">
+          <GalleryItemMenu
+            variant="overlay"
+            noun="video"
+            active={active}
+            pinned={Boolean(video.pinned)}
+            archived={Boolean(video.archived)}
+            favorite={favorite}
+            onToggleFavorite={() => actions.get().toggleFavorite(`video:${id}`)}
+            onTogglePin={() => actions.get().togglePin(id, !video.pinned)}
+            onToggleArchive={() => actions.get().archive(id)}
+            onDelete={() => actions.get().remove(id)}
+            onDownload={() => actions.get().download(video)}
+            onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
+          />
+        </div>
       </div>
+      <GalleryItemMetadata
+        layout="tile"
+        model={video.model}
+        createdAt={video.created_at}
+        visible={showMetadata}
+      />
     </div>
   );
 });
@@ -1439,6 +1451,7 @@ function VideoGenerator({
   cpuExperimental?: boolean;
 }) {
   const t = useT();
+  const showGalleryMetadata = useLibrarySettingsStore((state) => state.showGalleryMetadata);
   const initialReadySent = useRef(false);
   const isMobileShell = useIsMobileShell();
   const { pinned } = useSidebar();
@@ -5849,7 +5862,7 @@ function VideoGenerator({
             <div
               ref={stripRef}
               {...stripReorder.stripProps}
-              className="hover-scrollbar flex shrink-0 items-stretch gap-2 overflow-x-auto border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] p-3"
+              className="hover-scrollbar flex shrink-0 items-start gap-2 overflow-x-auto overflow-y-hidden border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] p-3"
               onScroll={(e) => {
                 const el = e.currentTarget;
                 if (el.scrollWidth - el.scrollLeft - el.clientWidth < 400) void loadMore();
@@ -5880,6 +5893,7 @@ function VideoGenerator({
                   favorite={isFavorite(`video:${video.id}`)}
                   dragging={stripReorder.draggingId === video.id}
                   cueEdge={stripReorder.cue?.id === video.id ? stripReorder.cue.edge : null}
+                  showMetadata={showGalleryMetadata}
                   actions={stripTileActions}
                 />
               ))}
