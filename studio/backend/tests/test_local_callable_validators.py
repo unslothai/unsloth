@@ -396,3 +396,74 @@ def test_oxc_validator_checks_every_target_column(monkeypatch):
         ["const a = 1;", "const b = 2;", "BAD first"],
         ["const c = 3;", "BAD second"],
     ]
+
+
+@pytest.mark.parametrize("native", [False, pytest.param(True, marks = real_oxlint)])
+def test_oxc_validator_keeps_the_first_warning_across_target_columns(monkeypatch, native):
+    import pandas as pd
+
+    clean = "export const ok = 1;"
+    debug = "debugger;"
+    unused = "var x = 1; x == null;"
+    broken = "let broken = ;"
+
+    if not native:
+        diagnostics = {
+            clean: (None, None, "", []),
+            debug: (
+                "warning",
+                "eslint(no-debugger)",
+                "debugger statement",
+                [{"start": 0, "end": 9}],
+            ),
+            unused: (
+                "warning",
+                "eslint(no-unused-expressions)",
+                "unused expression",
+                [{"start": 11, "end": 21}],
+            ),
+            broken: ("error", None, "Unexpected token", [{"start": 13, "end": 14}]),
+        }
+
+        def fake_oxc_batch(*, code_values, **kwargs):
+            results = []
+            for code in code_values:
+                severity, rule, message, labels = diagnostics[code]
+                results.append(
+                    {
+                        "is_valid": severity != "error",
+                        "error_count": int(severity == "error"),
+                        "warning_count": int(severity == "warning"),
+                        "error_message": message,
+                        "severity": severity,
+                        "code": rule,
+                        "labels": labels,
+                        "codeframe": None,
+                    }
+                )
+            return results
+
+        monkeypatch.setattr(validators, "_run_oxc_batch", fake_oxc_batch)
+
+    df = pd.DataFrame(
+        {
+            "frontend": [clean, debug, unused, clean, debug],
+            "backend": [debug, clean, debug, clean, broken],
+        }
+    )
+    validator = validators._build_oxc_validation_function("javascript", "syntax+lint", "module")
+    result = validator(df)
+
+    assert result["is_valid"].tolist() == [True, True, True, True, False]
+    assert result["warning_count"].iloc[:4].tolist() == [1, 1, 2, 0]
+    for row, column, rule, offset in (
+        (0, "backend", "eslint(no-debugger)", 0),
+        (1, "frontend", "eslint(no-debugger)", 0),
+        (2, "frontend", "eslint(no-unused-expressions)", 11),
+    ):
+        assert result["severity"].iloc[row] == "warning"
+        assert result["code"].iloc[row] == rule
+        assert result["error_message"].iloc[row].startswith(f"{column}: ")
+        assert result["labels"].iloc[row][0]["start"] == offset
+    assert result["error_message"].iloc[3] == ""
+    assert result["error_message"].iloc[4].startswith("backend: ")

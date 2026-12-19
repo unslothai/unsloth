@@ -222,13 +222,17 @@ def _build_oxc_validation_function(lang: str, validation_mode: str, code_shape: 
             batch = _run_values(["" if values[i] is None else str(values[i]) for i in pending])
             still_valid = []
             for i, res in zip(pending, batch):
+                if multi and (not res.get("is_valid") or res["warning_count"]):
+                    res = {**res, "error_message": f"{col_name}: {res['error_message']}"}
                 if res.get("is_valid"):
                     still_valid.append(i)
                     if results[i]:
-                        warnings = results[i]["warning_count"] + res["warning_count"]
-                        res = {**results[i], "warning_count": warnings}
-                elif multi:
-                    res = {**res, "error_message": f"{col_name}: {res['error_message']}"}
+                        previous = results[i]
+                        warnings = previous["warning_count"] + res["warning_count"]
+                        # Keep the earliest warning's diagnostic, even after a clean column.
+                        if previous["warning_count"] or not res["warning_count"]:
+                            res = previous
+                        res = {**res, "warning_count": warnings}
                 results[i] = res
             pending = still_valid
             if not pending:
