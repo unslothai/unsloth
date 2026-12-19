@@ -61,7 +61,7 @@ function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {
     <div className="flex h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground/70">
       {/* Spacer where the drag handle sits on movable rows. */}
       <span className="size-4" aria-hidden="true" />
-      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="ml-2 size-4" />
       <span className="text-ui-13">{label}</span>
     </div>
   );
@@ -117,7 +117,7 @@ function MovableRow({
       <HugeiconsIcon
         icon={meta.icon}
         strokeWidth={1.75}
-        className="size-4 text-foreground/80"
+        className="ml-2 size-4 text-foreground/80"
       />
       <span className="text-ui-13 text-foreground">{t(meta.labelKey)}</span>
       <Switch
@@ -157,7 +157,7 @@ export function SidebarNavCustomizer() {
       !sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing }),
   ).length;
   return (
-    <div className="flex flex-col rounded-lg border border-border/70 p-1">
+    <div className="flex flex-col rounded-[22px] border border-border/70 p-2.5">
       <FixedRow icon={PencilEdit02Icon} label={t("shell.navigation.newChat")} />
       <Reorder.Group
         axis="y"
