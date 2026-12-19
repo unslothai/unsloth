@@ -800,12 +800,12 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
 
 
 def _fake_tool_run(real_run, args, pa, kw):
+    """subprocess.run for the fake tools, replayed per chunk: their output is a pure function of argv,
+    kwargs and env, and each python -IS start costs more than the rest of a probe."""
     import hashlib
     import pickle
     import subprocess as sp
 
-    """subprocess.run for the fake tools, replayed per chunk: their output is a pure function of argv,
-    kwargs and env, and each python -IS start costs more than the rest of a probe."""
     env = kw.get("env")
     env = os.environ if env is None else env
     key = None
