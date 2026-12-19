@@ -427,7 +427,6 @@ test("the hub's pinned grid never makes a dataset row draggable", async () => {
     lists,
     /const id = isDataset \? null : inventoryPinId\(item\.row\);\s*if \(id && pinnedSet\.has\(pinKey\(id\)\)\) \{\s*pinKeyByRow\.set\(/,
   );
-  // Only rows with a model pin key get drag handlers.
   assert.match(
     lists,
     /\{\.\.\.\(pinKeyByRow\.has\(rowKey\) \? pinnedDrag\.rowProps\(rowKey\) : \{\}\)\}/,
@@ -630,7 +629,6 @@ test("local path pins keep their case; Hub ids still fold case", () => {
 
 test("the hub's favorites reorder with the model picker's pointer drag, not HTML5 drag", async () => {
   const lists = await readSrcAsync("features/hub/catalog/models-catalog-lists.tsx");
-  // The desktop webview never forwards dragover or drop.
   assert.doesNotMatch(lists, /draggable=|onDragEnter=|onDrop=/);
   assert.match(lists, /const pinnedDrag = usePinnedRowDrag\(\{/);
   assert.match(
@@ -638,7 +636,6 @@ test("the hub's favorites reorder with the model picker's pointer drag, not HTML
     /const anchor = pinDropAnchor\(store\.pinned, from, target, drop\.edge\);/,
   );
   assert.match(lists, /<HugeiconsIcon icon=\{StarIcon\} className="size-3\.5" \/>\s*Favorites/);
-  // The hub row's full-size click button is where every press lands, so the hook must accept it.
   const rows = await readSrcAsync("features/hub/catalog/models-catalog-rows.tsx");
   assert.match(rows, /onClick=\{onClick\}\s*data-pinned-row-press=""/);
   const hook = await readSrcAsync(

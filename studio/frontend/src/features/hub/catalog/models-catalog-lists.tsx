@@ -70,7 +70,6 @@ import {
   ResultSplitRow,
 } from "./models-table";
 
-// Drop line for a favorite's drag, as in the model picker.
 const PINNED_DROP_CUE_BASE =
   "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0 before:border-t-[1.5px] before:border-primary before:content-['']";
 const PINNED_DROP_CUE = {
@@ -377,8 +376,7 @@ export function DownloadedList({
     [inventoryItems, pinnedIds, isDataset],
   );
   const pinnedItems = inventoryItems.slice(0, pinnedCount);
-  // Keyed by cell, not pin key: one repo in two formats shares a pin key.
-  // Datasets are excluded: pin keys carry no repo type, so a drag could reorder model pins.
+  // By cell: two formats of one repo share a pin key. No datasets: pin keys carry no repo type.
   const pinKeyByRow = new Map<string, string>();
   for (const item of pinnedItems) {
     const id = isDataset ? null : inventoryPinId(item.row);
@@ -386,7 +384,7 @@ export function DownloadedList({
       pinKeyByRow.set(`${item.variant}-${item.row.id}`, pinKey(id));
     }
   }
-  // Pointer events like the model picker: the desktop webview never forwards HTML5 drag events.
+  // Pointer events: the desktop webview never forwards HTML5 drag events.
   const pinnedDrag = usePinnedRowDrag({
     scope: isDataset ? "hub-datasets" : "hub-models",
     order: () => [...pinKeyByRow.keys()],
