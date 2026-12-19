@@ -1412,6 +1412,7 @@ def test_in_progress_returns_409_after_validation_passes(client, monkeypatch):
         "resolve_diffusion_device_target",
         lambda: _types.SimpleNamespace(device = "cuda"),
     )
+    gpu_arbiter._owner = gpu_arbiter.DIFFUSION
     resp = _post_load(client, model_path = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "q.gguf")
     assert resp.status_code == 409
     assert gpu_arbiter._owner == gpu_arbiter.DIFFUSION
