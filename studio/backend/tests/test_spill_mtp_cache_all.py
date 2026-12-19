@@ -164,3 +164,39 @@ def test_gate_scope_is_checked_before_the_probes():
 
 def test_gemma_is_never_in_the_default_scope():
     assert not (lc._SPILL_MTP_CACHE_DEFAULT_ARCHS & lc._MOE_PIN_FOR_CACHE_ARCHS)
+
+
+@pytest.mark.parametrize(
+    "pci, links, detected, expected",
+    [
+        # The picked card's own link, not another card's faster one (PCIe 3 x8 picked beside PCIe 4 x16).
+        (True, {0: PCIE[4] * 16, 1: PCIE[3] * 8}, [(1, 15800)], PCIE[3] * 8),
+        (True, {0: PCIE[4] * 16, 1: PCIE[3] * 8}, [(0, 15800)], PCIE[4] * 16),
+        # Several planned cards (=1): the slowest decides.
+        (True, {0: PCIE[4] * 16, 1: PCIE[3] * 8}, [(0, 15800), (1, 15800)], PCIE[3] * 8),
+        # Unreadable link, ids that are torch ordinals, or no card: keep the drafter.
+        (True, {0: PCIE[4] * 16}, [(1, 15800)], None),
+        (True, {}, [(0, 15800)], None),
+        (False, {0: PCIE[4] * 16}, [(0, 15800)], None),
+        (None, {0: PCIE[4] * 16}, [(0, 15800)], None),
+        (True, {0: PCIE[4] * 16}, [], None),
+    ],
+)
+def test_planned_gpus_host_link(monkeypatch, pci, links, detected, expected):
+    B = lc.LlamaCppBackend
+    monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", pci)
+    monkeypatch.setattr(B, "_nvidia_host_links", staticmethod(lambda: dict(links)))
+    assert B._planned_gpus_host_link(detected) == expected
+    if detected == [(1, 15800)] and expected is not None:
+        assert (
+            lc._drafter_alone_blocks_all_moe_cache(NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR, expected)
+            is False
+        )
+
+
+def test_gate_reads_the_planned_cards_link():
+    src = inspect.getsource(lc.LlamaCppBackend)
+    i = src.index("_drafter_alone_blocks_all_moe_cache(")
+    window = src[i - 600 : i]
+    assert "_planned_gpus_host_link(_detected_gpus)" in window
+    assert "_nvidia_host_link()" not in window

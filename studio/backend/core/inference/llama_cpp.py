@@ -20108,6 +20108,17 @@ class LlamaCppBackend:
         return links
 
     @classmethod
+    def _planned_gpus_host_link(cls, detected_gpus) -> Optional[float]:
+        """Slowest host link (GB/s) among the planned cards, not the host's fastest; None when any is unreadable."""
+        if cls._GPU_IDS_ARE_PCI_INDICES is not True or not detected_gpus:
+            return None
+        links = cls._nvidia_host_links()
+        ids = [g[0] for g in detected_gpus]
+        if any(i not in links for i in ids):
+            return None
+        return min(links[i] for i in ids)
+
+    @classmethod
     def _spill_cache_share_cuda(cls, gpu_ids) -> float:
         """Expert cache share for a spilled Qwen4 on CUDA; larger behind a weak host link, default when unreadable."""
         if cls._GPU_IDS_ARE_PCI_INDICES is not True:
@@ -42509,7 +42520,7 @@ class LlamaCppBackend:
                         )
                         if _gm_all_moe:
                             _gm_floor = self._moe_cache_all_min_share(model_path)
-                            _gm_link = (self._nvidia_host_link() or (None, None))[0]
+                            _gm_link = self._planned_gpus_host_link(_detected_gpus)
                             _gm_blocks = _drafter_alone_blocks_all_moe_cache(
                                 _gm_with, _gm_without, _gm_floor, _gm_link
                             )
