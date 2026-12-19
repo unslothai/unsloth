@@ -115,6 +115,7 @@ from core.inference.mcp_client import (
     mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
+    oauth_storage_kwargs,
     parse_server_headers,
     parse_stdio_command,
     probe_timeout,
@@ -16300,7 +16301,7 @@ def execute_tool(
                 result,
                 fitted,
                 lambda page: _fit_result_to_room(page, name),
-                oauth_session = server.get("oauth_session"),
+                oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
             )
         return fitted
     if name == "deep_research":

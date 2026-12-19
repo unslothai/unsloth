@@ -1979,6 +1979,40 @@ def test_workbook_preserves_sheet_names_formulas_and_zero():
     ]
 
 
+def test_office_preview_keeps_display_values_tab_order_and_separators():
+    import io
+    import zipfile
+    from core.inference.mcp_provider_files import _text
+
+    def office(files):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            for path, xml in files.items():
+                archive.writestr(path, xml)
+        return _text(data.getvalue()).splitlines()
+
+    assert office(
+        {
+            "word/document.xml": "<document><p><pPr><tabs><tab/></tabs></pPr>"
+            "<r><t>Name</t><tab/><t>Value</t><br/><t>next</t></r></p></document>"
+        }
+    ) == ["Name\tValue", "next"]
+    assert office(
+        {
+            "xl/workbook.xml": '<workbook xmlns:r="urn:r"><sheet r:id="r2" name="Second"/>'
+            '<sheet r:id="r1" name="First"/></workbook>',
+            "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="r2" Target="worksheets/sheet2.xml"/></Relationships>',
+            "xl/styles.xml": '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="0.00%"/></numFmts>'
+            '<cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/></cellXfs></styleSheet>',
+            "xl/worksheets/sheet1.xml": '<worksheet><c r="A1" s="1"><v>45000</v></c>'
+            '<c r="B1" s="2"><v>0.1234</v></c><c r="C1" t="b"><v>1</v></c>'
+            '<c r="D1" s="9"><v>7</v></c></worksheet>',
+            "xl/worksheets/sheet2.xml": '<worksheet><c r="A1"><v>1</v></c></worksheet>',
+        }
+    ) == ["Second", "A1 1", "First", "A1 2023-03-15", "B1 12.34%", "C1 TRUE", "D1 7"]
+
+
 def test_discord_bot_chat_and_access(provider_api):
     url = mcp_connectors.DISCORD_URL
     with pytest.raises(ValueError):
