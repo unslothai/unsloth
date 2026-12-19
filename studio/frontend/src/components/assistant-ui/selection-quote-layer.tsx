@@ -160,12 +160,8 @@ function markBox(range: Range, viewport: HTMLElement): Box | null {
   };
 }
 
-function place(
-  el: HTMLElement,
-  anchor: DOMRect,
-  bounds: DOMRect,
-  x: number,
-): void {
+// Above the highlight's first line, starting where it starts; below it when there is no room.
+function place(el: HTMLElement, anchor: DOMRect, bounds: DOMRect): void {
   const width = el.offsetWidth;
   const height = el.offsetHeight;
   let top = anchor.top - height - GAP;
@@ -173,7 +169,7 @@ function place(
     top = anchor.bottom + GAP;
   }
   const left = Math.min(
-    Math.max(x - width / 2, GAP),
+    Math.max(anchor.left, GAP),
     window.innerWidth - width - GAP,
   );
   el.style.left = `${Math.round(left)}px`;
@@ -187,7 +183,6 @@ export const SelectionQuoteLayer: FC<{
   const t = useT();
   const [picked, setPicked] = useState<Picked | null>(null);
   const [, setFrame] = useState(0);
-  const releaseXRef = useRef<number | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const quotes = useSelectionQuotes(
@@ -260,16 +255,13 @@ export const SelectionQuoteLayer: FC<{
       }
       saveRef.current();
       pointerActive = true;
-      releaseXRef.current = null;
       setPicked(null);
     };
-    const onPointerUp = (event: PointerEvent) => {
+    const onPointerUp = () => {
       if (!pointerActive) {
         return;
       }
       pointerActive = false;
-      releaseXRef.current =
-        event.pointerType === "mouse" ? event.clientX : null;
       // After the browser settles a double or triple click's selection.
       window.clearTimeout(timer);
       timer = window.setTimeout(evaluate, 0);
@@ -371,17 +363,12 @@ export const SelectionQuoteLayer: FC<{
     if (!el || !range || !bounds) {
       return;
     }
-    const rects = range.getClientRects();
-    const first = rects[0] ?? range.getBoundingClientRect();
+    // The first selected line, not range.getClientRects()[0], which can be a block's whole box.
+    const first = textRects(range)[0] ?? range.getBoundingClientRect();
     const visible = isVisibleIn(range.getBoundingClientRect(), bounds);
     el.style.visibility = visible ? "visible" : "hidden";
     if (visible) {
-      place(
-        el,
-        first,
-        bounds,
-        releaseXRef.current ?? first.left + first.width / 2,
-      );
+      place(el, first, bounds);
     }
   });
 
