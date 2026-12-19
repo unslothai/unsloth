@@ -131,6 +131,41 @@ def test_prompt_chosen_rejected_text_columns_become_chat_pairs():
     assert row["rejected"] == [{"role": "assistant", "content": "5"}]
 
 
+def test_preference_uses_the_row_system_message():
+    build = _pref().build_preference_dataset
+    rows = [
+        {"system": "Reply in French", "question": "Hello", "chosen": "Bonjour", "rejected": "Hola"},
+        {
+            "system": "Reply in Spanish",
+            "question": "Hello",
+            "chosen": "Hola",
+            "rejected": "Bonjour",
+        },
+        {"system": None, "question": "Hello", "chosen": "Hi", "rejected": "Bye"},
+    ]
+    for method in ("dpo", "orpo", "kto"):
+        ds = _dataset(rows)
+        result, _ = build(ds, method)
+        prompts = list(result["prompt"])
+        if method == "kto":
+            assert prompts[::2] == prompts[1::2]
+            prompts = prompts[::2]
+        assert prompts[0][0] == {"role": "system", "content": "Reply in French"}
+        assert prompts[1][0] == {"role": "system", "content": "Reply in Spanish"}
+        assert prompts[2] == [{"role": "user", "content": "Hello"}]
+        fixed, _ = build(ds, method, {"system_prompt": "Be polite"})
+        assert all(row["prompt"][0]["content"] == "Be polite" for row in fixed)
+    kto = _dataset([{"system_prompt": "Brief", "prompt": "Hi", "completion": "Hi!", "label": True}])
+    assert build(kto, "kto")[0][0]["prompt"][0] == {"role": "system", "content": "Brief"}
+    inline = [{"role": "system", "content": "Keep"}, {"role": "user", "content": "Hi"}]
+    ds = _dataset([dict(rows[0], prompt = inline)])
+    assert build(ds, "dpo")[0][0]["prompt"] == inline
+    ds = _dataset([dict(rows[0], system = "Question")])
+    assert build(ds, "dpo", {"prompt_column": "system"})[0][0]["prompt"] == [
+        {"role": "user", "content": "Question"}
+    ]
+
+
 def test_conversation_pairs_with_an_implicit_prompt():
     pref = _pref()
     convo = [{"role": "user", "content": "hi"}]
@@ -224,6 +259,38 @@ def test_explicit_prompt_keeps_multi_turn_completions():
     )
     krow = pref.build_preference_dataset(kto, "kto")[0][0]
     assert [m["content"] for m in krow["completion"]] == ["4", "double it", "8"]
+
+
+def test_preference_retains_assistant_reasoning():
+    build = _pref().build_preference_dataset
+    user = {"role": "user", "content": "2+2?"}
+    good = {"role": "assistant", "content": "4", "reasoning_content": "Two pairs make four"}
+    bad = dict(good, reasoning_content = "A guess")
+    paired = {"chosen": [user, good], "rejected": [user, bad]}
+    for example in (paired, dict(paired, prompt = [user])):
+        ds = _dataset([example])
+        for method in ("dpo", "orpo"):
+            pair = build(ds, method)[0][0]
+            assert pair["chosen"] == [good] and pair["rejected"] == [bad]
+        kto = build(ds, "kto")[0]
+        assert kto[0]["completion"] == [good] and kto[1]["completion"] == [bad]
+    mixed = _dataset([{"chosen": [user, good], "rejected": "5"}])
+    assert build(mixed, "dpo")[0][0]["chosen"] == [good]
+    kto = _dataset([{"completion": [user, good], "label": True}])
+    assert build(kto, "kto")[0][0]["completion"] == [good]
+    question = {"role": "user", "content": "Why?"}
+    final = {"role": "assistant", "content": "Because."}
+    turns = _dataset(
+        [{"chosen": [user, good, question, final], "rejected": [user, bad, question, final]}]
+    )
+    row = build(turns, "dpo")[0][0]
+    assert len(row["prompt"]) == 1
+    assert row["chosen"][0] == good and row["rejected"][0] == bad
+    # A paired KTO map creates a new completion column. Its first batch can
+    # contain only ordinary replies, even under a mixed input schema.
+    plain = {"chosen": [user, final], "rejected": [user, dict(final, content = "No")]}
+    rows = build(_dataset([plain] * 1000 + [paired]), "kto")[0]
+    assert rows[-2]["completion"] == [good] and rows[-1]["completion"] == [bad]
 
 
 def test_sharegpt_turns_are_normalised():

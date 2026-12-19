@@ -5451,7 +5451,27 @@ export function ComposerModelPicker({
       renderOffer(row)
     ) : quantsOpen || (partials.length > 0 && !row.favoriteQuant) ? (
       <Fragment key={`quants:${row.key}`}>
-        {quantsOpen ? renderDeviceQuants(row, onDisk) : null}
+        {quantsOpen ? (
+          // deps: everything renderDeviceQuants and its handlers read.
+          <MemoRow
+            deps={[
+              row,
+              onDisk,
+              chosen,
+              activeVariant,
+              quantBudget,
+              source,
+              pinned,
+              canEject,
+              servedId,
+              cachedGgufById,
+              cachedModelById,
+              inventory.refreshInventory,
+              t,
+            ]}
+            render={() => renderDeviceQuants(row, onDisk)}
+          />
+        ) : null}
         {quantsOpen || !manyQuants
           ? partials.length > 0
             ? renderPartialQuants(row, partials)

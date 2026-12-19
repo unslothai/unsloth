@@ -19,6 +19,7 @@ import {
   parseSlackCredentials,
   connectorClientReady,
   connectorEdits,
+  connectorNeedsSignIn,
   connectorForServer,
   connectorStatus,
   isSafeAuthorizationUrl,
@@ -363,7 +364,7 @@ test("the MCP submenu always heads its servers apart from Connected apps, and bo
 
 test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, and suggestions until another server is on", async () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "context7", "huggingface", "blender", "unreal"\];/);
+  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "huggingface", "blender", "unreal"\];/);
   assert.match(src, /const MCP_RECENT_EXAMPLES = 3;/);
   assert.match(src, /const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId\[\] = \["godot", "unity", "figma", "roblox", "unreal"\];/);
   assert.match(src, /const MCP_SUGGEST_UNTIL = 1;/);
@@ -429,4 +430,32 @@ test("a failed OAuth registration only requires an ID in OAuth mode", () => {
   const saved = server({ oauth_client_id: "public", has_oauth_client_secret: true });
   assert.equal(connectorClientReady(client, true, confidential, saved), true);
   assert.equal(connectorClientReady({ ...client, clientId: "new" }, true, confidential, saved), false);
+});
+
+test("a current refusal supersedes a previous successful connector probe", () => {
+  const probe = { ok: true, toolCount: 3, error: null, checkedAt: Date.now() };
+  const row = server({ use_oauth: false, probe_error: "Token refused" });
+  const status = connectorStatus(t, row, { probe });
+  assert.equal(status.tone, "error");
+  assert.equal(status.full, "Token refused");
+  assert.equal(status.action, "check");
+  assert.equal(connectorStatus(t, { ...row, probe_error: null }, { probe }).tone, "ok");
+});
+
+test("a signed-out or expired OAuth app cannot count as active for chat", () => {
+  assert.equal(connectorNeedsSignIn(server(), "signed_out"), true);
+  assert.equal(connectorNeedsSignIn(server(), "expired"), true);
+  assert.equal(connectorNeedsSignIn(server(), "signed_in"), false);
+  assert.equal(connectorNeedsSignIn(server({ use_oauth: false }), "signed_out"), false);
+});
+
+test("a stored refusal keeps the OAuth action needed to restore access", () => {
+  const row = server({ probe_error: "Forbidden" });
+  for (const [authState, action] of [
+    ["expired", "reconnect"], ["signed_out", "sign-in"], ["signed_in", "check"],
+  ] as const) {
+    const status = connectorStatus(t, row, { authState });
+    assert.equal(status.full, "Forbidden");
+    assert.equal(status.action, action);
+  }
 });

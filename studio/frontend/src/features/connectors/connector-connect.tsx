@@ -166,10 +166,13 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
             {t("linkMenu.copyLink")}
           </Button>
         )}
-        {state.status === "waiting" && (
-          <Button type="button" size="sm" variant={state.popupBlocked ? "primary" : "ghost"} onClick={onReopen}>
+        {link && (
+          <Button
+            type="button" size="sm" variant={state.popupBlocked ? "primary" : "ghost"}
+            onClick={state.openInTab ? () => openExternalLink(link) : onReopen}
+          >
             <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-start" />
-            {t("shell.search.footer.open")} · {t("settings.connectors.signIn")}
+            {state.openInTab ? t("browser.suggestedMenu.openInNewTab") : t("settings.connectors.signIn")}
           </Button>
         )}
         <Button type="button" size="sm" variant="outline" onClick={onCancel} disabled={finishing}>

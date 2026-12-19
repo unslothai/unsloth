@@ -3,8 +3,13 @@
 
 export type DocumentAnnotation = { quote: string; request: string };
 
-/** A file's annotations, or a web page's: `file` is then the page's title and `url` its address. */
-export type DocumentAnnotations = { file: string; url?: string; items: DocumentAnnotation[] };
+/** A file's annotations, a web page's (`file` is its title, `url` its address), or this chat's replies (`chat`). */
+export type DocumentAnnotations = {
+  file: string;
+  url?: string;
+  chat?: boolean;
+  items: DocumentAnnotation[];
+};
 
 const TAG = "document_annotations";
 const MIME = "text/plain";
@@ -33,15 +38,20 @@ const quoteAttr = (value: string) => value.replace(/[\r\n"<>]/g, " ");
 export function annotationsContentText({
   file,
   url,
+  chat,
   items,
 }: DocumentAnnotations): string {
   return [
     url
       ? `<${TAG} file="${quoteAttr(file)}" url="${quoteAttr(url)}">`
-      : `<${TAG} file="${quoteAttr(file)}">`,
+      : chat
+        ? `<${TAG} file="${quoteAttr(file)}" chat="true">`
+        : `<${TAG} file="${quoteAttr(file)}">`,
     url
       ? `The user selected parts of the web page ${quoteAttr(file)} (${quoteAttr(url)}) and asked a question or made a request about each. Answer each request about its selection.`
-      : `The user selected parts of ${quoteAttr(file)} and asked for a change or a question on each. Apply each request to its selection.`,
+      : chat
+        ? "The user selected passages from your earlier replies in this chat. A request is the user's comment on its selection; an empty request means the selection is context for the message that follows."
+        : `The user selected parts of ${quoteAttr(file)} and asked for a change or a question on each. Apply each request to its selection.`,
     JSON.stringify(
       items.map((item) => ({ selection: item.quote, request: item.request })),
       null,
@@ -59,11 +69,15 @@ export function parseAnnotationsContent(
   text: string | undefined,
 ): DocumentAnnotations | null {
   if (!text || !isAnnotationsContent(text)) return null;
-  const header = /^<document_annotations file="([^"]*)"(?: url="([^"]*)")?>/.exec(
+  const header = /^<document_annotations file="([^"]*)"(?: url="([^"]*)")?( chat="true")?>/.exec(
     text.split("\n", 1)[0],
   );
   const file = header?.[1] ?? "";
-  const source = header?.[2] ? { file, url: header[2] } : { file };
+  const source = header?.[2]
+    ? { file, url: header[2] }
+    : header?.[3]
+      ? { file, chat: true }
+      : { file };
   const start = text.indexOf("\n[");
   const end = text.lastIndexOf("]");
   if (start === -1 || end < start) return { ...source, items: [] };

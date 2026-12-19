@@ -2063,6 +2063,7 @@ async def _stream_with_studio_tools(
         started_fetches.clear()
         # Read per batch: Ollama reports a window only once the first turn has loaded the model.
         window = await run.served_window() if run.served_window is not None else None
+        controller.begin_batch()
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
                 break

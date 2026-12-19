@@ -461,13 +461,22 @@ def test_packed_row_buckets_past_max_seq_length(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "major, hip, padded", [(7, None, False), (8, None, True), (9, "7.1", False)]
+    "major, hip, version, padded",
+    [
+        (7, None, "2.10.0+cu128", False),
+        (8, None, "2.10.0+cu128", True),
+        (9, "7.1", "2.10.0+rocm7.1", False),
+        (11, None, "2.10.0+rocm7.1", False),
+    ],
 )
-def test_packed_rows_unpadded_where_flash_varlen_cannot_run(monkeypatch, major, hip, padded):
-    """A T4 / V100 / ROCm device never graphs a static packed row: bucketing it only adds pad tokens."""
+def test_packed_rows_unpadded_where_flash_varlen_cannot_run(
+    monkeypatch, major, hip, version, padded
+):
+    """A T4 / V100 / ROCm device (also a +rocm wheel leaving torch.version.hip unset) never graphs a static packed row."""
     monkeypatch.setattr(bc, "_PACKED_FLASH_DEVICE", {}, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch, "__version__", version)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(
         torch.cuda, "get_device_capability", lambda index = None: (major, 5 if major == 7 else 0)

@@ -12,7 +12,7 @@ import pathlib
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "unsloth" / "models" / "loader.py").read_text()
+SOURCE = (ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8")
 GIB = 2**30
 
 

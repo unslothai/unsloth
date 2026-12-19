@@ -1544,6 +1544,9 @@
       "_INFERENCE_WRAPPER_OPENERS": {
         "kind": "assign"
       },
+      "_JSON_NAME_OFFSETS": {
+        "kind": "assign"
+      },
       "_KIMI_ARG_BEGIN": {
         "kind": "assign"
       },
@@ -1808,6 +1811,9 @@
         "kind": "assign"
       },
       "_STREAM_FUNCTION_REPR": {
+        "kind": "assign"
+      },
+      "_STREAM_JSON_ARRAY": {
         "kind": "assign"
       },
       "_STREAM_NAMED_CALL": {

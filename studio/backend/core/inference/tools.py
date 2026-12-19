@@ -115,6 +115,7 @@ from core.inference.mcp_client import (
     mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
+    oauth_storage_kwargs,
     parse_server_headers,
     parse_stdio_command,
     probe_timeout,
@@ -15490,6 +15491,15 @@ def _mcp_specs_for_server(server: dict, mcp_tools: list[dict]) -> list[dict]:
         description = tool.get("description") or ""
         if server.get("builtin_id") == "unreal" and raw_name == "call_tool":
             description = description.rstrip() + "\n" + UNREAL_CALL_GUIDE.strip()
+        if server.get("connector_id") == "google-drive" and raw_name in (
+            "list_recent_files",
+            "search_files",
+        ):
+            description += (
+                "\nRequest one page at a time. Omit pageToken on the first call, then wait for "
+                "its result. Copy nextPageToken exactly into pageToken on the next call. "
+                "Never request pages in parallel or use placeholder tokens."
+            )
         if name.split("__", 2)[2] != raw_name:
             _MCP_TOOL_ALIASES[name] = raw_name
             # The alias is the only name the model may emit; the description carries the real name.
@@ -16291,7 +16301,18 @@ def execute_tool(
                     + "\n[Images the tool returned were withheld from the model.]"
                 )
             result = mcp_image.redact(result)
-        return _fit_result_to_room(result, name)
+        fitted = _fit_result_to_room(result, name)
+        if fitted != result and server.get("connector_id") in ("dropbox", "discord"):
+            from .mcp_providers import fit_page
+            return fit_page(
+                tool_name,
+                arguments,
+                result,
+                fitted,
+                lambda page: _fit_result_to_room(page, name),
+                oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
+            )
+        return fitted
     if name == "deep_research":
         if not str(arguments.get("question") or "").strip():
             return "Error: deep_research needs a question to investigate."
@@ -17825,14 +17846,21 @@ def _explicit_proxy_applies(scheme: str, host: str) -> bool:
         return False
 
 
-# Fake-IP 198.18.0.0/15 is allowed only once the resolver probe sees it; literals stay refused.
-_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+# Keep in sync with browser_proxy.rs. An IPv4-only probe must never authorize a private IPv6 range.
+_FAKE_IP_NETWORKS = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("fdfe:dcba:9876::/64"),
+    ipaddress.ip_network("2001:2::/64"),
+)
 _FAKE_IP_PROBE_TTL = 60.0
-_fake_ip_probe: list = [None, False]  # (monotonic time checked, answer)
+_fake_ip_probe: list = [None, frozenset()]
 
 
-def _resolver_is_fake_ip() -> bool:
-    """True if the resolver answers an unknown fake-IP name; else any domain could point there."""
+def _fake_ip_network(ip):
+    return next((network for network in _FAKE_IP_NETWORKS if ip in network), None)
+
+
+def _resolver_fake_ip_networks() -> frozenset:
     import secrets
     import socket
 
@@ -17844,11 +17872,11 @@ def _resolver_is_fake_ip() -> bool:
         infos = socket.getaddrinfo(
             f"unsloth-{secrets.token_hex(12)}.com", 443, type = socket.SOCK_STREAM
         )
-        answer = bool(infos) and all(
-            ipaddress.ip_address(info[4][0]) in _FAKE_IP_NETWORK for info in infos
-        )
+        answer = frozenset(_fake_ip_network(ipaddress.ip_address(info[4][0])) for info in infos)
+        if None in answer:
+            answer = frozenset()
     except (OSError, UnicodeError, ValueError):
-        answer = False
+        answer = frozenset()
     _fake_ip_probe[:] = [now, answer]
     return answer
 
@@ -17878,10 +17906,6 @@ def _validate_and_resolve_host(hostname: str, port: int) -> tuple[bool, str, lis
     resolved = []
     for *_, sockaddr in infos:
         ip = ipaddress.ip_address(sockaddr[0])
-        if ip in _FAKE_IP_NETWORK and _is_public_name(hostname) and _resolver_is_fake_ip():
-            if sockaddr[0] not in resolved:
-                resolved.append(sockaddr[0])
-            continue
         # `not ip.is_global` is the source of truth (also rejects CGNAT and benchmarking/doc ranges); the explicit
         # predicates only label the error.
         if (
@@ -17893,7 +17917,13 @@ def _validate_and_resolve_host(hostname: str, port: int) -> tuple[bool, str, lis
             or ip.is_reserved
             or ip.is_unspecified
         ):
-            return False, f"Blocked: refusing to fetch non-public address {ip}.", []
+            network = _fake_ip_network(ip)
+            if (
+                network is None
+                or not _is_public_name(hostname)
+                or network not in _resolver_fake_ip_networks()
+            ):
+                return False, f"Blocked: refusing to fetch non-public address {ip}.", []
         if sockaddr[0] not in resolved:
             resolved.append(sockaddr[0])
 
