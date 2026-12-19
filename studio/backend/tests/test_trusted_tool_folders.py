@@ -633,7 +633,8 @@ class TestAlwaysAllowFromAnApproval:
             "storage.studio_db.upsert_app_settings", lambda values, **_: saved.update(values)
         )
         monkeypatch.setattr(
-            trusted, "get_trusted_tool_folders",
+            trusted,
+            "get_trusted_tool_folders",
             lambda: list(saved[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY]),
         )
         return saved
@@ -665,7 +666,8 @@ class TestAlwaysAllowFromAnApproval:
         assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
 
     @pytest.mark.parametrize(
-        "value", ["", "relative/notes.txt", os.path.join(os.path.expanduser("~"), "notes.txt")],
+        "value",
+        ["", "relative/notes.txt", os.path.join(os.path.expanduser("~"), "notes.txt")],
         ids = ["empty", "relative", "a-file-in-home"],
     )
     def test_refused(self, value, store):
