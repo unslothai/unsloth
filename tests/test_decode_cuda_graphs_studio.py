@@ -4,23 +4,19 @@
 """studio_generation() turns graphed decode on per thread on NVIDIA CUDA; =0 wins, others stay eager.
 Loads _decode_graphs.py by file path (importing unsloth needs an accelerator)."""
 
-import importlib.util
 import threading
-from pathlib import Path
 
 import pytest
 import torch
 from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from decode_graphs_by_path import load_decode_graphs
 
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
-_SOURCE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_decode_graphs.py"
 
 
 @pytest.fixture
 def G(monkeypatch):
-    spec = importlib.util.spec_from_file_location("_unsloth_decode_graphs_studio", _SOURCE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_decode_graphs("_unsloth_decode_graphs_studio")
     module.ENABLED = None
     module._STUDIO_DEFAULT_OK = True  # the Linux default; the Windows test overrides it
     monkeypatch.delenv(ENV, raising = False)

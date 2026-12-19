@@ -7,23 +7,21 @@ earlier generation's rows into a later one. CPU: the real buffer helpers and att
 
 import ast
 import re
-import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
 from torch.nn import functional as F
+from decode_graphs_by_path import (
+    load_decode_graphs,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 MODELS = Path(__file__).resolve().parents[2] / "unsloth" / "models"
 
 
 def _decode_graphs():
-    spec = importlib.util.spec_from_file_location(
-        "_unsloth_decode_graphs_stale_tail", MODELS / "_decode_graphs.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_decode_graphs("_unsloth_decode_graphs_stale_tail")
     module.ENABLED = True  # size buffers as the graph path does (replay itself is not run here)
     module.FULL = True
     return module
