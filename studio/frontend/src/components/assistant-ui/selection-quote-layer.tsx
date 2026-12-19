@@ -61,7 +61,8 @@ export function pickReplySelection(
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) {
     return null;
   }
-  const range = selection.getRangeAt(0).cloneRange();
+  const selected = selection.getRangeAt(0);
+  const range = selected.cloneRange();
   const start = elementOf(range.startContainer);
   const reply = start?.closest(REPLY_SELECTOR);
   if (!start || !reply || !viewport.contains(reply)) {
@@ -74,6 +75,10 @@ export function pickReplySelection(
       return null;
     }
     range.setEnd(reply, reply.childNodes.length);
+    // Only the boundary itself may lie past the reply, not later messages.
+    if (range.toString().trim() !== selected.toString().trim()) {
+      return null;
+    }
   }
   if (start.closest(EDITABLE_SELECTOR) || end?.closest(EDITABLE_SELECTOR)) {
     return null;
@@ -218,17 +223,20 @@ export const SelectionQuoteLayer: FC<{
   // biome-ignore lint/correctness/useExhaustiveDependencies: a thread switch drops the offer.
   useEffect(() => setPicked(null), [threadKey]);
 
-  // Keyed by id: another annotation opens with its own comment, not the last draft.
-  const [typed, setTyped] = useState<{ id: string; text: string } | null>(null);
+  // Keyed by editor session (a new object per opening): a reopen starts from the stored comment.
+  const session = useSelectionQuotes((s) => s.editing);
+  const [typed, setTyped] = useState<{ session: object; text: string } | null>(
+    null,
+  );
   const draft =
-    typed && typed.id === editingId ? typed.text : (editing?.comment ?? "");
+    typed && typed.session === session ? typed.text : (editing?.comment ?? "");
   const setDraft = useCallback(
     (text: string) => {
-      if (editingId) {
-        setTyped({ id: editingId, text });
+      if (session) {
+        setTyped({ session, text });
       }
     },
-    [editingId],
+    [session],
   );
   // Layout effect: the first keystroke after Add to chat must land in the form.
   useLayoutEffect(() => {

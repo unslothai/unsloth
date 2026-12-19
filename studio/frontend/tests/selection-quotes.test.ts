@@ -72,3 +72,15 @@ test("Read aloud speaks the selection once, and never a stale one", async () => 
     /takeReadSelection\(\);[\s\S]{0,120}selected \?\? \(routed \? routed\.text : spokenText\)/,
   );
 });
+
+test("a triple-click boundary may not pull in later messages; reopening drops a stale draft", () => {
+  const layer = readSrc("components/assistant-ui/selection-quote-layer.tsx");
+  assert.match(
+    layer,
+    /range\.setEnd\(reply, reply\.childNodes\.length\);\s*\/\/[^\n]*\n\s*if \(range\.toString\(\)\.trim\(\) !== selected\.toString\(\)\.trim\(\)\) \{\s*return null;/,
+  );
+  assert.match(
+    layer,
+    /typed\.session === session \? typed\.text : \(editing\?\.comment \?\? ""\)/,
+  );
+});
