@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -53,9 +54,7 @@ def drive(monkeypatch):
     monkeypatch.setattr(mcp_client, "_call_tool_with_param_headers", call)
     monkeypatch.setattr(mcp_client, "_check_tool_grant", granted)
     monkeypatch.setattr(mcp_connectors, "_account", lambda: "acct")
-    monkeypatch.setattr(
-        mcp_connectors, "_drive_pages", type(mcp_connectors._drive_pages)(maxlen = 128)
-    )
+    monkeypatch.setattr(mcp_connectors, "_drive_pages", deque(maxlen = 128), raising = False)
 
     def run(args, scope = "chat-1"):
         return call_tool_sync(
