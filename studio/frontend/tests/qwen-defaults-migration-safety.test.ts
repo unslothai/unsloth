@@ -44,6 +44,7 @@ function resetHttp(settings: Record<string, unknown>): void {
   settingsHttp.gate = null;
   settingsHttp.release = null;
   settingsHttp.putGate = null;
+  settingsHttp.savedSampling = null;
 }
 
 function seedActiveQwen(overrides: Record<string, unknown> = {}): void {
@@ -119,9 +120,14 @@ test("a rejected retry leaves local sampling on the value the server kept", asyn
   assert.equal(serverRow().presencePenalty, 0.4);
   const after = useChatRuntimeStore.getState();
   assert.notEqual(after.params.presencePenalty, 1.5);
+  assert.notEqual(after.params.temperature, 1);
   assert.notEqual(
     (after.paramsByModel[QWEN38] as Record<string, unknown>).presencePenalty,
     1.5,
+  );
+  assert.notEqual(
+    (after.paramsByModel[QWEN38] as Record<string, unknown>).temperature,
+    1,
   );
 });
 
@@ -132,10 +138,10 @@ test("an accepted retry still applies the migration locally", async () => {
   await adoptQwenDefaults();
 
   assert.equal(settingsHttp.puts.length, 1);
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
   assert.equal(serverRow().minP, 0);
   const after = useChatRuntimeStore.getState();
-  assert.equal(after.params.presencePenalty, 1.5);
+  assert.equal(after.params.temperature, 1);
   assert.equal(after.params.minP, 0);
 });
 
@@ -152,6 +158,7 @@ test("a backend without the conditional route persists nothing and shows nothing
   assert.equal(serverRow().minP, 0.01);
   const after = useChatRuntimeStore.getState();
   assert.notEqual(after.params.presencePenalty, 1.5);
+  assert.notEqual(after.params.temperature, 1);
 });
 
 test("the browser build's 405 is treated the same as an absent route", async () => {
@@ -163,7 +170,9 @@ test("the browser build's 405 is treated the same as an absent route", async () 
 
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(serverRow().presencePenalty, 0);
+  assert.equal(serverRow().temperature, 0.6);
   assert.notEqual(useChatRuntimeStore.getState().params.presencePenalty, 1.5);
+  assert.notEqual(useChatRuntimeStore.getState().params.temperature, 1);
 });
 
 test("a preset modified during hydration is not migrated on a stale read", async () => {
@@ -229,7 +238,7 @@ test("a model id containing slashes stays one absence-fence path segment", async
 
   await adoptQwenDefaults();
 
-  assert.equal(serverRow(QWEN38).presencePenalty, 1.5);
+  assert.equal(serverRow(QWEN38).temperature, 1);
 });
 
 test("the loaded model's reasoning mode survives hydration", async () => {
@@ -463,9 +472,9 @@ test("selecting an external Qwen migrates its dormant row", async () => {
   await sleep(60);
 
   const row = serverRow(external);
-  assert.equal(row.presencePenalty, 1.5);
+  assert.equal(row.temperature, 1);
   assert.equal(row.minP, 0);
-  assert.equal(useChatRuntimeStore.getState().params.presencePenalty, 1.5);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 1);
 });
 
 test("the send barrier waits for a migration a model pick just scheduled", async () => {
@@ -513,10 +522,10 @@ test("an edit racing the conditional write does not strand local on legacy", asy
   );
   await sleep(60);
 
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
   const after = useChatRuntimeStore.getState();
   assert.equal(after.activePresetSource, "modified");
-  assert.equal(after.params.presencePenalty, 1.5);
+  assert.equal(after.params.temperature, 1);
   assert.equal(after.params.minP, 0);
 });
 
@@ -707,7 +716,7 @@ test("a write outlasting the flush timeout rearms the migration", async () => {
   );
   // Past the 2000 ms flush timeout with the ordinary write still outstanding.
   await sleep(2600);
-  assert.equal(serverRow().presencePenalty, 0);
+  assert.equal(serverRow().temperature, 0.6);
 
   releasePut();
   settingsHttp.putGate = null;
@@ -716,7 +725,7 @@ test("a write outlasting the flush timeout rearms the migration", async () => {
     awaitPendingQwenDefaultsMigration(),
     new Promise((resolve) => setTimeout(resolve, 5000)),
   ]);
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
 });
 
 test("a status-only reasoning marker does not pick the migration table", async () => {
@@ -858,7 +867,7 @@ test("adopting the startup model clears the unowned pre-hydration mark", async (
     string,
     number
   >;
-  assert.equal(global.presencePenalty, 1.5);
+  assert.equal(global.temperature, 1);
 });
 
 test("a thread pin survives the race recovery path", async () => {
@@ -1004,4 +1013,73 @@ test("adopting a migrated row never puts the Max marker on screen", async () => 
     useChatRuntimeStore.getState().params.maxTokens,
     REMEMBERED_MAX_TOKENS_MAX,
   );
+});
+
+const QWEN35 = "unsloth/Qwen3.5-9B-GGUF";
+const THINKING_SNAPSHOT = {
+  ...LEGACY_SNAPSHOT,
+  minP: 0,
+  presencePenalty: 1.5,
+};
+
+function seedThinkingRow(): void {
+  resetHttp({
+    ...BUILTIN_DEFAULT,
+    inferenceParamsByModel: { [QWEN35]: THINKING_SNAPSHOT },
+  });
+  seedActiveQwen({
+    params: {
+      ...useChatRuntimeStore.getState().params,
+      ...THINKING_SNAPSHOT,
+      checkpoint: QWEN35,
+    },
+    paramsByModel: { [QWEN35]: THINKING_SNAPSHOT },
+  });
+}
+
+test("the previous thinking defaults move to the model card's", async () => {
+  seedThinkingRow();
+
+  await adoptQwenDefaults();
+
+  assert.equal(serverRow(QWEN35).temperature, 1);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 1);
+});
+
+test("a temperature saved for the model survives a load and a reload", async () => {
+  seedThinkingRow();
+  settingsHttp.savedSampling = { temperature: 0.6 };
+
+  await adoptQwenDefaults();
+
+  assert.equal(serverRow(QWEN35).temperature, 0.6);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
+
+  useChatRuntimeStore.setState({ settingsHydrated: false });
+  await useChatRuntimeStore.getState().hydratePersistedSettings();
+  await sleep(50);
+
+  assert.equal(serverRow(QWEN35).temperature, 0.6);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
+});
+
+test("an unreadable saved default leaves the row alone", async () => {
+  seedThinkingRow();
+  settingsHttp.savedSampling = "unavailable";
+
+  await adoptQwenDefaults();
+
+  assert.equal(serverRow(QWEN35).temperature, 0.6);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
+});
+
+test("a saved field is kept while the rest of the old defaults migrate", async () => {
+  resetHttp({ ...LEGACY_SETTINGS });
+  settingsHttp.savedSampling = { temperature: 0.6 };
+  seedActiveQwen();
+
+  await adoptQwenDefaults();
+
+  assert.equal(serverRow().temperature, 0.6);
+  assert.equal(serverRow().minP, 0);
 });

@@ -286,7 +286,7 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
     assert.deepEqual(thinkOnAutoLoad(index, model, load), thinkWrites[index].map(() => true));
     autoLoad(commits[index], model, load);
     assert.deepEqual(sampling(), {
-      temperature: 0.6,
+      temperature: 1,
       topP: 0.95,
       topK: 20,
       minP: 0,

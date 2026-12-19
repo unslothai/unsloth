@@ -129,6 +129,30 @@ def test_qwen38_reuses_qwen36_sampling_defaults():
     }
 
 
+@pytest.mark.parametrize(
+    "model_id, thinking, expected",
+    [
+        ("unsloth/Qwen3.5-4B-GGUF", True, (1.0, 0.95, 1.5)),
+        ("qwen3.5:397b", True, (0.6, 0.95, 0.0)),
+        ("qwen3.6:27b", True, (1.0, 0.95, 0.0)),
+        ("ollama-manifest:%2Flibrary%2Fqwen3.6%2F27b", True, (1.0, 0.95, 0.0)),
+        ("qwen3.6:27b", False, (0.7, 0.8, 1.5)),
+        ("unsloth/Qwen3.5-397B-A17B-GGUF", True, (0.6, 0.95, 0.0)),
+        ("unsloth/Qwen3.6-35B-A3B-MTP-GGUF", True, (1.0, 0.95, 1.5)),
+        ("unsloth/Qwen3.6-27B-MTP-GGUF", True, (1.0, 0.95, 0.0)),
+        ("unsloth/Qwen3.8-27B-GGUF", True, (1.0, 0.95, 0.0)),
+        ("unsloth/Qwen3.8-Flash-Next-GGUF", True, (1.0, 0.95, 0.0)),
+        ("unsloth/Qwen3.8-27B-GGUF", False, (0.7, 0.8, 1.5)),
+        ("unsloth/Qwen3-8B-GGUF", True, (0.6, 0.95, 0.0)),
+    ],
+)
+def test_qwen_thinking_sampling_follows_the_model_card(model_id, thinking, expected):
+    effective = resolve_effective_sampling(model_id, _all_omitted(), thinking = thinking)
+
+    assert (effective["temperature"], effective["top_p"], effective["presence_penalty"]) == expected
+    assert (effective["top_k"], effective["min_p"]) == (20, 0.0)
+
+
 def test_repetition_penalty_not_auto_recommended(monkeypatch):
     # The Chat UI never adopts a backend repetition_penalty, so the server must not auto-apply one.
     monkeypatch.setattr(
@@ -432,10 +456,10 @@ def _qwen_backend(
 @pytest.mark.parametrize(
     "model_identifier, supports_reasoning, reasoning_default, request_kwargs, expected",
     [
-        ("unsloth/Qwen3.6-27B-MTP-GGUF", True, True, {}, (0.6, 0.95, 1.5)),
+        ("unsloth/Qwen3.6-27B-MTP-GGUF", True, True, {}, (1.0, 0.95, 0.0)),
         ("unsloth/Qwen3.6-27B-MTP-GGUF", True, True, {"enable_thinking": False}, (0.7, 0.8, 1.5)),
         ("unsloth/Qwen3.5-4B-GGUF", True, False, {}, (0.7, 0.8, 1.5)),
-        ("unsloth/Qwen3.5-4B-GGUF", True, False, {"reasoning_effort": "high"}, (0.6, 0.95, 1.5)),
+        ("unsloth/Qwen3.5-4B-GGUF", True, False, {"reasoning_effort": "high"}, (1.0, 0.95, 1.5)),
         ("unsloth/Qwen3-8B-GGUF", True, True, {"enable_thinking": False}, (0.7, 0.8, 0.0)),
         ("unsloth/Qwen3-4B-Instruct-2507-GGUF", False, True, {}, (0.6, 0.95, 0.0)),
     ],
@@ -491,7 +515,7 @@ def test_chat_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(
 
 
 @pytest.mark.parametrize(
-    "thinking, expected", [(None, (0.6, 0.95)), ({"type": "disabled"}, (0.7, 0.8))]
+    "thinking, expected", [(None, (1.0, 0.95)), ({"type": "disabled"}, (0.7, 0.8))]
 )
 def test_messages_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(
     monkeypatch, thinking, expected
@@ -541,11 +565,11 @@ _PLAIN_TEMPLATE = (
 @pytest.mark.parametrize(
     "template, request_kwargs, expected",
     [
-        (_QWEN_THINKING_TEMPLATE, {}, (0.6, 0.95)),
-        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": True}, (0.6, 0.95)),
-        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": False}, (0.7, 0.8)),
-        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": True, "temperature": 0.3}, (0.3, 0.95)),
-        (_PLAIN_TEMPLATE, {"enable_thinking": True}, (0.7, 0.8)),
+        (_QWEN_THINKING_TEMPLATE, {}, (1.0, 0.95, 0.0)),
+        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": True}, (1.0, 0.95, 0.0)),
+        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": False}, (0.7, 0.8, 1.5)),
+        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": True, "temperature": 0.3}, (0.3, 0.95, 0.0)),
+        (_PLAIN_TEMPLATE, {"enable_thinking": True}, (0.7, 0.8, 1.5)),
     ],
 )
 def test_safetensors_chat_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(
@@ -605,8 +629,7 @@ def test_safetensors_chat_route_recommends_the_qwen_sampling_for_the_active_thin
     )
     asyncio.run(inference_route.openai_chat_completions(payload, _Request(), "test-user"))
 
-    assert (captured["temperature"], captured["top_p"]) == expected
-    assert captured["presence_penalty"] == 1.5
+    assert (captured["temperature"], captured["top_p"], captured["presence_penalty"]) == expected
 
 
 _GLM_EFFORT_TEMPLATE = (
