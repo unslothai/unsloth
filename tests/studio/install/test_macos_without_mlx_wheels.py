@@ -193,11 +193,7 @@ def test_installer_resolves_a_studio_release_below_macos_14(tmp_path, macos, des
     assert "mlx" not in resolved and "bitsandbytes" not in resolved
 
 
-# uv's --python-platform target leaves platform_release empty, so a dependency that splits on the
-# Darwin release (unsloth-zoo keeps mlx 0.32.5 where '23.' in platform_release, i.e. macOS 14)
-# resolves there as if for macOS 15+ and finds no macOS 14 wheel. A real Mac evaluates the marker
-# with its own release, so this resolves universally, keeps the lines that release selects, then
-# checks those exact pins have distributions for the target.
+# --python-platform target leaves platform_release empty, so evaluate Darwin markers ourselves.
 _DARWIN_MARKERS = {
     "os_name": "posix",
     "sys_platform": "darwin",
@@ -245,7 +241,6 @@ def _resolve_on_darwin_release(
             version = str(req.specifier).removeprefix("==")
             assert pins.setdefault(name, version) == version, (name, pins[name], version)
     pinned = "\n".join(f"{name}=={version}" for name, version in sorted(pins.items()))
-    # The exact pins must still have a distribution this macOS can install.
     assert _resolve(pinned, macos, [], no_deps = True) == pins
     return pins
 
