@@ -7,7 +7,7 @@ function detectTauri(): boolean {
   return (
     '__TAURI__' in window ||
     '__TAURI_INTERNALS__' in window ||
-    window.location.protocol === 'tauri:'
+    window.location?.protocol === 'tauri:'
   )
 }
 

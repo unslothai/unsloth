@@ -6883,7 +6883,7 @@ export function ComposerModelPicker({
                 </div>
               ) : null}
             </div>
-            <ListScrollbar target={listRef} className="z-30" />
+            <ListScrollbar target={listRef} />
           </>
         ) : (
           <div className="group/collapsed flex h-[calc(32px*var(--ui-space-scale,1))] w-full shrink-0 items-center max-md:h-10">
