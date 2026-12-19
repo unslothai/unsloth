@@ -17,7 +17,6 @@ test("only a CPU-painted Linux Desktop swaps its spinners for three still dots (
 	assert.ok(dots, "missing the three-dot stand-in");
 	assert.equal((dots.body.match(/radial-gradient\(circle at \d+% 50%, var\(--working-dot\)\)/g) ?? []).length, 3);
 	assert.doesNotMatch(dots.body, /animation|transition/);
-	// Every other spinner rule stays as it was: nothing outside the CPU-paint scope stops or hides them.
 	for (const r of rules) {
 		if (/animate-spin/.test(r.sel) && /animation: none|visibility: hidden/.test(r.body) && !r.sel.includes(SCOPE)) {
 			assert.ok(/reduced-motion|render-linux:not\(\.webkit-no-compositing\) svg\.animate-spin$/.test(r.sel), r.sel);

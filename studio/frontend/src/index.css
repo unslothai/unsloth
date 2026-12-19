@@ -2125,9 +2125,7 @@ html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin > * {
 svg.animate-spin > * {
 	animation-timing-function: steps(30, end) !important;
 }
-/* When the shell paints on the CPU (main.tsx), WebKitGTK repaints the whole view for every step: a waiting reply
-   cost 34% of a core against 6.5% with the spinner still. There a spinner is three static gray dots, a shape
-   apart from the unread dot and the approval mark. */
+/* WebKitGTK CPU paint repaints the whole view on every spinner step: stop the spin, and draw three dots a shape apart from the unread and approval marks. */
 html.tauri.render-linux.webkit-cpu-paint :is(.animate-spin, svg.animate-spin > *) {
 	animation: none !important;
 }
