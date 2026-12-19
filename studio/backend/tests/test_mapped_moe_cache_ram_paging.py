@@ -489,6 +489,7 @@ def _sweep_launch(
     avail_gib,
     rocm,
     total_gib = None,
+    extra_args = None,
 ):
     """(--moe-cache-mib, RAM shortfall % logged by the low-RAM rule or None, sizing calls)."""
     monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
@@ -524,6 +525,7 @@ def _sweep_launch(
             vram_mib = vram_mib,
             vram_total_mib = vram_total_mib,
             rocm = rocm,
+            extra_args = extra_args,
             **model,
         )
     finally:
@@ -597,3 +599,16 @@ def test_23584_collapse_host_is_short_and_keeps_its_fixed_cache(
     )
     assert short is not None and 0 < short <= 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC, short
     assert value == "2048", value
+
+
+def test_cuda_sized_cache_leaves_room_for_a_named_prompt_cache(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    # Studio never shrinks a prompt cache the user named (--cache-ram, cache_ram, LLAMA_ARG_CACHE_RAM),
+    # so the CUDA expert cache must fit beside all of it.
+    plain = _sweep_launch(tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False)[0]
+    named = _sweep_launch(
+        tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False, extra_args = ["--cache-ram", "1024"]
+    )[0]
+    assert plain not in (None, "auto") and named not in (None, "auto"), (plain, named)
+    assert int(named) <= int(plain) - 1024, (plain, named)

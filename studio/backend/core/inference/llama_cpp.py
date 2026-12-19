@@ -44483,7 +44483,10 @@ class LlamaCppBackend:
                                 if _lowram_avail is not None and not _moe_on_rocm:
                                     # CUDA reads only the mapped experts it misses: what has to stay in RAM is
                                     # the experts off the card plus a working headroom, not the whole footprint.
-                                    _lowram_host_only = _fit_load_mode_kwargs["host_only_bytes"]
+                                    # A named prompt cache is priced in full: nothing resizes it later.
+                                    _lowram_host_only = _fit_load_mode_kwargs[
+                                        "host_only_bytes"
+                                    ] + max(0, int(_named_prompt_cache or 0))
                                     _moe_cache_fixed_mib = max(
                                         _moe_cache_fixed_mib,
                                         _moe_cache_lowram_fixed_mib(
