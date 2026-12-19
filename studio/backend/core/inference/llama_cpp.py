@@ -4091,9 +4091,29 @@ _REASONING_EFFORT_GUARD_RE = re.compile(
     r"\{\{-?\s*raise_exception\(",
     re.DOTALL,
 )
-_REASONING_EFFORT_MEMBERSHIP_RE = re.compile(
-    r"\breasoning_effort\s+(not\s+)?in\s+"
+# The whole condition must be one of these shapes; anything else (filters, concatenation, extra
+# clauses) is treated as unreadable rather than parsed from a prefix.
+_REASONING_EFFORT_RHS = (
     r"(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|([A-Za-z_]\w*)(?:\s*\.\s*keys\s*\(\s*\))?)"
+)
+_REASONING_EFFORT_TYPE_CHECK = (
+    r"(?:reasoning_effort\s+is\s+(?:not\s+none|defined|string)\s+and\s+)?"
+)
+_REASONING_EFFORT_ALLOW_FORMS = (
+    re.compile(
+        _REASONING_EFFORT_TYPE_CHECK + r"reasoning_effort\s+not\s+in\s+" + _REASONING_EFFORT_RHS
+    ),
+    re.compile(r"not\s+reasoning_effort\s+in\s+" + _REASONING_EFFORT_RHS),
+    re.compile(
+        r"not\s*\(\s*"
+        + _REASONING_EFFORT_TYPE_CHECK
+        + r"reasoning_effort\s+in\s+"
+        + _REASONING_EFFORT_RHS
+        + r"\s*\)"
+    ),
+)
+_REASONING_EFFORT_DENY_FORM = re.compile(
+    _REASONING_EFFORT_TYPE_CHECK + r"reasoning_effort\s+in\s+" + _REASONING_EFFORT_RHS
 )
 _QUOTED_STRING_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 _QUOTED_KEY_RE = re.compile(r"""(?:'([^']*)'|"([^"]*)")\s*:""")
@@ -4131,11 +4151,17 @@ def _reasoning_effort_guard(chat_template: str):
     unknown = False
     for guard in _REASONING_EFFORT_GUARD_RE.finditer(chat_template):
         condition = guard.group(1).strip()
-        membership = _REASONING_EFFORT_MEMBERSHIP_RE.search(condition)
+        allows, membership = True, None
+        for form in _REASONING_EFFORT_ALLOW_FORMS:
+            membership = form.fullmatch(condition)
+            if membership is not None:
+                break
+        if membership is None:
+            allows, membership = False, _REASONING_EFFORT_DENY_FORM.fullmatch(condition)
         if membership is None:
             unknown = True
             continue
-        negated, as_list, as_tuple, as_braces, as_name = membership.groups()
+        as_list, as_tuple, as_braces, as_name = membership.groups()
         if as_list is not None:
             members = _literal_members(as_list, False)
         elif as_tuple is not None:
@@ -4144,8 +4170,6 @@ def _reasoning_effort_guard(chat_template: str):
             members = _literal_members(as_braces, True)
         else:
             members = _set_variable_members(chat_template, as_name, guard.start())
-        # `not (... reasoning_effort in X)` raises on values outside X, like `not in X`.
-        allows = bool(negated) or re.match(r"not\b", condition) is not None
         levels = [level for level in scale if members is not None and level in members]
         if not allows:
             if levels:

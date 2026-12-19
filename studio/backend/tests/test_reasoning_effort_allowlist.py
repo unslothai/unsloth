@@ -548,3 +548,25 @@ def test_nonliteral_reassignment_makes_the_set_unreadable():
     assert _fit_reasoning_effort_to_template(tpl, "xhigh") is None
     literal_last = tpl.replace("allowed_levels", "['low', 'high']")
     assert _reasoning_effort_allowlist(literal_last) == ["low", "high"]
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        # The negation applies to a flag, so this is a denylist under a condition, not an allowlist.
+        "{%- if not enable_thinking and reasoning_effort in ['high'] %}",
+        "{%- set allowed = ['low', 'high'] %}"
+        "{%- if reasoning_effort not in allowed | reject('equalto', 'low') | list %}",
+        "{%- if reasoning_effort not in ['low'] + ['high'] %}",
+    ],
+)
+def test_partially_readable_guards_are_not_allowlists(guard):
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+
+    template = guard + "{{- raise_exception('bad') }}{%- endif %}{{ 'low' }}{{ 'high' }}"
+    assert _reasoning_effort_allowlist(template) == []
+    assert _fit_reasoning_effort_to_template(template, "low") == "low"
+    assert _fit_reasoning_effort_to_template(template, "high") == "high"
