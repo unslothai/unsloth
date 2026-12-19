@@ -180,6 +180,9 @@ test("while a character's load displaced the chat's model, every refresh keeps t
   assert.match(keep, /resolveInferenceCheckpointId\(statusRes\) !== selectedCheckpoint/);
   assert.match(keep, /useChatRuntimeStore\.setState\(\{ residentCheckpoint: null \}\);\s*return;/);
   assert.doesNotMatch(keep, /setCheckpoint|clearCheckpoint/);
+  // An empty slot mid-load must not reach the eviction branch's clearCheckpoint.
+  assert.doesNotMatch(keep, /chatActiveModel/);
+  assert.ok(SYNC.indexOf("isDisplacedChatSelection(") < SYNC.indexOf("clearCheckpoint()"));
 });
 
 test("the displaced mark matches only the exact pick and clears only itself", async () => {
