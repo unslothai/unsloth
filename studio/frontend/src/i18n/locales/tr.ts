@@ -2816,6 +2816,8 @@ export const tr = {
         speculativeDecoding: "Spekülatif kod çözme",
         savedSetting: "Otomatik",
         loadSettings: "Yükleme ayarları",
+        fillFromSaved: "Kayıtlı ayardan doldur",
+        fillFromSavedLabel: "Bağlamı, KV önbelleğini ve spekülatif kod çözmeyi kopyalar",
         loadSettingsHint:
           "Yalnızca GGUF modelleri. Boş alanlar modeli Unsloth'un yükleyeceği gibi yükler: kayıtlı çalıştırma ayarlarıyla ya da belleğinize sığan bir bağlamla otomatik olarak.",
       },

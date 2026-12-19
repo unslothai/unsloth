@@ -2664,6 +2664,8 @@ export const fr = {
         speculativeDecoding: "Décodage spéculatif",
         savedSetting: "Auto",
         loadSettings: "Paramètres de chargement",
+        fillFromSaved: "Remplir depuis un réglage enregistré",
+        fillFromSavedLabel: "Copie le contexte, le cache KV et le décodage spéculatif",
         loadSettingsHint:
           "Modèles GGUF uniquement. Les champs vides chargent le modèle comme Unsloth le ferait : avec ses réglages d’exécution enregistrés, sinon en Auto avec un contexte adapté à votre mémoire.",
       },

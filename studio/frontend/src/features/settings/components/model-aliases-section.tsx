@@ -4,6 +4,13 @@
 import { Button } from "@/components/ui/button";
 import { useDialogPortalContainer } from "@/components/ui/dialog";
 import { useDropdownGlow } from "@/components/ui/dropdown-glow";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -13,8 +20,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { kvCacheDtypeOptions } from "@/features/model-picker/model-config/per-model-config";
+import { useSavedRunSettings } from "@/features/model-picker/model-config/saved-run-settings";
 import { useLlamaCppBackend } from "@/hooks/use-llama-backend";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
@@ -34,6 +43,10 @@ import {
   loadModelAliases,
   saveModelAliases,
 } from "../api/model-aliases";
+import {
+  aliasLoadSettingsFromRunSettings,
+  aliasRunSettingsModelId,
+} from "../api/alias-run-settings";
 import { aliasModelSuggestions } from "../api/openai-model-catalog";
 import { type OpenAIModel, listOpenAIModels } from "../api/openai-models";
 import { SettingsSection } from "./settings-section";
@@ -163,6 +176,52 @@ function loadSettingsSummary(settings: AliasLoadSettings): string {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** A one-time copy: the alias keeps these values if the saved setting changes later. Saved
+ * settings live in this browser, so the server could not follow a live link to one anyway. */
+function FillFromSavedSettings({
+  model,
+  disabled,
+  onFill,
+}: {
+  model: string;
+  disabled: boolean;
+  onFill: (settings: AliasLoadSettings) => void;
+}) {
+  const t = useT();
+  const sets = useSavedRunSettings(aliasRunSettingsModelId(model));
+  if (!model.trim() || sets.length === 0) {
+    return null;
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild={true}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          className="shrink-0 gap-1.5"
+        >
+          {t("settings.general.modelAliases.fillFromSaved")}
+          <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-48">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+          {t("settings.general.modelAliases.fillFromSavedLabel")}
+        </DropdownMenuLabel>
+        {sets.map((set) => (
+          <DropdownMenuItem
+            key={set.name}
+            onSelect={() => onFill(aliasLoadSettingsFromRunSettings(set.config))}
+          >
+            <span className="truncate">{set.name}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 function LoadSettingSelect({
@@ -405,9 +464,16 @@ export function ModelAliasesSection() {
                     updateLoadSettings(index, { speculative_type })
                   }
                 />
-                <span className="font-normal sm:col-span-3">
-                  {t("settings.general.modelAliases.loadSettingsHint")}
-                </span>
+                <div className="flex items-center justify-between gap-3 sm:col-span-3">
+                  <span className="font-normal">
+                    {t("settings.general.modelAliases.loadSettingsHint")}
+                  </span>
+                  <FillFromSavedSettings
+                    model={row.model}
+                    disabled={saved === null || isSaving}
+                    onFill={(settings) => updateLoadSettings(index, settings)}
+                  />
+                </div>
               </div>
             ) : null}
           </div>

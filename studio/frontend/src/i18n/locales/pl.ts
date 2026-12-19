@@ -2848,6 +2848,8 @@ export const pl = {
         speculativeDecoding: "Dekodowanie spekulatywne",
         savedSetting: "Automatycznie",
         loadSettings: "Ustawienia wczytywania",
+        fillFromSaved: "Wypełnij z zapisanego ustawienia",
+        fillFromSavedLabel: "Kopiuje kontekst, pamięć KV i dekodowanie spekulatywne",
         loadSettingsHint:
           "Tylko modele GGUF. Puste pola wczytują model tak jak Unsloth: z zapisanymi ustawieniami uruchamiania albo automatycznie, z kontekstem dopasowanym do pamięci.",
       },

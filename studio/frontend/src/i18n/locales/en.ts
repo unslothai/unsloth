@@ -2658,6 +2658,8 @@ export const en = {
         speculativeDecoding: "Speculative decoding",
         savedSetting: "Auto",
         loadSettings: "Load settings",
+        fillFromSaved: "Fill from saved setting",
+        fillFromSavedLabel: "Copies context, KV cache and speculative decoding",
         loadSettingsHint:
           "GGUF models only. Blank fields load the model the way Unsloth would: its saved run settings, or Auto, which fits the context to your memory.",
       },

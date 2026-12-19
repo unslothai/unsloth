@@ -2690,6 +2690,8 @@ export const he = {
         speculativeDecoding: "פענוח ספקולטיבי",
         savedSetting: "אוטומטי",
         loadSettings: "הגדרות טעינה",
+        fillFromSaved: "מילוי מהגדרה שמורה",
+        fillFromSavedLabel: "מעתיק הקשר, מטמון KV ופענוח ספקולטיבי",
         loadSettingsHint:
           "מודלי GGUF בלבד. שדות ריקים טוענים את המודל כמו Unsloth: עם הגדרות ההרצה השמורות שלו, או אוטומטית עם הקשר שמתאים לזיכרון שלך.",
       },

@@ -2695,6 +2695,8 @@ export const zhTW = {
         speculativeDecoding: "推測解碼",
         savedSetting: "自動",
         loadSettings: "載入設定",
+        fillFromSaved: "從已儲存的設定填入",
+        fillFromSavedLabel: "複製上下文、KV 快取和推測解碼",
         loadSettingsHint: "僅限 GGUF 模型。留空的欄位會依 Unsloth 的方式載入模型:使用已儲存的執行設定,否則自動選擇適合你記憶體的上下文。",
       },
       previewSharing: {

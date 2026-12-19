@@ -2755,6 +2755,8 @@ export const sv = {
         speculativeDecoding: "Spekulativ avkodning",
         savedSetting: "Auto",
         loadSettings: "Inläsningsinställningar",
+        fillFromSaved: "Fyll i från sparad inställning",
+        fillFromSavedLabel: "Kopierar kontext, KV-cache och spekulativ avkodning",
         loadSettingsHint:
           "Endast GGUF-modeller. Tomma fält läser in modellen som Unsloth gör: med dess sparade körinställningar, annars automatiskt med en kontext som ryms i ditt minne.",
       },

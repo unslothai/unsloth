@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+const { aliasLoadSettingsFromRunSettings, aliasRunSettingsModelId } = await import(
+  "../src/features/settings/api/alias-run-settings.ts"
+);
+
+test("an alias reads the saved run settings of its repo, across quants", () => {
+  assert.equal(aliasRunSettingsModelId("unsloth/Qwen3-4B-GGUF:Q4_K_M"), "unsloth/Qwen3-4B-GGUF");
+  assert.equal(aliasRunSettingsModelId(" unsloth/Qwen3-4B-GGUF "), "unsloth/Qwen3-4B-GGUF");
+  // No repo before the colon: not a quant pin.
+  assert.equal(aliasRunSettingsModelId("qwen:latest"), "qwen:latest");
+});
+
+test("filling from a saved setting copies its context, KV cache and speculative decoding", () => {
+  assert.deepEqual(
+    aliasLoadSettingsFromRunSettings({
+      customContextLength: null,
+      maxSeqLength: 32768,
+      kvCacheDtype: "q8_0",
+      speculativeType: null,
+    }),
+    { max_seq_length: 32768, kv_cache_dtype: "q8_0", speculative_type: undefined },
+  );
+  // A blank saved field clears the alias field back to Auto.
+  assert.deepEqual(
+    aliasLoadSettingsFromRunSettings({
+      customContextLength: null,
+      maxSeqLength: null,
+      kvCacheDtype: null,
+      speculativeType: null,
+    }),
+    { max_seq_length: undefined, kv_cache_dtype: undefined, speculative_type: undefined },
+  );
+});

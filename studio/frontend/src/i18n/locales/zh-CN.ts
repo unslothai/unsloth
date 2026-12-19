@@ -2609,6 +2609,8 @@ export const zhCN = {
         speculativeDecoding: "推测解码",
         savedSetting: "自动",
         loadSettings: "加载设置",
+        fillFromSaved: "从已保存的设置填入",
+        fillFromSavedLabel: "复制上下文、KV 缓存和推测解码",
         loadSettingsHint: "仅限 GGUF 模型。留空的字段会按 Unsloth 的方式加载模型:使用已保存的运行设置,否则自动选择适合你内存的上下文。",
       },
       previewSharing: {

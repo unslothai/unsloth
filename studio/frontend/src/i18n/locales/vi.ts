@@ -2825,6 +2825,8 @@ export const vi = {
         speculativeDecoding: "Giải mã suy đoán",
         savedSetting: "Tự động",
         loadSettings: "Cài đặt nạp",
+        fillFromSaved: "Điền từ cài đặt đã lưu",
+        fillFromSavedLabel: "Sao chép ngữ cảnh, bộ đệm KV và giải mã suy đoán",
         loadSettingsHint:
           "Chỉ mô hình GGUF. Ô để trống sẽ tải mô hình như Unsloth: theo cài đặt chạy đã lưu, hoặc Tự động với ngữ cảnh vừa bộ nhớ của bạn.",
       },

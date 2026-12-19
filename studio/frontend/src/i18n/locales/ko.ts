@@ -2626,6 +2626,8 @@ export const ko = {
         speculativeDecoding: "추측 디코딩",
         savedSetting: "자동",
         loadSettings: "로드 설정",
+        fillFromSaved: "저장된 설정으로 채우기",
+        fillFromSavedLabel: "컨텍스트, KV 캐시, 추측 디코딩을 복사합니다",
         loadSettingsHint: "GGUF 모델만 해당됩니다. 빈 칸은 Unsloth와 같은 방식으로 불러옵니다. 저장된 실행 설정을 쓰고, 없으면 메모리에 맞는 컨텍스트로 자동 설정합니다.",
       },
       previewSharing: {

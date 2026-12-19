@@ -2620,6 +2620,8 @@ export const ja = {
         speculativeDecoding: "投機的デコード",
         savedSetting: "自動",
         loadSettings: "読み込み設定",
+        fillFromSaved: "保存済みの設定から入力",
+        fillFromSavedLabel: "コンテキスト、KV キャッシュ、投機的デコードをコピーします",
         loadSettingsHint: "GGUF モデルのみ。空欄の項目は Unsloth と同じ方法で読み込みます。保存済みの実行設定、なければ自動(メモリに収まるコンテキスト)です。",
       },
       previewSharing: {

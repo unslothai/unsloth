@@ -2820,6 +2820,8 @@ export const id = {
         speculativeDecoding: "Decoding spekulatif",
         savedSetting: "Otomatis",
         loadSettings: "Pengaturan pemuatan",
+        fillFromSaved: "Isi dari pengaturan tersimpan",
+        fillFromSavedLabel: "Menyalin konteks, cache KV, dan decoding spekulatif",
         loadSettingsHint:
           "Hanya model GGUF. Kolom kosong memuat model seperti Unsloth: dengan pengaturan jalan yang tersimpan, atau Otomatis dengan konteks yang muat di memori Anda.",
       },

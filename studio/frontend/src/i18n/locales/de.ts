@@ -2664,6 +2664,8 @@ export const de = {
         speculativeDecoding: "Spekulative Dekodierung",
         savedSetting: "Auto",
         loadSettings: "Ladeeinstellungen",
+        fillFromSaved: "Aus gespeicherter Einstellung übernehmen",
+        fillFromSavedLabel: "Übernimmt Kontext, KV-Cache und spekulatives Dekodieren",
         loadSettingsHint:
           "Nur GGUF-Modelle. Leere Felder laden das Modell wie Unsloth: mit seinen gespeicherten Ausführungseinstellungen oder automatisch mit einem Kontext, der in deinen Speicher passt.",
       },

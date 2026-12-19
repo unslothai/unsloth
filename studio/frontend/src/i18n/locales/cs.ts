@@ -2833,6 +2833,8 @@ export const cs = {
         speculativeDecoding: "Spekulativní dekódování",
         savedSetting: "Automaticky",
         loadSettings: "Nastavení načtení",
+        fillFromSaved: "Vyplnit z uloženého nastavení",
+        fillFromSavedLabel: "Zkopíruje kontext, KV cache a spekulativní dekódování",
         loadSettingsHint:
           "Jen modely GGUF. Prázdná pole načtou model jako Unsloth: s uloženým nastavením spuštění, nebo automaticky s kontextem podle vaší paměti.",
       },

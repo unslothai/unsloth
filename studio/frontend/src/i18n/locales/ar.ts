@@ -2642,6 +2642,8 @@ export const ar = {
         speculativeDecoding: "الفك التخميني",
         savedSetting: "تلقائي",
         loadSettings: "إعدادات التحميل",
+        fillFromSaved: "تعبئة من إعداد محفوظ",
+        fillFromSavedLabel: "ينسخ السياق وذاكرة KV والفك التخميني",
         loadSettingsHint:
           "لنماذج GGUF فقط. الحقول الفارغة تحمّل النموذج كما يفعل Unsloth: بإعدادات التشغيل المحفوظة، أو تلقائيًا بسياق يناسب ذاكرتك.",
       },

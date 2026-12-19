@@ -2649,6 +2649,8 @@ export const ptBR = {
         speculativeDecoding: "Decodificação especulativa",
         savedSetting: "Automático",
         loadSettings: "Configurações de carregamento",
+        fillFromSaved: "Preencher com uma configuração salva",
+        fillFromSavedLabel: "Copia o contexto, o cache KV e a decodificação especulativa",
         loadSettingsHint:
           "Somente modelos GGUF. Campos vazios carregam o modelo como o Unsloth faria: com as configurações de execução salvas ou no automático, com um contexto que cabe na sua memória.",
       },

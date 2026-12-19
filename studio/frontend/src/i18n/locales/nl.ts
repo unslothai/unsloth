@@ -2851,6 +2851,8 @@ export const nl = {
         speculativeDecoding: "Speculatieve decodering",
         savedSetting: "Automatisch",
         loadSettings: "Laadinstellingen",
+        fillFromSaved: "Invullen vanuit opgeslagen instelling",
+        fillFromSavedLabel: "Kopieert context, KV-cache en speculatieve decodering",
         loadSettingsHint:
           "Alleen GGUF-modellen. Lege velden laden het model zoals Unsloth dat doet: met de opgeslagen run-instellingen, of automatisch met een context die in je geheugen past.",
       },

@@ -2645,6 +2645,8 @@ export const hi = {
         speculativeDecoding: "स्पेक्युलेटिव डिकोडिंग",
         savedSetting: "ऑटो",
         loadSettings: "लोड सेटिंग्स",
+        fillFromSaved: "सहेजी गई सेटिंग से भरें",
+        fillFromSavedLabel: "संदर्भ, KV कैश और स्पेक्युलेटिव डिकोडिंग कॉपी करता है",
         loadSettingsHint:
           "केवल GGUF मॉडल। खाली फ़ील्ड मॉडल को वैसे लोड करते हैं जैसे Unsloth करता है: उसकी सहेजी गई रन सेटिंग्स से, या Auto से, जो संदर्भ को आपकी मेमोरी के अनुसार रखता है।",
       },

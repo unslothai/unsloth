@@ -2807,6 +2807,8 @@ export const fa = {
         speculativeDecoding: "رمزگشایی حدسی",
         savedSetting: "خودکار",
         loadSettings: "تنظیمات بارگذاری",
+        fillFromSaved: "پر کردن از تنظیم ذخیره‌شده",
+        fillFromSavedLabel: "زمینه، حافظه KV و رمزگشایی گمانه‌زنانه را کپی می‌کند",
         loadSettingsHint:
           "فقط مدل‌های GGUF. فیلدهای خالی مدل را مانند Unsloth بارگذاری می‌کنند: با تنظیمات اجرای ذخیره‌شده، یا خودکار با زمینه‌ای متناسب با حافظه شما.",
       },
