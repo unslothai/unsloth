@@ -61,8 +61,11 @@ def _normalize(path, pathmod):
 
 
 def system_dirs(windir, pathmod = _os.path):
-    # SysWOW64 too: a 32-bit elevated shell opens there, same unwritable folder.
-    return [_normalize(pathmod.join(windir, name), pathmod) for name in ("System32", "SysWOW64")]
+    # The whole Windows tree, as install.ps1's Test-UnderSystemRoot refuses anything under
+    # %SystemRoot%: SysWOW64, WinSxS and a hand-typed `cd C:\Windows` are equally unusable.
+    return [_normalize(windir, pathmod)] + [
+        _normalize(pathmod.join(windir, name), pathmod) for name in ("System32", "SysWOW64")
+    ]
 
 
 def is_system_dir(

@@ -436,6 +436,8 @@ def _run_cli_guard(
         r"c:\windows\system32",
         r"C:\Windows\System32\config",
         r"C:\Windows\SysWOW64",
+        r"C:\Windows",
+        r"C:\Windows\WinSxS",
     ],
 )
 def test_cli_guard_refuses_system_directories(cwd: str):
