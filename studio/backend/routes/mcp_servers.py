@@ -314,6 +314,24 @@ def _visible_headers(row: dict, include_headers: bool) -> dict | None:
     return None
 
 
+def _all_chat_tools_off(row: dict) -> bool:
+    # Only a complete catalog can confirm that disabling tools left none for chat.
+    disabled = disabled_tool_names(row)
+    if not disabled:
+        return False
+    tools = get_cached_tools(row["id"])
+    if tools is None or not getattr(tools, "complete", True):
+        return False
+    names = {
+        tool["name"]
+        for tool in tools
+        if isinstance(tool, dict) and tool.get("name") and tool_visible_to(tool, "model")
+    }
+    if getattr(tools, "resources", None):
+        names.add(MCP_RESOURCE_TOOL)
+    return bool(names & disabled) and not any(tool_enabled(row, name) for name in names)
+
+
 def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerResponse:
     return McpServerResponse(
         id = row["id"],
@@ -336,6 +354,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
             else None
         ),
         disabled_tools = sorted(disabled_tool_names(row)),
+        all_chat_tools_off = _all_chat_tools_off(row),
         probe_error = probe_refusal(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],

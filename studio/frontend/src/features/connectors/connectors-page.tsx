@@ -268,6 +268,30 @@ export function ConnectorsPage() {
     };
   }, []);
 
+  const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
+    if (!mounted.current) return;
+    if (probe) probeCache.set(serverId, probe);
+    else probeCache.delete(serverId);
+    setProbes((current) => {
+      const next = { ...current };
+      if (probe) next[serverId] = probe;
+      else delete next[serverId];
+      return next;
+    });
+  }, []);
+
+  const resetConnection = useCallback((serverId: string) => {
+    clearCheck(serverId);
+    clearListing(serverId);
+    recordProbe(serverId, null);
+    setTools((current) => {
+      const next = { ...current };
+      delete next[serverId];
+      return next;
+    });
+  }, [clearCheck, clearListing, recordProbe]);
+
+  const previousRefusals = useRef(new Map<string, string>());
   const revision = useRef(0);
   const reload = useCallback(async (minimumMutationEpoch?: number) => {
     const currentRevision = ++revision.current;
@@ -281,6 +305,16 @@ export function ConnectorsPage() {
         listConnectorAuth().catch(() => null),
       ]);
       if (!mounted.current || revision.current !== currentRevision) return rows;
+      const refusals = new Map<string, string>();
+      for (const row of rows) {
+        if (!row.probe_error) continue;
+        refusals.set(row.id, row.probe_error);
+        // A focus reload can repeat the refusal that the user is already retrying.
+        if (previousRefusals.current.get(row.id) === row.probe_error) continue;
+        resetConnection(row.id);
+        autoChecked.current.delete(row.id);
+      }
+      previousRefusals.current = refusals;
       setServers(rows);
       setAuthState(states?.states ?? {});
       setAccounts(states?.accounts ?? {});
@@ -291,7 +325,7 @@ export function ConnectorsPage() {
       setLoaded(true);
       toast.error(t("settings.tabs.connectors"), { description: errorText(error) });
     }
-  }, [t]);
+  }, [resetConnection, t]);
 
   const loadCatalog = useCallback(() => {
     setCatalogLoading(true);
@@ -386,29 +420,6 @@ export function ConnectorsPage() {
     };
   }, [hasOAuth]);
 
-  const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
-    if (!mounted.current) return;
-    if (probe) probeCache.set(serverId, probe);
-    else probeCache.delete(serverId);
-    setProbes((current) => {
-      const next = { ...current };
-      if (probe) next[serverId] = probe;
-      else delete next[serverId];
-      return next;
-    });
-  }, []);
-
-  const resetConnection = useCallback((serverId: string) => {
-    clearCheck(serverId);
-    clearListing(serverId);
-    recordProbe(serverId, null);
-    setTools((current) => {
-      const next = { ...current };
-      delete next[serverId];
-      return next;
-    });
-  }, [clearCheck, clearListing, recordProbe]);
-
   const loadTools = useCallback(async (serverId: string) => {
     const currentRequest = beginListing(serverId);
     try {
@@ -465,7 +476,7 @@ export function ConnectorsPage() {
         } else {
           recordProbe(server.id, probe);
           if (result.ok) void loadTools(server.id);
-          if (!quiet) void reload();
+          if (!quiet || server.probe_error || result.access_refused) void reload();
         }
         if (!quiet && !result.ok) {
           toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, {
@@ -542,7 +553,7 @@ export function ConnectorsPage() {
   useEffect(() => {
     if (!loaded) return;
     for (const server of listed) {
-      if (!canAutoCheck(server, authState) || autoChecked.current.has(server.id) || probes[server.id]) continue;
+      if (server.probe_error || !canAutoCheck(server, authState) || autoChecked.current.has(server.id) || probes[server.id]) continue;
       autoChecked.current.add(server.id);
       void check(server, { quiet: true });
     }
