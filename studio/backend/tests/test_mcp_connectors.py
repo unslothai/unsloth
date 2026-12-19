@@ -1936,13 +1936,15 @@ def test_telegram_forum_topic_round_trip(provider_api, monkeypatch):
                 }
                 for i, topic in enumerate((777, 999), 1)
             ]
+            plain = {"message_id": 3, "chat": {"id": -55, "type": "supergroup"}}
+            updates.append({"message": {**plain, "message_thread_id": 2, "text": "Re"}})
             return http.Response(200, json = {"ok": True, "result": updates})
         return original(request)
 
     monkeypatch.setattr(provider_api, "handle", handle)
     assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
     messages = json.loads(_chat(server, "read_messages"))
-    assert [row["message_thread_id"] for row in messages] == [999, 777]
+    assert [row.get("message_thread_id") for row in messages] == [None, 999, 777]
     reply = {"chat_id": "-1234", "text": "Ready", "message_thread_id": 777}
     assert json.loads(_chat(server, "send_message", **reply))["sent"]
     assert "positive" in _chat(server, "send_message", **{**reply, "message_thread_id": 0})

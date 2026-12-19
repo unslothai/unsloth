@@ -411,7 +411,9 @@ def _telegram_tools(api, read, write):
             api,
             [
                 {
-                    **_pick(m, "message_id date message_thread_id is_topic_message"),
+                    **_pick(m, "message_id date"),
+                    # Non-forum replies carry a reply-thread id that sendMessage may reject.
+                    **(_pick(m, "message_thread_id") if m.get("is_topic_message") else {}),
                     "chat": chat(m["chat"]),
                     "from": (m.get("from") or {}).get("username")
                     or (m.get("from") or {}).get("first_name"),
