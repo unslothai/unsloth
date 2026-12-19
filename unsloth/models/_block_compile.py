@@ -803,7 +803,7 @@ def _packed_rows_graphable_here():
     try:
         if not torch.cuda.is_available():
             return True
-        if torch.version.hip is not None:
+        if is_rocm_torch(torch):
             return False
         index = torch.cuda.current_device()
         if index not in _PACKED_FLASH_DEVICE:
