@@ -398,3 +398,132 @@ def test_undecodable_body_keeps_the_raw_text_cut(mistral_template_loaded):
     assert inference_routes._friendly_error(_llama_500(raw)) == (
         "An internal error occurred: User message must have a string or a list of chunks in content"
     )
+
+
+# The reasoning_effort validator of meta-models/Muse-Glimmer-1.5-30B's chat_template.jinja (#24552).
+MUSE_GLIMMER_TEMPLATE = """
+{%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}
+{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}
+{%- if not (reasoning_effort is string and reasoning_effort in reasoning_effort_map) -%}
+    {{- raise_exception('Unsupported reasoning_effort: ' ~ reasoning_effort ~ '. Expected one of: low, medium, high, xhigh.') -}}
+{%- endif -%}
+{{- 'Reasoning strength: ' ~ reasoning_effort_map[reasoning_effort] ~ '.' -}}
+"""
+
+
+def _render_with_raise(template: str, **kw) -> str:
+    from jinja2 import Environment
+    from jinja2.exceptions import TemplateError
+
+    def _raise(message):
+        raise TemplateError(message)
+
+    env = Environment()
+    env.globals["raise_exception"] = _raise
+    return env.from_string(template).render(messages = [], **kw)
+
+
+def test_dict_keyed_validator_is_the_allowlist():
+    from core.inference.llama_cpp import _reasoning_effort_allowlist
+
+    assert _reasoning_effort_allowlist(MUSE_GLIMMER_TEMPLATE) == ["low", "medium", "high", "xhigh"]
+    flags = detect_reasoning_flags(MUSE_GLIMMER_TEMPLATE, "unsloth/Muse-Glimmer-1.5-30B-GGUF")
+    assert flags["reasoning_effort_levels"] == ["low", "medium", "high", "xhigh"]
+
+
+@pytest.mark.parametrize(
+    ("enable_thinking", "effort", "expected"),
+    [
+        (None, "none", "low"),
+        (None, "minimal", "low"),
+        (None, "off", "low"),
+        (None, "medium", "medium"),
+        (None, "max", "xhigh"),
+        (False, None, "low"),
+        (True, None, "high"),
+    ],
+)
+def test_muse_glimmer_never_receives_a_level_it_rejects(enable_thinking, effort, expected):
+    backend = _gguf_backend(MUSE_GLIMMER_TEMPLATE)
+    kwargs = backend._request_reasoning_kwargs(enable_thinking, effort, None)
+    assert kwargs == {"reasoning_effort": expected}
+    assert _render_with_raise(MUSE_GLIMMER_TEMPLATE, **kwargs)
+    assert backend._reasoning_kwargs(False) == {"reasoning_effort": "low"}
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "{%- if reasoning_effort not in ['low', 'high'] %}",
+        "{%- if reasoning_effort not in ('low', 'high') %}",
+        "{%- if reasoning_effort not in {'low', 'high'} %}",
+        "{%- if reasoning_effort not in {'low': 1, 'high': 2} %}",
+        "{%- set allowed = ['low', 'high'] %}{%- if reasoning_effort not in allowed %}",
+        "{%- set allowed = {'low': 1, 'high': 2} %}{%- if reasoning_effort not in allowed.keys() %}",
+        "{%- set allowed = ('low', 'high') %}{%- if not reasoning_effort in allowed %}",
+        "{%- set allowed = {'low': 'l', 'high': 'h'} %}"
+        "{%- if not (reasoning_effort is string and reasoning_effort in allowed) %}",
+    ],
+)
+def test_common_validator_shapes_parse(guard):
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+
+    template = guard + "{{- raise_exception('unsupported reasoning_effort') }}{%- endif %}"
+    assert _reasoning_effort_allowlist(template) == ["low", "high"]
+    assert _fit_reasoning_effort_to_template(template, "none") == "low"
+    assert _fit_reasoning_effort_to_template(template, "medium") == "low"
+    assert _fit_reasoning_effort_to_template(template, "xhigh") == "high"
+
+
+# The allowed set comes from outside the template, so it cannot be read.
+UNPARSEABLE_VALIDATOR_TEMPLATE = """
+{%- if reasoning_effort not in allowed_efforts | default([]) %}
+    {{- raise_exception('Unsupported reasoning_effort: ' ~ reasoning_effort) }}
+{%- endif %}
+{%- if reasoning_effort == 'high' %}deep{%- elif reasoning_effort == 'low' %}quick{%- endif %}
+"""
+
+
+def test_unparseable_validator_omits_levels_it_never_names():
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+    from core.inference.chat_template_helpers import fit_reasoning_kwargs
+
+    tpl = UNPARSEABLE_VALIDATOR_TEMPLATE
+    assert _reasoning_effort_allowlist(tpl) == []
+    # Levels the template quotes are kept; ones it never names are left out instead of sent.
+    assert _fit_reasoning_effort_to_template(tpl, "high") == "high"
+    assert _fit_reasoning_effort_to_template(tpl, "low", thinking_off = True) == "low"
+    assert _fit_reasoning_effort_to_template(tpl, "none") is None
+    assert _fit_reasoning_effort_to_template(tpl, "xhigh") is None
+
+    backend = _gguf_backend(tpl)
+    assert not backend._request_reasoning_kwargs(None, "none", None)
+    assert backend._request_reasoning_kwargs(None, "high", None) == {"reasoning_effort": "high"}
+
+    class _Tokenizer:
+        chat_template = tpl
+
+    assert fit_reasoning_kwargs(_Tokenizer(), {"reasoning_effort": "none"}) == {}
+    assert fit_reasoning_kwargs(_Tokenizer(), {"reasoning_effort": "high"}) == {
+        "reasoning_effort": "high"
+    }
+
+
+def test_existing_list_guard_is_unchanged():
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+
+    assert _reasoning_effort_allowlist(MISTRAL_SMALL_4_TEMPLATE) == ["none", "high"]
+    assert _fit_reasoning_effort_to_template(MISTRAL_SMALL_4_TEMPLATE, "none") == "none"
+    assert _fit_reasoning_effort_to_template(MISTRAL_SMALL_4_TEMPLATE, "medium") == "high"
+    # No validator: every level still passes through untouched.
+    for effort in ("none", "low", "xhigh", "max"):
+        assert _fit_reasoning_effort_to_template(GPT_OSS_TEMPLATE, effort) == effort
