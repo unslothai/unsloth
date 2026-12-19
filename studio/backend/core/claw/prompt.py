@@ -46,19 +46,20 @@ HEARTBEAT_PREAMBLE = """You are the owner's personal assistant, doing a periodic
 Check each active task below with tools. Mark a task done (heartbeat with action "done") only when it is over for good: a one-time request has been carried out, or the event it waits for has happened. A standing check ("tell me if...", "watch...") stays active after a check that finds nothing. Finish by calling job_done exactly once: state = the full new contents of the state file (what each check found, to compare against next time); notify = true only if something changed that the owner must know now (a task finished, failed, or needs them); never notify to repeat a status the owner already has. message = what the owner receives."""
 
 
-BROWSER_LINES = {
-    "available": "- Browser: available, through Studio's browser panel in the owner's open Claw "
-    "window. It asks the owner before opening a new site, signing in or submitting a form.",
-    "window_closed": "- Browser: not available now; it needs the Claw window open in Unsloth "
-    "Studio. Use web_search instead.",
-}
+# One line whatever the window's state: the system prompt is the cached prefix of every turn.
+BROWSER_LINE = (
+    "- Browser: through Studio's browser panel in the owner's Claw window. It works only while the "
+    "owner has the Claw window open in Unsloth Studio; if a browser call says the window is not "
+    "open, that is temporary, and later calls work again once it is open. It asks the owner before "
+    "opening a new site, signing in or submitting a form."
+)
 
 
 def environment_facts(
     access: str,
     tz: str,
     workspace_dir: Optional[str],
-    browser: str = "off",
+    browser: bool = False,
 ) -> str:
     lines = ["Environment:"]
     if workspace_dir:
@@ -78,8 +79,8 @@ def environment_facts(
             "unless the call uses background=true."
         )
     lines.append(f"- The owner's time zone is {tz}.")
-    if browser in BROWSER_LINES:
-        lines.append(BROWSER_LINES[browser])
+    if browser:
+        lines.append(BROWSER_LINE)
     return "\n".join(lines)
 
 
@@ -89,7 +90,7 @@ def system_prompt(
     tz: str,
     workspace_dir: Optional[str],
     *,
-    browser: str = "off",
+    browser: bool = False,
 ) -> str:
     preamble = {"chat": PREAMBLE, "job": JOB_PREAMBLE, "heartbeat": HEARTBEAT_PREAMBLE}[kind]
     blocks = [preamble, environment_facts(access, tz, workspace_dir, browser)]

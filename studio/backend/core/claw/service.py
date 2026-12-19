@@ -499,12 +499,9 @@ class ClawService:
             mcp = tuple(self.usable_mcp((self.config.get("mcp") or {}).get(mcp_key) or [])),
         )
 
-    def browser_offered(self, kind: str) -> str:
-        """ "available", "window_closed" (the owner wants it, no window hosts it) or "off"."""
-        wanted = (self.config.get("browser") or {}).get("chat" if kind == "chat" else "jobs")
-        if not wanted:
-            return "off"
-        return "available" if self.hosts.live() else "window_closed"
+    def browser_offered(self, kind: str) -> bool:
+        """Whether the owner turned browser use on for this kind, not whether a window hosts it now: that changes between turns, and a change in the prompt or tools re-reads the whole conversation."""
+        return bool((self.config.get("browser") or {}).get("chat" if kind == "chat" else "jobs"))
 
     def system_prompt(
         self,
@@ -529,7 +526,7 @@ class ClawService:
     ) -> dict:
         names = CHAT_TOOLS if kind == "chat" else JOB_TOOLS
         enabled = [name for name in names if vision or name != "view_image"]
-        if self.browser_offered(kind) == "available":
+        if self.browser_offered(kind):
             enabled += list(CLAW_BROWSER_TOOLS)
         return {
             "enable_tools": True,

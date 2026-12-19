@@ -83,23 +83,30 @@ async def api(claw):
 
 
 @pytest.mark.asyncio
-async def test_browser_tools_are_offered_only_while_a_window_hosts_them(recorded):
+async def test_the_prompt_and_tools_do_not_change_with_the_window(recorded):
+    """Whether a window hosts the browser changes between turns; the prompt prefix must not."""
     service, script, fake, calls = recorded
     tools = set(browser.CLAW_BROWSER_TOOLS)
+
+    def prefix(call: dict) -> tuple[str, list[str]]:
+        return call["messages"][0]["content"], call["tool_fields"]["enabled_tools"]
+
     await _window(service, "first")
     assert await _until(lambda: _inbound_statuses() == ["done"])
-    assert not tools & set(calls[-1]["tool_fields"]["enabled_tools"])
-    system = calls[-1]["messages"][0]["content"]
-    assert _browser_lines(system) == [prompt.BROWSER_LINES["window_closed"]]
+    without = prefix(calls[-1])
     service.hosts.register(HOST_A)
     await _window(service, "second")
     assert await _until(lambda: _inbound_statuses() == ["done"] * 2)
-    assert tools <= set(calls[-1]["tool_fields"]["enabled_tools"])
-    system = calls[-1]["messages"][0]["content"]
-    assert _browser_lines(system) == [prompt.BROWSER_LINES["available"]]
-    service.config["browser"] = {"chat": False, "jobs": False}
+    assert prefix(calls[-1]) == without
+    service.hosts.unregister(HOST_A)
     await _window(service, "third")
     assert await _until(lambda: _inbound_statuses() == ["done"] * 3)
+    assert prefix(calls[-1]) == without
+    assert tools <= set(without[1])
+    assert _browser_lines(without[0]) == [prompt.BROWSER_LINE]
+    service.config["browser"] = {"chat": False, "jobs": False}
+    await _window(service, "fourth")
+    assert await _until(lambda: _inbound_statuses() == ["done"] * 4)
     assert not tools & set(calls[-1]["tool_fields"]["enabled_tools"])
     assert _browser_lines(calls[-1]["messages"][0]["content"]) == []
     from core.claw import jobs
@@ -110,8 +117,7 @@ async def test_browser_tools_are_offered_only_while_a_window_hosts_them(recorded
     assert await _job_finished(service, "look", 1)
     job = next(call for call in calls if call["claw_context"].kind == "job")
     assert tools <= set(job["tool_fields"]["enabled_tools"])
-    assert _browser_lines(job["messages"][0]["content"]) == [prompt.BROWSER_LINES["available"]]
-    service.hosts.unregister(HOST_A)
+    assert _browser_lines(job["messages"][0]["content"]) == [prompt.BROWSER_LINE]
 
 
 @pytest.mark.asyncio
@@ -186,6 +192,7 @@ async def test_a_lapsed_lease_ends_the_browser_tool_at_once(claw, monkeypatch):
         timeout = 120,
     )
     assert result == f"Error: {browser.WINDOW_CLOSED}"
+    assert "This is temporary" in result
     assert time.monotonic() - started < 3
     assert [e["host_id"] for e in _forwarded(service)] == [HOST_A]
     assert service.hosts.live() is None

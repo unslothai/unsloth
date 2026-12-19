@@ -17,7 +17,9 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-LEASE_S = 30.0
+# Chrome runs the timers of a tab hidden for 5 minutes at most once a minute, so the window's 10 s
+# renewal can come minutes apart while it is still open. Closing the window unregisters it at once.
+LEASE_S = 180.0
 WATCH_S = 1.0
 CLAW_BROWSER_TOOLS = (
     "browser_navigate",
@@ -34,7 +36,11 @@ CLAW_BROWSER_TOOLS = (
     "browser_read_file",
     "browser_edit_file",
 )
-WINDOW_CLOSED = "The Claw window was closed, so the browser could not finish this action."
+WINDOW_CLOSED = (
+    "The Claw window is not open right now (it may have been closed, or its tab or the computer "
+    "may be asleep). This is temporary: use web_search for now, or ask the owner to open the Claw "
+    "window, and try the browser again later."
+)
 
 
 class BrowserHosts:
