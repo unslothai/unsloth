@@ -398,3 +398,35 @@ def test_undecodable_body_keeps_the_raw_text_cut(mistral_template_loaded):
     assert inference_routes._friendly_error(_llama_500(raw)) == (
         "An internal error occurred: User message must have a string or a list of chunks in content"
     )
+
+
+# A guard that checks membership in a dict of levels instead of a literal list.
+DICT_GUARD_TEMPLATE = """
+{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}
+{%- if not (reasoning_effort is string and reasoning_effort in reasoning_effort_map) -%}
+    {{- raise_exception('Unsupported reasoning_effort: ' ~ reasoning_effort ~ '. Expected one of: low, medium, high, xhigh.') -}}
+{%- endif -%}
+{{- 'Thinking budget: ' ~ reasoning_effort_map[reasoning_effort] -}}
+"""
+
+
+def test_dict_guard_is_published_as_the_allowlist():
+    flags = detect_reasoning_flags(DICT_GUARD_TEMPLATE)
+    assert flags["reasoning_effort_levels"] == ["low", "medium", "high", "xhigh"]
+
+
+@pytest.mark.parametrize(
+    ("enable_thinking", "effort", "expected"),
+    [
+        (None, "none", "low"),
+        (False, None, "low"),
+        (None, "minimal", "low"),
+        (None, "max", "xhigh"),
+        (None, "medium", "medium"),
+    ],
+)
+def test_gguf_request_effort_is_fitted_to_a_dict_guard(enable_thinking, effort, expected):
+    backend = _gguf_backend(DICT_GUARD_TEMPLATE)
+    assert backend._request_reasoning_kwargs(enable_thinking, effort, None) == {
+        "reasoning_effort": expected
+    }
