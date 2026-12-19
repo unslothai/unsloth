@@ -7,7 +7,7 @@ import ast
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "unsloth" / "models" / "loader_utils.py").read_text()
+SOURCE = (ROOT / "unsloth" / "models" / "loader_utils.py").read_text(encoding = "utf-8")
 
 
 def _helper():

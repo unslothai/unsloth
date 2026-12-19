@@ -812,6 +812,16 @@ def _has_legacy_grant_user(server_id: str, url: str) -> bool:
     )
 
 
+async def _close_server_sessions(server: dict) -> None:
+    # Distinct web grants can share the same endpoint, headers and chat scope.
+    await asyncio.to_thread(
+        close_mcp_sessions,
+        server["url"],
+        parse_server_headers(server),
+        **oauth_storage_kwargs(server),
+    )
+
+
 async def _retire_oauth_grant(server: dict) -> None:
     storage = oauth_storage_kwargs(server)
     if not storage and _has_legacy_grant_user(server["id"], server["url"]):
@@ -962,7 +972,7 @@ async def _apply_server_update(old, payload, via_api_key, no_credential):
         invalidate_tool_cache(server_id)
     if changed:
         # Narrowed by env: another row sharing the command with a different env keeps its sessions.
-        await asyncio.to_thread(close_mcp_sessions, old["url"], parse_server_headers(old))
+        await _close_server_sessions(old)
     return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
 
 
@@ -991,7 +1001,7 @@ async def delete_mcp_server(
         await _retire_oauth_grant(old)
     mcp_servers_db.delete_server(server_id)
     invalidate_tool_cache(server_id)
-    await asyncio.to_thread(close_mcp_sessions, old["url"], parse_server_headers(old))
+    await _close_server_sessions(old)
 
 
 def _tool_summary(tool: dict) -> dict:
@@ -1870,11 +1880,15 @@ async def list_auth_state(
     return out
 
 
-def _oauth_row_or_404(server_id: str) -> dict:
+def _oauth_row_or_404(server_id: str, *, converting: bool = False) -> dict:
     server = mcp_servers_db.get_server(server_id)
     if not server:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
-    if server.get("builtin_id") or is_stdio(server["url"]) or not server.get("use_oauth"):
+    if (
+        server.get("builtin_id")
+        or is_stdio(server["url"])
+        or not (server.get("use_oauth") or converting)
+    ):
         raise HTTPException(status_code = 400, detail = "This server does not use OAuth sign-in")
     return server
 
@@ -1904,8 +1918,6 @@ async def _on_signed_in(
     mcp_servers_db.update_server(server["id"], changes)
     invalidate_tool_cache(server["id"])
     cache_tools(server["id"], tools)
-    # A chat's kept connection still carries the previous account.
-    await asyncio.to_thread(close_mcp_sessions, server["url"], parse_server_headers(server))
 
 
 @router.post("/{server_id}/oauth/start", response_model = McpOAuthFlowResponse)
@@ -1920,11 +1932,13 @@ async def start_oauth_sign_in(
         raise HTTPException(
             status_code = 403, detail = "Sign in to connected apps from the Unsloth UI."
         )
-    server = _oauth_row_or_404(server_id)
+    converting = bool(payload.edits and payload.edits.use_oauth is True)
+    server = _oauth_row_or_404(server_id, converting = converting)
     original = server
     staged = None
     if payload.edits:
         if not payload.edits.model_fields_set <= {
+            "use_oauth",
             "display_name",
             "url",
             "oauth_client_id",
@@ -1932,7 +1946,11 @@ async def start_oauth_sign_in(
             "slack_permissions",
         }:
             raise HTTPException(status_code = 400, detail = "Unsupported sign-in edit.")
-        staged = _validated_edits(original, payload.edits, False, False)
+        edits = payload.edits
+        if converting and not original.get("use_oauth"):
+            # Never send the previous token to the candidate. Only commit after consent.
+            edits = edits.model_copy(update = {"headers": None, "oauth_flow": OAUTH_FLOW_WEB})
+        staged = _validated_edits(original, edits, False, False)
         if is_stdio(staged.get("url", original["url"])) or not staged.get("use_oauth", True):
             raise HTTPException(status_code = 400, detail = "Expected a remote OAuth server.")
         server = {**original, **staged}
@@ -1941,7 +1959,13 @@ async def start_oauth_sign_in(
         await _on_signed_in(original, tools, session, staged)
 
     async def retire_previous(candidate):
-        await _retire_oauth_grant(original)
+        # No awaits between publishing the grant and marking the flow connected.
+        # Cancellation during teardown must not clear the newly selected session.
+        try:
+            await _close_server_sessions(original)
+        finally:
+            if original.get("use_oauth"):
+                await _retire_oauth_grant(original)
 
     try:
         redirect_uri = mcp_connectors.validate_callback_url(payload.callback_url)
@@ -2011,7 +2035,7 @@ async def sign_out_mcp_server(
     mcp_servers_db.update_server(server_id, {"oauth_session": None, "oauth_flow": OAUTH_FLOW_WEB})
     await _retire_oauth_grant(server)
     invalidate_tool_cache(server_id)
-    await asyncio.to_thread(close_mcp_sessions, server["url"], parse_server_headers(server))
+    await _close_server_sessions(server)
     return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
 
 

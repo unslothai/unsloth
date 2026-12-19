@@ -43,6 +43,10 @@ def _env(monkeypatch):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
     monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: True)
+    # A 128 GB host: the carve-out credit reads total RAM, which must not follow the test machine.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 128 * 1024)
+    )
 
 
 def _dsv41(backend):

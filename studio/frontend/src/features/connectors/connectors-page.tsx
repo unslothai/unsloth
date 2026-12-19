@@ -34,7 +34,7 @@ import {
 } from "@/features/chat";
 import { isTauri } from "@/lib/api-base";
 import { ConnectorError, ConnectorLogo, ConnectorSearch } from "./connector-layout";
-import { PlusSignIcon, Refresh01Icon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,
@@ -147,6 +147,9 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
 }) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
+  const [manual, setManual] = useState(false);
+  const required = needsClient || Boolean(item.needs_secret);
+  const showClient = item.auth === "oauth" && (required || manual);
   const [id, setId] = useState(item.client_id ?? "");
   const [secret, setSecret] = useState("");
   return (
@@ -176,9 +179,21 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           </span>
         )}
       </div>
+      {item.auth === "oauth" && !required && (
+        <Button
+          type="button" size="icon-sm" variant="ghost" disabled={adding}
+          className="text-muted-foreground" aria-expanded={manual}
+          aria-label={`${t("settings.connectors.manualClient")} · ${item.name}`}
+          title={t("settings.connectors.manualClient")}
+          onClick={() => setManual((open) => !open)}
+        >
+          <HugeiconsIcon icon={Settings01Icon} />
+        </Button>
+      )}
       <Button type="submit" size="sm" variant="outline" className="h-8 px-3 text-xs" disabled={adding}>
         {adding && <Spinner className="size-3.5" />}
-        {item.replacement ? "Replace token" : t("settings.connectors.connect")}
+        {item.replacement ? "Replace token" : item.auth === "oauth"
+          ? t("settings.connectors.signIn") : t("settings.connectors.connect")}
       </Button>
       {item.replacement && (
         <AlertDialog open={confirming} onOpenChange={setConfirming}>
@@ -197,12 +212,11 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           </AlertDialogContent>
         </AlertDialog>
       )}
-      {item.auth === "oauth" && (
-        <details className="w-full text-xs" open={needsClient || undefined}>
-          <summary className="cursor-pointer">OAuth client settings</summary>
-          <p className="my-2">
-            {needsClient && "Create an OAuth app or use an existing client. "}
-            Register this callback with the provider before connecting.
+      {showClient && (
+        <div className="w-full text-xs">
+          <p className="mb-2">
+            {required ? "Create an OAuth app or use an existing client. " : ""}
+            {t("settings.connectors.redirect")}
             <code className="block select-all break-all" data-connector-callback>{connectorCallbackUrl()}</code>
           </p>
           <div className="flex flex-wrap gap-2">
@@ -212,7 +226,7 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
               placeholder={t("settings.connectors.secret")} required={item.needs_secret}
               value={secret} onChange={(event) => setSecret(event.target.value)} />
           </div>
-        </details>
+        </div>
       )}
     </form>
   );
@@ -739,9 +753,9 @@ export function ConnectorsPage() {
         const narrowing = edits.slackPermissions && editing.slack_permissions?.some(
           (permission) => !edits.slackPermissions?.includes(permission),
         );
-        if (editing.use_oauth && !narrowing) {
+        if (!narrowing) {
           beginSignIn(editing.id, detail, { connectorId: entry?.id ?? "custom", edits: {
-            display_name: edits.displayName, url: edits.url,
+            display_name: edits.displayName, url: edits.url, use_oauth: edits.useOauth,
             oauth_client_id: edits.oauthClientId, oauth_client_secret: edits.oauthClientSecret,
             slack_permissions: edits.slackPermissions,
           } });

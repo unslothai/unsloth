@@ -9310,7 +9310,9 @@ def _unified_ram_cap_mib(
     env: Optional[Mapping[str, str]] = None,
     *,
     extra_host_mib: float = 0.0,
+    unseen_mib: float = 0.0,
 ) -> Optional[float]:
+    """Shared-memory GPU budget host RAM can back; unseen_mib is a BIOS carve-out RAM does not hold."""
     source = os.environ if env is None else env
     raw = str(source.get("UNSLOTH_UNIFIED_RAM_CAP", "1"))
     if not shared or raw.strip().lower() in ("0", "false", "no", "off"):
@@ -9325,7 +9327,8 @@ def _unified_ram_cap_mib(
         host_side = float(source.get("UNSLOTH_UNIFIED_HOST_SIDE_MIB", _UNIFIED_HOST_SIDE_MIB))
     except (TypeError, ValueError):
         host_side = _UNIFIED_HOST_SIDE_MIB
-    return max(1.0, ram - max(0.0, host_side) - max(0.0, float(extra_host_mib or 0.0)))
+    backed = max(1.0, ram - max(0.0, host_side) - max(0.0, float(extra_host_mib or 0.0)))
+    return backed + max(0.0, float(unseen_mib or 0.0))
 
 
 def _unified_host_available_mib(
@@ -23151,9 +23154,19 @@ class LlamaCppBackend:
         total_ram = LlamaCppBackend._total_system_memory_mib()
         if available is None or total_ram is None:
             return free_mib
-        unseen = 0 if _is_wsl() else max(0, free_mib - total_ram)
+        unseen = LlamaCppBackend._igpu_unseen_pool_mib(free_mib, total_ram)
         host_backed = max(0, available - max(0, headroom_mib))
         return min(free_mib, unseen + host_backed)
+
+    @staticmethod
+    def _igpu_unseen_pool_mib(free_mib: float, total_ram_mib: Optional[int] = None) -> float:
+        """Part of an iGPU free reading above total system RAM: a BIOS carve-out the OS does not
+        count as RAM, so host RAM neither backs nor limits it. 0 on WSL or when RAM is unreadable."""
+        if total_ram_mib is None:
+            total_ram_mib = LlamaCppBackend._total_system_memory_mib()
+        if total_ram_mib is None or _is_wsl():
+            return 0.0
+        return max(0.0, float(free_mib) - float(total_ram_mib))
 
     @staticmethod
     def _igpu_backed_usable_mib(usable_mib: int, avail_mib: Optional[int] = None) -> int:
@@ -36901,7 +36914,15 @@ class LlamaCppBackend:
                         )
                         if idx in _unified_margin_ids:
                             _pool = total_by_idx.get(idx, 0) or free
-                            _ram_cap = _unified_ram_cap_mib(True, _unified_ram_mib)
+                            # A Vulkan pool can include a BIOS carve-out RAM does not hold; ROCm's
+                            # host reading already credits it (_unified_host_available_mib).
+                            _ram_cap = _unified_ram_cap_mib(
+                                True,
+                                _unified_ram_mib,
+                                unseen_mib = (
+                                    self._igpu_unseen_pool_mib(free) if is_vulkan_backend else 0.0
+                                ),
+                            )
                             _free = free if _ram_cap is None else min(free, _ram_cap)
                             usable = min(
                                 usable, _free - _unified_fit_margin_mib(_pool), _free * frac
@@ -44835,7 +44856,14 @@ class LlamaCppBackend:
                                 _free
                                 - (
                                     _unified_ram_cap_mib(
-                                        True, _ram_now, extra_host_mib = _pinned_host_mib
+                                        True,
+                                        _ram_now,
+                                        extra_host_mib = _pinned_host_mib,
+                                        unseen_mib = (
+                                            self._igpu_unseen_pool_mib(_free)
+                                            if is_vulkan_backend
+                                            else 0.0
+                                        ),
                                     )
                                     or _free
                                 ),

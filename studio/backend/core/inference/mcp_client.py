@@ -2119,15 +2119,25 @@ def _url_close_key(url: str) -> str | tuple[str, str]:
     return _account_key(hashlib.sha256(url.encode()).hexdigest())
 
 
-def _cfg_close_key(url: str, headers: Optional[dict]) -> str | tuple[str, str]:
-    return _account_key(hashlib.sha256(repr((url, _headers_key(headers))).encode()).hexdigest())
+def _cfg_close_key(
+    url: str,
+    headers: Optional[dict],
+    session: Optional[str] = None,
+) -> str | tuple[str, str]:
+    key = (url, _headers_key(headers), session)
+    return _account_key(hashlib.sha256(repr(key).encode()).hexdigest())
 
 
-def _mcp_close_generation(url: str, headers: Optional[dict]) -> tuple[tuple[int, int], int, int]:
+def _mcp_close_generation(
+    url: str,
+    headers: Optional[dict],
+    session = None,
+):
     return (
         (_mcp_close_all_gen, _mcp_account_close_gen.get(current_account_id(), 0)),
         _mcp_url_close_gen.get(_url_close_key(url), 0),
         _mcp_cfg_close_gen.get(_cfg_close_key(url, headers), 0),
+        _mcp_cfg_close_gen.get(_cfg_close_key(url, headers, session), 0) if session else 0,
     )
 
 
@@ -2173,10 +2183,14 @@ def _return_key_lock(key: tuple, key_lock: _McpKeyLock) -> None:
 
 
 @contextmanager
-def _connect_slot(url: str, headers: Optional[dict]):
+def _connect_slot(
+    url: str,
+    headers: Optional[dict],
+    session = None,
+):
     global _mcp_connects_in_flight
     with _mcp_sessions_lock:
-        generation = _mcp_close_generation(url, headers)
+        generation = _mcp_close_generation(url, headers, session)
         _mcp_connects_in_flight += 1
     try:
         yield generation
@@ -2224,7 +2238,8 @@ def _get_session(
                     stale = _mcp_sessions.pop(key)
             if stale is not None:
                 _retire_session(stale)
-            with _connect_slot(url, headers) as generation:
+            grant = (oauth or {}).get("oauth_session")
+            with _connect_slot(url, headers, grant) as generation:
                 session = _McpSession(url, headers, use_oauth, oauth)
                 try:
                     session.connect(
@@ -2244,7 +2259,9 @@ def _get_session(
                         raise RuntimeError("MCP server was updated or removed while connecting")
                 evicted: list = []
                 with _mcp_sessions_lock:
-                    closed_while_connecting = _mcp_close_generation(url, headers) != generation
+                    closed_while_connecting = (
+                        _mcp_close_generation(url, headers, grant) != generation
+                    )
                     if not closed_while_connecting:
                         session.in_flight = 1
                         evicted = _evict_lru_locked()  # bound the cache (LRU idle)
@@ -2348,9 +2365,12 @@ def close_mcp_sessions(
     url: Optional[str] = None,
     headers = _ANY_HEADERS,
     *,
+    oauth_session: Optional[str] = None,
     all_accounts: bool = False,
 ) -> None:
     global _mcp_close_all_gen
+    if oauth_session and (url is None or headers is _ANY_HEADERS):
+        raise ValueError("Closing a grant requires a URL and explicit headers.")
     hk = None if headers is _ANY_HEADERS else _headers_key(headers)
     account_id = current_account_id()
     with _mcp_sessions_lock:
@@ -2359,6 +2379,7 @@ def close_mcp_sessions(
             for k in _mcp_sessions
             if (url is None or k[0] == url)
             and (hk is None or k[1] == hk)
+            and (not oauth_session or (len(k) > 4 and ("oauth_session", oauth_session) in k[4]))
             and (all_accounts or (k[3] if len(k) > 3 else OWNER_ACCOUNT_ID) == account_id)
         ]
         sessions = [_mcp_sessions.pop(k) for k in keys]
@@ -2376,7 +2397,7 @@ def close_mcp_sessions(
                 uk = _url_close_key(url)
                 _mcp_url_close_gen[uk] = _mcp_url_close_gen.get(uk, 0) + 1
             else:
-                cfg = _cfg_close_key(url, headers)
+                cfg = _cfg_close_key(url, headers, oauth_session)
                 _mcp_cfg_close_gen[cfg] = _mcp_cfg_close_gen.get(cfg, 0) + 1
     pending, worker = _drain_cleanup_queue()
     _close_all(sessions + pending)

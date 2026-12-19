@@ -578,6 +578,7 @@ class SignInFlow:
     dropbox_code_required: bool = False
     needs_client: bool = False
     signed_in: bool = True
+    loading_tools: bool = False
 
     def public(self) -> dict:
         return {
@@ -768,6 +769,7 @@ async def start_sign_in(
         find_error,
         oauth_client_kwargs,
         registration_refused,
+        server_unreachable,
         sign_in_required,
     )
 
@@ -812,9 +814,23 @@ async def start_sign_in(
                     "mcp_connectors.sign_in_failed", server_id = server["id"], error = str(exc)
                 )
                 flow.needs_client = registration_refused(exc)
-                flow.error = connection_error_detail(
-                    exc, server["url"], "Sign-in failed. Try again."
-                )
+                # A Google sign-in contacts three different hosts. Only the last one
+                # is the configured MCP endpoint, which the user cannot edit.
+                if is_google(server.get("connector_id")) and server_unreachable(exc):
+                    if flow.loading_tools:
+                        reason = (
+                            f"Sign-in succeeded, but Studio could not reach {flow.server_name} "
+                            "to load its tools."
+                        )
+                    elif flow.authorization_url:
+                        reason = "Studio could not reach Google to finish signing in."
+                    else:
+                        reason = "Studio could not reach the Google sign-in page."
+                    flow.error = f"{reason} Check the network connection and try again."
+                else:
+                    flow.error = connection_error_detail(
+                        exc, server["url"], "Sign-in failed. Try again."
+                    )
             flow.status = "failed"
         finally:
             flow.finished_at = time.monotonic()
@@ -914,6 +930,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     elif (entry := connector_for_row(server)) and entry.needs_client:
         if not oauth.get("oauth_client_id") or not oauth.get("oauth_client_secret"):
             raise SignInError(f"Add your {entry.name} OAuth client before signing in.")
+    flow.loading_tools = True
     tools = await list_tools_async(
         url = url,
         headers = parse_server_headers(server),
