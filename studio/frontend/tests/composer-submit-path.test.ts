@@ -49,6 +49,18 @@ const releaseCallback = lift(
       .getText(source)
       .includes("const behavior = pendingFollowUpBehaviorRef.current;"),
 );
+const failedImageSelector = lift(
+  (n) =>
+    ts.isArrowFunction(n) &&
+    n.getText(source).startsWith("({ composer }) =>") &&
+    n.getText(source).includes('attachment.status.reason === "error"'),
+);
+const removeFailedImageCallback = lift(
+  (n) =>
+    ts.isArrowFunction(n) &&
+    n.getText(source).startsWith("() =>") &&
+    n.getText(source).includes("if (!failedImageId) return;"),
+);
 const reservedSendCallback = lift(
   (n) =>
     ts.isArrowFunction(n) &&
@@ -181,6 +193,7 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
     const pendingSendRef = { current: true };
     const deps = {
       pendingSend: true,
+      hasPendingAttachments: false,
       pendingSendRef,
       pendingFollowUpBehaviorRef,
       indexingActive: false,
@@ -228,7 +241,7 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
   });
 }
 
-for (const [active, behavior] of ["runtime", "pre-stream", "queue"].flatMap(
+for (const [active, behavior] of ["runtime", "pre-stream", "queue", "ending"].flatMap(
   (a) => [
     [a, "queue"],
     [a, "steer"],
@@ -241,6 +254,7 @@ for (const [active, behavior] of ["runtime", "pre-stream", "queue"].flatMap(
     const pendingFollowUpBehaviorRef = { current: behavior };
     const deps = {
       pendingSend: true,
+      hasPendingAttachments: false,
       pendingSendRef,
       pendingFollowUpBehaviorRef,
       indexingActive: false,
@@ -257,7 +271,7 @@ for (const [active, behavior] of ["runtime", "pre-stream", "queue"].flatMap(
         }),
         thread: () => ({
           getState: () => ({
-            isRunning: state.active && active === "runtime",
+            isRunning: state.active && (active === "runtime" || active === "ending"),
           }),
           cancelRun: () => calls.push("cancel-run") && (state.active = false),
         }),
@@ -287,14 +301,28 @@ for (const [active, behavior] of ["runtime", "pre-stream", "queue"].flatMap(
       parkedSendSteer,
       cancelPreStreamRunForThreadIds: () => calls.push("cancel-pre-stream"),
     });
+    const reading = createCallback(releaseCallback, {
+      ...deps,
+      hasPendingAttachments: true,
+      steerParkedSend,
+    });
+    reading(); // A camera photo is still being read as the response runs.
+    if (active === "ending") {
+      state.active = false;
+      reading(); // The response ends before the photo is ready.
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(pendingSendRef.current, true);
+    assert.equal(pendingFollowUpBehaviorRef.current, behavior);
+
     const release = createCallback(releaseCallback, {
       ...deps,
       steerParkedSend,
     });
-    release();
+    if (state.active) release();
     // queued prompts stay ahead of the image.
     const cancels =
-      behavior === "queue" || active === "queue"
+      behavior === "queue" || active === "queue" || active === "ending"
         ? []
         : active === "runtime"
           ? ["cancel-pre-stream", "cancel-run"]
@@ -305,6 +333,49 @@ for (const [active, behavior] of ["runtime", "pre-stream", "queue"].flatMap(
     release();
     release();
     assert.deepEqual(calls, [...cancels, "dismiss", "clear", "send"]);
+  });
+}
+
+for (const hold of ["parked", "dictation"]) {
+  test(`a failed camera read cancels the ${hold} send and keeps the rest of the draft`, () => {
+    const error = { type: "incomplete", reason: "error" };
+    const draft = {
+      text: "Describe this photo",
+      attachments: [
+        { id: "doc", type: "document", status: error },
+        { id: "ready", type: "image", status: { type: "requires-action" } },
+        { id: "camera", type: "image", status: error },
+      ],
+    };
+    const failedId = createCallback(failedImageSelector, {}) as unknown as (
+      state: { composer: typeof draft },
+    ) => string | undefined;
+    const pendingSendRef = { current: hold === "parked" };
+    const sendAfterDictationRef = { current: hold === "dictation" };
+    const composer = {
+      getState: () => draft,
+      attachment: ({ id }: { id: string }) => ({
+        remove: () => {
+          assert.equal(pendingSendRef.current || sendAfterDictationRef.current, false);
+          draft.attachments = draft.attachments.filter((a) => a.id !== id);
+        },
+      }),
+    };
+    const removeFailed = createCallback(removeFailedImageCallback, {
+      aui: { composer: () => composer },
+      pendingSendRef,
+      sendAfterDictationRef,
+      failedImageId: failedId({ composer: draft }),
+      cancelQueuedSend: () => {
+        pendingSendRef.current = false;
+        sendAfterDictationRef.current = false;
+      },
+    });
+    removeFailed();
+    assert.equal(pendingSendRef.current, false);
+    assert.equal(draft.text, "Describe this photo");
+    assert.deepEqual(draft.attachments.map((a) => a.id), ["doc", "ready"]);
+    assert.equal(failedId({ composer: draft }), undefined);
   });
 }
 

@@ -24,7 +24,8 @@ def _record_fn():
             module = types.ModuleType(name)
             module.__path__ = [os.path.join(ROOT, *parts)]
             sys.modules[name] = module
-    source = open(os.path.join(ROOT, "unsloth", "models", "_utils.py")).read()
+    with open(os.path.join(ROOT, "unsloth", "models", "_utils.py"), encoding = "utf-8") as f:
+        source = f.read()
     node = next(
         n
         for n in ast.parse(source).body

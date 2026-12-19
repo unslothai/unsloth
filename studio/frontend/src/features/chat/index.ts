@@ -17,17 +17,31 @@ export {
   type BackgroundTaskLookup,
 } from "./background-tasks";
 export {
+  createMcpServer,
   decodeMcpStdioCommand,
+  deleteMcpServer,
   listMcpServers,
+  listMcpServerTools,
+  mcpErrorStatus,
+  mcpRequest,
+  refreshMcpServerTools,
+  testMcpServer,
+  updateMcpServer,
   type McpServerConfig,
+  type McpServerToolInfo,
 } from "./api/mcp-servers-api";
+export { broadcastMcpServerChange, subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
+export { ConnectionStatusLine } from "./connection-row";
 export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
   loadedChatPage,
   prefetchChatPage,
 } from "./load-chat-page";
-export { isRenderableRenderHtmlToolPart } from "./artifacts/html-fences";
+export {
+  isHeldRenderHtmlToolPart,
+  isRenderableRenderHtmlToolPart,
+} from "./artifacts/html-fences";
 export {
   browseFolders,
   ChatThreadDeletedError,
@@ -149,7 +163,7 @@ export {
 } from "./permission-mode-select";
 export { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 export { pickSandboxLevel } from "./sandbox-pick";
-export { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
+export { RemoteToolsPausedNotice, ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 export { SandboxSetupDialog } from "./sandbox-setup-dialog";
 export {
   type SandboxSetupAction,
@@ -459,11 +473,11 @@ export { ApiProviderLogo } from "./api-provider-logo";
 export { useExternalProvidersStore } from "./stores/external-providers-store";
 export { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
 export { ChatSearchDialog } from "./components/chat-search-dialog";
-export { NewProjectDialog } from "./components/new-project-dialog";
+export { NewProjectDialog } from "./components/lazy-project-dialogs";
 export { StopRunningChatsDialog } from "./components/stop-running-chats-dialog";
 export { setTrainingCompareHandoff } from "./lib/training-compare-handoff";
 export type { ProjectRecord } from "./types";
-export { EditProjectDialog } from "./components/edit-project-dialog";
+export { EditProjectDialog } from "./components/lazy-project-dialogs";
 export {
   canForkChatRow,
   chatExportOptions,

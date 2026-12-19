@@ -573,5 +573,12 @@ export function createGenerationToolRecovery(
     }
     return out;
   };
-  return { replayFrom, apply, withSources, armSeededApprovals, disarmAll };
+  return {
+    replayFrom,
+    apply,
+    withSources,
+    armSeededApprovals,
+    disarmAll,
+    researchQuestion: () => researchHandoff.question,
+  };
 }

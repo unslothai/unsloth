@@ -877,9 +877,13 @@ class FakeRoutedMoe(torch.nn.Module):
         return sum(e(x) for e in self.experts) + self.shared_experts(x)
 
 
+@pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("moe", [None, FakeMoeExperts, FakeSparseMoeBlock, FakeRoutedMoe])
-def test_moe_layers_run_without_graphs(monkeypatch, moe):
-    """Qwen3-MoE broke under block CUDA graphs (capture host copy / replay-overwritten routing)."""
+def test_moe_layers_run_without_graphs(monkeypatch, moe, enabled):
+    """Qwen3-MoE broke under block CUDA graphs inside gradient checkpointing (replay-overwritten routing)."""
+    monkeypatch.setattr(bc, "_MOE_GRAPHS", enabled)
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_MIN_TORCH", "0")
+    monkeypatch.setattr(bc, "_moe_gemm_reason", lambda layer: None)
     seen = []
 
     def fake_compile(fn, **kwargs):
@@ -908,8 +912,13 @@ def test_moe_layers_run_without_graphs(monkeypatch, moe):
         x = torch.randn(2, 16, 8, requires_grad = True)
         layer(x).sum().backward()
         assert x.grad is not None
-    assert set(seen) == ({"graphs"} if moe is None else {"plain"})
-    assert not layer.__dict__.get("_unsloth_block_grad_hooks") or moe is None
+    assert set(seen) == ({"graphs"} if moe is None or enabled else {"plain"})
+    if moe is not None:
+        seen.clear()
+        with torch.no_grad():
+            layer(torch.randn(2, 16, 8))
+        assert set(seen) == {"plain"}
+    assert not layer.__dict__.get("_unsloth_block_grad_hooks") or moe is None or enabled
 
 
 class BlockMask:

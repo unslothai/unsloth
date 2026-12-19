@@ -9,6 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._lora_init_seed import seed_default_lora_init
 import torch
 from transformers import (
     BitsAndBytesConfig,
@@ -5981,7 +5982,8 @@ class FastBaseModel:
                     model, text_intent = bool(text_only) if text_intent is None else bool(text_intent)
                 )
                 # After extraction, so a discarded vision / audio tower on an older card does not count.
-                check_mixed_gpu_placement(model, dtype)
+                # Forced float32 loads bf16 only to cast to float16 later, so pass no dtype here.
+                check_mixed_gpu_placement(model, None if do_forced_float32 else dtype)
                 # Save the standalone decoder under its own names, not the composite prefix it was read from.
                 _drop_text_only_key_mapping(model, _text_key_mapping)
                 _inherit_gradient_checkpointing_support(model)
@@ -6749,6 +6751,27 @@ class FastBaseModel:
             if trust_remote_code
             else None
         )
+        # Restore before post_patch_model, which would upcast the norms a 16-bit load already rounded.
+        # The helper reads only the default safetensors: skip loads that selected other weight files.
+        if (
+            full_finetuning
+            and not fast_inference
+            and not kwargs.get("variant")
+            and not kwargs.get("gguf_file")
+            and not kwargs.get("transformers_weights")
+            and kwargs.get("use_safetensors") is not False
+        ):
+            from ._fp32_checkpoint_restore import restore_float32_checkpoint_weights
+            restore_float32_checkpoint_weights(
+                model,
+                model_name,
+                full_finetuning,
+                float32_mixed_precision = float32_mixed_precision,
+                revision = kwargs.get("revision"),
+                subfolder = kwargs.get("subfolder"),
+                cache_dir = kwargs.get("cache_dir"),
+                token = token,
+            )
         model = FastBaseModel.post_patch_model(
             model,
             use_gradient_checkpointing = use_gradient_checkpointing,
@@ -6828,6 +6851,7 @@ class FastBaseModel:
         return _mark_requested_float32(model, user_float32), tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -7178,6 +7202,13 @@ class FastBaseModel:
                     "Unsloth: LoRA finetuning for Llama 3.2 aka mllama models is not supported with fast_inference!"
                 )
 
+        from ._utils import _pre_ampere_frozen_tower_keeps_eager
+
+        if _pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers):
+            print(
+                "Unsloth: vision layers are frozen on a card without flex attention, so the vision tower stays on eager "
+                "attention (lower peak memory). UNSLOTH_VISION_TOWER_SDPA=1 runs it on SDPA (faster, more memory)."
+            )
         collect_garbage(after = clean_gpu_cache)
         max_seq_length = model.max_seq_length
         # Passing loftq_config = None gives an error.
@@ -7385,6 +7416,7 @@ class FastBaseModel:
         from .lora_init import fast_lora_init, record_fast_pissa
         from ._utils import block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
+        from ._accelerate_onload import adapters_on_execution_device
 
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
@@ -7395,12 +7427,16 @@ class FastBaseModel:
                 init_lora_weights,
                 lora_config = lora_config,
             ),
+            adapters_on_execution_device(model),
         ):
             try:
                 model = _get_peft_model(model, lora_config)
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        from ._utils import record_added_rows
+
+        record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))
         if fast["pissa"]:
             record_fast_pissa(model)
         snapshot_residual_lora_init(model, init_lora_weights)

@@ -1743,7 +1743,12 @@ def sticky(archived, monkeypatch):
         lambda thread_id, query, **_kwargs: (f"passage about {query}", [{"id": "1"}]),
     )
 
-    def send(conversation, budget = 100_000):
+    def send(
+        conversation,
+        budget = 100_000,
+        *,
+        keep_sent = False,
+    ):
         return llama_cpp._archive_and_recall(
             conversation,
             conversation,
@@ -1751,6 +1756,7 @@ def sticky(archived, monkeypatch):
             style = "inline",
             recall_done = False,
             recall_budget_tokens = budget,
+            keep_sent = keep_sent,
             count_tokens = _chars,
         )
 
@@ -1786,6 +1792,57 @@ def test_kept_recall_blocks_stay_inside_the_recall_budget(sticky):
     assert _chars(second) - _chars(plain) <= block + 10
     assert second[3] == plain[3]
     assert "passage about and who wrote it" in _text(second[-1])
+
+
+def test_keep_sent_resends_every_block_and_recalls_only_into_the_room_left(sticky):
+    first = sticky(_summarised(("user", "what rhymed with pelican")))["conversation"]
+    plain = _summarised(
+        ("user", "what rhymed with pelican"),
+        ("assistant", "belly can"),
+        ("user", "and who wrote it"),
+    )
+
+    def send(budget):
+        return llama_cpp._archive_and_recall(
+            plain,
+            plain,
+            thread_id = THREAD,
+            style = "inline",
+            recall_done = False,
+            recall_budget_tokens = budget,
+            count_tokens = _chars,
+            keep_sent = True,
+        )["conversation"]
+
+    full = send(10)
+    assert full[: len(first)] == first
+    assert "passage about and who wrote it" not in _text(full[-1])
+    roomy = send(100_000)
+    assert roomy[: len(first)] == first
+    assert "passage about and who wrote it" in _text(roomy[-1])
+
+
+def test_a_full_recall_cap_still_allows_fresh_recall_on_a_fixed_boundary(sticky, monkeypatch):
+    chat = _summarised(("user", "question 1"))
+    first = sticky(chat)["conversation"]
+    block = _chars(first) - _chars(chat)
+    monkeypatch.setattr(llama_cpp, "_kept_recall_cap", lambda: 2 * block)
+
+    def follow_up(number):
+        chat.extend(
+            [
+                {"role": "assistant", "content": "answer"},
+                {"role": "user", "content": f"question {number}"},
+            ]
+        )
+        return sticky(chat, keep_sent = True)["conversation"]
+
+    second = follow_up(2)
+    assert second[: len(first)] == first
+    assert "passage about question 2" in _text(second[-1])
+    third = follow_up(3)
+    assert "passage about question 3" in _text(third[-1])
+    assert _chars(third) - _chars(chat) <= 2 * block
 
 
 def test_a_new_summary_drops_the_kept_recall_blocks(sticky):
@@ -2003,3 +2060,112 @@ def test_kept_blocks_never_shrink_the_newest_lookup(sticky, monkeypatch):
 
     assert "passage 3 about q2" in _text(sent[-1])
     assert _text(sent[3]) == "q1"
+
+
+def test_a_recall_too_big_to_keep_is_still_recognised_on_a_refit(sticky, monkeypatch):
+    sticky(_summarised(("user", "warm up")))
+    monkeypatch.setattr(llama_cpp, "_kept_recall_cap", lambda: 0)
+    chat = _summarised(("user", "warm up"), ("assistant", "ok"), ("user", "question 1"))
+
+    def send(conversation):
+        return llama_cpp._archive_and_recall(
+            conversation,
+            conversation,
+            thread_id = THREAD,
+            style = "inline",
+            force_recall = True,
+            recall_done = False,
+            recall_budget_tokens = 100_000,
+            replacement_budget_tokens = 100_000,
+            keep_sent = True,
+            count_tokens = _chars,
+        )["conversation"]
+
+    first = send(chat)
+    assert "passage about question 1" in _text(first[-1])
+    refit = send(first)
+    assert _text(refit[-1]).count("passage about question 1") == 1
+    following = send(
+        [*chat, {"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
+    )
+    assert "passage about question 1" not in _text(following[-3])
+
+
+def test_a_regenerated_turn_reuses_an_unkept_block_only_when_it_fits(sticky, monkeypatch):
+    sticky(_summarised(("user", "warm up")))
+    monkeypatch.setattr(llama_cpp, "_kept_recall_cap", lambda: 0)
+    chat = _summarised(("user", "warm up"), ("assistant", "ok"), ("user", "question 1"))
+
+    def send(budget):
+        return llama_cpp._archive_and_recall(
+            chat,
+            chat,
+            thread_id = THREAD,
+            style = "inline",
+            force_recall = True,
+            recall_done = False,
+            recall_budget_tokens = budget,
+            replacement_budget_tokens = budget,
+            keep_sent = True,
+            count_tokens = _chars,
+        )["conversation"]
+
+    assert "passage about question 1" in _text(send(100_000)[-1])
+    assert _text(send(10)[-1]) == "question 1"
+
+
+def test_a_retried_lookup_encodes_its_query_once(sticky, monkeypatch):
+    from core.rag import retrieval
+
+    sticky(_summarised(("user", "q1")))
+    memos = []
+
+    def miss(thread_id, query, **_kwargs):
+        memos.append(retrieval._query_vectors.get())
+        return None
+
+    monkeypatch.setattr(conversation_archive, "recall", miss)
+    llama_cpp._archive_and_recall(
+        _summarised(("user", "q1"), ("assistant", "a1"), ("user", "q2")),
+        _summarised(("user", "q1"), ("assistant", "a1"), ("user", "q2")),
+        thread_id = THREAD,
+        style = "inline",
+        recall_done = False,
+        force_recall = True,
+        recall_budget_tokens = 1_200,
+        replacement_budget_tokens = 100_000,
+        count_tokens = _chars,
+        keep_sent = True,
+    )
+
+    assert len(memos) >= 2
+    assert memos[0] is not None and all(memo is memos[0] for memo in memos)
+
+
+def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypatch):
+    import collections
+
+    monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict(), raising = False)
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: True)
+    link = " See the transcript."
+
+    def with_link(messages, thread_id):
+        return [{**messages[0], "content": messages[0]["content"] + link}, *messages[1:]]
+
+    monkeypatch.setattr(llama_cpp, "_with_transcript_link", with_link)
+    chat = [
+        {"role": "system", "content": "Earlier turns were compacted."},
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "second"},
+    ]
+    head, keys, _, _ = llama_cpp._sticky_recall_state("t", with_link(chat, "t"))
+    llama_cpp._remember_recall("t", head, {keys[1]: {"prefix": "[recalled] ", "cost": 3}})
+
+    resent, cost = llama_cpp._sent_recall_blocks(chat, "t")
+
+    assert cost == 3
+    assert resent[0]["content"].endswith(link)
+    assert resent[1]["content"] == "[recalled] first"
+    assert resent[3] is chat[3]

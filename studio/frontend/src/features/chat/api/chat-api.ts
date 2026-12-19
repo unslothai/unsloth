@@ -80,6 +80,7 @@ export const CHAT_PROJECTS_UPDATED_EVENT = "unsloth-chat-projects-updated";
 
 export type ChatHistoryUpdatedDetail = {
   thread?: ThreadRecord;
+  savedMessageThreadId?: string;
   coalesce?: boolean;
 };
 
@@ -1765,7 +1766,10 @@ export async function saveChatMessage(
   const savedMessage = await parseJsonOrThrow<MessageRecord>(response);
   confirmChatMessages(message.threadId, [message]);
   // Only the per-chunk streaming autosave coalesces; manual edits publish at once.
-  notifyChatHistoryUpdated({ coalesce: options.coalesce === true });
+  notifyChatHistoryUpdated({
+    savedMessageThreadId: message.threadId,
+    coalesce: options.coalesce === true,
+  });
   return savedMessage;
 }
 
@@ -1799,7 +1803,10 @@ export async function syncChatMessages(
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, skipEcho ? messages : data.messages);
   // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.
-  notifyChatHistoryUpdated({ coalesce: options.pruneMissing !== true });
+  notifyChatHistoryUpdated({
+    savedMessageThreadId: (skipEcho ? messages : data.messages).length ? threadId : undefined,
+    coalesce: options.pruneMissing !== true,
+  });
   // An older backend ignores the flag and echoes as before; either answer resolves the same.
   return skipEcho ? messages : data.messages;
 }

@@ -512,12 +512,26 @@ class _StageSlot:
 
 
 def _finish_document(
-    conn, job_id, scope, document_id, stored_path, chunks, vectors, regions, replaces
+    conn,
+    job_id,
+    scope,
+    document_id,
+    stored_path,
+    chunks,
+    vectors,
+    regions,
+    replaces,
+    model_name = None,
 ) -> None:
     _progress(conn, job_id, "storing", 0.95)
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
-    store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
+    try:
+        store.add_chunks(conn, scope, document_id, chunks, vectors, regions, model_name = model_name)
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     # add_chunks released the lock; re-check for a delete in that gap.
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
@@ -596,7 +610,9 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
         vectors, identity = _embed_all([item.text for item in items], model_name, progress)
     chunks = media_chunks(items, embeddings.token_counter(model_name))
     store.set_document_embedding_model(conn, document_id, identity)
-    _finish_document(conn, job_id, scope, document_id, stored_path, chunks, vectors, None, replaces)
+    _finish_document(
+        conn, job_id, scope, document_id, stored_path, chunks, vectors, None, replaces, model_name
+    )
 
 
 def _described(item, endpoint) -> str:
@@ -742,7 +758,16 @@ def _run(
                 regions = None
 
         _finish_document(
-            conn, job_id, scope, document_id, stored_path, chunks, vectors, regions, replaces
+            conn,
+            job_id,
+            scope,
+            document_id,
+            stored_path,
+            chunks,
+            vectors,
+            regions,
+            replaces,
+            model_name,
         )
     except _IngestionCancelled:
         logger.info("ingestion job %s cancelled by unlink", job_id)

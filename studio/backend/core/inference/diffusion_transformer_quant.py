@@ -1746,7 +1746,35 @@ def _rocm_cuda(target: Any) -> bool:
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
 # AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
-RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein"})
+# These read the hosted int8 ConvRot file, never a quantise at load.
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
+# =0 keeps that family's AUTO on bf16.
+RDNA_AUTO_W8A8_ROW_SWITCHES = {"z-image": "UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8"}
+# No hosted int8 file: the load-time build loses the cold start unless the resident build cache serves it back.
+RDNA_AUTO_W8A8_CACHED_BUILD = frozenset({"krea-2"})
+RDNA_AUTO_CACHED_BUILD_ENV = "UNSLOTH_DIFFUSION_RDNA_AUTO_CACHED_BUILD"
+
+
+def _rdna_auto_cached_build_ok() -> bool:
+    """Whether AUTO may take a cached-build W8A8 row: its switch is on and the resident build cache can serve it."""
+    if (_os.environ.get(RDNA_AUTO_CACHED_BUILD_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return False
+    try:
+        from . import diffusion_prequant_cache
+        from .diffusion_native_cache import resident_cache_enabled
+        return bool(resident_cache_enabled() and diffusion_prequant_cache.enabled())
+    except Exception:  # noqa: BLE001 - an unreadable cache state keeps bf16
+        return False
+
+
+def _rdna_auto_row_switched_off(name: str) -> bool:
+    env = RDNA_AUTO_W8A8_ROW_SWITCHES.get(name)
+    return bool(env) and (_os.environ.get(env) or "").strip().lower() in ("0", "off", "false", "no")
 
 
 def _rdna_compile_tier_proven(target: Any) -> bool:
@@ -1764,13 +1792,17 @@ def _rdna_compile_tier_proven(target: Any) -> bool:
 
 def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
-    reason = _FAMILY_RDNA_AUTO_W8A8.get(str(family or "").strip().lower())
+    name = str(family or "").strip().lower()
+    reason = _FAMILY_RDNA_AUTO_W8A8.get(name)
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
         return None
+    if _rdna_auto_row_switched_off(name):
+        return None
+    if name in RDNA_AUTO_W8A8_CACHED_BUILD and not _rdna_auto_cached_build_ok():
+        return None
     if (
-        str(family or "").strip().lower() in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
-        and not _rdna_explicit_w8a8_arch_measured(target)
-    ):
+        name in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY or name in RDNA_AUTO_W8A8_CACHED_BUILD
+    ) and not _rdna_explicit_w8a8_arch_measured(target):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
@@ -1812,8 +1844,46 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
         return None
 
 
+CUDA_W8A8_HOST_QUANT_ON_CARD_ENV = "UNSLOTH_CUDA_W8A8_HOST_QUANT_ON_CARD"
+
+
+def cuda_w8a8_host_quant_device(target: Any, scheme: Optional[str], act_int8: Any) -> Any:
+    """CUDA device for NVIDIA BF16 W8A8 host quant, else None. Opt-in: on-card rounding moves pixels."""
+    if not act_int8 or normalize_transformer_quant(scheme) != TQ_INT8:
+        return None
+    if not native_offload_host(target):
+        return None
+    raw = (_os.environ.get(CUDA_W8A8_HOST_QUANT_ON_CARD_ENV) or "").strip().lower()
+    if raw not in ("1", "true", "yes", "on"):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
+
+
 # Measured on-card builds only (Qwen-Image-2.1-Turbo on a T4: the host build was ~40 s of a cold load).
 FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
+# "0" keeps the on-card build to FP16_CARD_W8A8_QUANT_ON_CARD instead of every Turing Auto int8 family.
+FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES_ENV = "UNSLOTH_FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES"
+
+
+def _fp16_card_on_card_family(family: Optional[str]) -> bool:
+    key = str(family or "").strip().lower()
+    if key in FP16_CARD_W8A8_QUANT_ON_CARD:
+        return True
+    raw = (_os.environ.get(FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES_ENV) or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return bool(key) and (
+        key in _FAMILY_TURING_AUTO_INT8 or key in _FAMILY_TURING_AUTO_INT8_VARIANTS
+    )
 
 
 def fp16_card_w8a8_host_quant_device(
@@ -1822,7 +1892,7 @@ def fp16_card_w8a8_host_quant_device(
     """Device for a host-resident fp16-card W8A8 build, else None. Not gated on native_int8_act (False on Turing)."""
     if normalize_transformer_quant(scheme) != TQ_INT8:
         return None
-    if str(family or "").strip().lower() not in FP16_CARD_W8A8_QUANT_ON_CARD:
+    if not _fp16_card_on_card_family(family):
         return None
     if fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8 or not fp16_card_int8_act(target):
         return None
@@ -2506,6 +2576,11 @@ def _select_probe_card(device: str) -> None:
 
 def _child_probe_entry(device: str, schemes: tuple[str, ...], out: Any) -> None:
     """Probes every scheme even after one fails: verdicts are independent, and CUDA setup is paid once."""
+    try:
+        from . import diffusion_fp8_unit_scale
+        diffusion_fp8_unit_scale._PROBE_CHILD = True
+    except Exception:  # noqa: BLE001
+        pass
     _select_probe_card(device)
     table: dict[str, Optional[bool]] = {}
     for scheme in schemes:

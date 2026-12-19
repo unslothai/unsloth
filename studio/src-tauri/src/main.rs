@@ -25,6 +25,7 @@ mod desktop_port_setting;
 mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
+mod elevated_file_picker;
 mod gpu_rendering;
 mod install;
 #[cfg(target_os = "linux")]
@@ -1103,12 +1104,11 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
                 settings.hardware_acceleration_policy(),
                 webkit2gtk::HardwareAccelerationPolicy::Never
             );
-            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
-                settings.set_enable_smooth_scrolling(false);
-            }
             // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
             let launch = handle.state::<gpu_rendering::LaunchState>();
-            if policy_never {
+            // 2.54+ keeps the policy at ALWAYS when only the variable turns compositing off (#23920).
+            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
+                settings.set_enable_smooth_scrolling(false);
                 launch.note_compositing_off();
             }
             if policy_never && launch.note_cpu_painting() {
@@ -2606,6 +2606,7 @@ fn main() {
         .manage(gpu_launch)
         .manage(spellcheck_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
+        .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
         .manage(browser_webview::new_browser_views())
@@ -2720,6 +2721,9 @@ fn main() {
             native_file_dialogs::open_native_chat_import_batch_file,
             native_file_dialogs::release_native_chat_import_batch,
             native_file_dialogs::pick_native_training_config,
+            elevated_file_picker::desktop_file_picker_elevated,
+            elevated_file_picker::pick_elevated_files,
+            elevated_file_picker::read_elevated_file,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,

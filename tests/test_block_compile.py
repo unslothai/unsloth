@@ -3367,6 +3367,65 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
     assert not outside(forced)
 
 
+def test_small_bnb4bit_experts_stay_compiled_when_keep_base_saves_little(monkeypatch):
+    """Small NF4 expert stacks stay compiled: keep-base's saved dequant is smaller than what eager experts lose."""
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self, experts, hidden, inter):
+            super().__init__()
+            self.gate_up_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+            self.gate_up_proj._original_shape = (experts, 2 * inter, hidden)
+            self.down_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+            self.down_proj._original_shape = (experts, hidden, inter)
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(*dims):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = True
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts(*dims)
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    small = layer(16, 512, 256)
+    mid = layer(32, 1024, 512)
+    big = layer(128, 2048, 768)
+    M._experts_outside(small)
+    M._experts_outside(mid)
+    M._experts_outside(big)
+    assert not outside(small)
+    assert not outside(mid)
+    assert outside(big)
+    assert M._dequant_stack_bytes(small.mlp.experts) == 2 * 16 * 3 * 512 * 256
+    monkeypatch.setattr(M, "_KEEP_BASE_OUTSIDE_MIN_MB", 0.0)
+    always = layer(16, 512, 256)
+    M._experts_outside(always)
+    assert outside(always)
+
+
 def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
     M = _load()
 
@@ -4564,3 +4623,59 @@ def test_layer_major_sees_the_block_compiled_forward_as_compiled(monkeypatch):
     assert not lmga._compiled_code(layers)
     M._wrap(cls, {})
     assert lmga._compiled_code(layers)
+
+
+def test_gemma4_router_padded_mask_does_not_guard_on_the_window(monkeypatch):
+    """A padded batch (both band flags False) must not split the dynamic length at the window."""
+    M = _load()
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    import torch._dynamo
+    from torch._dynamo.testing import CompileCounter
+
+    scans = []
+    _fake_gemma4_router_stack(M, monkeypatch, scans)
+
+    def plain(
+        module,
+        q,
+        k,
+        v,
+        mask,
+        dropout = 0.0,
+        scaling = None,
+        is_causal = None,
+        **kw,
+    ):
+        out = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, attn_mask = mask, scale = scaling
+        )
+        return out.transpose(1, 2).contiguous(), None
+
+    zoo = sys.modules[M._FLASH_MODULE]
+    monkeypatch.setattr(zoo, "_ORIG_SDPA", [plain], raising = False)
+    M._gemma4_router_hook()
+    wrapped = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    _, attn = _sliding_layer(window = 16, head_dim = 32)
+
+    def block(q, mask):
+        return wrapped(attn, q, q, q, mask, scaling = 0.5)[0]
+
+    counter = CompileCounter()
+    fn = torch.compile(block, backend = counter, fullgraph = True)
+    torch._dynamo.reset()
+    M._IN_BLOCK[0] = M._FULL
+    try:
+        for S in (48, 40, 12, 9, 33):
+            q = torch.randn(2, 2, S, 32)
+            mask = torch.ones(2, 1, S, S, dtype = torch.bool).tril()
+            mask[1, ..., S - 3 :] = False  # right padding on row 1: never a plain band
+            mask._unsloth_block_band = False
+            mask._unsloth_block_long_band = False
+            torch._dynamo.maybe_mark_dynamic(q, 2)
+            torch._dynamo.maybe_mark_dynamic(mask, 2)
+            torch._dynamo.maybe_mark_dynamic(mask, 3)
+            torch.testing.assert_close(fn(q, mask), plain(attn, q, q, q, mask, scaling = 0.5)[0])
+    finally:
+        M._IN_BLOCK[0] = M._OFF
+        torch._dynamo.reset()
+    assert counter.frame_count == 1

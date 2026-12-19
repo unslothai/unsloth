@@ -223,7 +223,10 @@ def _run(tmp_path, arch, phase, env, world):
         for k, v in os.environ.items()
         if not k.startswith("UNSLOTH_") or k == "UNSLOTH_COMPILE_DISABLE"
     }
-    full.update(CUDA_VISIBLE_DEVICES = "", OMP_NUM_THREADS = "1", PYTHONPATH = str(_ROOT), **env)
+    paths = [str(_ROOT), *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))]
+    full.update(
+        CUDA_VISIBLE_DEVICES = "", OMP_NUM_THREADS = "1", PYTHONPATH = os.pathsep.join(paths), **env
+    )
     cmd = [sys.executable]
     if world > 1:
         cmd += ["-m", "torch.distributed.run", "--standalone", f"--nproc-per-node={world}"]
@@ -252,9 +255,15 @@ _ZOO = {"PROBE_ZOO_LLAMA4": "1"}
         ),  # CPU one process factors as stock PEFT, expert parallel swapped
         ("llama4", _ZOO, _ONE, _EP2),  # factors swapped on both layouts, as on GPU
         ("llama4", {}, _EP2, _EP2),  # same layout: the per-rank files
+        (
+            "llama4",
+            {},
+            _EP2,
+            _ONE,
+        ),
         ("qwen3_moe", {}, _ONE, _EP2),  # control: factors never swapped
     ],
-    ids = ["llama4-1to2", "llama4-zoo-1to2", "llama4-2to2", "qwen3_moe-1to2"],
+    ids = ["llama4-1to2", "llama4-zoo-1to2", "llama4-2to2", "llama4-2to1", "qwen3_moe-1to2"],
 )
 def test_portable_resume_restores_swapped_expert_lora(tmp_path, arch, extra, saved_on, resumed_on):
     (save_env, save_world), (resume_env, resume_world) = saved_on, resumed_on

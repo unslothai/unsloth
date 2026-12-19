@@ -211,3 +211,13 @@ def test_non_peft_gguf_export_of_a_dense_gguf_load_writes_its_weights(tmp_path, 
     for name in ("model.layers.0.self_attn.q_proj.weight", "model.layers.0.mlp.down_proj.weight"):
         assert torch.equal(seen["weights"][name], live[name])
     assert getattr(model, "hf_quantizer", None) is quantizer
+
+
+def test_dense_gguf_load_merged_config_names_its_class(tmp_path, monkeypatch):
+    import json
+
+    model = _dense_lora(tmp_path)
+    assert not getattr(model.get_base_model().config, "architectures", None)
+    _merged_export(model, tmp_path, monkeypatch)
+    config = json.loads((tmp_path / "merged" / "config.json").read_text())
+    assert config.get("architectures") == ["LlamaForCausalLM"]

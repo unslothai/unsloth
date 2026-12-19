@@ -51,6 +51,8 @@ def _fg_kernel(
 
 
 def swiglu_fg_kernel(e, g):
+    e = e.contiguous()
+    g = g.contiguous()
     n_elements = e.numel()
     h = torch.empty(e.shape, dtype = e.dtype, device = e.device)
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
@@ -137,16 +139,25 @@ def swiglu_DWf_DW_dfg_kernel(DW, e, g):
     if torch.compiler.is_compiling():
         return _DWf_DW_dfg_traced(DW, e, g)
     batch_seq_len, hd = e.shape  # Flattened to 2D, so 1st dim is bsz * seq_len
-    n_elements = e.numel()
+    DW_c = DW if DW.is_contiguous() else DW.contiguous()
+    e_c = e if e.is_contiguous() else e.contiguous()
+    g_c = g if g.is_contiguous() else g.contiguous()
+    n_elements = e_c.numel()
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
-    with torch_gpu_device(e.device):
+    with torch_gpu_device(e_c.device):
         _DWf_DW_dfg_kernel[grid](
-            DW,
-            e,
-            g,
+            DW_c,
+            e_c,
+            g_c,
             n_elements,
             BLOCK_SIZE = BLOCK_SIZE,
             LONG_INDEXING = 0 if n_elements <= INT32_SAFETY_BUFFER else 1,
             enable_fp_fusion = True,
         )
+    if DW_c is not DW:
+        DW.copy_(DW_c)
+    if e_c is not e:
+        e.copy_(e_c)
+    if g_c is not g:
+        g.copy_(g_c)
     return DW, e, g

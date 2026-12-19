@@ -9,6 +9,7 @@ Same duck-typed surface as the other image engines; selected only by ``diffusion
 from __future__ import annotations
 
 import gc
+import hashlib
 import importlib
 import inspect
 import json
@@ -38,10 +39,13 @@ from core.inference.diffusion_families import (
     canonical_base,
     detect_family_for_pick,
     family_mlx_supported,
+    format_load_lora_specs,
     load_identity,
+    load_lora_signature,
     mirror_repo,
     mlx_model_config_for,
     named_variant_base,
+    normalize_load_lora_specs,
     prefer_ungated_mirror,
     resolve_base_repo,
     resolve_local_gguf_child,
@@ -443,6 +447,31 @@ def _mflux_decodes_in_strips() -> bool:
     return (major, minor) >= (0, 24)
 
 
+def release_text_encoder_enabled() -> bool:
+    value = os.environ.get("UNSLOTH_DIFFUSION_MLX_RELEASE_TE", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def _quantize_text_encoder(nn: Any, encoder: Any, bits: int) -> None:
+    def _quantizable(_path, module):
+        weight = getattr(module, "weight", None)
+        return (
+            hasattr(module, "to_quantized")
+            and weight is not None
+            and weight.shape[-1] % _TE_GROUP_SIZE == 0
+        )
+
+    nn.quantize(encoder, group_size = _TE_GROUP_SIZE, bits = bits, class_predicate = _quantizable)
+
+
+def _te_snapshot_path(model_path: str, te_bits: Optional[int]) -> str:
+    # Keyed on the linked base snapshot: a new base revision relinks text_encoder/ every load.
+    source = hashlib.sha1(str((Path(model_path) / "text_encoder").resolve()).encode()).hexdigest()
+    return str(
+        Path(model_path) / f"unsloth_text_encoder_q{te_bits or 16}-{source[:12]}.safetensors"
+    )
+
+
 def release_buffer_cache(mx: Any) -> None:
     """Synchronize, then clear MLX's buffer cache (clearing with work in flight can free buffers the GPU still writes).
     Best effort: runs in cleanup paths and must not mask the caller's exception."""
@@ -815,21 +844,7 @@ class MfluxRuntime:
             compute_precision = mx.float16 if precision == "float16" else None,
         )
         if te_bits:
-
-            def _quantizable(_path, module):
-                weight = getattr(module, "weight", None)
-                return (
-                    hasattr(module, "to_quantized")
-                    and weight is not None
-                    and weight.shape[-1] % _TE_GROUP_SIZE == 0
-                )
-
-            nn.quantize(
-                model.text_encoder,
-                group_size = _TE_GROUP_SIZE,
-                bits = te_bits,
-                class_predicate = _quantizable,
-            )
+            _quantize_text_encoder(nn, model.text_encoder, te_bits)
         # Materialize in slices so peak memory stays near the quantized size, not the bf16 checkpoint.
         from mlx.utils import tree_flatten
 
@@ -838,7 +853,58 @@ class MfluxRuntime:
             for start in range(0, len(arrays), 32):
                 mx.eval(arrays[start : start + 32])
         mx.eval(model.parameters())
+        model._unsloth_te_bits = te_bits
+        try:  # mflux without this module cannot rebuild the encoder, so never release it
+            importlib.import_module("mflux.models.z_image.model.z_image_text_encoder.text_encoder")
+        except ImportError:
+            model._unsloth_te_snapshot = None
+        else:
+            model._unsloth_te_snapshot = _te_snapshot_path(model_path, te_bits)
         return model
+
+    def release_text_encoder(self, model: Any) -> bool:
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+
+        snapshot = getattr(model, "_unsloth_te_snapshot", None)
+        if not snapshot or getattr(model, "text_encoder", None) is None:
+            return False
+        path = Path(snapshot)
+        if not path.exists():
+            tmp = path.with_name(path.name + ".partial.safetensors")
+            try:
+                mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
+                os.replace(tmp, path)
+            except Exception as exc:  # noqa: BLE001 -- keep the encoder, never fail the render
+                tmp.unlink(missing_ok = True)
+                model._unsloth_te_snapshot = None
+                logger.warning(
+                    "mlx_diffusion.te_snapshot_failed: keeping the text encoder: %s", exc
+                )
+                return False
+        model.text_encoder = None
+        gc.collect()
+        release_buffer_cache(mx)
+        return True
+
+    def restore_text_encoder(self, model: Any) -> None:
+        import mlx.core as mx
+        import mlx.nn as nn
+        from mflux.models.z_image.model.z_image_text_encoder.text_encoder import TextEncoder
+
+        t0 = time.perf_counter()
+        encoder = TextEncoder()
+        bits = getattr(model, "_unsloth_te_bits", None)
+        if bits:
+            _quantize_text_encoder(nn, encoder, bits)
+        encoder.load_weights(str(model._unsloth_te_snapshot))
+        mx.eval(encoder.parameters())
+        model.text_encoder = encoder
+        self.last_te_restore_s = round(time.perf_counter() - t0, 3)
+
+    def materialize(self, value: Any) -> None:
+        import mlx.core as mx
+        mx.eval([v for v in (value if isinstance(value, tuple) else (value,)) if v is not None])
 
     def int8_prefill_preverify(self, model: Any, scope: Callable) -> dict[str, int]:
         """One eager call per (N, K, group, bits, dtype) of the DiT's int8-routed projections inside
@@ -1051,6 +1117,7 @@ class MfluxRuntime:
     ) -> None:
         original = model._encode_prompts
         cache: OrderedDict = OrderedDict()
+        release = release_text_encoder_enabled()
 
         def _cached(*, prompt, negative_prompt, guidance):
             cfg = float(guidance or 0.0) > 1.0
@@ -1058,7 +1125,13 @@ class MfluxRuntime:
             if key in cache:
                 cache.move_to_end(key)
                 return cache[key]
+            if getattr(model, "text_encoder", None) is None:
+                self.restore_text_encoder(model)
             value = original(prompt = prompt, negative_prompt = negative_prompt, guidance = guidance)
+            if release:
+                # Materialized first: lazy embeddings would keep the encoder's weights alive.
+                self.materialize(value)
+                self.release_text_encoder(model)
             cache[key] = value
             while len(cache) > size:
                 cache.popitem(last = False)
@@ -1095,6 +1168,7 @@ class _MlxState:
     gguf_path: Optional[str] = None
     hf_token: Optional[str] = None
     loras: tuple = ()
+    load_lora_specs: tuple[tuple[str, float], ...] = ()
     int8_prefill: dict = field(default_factory = dict)
     int8_scope: Optional[Callable] = None
 
@@ -1284,25 +1358,34 @@ def fetch_base_snapshot(
             for f in wanted
         )
 
+    from functools import partial
+
+    from .diffusion_download_pool import run_downloads
+
     # One root for every file: mflux reads the three directories out of a single snapshot.
     cache_dir = active_hf_hub_cache()
-    if not _holds_all(cache_dir) and _holds_all(constants.HF_HUB_CACHE):
+    cached = _holds_all(cache_dir)
+    if not cached and _holds_all(constants.HF_HUB_CACHE):
         cache_dir = constants.HF_HUB_CACHE
-    snapshot_dir: Optional[str] = None
-    for filename in wanted:
-        if cancel_event is not None and cancel_event.is_set():
-            raise MlxCancelled("load cancelled")
-        path = hf_hub_download_with_xet_fallback(
+        cached = True
+
+    def _fetch(filename: str, stop: threading.Event) -> str:
+        return hf_hub_download_with_xet_fallback(
             fetch_repo,
             filename,
             hf_token,
-            cancel_event = cancel_event,
+            cancel_event = stop,
             revision = info.sha,
             cache_dir = cache_dir,
         )
-        if snapshot_dir is None:
-            snapshot_dir = str(Path(path).parents[len(Path(filename).parts) - 1])
-    return snapshot_dir
+
+    paths = run_downloads(
+        [partial(_fetch, filename) for filename in wanted],
+        cancel = cancel_event if cancel_event is not None else threading.Event(),
+        cancelled = lambda: MlxCancelled("load cancelled"),
+        workers = 1 if cached else None,
+    )
+    return str(Path(paths[0]).parents[len(Path(wanted[0]).parts) - 1])
 
 
 def resolve_variant_base(
@@ -1554,6 +1637,7 @@ class MlxDiffusionBackend:
                     _load_token = token,
                     _cancel_event = cancel_event,
                     explicit_base = bool((base_repo or "").strip()),
+                    loras = normalize_load_lora_specs(loras),
                     on_load_ready = on_load_ready,
                 ),
                 daemon = True,
@@ -1588,6 +1672,7 @@ class MlxDiffusionBackend:
         _load_token: int,
         _cancel_event: threading.Event,
         explicit_base: bool = True,
+        loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         timings: dict[str, Any] = {}
@@ -1722,6 +1807,7 @@ class MlxDiffusionBackend:
                 timings = timings,
                 gguf_path = str(gguf_path),
                 hf_token = hf_token,
+                load_lora_specs = normalize_load_lora_specs(loras),
                 int8_prefill = int8_info,
                 int8_scope = int8_scope,
             )
@@ -1871,6 +1957,7 @@ class MlxDiffusionBackend:
         loras: Optional[list[tuple[str, float]]] = None,
         controlnet: Optional[tuple[str, str, str, float, float, float]] = None,
         expected_load: Optional[LoadIdentity] = None,
+        expected_load_loras: Optional[tuple] = None,
         allow_oversized: bool = False,
         # Interface parity with the other engines; status advertises no Hires fix here, so a request is refused.
         hires: Any = None,
@@ -1923,6 +2010,10 @@ class MlxDiffusionBackend:
                 loaded_id = load_identity(state.repo_id, state.base_repo, state.family.name)
                 if expected_load is not None and expected_load != loaded_id:
                     raise DiffusionModelReplacedError(expected_load, loaded_id)
+                if expected_load_loras is not None and tuple(
+                    expected_load_loras
+                ) != load_lora_signature(format_load_lora_specs(state.load_lora_specs)):
+                    raise DiffusionModelReplacedError(expected_load or loaded_id, loaded_id)
                 require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
                 self._active_generate_cancel = cancel
                 self._active_generate_account = current_account_id()
@@ -2244,6 +2335,7 @@ class MlxDiffusionBackend:
             },
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "load_lora_specs": format_load_lora_specs(state.load_lora_specs),
             "supports_controlnet": False,
             "supports_negative_prompt": guided,
             # CFG, and with it the negative prompt, engages only above guidance 1 (cache_text_encodings, generate).

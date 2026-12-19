@@ -73,8 +73,17 @@ ENUM_ALLOW = {
     ("sentAttachments", "chips"): "attachment row layout",
 }
 
-# Measured by solid+palette: the only palette with its own effect rules (composer glow).
+# Measured by solid+palette: neon-cyberpunk's own effect rules (composer glow) on top of the shared rule.
 PALETTE_MEASURED = "neon-cyberpunk"
+# Palettes with their own effect rules beyond the shared one, each measured by its own
+# `solid+palette-<id>` mode (palette_mode): the rules differ per palette (candy-cane's striped
+# switches and drop-shadow knobs; the textured, masked, shadowed sidebar edge and ornaments of the rest).
+PALETTE_EFFECTS = ("evergreen", "candy-cane", "gingerbread", "frost-night", "fireside")
+
+
+def palette_mode(palette: str) -> str:
+    return f"solid+palette-{palette}"
+
 
 # Measured: the `+wallpaper` modes seed a stored chat wallpaper with these adjustments.
 WALLPAPER_MEASURED = {"scope": "all", "conversation": 100, "blur": 20}
@@ -114,6 +123,7 @@ ROOT_FLAGS = {
     "data-input-modality=pointer": "allow: pointer focus rings, set by every clicked area",
     "data-palette": "solid+palette",
     "data-palette=neon-cyberpunk": "solid+palette",
+    **{f"data-palette={p}": palette_mode(p) for p in PALETTE_EFFECTS},
     "data-contrast-adjust": "solid+custom",
     "data-element-outline": "solid+custom",
     "data-composer-outline": "solid+custom",
@@ -206,11 +216,16 @@ def enum_settings(source: str) -> dict[str, list[str]]:
 def palettes() -> tuple[list[str], set[str]]:
     """Every palette id, and the ids listed in the shared palette rule of index.css."""
     themes = THEMES_TS.read_text(encoding = "utf-8")
-    ids = []
-    for name in ("UNSLOTH_THEME_IDS", "FLAVOR_THEME_IDS"):
+    # Every id list COLOR_THEME_IDS spreads (standard, flavor, holiday, ...), so a new list is not missed.
+    combined = re.search(r"export const COLOR_THEME_IDS\s*=\s*\[(.*?)\]", themes, re.S)
+    if not combined:
+        raise ValueError("COLOR_THEME_IDS not found")
+    ids = re.findall(r'"([^"]+)"', combined.group(1))
+    for name in re.findall(r"\.\.\.(\w+)", combined.group(1)):
         m = re.search(rf"(?:export )?const {name}\s*=\s*\[(.*?)\]", themes, re.S)
-        if m:
-            ids += re.findall(r'"([^"]+)"', m.group(1))
+        if not m:
+            raise ValueError(f"{name} (spread into COLOR_THEME_IDS) not found")
+        ids += re.findall(r'"([^"]+)"', m.group(1))
     css = (SRC / "index.css").read_text(encoding = "utf-8")
     shared = re.search(
         r":root:where\(((?:\[data-palette=\"[^\"]+\"\],?\s*)+)\)\[data-palette\]\s*\{", css

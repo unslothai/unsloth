@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { onHolidayFrame } from "./frame-clock.ts";
+
+export type Embers = { destroy: () => void };
+
+type Ember = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  life: number;
+  size: number;
+  sway: number;
+  phase: number;
+  spark: boolean;
+};
+
+const FPS = 30;
+const MAX_DPR = 1.5;
+const RATE = 4;
+const MAX = 34;
+
+const FLAME_RATE = 110;
+const FLAME_MAX = 170;
+const FLAME_STOPS: [number, number, number][] = [
+  [255, 246, 214],
+  [255, 214, 120],
+  [255, 160, 52],
+  [246, 104, 26],
+  [196, 52, 14],
+  [110, 26, 10],
+];
+const SPRITE = 64;
+
+type Flame = {
+  x: number;
+  y: number;
+  vy: number;
+  age: number;
+  life: number;
+  r: number;
+  seed: number;
+};
+
+const rand = (a: number, b: number) => a + Math.random() * (b - a);
+
+function sprites(): HTMLCanvasElement[] {
+  return FLAME_STOPS.map(([r, g, b]) => {
+    const c = document.createElement("canvas");
+    c.width = SPRITE;
+    c.height = SPRITE;
+    const x = c.getContext("2d");
+    if (x) {
+      const grad = x.createRadialGradient(
+        SPRITE / 2,
+        SPRITE / 2,
+        0,
+        SPRITE / 2,
+        SPRITE / 2,
+        SPRITE / 2,
+      );
+      grad.addColorStop(0, `rgba(${r},${g},${b},1)`);
+      grad.addColorStop(0.4, `rgba(${r},${g},${b},0.55)`);
+      grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      x.fillStyle = grad;
+      x.fillRect(0, 0, SPRITE, SPRITE);
+    }
+    return c;
+  });
+}
+
+function bedX(w: number): number {
+  const left = w * 0.3;
+  const right = w - 6;
+  const t = (Math.random() + Math.random() + Math.random()) / 3;
+  return left + (right - left) * (0.25 + t * 0.75);
+}
+
+function color(t: number): [number, number, number] {
+  if (t < 0.25) {
+    const k = t / 0.25;
+    return [255, 244 - k * 50, 200 - k * 150];
+  }
+  if (t < 0.65) {
+    const k = (t - 0.25) / 0.4;
+    return [255, 194 - k * 94, 50 - k * 30];
+  }
+  const k = (t - 0.65) / 0.35;
+  return [255 - k * 90, 100 - k * 70, 20];
+}
+
+function ember(w: number, h: number, spark: boolean, x?: number): Ember {
+  return {
+    x: x ?? (Math.random() < 0.7 ? w - rand(8, Math.min(70, w)) : rand(0, w)),
+    y: h - rand(0, 14),
+    vx: spark ? rand(-60, 60) : rand(-6, 6),
+    vy: spark ? rand(-150, -80) : rand(-60, -30),
+    age: 0,
+    life: spark ? rand(0.35, 0.8) : rand(5, 9),
+    size: spark ? rand(0.6, 1.1) : rand(0.8, 2),
+    sway: rand(4, 14),
+    phase: rand(0, Math.PI * 2),
+    spark,
+  };
+}
+
+const AMBIENT_DENSITY = 1 / 70000;
+const AMBIENT_MAX = 22;
+
+function drifter(w: number, h: number, seed: boolean): Ember {
+  return {
+    x: rand(0, w),
+    y: seed ? rand(h * 0.2, h) : h + rand(0, 20),
+    vx: rand(-5, 5),
+    vy: rand(-34, -14),
+    age: 0,
+    life: rand(9, 18),
+    size: rand(0.7, 1.7),
+    sway: rand(8, 22),
+    phase: rand(0, Math.PI * 2),
+    spark: false,
+  };
+}
+
+export function createEmbers(
+  host: HTMLElement,
+  { ambient = false }: { ambient?: boolean } = {},
+): Embers | null {
+  const canvas = document.createElement("canvas");
+  canvas.setAttribute("aria-hidden", "true");
+  canvas.style.cssText = "display:block;width:100%;height:100%";
+  host.appendChild(canvas);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    canvas.remove();
+    return null;
+  }
+  let w = 0;
+  let h = 0;
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    w = host.clientWidth;
+    h = host.clientHeight;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+  resize();
+  const observer = new ResizeObserver(resize);
+  observer.observe(host);
+
+  const stamps = sprites();
+  let flames: Flame[] = [];
+  let flameCarry = 0;
+  let embers: Ember[] = [];
+  let carry = 0;
+  let nextCrack = rand(1.5, 4);
+  let seeded = false;
+  let last = performance.now();
+  let lastDraw = 0;
+
+  const frame = (now: number) => {
+    if (now - lastDraw < 1000 / FPS - 1) {
+      return;
+    }
+    lastDraw = now;
+    const dt = Math.min((now - last) / 1000, 0.1);
+    last = now;
+
+    if (ambient) {
+      const cap = Math.min(
+        AMBIENT_MAX,
+        Math.max(6, Math.round(w * h * AMBIENT_DENSITY)),
+      );
+      if (embers.length === 0 && !seeded) {
+        seeded = true;
+        for (let i = 0; i < cap; i++) {
+          const e = drifter(w, h, true);
+          e.age = rand(0, e.life * 0.6);
+          embers.push(e);
+        }
+      }
+      carry += (cap / 12) * dt;
+      while (carry >= 1 && embers.length < cap) {
+        embers.push(drifter(w, h, false));
+        carry -= 1;
+      }
+      carry = Math.min(carry, 1);
+    } else {
+      carry += RATE * dt;
+      while (carry >= 1 && embers.length < MAX) {
+        embers.push(ember(w, h, false));
+        carry -= 1;
+      }
+      carry = Math.min(carry, 1);
+    }
+    nextCrack -= dt;
+    if (!ambient && nextCrack <= 0) {
+      const x = w - rand(10, Math.min(60, w));
+      for (let i = 0, n = Math.round(rand(5, 10)); i < n; i++) {
+        embers.push(ember(w, h, true, x + rand(-4, 4)));
+      }
+      nextCrack = rand(2.5, 6);
+    }
+
+    ctx.clearRect(0, 0, w, h);
+    const dark = document.documentElement.classList.contains("dark");
+
+    flameCarry += ambient ? 0 : FLAME_RATE * dt;
+    while (flameCarry >= 1 && flames.length < FLAME_MAX) {
+      const r = rand(9, 17);
+      flames.push({
+        x: bedX(w),
+        y: h + r * 0.35,
+        vy: rand(-62, -38),
+        age: 0,
+        life: rand(0.55, 1.05),
+        r,
+        seed: rand(0, 100),
+      });
+      flameCarry -= 1;
+    }
+    flameCarry = Math.min(flameCarry, 1);
+    ctx.globalCompositeOperation = dark ? "lighter" : "multiply";
+    const time = now / 1000;
+    flames = flames.filter((f) => {
+      f.age += dt;
+      if (f.age >= f.life) {
+        return false;
+      }
+      const t = f.age / f.life;
+      f.y += f.vy * dt * (1 + t * 0.6);
+      const lick =
+        Math.sin(time * 7 + f.seed) * 2.2 +
+        Math.sin(time * 13 + f.seed * 1.7) * 1.1;
+      const size = f.r * (1 - t * 0.85);
+      const stop = Math.min(
+        FLAME_STOPS.length - 1,
+        Math.floor(t * FLAME_STOPS.length),
+      );
+      ctx.globalAlpha =
+        (dark ? 0.32 : 0.3) * Math.min(1, f.age * 10) * (1 - t) ** 0.8;
+      ctx.drawImage(
+        stamps[stop],
+        f.x + lick * t - size,
+        f.y - size * 1.25,
+        size * 2,
+        size * 2.5,
+      );
+      return true;
+    });
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = dark ? "lighter" : "source-over";
+    embers = embers.filter((e) => {
+      e.age += dt;
+      if (e.age >= e.life) {
+        return false;
+      }
+      e.vy *= e.spark ? 0.96 : 0.995;
+      e.vx *= 0.97;
+      e.x += (e.vx + Math.sin(e.age * 2.2 + e.phase) * e.sway * 0.6) * dt;
+      e.y += e.vy * dt;
+      const t = e.age / e.life;
+      const [r, g, b] = color(t);
+      const flicker = 0.75 + 0.25 * Math.sin(e.age * 18 + e.phase);
+      const a = Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker;
+      ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a * 0.22})`;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.size * 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a})`;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.size, 0, Math.PI * 2);
+      ctx.fill();
+      return e.y > -10;
+    });
+  };
+  const stop = onHolidayFrame(frame);
+
+  return {
+    destroy: () => {
+      stop();
+      observer.disconnect();
+      canvas.remove();
+    },
+  };
+}
