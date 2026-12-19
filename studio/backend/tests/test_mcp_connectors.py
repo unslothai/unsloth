@@ -2248,6 +2248,94 @@ def test_pending_retry_does_not_replace_a_saved_account(studio, oauth_server):
     assert mcp_servers_db.get_server(existing)
 
 
+def test_token_conversion_waits_for_consent(studio, oauth_server):
+    row = _add(
+        display_name = "Work",
+        url = "https://work.example/mcp",
+        headers = {"Authorization": "Bearer demo"},
+    )
+    original = mcp_servers_db.get_server(row.id)
+    url = f"{oauth_server}/mcp"
+
+    async def convert():
+        payload = McpOAuthStart(
+            callback_url = CALLBACK, edits = McpServerUpdate(url = url, use_oauth = True)
+        )
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert flow["status"] == "waiting"
+        assert mcp_servers_db.get_server(row.id) == original
+        await routes.cancel_oauth_flow(flow["flow_id"], current_subject = "u")
+        assert mcp_servers_db.get_server(row.id) == original
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert (await _finish(flow, oauth_server, allow = False)).status == "failed"
+        assert mcp_servers_db.get_server(row.id) == original
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert (await _finish(flow, oauth_server)).status == "connected"
+
+    asyncio.run(convert())
+    saved = mcp_servers_db.get_server(row.id)
+    assert saved["url"] == url and saved["use_oauth"] and not saved["headers_json"]
+    assert _states()[row.id] == "signed_in"
+
+
+def test_sign_out_only_closes_the_matching_grant(studio, oauth_server):
+    url = f"{oauth_server}/mcp"
+    a, b = _create(url), _create(url)
+    for server in (a, b):
+        asyncio.run(_sign_in(server, oauth_server))
+    first, second = _kwargs(a), _kwargs(b)
+    try:
+        for oauth in (first, second):
+            assert "test-user" in mcp_client.call_tool_sync(
+                url, None, "whoami", {}, timeout = 15, use_oauth = True, scope = "chat", **oauth
+            )
+        key = mcp_client._session_key(url, None, "chat", second)
+        kept = mcp_client._mcp_sessions[key]
+        generation = mcp_client._mcp_close_generation
+        before = [generation(url, None, item["oauth_session"]) for item in (first, second)]
+        asyncio.run(routes.sign_out_mcp_server(a, current_subject = "u"))
+        assert mcp_client._mcp_sessions[key] is kept and not kept.closed.is_set()
+        assert generation(url, None, first["oauth_session"]) != before[0]
+        assert generation(url, None, second["oauth_session"]) == before[1]
+    finally:
+        mcp_client.close_mcp_sessions(url)
+
+
+def test_cancel_after_commit_keeps_selected_grant(studio, oauth_server, monkeypatch):
+    import threading
+
+    url = f"{oauth_server}/mcp"
+    server = _create(url)
+    asyncio.run(_sign_in(server, oauth_server))
+    old = _kwargs(server)
+    entered, resume = threading.Event(), threading.Event()
+
+    def hold_cleanup(*args, **kwargs):
+        entered.set()
+        resume.wait(10)
+
+    monkeypatch.setattr(routes, "close_mcp_sessions", hold_cleanup)
+
+    async def switch():
+        flow = await _start(server, fresh = True)
+        live = mcp_connectors.get_flow(flow["flow_id"])
+        mcp_connectors.complete_callback(
+            live, await asyncio.to_thread(_approve, flow["authorization_url"], oauth_server)
+        )
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            assert _kwargs(server)["oauth_session"] != old["oauth_session"]
+            await routes.cancel_oauth_flow(live.id, current_subject = "u")
+        finally:
+            resume.set()
+        await asyncio.wait_for(live.task, 10)
+        assert live.status == "connected"
+        assert await mcp_client.oauth_sign_in_state(url, **old) == "signed_out"
+
+    asyncio.run(switch())
+    assert "test-user" in _chat(server, "whoami")
+
+
 def test_oauth_edit_is_committed_only_on_success(provider_api):
     server = _provider_row("dropbox")
     asyncio.run(_provider_login(server, provider_api))
