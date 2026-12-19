@@ -30,6 +30,28 @@ _EXAMPLE_CONVERSATION = [
 ]
 
 
+_STANDARD_CONTEXT_LENGTHS = (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144)
+
+
+def _recommend_max_seq_length(lengths: list[int], tokenizer: Any = None) -> int | None:
+    valid = [int(n) for n in lengths if isinstance(n, (int, float)) and n > 0]
+    if not valid:
+        return None
+    longest = max(valid)
+    cap = getattr(tokenizer, "model_max_length", None)
+    # Tokenizers without a limit report int(1e30).
+    if (
+        not isinstance(cap, int)
+        or isinstance(cap, bool)
+        or not (_STANDARD_CONTEXT_LENGTHS[0] <= cap <= _STANDARD_CONTEXT_LENGTHS[-1])
+    ):
+        cap = _STANDARD_CONTEXT_LENGTHS[-1]
+    bucket = next(
+        (b for b in _STANDARD_CONTEXT_LENGTHS if b >= longest), _STANDARD_CONTEXT_LENGTHS[-1]
+    )
+    return min(bucket, cap)
+
+
 def _load_gguf_tokenizer(gguf_file: str):
     """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
     from transformers import AutoTokenizer
@@ -316,6 +338,7 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
     from utils.datasets.online_tokenization import resolve_add_special_tokens
 
     model_name = config["model_name"]
+    pool = None
     if request.get("text") and request.get("raw_text"):
         texts, final_format, dataset_template = _format_rows(
             tokenizer, request, [{"text": request["text"]}]
@@ -334,6 +357,7 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         texts, final_format, dataset_template = _format_pool(
             tokenizer, {**config, **request}, request["rows"]
         )
+        pool = texts if request.get("measure_pool") else None
         first_text = texts[0] if texts else None
         texts = _sample(texts, int(request.get("num_samples") or 3), request.get("seed") or 0)
     if not getattr(tokenizer, "chat_template", None):
@@ -346,6 +370,13 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         all_ids, labels, full_lengths, masking = _pretokenized(
             tokenizer, model_name, texts, max_length, request
         )
+        pool_lengths = full_lengths
+        if pool:
+            from datasets import Dataset
+            from utils.datasets.pretokenized import prepare_pretokenized_dataset
+
+            pool_ids = prepare_pretokenized_dataset(Dataset.from_list(pool), max_seq_length = None)
+            pool_lengths = [len(ids) for ids in pool_ids["input_ids"]]
         texts = [tokenizer.decode(ids) for ids in all_ids]
     else:
         add_special_tokens = resolve_add_special_tokens(tokenizer, first_text)
@@ -356,6 +387,13 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         full_lengths = [
             len(ids) for ids in tokenizer(texts, add_special_tokens = add_special_tokens)["input_ids"]
         ]
+        pool_lengths = full_lengths
+        if pool:
+            # One row at a time: long documents never hold every row's ids at once.
+            pool_lengths = [
+                len(tokenizer(row, add_special_tokens = add_special_tokens)["input_ids"])
+                for row in pool
+            ]
         masking = {"applied": False, "notes": []}
         labels = [None] * len(texts)
         if request.get("train_on_completions") and final_format != "raw_text" and any(texts):
@@ -389,6 +427,14 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         "bos_token": getattr(tokenizer, "bos_token", None),
         "eos_token": getattr(tokenizer, "eos_token", None),
         "example_text": example_text,
+        **(
+            {
+                "max_row_tokens": max(pool_lengths, default = None),
+                "recommended_max_seq_length": _recommend_max_seq_length(pool_lengths, tokenizer),
+            }
+            if request.get("measure_pool")
+            else {}
+        ),
     }
 
 

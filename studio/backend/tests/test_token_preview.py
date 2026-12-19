@@ -76,6 +76,18 @@ def test_samples_are_drawn_by_seed():
     assert token_preview_worker._sample(texts[:2], 3, 1) == texts[:2]
 
 
+def test_recommend_max_seq_length_picks_smallest_covering_bucket():
+    recommend = token_preview_worker._recommend_max_seq_length
+    assert recommend([]) is None
+    assert recommend([120, 340]) == 512
+    assert recommend([512]) == 512
+    assert recommend([513, 900]) == 1024
+    assert recommend([3100]) == 4096
+    assert recommend([300000]) == 262144
+    assert recommend([3100], types.SimpleNamespace(model_max_length = 2048)) == 2048
+    assert recommend([3100], types.SimpleNamespace(model_max_length = int(1e30))) == 4096
+
+
 def test_continued_pretraining_trains_every_token(captured):
     _call_route(
         TokenPreviewRequest(
@@ -625,6 +637,29 @@ def test_pretokenized_rows_show_their_own_ids_and_labels(monkeypatch):
     assert [token[0] for token in sample["tokens"]] == [1, 2, 3, 4]
     assert [token[2] for token in sample["tokens"]] == [False, False, True, True]
     assert sample["truncated_from"] == 5 and out["masking"]["applied"] is False
+
+
+def test_the_recommendation_covers_the_whole_pool_not_just_the_samples(monkeypatch):
+    import utils.datasets as datasets_pkg
+    from utils.datasets import chat_templates
+
+    rows = [{"input_ids": list(range(1, 11))} for _ in range(20)]
+    rows[7] = {"input_ids": list(range(1, 701))}
+    monkeypatch.setattr(
+        datasets_pkg,
+        "format_and_template_dataset",
+        lambda dataset, **kwargs: {"dataset": dataset, "final_format": "pretokenized"},
+    )
+    monkeypatch.setattr(chat_templates, "get_training_chat_template", lambda tok, *args: tok)
+    request = {"rows": rows, "num_samples": 1, "seed": 0}
+    plain = token_preview_worker._preview(_IdTokenizer(), {"model_name": "m"}, dict(request))
+    assert "recommended_max_seq_length" not in plain
+    out = token_preview_worker._preview(
+        _IdTokenizer(), {"model_name": "m"}, {**request, "measure_pool": True}
+    )
+    assert all(sample["num_tokens"] == 10 for sample in out["samples"])
+    assert out["max_row_tokens"] == 700
+    assert out["recommended_max_seq_length"] == 1024
 
 
 @pytest.mark.parametrize("typed", [False, True])
