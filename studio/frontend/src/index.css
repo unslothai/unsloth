@@ -9119,6 +9119,33 @@ html:not(.dark) .glass-lens-rim .glass-lens-copy {
 [data-glass-lens-host="static"] {
   position: relative;
 }
+/* static-glass.ts: while its backdrop holds still, the sidebar's blur is a copy painted once under its fill.
+   Positioned so the copy, its first sibling, paints under it in tree order. */
+[data-slot="sidebar-inner"][data-glass-static] {
+  position: relative;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.glass-static {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+.glass-static-copy,
+.glass-static-tile,
+.glass-static-over {
+  position: absolute;
+}
+.glass-static-tile { overflow: hidden; }
+.glass-static-tile [data-static-no-before]::before,
+.glass-static-tile [data-static-no-after]::after {
+  content: none;
+}
+.glass-static-over { inset: 0; }
+/* A spinner painted with the sidebar repaints its frosted grain each frame (33.7% CPU against 16.4% on a layer). */
+[data-glass-static] :is(.animate-spin, svg.animate-spin > *) {
+  will-change: transform;
+}
 /* The Desktop frame's glass is its ::before at z-index 1: its lens sits on that, under the sidebar, and isolating the frame would drop the strip corner under the conversation. */
 [data-windows-glass-frame][data-glass-lens-host] {
   isolation: auto;
