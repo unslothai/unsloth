@@ -192,12 +192,11 @@ HELP_EXTRA = {
 
 
 def _ram_avail_gb(ram_gb):
-    # Desktop session running: what Studio sees as available on an idle 16 / 24 / 32 / 64 / 128 GB host.
+    # RAM Studio sees as available with a desktop session running.
     return {16: 11.5, 24: 19.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
 
 
 def cell_avail_gb(cell):
-    # Low-RAM sweep cells name their available RAM; the rest read it off the host size.
     avail = cell.get("avail_gb")
     return _ram_avail_gb(cell["ram_gb"]) if avail is None else avail
 
@@ -349,14 +348,10 @@ def cells(full = None):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     for profile in ("i24171", "i24171_off"):
         add("vulkan-linux", "inkling2_mini_q4kxl", 32, 4, 64, profile)
-    # Qwen4-35B-A3B Q4_K_XL on a 24 GB host: RAM holds the plain mapped load but not all 20.4 GB of routed
-    # experts, so the mapped expert cache is a fixed size from the RAM left (a flat 2048 MiB lost a third of decode).
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
-    # Low-RAM MoE cache sweep (#23584, #24548): available RAM 13..30 GiB, host 5 GiB larger. A host at
-    # most 10% short of the routed experts keeps auto; a fixed cache is never the 2048 MiB floor where RAM
-    # left allows more (test_mapped_moe_cache_ram_paging.py).
+    # Low-RAM MoE cache sweep (#23584, #24548): host RAM is 5 GiB above the available figure.
     for group in ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win"):
         for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "gemma4_26b_a4b_q4kxl"):
             for vram in (12, 16, 24):

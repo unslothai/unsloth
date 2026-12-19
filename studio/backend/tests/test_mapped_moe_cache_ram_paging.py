@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mapped --moe-cache-mib auto must price all routed experts in host RAM to avoid disk paging; a host that
-cannot hold them gets a fixed cache where RAM holds the plain mapped load, sized to the RAM that load leaves
-(at least 2048 MiB). UNSLOTH_MOE_CACHE_LOWRAM_FIXED=1 keeps the flat 2048 MiB of #23584, =0 plain auto."""
+"""Mapped --moe-cache-mib auto vs a fixed size on hosts whose RAM cannot hold every routed expert."""
 
 from __future__ import annotations
 
@@ -353,15 +351,11 @@ def _default_cache(tmp_path, monkeypatch, avail_gib, total_gib, rocm):
 def test_default_rocm_keeps_2048_where_ram_leaves_no_room_for_more(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # The #23584 host (RX 9060 XT 16 GB, 15 GiB RAM, 13 GiB available): RAM leaves nothing past the
-    # plain mapped load, so the measured 2048 MiB stands (auto paged there at 6-17 tok/s).
     value, cmd = _default_cache(tmp_path, monkeypatch, 13, 15, True)
     assert value == "2048", cmd
 
 
 def test_default_rocm_sizes_the_fixed_cache_to_the_ram_left(tmp_path, _moe_cache_host, monkeypatch):
-    # More RAM past the plain mapped load buys a larger cache, never past what auto would take,
-    # and auto itself once RAM holds every routed expert.
     sizes = []
     for avail_gib, total_gib in ((13, 15), (15, 18), (16, 20)):
         value, cmd = _default_cache(tmp_path, monkeypatch, avail_gib, total_gib, True)
@@ -375,9 +369,6 @@ def test_default_rocm_sizes_the_fixed_cache_to_the_ram_left(tmp_path, _moe_cache
 
 
 def test_default_cuda_sizes_to_the_experts_ram_holds(tmp_path, _moe_cache_host, monkeypatch):
-    # CUDA reads only the mapped experts it misses, so the cache may grow while the experts off the
-    # card plus 1 GiB still fit available RAM, never below ROCm's strict size; once RAM misses at most
-    # 10% of the routed experts, auto's light paging wins and auto stays.
     plans = []
     for avail_gib, total_gib in ((12, 15), (13, 15), (14, 17), (15, 18), (16, 20), (17, 20)):
         value, cmd = _default_cache(tmp_path, monkeypatch, avail_gib, total_gib, False)
@@ -388,10 +379,8 @@ def test_default_cuda_sizes_to_the_experts_ram_holds(tmp_path, _moe_cache_host, 
     assert sizes and sizes[0] >= 2048 and sizes == sorted(sizes), plans
     assert all(int(v) % lc._MOE_CACHE_LOWRAM_STEP_MIB == 0 for v in map(str, sizes)), plans
     assert all(int(v) >= int(r) for _a, v, r in plans if v != "auto" and r != "auto"), plans
-    # Fixed sizes first, then auto from some RAM level on, never back.
     first_auto = next(i for i, (_a, v, _r) in enumerate(plans) if v == "auto")
     assert all(v == "auto" for _a, v, _r in plans[first_auto:]), plans
-    # A host ROCm still gives a fixed cache, CUDA keeps auto (within 10% of the experts).
     assert any(v == "auto" and r != "auto" for _a, v, r in plans), plans
 
 
@@ -402,7 +391,6 @@ def test_cuda_keeps_auto_only_within_the_short_share(tmp_path, _moe_cache_host, 
     monkeypatch.setattr(lc, "_MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC", 0.10)
     value, cmd = _default_cache(tmp_path, monkeypatch, 13, 15, False)
     assert value == "auto", cmd
-    # The flat opt-in and ROCm never take the CUDA auto share.
     monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "1")
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path, monkeypatch, avail_mib = 13 * 1024, total_mib = 15 * 1024, rocm = False, **_QWEN4_IQ3
@@ -428,9 +416,6 @@ def test_sized_cache_is_the_launch_owned_flag_a_retry_drops(tmp_path, _moe_cache
 
 
 def test_default_does_not_price_every_expert_in_the_shortfall_warning(tmp_path, monkeypatch):
-    # Only the flat opt-in prices all routed experts there: by default a mapped auto is admitted
-    # only where RAM holds them, and pricing a pinned auto that way flipped it to mmap and dropped
-    # the cache entirely (Qwen4-35B-A3B Q4_K_XL, 24 GB card, about 22 GB available).
     monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
     backend = object.__new__(LlamaCppBackend)
     backend._get_gguf_size_bytes = lambda _path: int(18.0 * GIB)
@@ -447,17 +432,14 @@ def _fits_below(limit_bytes):
 @pytest.mark.parametrize(
     "short_gib, ram_gib, expected",
     [
-        # Unpriced fit: the floor.
         (None, 100, 2048),
-        # RAM holds only the plain fit's spill plus the floor: the floor.
         (8, 8, 2048),
         (8, 10.2, 2048),
-        # 4.5 GiB past the spill: 4608 MiB of cache, in 256 MiB steps.
         (8, 12.5, 4608),
         (8, 12.6, 4608),
         # Capped at the experts the fit keeps on the card (20 - 8 = 12 GiB).
         (8, 40, 12288),
-        # The fit already keeps under 2 GiB of experts on the card: the floor.
+        # Under 2 GiB of experts left on the card: the floor.
         (18.5, 40, 2048),
     ],
 )
@@ -471,8 +453,6 @@ def test_lowram_fixed_mib_without_experts_is_the_floor():
     assert lc._moe_cache_lowram_fixed_mib(0, 1.0, lambda _b: True) == 2048
 
 
-# Host shapes for the low-RAM sweep: Qwen4-35B-A3B Q4_K_XL / IQ3_XXS (10.7 GiB lazily read table) and
-# Gemma-4-26B-A4B (no table), on 12 / 16 / 24 GB cards.
 _QWEN4_Q4 = dict(_QWEN4_IQ3, size_gib = 34, expert_gib = 20.4)
 _GEMMA4 = dict(
     arch = "gemma4", model_identifier = "unsloth/gemma-4-26B-A4B-it-GGUF", size_gib = 18, expert_gib = 13.75
@@ -491,7 +471,6 @@ def _sweep_launch(
     total_gib = None,
     extra_args = None,
 ):
-    """(--moe-cache-mib, RAM shortfall % logged by the low-RAM rule or None, sizing calls)."""
     monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
     calls = []
     real = getattr(lc._moe_cache_lowram_fixed_mib, "__wrapped__", lc._moe_cache_lowram_fixed_mib)
@@ -551,9 +530,6 @@ _SWEEP = [
 def test_lowram_sweep_never_returns_the_flat_2048_problem(
     tmp_path, _moe_cache_host, monkeypatch, name, model, card, rocm
 ):
-    # #23584 shipped a flat 2048 MiB; on cards with spare VRAM it cut decode from about 120 to 80 tok/s.
-    # Over available RAM 13..30 GiB: a CUDA host at most 10% short of the routed experts keeps auto, and
-    # a fixed cache is the 2048 MiB floor only where RAM left holds no larger one.
     floor, step = lc._MOE_CACHE_LOWRAM_FIXED_MIB, lc._MOE_CACHE_LOWRAM_STEP_MIB
     band = 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
     seen = []
@@ -573,7 +549,6 @@ def test_lowram_sweep_never_returns_the_flat_2048_problem(
             host0 = int(min(expert_bytes, max(0.0, float(host_short))))
             ceiling = (expert_bytes - host0) // MIB // step * step
             if got < ceiling:
-                # The largest size: one more step would no longer fit RAM.
                 assert not holds(min(expert_bytes, host0 + (got + step) * MIB)), (
                     avail_gib,
                     got,
@@ -591,9 +566,7 @@ def test_lowram_sweep_never_returns_the_flat_2048_problem(
 def test_23584_collapse_host_is_short_and_keeps_its_fixed_cache(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # RX 9060 XT 16 GB, 15 GiB RAM, 13 GiB available, Qwen4-35B-A3B IQ3_XXS: RAM is 3.7% short of the
-    # routed experts by the CUDA band's measure, yet auto paged there at 6-17 tok/s vs 37-53 for 2048
-    # MiB. ROCm therefore takes no auto band: the host keeps its fixed cache.
+    # #23584 host: 3.7% short by the CUDA measure, yet auto paged there, so ROCm takes no auto band.
     value, short, _calls = _sweep_launch(
         tmp_path, monkeypatch, _QWEN4_IQ3, 16, 13, True, total_gib = 15
     )
@@ -604,8 +577,6 @@ def test_23584_collapse_host_is_short_and_keeps_its_fixed_cache(
 def test_cuda_sized_cache_leaves_room_for_a_named_prompt_cache(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # Studio never shrinks a prompt cache the user named (--cache-ram, cache_ram, LLAMA_ARG_CACHE_RAM),
-    # so the CUDA expert cache must fit beside all of it.
     plain = _sweep_launch(tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False)[0]
     named = _sweep_launch(
         tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False, extra_args = ["--cache-ram", "1024"]
@@ -615,8 +586,6 @@ def test_cuda_sized_cache_leaves_room_for_a_named_prompt_cache(
 
 
 def test_cuda_auto_band_counts_a_named_prompt_cache(tmp_path, _moe_cache_host, monkeypatch):
-    # A named prompt cache takes RAM nothing gives back: a host inside the 10% band without one falls
-    # out of it with one, and keeps the fixed cache instead of auto.
     plain, plain_short, _calls = _sweep_launch(
         tmp_path, monkeypatch, _QWEN4_IQ3, 16, 13, False, total_gib = 15
     )

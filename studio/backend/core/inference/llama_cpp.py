@@ -11314,32 +11314,20 @@ def _thin_cache_takes_cpu_share(
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # A memory-mapped --moe-cache-mib auto keeps every routed expert on the host, so RAM short of them pages
-# from disk (#23584: on a 9060 XT with 15.4 GB RAM auto paged at 6-17 tok/s, 2048 MiB gave 37-53).
-# Default: such a host gets a fixed cache sized to the RAM the plain mapped load leaves (each MiB of
-# cache moves a MiB of experts off the card onto mapped host pages), at least 2048 MiB; a flat
-# 2048 MiB on cards with more spare VRAM cut Qwen4-35B-A3B decode from about 120 to 80 tok/s.
-# "1" restores the flat 2048 MiB (and its all-expert shortfall warning), "0" plain auto.
+# from disk (#23584). Flat 2048 MiB cut Qwen4-35B-A3B decode ~120 -> 80 tok/s with spare VRAM; default sizes to RAM.
 _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 _MOE_CACHE_LOWRAM_STEP_MIB = 256
-# CUDA: RAM the sized cache leaves past the mapped routed experts and the host-only load. RTX 4090 held to
-# 16 GB, Qwen4-35B-A3B Q4_K_XL, 21 GiB available, -c 32768: 7680 MiB decoded 135 tok/s like auto with
-# 44 MiB read from disk, auto read 1.4 GB and prompted 37% slower, 2048 MiB decoded 95.
 _MOE_CACHE_LOWRAM_HEADROOM_MIB = 1024
-# CUDA keeps auto while RAM misses at most this share of the routed experts (experts + host-only load -
-# available). Studio's own argv, RTX 4090 held to 16 GB: Q4_K_XL at 21 GiB (6% short) auto 130 tok/s with
-# 0.5 GB read per request vs 114 for the fitting fixed cache; IQ3_XXS at 13.1 GiB (17% short) auto 211
-# with 1 GB read per request and RAM exhausted vs 224 for the fixed cache.
+# CUDA keeps auto while RAM misses at most this share of routed experts (RTX 4090: auto won at 6%, lost at 17%).
 _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC = 0.10
 
 
 def _moe_cache_lowram_fixed_on() -> bool:
-    """Whether mapped auto must fit every routed expert in RAM (else a fixed cache)."""
     return _moe_switch(_MOE_CACHE_LOWRAM_FIXED_ENV) != "off"
 
 
 def _moe_cache_lowram_flat() -> bool:
-    """Opt-in flat 2048 MiB fixed cache (#23584 as shipped), not sized to the RAM left."""
     return _moe_switch(_MOE_CACHE_LOWRAM_FIXED_ENV) == "on"
 
 
@@ -11351,10 +11339,7 @@ def _moe_cache_lowram_fixed_mib(
     floor_mib: int = _MOE_CACHE_LOWRAM_FIXED_MIB,
     step_mib: int = _MOE_CACHE_LOWRAM_STEP_MIB,
 ) -> int:
-    """Fixed --moe-cache-mib for a host whose RAM cannot hold every routed expert: the largest cache,
-    in ``step_mib`` steps, whose experts host RAM still holds, between ``floor_mib`` and the expert VRAM
-    the fit would use. ``holds(host_bytes)``: whether RAM holds that many mapped routed-expert bytes.
-    ``host_short_bytes``: experts the plain fit leaves on the host (None: unpriced, keep the floor)."""
+    """Largest fixed --moe-cache-mib above floor_mib (step_mib steps) that holds() accepts; floor_mib if unpriced."""
     if not expert_bytes or expert_bytes <= 0 or host_short_bytes is None:
         return floor_mib
     host0 = int(min(expert_bytes, max(0.0, float(host_short_bytes))))
@@ -23953,8 +23938,7 @@ class LlamaCppBackend:
         )
         avail = self._available_system_memory_mib() if avail_mib is None else avail_mib
         moe_cache_expert_bytes = 0
-        # Only the flat opt-in: by default a mapped auto is admitted only where RAM holds every routed
-        # expert, and a pinned one keeps only the fit's spill on the host.
+        # Only the flat opt-in prices every routed expert: by default that drops a pinned auto's cache.
         _lowram_fixed = _moe_cache_lowram_flat()
         if _lowram_fixed and not child_has_no_gpu and gpus and _argv_moe_cache_auto(argv):
             try:
@@ -36913,7 +36897,6 @@ class LlamaCppBackend:
                 _moe_cache_on_mmap_rocm = False
                 # A fixed --moe-cache-mib in MiB instead of auto (_MOE_CACHE_LOWRAM_FIXED_ENV).
                 _moe_cache_fixed_mib: Optional[int] = None
-                # Host RAM a fixed cache above 2048 MiB moves to the mapped experts (_moe_cache_lowram_fixed_mib).
                 _moe_cache_fixed_host_bytes = 0
                 # Host peak with the routed experts as anonymous memory (llama.cpp's copy).
                 _rocm_copy_peak: Optional[int] = None
@@ -44619,7 +44602,6 @@ class LlamaCppBackend:
                                 _lowram_host_only = _fit_load_mode_kwargs["host_only_bytes"] + max(
                                     0, int(_named_prompt_cache or 0)
                                 )
-                                # Experts + that load - available RAM, as a share of the routed experts.
                                 _lowram_short_frac = (
                                     None
                                     if _lowram_avail is None
@@ -44632,7 +44614,6 @@ class LlamaCppBackend:
                                 )
 
                                 def _lowram_holds(host_bytes: int) -> bool:
-                                    # Experts the cache moves off the card join the mapped host side.
                                     return (
                                         self._fit_derived_load_mode(
                                             **{
@@ -44657,8 +44638,7 @@ class LlamaCppBackend:
                                     _moe_expert_bytes, _lowram_short, _lowram_holds
                                 )
                                 if _lowram_avail is not None and not _moe_on_rocm:
-                                    # CUDA reads only the mapped experts it misses: what has to stay in RAM is
-                                    # the experts off the card plus a working headroom, not the whole footprint.
+                                    # CUDA reads only the experts it misses, so RAM need not hold all of them.
                                     _moe_cache_fixed_mib = max(
                                         _moe_cache_fixed_mib,
                                         _moe_cache_lowram_fixed_mib(
@@ -44681,9 +44661,7 @@ class LlamaCppBackend:
                                     and _lowram_short_frac is not None
                                     and _lowram_short_frac <= _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
                                 ):
-                                    # CUDA, RAM only a little short of every routed expert: auto's light
-                                    # paging decodes faster than any fixed cache that fits the RAM. Not
-                                    # ROCm: the #23584 9060 XT host was 3.7% short and auto paged there.
+                                    # CUDA in band: auto beats a fixed cache that fits RAM; ROCm paged at 3.7% short.
                                     _moe_cache_fixed_mib = None
                                     _moe_cache_fixed_host_bytes = 0
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
