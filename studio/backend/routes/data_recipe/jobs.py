@@ -401,6 +401,8 @@ def _inject_local_structured_response_format(
 
 
 _LOCAL_IMAGE_TIMEOUT_S = 600
+# Data Designer's own default for max_parallel_requests.
+_DD_DEFAULT_PARALLEL_REQUESTS = 4
 
 
 # Generation settings a recipe may send to the loaded model. Every other field Studio's own /v1 chat
@@ -536,7 +538,11 @@ def _inject_local_providers(
 
             mc[DIFFUSION_ROUTE_KEY] = True
             params["extra_body"] = {**extra_body, "response_format": "b64_json"}
-            params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S)
+            # Studio renders concurrent requests mostly one at a time, so each one also waits on those queued ahead of it.
+            parallel = params.get("max_parallel_requests")
+            if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
+                parallel = _DD_DEFAULT_PARALLEL_REQUESTS
+            params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S * parallel)
             continue
         if served:
             mc["model"] = served
