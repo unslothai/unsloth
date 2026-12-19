@@ -194,6 +194,10 @@ for name, Config, Trainer in (("grpo", GRPOConfig, GRPOTrainer), ("rloo", RLOOCo
         kw["max_prompt_length"] = 16
     trainer = Trainer(model = model, reward_funcs = lambda completions, **k: [float(len(c)) for c in completions],
                       processing_class = tok, args = Config(**kw), train_dataset = data)
+    # The CPU route runs TRL's own trainers, which copy "default" into a frozen "ref" adapter (beta != 0). Drop it so
+    # the reference is scored through disable_adapter(), the initial-LoRA path under test.
+    if "ref" in getattr(model, "peft_config", {}):
+        model.delete_adapter("ref")
     trainer.train()
     result[name] = {"kl": [float(h["kl"]) for h in trainer.state.log_history if "kl" in h],
                     "ref_adapter": "ref" in getattr(model, "peft_config", {})}
