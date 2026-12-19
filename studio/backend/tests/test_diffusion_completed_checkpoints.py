@@ -69,6 +69,42 @@ def test_resumed_run_restores_displaced_source_after_archiving(tmp_path):
     assert load_file(archived[0] / dc.ADAPTER_FILENAME)["weight"].item() == 2
 
 
+def test_resumed_run_archives_bundles_from_before_the_resume(tmp_path):
+    _save(tmp_path, 10, 10)
+    _save(tmp_path, 20, 20)
+    previous = dc.snapshot_checkpoints(tmp_path)
+    _save(tmp_path, 30, 30)
+
+    dc.retire_own_checkpoints(tmp_path, previous, resumed_here = True, keep_completed = True)
+
+    assert dc.list_checkpoints(tmp_path) == []
+    archived = sorted(tmp_path.glob("completed-checkpoints-*/checkpoint-*"))
+    assert [p.name for p in archived] == ["checkpoint-10", "checkpoint-20", "checkpoint-30"]
+
+
+def test_resumed_run_with_finite_retention_still_keeps_earlier_bundles(tmp_path):
+    _save(tmp_path, 10, 10)
+    previous = dc.snapshot_checkpoints(tmp_path)
+    _save(tmp_path, 20, 20)
+
+    dc.retire_own_checkpoints(tmp_path, previous, resumed_here = True)
+
+    assert [p.name for p in dc.list_checkpoints(tmp_path)] == ["checkpoint-10"]
+    assert list(tmp_path.glob("completed-checkpoints-*")) == []
+
+
+def test_archiving_leaves_other_folders_alone(tmp_path):
+    run, other = tmp_path / "run", tmp_path / "other"
+    _save(run, 10, 1)
+    _save(other, 10, 2)
+
+    dc.retire_own_checkpoints(
+        run, dc.snapshot_checkpoints(run), resumed_here = True, keep_completed = True
+    )
+
+    assert [p.name for p in dc.list_checkpoints(other)] == ["checkpoint-10"]
+
+
 def test_repeated_completed_runs_do_not_overwrite_retained_bundles(tmp_path):
     _save(tmp_path, 10, 1)
     dc.retire_own_checkpoints(tmp_path, [], resumed_here = False, keep_completed = True)
