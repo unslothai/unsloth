@@ -43,6 +43,7 @@ CUDA_CARDS = {
     10: ("NVIDIA GeForce RTX 3080", "8.6"),
     12: ("NVIDIA GeForce RTX 3060", "8.6"),
     16: ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
+    23: ("NVIDIA L4", "8.9"),
     24: ("NVIDIA GeForce RTX 4090", "8.9"),
     32: ("NVIDIA GeForce RTX 5090", "12.0"),
     40: ("NVIDIA A100-PCIE-40GB", "8.0"),
@@ -321,6 +322,10 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("x4_used512", "x4_used512_mmoff"):
             add(group, ink_ds, 24, 4, 64, profile)
+    # Gemma-4 on a 23 GB card: the stock plan keeps its MTP drafter by dropping to one slot, so the
+    # projector stays on the GPU.
+    for profile in ("x4_used512", "x4_used512_mmoff"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re

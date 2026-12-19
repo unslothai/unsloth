@@ -157,6 +157,7 @@ def muse_plans(tmp_path_factory):
         "muse_glimmer_q4kxl|v24|g4|r64",
         "muse_glimmer_q4kxl|v32|g4|r64",
         "dspark|v24|g4|r64|x4_used512",
+        "gemma4_26b_a4b_q4kxl|v23|g4|r64|x4_used512",
     ):
         data = H.run_matrix(
             jobs = 4,
@@ -223,3 +224,11 @@ def test_non_muse_dspark_keeps_drafter_with_cpu_projector(muse_plans, group):
     assert "--no-mmproj-offload" in argv and "spec=dspark" in summ and reason is None
     assert "--no-mmproj-offload" not in off_argv
     assert "spec=ngram-mod" in off_summ and off_reason == "drafter_no_vram"
+
+
+def test_drafter_kept_by_slot_rescue_leaves_projector_on_gpu(muse_plans):
+    # The stock plan keeps Gemma-4's MTP drafter at one slot with q8_0 KV: nothing moves.
+    cid = "cuda-linux|gemma4_26b_a4b_q4kxl|v23|g4|r64|"
+    argv, summ, reason = muse_plans[cid + "x4_used512"]
+    assert "--no-mmproj-offload" not in argv and "spec=mtp" in summ and reason is None
+    assert argv == muse_plans[cid + "x4_used512_mmoff"][0]

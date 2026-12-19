@@ -38439,7 +38439,25 @@ class LlamaCppBackend:
                                 ctx: int,
                                 proj: int,
                                 drafter: bool = True,
+                                slots: Optional[int] = None,
                             ) -> bool:
+                                if slots is None:
+                                    kv = _kv_bytes(ctx)
+                                    cc = _cc_bytes(ctx)
+                                    mtp = _mtp_bytes(ctx)
+                                else:
+                                    _ub = _ubatch_for_slots(slots)
+                                    kv = self._estimate_kv_cache_bytes(
+                                        ctx,
+                                        _mm_step_type or cache_type_kv,
+                                        n_parallel = slots,
+                                        swa_full = swa_full,
+                                        kv_unified = planned_kv_unified,
+                                        n_ubatch = _ub,
+                                        flash_attn = planned_flash_attn,
+                                    )
+                                    cc = _cc_bytes(ctx, 1, slots, _mm_step_type)
+                                    mtp = _mtp_bytes(ctx, slots, _ub)
                                 need = (
                                     gguf_size
                                     - _host_input_bytes_now(gguf_size)
@@ -38447,29 +38465,62 @@ class LlamaCppBackend:
                                     + _compute_buffer_pipeline
                                     + self._CUDA_CONTEXT_RESERVE_BYTES
                                     + int(proj * (self._MMPROJ_VRAM_SAFETY - 1.0))
-                                    + _kv_bytes(ctx)
-                                    + _cc_bytes(ctx)
+                                    + kv
+                                    + cc
                                 )
                                 if drafter:
-                                    need += self._MTP_DRAFT_COMPUTE_BYTES + _mtp_bytes(ctx)
+                                    need += self._MTP_DRAFT_COMPUTE_BYTES + mtp
                                 return not _mm_probe_needs_fit(need, _mm_budgeted_gpus, ctx)
 
-                            def _mm_max_ctx(proj: int, drafter: bool) -> int:
+                            def _mm_max_ctx(
+                                proj: int,
+                                drafter: bool,
+                                slots: Optional[int] = None,
+                            ) -> int:
                                 lo, hi = 0, effective_ctx // 256
                                 while lo < hi:
                                     mid = (lo + hi + 1) // 2
-                                    if _mm_fits_at(mid * 256, proj, drafter):
+                                    if _mm_fits_at(mid * 256, proj, drafter, slots):
                                         lo = mid
                                     else:
                                         hi = mid - 1
                                 return lo * 256
 
-                            def _mm_keeps_drafter(proj: int) -> bool:
-                                return _mmproj_drafter_kept(
-                                    _mm_df_kind,
-                                    _mm_max_ctx(proj, False),
-                                    _mm_max_ctx(proj, True),
+                            # The planner also keeps a drafter by dropping default slots at the
+                            # lightest KV step type (_slot_ctx_reach); mirror it, else the projector
+                            # moves for a drafter the stock plan already keeps.
+                            _mm_step_type = (
+                                _KV_STEP_TYPES[-1]
+                                if (
+                                    _kv_step_enabled()
+                                    and not _kv_step_user_type
+                                    and gpu_memory_mode != "manual"
+                                    and planned_flash_attn
+                                    and _kv_offload_from_args(extra_args)
+                                    and self._kv_step_head_dims_ok()
                                 )
+                                else None
+                            )
+                            _mm_slots_reducible = (
+                                n_parallel > 1
+                                and intent.n_parallel_from_default
+                                and _extra_args_n_parallel(extra_args, env = {}) is None
+                            )
+
+                            def _mm_keeps_drafter(proj: int) -> bool:
+                                ctx_wo = _mm_max_ctx(proj, False)
+                                if _mmproj_drafter_kept(
+                                    _mm_df_kind, ctx_wo, _mm_max_ctx(proj, True)
+                                ):
+                                    return True
+                                if not _mm_slots_reducible:
+                                    return False
+                                for _s in range(n_parallel - 1, 0, -1):
+                                    _keep = 1 - (_MTP_SLOT_CTX_TRIM if _s == 1 else 0)
+                                    _c = _mm_max_ctx(proj, True, _s)
+                                    if _c > 0 and _c >= ctx_wo * _keep:
+                                        return True
+                                return False
 
                             if not _mm_keeps_drafter(mmproj_size) and _mm_keeps_drafter(0):
                                 _mm_q8 = (
