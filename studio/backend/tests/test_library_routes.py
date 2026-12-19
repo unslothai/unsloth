@@ -370,7 +370,11 @@ def test_an_original_sent_many_times_counts_once_toward_disk_usage(client, monke
 def test_image_original_counts_inline_copy_plus_one_original(client, monkeypatch):
     import storage.studio_db as studio_db
 
-    def image(attachment_id, sha256, has_original = True):
+    def image(
+        attachment_id,
+        sha256,
+        has_original = True,
+    ):
         return {
             "messageId": "m",
             "id": attachment_id,
