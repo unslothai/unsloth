@@ -24,9 +24,7 @@ from utils.paths import studio_db_path
 # Raised by create_run when the referenced user message is not persisted yet.
 # The route maps this exact text to a structured `user_message_not_persisted`
 # 400 so the UI can retry; keep the constant as the single source of truth.
-USER_MESSAGE_NOT_PERSISTED_MESSAGE = (
-    "userMessageId must identify a user message in the thread"
-)
+USER_MESSAGE_NOT_PERSISTED_MESSAGE = "userMessageId must identify a user message in the thread"
 
 ACTIVE_STATUSES = frozenset({"queued", "running", "cancelling"})
 TERMINAL_STATUSES = frozenset({"cancelled", "completed", "failed"})
