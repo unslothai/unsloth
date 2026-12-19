@@ -312,6 +312,7 @@ import {
   incompleteNoticeKey,
   incompleteRemedyKey,
   isContinuableContent,
+  isInterruptedGeneration,
   isProviderReportedReason,
   modeAllowsContinuation,
   providerCompactionContinuationFields,
@@ -8349,6 +8350,19 @@ const ComposerRightControls: FC<{
   );
 };
 
+// Only the newest interrupted reply needs the full set of continuation subscriptions.
+const InterruptedMessageError: FC = () => {
+  const { canResume } = useContinuation();
+  return canResume ? null : <MessageError />;
+};
+
+const ReplyError: FC = () => {
+  const interrupted = useAuiState(({ message }) =>
+    message.isLast && isInterruptedGeneration(message.metadata, message.status),
+  );
+  return interrupted ? <InterruptedMessageError /> : <MessageError />;
+};
+
 const MessageError: FC = () => {
   const t = useT();
   const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
@@ -9061,7 +9075,7 @@ const AssistantMessage: FC = () => {
                 <ContinueMessageBar />
               </>
             )}
-            <MessageError />
+            <ReplyError />
           </>
         )}
       </div>

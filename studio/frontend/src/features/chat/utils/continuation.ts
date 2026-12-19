@@ -130,6 +130,22 @@ export function restoredAssistantStatus(
   return { type: "incomplete", reason: STATUS_REASON[incomplete.reason] };
 }
 
+/** Only the generic error for a confirmed stream interruption can yield to Resume. */
+export function isInterruptedGeneration(
+  metadata: unknown,
+  status: import("@assistant-ui/react").MessageStatus | undefined,
+): boolean {
+  const custom = (metadata as { custom?: Record<string, unknown> } | undefined)?.custom;
+  return (
+    status?.type === "incomplete" &&
+    status.reason === "error" &&
+    status.error == null &&
+    custom?.generationStatus === "failed" &&
+    custom.generationInterrupted === true &&
+    readIncompleteInfo(metadata)?.reason === "interrupted"
+  );
+}
+
 const INCOMPLETE_LABELS: Record<IncompleteReason, string> = {
   length: "Response hit the Max Tokens limit",
   cancelled: "Response stopped",
