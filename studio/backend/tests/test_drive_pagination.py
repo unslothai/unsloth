@@ -45,7 +45,10 @@ def drive(monkeypatch):
 
     async def call(_client, name, args, _check):
         calls.append(dict(args))
-        return pages.pop(0)
+        page = pages.pop(0)
+        if isinstance(page, Exception):
+            raise page
+        return page
 
     async def granted(*args):
         return None
@@ -140,3 +143,31 @@ def test_placeholder_token_in_same_batch_uses_previous_page(monkeypatch):
     controller.begin_batch()
     third = controller.prepare_call(call(3, {"query": "q", "pageToken": "next_page_token"}))
     assert third.arguments["pageToken"] == "next_page_token"
+
+
+def test_failed_refill_keeps_the_page_that_already_succeeded(drive):
+    drive.pages.append(_page(["a", "b"], token = TOKEN))
+    ref = _body(drive.run({"query": "q", "pageSize": 2}))["nextPageToken"]
+
+    drive.pages += [_page(["b", "c"], token = TOKEN + "2"), ConnectionError("reset")]
+    out = drive.run({"query": "q", "pageSize": 2, "pageToken": ref})
+    assert not out.startswith("Error")
+    assert [f["id"] for f in _body(out)["files"]] == ["c"]
+    assert _body(out)["nextPageToken"].startswith("studio-page-")
+
+
+def test_text_only_overlap_is_refilled(drive):
+    def text_only(page):
+        page.structured_content = None
+        return page
+
+    drive.pages.append(text_only(_page(["a", "b"], token = TOKEN)))
+    ref = _body(drive.run({"query": "q", "pageSize": 1}))["nextPageToken"]
+
+    drive.pages += [
+        text_only(_page(["b"], token = TOKEN + "2")),
+        text_only(_page(["b", "c"], token = TOKEN + "3")),
+    ]
+    out = drive.run({"query": "q", "pageSize": 1, "pageToken": ref})
+    assert [f["id"] for f in _body(out)["files"]] == ["c"]
+    assert [c["pageSize"] for c in drive.calls[1:]] == [1, 2]

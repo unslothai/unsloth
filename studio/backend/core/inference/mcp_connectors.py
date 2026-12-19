@@ -397,15 +397,27 @@ def _drive_id(row) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
-def drive_search_ids(result) -> tuple:
-    if getattr(result, "is_error", False):
-        return ()
+def drive_search_ids(result) -> tuple[tuple, bool]:
+    """File IDs and whether a next page exists, from structured or text-only JSON results."""
+    if result is None or getattr(result, "is_error", False):
+        return (), False
     data = getattr(result, "structured_content", None)
+    if data is None:
+        texts = [
+            block.text
+            for block in getattr(result, "content", None) or ()
+            if getattr(block, "type", None) == "text" and isinstance(block.text, str)
+        ]
+        try:
+            data = json.loads(texts[0]) if len(texts) == 1 else None
+        except (ValueError, RecursionError):
+            data = None
     rows = data.get("files") if isinstance(data, dict) and "error" not in data else None
     if not isinstance(rows, list):
-        return ()
+        return (), False
     ids = tuple(_drive_id(row) for row in rows)
-    return ids if all(ids) else ()
+    token = data.get("nextPageToken")
+    return (ids if all(ids) else ()), isinstance(token, str) and bool(token)
 
 
 def describe_search_page(

@@ -3598,17 +3598,22 @@ def call_tool_sync(
             # Drive relevance search can repeat the previous page's tail: refill once at the same cursor.
             size = args.get("pageSize") if seen and not args.get("orderBy") else None
             if type(size) is int and size > 0:
-                ids = drive_search_ids(result)
+                ids, more = drive_search_ids(result)
                 overlap = sum(file_id in seen for file_id in ids)
-                if overlap and result.structured_content.get("nextPageToken"):
+                if overlap and more:
                     await _check_tool_grant(url, name, oauth)
                     if config_check is not None and not config_check():
                         raise RuntimeError("MCP server was updated or removed during the call")
-                    larger = await _call_tool_with_param_headers(
-                        client, name, {**args, "pageSize": size + overlap}, config_check
-                    )
+                    try:
+                        larger = await _call_tool_with_param_headers(
+                            client, name, {**args, "pageSize": size + overlap}, config_check
+                        )
+                    except Exception as exc:
+                        # The refill is optional: keep the page that already succeeded.
+                        logger.warning("Drive page refill failed for %s: %s", name, exc)
+                        larger = None
                     # If the ranking changed, do not consume a cursor past unseen files.
-                    expanded = drive_search_ids(larger)
+                    expanded = drive_search_ids(larger)[0]
                     if len(ids) < len(expanded) <= size + overlap and expanded[: len(ids)] == ids:
                         result = larger
             return result
