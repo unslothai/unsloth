@@ -114,6 +114,7 @@ export function TrainingHyperparametersSection({
     useShallow((state) => ({
       epochs: state.epochs,
       isDecision: state.modelType === "decision",
+      decisionLayout: state.decisionLayout,
       optimizerType: state.optimizerType,
       lrSchedulerType: state.lrSchedulerType,
       batchSize: state.batchSize,
@@ -155,7 +156,11 @@ export function TrainingHyperparametersSection({
   const checkpointToggleId = useId();
   const checkpointLimitId = useId();
   const asyncCheckpointId = useId();
+  const showCheckpointSettings =
+    !store.isDecision ||
+    (store.decisionLayout === "clef" && platformDeviceType !== "mac");
   const showAsyncCheckpoint =
+    !store.isDecision &&
     store.saveSteps > 0 &&
     !trainsOnGguf(store) &&
     platformDeviceType !== "mac" &&
@@ -387,7 +392,7 @@ export function TrainingHyperparametersSection({
                 step={1}
               />
             )}
-            {!store.isDecision && (
+            {showCheckpointSettings && (
               <ParamsRow
                 label={t("studio.params.saveSteps")}
                 tooltip={
@@ -414,7 +419,7 @@ export function TrainingHyperparametersSection({
                 />
               </ParamsRow>
             )}
-            {!store.isDecision && (
+            {showCheckpointSettings && (
               <>
                 <ParamsRow
                   label={t("studio.params.keepLatestCheckpoints")}

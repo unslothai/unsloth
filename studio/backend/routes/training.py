@@ -1641,11 +1641,6 @@ def _validate_decision_request(request: TrainingStartRequest, via_api_key: bool 
             detail = "Decision models train with LoRA or full fine-tuning; continued "
             "pretraining is not available for them.",
         )
-    if request.resume_from_checkpoint:
-        raise HTTPException(
-            status_code = 400,
-            detail = "Decision model runs cannot be resumed; start a new run instead.",
-        )
     if request.dataset_streaming:
         raise HTTPException(
             status_code = 400,
@@ -1664,12 +1659,16 @@ def _validate_decision_request(request: TrainingStartRequest, via_api_key: bool 
         and request.model_subfolder is None
         and request.model_name not in {c.source for c in CHECKPOINTS.values()}
     )
+    if request.resume_from_checkpoint and layout != "clef":
+        raise HTTPException(status_code = 400, detail = "Only PyTorch Clef runs can be resumed.")
     if layout == "clef" or llm:
         from core.systemone.catalog import clef_unsupported_reason
         from utils.hardware import hardware
 
         # Apple Silicon trains Clef with MLX; elsewhere it needs the GPU the torch path runs on.
         mlx = hardware.get_device() == hardware.DeviceType.MLX
+        if mlx and request.resume_from_checkpoint:
+            raise HTTPException(status_code = 400, detail = "Only PyTorch Clef runs can be resumed.")
         if not mlx and (reason := clef_unsupported_reason()) is not None:
             raise HTTPException(status_code = 400, detail = reason)
         request.decision_layout = "llm" if llm else "clef"
@@ -1789,6 +1788,22 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     # A DPO / ORPO / KTO checkpoint resumes with the method, columns and loss it was saved with.
     "preference",
 )
+_CLEF_RESUME_FIELDS = (
+    "num_epochs",
+    "max_steps",
+    "batch_size",
+    "gradient_accumulation_steps",
+    "max_seq_length",
+    "learning_rate",
+    "warmup_steps",
+    "warmup_ratio",
+    "weight_decay",
+    "max_grad_norm",
+    "random_seed",
+    "eval_steps",
+    "save_steps",
+    "save_total_limit",
+)
 
 
 def _normalized_optional_string(value: Any) -> Optional[str]:
@@ -1802,6 +1817,18 @@ def _prepare_resume_resource_provenance(
     request: TrainingStartRequest, resume_run: dict
 ) -> tuple[Optional[str], bool, bool, bool, Optional[str], dict[str, Any]]:
     stored = training_run_config(resume_run)
+    if request.is_decision or stored.get("is_decision"):
+        if (
+            request.decision_layout != "clef"
+            or stored.get("decision_layout") != "clef"
+            or not stored.get("is_decision")
+        ):
+            raise HTTPException(
+                status_code = 409, detail = "Resume requires a checkpoint from a Clef run."
+            )
+        for field in _CLEF_RESUME_FIELDS:
+            if field in stored:
+                setattr(request, field, stored[field])
     from core.training.provenance import (
         ExactResumeResourcesUnavailable,
         RESOURCE_PROVENANCE_KEY,
