@@ -395,8 +395,9 @@ def test_missing_runtime_falls_back(monkeypatch, mlx, mflux, needle):
         ({"mflux": "0.17.0"}, f"mflux=={MFLUX_VERSION} (found 0.17.0)"),
         ({"mflux": "0.23.0"}, f"mflux=={MFLUX_VERSION} (found 0.23.0)"),
         ({"mflux": None}, f"mflux=={MFLUX_VERSION} (found none)"),
-        ({"mlx": "0.29.1"}, "mlx>=0.32.0,<0.33.0 (found 0.29.1)"),
-        ({"mlx": None}, "mlx>=0.32.0,<0.33.0 (found none)"),
+        ({"mlx": "0.29.1"}, "mlx>=0.32.0,<0.34.0 (found 0.29.1)"),
+        ({"mlx": None}, "mlx>=0.32.0,<0.34.0 (found none)"),
+        ({"mlx": "0.34.0"}, "mlx>=0.32.0,<0.34.0 (found 0.34.0)"),
         ({"toml": None}, "toml>=0.10.2,<1 (found none)"),
         ({"platformdirs": "5.0.0"}, "platformdirs>=4,<5 (found 5.0.0)"),
         ({"pillow": "13.0.0"}, "pillow>=12.3.0,<13 (found 13.0.0)"),
@@ -412,11 +413,11 @@ def test_an_incompatible_installed_runtime_falls_back(monkeypatch, versions, nee
     assert needle in (r.annotate_status({})["mlx_fallback_reason"] or "")
 
 
-@pytest.mark.parametrize("mflux", ["0.22.0", "0.24.0"])
-def test_either_supported_mflux_selects_mlx(monkeypatch, mflux):
+@pytest.mark.parametrize("mflux,mlx", [("0.22.0", "0.32.5"), ("0.24.0", "0.33.0")])
+def test_either_supported_mflux_selects_mlx(monkeypatch, mflux, mlx):
     _host(monkeypatch)
     _device(monkeypatch, "mps")
-    _runtime(monkeypatch, versions = {"mflux": mflux})
+    _runtime(monkeypatch, versions = {"mflux": mflux, "mlx": mlx})
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX", "1")
     assert _predict() == _select() == ENGINE_MLX
 

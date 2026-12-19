@@ -39,6 +39,7 @@ export interface McpServerConfig {
   oauth_flow?: "web" | null;
   slack_permissions?: SlackPermission[] | null;
   disabled_tools?: string[];
+  all_chat_tools_off?: boolean;
   probe_error?: string | null;
   created_at: string;
   updated_at: string;

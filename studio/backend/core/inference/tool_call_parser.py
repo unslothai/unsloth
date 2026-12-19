@@ -1589,6 +1589,9 @@ _STREAM_XML_PREFIX = (
     _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_XML_PREFIX", "1").strip() != "0"
 )
 _STREAM_XML_FUNCTION = re.compile(r"<function(?=[=\s])")
+# Reprs like <function f at 0x...> are not calls. Decisions span ≤16 chars, within scanner overlap.
+_STREAM_FUNCTION_REPR = os.environ.get("UNSLOTH_STUDIO_STREAM_FUNCTION_REPR", "1").strip() != "0"
+_STREAM_XML_FUNCTION_REPR = re.compile(r'<function(?==|\s(?:\s|name="))')
 _STREAM_XML_TOOL_CALL = re.compile(r"<tool_call(?=>|\|>)")
 
 
@@ -1757,7 +1760,10 @@ class _StreamTagMentions:
 def _stream_function_pos(text: str, start: int) -> int:
     if not _STREAM_SCAN_FAST:
         return text.find("<function", start)
-    marker = _STREAM_XML_FUNCTION if _STREAM_XML_PREFIX else _STREAM_FUNCTION_MARKER
+    if _STREAM_XML_PREFIX:
+        marker = _STREAM_XML_FUNCTION_REPR if _STREAM_FUNCTION_REPR else _STREAM_XML_FUNCTION
+    else:
+        marker = _STREAM_FUNCTION_MARKER
     match = marker.search(text, start)
     return match.start() if match else -1
 

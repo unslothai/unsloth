@@ -104,6 +104,7 @@ import {
   useState,
 } from "react";
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
+import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-loaders";
 import { AppProvider } from "../provider";
 import { useDesktopShellReady } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
@@ -258,15 +259,15 @@ const CreateImageDownloads = lazy(() =>
 );
 
 const ImagesPage = lazy(() =>
-  import("@/features/images").then((m) => ({ default: m.ImagesPage })),
+  loadImagesPage().then((m) => ({ default: m.ImagesPage })),
 );
 
 const VideoPage = lazy(() =>
-  import("@/features/video").then((m) => ({ default: m.VideoPage })),
+  loadVideoPage().then((m) => ({ default: m.VideoPage })),
 );
 
 const AudioPage = lazy(() =>
-  import("@/features/audio").then((m) => ({ default: m.AudioPage })),
+  loadAudioPage().then((m) => ({ default: m.AudioPage })),
 );
 
 // Enabled once the session settles: a read refused mid password change would never retry until reload.

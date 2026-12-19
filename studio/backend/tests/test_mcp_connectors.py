@@ -1851,6 +1851,34 @@ def test_workbook_preserves_sheet_names_formulas_and_zero():
     ]
 
 
+def test_discord_thread_pages_are_stable(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import http
+
+    server = _add(
+        display_name = "Discord",
+        url = mcp_connectors.DISCORD_URL,
+        connector_id = "discord",
+        headers = {"Authorization": "Bot test-bot"},
+    ).id
+    original = provider_api.handle
+    threads = [{"id": str(i), "name": f"thread-{i}"} for i in range(102, 0, -1)]
+
+    def handle(request):
+        if request.url.path.endswith("/threads/active"):
+            threads.reverse()
+            return http.Response(200, json = {"threads": threads})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+    after, ids = "", []
+    for _ in range(3):
+        data = json.loads(_chat(server, "list_active_threads", server_id = "123", after = after))
+        ids.extend(int(t["id"]) for t in data["threads"])
+        after = data["next_after"]
+    assert after is None and ids == list(range(1, 103))
+
+
 def test_discord_bot_chat_and_access(provider_api):
     url = mcp_connectors.DISCORD_URL
     with pytest.raises(ValueError):
@@ -1874,6 +1902,81 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "Only server channels" in _chat(row.id, "read_messages", channel_id = "789")
     _update(row.id, disabled_tools = ["read_messages"])
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+def test_telegram_cancelling_one_reader_keeps_the_other_polling(monkeypatch, cancel_first):
+    from core.inference.mcp_providers import _Telegram
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN
+
+    async def read():
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = 0
+
+        async def request(self, method, **params):
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return [{"message": {"chat": {"id": 77}, "message_thread_id": 123}}]
+
+        monkeypatch.setattr(_Telegram, "request", request)
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN}
+        first = asyncio.create_task(_Telegram(headers).messages())
+        await started.wait()
+        second = asyncio.create_task(_Telegram(headers).messages())
+        await asyncio.sleep(0)
+        assert calls == 1
+        cancelled, remaining = (first, second) if cancel_first else (second, first)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        release.set()
+        messages = await asyncio.wait_for(remaining, 5)
+        assert messages[0]["message_thread_id"] == 123
+        assert calls == (2 if cancel_first else 1)
+
+    asyncio.run(read())
+
+
+def test_telegram_forum_topic_round_trip(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN, http
+
+    server = _add(
+        display_name = "Telegram",
+        url = mcp_connectors.TELEGRAM_URL,
+        connector_id = "telegram",
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN},
+    ).id
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path.endswith("/getUpdates"):
+            updates = [
+                {
+                    "message": {
+                        "message_id": i,
+                        "chat": {"id": -1234, "type": "supergroup"},
+                        "message_thread_id": topic,
+                        "is_topic_message": True,
+                        "text": "Status?",
+                    }
+                }
+                for i, topic in enumerate((777, 999), 1)
+            ]
+            plain = {"message_id": 3, "chat": {"id": -55, "type": "supergroup"}}
+            updates.append({"message": {**plain, "message_thread_id": 2, "text": "Re"}})
+            return http.Response(200, json = {"ok": True, "result": updates})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+    messages = json.loads(_chat(server, "read_messages"))
+    assert [row.get("message_thread_id") for row in messages] == [None, 999, 777]
+    reply = {"chat_id": "-1234", "text": "Ready", "message_thread_id": 777}
+    assert json.loads(_chat(server, "send_message", **reply))["sent"]
+    assert "positive" in _chat(server, "send_message", **{**reply, "message_thread_id": 0})
+    assert provider_api.telegram_sent == [reply]
 
 
 def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_token(
@@ -1946,6 +2049,39 @@ def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_tok
     logging.getLogger("httpx").filter(record)
     assert TELEGRAM_TOKEN not in record.getMessage() and "/bot***/getMe" in record.getMessage()
     assert TELEGRAM_TOKEN not in caplog.text
+
+
+def test_dropbox_rejected_retry_requires_new_login(provider_api):
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    provider_api.status = 401
+    assert "Reconnect" in _chat(server, "list_files")
+    assert _states()[server] == "signed_out"
+    assert mcp_client.get_cached_tools(server) is None
+    before = len(provider_api.requests)
+    assert "Sign in" in _chat(server, "list_files")
+    assert len(provider_api.requests) == before
+
+
+def test_late_dropbox_refusal_preserves_rotated_token(provider_api):
+    from core.inference import mcp_provider_auth
+
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    url = mcp_connectors.DROPBOX_URL
+    oauth = _kwargs(server)
+    catalog = mcp_client.get_cached_tools(server)
+
+    async def rotate():
+        previous = await mcp_provider_auth.bearer(url, oauth)
+        current = await mcp_provider_auth.bearer(url, oauth, refused = previous)
+        assert current != previous
+        await mcp_provider_auth.bearer(url, oauth, refused = previous, final_refusal = True)
+        assert await mcp_provider_auth.bearer(url, oauth) == current
+
+    asyncio.run(rotate())
+    assert mcp_client.get_cached_tools(server) is catalog
+    assert _states()[server] == "signed_in"
 
 
 def test_dropbox_refused_permissions_and_revoked_access(provider_api):
@@ -2143,6 +2279,94 @@ def test_pending_retry_does_not_replace_a_saved_account(studio, oauth_server):
     _create(url, pending_setup = True)
     assert _states()[retry] == "signed_in"
     assert mcp_servers_db.get_server(existing)
+
+
+def test_token_conversion_waits_for_consent(studio, oauth_server):
+    row = _add(
+        display_name = "Work",
+        url = "https://work.example/mcp",
+        headers = {"Authorization": "Bearer demo"},
+    )
+    original = mcp_servers_db.get_server(row.id)
+    url = f"{oauth_server}/mcp"
+
+    async def convert():
+        payload = McpOAuthStart(
+            callback_url = CALLBACK, edits = McpServerUpdate(url = url, use_oauth = True)
+        )
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert flow["status"] == "waiting"
+        assert mcp_servers_db.get_server(row.id) == original
+        await routes.cancel_oauth_flow(flow["flow_id"], current_subject = "u")
+        assert mcp_servers_db.get_server(row.id) == original
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert (await _finish(flow, oauth_server, allow = False)).status == "failed"
+        assert mcp_servers_db.get_server(row.id) == original
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert (await _finish(flow, oauth_server)).status == "connected"
+
+    asyncio.run(convert())
+    saved = mcp_servers_db.get_server(row.id)
+    assert saved["url"] == url and saved["use_oauth"] and not saved["headers_json"]
+    assert _states()[row.id] == "signed_in"
+
+
+def test_sign_out_only_closes_the_matching_grant(studio, oauth_server):
+    url = f"{oauth_server}/mcp"
+    a, b = _create(url), _create(url)
+    for server in (a, b):
+        asyncio.run(_sign_in(server, oauth_server))
+    first, second = _kwargs(a), _kwargs(b)
+    try:
+        for oauth in (first, second):
+            assert "test-user" in mcp_client.call_tool_sync(
+                url, None, "whoami", {}, timeout = 15, use_oauth = True, scope = "chat", **oauth
+            )
+        key = mcp_client._session_key(url, None, "chat", second)
+        kept = mcp_client._mcp_sessions[key]
+        generation = mcp_client._mcp_close_generation
+        before = [generation(url, None, item["oauth_session"]) for item in (first, second)]
+        asyncio.run(routes.sign_out_mcp_server(a, current_subject = "u"))
+        assert mcp_client._mcp_sessions[key] is kept and not kept.closed.is_set()
+        assert generation(url, None, first["oauth_session"]) != before[0]
+        assert generation(url, None, second["oauth_session"]) == before[1]
+    finally:
+        mcp_client.close_mcp_sessions(url)
+
+
+def test_cancel_after_commit_keeps_selected_grant(studio, oauth_server, monkeypatch):
+    import threading
+
+    url = f"{oauth_server}/mcp"
+    server = _create(url)
+    asyncio.run(_sign_in(server, oauth_server))
+    old = _kwargs(server)
+    entered, resume = threading.Event(), threading.Event()
+
+    def hold_cleanup(*args, **kwargs):
+        entered.set()
+        resume.wait(10)
+
+    monkeypatch.setattr(routes, "close_mcp_sessions", hold_cleanup)
+
+    async def switch():
+        flow = await _start(server, fresh = True)
+        live = mcp_connectors.get_flow(flow["flow_id"])
+        mcp_connectors.complete_callback(
+            live, await asyncio.to_thread(_approve, flow["authorization_url"], oauth_server)
+        )
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            assert _kwargs(server)["oauth_session"] != old["oauth_session"]
+            await routes.cancel_oauth_flow(live.id, current_subject = "u")
+        finally:
+            resume.set()
+        await asyncio.wait_for(live.task, 10)
+        assert live.status == "connected"
+        assert await mcp_client.oauth_sign_in_state(url, **old) == "signed_out"
+
+    asyncio.run(switch())
+    assert "test-user" in _chat(server, "whoami")
 
 
 def test_oauth_edit_is_committed_only_on_success(provider_api):
@@ -2517,3 +2741,12 @@ def test_local_provider_matches_previously_saved_endpoint(studio, tmp_path, monk
     path.write_text(json.dumps({"mcpServers": entries}))
     cards = routes.list_local_mcp_servers(current_subject = "u")
     assert next(item for item in cards if item["name"] == "work")["replacement"]
+
+
+def test_resource_only_server_counts_its_reader_as_a_chat_tool(studio):
+    server_id = _create("https://server.example/mcp")
+    catalog = mcp_client.McpToolList()
+    catalog.resources = [{"uri": "notes://one", "name": "Notes"}]
+    mcp_client.cache_tools(server_id, catalog)
+    assert _update(server_id, disabled_tools = ["read_resource"]).all_chat_tools_off
+    assert not _update(server_id, disabled_tools = []).all_chat_tools_off

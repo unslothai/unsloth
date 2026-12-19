@@ -189,13 +189,18 @@ def h3_process_held_host_bytes() -> int:
     return (fields["RssAnon"] + fields["RssShmem"]) * 1024
 
 
+# "0" restores the uncredited cgroup headroom.
+H3_HOST_GUARD_CREDIT_MAPPED_ENV = "UNSLOTH_H3_HOST_GUARD_CREDIT_MAPPED"
+
+
 def h3_host_capacity_bytes() -> int:
-    """Usable host RAM plus memory this process and render hold, capped at the cgroup limit."""
+    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading."""
     import psutil
     from utils import host_memory
 
     available = int(psutil.virtual_memory().available)
-    budgets = host_memory.cgroup_memory_budgets()
+    credit = str(os.environ.get(H3_HOST_GUARD_CREDIT_MAPPED_ENV, "1")).strip() != "0"
+    budgets = host_memory.cgroup_memory_budgets(credit_mapped = credit)
     headroom_mib = host_memory.cgroup_headroom_mib(budgets)
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) << 20)
@@ -838,7 +843,18 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
         src.push(frame)
         source = sink.pull()
     rgb = source.to_ndarray(format = "gbrpf32le", **color)[: frame.height, : frame.width]
-    return Image.fromarray(h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3]), "RGB")
+    pixels = h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3])
+    # swscale 8 (PyAV 15.1) tints gray -> gbrpf32le green; a monochrome frame has no chroma.
+    if (
+        name.startswith(("gray", "ya"))
+        and os.environ.get("UNSLOTH_H3_REF_VIDEO_GRAY", "1") != "0"
+        and (
+            not np.array_equal(pixels[..., 0], pixels[..., 1])
+            or not np.array_equal(pixels[..., 0], pixels[..., 2])
+        )
+    ):
+        return frame.to_image()
+    return Image.fromarray(pixels, "RGB")
 
 
 def h3_rotation_quarter_turns(rotation: Any) -> int:
@@ -1390,6 +1406,28 @@ def decode_h3_reference_audio(
     return waveform, sample_rate
 
 
+def _h3_downmix_reference(samples: Any, layout: Any) -> Any:
+    """Fold labelled surround into stereo while the container still identifies each speaker."""
+    if layout.name not in ("3.0", "5.0", "5.0(side)", "5.1", "5.1(side)", "7.0", "7.1"):
+        return samples
+    if os.environ.get("UNSLOTH_H3_SURROUND_DOWNMIX", "1") == "0":
+        return samples
+
+    # swresample's stereo fold at rematrix_maxval=1 (no LFE): headroom for the native PCM16 WAV.
+    index = {channel.name: i for i, channel in enumerate(layout.channels)}
+    weight = math.sqrt(0.5)
+    stereo = samples[:, :2].copy()  # FL, FR in all of the layouts above
+    stereo += samples[:, index["FC"], None] * weight
+    scale = 1 + weight
+    for left, right in (("BL", "BR"), ("SL", "SR")):
+        if left in index:
+            stereo[:, 0] += samples[:, index[left]] * weight
+            stereo[:, 1] += samples[:, index[right]] * weight
+            scale += weight
+    stereo /= scale
+    return stereo
+
+
 def _decode_audio_stream(
     container: Any,
     np: Any,
@@ -1524,7 +1562,8 @@ def _decode_audio_stream(
     # Short soundtracks are kept, not refused, as in the timestamp path above.
     if not chunks:
         return None, None
-    return np.concatenate(chunks, axis = 0).astype("float32"), sample_rate
+    samples = np.concatenate(chunks, axis = 0).astype("float32")
+    return _h3_downmix_reference(samples, stream.layout), sample_rate
 
 
 def _decode_audio_trim_by_timestamp(
@@ -1595,7 +1634,7 @@ def _decode_audio_trim_by_timestamp(
     # No copied samples means no soundtrack; silence would hide the gap from positional pairing.
     if not copied_any:
         return None, None
-    return output, sample_rate
+    return _h3_downmix_reference(output, stream.layout), sample_rate
 
 
 def write_h3_reference_wav(path: Path, waveform: Any, sample_rate: int) -> None:

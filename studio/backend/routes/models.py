@@ -3882,6 +3882,7 @@ async def get_kv_cache_estimate(
                         _binary_lacks_mtp
                         or _auto_drops_mla
                         or _not_an_mtp_model
+                        or (_mode == "auto" and be._auto_mtp_crashes_prebuilt())
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),

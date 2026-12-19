@@ -4623,3 +4623,59 @@ def test_layer_major_sees_the_block_compiled_forward_as_compiled(monkeypatch):
     assert not lmga._compiled_code(layers)
     M._wrap(cls, {})
     assert lmga._compiled_code(layers)
+
+
+def test_gemma4_router_padded_mask_does_not_guard_on_the_window(monkeypatch):
+    """A padded batch (both band flags False) must not split the dynamic length at the window."""
+    M = _load()
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    import torch._dynamo
+    from torch._dynamo.testing import CompileCounter
+
+    scans = []
+    _fake_gemma4_router_stack(M, monkeypatch, scans)
+
+    def plain(
+        module,
+        q,
+        k,
+        v,
+        mask,
+        dropout = 0.0,
+        scaling = None,
+        is_causal = None,
+        **kw,
+    ):
+        out = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, attn_mask = mask, scale = scaling
+        )
+        return out.transpose(1, 2).contiguous(), None
+
+    zoo = sys.modules[M._FLASH_MODULE]
+    monkeypatch.setattr(zoo, "_ORIG_SDPA", [plain], raising = False)
+    M._gemma4_router_hook()
+    wrapped = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    _, attn = _sliding_layer(window = 16, head_dim = 32)
+
+    def block(q, mask):
+        return wrapped(attn, q, q, q, mask, scaling = 0.5)[0]
+
+    counter = CompileCounter()
+    fn = torch.compile(block, backend = counter, fullgraph = True)
+    torch._dynamo.reset()
+    M._IN_BLOCK[0] = M._FULL
+    try:
+        for S in (48, 40, 12, 9, 33):
+            q = torch.randn(2, 2, S, 32)
+            mask = torch.ones(2, 1, S, S, dtype = torch.bool).tril()
+            mask[1, ..., S - 3 :] = False  # right padding on row 1: never a plain band
+            mask._unsloth_block_band = False
+            mask._unsloth_block_long_band = False
+            torch._dynamo.maybe_mark_dynamic(q, 2)
+            torch._dynamo.maybe_mark_dynamic(mask, 2)
+            torch._dynamo.maybe_mark_dynamic(mask, 3)
+            torch.testing.assert_close(fn(q, mask), plain(attn, q, q, q, mask, scaling = 0.5)[0])
+    finally:
+        M._IN_BLOCK[0] = M._OFF
+        torch._dynamo.reset()
+    assert counter.frame_count == 1
