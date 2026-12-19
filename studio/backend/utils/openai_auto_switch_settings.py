@@ -1158,4 +1158,3 @@ def rekey_local_model_overrides(
         conn.close()
     _invalidate(MODEL_OVERRIDES_SETTING_KEY, current_account())
     return moved
-
