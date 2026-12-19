@@ -5944,6 +5944,39 @@ _QWEN4_CACHE_CAPPED_MTP_DRAFT_N_MAX = 1
 # Flash-Next MTP lost to no drafting at resident expert shares 0.24-0.45 (b13069, expert cache). The 0.5 floor sits
 # above the worst loser; shares from 0.5 up to a full fit are unmeasured.
 _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
+# A spilled MoE whose weights, plus the drafter's displaced VRAM, outgrow free VRAM and usable RAM pages from disk on every
+# decode step; a k-token verify batch routes up to k times the experts per layer through that page-in, and a sidecar's
+# reserve displaces more of the target. Auto turns speculation off there (DSpark, DFlash, MTP sidecars and embedded
+# MTP heads). UNSLOTH_SPEC_ON_DISK_SPILL=1 keeps it.
+_SPEC_ON_DISK_SPILL_ENV = "UNSLOTH_SPEC_ON_DISK_SPILL"
+
+
+def _spec_disk_spill_drop(
+    *,
+    weight_bytes: int,
+    lazy_bytes: int,
+    draft_bytes: int,
+    gpu_free_mib: Sequence[float],
+    host_avail_mib: Optional[float],
+    headroom_mib: Optional[int] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """True when the target, with the drafter's bytes displacing it from VRAM, needs more host memory than is usable,
+    so the mmap pages weights in from disk as it decodes. Lookup tables llama.cpp streams lazily are disk-backed by
+    design and left out. None for available RAM (unreadable) keeps the drafter."""
+    env = os.environ if env is None else env
+    if str(env.get(_SPEC_ON_DISK_SPILL_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    if host_avail_mib is None or weight_bytes <= 0:
+        return False
+    if headroom_mib is None:
+        headroom_mib = _HOST_RAM_HEADROOM_MIB
+    mib = 1024 * 1024
+    resident = max(0, int(weight_bytes) - max(0, int(lazy_bytes))) + max(0, int(draft_bytes))
+    host_need = resident - int(sum(max(0.0, float(f)) for f in gpu_free_mib) * mib)
+    return host_need > max(0.0, float(host_avail_mib) - headroom_mib) * mib
+
+
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
 # ROCm: q8_0 KV decodes slower than f16 at depth (MTP, R9700 / gfx1151, no HIP quantized-KV kernel), so a resident f16 plan keeps f16 from 64K.
@@ -36723,6 +36756,7 @@ class LlamaCppBackend:
                 _spec_dropped_no_vram = False
                 _dsv41_expert_first = False
                 _spec_dropped_moe_spill = False
+                _spec_dropped_disk_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
                 _mtp_slot_near_slots: Optional[int] = None
@@ -39353,6 +39387,58 @@ class LlamaCppBackend:
                                     "Select MTP in Settings to force it.",
                                     int(_spill_shares[0] * 100),
                                     int(_spill_shares[1] * 100),
+                                )
+                        # Auto only: an explicit drafter choice, or extras that own the drafter, keep it.
+                        if (
+                            not _target_fits_somewhere
+                            and _mtp_will_engage
+                            and _spec_canon_requested == "auto"
+                            and not _extra_args_set_spec_type(extra_args)
+                            and self.n_moe_layers > 0
+                        ):
+                            try:
+                                _dd_weights = int(self._gguf_read_bytes(model_path) or 0)
+                                _dd_lazy = int(
+                                    self._lazy_read_host_bytes(
+                                        model_path,
+                                        caps = server_caps,
+                                        extra_args = extra_args,
+                                        env = os.environ,
+                                    )
+                                    or 0
+                                )
+                                _dd_draft = (
+                                    int(self._get_gguf_size_bytes(_studio_draft_for_budget) or 0)
+                                    if _studio_draft_for_budget
+                                    else 0
+                                )
+                                _dd_avail = self._available_system_memory_mib()
+                            except Exception as e:  # noqa: BLE001 -- unreadable: keep the drafter
+                                logger.debug("Disk-spill drafter check skipped: %s", e)
+                                _dd_avail = None
+                            if _dd_avail is not None and _spec_disk_spill_drop(
+                                weight_bytes = _dd_weights,
+                                lazy_bytes = _dd_lazy,
+                                draft_bytes = _dd_draft,
+                                gpu_free_mib = [g[1] for g in gpus],
+                                host_avail_mib = _dd_avail,
+                            ):
+                                _spec_dropped_no_vram = True
+                                _spec_dropped_moe_spill = True
+                                _spec_dropped_disk_spill = True
+                                _mtp_will_engage = False
+                                mtp_overhead_fn = None
+                                _mtp_kv_unsized = False
+                                logger.warning(
+                                    "Speculative decoding: Auto turned speculation off for this load. "
+                                    "The model does not fit in VRAM plus free RAM (about %.0f GB of "
+                                    "weights, %.0f GB of RAM available), so its MoE experts stream "
+                                    "from disk as it runs, and every drafted token makes the target "
+                                    "read more of them. Select a drafter in Settings to force it "
+                                    "(%s=1 keeps it in Auto).",
+                                    max(0, _dd_weights - _dd_lazy) / 1e9,
+                                    _dd_avail / 1024,
+                                    _SPEC_ON_DISK_SPILL_ENV,
                                 )
 
                     # Flat fallback only when the draft KV is unsized; an embedded head keeps its reserve.
@@ -45848,7 +45934,11 @@ class LlamaCppBackend:
                         _spec_placement_extras, env = _spec_placement_env
                     ),
                     target_spilled = _spec_target_spilled,
-                    speculative_type = "off" if _gemma_mtp_dropped_for_cache else speculative_type,
+                    speculative_type = (
+                        "off"
+                        if _gemma_mtp_dropped_for_cache or _spec_dropped_disk_spill
+                        else speculative_type
+                    ),
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
                     model_identifier = model_identifier,
@@ -45909,6 +45999,14 @@ class LlamaCppBackend:
                     # The depth priced the drafter's reserve, so changing it must replan.
                     self._spec_draft_n_max = (
                         int(spec_draft_n_max) if spec_draft_n_max is not None else None
+                    )
+                elif _spec_dropped_disk_spill:
+                    # Auto's own "off" for a load that pages from disk: keep the ask so Auto /load does not relaunch.
+                    self._requested_spec_mode = "auto"
+                    self._spec_fallback_reason = "drafter_moe_spill"
+                    # "off" returns before the kind is set; the reuse check picks the sidecar path to compare by it.
+                    self._spec_drafter_kind = (
+                        _spec_canon if _spec_canon in ("dspark", "dflash") else "mtp"
                     )
                 self._settle_spec_drafter_kind()
                 # Draft KV dtype (the requested one, else the main KV type) applies only when a draft context runs, judged on flags actually built; unknown values are dropped since llama-server exits
