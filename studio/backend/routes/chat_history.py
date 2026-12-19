@@ -1398,9 +1398,14 @@ def get_attachment_file(
 
     original = chat_originals.path_for(attachment)
     if original is not None:
+        media_type = (
+            _safe_image_media_type(str(attachment.get("contentType") or ""))
+            if attachment.get("type") == "image"
+            else "application/octet-stream"
+        )
         return FileResponse(
             original,
-            media_type = "application/octet-stream",
+            media_type = media_type,
             headers = {"X-Content-Type-Options": "nosniff"},
         )
 

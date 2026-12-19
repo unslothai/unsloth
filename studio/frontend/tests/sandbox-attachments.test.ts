@@ -182,7 +182,7 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   const adapter = read("api/chat-adapter.ts");
   assert.match(
     adapter,
-    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
+    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages(?:,[\s\S]*?)?\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
   );
   assert.equal(adapter.split("{ sandbox_attachments: sandboxAttachments }").length, 3);
   for (const extension of TOOL_ONLY_ATTACHMENT_EXTENSIONS.split(",")) {
@@ -209,4 +209,26 @@ test("a staged upload is sent again once it nears the originals sweep", () => {
   assert.equal(reuseStagedUpload(now - 60_000, now), true);
   assert.equal(reuseStagedUpload(now - 31 * 60_000, now), false);
   assert.equal(reuseStagedUpload(undefined, now), false);
+});
+
+test("image sandbox notes suggest viewing crops only when the turn can view images", () => {
+  const image = {
+    type: "image",
+    name: "chart.png",
+    content: [{ type: "image", image: "data:image/png;base64,AAAA" }],
+    original: { sha256: SHA, sizeBytes: 3 },
+  };
+  const mcpOnly = { ...image, mcpToolOnly: true };
+  const note = (canViewImages: boolean) => {
+    const { messages, sandboxAttachments } = withSandboxAttachmentPaths(
+      [{ attachments: [image, mcpOnly] }],
+      { canViewImages },
+    );
+    assert.deepEqual(sandboxAttachments, [{ sha256: SHA, name: "chart.png" }]);
+    assert.equal(messages[0]!.attachments[1], mcpOnly);
+    return (messages[0]!.attachments[0] as unknown as { content: Part[] }).content[0]!.text;
+  };
+  assert.match(note(true), /PIL\.Image\.open\(path\).*crop it and view the crops\]$/);
+  assert.doesNotMatch(note(false), /crop it and view the crops/);
+  assert.match(note(false), /PIL\.Image\.open\(path\), where path = "\.unsloth_attachments\/abababababab\/chart\.png"\]$/);
 });

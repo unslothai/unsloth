@@ -367,6 +367,39 @@ def test_an_original_sent_many_times_counts_once_toward_disk_usage(client, monke
     assert all(items[f"attachment:m:{name}"]["sizeBytes"] == 1000 for name in "abcde")
 
 
+def test_image_original_counts_inline_copy_plus_one_original(client, monkeypatch):
+    import storage.studio_db as studio_db
+
+    def image(
+        attachment_id,
+        sha256,
+        has_original = True,
+    ):
+        return {
+            "messageId": "m",
+            "id": attachment_id,
+            "type": "image",
+            "contentType": "image/png",
+            "sizeBytes": 1000,
+            "originalSha256": sha256,
+            "textBytes": 0,
+            "hasOriginal": has_original,
+        }
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    monkeypatch.setattr(
+        studio_db,
+        "list_chat_attachments",
+        lambda: [
+            image("a", "1" * 64),
+            image("b", "1" * 64),
+            image("c", "2" * 64, has_original = False),
+        ],
+    )
+    items = _items(client)[0]
+    assert [items[f"attachment:m:{name}"]["storageBytes"] for name in "abc"] == [2000, 1000, 1000]
+
+
 def test_a_chat_audio_part_is_typed_by_its_format_or_its_bytes():
     from storage.studio_db import _content_part_attachments
 
