@@ -130,9 +130,39 @@ function drifter(w: number, h: number, seed: boolean): Ember {
   };
 }
 
+// The sidebar fire's fade to the top, as [height from the bottom edge (0..1), alpha] stops: the stops of the mask on
+// .holiday-fireside-glow in index.css. The canvas fades its own sprites by it: a CSS mask over the animated canvas
+// made the software compositor redraw a masked offscreen surface on every frame.
+export const FIRESIDE_FADE: readonly [number, number][] = [
+  [0, 1],
+  [0.22, 0.85],
+  [0.48, 0.5],
+  [0.72, 0.2],
+  [1, 0],
+];
+
+/** The alpha of a [position, alpha] gradient at `up` (0 at the bottom edge, 1 at the top), linear between stops. */
+export function fadeAlpha(
+  fade: readonly [number, number][],
+  up: number,
+): number {
+  const at = Math.min(1, Math.max(0, up));
+  for (let i = 1; i < fade.length; i++) {
+    if (at <= fade[i][0]) {
+      const [a0, v0] = fade[i - 1];
+      const [a1, v1] = fade[i];
+      return a1 > a0 ? v0 + ((v1 - v0) * (at - a0)) / (a1 - a0) : v1;
+    }
+  }
+  return fade[fade.length - 1][1];
+}
+
 export function createEmbers(
   host: HTMLElement,
-  { ambient = false }: { ambient?: boolean } = {},
+  {
+    ambient = false,
+    fade = null,
+  }: { ambient?: boolean; fade?: readonly [number, number][] | null } = {},
 ): Embers | null {
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-hidden", "true");
@@ -157,6 +187,9 @@ export function createEmbers(
   const observer = new ResizeObserver(resize);
   observer.observe(host);
 
+  // Each sprite's alpha takes the fade at its height (fadeAlpha), as the mask over this canvas did per pixel.
+  const fadeAt = (y: number): number =>
+    fade && h > 0 ? fadeAlpha(fade, (h - y) / h) : 1;
   const stamps = sprites();
   let flames: Flame[] = [];
   let flameCarry = 0;
@@ -247,7 +280,10 @@ export function createEmbers(
         Math.floor(t * FLAME_STOPS.length),
       );
       ctx.globalAlpha =
-        (dark ? 0.32 : 0.3) * Math.min(1, f.age * 10) * (1 - t) ** 0.8;
+        (dark ? 0.32 : 0.3) *
+        Math.min(1, f.age * 10) *
+        (1 - t) ** 0.8 *
+        fadeAt(f.y);
       ctx.drawImage(
         stamps[stop],
         f.x + lick * t - size,
@@ -272,7 +308,8 @@ export function createEmbers(
       const t = e.age / e.life;
       const [r, g, b] = color(t);
       const flicker = 0.75 + 0.25 * Math.sin(e.age * 18 + e.phase);
-      const a = Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker;
+      const a =
+        Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker * fadeAt(e.y);
       ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a * 0.22})`;
       ctx.beginPath();
       ctx.arc(e.x, e.y, e.size * 3.2, 0, Math.PI * 2);

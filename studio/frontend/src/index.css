@@ -10193,7 +10193,10 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	mask-image: linear-gradient(transparent, #000 26% 74%, transparent);
 }
 
-.holiday-fireside {
+/* The fade to the top sits on the glow alone, where it is painted with the glow, and the ember canvas fades its own
+   sprites by the same stops (FIRESIDE_FADE in fireside-embers.ts). A mask on the container over the animated
+   canvas made the compositor redraw a masked offscreen surface for every frame of the fire. */
+.holiday-fireside-glow {
 	mask-image: linear-gradient(to top, #000 0%, rgb(0 0 0 / 0.85) 22%, rgb(0 0 0 / 0.5) 48%, rgb(0 0 0 / 0.2) 72%, transparent 100%);
 }
 @keyframes fireside-heat {
