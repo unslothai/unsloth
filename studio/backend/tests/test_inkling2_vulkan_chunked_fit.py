@@ -160,6 +160,90 @@ def test_only_inkling2_is_priced_this_way():
     assert not b._compute_buffer_ctx_bytes(CTX, UB, "f16", n_parallel = SLOTS) > 1024 * MIB
 
 
+def _fit(
+    b,
+    available_mib,
+    *,
+    requested = 400128,
+    slots = SLOTS,
+    unified = True,
+):
+    def cc(c):
+        return b._compute_buffer_ctx_bytes(
+            c, UB, "f16", flash_attn = True, n_parallel = slots, kv_unified = unified
+        )
+
+    return b._fit_context_to_vram(
+        requested,
+        available_mib,
+        0,
+        "f16",
+        n_parallel = slots,
+        kv_unified = unified,
+        n_ubatch = UB,
+        flash_attn = True,
+        compute_ctx_bytes_fn = cc,
+        budget_frac = 1.0,
+    ), cc
+
+
+def test_context_search_finds_a_fit_past_a_chunk_step(monkeypatch):
+    # The chunk drops from 128 to 64 rows past 174,592 cells, so 180K is cheaper than 174K; a plain
+    # bisection over 300,032 gave up at 146,432 though 185,344 fits.
+    b = _inkling2_mini(VULKAN_B13171)
+    assert _fit(b, 9000, requested = 300032)[0] == 185344
+    monkeypatch.setattr(b, "_ctx_price_drops", lambda *a, **k: ())
+    assert _fit(b, 9000, requested = 300032)[0] == 146432
+
+
+@pytest.mark.parametrize("slots,unified", [(1, True), (2, True), (2, False), (4, False)])
+def test_context_search_returns_the_largest_fitting_context(slots, unified):
+    import core.inference.llama_cpp as L
+
+    b = _inkling2_mini(VULKAN_B13171)
+    _, cc = _fit(b, 0, slots = slots, unified = unified)
+    kv = dict(n_parallel = slots, kv_unified = unified, n_ubatch = UB, flash_attn = True)
+    table = [
+        (c, b._estimate_kv_cache_bytes(c, "f16", **kv) + cc(c)) for c in range(8192, 400129, 256)
+    ]
+    for available in range(3000, 16000, 700):
+        usable = L._vram_usable_mib(
+            available,
+            0,
+            1.0,
+            pooled = False,
+            sysmem_fallback = L.LlamaCppBackend._sysmem_fallback_risk(),
+        )
+        want = max([c for c, t in table if t <= usable * MIB] or [8192])
+        assert _fit(b, available, slots = slots, unified = unified)[0] == want
+
+
+def test_largest_fitting_ctx_searches_every_span():
+    price = {c: (c % 100) for c in range(0, 1000)}
+    fits = lambda c: price[c] <= 40
+    # Monotone within [0, 99], [100, 199], ...: the top span's best is 940.
+    assert LlamaCppBackend._largest_fitting_ctx(0, 999, fits, range(100, 1000, 100)) == 940
+    assert LlamaCppBackend._largest_fitting_ctx(0, 999, lambda c: c <= 517) == 517
+    assert LlamaCppBackend._largest_fitting_ctx(5, 9, lambda c: False, (7,)) is None
+
+
+@pytest.mark.parametrize(
+    "support",
+    [
+        _Inkling2BandedSupport("cuda", True, True, True, True, True),
+        _Inkling2BandedSupport("metal", False),
+        _Inkling2BandedSupport("sycl", False, False, True, True, True),
+    ],
+)
+def test_no_price_drops_off_vulkan(support):
+    assert _inkling2_mini(support)._ctx_price_drops(2, UB) == ()
+
+
+def test_no_price_drops_with_the_switch_off(monkeypatch):
+    monkeypatch.setenv(_INKLING2_VULKAN_CHUNKED_FIT_ENV, "off")
+    assert _inkling2_mini(VULKAN_B13171)._ctx_price_drops(2, UB) == ()
+
+
 @pytest.fixture(scope = "module")
 def replay(tmp_path_factory):
     import _launch_plan_harness as H

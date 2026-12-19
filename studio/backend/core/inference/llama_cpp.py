@@ -26831,6 +26831,7 @@ class LlamaCppBackend:
         usable_mib: Iterable[float],
         reserve_bytes_fn: Callable[[int], int],
         min_ctx: int = 8192,
+        drops: Iterable[int] = (),
     ) -> int:
         """Largest context in [min_ctx, ctx] whose reserve fits every selected GPU; bisects since reserves are monotone; returns 0 if min_ctx fails."""
         values = list(usable_mib)
@@ -26838,12 +26839,21 @@ class LlamaCppBackend:
             return 0
         smallest = min(values)
         lo, hi, best = min_ctx, ctx, 0
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            if reserve_bytes_fn(mid) / (1024 * 1024) <= smallest:
-                best, lo = mid, mid + 1
-            else:
-                hi = mid - 1
+        drops = tuple(drops)
+        if drops:
+            best = (
+                LlamaCppBackend._largest_fitting_ctx(
+                    lo, hi, lambda c: reserve_bytes_fn(c) / (1024 * 1024) <= smallest, drops
+                )
+                or 0
+            )
+        else:
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if reserve_bytes_fn(mid) / (1024 * 1024) <= smallest:
+                    best, lo = mid, mid + 1
+                else:
+                    hi = mid - 1
         best = (best // 256) * 256  # same alignment _fit_context_to_vram uses
         return best if best >= min_ctx else 0
 
@@ -28838,6 +28848,55 @@ class LlamaCppBackend:
         rows = min(max(1, ub // n_stream), -(-rows_all // n_stream))
         return n_kv_hi * rows * n_stream * max(1, n_head)
 
+    def _ctx_price_drops(
+        self,
+        n_parallel: Optional[int] = None,
+        n_ubatch: Optional[int] = None,
+    ) -> tuple[int, ...]:
+        """Contexts where the memory price can fall as the context grows: each step down in
+        _inkling2_chunk_elems's rows, for one stream and one per slot (every slot count up to 16
+        when unknown). A superset only costs probes; empty wherever the price is monotone."""
+        if getattr(self, "_architecture", None) not in _INKLING2_ARCHS:
+            return ()
+        if _moe_switch(_INKLING2_VULKAN_CHUNKED_FIT_ENV) == "off":
+            return ()
+        if self._inkling2_banded().backend != "vulkan":
+            return ()
+        n_head = max(1, self._inkling2_bias_heads())
+        tile = self._INKLING2_DENSE_TILE_ROWS
+        ub = max(int(n_ubatch or 0), 4096)
+        streams = {1, max(1, int(n_parallel))} if n_parallel else set(range(1, 17))
+        drops = set()
+        for k in range(1, ub // tile + 2):
+            cells = self._INKLING2_DENSE_CHUNK_ELEMS // (n_head * tile * k) // 256 * 256
+            if cells < 256:
+                break
+            drops.update((cells + 256) * n_stream for n_stream in streams)
+        return tuple(sorted(drops))
+
+    @staticmethod
+    def _largest_fitting_ctx(
+        lo: int,
+        hi: int,
+        fits: Callable[[int], bool],
+        drops: Iterable[int] = (),
+    ) -> Optional[int]:
+        """Largest c in [lo, hi] with fits(c), else None. Bisects each span between the drops
+        (_ctx_price_drops), top span first, so a price falling at a drop cannot hide a larger
+        fitting context; with no drop inside it is a plain bisection."""
+        top = hi
+        for start in reversed([lo] + sorted({d for d in drops if lo < d <= hi})):
+            if fits(start):
+                while start < top:
+                    mid = (start + top + 1) // 2
+                    if fits(mid):
+                        start = mid
+                    else:
+                        top = mid - 1
+                return start
+            top = start - 1
+        return None
+
     def _inkling2_vulkan_dense_bytes(
         self,
         n_ctx: int,
@@ -29374,14 +29433,29 @@ class LlamaCppBackend:
         effective_min = min(min_ctx, requested_ctx)
         lo, hi = effective_min, requested_ctx
         best = effective_min
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            kv = self._estimate_kv_cache_bytes(mid, cache_type_kv, **kv_kwargs)
-            if kv + _mtp_at(mid) + _cc_at(mid) <= remaining:
-                best = mid
-                lo = mid + 1
-            else:
-                hi = mid - 1
+        drops = self._ctx_price_drops(n_parallel, n_ubatch)
+        if drops:
+            best = (
+                self._largest_fitting_ctx(
+                    lo,
+                    hi,
+                    lambda c: self._estimate_kv_cache_bytes(c, cache_type_kv, **kv_kwargs)
+                    + _mtp_at(c)
+                    + _cc_at(c)
+                    <= remaining,
+                    drops,
+                )
+                or effective_min
+            )
+        else:
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                kv = self._estimate_kv_cache_bytes(mid, cache_type_kv, **kv_kwargs)
+                if kv + _mtp_at(mid) + _cc_at(mid) <= remaining:
+                    best = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
 
         # Round down to nearest 256 for alignment, never above requested_ctx
         best = (best // 256) * 256
@@ -33468,6 +33542,14 @@ class LlamaCppBackend:
                 if _consumer(ctx) <= kv_budget_b:
                     return ctx
                 lo, hi, best = ctx_floor, ctx, ctx_floor
+                drops = self._ctx_price_drops(n_parallel, n_ubatch)
+                if drops:
+                    return (
+                        self._largest_fitting_ctx(
+                            lo, hi, lambda c: _consumer(c) <= kv_budget_b, drops
+                        )
+                        or ctx_floor
+                    )
                 while lo <= hi:
                     mid = (lo + hi) // 2
                     if _consumer(mid) <= kv_budget_b:
@@ -38510,6 +38592,18 @@ class LlamaCppBackend:
                                 slots: Optional[int] = None,
                             ) -> int:
                                 lo, hi = 0, effective_ctx // 256
+                                drops = self._ctx_price_drops(slots or n_parallel)
+                                if drops:
+                                    # Drops are multiples of 256, so the spans stay whole.
+                                    return 256 * (
+                                        self._largest_fitting_ctx(
+                                            lo,
+                                            hi,
+                                            lambda u: _mm_fits_at(u * 256, proj, drafter, slots),
+                                            (d // 256 for d in drops),
+                                        )
+                                        or 0
+                                    )
                                 while lo < hi:
                                     mid = (lo + hi + 1) // 2
                                     if _mm_fits_at(mid * 256, proj, drafter, slots):
@@ -38773,7 +38867,10 @@ class LlamaCppBackend:
                                     # report a pin that never happened.
                                     return None
                                 _ctx_wo = self._cap_ctx_to_per_device_reserve(
-                                    _ctx_wo, _usable_wo, _probe_reserve_at
+                                    _ctx_wo,
+                                    _usable_wo,
+                                    _probe_reserve_at,
+                                    drops = self._ctx_price_drops(),
                                 )
                                 if _ctx_wo <= 0:
                                     return None
@@ -39888,7 +39985,10 @@ class LlamaCppBackend:
                                     # Costs no context: a longer prefix never has a larger
                                     # smallest card, and the reserve is one function for n > 1.
                                     capped = self._cap_ctx_to_per_device_reserve(
-                                        capped, _usable_mib, _reserve_at
+                                        capped,
+                                        _usable_mib,
+                                        _reserve_at,
+                                        drops = self._ctx_price_drops(),
                                     )
                                     if capped <= 0:
                                         return None
@@ -40766,7 +40866,10 @@ class LlamaCppBackend:
                                         _usable_mib, _reserve_at(capped)
                                     ):
                                         capped = self._cap_ctx_to_per_device_reserve(
-                                            capped, _usable_mib, _reserve_at
+                                            capped,
+                                            _usable_mib,
+                                            _reserve_at,
+                                            drops = self._ctx_price_drops(),
                                         )
                                 return capped
 
