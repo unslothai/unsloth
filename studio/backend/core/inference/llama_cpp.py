@@ -8097,8 +8097,7 @@ _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
-# Muse Glimmer 1.5 (DFlash2 block 8), resident on CUDA: 7 beat 3 on every prompt set on a 5090 (12-19, r14.1,
-# Studio's 32 GB argv): +6% d0, +21% d16k, +12% chat; 8K prompt speed unchanged. UNSLOTH_MUSE_DFLASH_DEEP=0 keeps 3.
+# Muse Glimmer 1.5 (DFlash2 block 8) resident on CUDA: 7 beat 3 everywhere measured; UNSLOTH_MUSE_DFLASH_DEEP=0 keeps 3.
 _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7}
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
