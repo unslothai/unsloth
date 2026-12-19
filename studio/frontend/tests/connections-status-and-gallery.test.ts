@@ -219,7 +219,7 @@ test("the gallery leads with popular providers and always offers the self-hosted
   );
   assert.deepEqual(
     groups[1].items.map((item) => item.providerType),
-    ["llama_cpp", "vllm", "sglang", "ollama"],
+    ["llama_cpp", "vllm", "sglang", "rapid_mlx", "ollama"],
   );
   assert.deepEqual(
     groups[2].items.map((item) => item.name),
@@ -413,6 +413,12 @@ test("cloud presets keep their identity across a save and a sync", async () => {
   assert.equal(
     sync.resolveUiProviderTypeFromConfig("custom", "SGLang", "http://localhost:30000/v1", [], undefined),
     "sglang",
+  );
+  // Rapid-MLX uses the same plain custom transport and reads back by its name.
+  assert.equal(providers.toExternalBackendProviderType("rapid_mlx"), "custom");
+  assert.equal(
+    sync.resolveUiProviderTypeFromConfig("custom", "Rapid-MLX", "http://localhost:8000/v1", [], undefined),
+    "rapid_mlx",
   );
   for (const type of ["azure", "bedrock", "vertex"]) {
     assert.equal(providers.isCustomProviderType(type), true);

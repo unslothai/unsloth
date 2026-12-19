@@ -496,11 +496,12 @@ test("NVIDIA NIM offers no reasoning control, since no request field reaches its
   }
 });
 
-test("SGLang and Vertex connections read the registry entry they are sent as", () => {
+test("SGLang, Rapid-MLX and Vertex connections read the registry entry they are sent as", () => {
   setProviderModelCapabilities("custom", { "*": { studio_tools: true } });
   setProviderModelCapabilities("gemini", { "gemini-3-pro": { studio_tools: true, vision: true } });
   try {
     assert.equal(providerModelSupportsStudioTools("sglang", "qwen3"), true);
+    assert.equal(providerModelSupportsStudioTools("rapid_mlx", "qwen3.5-4b-4bit"), true);
     assert.equal(providerModelSupportsStudioTools("vertex", "gemini-3-pro"), true);
     assert.equal(providerModelSupportsVision("vertex", "gemini-3-pro"), true);
     assert.equal(providerModelSupportsStudioTools("cohere", "command-a"), null);

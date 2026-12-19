@@ -242,6 +242,7 @@ const SERVER_WINDOW_BOUNDED_PROVIDERS = new Set([
   "custom",
   // Saved as custom on the backend.
   "sglang",
+  "rapid_mlx",
   // Sizes an omitted max_tokens to its loaded context.
   REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
