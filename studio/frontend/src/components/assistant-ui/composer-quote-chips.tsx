@@ -175,8 +175,11 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                   size="icon"
                   aria-label={t("chatComposer.quotes.more")}
                   className={cn(
-                    "mt-2 aspect-square size-9 min-w-9 shrink-0 rounded-full p-0 text-muted-foreground hover:text-foreground aria-expanded:text-foreground",
-                    quotes.length > shown && "btn-fill text-sm tabular-nums",
+                    "mt-2 h-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:text-foreground",
+                    // A count is a filled pill that widens past one digit; the dots stay a ghost circle.
+                    quotes.length > shown
+                      ? "w-auto min-w-9 bg-muted px-2 text-sm tabular-nums hover:bg-accent aria-expanded:bg-accent dark:hover:bg-accent"
+                      : "w-9 p-0",
                   )}
                 >
                   {quotes.length > shown ? (
