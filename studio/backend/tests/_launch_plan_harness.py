@@ -66,6 +66,11 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
+    # Gemma 4 26B resident vision assistant at 64 rows: on by default on Linux CUDA,
+    # "0" turns it off, "1" opts Windows CUDA and ROCm in.
+    "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
+    "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
+    "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
     # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
     "c112k": {"ctx": 114688},
@@ -264,6 +269,10 @@ def cells(full = None):
         for gen in (3, 4):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
+    for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
+    for group in ("cuda-win", "rocm-linux", "rocm-win"):
+        add(group, "gemma4_26b_a4b_q4kxl", 24, 4, 32, "g26_ctx")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")

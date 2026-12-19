@@ -10135,6 +10135,14 @@ _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
 _GEMMA_PREFILL_PAIR_ENV = "UNSLOTH_GEMMA_PREFILL_PAIR"
 
 
+# The vision projector needs 1120 target rows. The shared assistant never mirrors
+# the prompt. Leave it a 64-row graph and keep the entire draft compute floor.
+# On by default for Linux CUDA (measured on a 24 GB card). "0" / "off" disables it;
+# "1" / "on" also enables it on Windows CUDA and ROCm.
+_GEMMA_RESIDENT_DRAFT_CTX_ENV = "UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX"
+_GEMMA_RESIDENT_DRAFT_UB = 64
+
+
 def _gemma_shared_assistant(path, caps, args, env) -> bool:
     """Only the shared-KV assistant skips prompt catch-up and reads one row per slot."""
     if (
@@ -37133,6 +37141,7 @@ class LlamaCppBackend:
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 _gemma_pair = False
+                _gemma_resident_draft_ub = None
                 _gemma_mtp_dropped_for_cache = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
@@ -38388,6 +38397,8 @@ class LlamaCppBackend:
                         # Reserve scales with slots/ubatch for compact SWA and MLA+recurrent.
                         if mtp_overhead_fn is None:
                             return 0
+                        if _gemma_resident_draft_ub:
+                            ubatch = _gemma_resident_draft_ub
                         if slots is None:
                             if ubatch:
                                 return mtp_overhead_fn(ctx, _n_ubatch = ubatch)
@@ -43725,6 +43736,86 @@ class LlamaCppBackend:
                         env = os.environ,
                     )
 
+                    # Reprice after slot selection. Only the assistant's unused prompt
+                    # graph pays for more context. Keep the target graph and placement.
+                    if (
+                        _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) != "off"
+                        and _res_resident
+                        and not _moe_cache_candidate
+                        and sys.platform in ("linux", "win32")
+                        and len(_detected_gpus or ()) == len(gpus) == 1
+                        and len(_planned_card_ids()) == 1
+                        and 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
+                        and not _caller_owns_budget
+                        and not extra_args
+                        and not explicit_ctx
+                        and not _oom_ctx_cap
+                        and not _user_named_batch
+                        and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                        and "LLAMA_SHARE_COMPUTE_BUFFERS" not in os.environ
+                        and self._architecture == "gemma4"
+                        and self._n_layers == 30
+                        and self._n_experts == 128
+                        and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                        and launch_mmproj_path
+                        and not _mmproj_cpu_pinned
+                        and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
+                        and n_parallel == 1
+                        and planned_kv_unified
+                        and planned_flash_attn
+                        and not swa_full
+                        and _scratch_cache_type_kv == "f16"
+                        and not cache_type_kv
+                        and not getattr(self, "_reserves_micro_batch_outputs", True)
+                        and _spec_canon_requested == "auto"
+                        and spec_draft_n_max is None
+                        and _mtp_eff_n_max == 2
+                        and _mtp_reserves_gpu
+                        and _mtp_will_engage
+                        and _mtp_draft_for_budget == mtp_draft_path
+                        and _engaged_is_mtp
+                        and not _draft_on_cpu
+                        and not _mtp_kv_unsized
+                        and mtp_overhead_fn is not None
+                        and effective_ctx == _vram_fit_ctx == max_available_ctx
+                        and 65536 <= effective_ctx
+                        and effective_ctx // 256 < original_ctx // 256
+                        and (_gemma_rd_backend := self._mtp_draft_gpu_backend(binary))
+                        in ("cuda", "rocm")
+                        and (
+                            _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) == "on"
+                            or (sys.platform == "linux" and _gemma_rd_backend == "cuda")
+                        )
+                        and _gemma_shared_assistant(
+                            _mtp_draft_for_budget, server_caps, extra_args, os.environ
+                        )
+                    ):
+
+                        def _gemma_bytes(ctx: int, draft_ub: int) -> int:
+                            return _kv_bytes(ctx) + _cc_bytes(ctx) + _mtp_bytes(ctx, 1, draft_ub)
+
+                        _gemma_budget = min(
+                            _gemma_bytes(effective_ctx, _effective_ubatch),
+                            int(_pool_budget_mib(gpus, _pin_fraction) * 1024**2) - model_size_fit,
+                        )
+                        _gemma_steps = self._largest_fitting_ctx(
+                            effective_ctx // 256 + 1,
+                            original_ctx // 256,
+                            lambda i: _gemma_bytes(i * 256, _GEMMA_RESIDENT_DRAFT_UB)
+                            <= _gemma_budget,
+                        )
+                        if _gemma_steps is not None:
+                            _gemma_resident_draft_ub = _GEMMA_RESIDENT_DRAFT_UB
+                            logger.info(
+                                "Gemma 4 Auto context %d -> %d with assistant micro-batch %d "
+                                "(%s=0 restores the target width).",
+                                effective_ctx,
+                                _gemma_steps * 256,
+                                _gemma_resident_draft_ub,
+                                _GEMMA_RESIDENT_DRAFT_CTX_ENV,
+                            )
+                            effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
+
                     # Use final slots and micro-batch, not defaults captured before reduction
                     _mtp_reserve_bytes = (
                         _mtp_bytes(effective_ctx, n_parallel, _effective_ubatch)
@@ -45402,6 +45493,7 @@ class LlamaCppBackend:
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
                     _placement_unpriced = True
+                    _gemma_resident_draft_ub = None
                     kv_cache_bytes = None
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
@@ -46652,6 +46744,14 @@ class LlamaCppBackend:
                             "llama-server has no draft KV cache flags; skipping the requested %s.",
                             _draft_cache_type,
                         )
+                if (
+                    _gemma_resident_draft_ub
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" in spec_flags
+                    and spec_flags[spec_flags.index("--model-draft") + 1]
+                    == str(_mtp_draft_for_budget)
+                ):
+                    spec_flags.extend(["--spec-draft-n-ubatch", str(_gemma_resident_draft_ub)])
                 if _gemma_pair and (n_batch, n_ubatch) == (1792, 896):
                     if (
                         _moe_cache_candidate
