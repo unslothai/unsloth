@@ -3415,12 +3415,15 @@ _FINAL_ANSWER_CALL_OPENERS = (
     "<tool_call>",
     "<|tool_call>",
     "<|tool_call_begin|>",
-    "<|tool_calls_section_begin|>",
+    "<|tool_call_start|>",
+    # The strip hides a lone section opener but shows it again until the call opener after it completes.
+    "<|tool_calls_section_begin|><|tool_call_begin|>",
+    "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>",
+    "<｜tool▁call▁begin｜>",
     "<|python_tag|>",
     "<minimax:tool_call>",
     "<seed:tool_call>",
     "[TOOL_CALLS]",
-    "<｜tool",
     "<function=",
     "<function ",
 )

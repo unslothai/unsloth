@@ -588,8 +588,13 @@ def _final_pass_events(
         '<tool_call>{"name":"web_search","arguments":{"query":"x"}}</tool_call>',
         "<function=web_search><parameter=query>x</parameter></function>",
         '[TOOL_CALLS][{"name":"web_search","arguments":{"query":"x"}}]',
+        "<|tool_call_start|>[web_search(query='x')]<|tool_call_end|>",
+        "<|tool_calls_section_begin|><|tool_call_begin|>functions.web_search:0"
+        '<|tool_call_argument_begin|>{"query":"x"}<|tool_call_end|><|tool_calls_section_end|>',
+        "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>web_search<｜tool▁sep｜>"
+        '{"query":"x"}<｜tool▁call▁end｜><｜tool▁calls▁end｜>',
     ],
-    ids = ["bare_json", "python_tag", "tool_call", "function", "mistral"],
+    ids = ["bare_json", "python_tag", "tool_call", "function", "mistral", "lfm", "kimi", "deepseek"],
 )
 def test_a_call_opener_split_across_chunks_never_shows_before_the_retry(monkeypatch, call, step):
     events, payloads = _final_pass_events(monkeypatch, call, step)
