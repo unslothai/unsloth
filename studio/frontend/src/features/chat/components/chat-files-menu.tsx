@@ -936,6 +936,9 @@ function ChatFilesContents({
 }
 
 /** The chat's files as a side panel tab; files open in tabs beside it. */
+// Published from inside the chat's runtime, so the header's panel menu, outside it, sees it too.
+const useFilesProject = create<{ projectId: string | null }>(() => ({ projectId: null }));
+
 const ProjectFilesPanel = lazy(() =>
   import("./project-files-panel").then((module) => ({ default: module.ProjectFilesPanel })),
 );
@@ -968,7 +971,8 @@ function ChatFilesList() {
 /** The Files tab; a project chat can switch to its project's folder, kept apart from the chat's own files. */
 export function ChatFilesPanel() {
   const t = useT();
-  const projectId = useChatProjectScope();
+  // The published scope, not context: the mobile and project overlays render outside the runtime.
+  const projectId = useFilesProject((state) => state.projectId);
   const [source, setSource] = useState<"chat" | "project">("chat");
   if (!projectId) return <ChatFilesList />;
   return (
@@ -1003,9 +1007,6 @@ export function ChatFilesPanel() {
     </div>
   );
 }
-
-// Published from inside the chat's runtime, so the header's panel menu, outside it, sees it too.
-const useFilesProject = create<{ projectId: string | null }>(() => ({ projectId: null }));
 
 export function FilesProjectBridge() {
   const projectId = useChatProjectScope();

@@ -94,3 +94,13 @@ test("side chats survive a reload as text, newest chats first in, and junk is ig
     assert.deepEqual(parseSideChats(raw), {});
   }
 });
+
+test("an answer streaming when a new chat is first saved keeps writing to it under the saved key", () => {
+  const panel = readFileSync(new URL("../src/features/chat/components/side-chat.tsx", import.meta.url), "utf8");
+  const move = panel.slice(panel.indexOf("function moveSideChat"), panel.indexOf("onChatAdopted("));
+  assert.match(move, /run\.chat = to;\s*runs\.set\(to, run\);/);
+  assert.match(move, /else run\?\.controller\.abort\(\);/);
+  assert.match(move, /running: keep && run \? \{ \.\.\.running, \[to\]: true \} : running/);
+  assert.match(panel, /patchTurn\(run\.chat, turn\.id, \{ answer: visibleAnswer\(answer\) \}\)/);
+  assert.match(panel, /running: \{ \.\.\.current\.running, \[run\.chat\]: false \}/);
+});

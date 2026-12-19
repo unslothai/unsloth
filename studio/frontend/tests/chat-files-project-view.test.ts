@@ -125,3 +125,10 @@ test("the Files menu shows for a project chat, not for the empty project page or
   assert.ok(headerMenu({ mode: "single" }, null));
   assert.equal(headerMenu({ mode: "compare" }, "t1"), null);
 });
+
+test("the Files tab reads the published project, so overlays outside the chat runtime still offer the folder", () => {
+  const menu = readFileSync(new URL("../src/features/chat/components/chat-files-menu.tsx", import.meta.url), "utf8");
+  const panel = menu.slice(menu.indexOf("export function ChatFilesPanel"), menu.indexOf("export function FilesProjectBridge"));
+  assert.match(panel, /const projectId = useFilesProject\(\(state\) => state\.projectId\);/);
+  assert.doesNotMatch(panel, /useChatProjectScope\(\)/);
+});

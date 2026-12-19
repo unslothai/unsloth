@@ -74,12 +74,22 @@ useSideChatStore.subscribe((state, previous) => {
   }
 });
 
+/** A new chat's key changes when it is first saved: its side chat, and an answer still streaming, follow it. */
 function moveSideChat(from: string, to: string | null): void {
+  const run = runs.get(from);
+  runs.delete(from);
+  if (run && to) {
+    run.chat = to;
+    runs.set(to, run);
+  } else run?.controller.abort();
   useSideChatStore.setState((state) => {
-    if (!(from in state.turns)) return state;
     const { [from]: moved, ...turns } = state.turns;
+    const { [from]: wasRunning, ...running } = state.running;
+    if (!moved && !wasRunning) return state;
+    const keep = to && !(to in turns);
     return {
-      turns: to && moved && !(to in turns) ? { ...turns, [to]: moved } : turns,
+      turns: keep && moved ? { ...turns, [to]: moved } : turns,
+      running: keep && run ? { ...running, [to]: true } : running,
     };
   });
 }
@@ -89,7 +99,9 @@ onChatThreadsDeleted((threadIds) => {
   for (const threadId of threadIds)
     moveSideChat(chatKeyOfThread(threadId), null);
 });
-const controllers = new Map<string, AbortController>();
+type SideRun = { chat: string; controller: AbortController };
+// By chat key; `chat` is read at each update, so a moved run keeps writing to its turn.
+const runs = new Map<string, SideRun>();
 let mainThreadMessages: () => readonly MessageLike[] = () => [];
 
 /** Lets the side chat read the main chat, which lives in the thread's runtime, not the panel's. */
@@ -186,7 +198,8 @@ async function ask(
     running: { ...state.running, [chat]: true },
   }));
   const controller = new AbortController();
-  controllers.set(chat, controller);
+  const run: SideRun = { chat, controller };
+  runs.set(chat, run);
   let answer = "";
   try {
     const body = await sideChatRequest(
@@ -202,20 +215,20 @@ async function ask(
       const delta = extractDeltaText(chunk.choices?.[0]?.delta?.content).text;
       if (delta) {
         answer += delta;
-        patchTurn(chat, turn.id, { answer: visibleAnswer(answer) });
+        patchTurn(run.chat, turn.id, { answer: visibleAnswer(answer) });
       }
     }
   } catch (error) {
     if (!controller.signal.aborted) {
-      patchTurn(chat, turn.id, {
+      patchTurn(run.chat, turn.id, {
         error:
           error instanceof Error && error.message ? error.message : failure,
       });
     }
   } finally {
-    if (controllers.get(chat) === controller) controllers.delete(chat);
+    if (runs.get(run.chat) === run) runs.delete(run.chat);
     useSideChatStore.setState((current) => ({
-      running: { ...current.running, [chat]: false },
+      running: { ...current.running, [run.chat]: false },
     }));
   }
 }
@@ -375,7 +388,7 @@ export function SideChatPanel() {
             size="icon"
             variant="secondary"
             aria-label={t("browser.surfaces.sideStop")}
-            onClick={() => controllers.get(chat)?.abort()}
+            onClick={() => runs.get(chat)?.controller.abort()}
           >
             <HugeiconsIcon icon={StopIcon} strokeWidth={1.75} />
           </Button>
