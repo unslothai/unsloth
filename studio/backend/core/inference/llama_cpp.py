@@ -39389,10 +39389,9 @@ class LlamaCppBackend:
                                     int(_spill_shares[1] * 100),
                                 )
                         # Auto only: an explicit drafter choice, or extras that own the drafter, keep it.
-                        # The expert-share stand-downs above fall back to ngram-mod, which also loses to Off while paging.
                         if (
                             not _target_fits_somewhere
-                            and (_mtp_will_engage or _spec_dropped_moe_spill)
+                            and _mtp_will_engage
                             and _spec_canon_requested == "auto"
                             and not _extra_args_set_spec_type(extra_args)
                             and self.n_moe_layers > 0
