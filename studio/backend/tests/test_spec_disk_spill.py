@@ -146,3 +146,16 @@ def test_drafter_kept_otherwise(tmp_path, monkeypatch, case):
 
     assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+def test_expert_first_stand_down_keeps_ngram_mod_while_paging(tmp_path, monkeypatch):
+    # The rule covers drafters only: n-gram uses no VRAM, so an expert-share stand-down keeps its ngram-mod fallback.
+    backend, gguf, sidecar = placement._dsv41_spilled_backend(
+        tmp_path, monkeypatch, available_gib = 57
+    )
+
+    cmd = placement._launch_dsv41(backend, gguf, sidecar)
+
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
