@@ -92,7 +92,6 @@ def test_the_two_bracket_depth_rules_stay_separate():
 def test_bare_json_array_uses_the_same_top_level_name(monkeypatch):
     from core.inference import tool_call_parser as parser
 
-    # The name inside a result row is data. A previous name or alias still owns the partial object.
     original = parser._balanced_bracket_end
     scans = []
 
@@ -112,7 +111,6 @@ def test_bare_json_array_uses_the_same_top_level_name(monkeypatch):
             partial = "{" + prefix + '"rows":[{"name":"nested","v":"\\\\'
             assert parser._top_level_bare_json_name(partial) == expected
         assert len(scans) == (0 if flag else 3)
-        # A quoted close, an inner array and a subsequent duplicate key require the real parser.
         scans.clear()
         text = '{"name":"old","rows":[["]"],{"name":"nested"}],"name":"new"}'
         assert parser._top_level_bare_json_name(text) == "new"

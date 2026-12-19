@@ -3691,9 +3691,7 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
                 return name_value or function_value
             i = end + 1
         elif i < n and probe[i] == "[":
-            # The final answer can contain a growing array of records with nested "name" keys.
-            # This scanner counts only square brackets. With no possible close its result is
-            # already known, including the name or alias found before the unfinished field.
+            # Only ']' can close the array, so with no ']' ahead it never closes.
             if _STREAM_JSON_ARRAY and probe.find("]", i + 1) < 0:
                 return name_value or function_value
             end = _balanced_bracket_end(probe, i)
