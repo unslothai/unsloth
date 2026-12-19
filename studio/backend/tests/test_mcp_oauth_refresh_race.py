@@ -49,12 +49,7 @@ class _RotatingServer:
 
 
 def _signed_in_adapter():
-    """A sign-in as Studio saves it: the tokens plus the discovered server metadata.
-
-    mcp 2.4.0 only refreshes a token saved without `bound_issuer` (any 2.3.x token) once
-    the authorization server metadata is known (modelcontextprotocol/python-sdk#4080);
-    Studio keeps that metadata beside the tokens, so seed it as a real sign-in leaves it.
-    """
+    """mcp>=2.4 refreshes a token without `bound_issuer` only once the server metadata is known (python-sdk#4080)."""
     auth = mcp_client._oauth(URL)
     auth.context.oauth_metadata = OAuthMetadata(
         issuer = "https://mcp.example.com",
