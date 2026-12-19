@@ -8400,8 +8400,6 @@ _SSM_FFN_FREE_LAYER_ARCHS = frozenset({"nemotron_h", "nemotron_h_moe"})
 _SSM_HOUSEHOLDER_ARCHS = {"nemochonk": 3}
 # Targets with an indexer key cache (llama_memory_hybrid_idx, llama-model.cpp needs_mem_idx).
 _INDEXER_KV_ARCHS = frozenset({"qwen4exp", "nemochonk"})
-# MTP drafts whose nextn block has no compress ratio, so its draft context gets no indexer cache.
-_MTP_NO_INDEXER_ARCHS = frozenset({"nemochonk"})
 # Separate MTP sidecars whose draft context holds only the nextn block (attention, no recurrent state).
 _MTP_NEXTN_ONLY_DRAFT_ARCHS = frozenset({"qwen4exp", "nemochonk"})
 
@@ -27394,9 +27392,7 @@ class LlamaCppBackend:
                 self._kv_value_length_swa,
             )
         per_cell = nextn * (n_kv * k_len * bpe_k + v_width * bpe_v)
-        # llama.cpp gives the MTP context an indexer cache only for a compressed (QSA) nextn block.
-        if getattr(self, "_architecture", None) not in _MTP_NO_INDEXER_ARCHS:
-            per_cell += self._indexer_kv_bytes_per_cell(nextn, bpe_k)
+        per_cell += self._indexer_kv_bytes_per_cell(nextn, bpe_k)
         return int(per_cell * cells_per_stream * streams)
 
     def _kv_step_head_dims_ok(self) -> bool:

@@ -98,9 +98,9 @@ def test_nemochonk_mtp_sidecar_prices_only_the_nextn_block(models):
     draft = b._mtp_draft_kv_bytes(
         32768, drafter_path = str(models / NC_MTP), n_parallel = 1, kv_unified = True
     )
-    # One attention layer (blk.40, one KV head of 256): 1 KiB per cell, no recurrent state and no
-    # indexer cache (its nextn block has no compress ratio).
-    assert draft == 32768 * 1024
+    # One attention layer (blk.40, one KV head of 256, f16): 1 KiB per cell, plus its 128-wide indexer
+    # key (256 B; unslothai/llama.cpp 38eddb31 keeps it, MTP SIGSEGVs without it). No recurrent state.
+    assert draft == 32768 * (1024 + 256)
 
 
 def test_muse_glimmer_iswa_kv(models):
