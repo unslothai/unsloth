@@ -12,6 +12,8 @@ import { restoreDisplacedChatModel, speakerModelRun } from "@/features/character
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
 import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
+import { ASK_USER_TOOL_NAME, askUserSkipped } from "../utils/ask-user";
+import { useChatPreferencesStore } from "../stores/chat-preferences-store";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
@@ -576,6 +578,15 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
+
+/** Off in Settings > Chat, after Skip, and in Compare, whose shared composer cannot send the answer. */
+function askUserTool(userMessages: string[], pairId?: string): string[] {
+  return !pairId &&
+    useChatPreferencesStore.getState().followUpQuestions &&
+    !askUserSkipped(userMessages.at(-1), translate("askUser.skipMessage"))
+    ? [ASK_USER_TOOL_NAME]
+    : [];
+}
 
 /** A dropped connection no longer ends the server's reply, so Stop ends it by stream id. */
 function resumableLegacyStream(): { id: string; stop: () => void } {
@@ -2661,6 +2672,7 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ...askUserTool(userTexts(messages)),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -7670,6 +7682,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
+                      ...askUserTool(userTexts(outboundMessages), options.pairId),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -7910,6 +7923,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ...askUserTool(userTexts(outboundMessages), options.pairId),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
