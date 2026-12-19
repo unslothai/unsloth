@@ -148,6 +148,18 @@ def test_weight_bytes_count_every_shard(monkeypatch, tmp_path):
     assert mod._checkpoint_weight_bytes("org/not-local", None, True) is None
 
 
+def test_stale_shards_beside_the_single_file_are_not_counted(monkeypatch, tmp_path):
+    _install_export_backend_stubs(monkeypatch)
+    mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "model.safetensors").write_bytes(b"\0" * 600)
+    for i in (1, 2):
+        (base / f"model-0000{i}-of-00002.safetensors").write_bytes(b"\0" * 300)
+    (base / "config.json").write_text("{}")
+    assert mod._checkpoint_weight_bytes(str(base), None, False) == 600
+
+
 def test_weight_bytes_fall_back_to_bin_shards(monkeypatch, tmp_path):
     _install_export_backend_stubs(monkeypatch)
     mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)

@@ -140,8 +140,12 @@ def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
 
 
 def _default_weight_bytes(files, suffix: str, stem: str) -> int:
-    default = re.compile(rf"{re.escape(stem)}(-\d+-of-\d+)?{re.escape(suffix)}")
-    chosen = [size for name, size in files if default.fullmatch(name)]
+    # transformers loads the single file before an index, so stale shards beside it are not read.
+    single = [size for name, size in files if name == stem + suffix]
+    if single:
+        return single[0]
+    shards = re.compile(rf"{re.escape(stem)}-\d+-of-\d+{re.escape(suffix)}")
+    chosen = [size for name, size in files if shards.fullmatch(name)]
     if chosen:
         return sum(chosen)
     return sum(size for name, size in files if name.endswith(suffix) and name.startswith(stem))
