@@ -70,11 +70,16 @@ test("the sidebar drops its live blur only while the copy is mounted, and stays 
 // --- lifecycle, on a DOM just big enough for static-glass.ts ------------------------------------------
 
 type Rect = { left: number; top: number; width: number; height: number };
+class Style {
+  setProperty(p: string, v: string) {
+    (this as unknown as Record<string, string>)[p] = v;
+  }
+}
 class El {
   attrs = new Map<string, string>();
   children: El[] = [];
   parentElement: El | null = null;
-  style: Record<string, string> = {};
+  style = new Style() as Style & Record<string, string>;
   className = "";
   pseudo: Record<string, Record<string, string>> = {};
   computed: Record<string, string> = { backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", opacity: "1", backdropFilter: "none" };
@@ -115,10 +120,12 @@ class El {
   }
   matches(sel: string): boolean {
     return sel.split(",").some((s) => {
-      const m = s.trim().match(/^\[([\w-]+)(?:="([^"]*)")?\]$/);
-      if (!m) return false;
-      const v = this.attrs.get(m[1]);
-      return v !== undefined && (m[2] === undefined || v === m[2]);
+      const parts = [...s.trim().matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
+      if (!parts.length || parts.map((m) => m[0]).join("") !== s.trim()) return false;
+      return parts.every((m) => {
+        const v = this.attrs.get(m[1]);
+        return v !== undefined && (m[2] === undefined || v === m[2]);
+      });
     });
   }
   closest(sel: string): El | null {
@@ -215,10 +222,10 @@ function world() {
       return t;
     },
     clearTimeout: (t: unknown) => (intervals = intervals.filter((x) => x !== t)),
-    getComputedStyle: (el: El, pseudo?: string) => ({
-      ...(pseudo ? { content: "normal", ...el.pseudo[pseudo] } : el.computed),
-      getPropertyValue: () => "",
-    }),
+    getComputedStyle: (el: El, pseudo?: string | null) => {
+      const values: Record<string, string> = pseudo ? { content: "normal", ...el.pseudo[pseudo] } : el.computed;
+      return { ...values, getPropertyValue: (p: string) => values[p] ?? "" };
+    },
     MutationObserver: class {
       cb: () => void;
       constructor(cb: () => void) {
@@ -262,7 +269,24 @@ const mutate = (target: El) => {
 const fire = (type: string, target: El) => {
   for (const fn of listeners.get(type) ?? []) fn({ target });
 };
-const engaged = (w: ReturnType<typeof world>) => w.host.hasAttribute(glass.STATIC_GLASS_ATTR);
+const engaged = (w: ReturnType<typeof world>) =>
+  w.host.hasAttribute(glass.STATIC_GLASS_ATTR) || w.container.hasAttribute(glass.STATIC_GLASS_ATTR);
+const FRAME_MASK = "linear-gradient(black 0px, black 0px), linear-gradient(black 0px, black 0px)";
+/** The Desktop's pinned layout: the frame's 100vw ::before carries the glass, cut to the column and title strip. */
+function desktopFrame(w: ReturnType<typeof world>) {
+  w.container.attrs.set("data-windows-glass-frame", "true");
+  w.host.computed.backdropFilter = "none";
+  w.container.pseudo["::before"] = {
+    content: '""',
+    backdropFilter: "blur(14px) saturate(1.9)",
+    left: "0px",
+    top: "0px",
+    width: "1500px",
+    height: "1000px",
+    "mask-image": FRAME_MASK,
+    "mask-size": "280px 100%, 1500px 34px",
+  };
+}
 
 test("the copy replaces the live blur only once the layout has held still, under the sidebar, and stop() undoes it", () => {
   const w = world();
@@ -315,7 +339,15 @@ test("the live blur stays wherever the copy cannot match it", () => {
     ["a video wallpaper", (w) => w.wallpaper.append(new El("video"))],
     ["an image painted between the wallpaper and the sidebar", (w) => (w.container.computed.backgroundImage = "url(x.png)")],
     ["the floating sidebar over the chat", (w) => w.sidebar.attrs.set("data-variant", "floating")],
-    ["the Desktop frame", (w) => w.sidebar.attrs.set("data-windows-glass-frame", "")],
+    ["the Desktop frame without glass", (w) => w.container.attrs.set("data-windows-glass-frame", "true")],
+    ["the Desktop frame over docked Run settings", (w) => {
+      desktopFrame(w);
+      w.container.computed["--studio-chat-settings-docked-width"] = "320px";
+    }],
+    ["a liquid lens drawing the Desktop frame", (w) => {
+      desktopFrame(w);
+      w.container.attrs.set("data-glass-lens-host", "");
+    }],
     ["a liquid lens drawing the sidebar", (w) => w.host.attrs.set("data-glass-lens-host", "")],
   ];
   for (const [name, setup] of cases) {
@@ -345,4 +377,34 @@ test("a wallpaper pseudo-element the page turns off stays off in every copy, and
   assert.ok(engaged(w));
   assert.ok(copies().every((c) => !c.hasAttribute(glass.NO_PSEUDO_ATTR["::after"])));
   stop();
+});
+
+test("on the Desktop's pinned frame the copy spans the frame's glass, under its ::before and cut to the same shape", () => {
+  const w = world();
+  desktopFrame(w);
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(glass.STABLE_MS + 400);
+  assert.ok(w.container.hasAttribute(glass.STATIC_GLASS_ATTR), "the frame, whose ::before had the blur, takes the attribute");
+  assert.ok(!w.host.hasAttribute(glass.STATIC_GLASS_ATTR));
+  const layer = w.container.children[0];
+  assert.equal(layer.className, "glass-static");
+  assert.equal(layer.style.zIndex, "0", "under the ::before at z-index 1, which keeps its fill and sheen");
+  assert.equal(layer.style.width, "1500px", "the whole 100vw box the ::before blurs, so its edges mirror where Chromium's do");
+  assert.equal(layer.style["mask-image"], FRAME_MASK);
+  assert.equal(layer.style["mask-size"], "280px 100%, 1500px 34px");
+  assert.equal(layer.children[0].style.filter, "blur(14px) saturate(1.9)");
+  w.container.pseudo["::before"]["mask-size"] = "300px 100%, 1500px 34px";
+  advance(300);
+  assert.ok(!engaged(w), "a wider sidebar reshapes the frame's mask: the stale copy goes");
+  advance(1000);
+  assert.equal(w.container.children[0].style["mask-size"], "300px 100%, 1500px 34px");
+  stop();
+  assert.deepEqual(w.container.children, [w.host]);
+});
+
+test("the frame's ::before drops only its blur while the copy is mounted", () => {
+  const rule = CSS.match(/\[data-windows-glass-frame\]\[data-glass-static\]::before \{([^}]*)\}/);
+  assert.ok(rule, "missing the static-glass frame rule");
+  assert.match(rule[1], /backdrop-filter: none !important;/);
+  assert.doesNotMatch(rule[1], /background|content|z-index|mask/);
 });

@@ -12,7 +12,7 @@ test("spinners turn in steps instead of drawing at the display refresh rate (#24
 	assert.ok(rule, "missing the stepped .animate-spin rule");
 	assert.match(rule[1], /animation-timing-function: steps\(30, end\) !important;/);
 	// The reduced-motion exemptions only restore duration and iteration count, so the steps survive them.
-	const exemptions = [...css.matchAll(/:is\(\.animate-spin, svg\.animate-spin > \*\) \{([^}]*)\}/g)];
+	const exemptions = [...css.matchAll(/html[.:][\w-]+(?:\([.\w-]+\))? :is\(\.animate-spin, svg\.animate-spin > \*\) \{([^}]*)\}/g)];
 	assert.equal(exemptions.length, 2);
 	for (const [, body] of exemptions) {
 		assert.doesNotMatch(body, /animation-timing-function|animation:/);
