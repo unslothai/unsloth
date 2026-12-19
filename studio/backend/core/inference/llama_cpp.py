@@ -6185,6 +6185,9 @@ def _llama_lib_has_nemochonk_mtp_fix(binary: Optional[str]) -> bool:
 
 # unslothai/llama.cpp prebuilt tags: an upstream b#### base plus pinned PRs.
 _FORK_PREBUILT_TAG_RE = re.compile(r"^b\d+-mix-[0-9a-f]+$")
+# Base whose fork releases predate the libllama marker: 8dc11a8 is the only one that shipped NemoChonk
+# without the fix, and later ones (r14.1) carry #737 38eddb31, so they keep MTP without the marker.
+_NEMOCHONK_MTP_PREMARKER_BASE = "b13171-mix-"
 _FORK_PREBUILT_REPO = "unslothai/llama.cpp"
 # glm5next (upstream glm5-next): MTP covers only the NextN block, so Auto keeps MTP and the fit reserves no copy; old builds retry without speculation.
 _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
@@ -16849,8 +16852,8 @@ class LlamaCppBackend:
         return build
 
     def _auto_mtp_crashes_prebuilt(self, binary: Optional[str] = None) -> bool:
-        """Whether Auto must skip NemoChonk draft-mtp: a fork prebuilt whose libllama lacks the #737
-        fix marker. Upstream and source builds (no fork marker) keep MTP; forced MTP is never gated."""
+        """Whether Auto must skip NemoChonk draft-mtp: the r14 prebuilt, or a later-base fork prebuilt whose
+        libllama lacks the #737 fix marker. Upstream and source builds keep MTP; forced MTP is never gated."""
         if getattr(self, "_architecture", None) != "nemochonk":
             return False
         try:
@@ -16867,6 +16870,10 @@ class LlamaCppBackend:
             logger.debug("NemoChonk MTP prebuilt probe failed: %s", exc)
             return False
         if tag in _NEMOCHONK_MTP_FIXED_RELEASES:
+            return False
+        if tag not in _NEMOCHONK_MTP_BROKEN_RELEASES and tag.startswith(
+            _NEMOCHONK_MTP_PREMARKER_BASE
+        ):
             return False
         return (
             tag in _NEMOCHONK_MTP_BROKEN_RELEASES

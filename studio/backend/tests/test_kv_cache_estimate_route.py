@@ -253,8 +253,9 @@ class TestMtpReserveFollowsTheLoader:
         "mode, tag, fixed_lib, charged",
         [
             ("auto", "b13171-mix-8dc11a8", False, False),
-            ("auto", "b13171-mix-0000000", False, False),
-            ("auto", "b13171-mix-0000000", True, True),
+            ("auto", "b13171-mix-0000000", False, True),
+            ("auto", "b13500-mix-0000000", False, False),
+            ("auto", "b13500-mix-0000000", True, True),
             ("auto", "b13500", False, True),
             ("mtp", "b13171-mix-8dc11a8", False, True),
         ],

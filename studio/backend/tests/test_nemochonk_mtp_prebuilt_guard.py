@@ -20,8 +20,10 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 _MODEL = "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
 _BAD = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13171-mix-8dc11a8"}
-# The next fork release (r14.1); whether it carries the fix is read from libllama, not the tag.
-_NEXT = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13171-mix-0000000"}
+# r14.1: same b13171 base, carries #737 38eddb31 but predates the libllama marker.
+_R14_1 = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13171-mix-0000000"}
+# A later-base fork release: it must carry the libllama marker to keep MTP.
+_NEXT = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13500-mix-0000000"}
 _FIX_LINE = b"%s: NemoChonk MTP draft context keeps its indexer cache\n"
 
 
@@ -114,7 +116,7 @@ def test_auto_keeps_mtp_when_libllama_has_the_fix(monkeypatch, marker):
     "marker",
     [
         _NEXT,
-        {"release_tag": "b13171-mix-1234abc"},
+        {"release_tag": "b13600-mix-1234abc"},
         {"published_repo": "unslothai/llama.cpp", "release_tag": "custom"},
     ],
 )
@@ -137,7 +139,7 @@ def test_auto_keeps_mtp_on_upstream_and_source_builds(monkeypatch, marker):
 
 def test_fixed_release_allowlist_overrides_a_missing_marker(monkeypatch):
     _install(monkeypatch, _NEXT)
-    monkeypatch.setattr(lc, "_NEMOCHONK_MTP_FIXED_RELEASES", frozenset({"b13171-mix-0000000"}))
+    monkeypatch.setattr(lc, "_NEMOCHONK_MTP_FIXED_RELEASES", frozenset({"b13500-mix-0000000"}))
     backend = _resolver(monkeypatch)
     assert _spec(backend) == "draft-mtp"
 
