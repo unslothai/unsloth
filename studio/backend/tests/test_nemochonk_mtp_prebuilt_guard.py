@@ -194,6 +194,8 @@ def test_real_libllama_with_the_marker_keeps_mtp(tmp_path, monkeypatch):
     backend = _resolver(monkeypatch)
     monkeypatch.setattr(backend, "_exec_path_for_launch", lambda b: b)
     assert backend._auto_mtp_crashes_prebuilt(binary) is False
+    unmarked = _fake_install(tmp_path / "next", b"x\0")
+    assert backend._auto_mtp_crashes_prebuilt(unmarked) is True
     monkeypatch.setattr(freshness, "read_install_marker", lambda _binary: _BAD)
     other = _fake_install(tmp_path / "old", b"x\0")
     assert backend._auto_mtp_crashes_prebuilt(other) is True
