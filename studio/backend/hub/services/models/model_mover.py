@@ -154,14 +154,18 @@ async def _listed_row_and_paths_for_move(
                     continue
                 if row_id is not None and row_id not in (repo_id, cached.get("load_id")):
                     continue
-                return LocalModelInfo(
-                    id = repo_id,
-                    model_id = repo_id,
-                    load_id = cached.get("load_id") or repo_id,
-                    display_name = repo_id,
-                    path = cache_path,
-                    source = "hf_cache",
-                ), Path(cache_path), candidate_paths
+                return (
+                    LocalModelInfo(
+                        id = repo_id,
+                        model_id = repo_id,
+                        load_id = cached.get("load_id") or repo_id,
+                        display_name = repo_id,
+                        path = cache_path,
+                        source = "hf_cache",
+                    ),
+                    Path(cache_path),
+                    candidate_paths,
+                )
     if not matches:
         raise HTTPException(status_code = 404, detail = "Model not found on device")
 
