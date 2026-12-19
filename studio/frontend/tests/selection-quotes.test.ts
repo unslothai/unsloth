@@ -75,10 +75,8 @@ test("Read aloud speaks the selection once, and never a stale one", async () => 
 
 test("a triple-click boundary may not pull in later messages; reopening drops a stale draft", () => {
   const layer = readSrc("components/assistant-ui/selection-quote-layer.tsx");
-  assert.match(
-    layer,
-    /range\.setEnd\(reply, reply\.childNodes\.length\);\s*\/\/[^\n]*\n\s*if \(range\.toString\(\)\.trim\(\) !== selected\.toString\(\)\.trim\(\)\) \{\s*return null;/,
-  );
+  // The selection's last text node must sit in the same reply as its first.
+  assert.match(layer, /!reply\.contains\(last\)/);
   assert.match(
     layer,
     /typed\.session === session \? typed\.text : \(editing\?\.comment \?\? ""\)/,
@@ -100,5 +98,17 @@ test("parked sends stage quotes; focus leaving the comment form saves it", () =>
   assert.match(
     readSrc("components/assistant-ui/selection-quote-layer.tsx"),
     /addEventListener\("focusin", onFocusIn, true\)/,
+  );
+});
+
+test("a whole-paragraph selection is read from its text, not from the next block's button", () => {
+  const layer = readSrc("components/assistant-ui/selection-quote-layer.tsx");
+  assert.match(
+    layer,
+    /selectedTextNodes\(selected\)\.filter\(\s*\(text\) => !text\.parentElement\?\.closest\(EDITABLE_SELECTOR\),?\s*\)/,
+  );
+  assert.match(
+    layer,
+    /!\(text === range\.endContainer && range\.endOffset === 0\)/,
   );
 });

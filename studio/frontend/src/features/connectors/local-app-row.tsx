@@ -61,7 +61,7 @@ export function LocalAppRow({ id, name, logo, enabled, busy, onEnabledChange, on
           aria-label={settingsLabel ? `${settingsLabel} · ${name}` : name}
           onClick={onSettings}
         >
-          <HugeiconsIcon icon={Settings01Icon} className="size-[18px]" />
+          <HugeiconsIcon icon={Settings01Icon} className="size-4.5" />
         </Button>
       ) : (
         <span aria-hidden={true} className="size-9 shrink-0" />
