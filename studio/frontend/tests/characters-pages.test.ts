@@ -190,3 +190,9 @@ test("a sort chosen in Settings reaches the mounted library", () => {
   assert.deepEqual(seen, ["name"]);
   assert.match(read("features/characters/components/characters-library.tsx"), /useEffect\(\(\) => subscribeSort\(setSort\), \[\]\);/);
 });
+
+test("the editor's back button and title stay pinned while the form scrolls, above the sticky portrait", () => {
+  const page = read("features/characters/pages/character-editor-page.tsx");
+  assert.match(page, /data-stuck=\{headerStuck \|\| undefined\}\s*className="library-header-row sticky top-0 z-20 /);
+  assert.match(page, /<aside className="flex flex-col gap-5 md:sticky md:top-\[calc\(5\.25rem\*var\(--ui-space-scale,1\)\)\] md:self-start">/);
+});
