@@ -2130,7 +2130,14 @@ def culprit(result: dict, turns: int, mode: str, area: str) -> list[str]:
                 page = Page(browser, base, turns, result["modes"][mode], [])
                 try:
                     run = with_deps([area])
-                    shipped = min(page.sweep(run)[area]["cpu_ms"] for _ in range(2))
+
+                    def cpu() -> float:
+                        cell = page.sweep(run)[area]
+                        if "cpu_ms" not in cell:
+                            raise RuntimeError(f"{area} did not run again: {cell.get('status')}")
+                        return cell["cpu_ms"]
+
+                    shipped = min(cpu() for _ in range(2))
                     out.append(
                         f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
                     )
@@ -2138,7 +2145,7 @@ def culprit(result: dict, turns: int, mode: str, area: str) -> list[str]:
                     for prop, css in OFF.items():
                         page.page.evaluate(OVERRIDE, css)
                         page.page.wait_for_timeout(300)
-                        ms = min(page.sweep(run)[area]["cpu_ms"] for _ in range(2))
+                        ms = min(cpu() for _ in range(2))
                         page.page.evaluate(OVERRIDE, "")
                         out.append(
                             f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
