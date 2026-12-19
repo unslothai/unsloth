@@ -677,14 +677,31 @@ class TestAlwaysAllowFromAnApproval:
     def test_adding_a_trusted_folder_again_changes_nothing(self, scratch, store):
         tools_dir = scratch / "tools"
         tools_dir.mkdir()
+        (tools_dir / "run.sh").write_text("echo hi\n")
         trusted.add_trusted_tool_folder_for(str(tools_dir))
-        _, folders = trusted.add_trusted_tool_folder_for(str(tools_dir / "missing.txt"))
+        _, folders = trusted.add_trusted_tool_folder_for(str(tools_dir / "run.sh"))
         assert folders == [os.path.realpath(tools_dir)]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason = "Windows drops a trailing space from names")
+    def test_a_folder_named_with_a_trailing_space_is_trusted_as_named(self, scratch, store):
+        named = scratch / "reports "
+        named.mkdir()
+        (scratch / "reports").mkdir()
+        folder, _ = trusted.add_trusted_tool_folder_for(str(named))
+        assert folder == os.path.realpath(named)
+
+    def test_a_missing_path_never_falls_back_to_its_parent(self, scratch, store):
+        with pytest.raises(ValueError, match = "does not exist"):
+            trusted.add_trusted_tool_folder_for(str(scratch / "gone" / "notes.txt"))
+        with pytest.raises(ValueError, match = "does not exist"):
+            trusted.add_trusted_tool_folder_for(str(scratch) + "/reports ")
+        assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
 
     def test_a_folder_holding_a_credential_is_refused(self, scratch, store):
         secret = scratch / "secret"
         secret.mkdir()
         (secret / ".env").write_text("TOKEN=x\n")
+        (secret / "notes.txt").write_text("hi\n")
         with pytest.raises(ValueError, match = "cannot be trusted"):
             trusted.add_trusted_tool_folder_for(str(secret / "notes.txt"))
         assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
