@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import re
+import threading
 
 from core.inference import mcp_provider_auth as auth
 from core.inference.mcp_connectors import DISCORD_URL, DROPBOX_URL, TELEGRAM_URL
+from utils.account_context import current_account_id
 
 _DOWNLOAD = "https://content.dropboxapi.com/2/files/download"
 _MAX_BYTES = 8 * 1024 * 1024
@@ -167,6 +170,13 @@ class _Discord(_Bot):
         }
 
 
+# Tool calls can run on different event loops. Overlapping getUpdates calls
+# for the same bot can return only the first message to one of the readers.
+_telegram_polls: dict[tuple[str, str], concurrent.futures.Future] = {}
+_telegram_polls_lock = threading.Lock()
+_RETRY_POLL = object()
+
+
 class _Telegram(_Bot):
     name = "Telegram"
 
@@ -208,11 +218,38 @@ class _Telegram(_Bot):
         self.webhook = bool((await self.request("getWebhookInfo")).get("url"))
         return f"@{bot['username']}" if bot.get("username") else None
 
+    async def _updates(self):
+        key = (current_account_id(), self.base)
+        while True:
+            with _telegram_polls_lock:
+                poll = _telegram_polls.get(key)
+                if poll is None:
+                    poll = _telegram_polls[key] = concurrent.futures.Future()
+                    break
+            # A waiting chat may stop without cancelling the shared request.
+            updates = await asyncio.shield(asyncio.wrap_future(poll))
+            if updates is not _RETRY_POLL:
+                return updates
+        try:
+            updates = await self.request("getUpdates", limit = 100)
+            poll.set_result(updates)
+            return updates
+        except asyncio.CancelledError:
+            # The requesting chat stopped. Remaining readers elect a new caller.
+            poll.set_result(_RETRY_POLL)
+            raise
+        except BaseException as exc:
+            poll.set_exception(exc)
+            raise
+        finally:
+            with _telegram_polls_lock:
+                del _telegram_polls[key]
+
     async def messages(self):
         """Recent messages, newest first. No offset: any offset confirms, so Telegram would delete
         earlier updates, while without one it returns only the oldest 100 still waiting. No
         allowed_updates either: Telegram keeps it as the bot's subscription for later calls."""
-        updates = await self.request("getUpdates", limit = 100)
+        updates = await self._updates()
         self.queue_full = len(updates) >= 100
         found = [u.get("message") or u.get("channel_post") for u in updates]
         return [
@@ -393,6 +430,8 @@ def _telegram_tools(api, read, write):
             [
                 {
                     **_pick(m, "message_id date"),
+                    # Non-forum replies carry a reply-thread id that sendMessage may reject.
+                    **(_pick(m, "message_thread_id") if m.get("is_topic_message") else {}),
                     "chat": chat(m["chat"]),
                     "from": (m.get("from") or {}).get("username")
                     or (m.get("from") or {}).get("first_name"),
@@ -403,13 +442,22 @@ def _telegram_tools(api, read, write):
         )
 
     @write
-    async def send_message(chat_id: str, text: str):
-        """Send a Telegram message as this bot to a chat that has already messaged it or a group it is in."""
+    async def send_message(
+        chat_id: str,
+        text: str,
+        message_thread_id: int | None = None,
+    ):
+        """Send to a Telegram chat. For forum topics pass message_thread_id from read_messages."""
         text = text.strip()
         if not text or len(text) > 4096:
             raise ValueError("A Telegram message needs 1 to 4096 characters.")
-        sent = await api.request("sendMessage", chat_id = _telegram_chat(chat_id), text = text)
-        return {"sent": True, **_pick(sent, "message_id date")}
+        topic = {}
+        if message_thread_id is not None:
+            if message_thread_id <= 0:
+                raise ValueError("Use a positive Telegram topic ID.")
+            topic["message_thread_id"] = message_thread_id
+        sent = await api.request("sendMessage", chat_id = _telegram_chat(chat_id), text = text, **topic)
+        return {"sent": True, **_pick(sent, "message_id date message_thread_id")}
 
 
 def fit_page(tool_name, arguments, result, fallback, fit):

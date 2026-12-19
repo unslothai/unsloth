@@ -1904,6 +1904,81 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
 
 
+@pytest.mark.parametrize("cancel_first", [False, True])
+def test_telegram_cancelling_one_reader_keeps_the_other_polling(monkeypatch, cancel_first):
+    from core.inference.mcp_providers import _Telegram
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN
+
+    async def read():
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = 0
+
+        async def request(self, method, **params):
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return [{"message": {"chat": {"id": 77}, "message_thread_id": 123}}]
+
+        monkeypatch.setattr(_Telegram, "request", request)
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN}
+        first = asyncio.create_task(_Telegram(headers).messages())
+        await started.wait()
+        second = asyncio.create_task(_Telegram(headers).messages())
+        await asyncio.sleep(0)
+        assert calls == 1
+        cancelled, remaining = (first, second) if cancel_first else (second, first)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        release.set()
+        messages = await asyncio.wait_for(remaining, 5)
+        assert messages[0]["message_thread_id"] == 123
+        assert calls == (2 if cancel_first else 1)
+
+    asyncio.run(read())
+
+
+def test_telegram_forum_topic_round_trip(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN, http
+
+    server = _add(
+        display_name = "Telegram",
+        url = mcp_connectors.TELEGRAM_URL,
+        connector_id = "telegram",
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN},
+    ).id
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path.endswith("/getUpdates"):
+            updates = [
+                {
+                    "message": {
+                        "message_id": i,
+                        "chat": {"id": -1234, "type": "supergroup"},
+                        "message_thread_id": topic,
+                        "is_topic_message": True,
+                        "text": "Status?",
+                    }
+                }
+                for i, topic in enumerate((777, 999), 1)
+            ]
+            plain = {"message_id": 3, "chat": {"id": -55, "type": "supergroup"}}
+            updates.append({"message": {**plain, "message_thread_id": 2, "text": "Re"}})
+            return http.Response(200, json = {"ok": True, "result": updates})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+    messages = json.loads(_chat(server, "read_messages"))
+    assert [row.get("message_thread_id") for row in messages] == [None, 999, 777]
+    reply = {"chat_id": "-1234", "text": "Ready", "message_thread_id": 777}
+    assert json.loads(_chat(server, "send_message", **reply))["sent"]
+    assert "positive" in _chat(server, "send_message", **{**reply, "message_thread_id": 0})
+    assert provider_api.telegram_sent == [reply]
+
+
 def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_token(
     provider_api, caplog
 ):
