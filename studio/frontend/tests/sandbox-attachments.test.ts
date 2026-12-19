@@ -226,7 +226,7 @@ test("image sandbox notes suggest viewing crops only when the turn can view imag
     );
     assert.deepEqual(sandboxAttachments, [{ sha256: SHA, name: "chart.png" }]);
     assert.equal(messages[0]!.attachments[1], mcpOnly);
-    return (messages[0]!.attachments[0] as { content: Part[] }).content[0]!.text;
+    return (messages[0]!.attachments[0] as unknown as { content: Part[] }).content[0]!.text;
   };
   assert.match(note(true), /PIL\.Image\.open\(path\).*crop it and view the crops\]$/);
   assert.doesNotMatch(note(false), /crop it and view the crops/);
