@@ -1014,3 +1014,24 @@ def test_every_allowed_ambient_animation_still_exists():
     )
     for name, why in am.AMBIENT_ALLOWED.items():
         assert why and f"@keyframes {name} " in css, name
+
+
+# Staging reading at head 894c6c3 on main fd27497: idle read 35 ms in the default look (123 ms the run before), the
+# holiday palettes 257-288 ms (their snow and embers run by design), solid+dark 214 ms.
+@pytest.mark.parametrize(
+    "mode_ms, fails", [(214, False), (288, False), (35 + 150, False), (450, True), (900, True)]
+)
+def test_idle_ratio_starts_at_its_base_floor(mode_ms, fails, monkeypatch):
+    monkeypatch.setattr(am, "MAX_RATIO", 4.0)
+    monkeypatch.setattr(am, "CPU_FLOOR_MS", 150.0)
+    pages = {
+        (am.SHORT, "default"): _page({"idle": {"elements": 10, "cpu_ms": 35}}),
+        (am.SHORT, "frosted"): _page({"idle": {"elements": 10, "cpu_ms": mode_ms}}),
+    }
+    result = {**_result(pages), "areas": ["idle"]}
+    [row] = [
+        v
+        for v in am.judge(result, known = "")
+        if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
+    ]
+    assert row["fail"] is fails

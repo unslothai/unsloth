@@ -90,6 +90,9 @@ CPU_LENGTH = {"stream": float(os.environ.get("LONG_THREAD_AREAS_STREAM_LENGTH_RA
 CPU_FLOOR_MS = float(os.environ.get("LONG_THREAD_AREAS_CPU_FLOOR_MS", "150"))
 # Ratios are taken over at least this many ms of the base's CPU: a 20 ms click is not a fair yardstick.
 CPU_BASE_FLOOR_MS = float(os.environ.get("LONG_THREAD_AREAS_CPU_BASE_FLOOR_MS", "50"))
+# Idle reads 35-123 ms in the default look on one runner (load settling), so its ratios start at 100 ms;
+# an endless CSS animation there fails the ambient check whatever it costs.
+AREA_BASE_FLOOR_MS = {"idle": float(os.environ.get("LONG_THREAD_AREAS_IDLE_BASE_FLOOR_MS", "100"))}
 RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
 # At most this many mode pages are measured again (each loads only its failing areas).
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
@@ -1976,7 +1979,7 @@ def judge(result: dict, known: str | None = None) -> list[dict]:
                 continue
             limit = limits.get((mode, area), limits.get((mode, "*"), MAX_RATIO))
             mc, bc = cheapest(cell, "cpu_ms"), cheapest(bcell, "cpu_ms")
-            ratio = mc / max(bc, CPU_BASE_FLOOR_MS)
+            ratio = mc / max(bc, AREA_BASE_FLOOR_MS.get(area, CPU_BASE_FLOOR_MS))
             out.append(
                 {
                     "kind": "appearance",
