@@ -276,12 +276,12 @@ export function ChatMenuOrderList({
     <PlusMenuKeyHints />
     <div
       data-testid="chat-menu-order"
-      className="flex flex-col rounded-lg border border-border/70 p-2.5"
+      className="flex flex-col rounded-[28px] border border-border/70 p-2.5"
     >
       <button
         type="button"
         onClick={addHeading}
-        className="mb-1 flex h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground text-ui-13 transition-colors hover:bg-muted hover:text-foreground"
+        className="mb-1 flex h-9 items-center gap-2.5 rounded-full px-3 text-muted-foreground text-ui-13 transition-colors hover:bg-muted hover:text-foreground"
       >
         <HugeiconsIcon
           icon={PlusSignIcon}
@@ -341,7 +341,7 @@ function PlusMenuKeyHints() {
     { keys: ["Esc"], label: t(`${K}.close`) },
   ];
   return (
-    <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/70 p-3">
+    <div className="mb-3 flex flex-col gap-3.5 rounded-[28px] border border-border/70 px-5 py-4">
       <span className="text-ui-13 leading-none font-medium text-foreground">{t(`${K}.title`)}</span>
       <ul className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-ui-13 text-muted-foreground">
         {hints.map(({ keys, label }) => (
