@@ -6196,6 +6196,22 @@ def _llama_lib_has_nemochonk_mtp_fix(binary: Optional[str]) -> bool:
 _SLOW_AUTO_MTP_ARCHS = frozenset({"nemochonk"})
 
 
+# Logged by builds carrying the NemoChonk recurrent replay (in-place draft rollback); there MTP beats no MTP
+# (RTX 5090 chat 162.9 vs 139.1, d16k 181.4 vs 130.8 tok/s), so Auto keeps it.
+_NEMOCHONK_MTP_ROLLBACK_RE = re.compile(rb"NemoChonk GDP layers roll back rejected drafts in place")
+
+
+def _llama_lib_has_nemochonk_rollback(binary: Optional[str]) -> bool:
+    if not binary:
+        return False
+    try:
+        return _lib_dir_matches(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _NEMOCHONK_MTP_ROLLBACK_RE
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _slow_arch_mtp_auto_enabled() -> bool:
     return os.environ.get("UNSLOTH_NEMOCHONK_AUTO_MTP", "0").strip().lower() in (
         "1",
@@ -16926,11 +16942,17 @@ class LlamaCppBackend:
             cls._build_number_cache[cache_key] = build
         return build
 
-    def _auto_mtp_slower_than_ngram(self) -> bool:
-        return (
-            getattr(self, "_architecture", None) in _SLOW_AUTO_MTP_ARCHS
-            and not _slow_arch_mtp_auto_enabled()
-        )
+    def _auto_mtp_slower_than_ngram(self, binary: Optional[str] = None) -> bool:
+        if getattr(self, "_architecture", None) not in _SLOW_AUTO_MTP_ARCHS:
+            return False
+        if _slow_arch_mtp_auto_enabled():
+            return False
+        try:
+            binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("NemoChonk rollback probe failed: %s", exc)
+            return True
+        return not _llama_lib_has_nemochonk_rollback(binary)
 
     def _auto_mtp_crashes_prebuilt(self, binary: Optional[str] = None) -> bool:
         if getattr(self, "_architecture", None) != "nemochonk":
@@ -37352,10 +37374,9 @@ class LlamaCppBackend:
                         )
                     )
                     if _auto_studio_mtp and _mtp_effective == "auto":
-                        _auto_studio_mtp = (
-                            not self._auto_mtp_crashes_prebuilt(binary)
-                            and not self._auto_mtp_slower_than_ngram()
-                        )
+                        _auto_studio_mtp = not self._auto_mtp_crashes_prebuilt(
+                            binary
+                        ) and not self._auto_mtp_slower_than_ngram(binary)
                     _mtp_will_engage = bool(
                         _user_mtp_via_extras or _user_draft_via_extras or _auto_studio_mtp
                     )
@@ -51697,7 +51718,7 @@ class LlamaCppBackend:
             _emit_mtp(chain_ngram = chain_ngram)
             return flags
 
-        if is_mtp_model and self._auto_mtp_slower_than_ngram():
+        if is_mtp_model and self._auto_mtp_slower_than_ngram(binary):
             # Forced mtp still engages above; the generic "slower than standard decoding" copy fits.
             self._spec_fallback_reason = "mla_mtp_disabled"
             logger.info(
