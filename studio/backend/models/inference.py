@@ -4952,7 +4952,7 @@ _ANTHROPIC_EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high"
 
 class AnthropicMessagesRequest(BaseModel):
     model: str = "default"
-    max_tokens: Optional[int] = None
+    max_tokens: Optional[int] = Field(None, ge = 1)
     messages: list[AnthropicMessage]
     system: Optional[Union[str, list]] = None
     tools: Optional[list[AnthropicTool]] = None
