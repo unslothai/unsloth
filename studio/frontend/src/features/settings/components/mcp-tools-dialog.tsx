@@ -15,6 +15,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
 import { FolderExportIcon } from "@/lib/folder-icons";
 import {
@@ -24,7 +25,6 @@ import {
   Settings01Icon,
   TestTubeOutlineIcon,
 } from "@/lib/hugeicons-derived";
-import { StopIcon } from "@/lib/media-control-icons";
 import { MicIcon } from "@/lib/mic-icon";
 import { PlayIcon } from "@/lib/play-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -43,6 +43,7 @@ import {
   McpServerIcon,
   RemoveCircleIcon,
   SpeechToTextIcon,
+  StopCircleIcon,
   Task01Icon,
   TaskDone01Icon,
 } from "@hugeicons/core-free-icons";
@@ -86,7 +87,7 @@ const TOOL_ICONS: Readonly<Record<string, ToolIcon>> = {
   export_model: FolderExportIcon,
   list_media: LibrariesIcon,
   voices: MicIcon,
-  cancel: StopIcon,
+  cancel: StopCircleIcon,
 };
 
 function ToolGlyph({ name }: { name: string }): ReactElement {
@@ -99,59 +100,72 @@ function ToolGlyph({ name }: { name: string }): ReactElement {
   return <Icon strokeWidth={1.75} />;
 }
 
-/** One row for many tools: the whole row is the button, and its right side says what a click does. */
-function GroupToggle({
+function namesToFlip(tools: readonly McpToolSetting[], on: boolean): string[] {
+  return tools.filter((tool) => tool.enabled !== on).map((tool) => tool.name);
+}
+
+/** The master switch, styled as a settings row: on only while every tool is on. */
+function AllToolsRow({
+  tools,
+  onSet,
+}: {
+  tools: readonly McpToolSetting[];
+  onSet: (names: readonly string[], on: boolean) => void;
+}): ReactElement {
+  const t = useT();
+  const on = tools.filter((tool) => tool.enabled).length;
+  const label = t("settings.mcp.tools.allTools");
+  return (
+    <div className="flex items-center justify-between gap-4 border-b border-border/60 pb-4">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-sm font-medium text-foreground">{label}</span>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {t("settings.mcp.tools.count", { on, total: tools.length })}
+        </span>
+      </div>
+      <Switch
+        checked={on === tools.length}
+        onCheckedChange={(next) => onSet(namesToFlip(tools, next), next)}
+        aria-label={label}
+      />
+    </div>
+  );
+}
+
+function GroupHeader({
   tools,
   label,
-  prominent = false,
   onSet,
 }: {
   tools: readonly McpToolSetting[];
   label: string;
-  prominent?: boolean;
   onSet: (names: readonly string[], on: boolean) => void;
 }): ReactElement {
   const t = useT();
   const on = tools.filter((tool) => tool.enabled).length;
   const allOn = on === tools.length;
   return (
-    <button
-      type="button"
-      // Some or none on turns every tool on; only an all-on group turns off.
-      onClick={() =>
-        onSet(
-          tools
-            .filter((tool) => tool.enabled === allOn)
-            .map((tool) => tool.name),
-          !allOn,
-        )
-      }
-      className={cn(
-        "group/toggle flex shrink-0 cursor-pointer items-center gap-2 rounded-full ps-3.5 pe-2.5 text-start outline-none transition-colors duration-150 focus-visible:ring-3 focus-visible:ring-ring/40 motion-reduce:transition-none",
-        prominent
-          ? "min-h-11 gap-2.5 bg-wash-4 ps-5 pe-5 hover:bg-wash-6"
-          : "min-h-8 hover:bg-wash-4",
-      )}
-    >
-      <span
-        className={cn(
-          "text-ui-14 text-foreground",
-          prominent ? "font-medium" : "font-semibold",
-        )}
-      >
+    <div className="flex items-center justify-between gap-3">
+      <h3 className="flex min-w-0 items-baseline gap-2 font-heading text-sm font-semibold text-foreground">
         {label}
-      </span>
-      <span className="text-ui-12 tabular-nums text-muted-foreground">
-        {t("settings.mcp.tools.count", { on, total: tools.length })}
-      </span>
-      <span className="ms-auto text-ui-13 text-muted-foreground transition-colors duration-150 group-hover/toggle:text-foreground motion-reduce:transition-none">
+        <span className="text-xs font-normal tabular-nums text-muted-foreground">
+          {t("settings.mcp.tools.count", { on, total: tools.length })}
+        </span>
+      </h3>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="-me-2.5 h-7 shrink-0 rounded-full px-2.5 text-ui-13 text-muted-foreground hover:text-foreground"
+        // Some or none on turns every tool on; only an all-on group turns off.
+        onClick={() => onSet(namesToFlip(tools, !allOn), !allOn)}
+      >
         {t(
           allOn
             ? "settings.mcp.tools.selectNone"
             : "settings.mcp.tools.selectAll",
         )}
-      </span>
-    </button>
+      </Button>
+    </div>
   );
 }
 
@@ -293,22 +307,17 @@ export function McpToolsDialog({
         <div
           ref={listRef}
           data-testid="mcp-tools"
-          className="@container -mx-7 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto scroll-rounded px-7"
+          className="@container -mx-7 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto scroll-rounded px-7"
         >
-          <GroupToggle
-            tools={tools}
-            label={t("settings.mcp.tools.allTools")}
-            prominent={true}
-            onSet={setEnabled}
-          />
+          <AllToolsRow tools={tools} onSet={setEnabled} />
           {groups.map((group) => (
               <section
                 key={group.id}
                 data-mcp-tool-group={group.id}
                 aria-label={t(group.labelKey)}
-                className="flex flex-col gap-1.5"
+                className="flex flex-col gap-2"
               >
-                <GroupToggle
+                <GroupHeader
                   tools={group.tools}
                   label={t(group.labelKey)}
                   onSet={setEnabled}
@@ -325,7 +334,7 @@ export function McpToolsDialog({
               </section>
           ))}
           {footnote ? (
-            <p className="px-3.5 text-xs leading-snug text-muted-foreground">
+            <p className="text-xs leading-snug text-muted-foreground">
               {footnote}
             </p>
           ) : null}
