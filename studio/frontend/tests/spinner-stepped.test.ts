@@ -22,7 +22,6 @@ test("spinners turn in steps instead of drawing at the display refresh rate (#24
 	const stepped = spinRules.filter((r) => r.selector === STEPPED);
 	assert.equal(stepped.length, 1, "missing the stepped .animate-spin rule");
 	assert.match(stepped[0].body, /animation-timing-function: steps\(30, end\) !important;/);
-	// Only an !important timing function or animation shorthand could undo the steps.
 	for (const r of spinRules) {
 		if (r.selector === STEPPED) continue;
 		assert.doesNotMatch(
