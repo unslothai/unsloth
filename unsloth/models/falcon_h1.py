@@ -45,8 +45,9 @@ try:
         FalconH1RMSNorm,
         FalconHybridMambaAttentionDynamicCache,
     )
-except:
+except ImportError:
     from transformers import __version__ as transformers_version
+
     transformers_version = Version(transformers_version)
     if not transformers_version >= Version("4.53.0"):  # TODO: Update when transformers is updated
         raise ImportError(
@@ -55,6 +56,7 @@ except:
             f'Try `pip install --upgrade "transformers>=4.53.0"`\n'
             f"to obtain the latest transformers build, then restart this session."
         )
+    raise
 from unsloth.models._attn_mask_compat import (
     _prepare_4d_causal_attention_mask_for_sdpa,
 )

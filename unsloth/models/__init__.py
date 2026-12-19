@@ -23,9 +23,16 @@ from .diffusion_trainer import *
 
 try:
     from .falcon_h1 import FastFalconH1Model
-except:
-    # falcon_h1 absent before transformers 4.53.0; skip
-    pass
+except ImportError as _falcon_h1_error:
+    # falcon_h1 absent before transformers 4.53.0; keep the upgrade hint for callers
+    class FastFalconH1Model:
+        _error = str(_falcon_h1_error)
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            raise ImportError(cls._error)
+
+
 from .dpo import PatchDPOTrainer, PatchKTOTrainer
 from .speculative import get_mtp_head
 
