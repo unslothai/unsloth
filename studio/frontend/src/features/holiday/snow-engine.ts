@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { onHolidayFrame } from "./frame-clock.ts";
+import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
 
 export type SnowOptions = {
   color: string;
@@ -17,7 +17,6 @@ export type Snow = {
   readonly renderer: "webgl" | "2d";
 };
 
-const FPS = 30;
 const MAX_DPR = 1.5;
 const DENSITY = 1 / 10000;
 const BAND_DENSITY = 1 / 12000;
@@ -322,7 +321,6 @@ function loop(
   let stop: (() => void) | null = null;
   let last = 0;
   const start = performance.now() - Math.random() * 60_000;
-  const frameMs = 1000 / FPS;
 
   const paint = (now: number) => {
     last = now;
@@ -336,7 +334,7 @@ function loop(
       stop = null;
       return;
     }
-    if (now - last >= frameMs - 1) {
+    if (now - last >= holidayFrameMs() - 1) {
       paint(now);
     }
   };

@@ -293,7 +293,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		logoPath: "/hub/profile/logo/mistral.svg",
 		treatment: "original",
 		background: "white",
-		prefixes: ["Mistral-", "Mixtral-", "Codestral-", "Pixtral-", "Devstral-", "Ministral-", "Voxtral-", "Magistral-"],
+		prefixes: ["Mistral-", "Mixtral-", "Codestral-", "Pixtral-", "Devstral-", "Ministral-", "Voxtral-", "Magistral-", "NemoChonk-"],
 		owners: ["mistralai"],
 	},
 

@@ -8,7 +8,7 @@ import {
   prepareCharacterRun,
   resolveCharacterTurn,
 } from "@/features/characters/chat-runtime";
-import { speakerModelRun } from "@/features/characters/speaker-model-run";
+import { restoreDisplacedChatModel, speakerModelRun } from "@/features/characters/speaker-model-run";
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
 import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
@@ -5722,6 +5722,12 @@ export function createOpenAIStreamAdapter(
         speakerModelMeta = speaking.meta;
         speakerChatModel = speaking.chatModel;
         speakerServedModel = speaking.served;
+      } else if (!options.pairId) {
+        await restoreDisplacedChatModel(
+          runtime.params.checkpoint,
+          isExternalModelId(runtime.params.checkpoint) ? null : (runtime.activeGgufVariant ?? null),
+          abortSignal,
+        );
       }
       const { params } = runtime;
       if (
@@ -6466,6 +6472,7 @@ export function createOpenAIStreamAdapter(
                 generationRun?.lastEventSeq ?? Number.POSITIVE_INFINITY,
               ),
               generationLocallyInterrupted: generationStalled,
+              ...(generationRun?.finishReason === "interrupted" ? { generationInterrupted: true } : {}),
               serverManaged: true,
               parseThinkTags: parseThink,
             }

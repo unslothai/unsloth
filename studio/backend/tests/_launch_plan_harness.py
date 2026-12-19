@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -43,9 +44,12 @@ CUDA_CARDS = {
     10: ("NVIDIA GeForce RTX 3080", "8.6"),
     12: ("NVIDIA GeForce RTX 3060", "8.6"),
     16: ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
+    23: ("NVIDIA L4", "8.9"),
     24: ("NVIDIA GeForce RTX 4090", "8.9"),
     32: ("NVIDIA GeForce RTX 5090", "12.0"),
     40: ("NVIDIA A100-PCIE-40GB", "8.0"),
+    48: ("NVIDIA RTX 6000 Ada Generation", "8.9"),
+    96: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0"),
 }
 AMD_CARDS = {
     6: "AMD Radeon RX 5600 XT",
@@ -87,6 +91,10 @@ PROFILES = {
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
+    # Build with draft / target compute sharing, layer-major groups and the #703 allocator check.
+    "hip_auto_lib": {"hip_auto_lib": True},
+    "hip_auto_lib_off": {"hip_auto_lib": True, "env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}},
+    "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -146,6 +154,35 @@ PROFILES = {
     "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
     "no_old": {"hide": ("dspark-Inkling-2-Mini-Q8_0_Old.gguf",)},
     "rx7900xt": {"card": "AMD Radeon RX 7900 XT"},
+    # The b13171-mix-8dc11a8 prebuilt, whose NemoChonk MTP crashes, so Auto launches without a drafter.
+    "r14": {"prebuilt": True, "release_tag": "b13171-mix-8dc11a8"},
+    # A later b13171 fork prebuilt (r14.1) carrying unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
+    "r141": {"prebuilt": True, "release_tag": "b13171-mix-38eddb3"},
+    # UNSLOTH_MMPROJ_DRAFTER_FLOOR: the projector priced at the Auto drafter's context floor (Muse Glimmer
+    # default: the Q8_0 projector on the GPU); "0" is the stock plan, no Q8_0 file or a user --mmproj too.
+    "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
+    "mmfloor_q8": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "q8"}},
+    "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
+    "mmfloor_noq8": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",)},
+    "mmfloor_user": {"extra_args": ("--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf")},
+    "x4_used512_mmoff": {
+        "width": 4,
+        "prebuilt": True,
+        "vram_used_mib": 512,
+        "env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"},
+    },
+    "i24171": {
+        "card": "Intel(R) Arc(TM) Pro B70 Graphics",
+        "ctx": 180224,
+        "kv": "f16",
+        "n_parallel": 2,
+        "multi_seq_dense_lib": True,
+        "free_mib": 28200,
+    },
+}
+PROFILES["i24171_off"] = {
+    **PROFILES["i24171"],
+    "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
 }
 
 # --help blocks a profile's build adds to the fixture help text.
@@ -160,8 +197,13 @@ HELP_EXTRA = {
 
 
 def _ram_avail_gb(ram_gb):
-    # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 / 128 GB host.
-    return {16: 11.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
+    # RAM Studio sees as available with a desktop session running.
+    return {16: 11.5, 24: 19.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
+
+
+def cell_avail_gb(cell):
+    avail = cell.get("avail_gb")
+    return _ram_avail_gb(cell["ram_gb"]) if avail is None else avail
 
 
 def cells(full = None):
@@ -176,13 +218,16 @@ def cells(full = None):
         gen,
         ram,
         profile = "auto",
+        avail = None,
     ):
-        cid = f"{group}|{model}|v{vram:02d}|g{gen}|r{ram:02d}|{profile}"
-        out.append(
-            dict(
-                id = cid, group = group, model = model, vram_gb = vram, gen = gen, ram_gb = ram, profile = profile
-            )
+        label = profile if avail is None else f"avail{avail:02d}"
+        cid = f"{group}|{model}|v{vram:02d}|g{gen}|r{ram:02d}|{label}"
+        cell = dict(
+            id = cid, group = group, model = model, vram_gb = vram, gen = gen, ram_gb = ram, profile = profile
         )
+        if avail is not None:
+            cell["avail_gb"] = avail
+        out.append(cell)
 
     for model in MODELS:
         for group in GROUPS:
@@ -275,6 +320,13 @@ def cells(full = None):
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 24, 4, 32, "lmr")
     for vram in (12, 16):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", vram, 4, 32, "lmr")
+    for vram in (12, 16, 24):
+        for ram in (32, 64):
+            add("rocm-linux", "gemma4_26b_a4b_q4kxl", vram, 4, ram, "hip_auto_lib")
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_off")
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_txt")
+    for group in ("rocm-win", "vulkan-linux", "cuda-linux"):
+        add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib")
     ink_ds = "inkling2_mini_q4kxl_dspark"
     for ram in (32, 64):
         add("rocm-linux", ink_ds, 24, 4, ram)
@@ -284,6 +336,39 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
+    for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
+        for group in ("cuda-linux", "cuda-win"):
+            for vram in (8, 12, 16, 24, 32, 48, 96):
+                for ram in (32, 64, 128) if vram == 24 else (64,):
+                    add(group, model, vram, 4, ram)
+    for vram in (12, 16, 24):
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r14")
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r141")
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (24, 32):
+            for profile in ("mmfloor", "mmfloor_q8", "mmfloor_off", "mmfloor_noq8", "mmfloor_user"):
+                add(group, "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
+    # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
+    for group in ("cuda-linux", "cuda-win"):
+        for profile in ("x4_used512", "x4_used512_mmoff"):
+            add(group, ink_ds, 24, 4, 64, profile)
+    # Gemma-4 on a 23 GB card: the stock plan keeps its MTP drafter by dropping to one slot, so the
+    # projector stays on the GPU.
+    for profile in ("x4_used512", "x4_used512_mmoff"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
+    for profile in ("i24171", "i24171_off"):
+        add("vulkan-linux", "inkling2_mini_q4kxl", 32, 4, 64, profile)
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (16, 24):
+            add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
+    # Low-RAM MoE cache sweep (#23584, #24548): host RAM is 5 GiB above the available figure.
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win"):
+        for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "gemma4_26b_a4b_q4kxl"):
+            for vram in (12, 16, 24):
+                for avail in range(13, 31):
+                    add(group, model, vram, 4, avail + 5, avail = avail)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -527,6 +612,9 @@ def _scrub_env():
 def run_group(group, group_cells, models_dir, workdir, jobs):
     vendor, osname = group.split("-")
     server, smidir = make_tools(os.path.join(workdir, "tools"), vendor)
+    global _TOOL_ROOT
+    _TOOL_ROOT = os.path.realpath(os.path.join(workdir, "tools"))
+    shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
     home = os.path.join(workdir, "home")
     os.makedirs(home, exist_ok = True)
     _scrub_env()
@@ -589,6 +677,18 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     for rel in load_manifest()["files"]:
         audio_cpp_models.read_local_header(os.path.join(models_dir, rel))
         gguf_metadata.read_gguf_general_metadata(os.path.join(models_dir, rel))
+    if group_cells:
+        # Every cell re-reads its model's GGUF metadata; fill the token-walk and template memos once here.
+        logged = dict(L._GGUF_METADATA_LOGGED)
+        probe = B(manages_processes = False)
+        for rel in load_manifest()["files"]:
+            if rel.endswith(".gguf"):
+                try:
+                    probe._read_gguf_metadata(os.path.join(models_dir, rel))
+                except Exception:  # noqa: BLE001
+                    pass
+        L._GGUF_METADATA_LOGGED.clear()
+        L._GGUF_METADATA_LOGGED.update(logged)
     if osname == "win":
         sys.platform = "win32"
 
@@ -699,6 +799,51 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     return results
 
 
+def _fake_tool_run(real_run, args, pa, kw):
+    """subprocess.run for the fake tools, replayed per chunk: their output is a pure function of argv,
+    kwargs and env, and each python -IS start costs more than the rest of a probe."""
+    import hashlib
+    import pickle
+    import subprocess as sp
+
+    env = kw.get("env")
+    env = os.environ if env is None else env
+    key = None
+    if isinstance(args, (list, tuple)) and args and not pa:
+        exe = str(args[0])
+        if os.sep not in exe:
+            # The exec-time PATH lookup by hand: shutil.which follows the spoofed sys.platform.
+            dirs = str(env.get("PATH") or "").split(os.pathsep)
+            hits = [os.path.join(d, exe) for d in dirs if d]
+            exe = next((p for p in hits if os.path.isfile(p) and os.access(p, os.X_OK)), "")
+        exe = os.path.realpath(exe) if exe else ""
+        rest = {k: v for k, v in kw.items() if k != "env"}
+        if exe.startswith(_TOOL_ROOT + os.sep) and all(
+            v is None or isinstance(v, (str, bytes, int, float, bool)) for v in rest.values()
+        ):
+            key = repr((exe, [str(a) for a in args], sorted(rest.items()), sorted(env.items())))
+    if key is None:
+        return real_run(args, *pa, **kw)
+    path = os.path.join(_TOOL_ROOT, "outputs", hashlib.sha256(key.encode()).hexdigest())
+    try:
+        with open(path, "rb") as f:
+            k, rc, so, se = pickle.load(f)
+        if k == key:
+            return sp.CompletedProcess(args, rc, so, se)
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError):
+        pass
+    r = real_run(args, *pa, **kw)
+    os.makedirs(os.path.dirname(path), exist_ok = True)
+    tmp = "%s.%d.%d" % (path, os.getpid(), threading.get_ident())
+    with open(tmp, "wb") as f:
+        pickle.dump((key, r.returncode, r.stdout, r.stderr), f)
+    os.replace(tmp, path)
+    return r
+
+
+_TOOL_ROOT = ""
+
+
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
     import collections
     import inspect
@@ -719,7 +864,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     cpus = PROFILES[cell["profile"]].get("cpus", 16)
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(cell["ram_gb"] * 1024) * MIB
-    avail = int(_ram_avail_gb(cell["ram_gb"]) * 1024) * MIB
+    avail = int(cell_avail_gb(cell) * 1024) * MIB
 
     if torch is not None:
         if vendor == "cuda":
@@ -788,7 +933,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 total_mib = total,
                 name = "AMD Radeon 780M Graphics"
                 if PROFILES[cell["profile"]].get("igpu")
-                else AMD_CARDS[cell["vram_gb"]],
+                else PROFILES[cell["profile"]].get("card", AMD_CARDS[cell["vram_gb"]]),
                 type_known = True,
                 pci_id = "",
             )
@@ -812,7 +957,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 return sp.CompletedProcess(
                     args, 1, "" if kw.get("text") or kw.get("encoding") else b"", ""
                 )
-        return real_run(args, *pa, **kw)
+        return _fake_tool_run(real_run, args, pa, kw)
 
     sp.run = guarded_run
     L._linux_math_core_count = lambda *x, **k: phys
@@ -859,7 +1004,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.makedirs(dst, exist_ok = True)
         for name in os.listdir(src):
             if name not in prof["hide"] and not os.path.exists(os.path.join(dst, name)):
-                os.link(os.path.join(src, name), os.path.join(dst, name))
+                if os.path.isdir(os.path.join(src, name)):  # e.g. a dflash/ sidecar folder
+                    shutil.copytree(
+                        os.path.join(src, name), os.path.join(dst, name), copy_function = os.link
+                    )
+                else:
+                    os.link(os.path.join(src, name), os.path.join(dst, name))
         model_path = os.path.join(dst, os.path.basename(model_path))
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("prebuilt"):
@@ -867,7 +1017,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         import utils.llama_cpp_freshness as _fresh
         _fresh.read_install_marker = lambda _binary = None: {
             "binary_repo": "unslothai/llama.cpp",
-            "binary_release_tag": "b13171-mix-b01aa90",
+            "binary_release_tag": prof.get("release_tag", "b13171-mix-b01aa90"),
             "backend": "cuda",
             "supported_sms": [75, 80, 86, 89, 90, 100, 120],
         }
@@ -911,8 +1061,40 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _lm_names or _lm_reads(
             d, g, name, *a, **k
         )
+    if prof.get("hip_auto_lib"):
+        _ha_reads = L._lib_reads_env
+        _ha_names = frozenset(
+            {
+                "GGML_ALLOC_CHECK_CHUNKS",
+                "LLAMA_SHARE_COMPUTE_BUFFERS",
+                "LLAMA_LM_HOST_FAST",
+                "LLAMA_MOE_LAYER_MAJOR_GROW_MIB",
+                "LLAMA_MOE_LAYER_MAJOR_UNION",
+                "LLAMA_MOE_LAYER_MAJOR_BATCH",
+            }
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _ha_names or _ha_reads(
+            d, g, name, *a, **k
+        )
+        _ha_marker = L._fitter_has_marker
+        L._fitter_has_marker = lambda b, m: m == (
+            b"draft shares compute buffers with target",
+        ) or _ha_marker(b, m)
+    if prof.get("multi_seq_dense_lib"):
+        L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
     if prof.get("lm_reserve_auto_lib"):
         L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
+    # Binary discovery rescans the same static tool dir ~200 times a cell; memoise it per environment.
+    _find = B._find_llama_server_binary
+    _found = {}
+
+    def _find_memo(*, include_denied = False):
+        key = (include_denied, sys.platform, frozenset(os.environ._data.items()))
+        if key not in _found:
+            _found[key] = _find(include_denied = include_denied)
+        return _found[key]
+
+    B._find_llama_server_binary = staticmethod(_find_memo)
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]
@@ -942,7 +1124,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     kw = dict(
         native_grant_backed = False,
         chat_template_override = None,
-        extra_args = None,
+        extra_args = (
+            [a.replace("{dir}", os.path.dirname(model_path)) for a in prof["extra_args"]]
+            if prof.get("extra_args")
+            else None
+        ),
         placement = _Placement(),
         n_parallel = npar,
     )
@@ -1106,8 +1292,12 @@ def run_matrix(
 
         results = {}
         with cf.ThreadPoolExecutor(jobs) as ex:
-            for res in ex.map(run_chunk, chunks):
-                results.update(res)
+            # Biggest chunks first so a long one never starts last; merged in chunk order as before.
+            futs = {
+                id(c): ex.submit(run_chunk, c) for c in sorted(chunks, key = lambda c: -len(c[2]))
+            }
+            for c in chunks:
+                results.update(futs[id(c)].result())
         return {"models_dir": models_dir, "results": results}
     finally:
         if own:

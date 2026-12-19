@@ -73,8 +73,12 @@ def cuda_version_for_driver(driver_version: str) -> tuple[int, int] | None:
 
 
 from backend.utils.prebuilt.llama_backend import (  # noqa: E402
+    BACKEND_CACHE_DIR_NAME,
     INSTALL_KIND_BACKENDS,
+    PARKABLE_BACKENDS,
     REQUESTABLE_BACKENDS,
+    backend_cache_root,
+    backend_cache_slot,
     backend_for_install_kind,
     environment_backend_override,
     install_kinds_for_backend,
@@ -5281,11 +5285,11 @@ def install_dir_needs_in_place_swap(install_dir: Path) -> bool:
 
 
 def _in_place_swap_entries(install_dir: Path) -> list[str]:
-    """Entries the swap moves: everything except its own work and backup dirs."""
     return sorted(
         name
         for name in os.listdir(install_dir)
         if not name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX))
+        and name != BACKEND_CACHE_DIR_NAME
     )
 
 
@@ -5366,6 +5370,16 @@ def activate_install_tree_in_place(staging_dir: Path, install_dir: Path, host: H
                 "staged prebuilt validation passed but activation failed; restored previous install "
                 f"({details})"
             ) from exc
+        # Parked inside the mount: its parent is another, often throwaway, filesystem.
+        try:
+            park_replaced_build(
+                backup_dir,
+                install_dir,
+                install_dir / BACKEND_CACHE_DIR_NAME,
+                label = "in-place swap leftover",
+            )
+        except Exception as cleanup_exc:
+            log(f"non-fatal: in-place swap cleanup failed: {cleanup_exc}")
         # Confirmed: the backup and anything an interrupted earlier swap left are no longer needed.
         for name in os.listdir(install_dir):
             if name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX)):
@@ -5376,13 +5390,110 @@ def activate_install_tree_in_place(staging_dir: Path, install_dir: Path, host: H
         stale = prune_stale_install_side_paths(install_dir)
         if stale:
             log(f"removed {stale} install tree(s) left behind by earlier failed updates")
+        prune_backend_cache(install_dir)
     finally:
         remove_tree(new_dir)
         remove_tree(staging_dir)
         prune_install_staging_root(install_dir)
 
 
-def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) -> None:
+def _parked_release(metadata: dict[str, Any] | None) -> tuple[Any, Any] | None:
+    if not metadata:
+        return None
+    release = metadata.get("release_tag") or metadata.get("tag")
+    return (metadata.get("published_repo"), release) if release else None
+
+
+def park_replaced_build(
+    replaced: Path,
+    install_dir: Path,
+    root: Path | None = None,
+    *,
+    label: str = "rollback path",
+) -> None:
+    old = None if _is_link_or_junction(replaced) else load_prebuilt_metadata(replaced)
+    if old is not None:
+        # Builds a mounted install parked inside itself must not ride along into a parked tree.
+        remove_tree(replaced / BACKEND_CACHE_DIR_NAME)
+    new = load_prebuilt_metadata(install_dir)
+    backend = marker_backend(old)
+    release = _parked_release(old)
+    if (
+        backend is not None
+        and release is not None
+        and backend != marker_backend(new)
+        and release == _parked_release(new)
+    ):
+        slot = backend_cache_slot(install_dir, backend, root)
+        try:
+            slot.parent.mkdir(exist_ok = True)
+            if slot.exists():
+                remove_tree_logged(slot, f"older parked {backend} build")
+            move_install_dir_aside(replaced, slot)
+            log(f"kept the replaced {backend} build at {slot} for a switch back")
+            return
+        except Exception as exc:
+            log(f"could not keep the replaced {backend} build: {exc}")
+    remove_tree_logged(replaced, label)
+
+
+def prune_backend_cache(install_dir: Path) -> None:
+    """Keep only parked builds of the active release, so an update never leaves a way back to an older llama.cpp."""
+    active = load_prebuilt_metadata(install_dir)
+    active_root = backend_cache_root(install_dir)
+    # Both places: a lookup only reads one, so whatever sits in the other is unreachable.
+    for root in (install_dir / BACKEND_CACHE_DIR_NAME, install_dir.parent / BACKEND_CACHE_DIR_NAME):
+        if not root.is_dir() or _is_link_or_junction(root):
+            continue
+        for backend in PARKABLE_BACKENDS:
+            slot = backend_cache_slot(install_dir, backend, root)
+            if not slot.is_dir() or _is_link_or_junction(slot):
+                continue
+            release = _parked_release(load_prebuilt_metadata(slot))
+            if (
+                root == active_root
+                and release is not None
+                and release == _parked_release(active)
+                and backend != marker_backend(active)
+            ):
+                continue
+            try:
+                remove_tree_logged(slot, f"stale parked {backend} build")
+            except Exception as exc:
+                log(f"non-fatal: could not remove stale parked {backend} build: {exc}")
+        try:
+            root.rmdir()
+        except OSError:
+            pass
+
+
+def parked_build_for_plan(
+    install_dir: Path, host: HostInfo, plan: InstallReleasePlan
+) -> Path | None:
+    if not plan.attempts:
+        return None
+    choice = plan.attempts[0]
+    for backend in PARKABLE_BACKENDS:
+        slot = backend_cache_slot(install_dir, backend)
+        if not slot.is_dir() or _is_link_or_junction(slot):
+            continue
+        if (load_prebuilt_metadata(slot) or {}).get("asset") != choice.name:
+            continue
+        if existing_install_matches_plan(
+            slot, host, plan
+        ) and not diffusion_visual_server_backfill_needed(slot, host, choice):
+            return slot
+    return None
+
+
+def activate_install_tree(
+    staging_dir: Path,
+    install_dir: Path,
+    host: HostInfo,
+    *,
+    keep_unused_staging: bool = False,
+) -> None:
+    """``keep_unused_staging``: a parked build is not disposable, so keep it when activation never touched it."""
     if install_dir_needs_in_place_swap(install_dir):
         activate_install_tree_in_place(staging_dir, install_dir, host)
         return
@@ -5402,6 +5513,13 @@ def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) 
         log(f"activating staged install {staging_dir} -> {install_dir}")
         activate_staged_dir(staging_dir, install_dir)
         log(f"activated staged install at {install_dir}")
+        # Downloaded trees lack the owner marker setup.sh wrote, and uninstall keeps unmarked trees.
+        if (
+            rollback_dir is not None
+            and (rollback_dir / STUDIO_OWNED_MARKER).is_file()
+            and not (install_dir / STUDIO_OWNED_MARKER).exists()
+        ):
+            (install_dir / STUDIO_OWNED_MARKER).touch()
         log(f"confirming activated install tree at {install_dir}")
         confirm_install_tree(install_dir, host)
         log(f"activated install tree confirmed at {install_dir}")
@@ -5552,18 +5670,20 @@ def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) 
     else:
         if rollback_dir:
             try:
-                remove_tree_logged(rollback_dir, "rollback path")
+                park_replaced_build(rollback_dir, install_dir)
             except Exception as cleanup_exc:
                 log(
                     f"non-fatal: rollback cleanup failed after successful activation: {cleanup_exc}"
                 )
+        prune_backend_cache(install_dir)
         # Only safe point: confirm_install_tree just passed, so nothing retained is the last copy.
         stale = prune_stale_install_side_paths(install_dir, keep = (rollback_dir,))
         if stale:
             log(f"removed {stale} install tree(s) left behind by earlier failed updates")
     finally:
         remove_tree(failed_dir)
-        remove_tree(staging_dir)
+        if not (keep_unused_staging and not moved_aside):
+            remove_tree(staging_dir)
         prune_install_staging_root(install_dir)
 
 
@@ -11602,6 +11722,24 @@ def install_prebuilt(
                         f"{current.release_tag} upstream_tag={current.llama_tag}; skipping download and install"
                     )
                     _record_reused_selection(current, current.attempts[0], False)
+                    return
+            parked = (
+                parked_build_for_plan(install_dir, host, release_plans[0])
+                if release_plans
+                else None
+            )
+            if parked is not None:
+                log(f"restoring {parked.name} kept by an earlier backend switch; skipping download")
+                try:
+                    activate_install_tree(parked, install_dir, host, keep_unused_staging = True)
+                except PrebuiltFallback as exc:
+                    # Activation already put the previous install back; a download is the fallback.
+                    log(
+                        "restoring the kept build failed; downloading instead "
+                        f"({textwrap.shorten(str(exc), width = 200, placeholder = '...')})"
+                    )
+                else:
+                    _record_reused_selection(release_plans[0], release_plans[0].attempts[0], False)
                     return
             with scratch_dir("unsloth-llama-prebuilt-") as work_dir:
                 probe = lazy_validation_model(

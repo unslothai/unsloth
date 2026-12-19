@@ -41,7 +41,12 @@ MIN_CTX = 4096
 def plan(tmp_path_factory):
     root = tmp_path_factory.mktemp("launch_plan")
     out = root / "plan.json"
-    jobs = str(max(2, min(8, os.cpu_count() or 2)))
+    # CPUs this process may run on (affinity / cpuset), not the host's count.
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 2
+    jobs = str(max(2, min(8, cpus)))
     r = subprocess.run(
         [
             sys.executable,
@@ -182,7 +187,7 @@ def test_rocm_expert_copy_kept_when_it_fits(plan):
             continue
         experts = plan["facts"][cell["model"]]["expert_bytes"]
         table = plan["facts"][cell["model"]].get("table_bytes", 0)
-        avail = H._ram_avail_gb(cell["ram_gb"]) * GIB
+        avail = H.cell_avail_gb(cell) * GIB
         if experts + max(2 * GIB, experts // 16) + table + 4 * GIB <= avail:
             bad.append(
                 f"{cid}: experts {experts / GIB:.1f} GiB, {avail / GIB:.1f} GiB available, copy skipped"

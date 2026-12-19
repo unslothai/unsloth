@@ -9,6 +9,7 @@
 use crate::browser_webview::{host_is_private, ip_is_private, is_private_lan_literal};
 use hyper_util::client::proxy::matcher::Matcher;
 use std::collections::hash_map::RandomState;
+use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
@@ -580,31 +581,46 @@ async fn connect_within(host: &str, port: u16) -> Result<TcpStream, Refusal> {
     dial(addresses).await
 }
 
-/// Whether any DNS answer is private. Fake-IP answers (198.18.0.0/15) pass only once the resolver
-/// probe confirms fake-IP DNS; literals are refused earlier by `public_host`.
 async fn answers_are_private(answers: &[IpAddr]) -> bool {
-    if answers
-        .iter()
-        .any(|&ip| ip_is_private(ip) && !is_fake_ip(ip))
-    {
+    let private = answers.iter().copied().filter(|&ip| ip_is_private(ip));
+    let Some(pools) = fake_ip_pools(private) else {
         return true;
-    }
-    answers.iter().any(|&ip| is_fake_ip(ip)) && !resolver_is_fake_ip().await
+    };
+    !pools.is_empty() && !pools.is_subset(&resolver_fake_ip_pools().await)
 }
 
-fn is_fake_ip(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v4) if u32::from(v4) >> 17 == 0xc612_0000 >> 17)
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FakeIpPool {
+    BenchmarkV4,
+    MihomoV6,
+    ClashVergeV6,
+}
+
+/// Keep in sync with tools.py. One unknown address invalidates the entire set.
+fn fake_ip_pools(ips: impl Iterator<Item = IpAddr>) -> Option<HashSet<FakeIpPool>> {
+    ips.map(|ip| match ip {
+        IpAddr::V4(v4) if u32::from(v4) >> 17 == 0xc612_0000 >> 17 => Some(FakeIpPool::BenchmarkV4),
+        IpAddr::V6(v6) => match v6.segments() {
+            [0xfdfe, 0xdcba, 0x9876, 0, ..] => Some(FakeIpPool::MihomoV6),
+            [0x2001, 2, 0, 0, ..] => Some(FakeIpPool::ClashVergeV6),
+            _ => None,
+        },
+        _ => None,
+    })
+    .collect()
 }
 
 const FAKE_IP_PROBE_TTL: Duration = Duration::from_secs(60);
-static FAKE_IP_RESOLVER: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+static FAKE_IP_RESOLVER: Mutex<Option<(Instant, HashSet<FakeIpPool>)>> = Mutex::new(None);
 
-/// Whether an unregistered name resolves into the fake-IP range. Without this, any public domain could point into it.
-async fn resolver_is_fake_ip() -> bool {
-    let cached = *FAKE_IP_RESOLVER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((checked, answer)) = cached {
+async fn resolver_fake_ip_pools() -> HashSet<FakeIpPool> {
+    if let Some((checked, answer)) = FAKE_IP_RESOLVER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
         if checked.elapsed() < FAKE_IP_PROBE_TTL {
-            return answer;
+            return answer.clone();
         }
     }
     let label = RandomState::new().build_hasher().finish();
@@ -614,12 +630,12 @@ async fn resolver_is_fake_ip() -> bool {
     );
     let answer = match probe.await {
         Ok(Ok(addresses)) => {
-            let answers: Vec<IpAddr> = addresses.map(|address| address.ip()).collect();
-            !answers.is_empty() && answers.into_iter().all(is_fake_ip)
+            fake_ip_pools(addresses.map(|address| address.ip())).unwrap_or_default()
         }
-        _ => false,
+        _ => HashSet::new(),
     };
-    *FAKE_IP_RESOLVER.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), answer));
+    *FAKE_IP_RESOLVER.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((Instant::now(), answer.clone()));
     answer
 }
 
@@ -1609,6 +1625,8 @@ mod tests {
             "198.18.0.1",
             "3323068417",
             "[::ffff:c612:1]",
+            "[fdfe:dcba:9876::d]",
+            "[2001:2::d]",
         ] {
             assert_eq!(
                 connect(host, 80).await.err(),
@@ -1624,15 +1642,39 @@ mod tests {
             |list: &[&str]| -> Vec<IpAddr> { list.iter().map(|ip| ip.parse().unwrap()).collect() };
         let fake = ips(&["198.18.0.24"]);
         let edges = ips(&["198.19.255.254", "198.17.255.255", "198.20.0.1"]);
-        for (resolver, fake_refused) in [(true, false), (false, true)] {
-            *FAKE_IP_RESOLVER.lock().unwrap() = Some((Instant::now(), resolver));
-            assert_eq!(answers_are_private(&fake).await, fake_refused, "{resolver}");
+        let mihomo = ips(&["198.18.0.13", "fdfe:dcba:9876::d"]);
+        let verge = ips(&["2001:2::d", "198.18.0.13"]);
+        for (probe, allow_v4, allow_mihomo, allow_verge) in [
+            (vec![], false, false, false),
+            (
+                vec!["198.18.0.99", "2606:4700:4700::1111"],
+                false,
+                false,
+                false,
+            ),
+            (vec!["198.18.0.99", "fd00::1"], false, false, false),
+            (vec!["198.18.0.99"], true, false, false),
+            (vec!["198.18.0.99", "fdfe:dcba:9876::99"], true, true, false),
+            (vec!["198.18.0.99", "2001:2::99"], true, false, true),
+        ] {
+            let pools = fake_ip_pools(ips(&probe).into_iter()).unwrap_or_default();
+            *FAKE_IP_RESOLVER.lock().unwrap() = Some((Instant::now(), pools));
+            assert_eq!(answers_are_private(&fake).await, !allow_v4, "{probe:?}");
+            assert_eq!(answers_are_private(&edges).await, !allow_v4, "{probe:?}");
             assert_eq!(
-                answers_are_private(&edges).await,
-                fake_refused,
-                "{resolver}"
+                answers_are_private(&mihomo).await,
+                !allow_mihomo,
+                "{probe:?}"
             );
-            for private in ["10.0.0.1", "192.168.1.1", "127.0.0.1", "::ffff:198.18.0.1"] {
+            assert_eq!(answers_are_private(&verge).await, !allow_verge, "{probe:?}");
+            for private in [
+                "10.0.0.1",
+                "192.168.1.1",
+                "127.0.0.1",
+                "::ffff:198.18.0.1",
+                "fdfe:dcba:9876:1::1",
+                "2001:2:0:1::1",
+            ] {
                 assert!(
                     answers_are_private(&ips(&["198.18.0.7", private])).await,
                     "{private}"

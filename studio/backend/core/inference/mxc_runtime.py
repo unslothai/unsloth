@@ -68,6 +68,35 @@ class MxcPin:
 
 # Native BaseContainer only (1.1.0 removed the AppContainer + DACL tier, microsoft/mxc#1558).
 PRIMARY_PIN = MxcPin(
+    version = "1.3.0",
+    revision = "6ed7dd96129b1acce9abcf612a353e5ef93cf20c",
+    archive_size = 43_160_677,
+    archive_sha256 = "870330d01db201fc87e3c131e40854238ad06eff2e39e7c0a5c4bba63ebc9402",
+    artifacts = {
+        ("x86_64", "exec"): (
+            "package/bin/x64/wxc-exec.exe",
+            13_368_168,
+            "99d697f3a29b16432ed6e53b339302acb554cf7750526a9815416e4311bc1bb5",
+        ),
+        ("x86_64", "ffi"): (
+            "package/bin/x64/mxc_ffi.dll",
+            9_041_216,
+            "0d62024eff85addabefce4709e470c07981b298dedbc9cf8aebfe10c26574576",
+        ),
+        ("arm64", "exec"): (
+            "package/bin/arm64/wxc-exec.exe",
+            7_797_048,
+            "328cc9bc9513a4091b0c35c630f698dd021804693589179646d6fe8d5730c912",
+        ),
+        ("arm64", "ffi"): (
+            "package/bin/arm64/mxc_ffi.dll",
+            7_125_816,
+            "abe17da7995f801012580072639659b9204fc009104ce9f5de6b059786920848",
+        ),
+    },
+)
+# The BaseContainer releases below it, newest first: the installer falls back to each in turn.
+MXC_1_2_0_PIN = MxcPin(
     version = "1.2.0",
     revision = "d666552e8d88074f337ac522973341221f5f15cb",
     archive_size = 42_477_758,
@@ -92,6 +121,24 @@ PRIMARY_PIN = MxcPin(
             "package/bin/arm64/mxc_ffi.dll",
             6_933_856,
             "4d524a65dc756edcbada1907c634d6065af00fbb280aaf89465665ad40c855b5",
+        ),
+    },
+)
+MXC_1_1_0_PIN = MxcPin(
+    version = "1.1.0",
+    revision = "c66201839d63cae2239db5e92f1f1d6076cf5181",
+    archive_size = 40_567_504,
+    archive_sha256 = "22806bcc1ff61768c47c8463905129cd479a96bcfcd54c9acf93f316e4b82e19",
+    artifacts = {
+        ("x86_64", "exec"): (
+            "package/bin/x64/wxc-exec.exe",
+            12_700_520,
+            "6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a",
+        ),
+        ("arm64", "exec"): (
+            "package/bin/arm64/wxc-exec.exe",
+            7_278_392,
+            "afbffebc7ba0ef06c6cd24eff0a3792db3e25faca388e4aaca092745ea328fd6",
         ),
     },
 )
@@ -129,13 +176,17 @@ RETIRED_DACL_EXEC_SHA256 = {
     "6049c64723af1173c3739dc6cd6b2f33f6c021bb2832c4216233cba7f71aee9a",  # 0.8.0 x64
     "dde1c592270e9a659b01dccad70362da7b99fec114885fa4d625507aa775a503",  # 0.8.0 arm64
 }
-PINS = (PRIMARY_PIN, LEGACY_PIN)
+# The BaseContainer ladder, newest first: the installer keeps the first one this Windows runs.
+BASE_CONTAINER_PINS = (PRIMARY_PIN, MXC_1_2_0_PIN, MXC_1_1_0_PIN)
+PINS = (*BASE_CONTAINER_PINS, LEGACY_PIN)
 PIN_ENV = "UNSLOTH_MXC_PIN"
 # First UBR with BaseContainer per release (MXC docs/backends/process-container/os-version-support.md).
 BUILTIN_CONTAINER_MIN_UBR = {26100: 9278, 26200: 9278, 26300: 9550, 28000: 2804}
 _DEMOTED_MARKER = "pin-demoted.json"
 _ARCHITECTURES = ("x86_64", "arm64")
 HOST_PREP_STEPS = ("prepare-system-drive", "prepare-null-device")
+# Studio never opens a UAC prompt for wxc-host-prep on its own; "1" restores the old one-click prompt.
+HOST_PREP_UAC_ENV = "UNSLOTH_MXC_HOST_PREP_UAC"
 HOST_PREP_PROBE_SECONDS = 10.0
 DACL_RECOVERY_SECONDS = 60.0
 # mxc_probe never uses MXC below this build, and some of those (Server 2019) cannot load wxc-exec: the
@@ -386,6 +437,26 @@ def _windows_release() -> tuple[int, int, int] | None:
     return product_type, build, ubr
 
 
+def process_elevated() -> bool:
+    """Whether this process already has administrator rights, so an elevated step prompts nothing."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def host_prep_uac_allowed() -> bool:
+    return (os.environ.get(HOST_PREP_UAC_ENV) or "").strip() == "1"
+
+
+def host_prep_runs_here() -> bool:
+    """Whether Studio may run wxc-host-prep itself: already elevated, or UAC prompts opted back in."""
+    return process_elevated() or host_prep_uac_allowed()
+
+
 def builtin_container_supported(release: tuple[int, int, int] | None) -> bool | None:
     """Whether this Windows has the built-in container the primary pin needs; None when it cannot tell."""
     if release is None:
@@ -412,27 +483,42 @@ def _release_label(release: tuple[int, int, int] | None) -> str:
     return "unknown" if release is None else f"{release[0]}:{release[1]}.{release[2]}"
 
 
-def demoted_by_probe(release: tuple[int, int, int] | None = None) -> bool:
+def demoted_versions(release: tuple[int, int, int] | None = None) -> frozenset[str]:
+    """The BaseContainer pins the installer saw fail on this exact Windows release."""
     label = _release_label(_windows_release() if release is None else release)
     try:
         recorded = json.loads(_demoted_marker_path().read_text(encoding = "utf-8"))
     except (OSError, ValueError):
-        return False
-    # Keyed on the release and the demoted pin: a Windows update or a newer primary pin is tried again.
-    return (
-        isinstance(recorded, dict)
-        and recorded.get("windows") == label
-        and recorded.get("from") == PRIMARY_PIN.version
-    )
+        return frozenset()
+    # Keyed on the release: a Windows update tries every pin again.
+    if not isinstance(recorded, dict) or recorded.get("windows") != label:
+        return frozenset()
+    versions = recorded.get("demoted")
+    if not isinstance(versions, list):
+        versions = [recorded.get("from")]  # a marker written before the ladder names one pin
+    return frozenset(version for version in versions if isinstance(version, str))
 
 
-def record_probe_demotion(reason: str) -> None:
+def demoted_by_probe(release: tuple[int, int, int] | None = None) -> bool:
+    """The installer saw the primary pin fail on this exact Windows release."""
+    return PRIMARY_PIN.version in demoted_versions(release)
+
+
+def record_probe_demotion(reason: str, versions: tuple[str, ...] | None = None) -> None:
     label = _release_label(_windows_release())
+    versions = tuple(versions or (PRIMARY_PIN.version,))
     path = _demoted_marker_path()
     path.parent.mkdir(parents = True, exist_ok = True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     temporary.write_text(
-        json.dumps({"windows": label, "from": PRIMARY_PIN.version, "reason": reason[:500]}),
+        json.dumps(
+            {
+                "windows": label,
+                "from": versions[0],
+                "demoted": list(versions),
+                "reason": reason[:500],
+            }
+        ),
         encoding = "utf-8",
     )
     os.replace(temporary, path)  # a reader never sees half a marker
@@ -451,20 +537,37 @@ def target_pin() -> MxcPin:
     if sys.platform != "win32":
         return PRIMARY_PIN
     release = _windows_release()
-    if builtin_container_supported(release) is False or demoted_by_probe(release):
+    if builtin_container_supported(release) is False:
         return LEGACY_PIN
-    return PRIMARY_PIN
+    demoted = demoted_versions(release)
+    # Newest first; a pin the installer saw fail on this Windows release is skipped.
+    return next((pin for pin in BASE_CONTAINER_PINS if pin.version not in demoted), LEGACY_PIN)
+
+
+def _installed_pin() -> MxcPin | None:
+    """The pin whose files are in the managed folder, by size alone; every launch still verifies the bytes."""
+    try:
+        architecture = _expected_architecture()
+        root = _installed_package_root()
+        exec_size = (root / _WXC_EXEC_NAME).lstat().st_size
+    except (OSError, MxcRuntimeUnavailable):
+        return None
+    try:
+        prep_size = (root / _WXC_HOST_PREP_NAME).lstat().st_size
+    except OSError:
+        prep_size = None
+    for pin in PINS:
+        if pin.artifacts.get((architecture, "exec"), (None, None))[1] != exec_size:
+            continue
+        prep = pin.artifacts.get((architecture, "prep"))
+        if (prep[1] if prep else None) == prep_size:
+            return pin
+    return None
 
 
 def _legacy_still_installed() -> bool:
     """MXC 1.0.1's files, by size alone, in the managed folder; every launch still verifies the bytes."""
-    try:
-        architecture = _expected_architecture()
-        root = _installed_package_root()
-        sizes = {kind: (root / name).lstat().st_size for kind, name in _ARTIFACT_NAMES.items()}
-    except (OSError, MxcRuntimeUnavailable):
-        return False
-    return all(sizes[kind] == LEGACY_PIN.artifacts[(architecture, kind)][1] for kind in sizes)
+    return _installed_pin() is LEGACY_PIN
 
 
 try:
@@ -476,7 +579,7 @@ except ImportError:  # installer / probe children lack the backend's utils
 
 
 def selected_pin() -> MxcPin:
-    """target_pin(), but an installed 1.0.1 (which also uses the built-in container) runs until replaced.
+    """target_pin(), but another installed pin (1.0.1 also uses the built-in container) runs until replaced.
 
     Memoized per tool launch; acquire_runtime runs outside that scope, so it always checks a fresh pick."""
     key = ("mxc_runtime.selected_pin", os.environ.get(PIN_ENV), str(_studio_root()))
@@ -485,9 +588,14 @@ def selected_pin() -> MxcPin:
 
 def _selected_pin_uncached() -> MxcPin:
     target = target_pin()
-    if target is PRIMARY_PIN and forced_pin() is None and sys.platform == "win32":
-        if _legacy_still_installed():
-            return LEGACY_PIN
+    if target in BASE_CONTAINER_PINS and forced_pin() is None and sys.platform == "win32":
+        # Another approved pin already installed (1.0.1, or a rung of the ladder) runs until the
+        # installer replaces it, unless the installer saw it fail on this Windows release.
+        installed = _installed_pin()
+        if installed is LEGACY_PIN or (
+            installed in BASE_CONTAINER_PINS and installed.version not in demoted_versions()
+        ):
+            return installed
     return target
 
 
@@ -819,7 +927,7 @@ def probe_host_prep_steps(
 ) -> tuple[str, ...] | None:
     """Host preparation `wxc-exec --probe` reports missing; None when it cannot tell."""
     if not selected_pin().has_host_prep:
-        return ()  # MXC 1.1.0 has no AppContainer + DACL tier, so nothing to prepare
+        return ()  # MXC 1.1.0 and newer have no AppContainer + DACL tier, so nothing to prepare
     try:
         completed = _run_wxc_probe(package_root, env, replay_journal = replay_journal)
         warnings = json.loads(completed.stdout).get("warnings")
