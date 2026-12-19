@@ -4107,6 +4107,40 @@
       "evidence": "Obfusc: L70:     exec(compile(source, filename, \"exec\"), module.__dict__, namespace)\nExec: L70:     exec(compile(source, filename, \"exec\"), module.__dict__, namespace)",
       "evidence_hash": "bbde7e0c1a1cc9b97ea52487d85d8fde8abb152799e3ce7be0e6e021c220400b",
       "file_sha256": "eea240e585fbd51040d76f97a24fb9dc1ceb056e9b63b73c5517fa6080752abc"
+    },
+    {
+      "package": "torch",
+      "file": "torch/_inductor/codecache.py",
+      "check": "base64 decode + subprocess execution (staged payload)",
+      "severity": "CRITICAL",
+      "evidence": "Base64: L2050:                 content = base64.b64decode(data)\nSubprocess: L3628:                             subprocess.run(\nL3629:                                 cmd, capture_output=True, text=True, check=True\nL3630:                             ) | L3987:             cmd_output = subprocess.run(\nL3988:                 (\"openssl\", \"sha512\", filename), capture_output=True, text=True\nL3989:             ) | L4896:                         out = subprocess.check_output(\nL4897:                             [\"ldd\", os.path.join(search, file)]\nL4898:                         ) | L4980:             jobs.append(functools.partial(subprocess.check_call, cmd)) | L5068:                     subprocess.check_call(\nL5069:                         shlex.split(halide_cmd_gen.get_command_line())\nL5070:                     ) | L5612:                             subprocess.check_output(\nL5613:                                 cmd_parts, stderr=subprocess.STDOUT, env=os.environ\nL5614:                             ) | L5879:                         output = subprocess.check_output(\nL5880:                             cmd_parts,\nL5881:                             stderr=subprocess.STDOUT,\nL5882:                             text=True,\nL5883:                             env=os.environ,\nL5884:                         )",
+      "evidence_hash": "0f0d5ede689ac872666ab765a8fdca44f65a2418e82b47b4f902d0fde56215bb"
+    },
+    {
+      "package": "torch",
+      "file": "torch/testing/_internal/common_utils.py",
+      "check": "Reverse shell / bind shell pattern",
+      "severity": "CRITICAL",
+      "evidence": "L33: import socket sha256:c06719c13aaf34ea8757722cc1d371a0459d8a3722ccbaa96fb105595510990b",
+      "evidence_hash": "aff5700994a83bb768c8c6385711e30a2e7b2ef4deaa888466b34463d53946da"
+    },
+    {
+      "package": "torch",
+      "file": "torch/_inductor/codecache.py",
+      "check": "Advanced obfuscation (marshal/compile/zlib) + exec/eval",
+      "severity": "HIGH",
+      "evidence": "Obfusc: L5145:     exec(compile(code, path, \"exec\"), namespace)\nExec: L5145:     exec(compile(code, path, \"exec\"), namespace)",
+      "evidence_hash": "4a34e2a8b7e2364ea133296d49ffcf9315c9cf76458c34a4da75afcfcc5c5672",
+      "file_sha256": "185d67be00fc69774402680e618518b5eb70c3f1097775050476e0bcee1b851f"
+    },
+    {
+      "package": "torch",
+      "file": "torch/_inductor/compile_worker/subproc_pool.py",
+      "check": "Anti-analysis/sandbox evasion + suspicious behavior",
+      "severity": "HIGH",
+      "evidence": "Anti: L1030:         time.sleep(3600)\nSubprocess: L234:         self.process = subprocess.Popen( sha256:62f622e5b17b6c6b1656b44c8ba27274f02c68c4f9d35502fb593f1d6a3af55d",
+      "evidence_hash": "f760ab1ce9c086051291c29ac4e486575db6f2dac2eddba2ac31ef5c434609d8",
+      "file_sha256": "abdf74614bf8302e95a4b34a27bbf52866f45b8208494d7fb9ded166451b6e0f"
     }
   ]
 }
