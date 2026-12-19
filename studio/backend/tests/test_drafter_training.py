@@ -653,6 +653,55 @@ def test_gguf_export_converts_eagle3_beside(tmp_path, monkeypatch):
         drafter_export.package_gguf(str(run), None, str(gdir), [str(gguf)])
 
 
+def test_drafter_gguf_names_preserve_version_dots_and_strip_shards():
+    from core.export import drafter_export
+    from utils.models.drafters.common import _drafter_matches_weight
+
+    assert (
+        drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"]) == "dspark-Qwen3.5-9B-F16.gguf"
+    )
+    assert (
+        drafter_export.eagle3_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"]) == "eagle3-Qwen3.5-9B-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["Llama-3.2-3B-Instruct-Q4_K_M.gguf"])
+        == "dspark-Llama-3.2-3B-Instruct-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["Inkling-2-Mini-Q4_K_M-00001-of-00002.gguf"])
+        == "dspark-Inkling-2-Mini-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["Qwen3.5-27B-UD-Q4_K_XL-4.5bpw.gguf"])
+        == "dspark-Qwen3.5-27B-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["Qwen3.8-27B-NVFP4-MTP-HIGH-Q4_K_M.gguf"])
+        == "dspark-Qwen3.8-27B-NVFP4-MTP-HIGH-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["model.v1.2-00001-of-00003.gguf"])
+        == "dspark-model.v1.2-F16.gguf"
+    )
+    assert (
+        drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.GGUF"]) == "dspark-Qwen3.5-9B-F16.gguf"
+    )
+    assert drafter_export.eagle3_gguf_name(["my-run-Q8_0.gguf"]) == "eagle3-my-run-F16.gguf"
+    assert (
+        drafter_export.dspark_gguf_name(["MyVLM.F16-mmproj.gguf", "MyVLM.Q4_K_M.gguf"])
+        == "dspark-MyVLM-F16.gguf"
+    )
+
+    qwen_name = drafter_export.dspark_gguf_name(["Qwen3.5-9B.Q4_K_M.gguf"])
+    assert _drafter_matches_weight(qwen_name, "Qwen3.5-9B.Q8_0.gguf", kind = "dspark")
+    assert not _drafter_matches_weight(qwen_name, "Qwen3-4B.Q4_K_M.gguf", kind = "dspark")
+
+    split_name = drafter_export.dspark_gguf_name(["Inkling-2-Mini-Q4_K_M-00001-of-00002.gguf"])
+    assert _drafter_matches_weight(
+        split_name, "Inkling-2-Mini-Q8_0-00001-of-00002.gguf", kind = "dspark"
+    )
+
+
 # ---------------------------------------------------------------- vLLM launch
 
 
