@@ -42,7 +42,6 @@ const REPLY_SELECTOR = ".aui-assistant-message-content";
 const EDITABLE_SELECTOR =
   "textarea, input, select, button, [contenteditable]:not([contenteditable='false'])";
 const ANNOTATE_UI = "[data-annotate-ui]";
-const HIGHLIGHT_NAME = "unsloth-quote";
 const GAP = 8;
 const PAD = 5;
 
@@ -87,41 +86,6 @@ export function pickReplySelection(
   return text ? { text, range } : null;
 }
 
-type HighlightLike = object;
-type HighlightApi = {
-  registry: {
-    set(name: string, value: HighlightLike): void;
-    delete(name: string): void;
-  };
-  Highlight: new (...ranges: Range[]) => HighlightLike;
-};
-
-function highlightApi(): HighlightApi | null {
-  const scope = globalThis as {
-    CSS?: { highlights?: HighlightApi["registry"] };
-    Highlight?: HighlightApi["Highlight"];
-  };
-  if (!scope.CSS?.highlights || typeof scope.Highlight !== "function") {
-    return null;
-  }
-  return { registry: scope.CSS.highlights, Highlight: scope.Highlight };
-}
-
-// Compare mounts two layers; they share one highlight name.
-const highlightRanges = new Map<symbol, Range[]>();
-function paintQuoteHighlights(): void {
-  const api = highlightApi();
-  if (!api) {
-    return;
-  }
-  const ranges = [...highlightRanges.values()].flat();
-  if (ranges.length === 0) {
-    api.registry.delete(HIGHLIGHT_NAME);
-  } else {
-    api.registry.set(HIGHLIGHT_NAME, new api.Highlight(...ranges));
-  }
-}
-
 function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
   return (
     rect.bottom > bounds.top &&
@@ -162,15 +126,13 @@ function textRects(range: Range): DOMRect[] {
 }
 
 function markBox(range: Range, viewport: HTMLElement): Box | null {
-  const rects = textRects(range);
-  if (rects.length === 0) {
+  // The passage's last line: the bubble sits at its end and the form opens under it.
+  const last = textRects(range).at(-1);
+  if (!last) {
     return null;
   }
   const origin = viewport.getBoundingClientRect();
-  const left = Math.min(...rects.map((rect) => rect.left));
-  const top = Math.min(...rects.map((rect) => rect.top));
-  const right = Math.max(...rects.map((rect) => rect.right));
-  const bottom = Math.max(...rects.map((rect) => rect.bottom));
+  const { left, top, right, bottom } = last;
   return {
     left: left - origin.left + viewport.scrollLeft - PAD,
     top: top - origin.top + viewport.scrollTop - PAD,
@@ -382,16 +344,6 @@ export const SelectionQuoteLayer: FC<{
     };
   }, [tracking, viewportRef]);
 
-  useEffect(() => {
-    const key = Symbol(threadKey);
-    highlightRanges.set(key, editingRange ? [editingRange] : []);
-    paintQuoteHighlights();
-    return () => {
-      highlightRanges.delete(key);
-      paintQuoteHighlights();
-    };
-  }, [editingRange, threadKey]);
-
   // Every render: setFrame re-renders on scroll and the anchor is a live range.
   useLayoutEffect(() => {
     const el = toolbarRef.current;
@@ -471,6 +423,7 @@ export const SelectionQuoteLayer: FC<{
                 return box ? (
                   <Mark
                     key={quote.id}
+                    outline={false}
                     box={box}
                     number={index + 1}
                     label={

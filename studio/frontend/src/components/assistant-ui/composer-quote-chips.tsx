@@ -61,7 +61,7 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
     <Popover open={listOpen} onOpenChange={setListOpen}>
       <PopoverAnchor asChild={true}>
         <div className="aui-composer-quotes mb-[calc(0.5rem*var(--ui-space-scale,1))] flex w-full min-w-0 flex-row items-center gap-0.5 px-1.5 pb-1">
-          <div className="flex min-w-0 flex-row items-center gap-2 overflow-hidden pt-1.5 pr-1.5">
+          <div className="flex min-w-0 flex-row items-center gap-2 overflow-hidden pt-1 pr-1">
             {quotes.map((quote) => (
               <div
                 key={quote.id}
@@ -94,11 +94,12 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                   size="icon"
                   aria-label={t("chatComposer.quotes.remove")}
                   onClick={() => store().remove(threadKey, quote.id)}
-                  className="absolute -top-1.5 -right-1.5 size-5 rounded-full bg-white p-0 opacity-0 shadow-sm ring-1 ring-black/15 transition-opacity hover:bg-white! focus-visible:opacity-100 group-hover/quote-chip:opacity-100 dark:bg-black dark:ring-white/20 dark:hover:bg-black! [@media(pointer:coarse)]:opacity-100 [&_svg]:text-black dark:[&_svg]:text-white"
+                  className="absolute -top-1 -right-1 size-4 min-h-0 min-w-0 rounded-full border-0 bg-background p-0 text-muted-foreground opacity-0 shadow-[0_1px_3px_rgba(0,0,0,0.18)] ring-1 ring-border transition-opacity hover:bg-background! hover:text-foreground focus-visible:opacity-100 group-hover/quote-chip:opacity-100 [@media(pointer:coarse)]:opacity-100"
                 >
                   <HugeiconsIcon
                     icon={Cancel01Icon}
-                    className="size-3 stroke-[2.5px]"
+                    strokeWidth={2.5}
+                    className="size-2.5"
                   />
                 </Button>
               </div>
@@ -112,7 +113,7 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                   variant="ghost"
                   size="icon"
                   aria-label={t("chatComposer.quotes.more")}
-                  className="mt-1.5 size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:text-foreground"
+                  className="size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:text-foreground"
                 >
                   <HugeiconsIcon
                     icon={MoreHorizontalIcon}

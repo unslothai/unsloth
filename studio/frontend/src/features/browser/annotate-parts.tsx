@@ -22,13 +22,23 @@ export function Mark({
   label,
   number,
   onOpen,
-}: { box: Box; label: string; number: number; onOpen?: () => void }) {
+  outline = true,
+}: {
+  box: Box;
+  label: string;
+  number: number;
+  onOpen?: () => void;
+  /** Off: only the numbered bubble, at the box's top right. */
+  outline?: boolean;
+}) {
   return (
     <>
-      <div
-        className="absolute animate-in rounded-md border-[1.5px] border-dashed border-wash-60 bg-wash-5 fade-in-0 duration-150"
-        style={box}
-      />
+      {outline ? (
+        <div
+          className="absolute animate-in rounded-md border-[1.5px] border-dashed border-wash-60 bg-wash-5 fade-in-0 duration-150"
+          style={box}
+        />
+      ) : null}
       <button
         type="button"
         data-annotate-ui=""

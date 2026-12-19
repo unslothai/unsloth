@@ -7077,10 +7077,6 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	color: #1a1a1a;
 }
 
-::highlight(unsloth-quote) {
-	background-color: color-mix(in oklab, var(--primary) 22%, transparent);
-}
-
 /* No border: light uses the chatbox's own material; dark sits one step above --card, since it
    floats over --card, with a page-coloured halo shadow. */
 .find-bar-surface {
