@@ -126,7 +126,18 @@ def test_auto_drops_mtp_on_fork_prebuilts_without_the_fix(monkeypatch, marker):
 
 
 @pytest.mark.parametrize(
-    "marker", [None, {}, {"upstream_tag": "b13171-mix-8dc11a8"}, {"tag": "b13500"}]
+    "marker",
+    [
+        None,
+        {},
+        {"upstream_tag": "b13171-mix-8dc11a8"},
+        {"tag": "b13500"},
+        {
+            "published_repo": "unslothai/llama.cpp",
+            "binary_repo": "ggml-org/llama.cpp",
+            "binary_release_tag": "b13500",
+        },
+    ],
 )
 def test_auto_keeps_mtp_on_upstream_and_source_builds(monkeypatch, marker):
     _install(monkeypatch, marker)

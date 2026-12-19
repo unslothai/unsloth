@@ -16858,7 +16858,9 @@ class LlamaCppBackend:
             marker = read_install_marker(binary) or {}
             tag = marker.get("binary_release_tag") or marker.get("release_tag") or marker.get("tag")
             tag = tag.strip() if isinstance(tag, str) else ""
-            repo = str(marker.get("published_repo") or "").strip().lower()
+            repo = (
+                str(marker.get("binary_repo") or marker.get("published_repo") or "").strip().lower()
+            )
         except Exception as exc:  # noqa: BLE001
             logger.debug("NemoChonk MTP prebuilt probe failed: %s", exc)
             return False
