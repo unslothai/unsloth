@@ -9890,6 +9890,12 @@ def _capped_draft_n_ubatch(args, env, ctx, *batch_defaults) -> Optional[int]:
     return ub
 
 
+def _layer_input_batch(args, env, ctx, *batch_defaults) -> int:
+    """Logical batch (-b) llama_context runs: env, fields, then args; capped at a positive context."""
+    batch = _named_batch_sizes(args, env, *batch_defaults)[0] & 0xFFFFFFFF
+    return min(batch, int(ctx)) if ctx and ctx > 0 else batch
+
+
 _DFLASH_DRAFT_UBATCH_ENV = "UNSLOTH_DFLASH_DRAFT_UBATCH"
 # Smallest selected card that prices a block drafter at its own ubatch; below, the target's.
 _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
@@ -27889,6 +27895,7 @@ class LlamaCppBackend:
         n_ubatch: Optional[int] = None,
         flash_attn: bool = True,
         rows_gpu_ids: Optional[Iterable[int]] = None,
+        n_batch: Optional[int] = None,
     ) -> Optional[int]:
         """MTP draft reserve: draft KV + drafter weights + verify state (MLA repeats target KV, hybrids add rollback); None if KV unsized, caller keeps flat fallback."""
         draft_kv = self._mtp_draft_kv_bytes(
@@ -27935,6 +27942,7 @@ class LlamaCppBackend:
             nextn_only = mtp_keeps_target_ctx,
             flash_attn = flash_attn,
             rows_gpu_ids = rows_gpu_ids,
+            n_batch = n_batch,
         )
         if draft_kv is None:
             total = weights + target_ctx_copy + target_recurrent_copies
@@ -27952,6 +27960,7 @@ class LlamaCppBackend:
         nextn_only: bool = True,
         flash_attn: bool = True,
         rows_gpu_ids: Optional[Iterable[int]] = None,
+        n_batch: Optional[int] = None,
     ) -> int:
         """Draft mask and activations beyond the separately charged floor, plus target verification
         rows; uses the drafter's dimensions, or the target's for an embedded head."""
@@ -28006,7 +28015,7 @@ class LlamaCppBackend:
             if shape is not None and (getattr(self, "_embedding_length", None) or 0) > 0:
                 block, n_extract = shape
                 # Layer-input buffer is sized by the default batch or the ubatch, whichever is larger.
-                rows = max(_DEFAULT_LLAMA_N_BATCH, ub)
+                rows = max(int(n_batch or _DEFAULT_LLAMA_N_BATCH), ub)
                 extra = (
                     _DFLASH2_DRAFT_COMPUTE_PER_ROW_BYTES
                     * (block + 1)
@@ -37685,6 +37694,9 @@ class LlamaCppBackend:
                                     # Read at call time: defaults go stale on a downgrade.
                                     flash_attn = planned_flash_attn,
                                     rows_gpu_ids = _planned_card_ids(),
+                                    n_batch = _layer_input_batch(
+                                        extra_args, os.environ, ctx, _emitted_n_batch(n_batch, _np)
+                                    ),
                                 )
                                 return (v if v is not None else 0) + _scratch
 
@@ -43000,6 +43012,7 @@ class LlamaCppBackend:
                             _ub = _capped_draft_n_ubatch(run_args, child_env, _ctx) or _ub
                             if _ub and _ctx and _ctx > 0:
                                 _ub = min(_ub, int(_ctx))
+                            _batch = _layer_input_batch(run_args, child_env, _ctx)
                             _kv_kw = dict(
                                 drafter_path = _dp,
                                 draft_cache_type_k = _ck,
@@ -43018,6 +43031,7 @@ class LlamaCppBackend:
                                 draft_weights_bytes = _w,
                                 mtp_keeps_target_ctx = _mtp,
                                 target_rollback = False,
+                                n_batch = _batch,
                                 **_kv_kw,
                             )
                             # The draft context copies -nkvo, so its KV stays in host buffers.
@@ -43039,6 +43053,7 @@ class LlamaCppBackend:
                                         spec_draft_n_max = _n,
                                         nextn_only = _mtp,
                                         flash_attn = _kv_kw["flash_attn"],
+                                        n_batch = _batch,
                                     )
                                     / (1024 * 1024)
                                 )

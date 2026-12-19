@@ -327,6 +327,7 @@ def _dflash_gpu_reserve(
     draft,
     n_parallel = 4,
     n_ubatch = 512,
+    n_batch = None,
 ):
     return (
         backend._estimate_mtp_overhead_bytes(
@@ -338,6 +339,7 @@ def _dflash_gpu_reserve(
             mtp_keeps_target_ctx = False,
             target_rollback = False,
             n_ubatch = n_ubatch,
+            n_batch = n_batch,
         )
         + backend._MTP_DRAFT_COMPUTE_BYTES
     )
@@ -358,6 +360,30 @@ def test_the_dflash2_reserve_scales_with_slots_and_batch(monkeypatch, tmp_path):
     assert _dflash_gpu_reserve(backend, draft, n_ubatch = 4096) - four == pytest.approx(
         MEASURED_LAYER_INPUT, abs = MIB
     )
+
+
+def test_the_dflash2_layer_input_follows_the_logical_batch(monkeypatch, tmp_path):
+    backend, draft = _muse_dflash2_backend(monkeypatch, tmp_path)
+    default = _dflash_gpu_reserve(backend, draft)
+    assert _dflash_gpu_reserve(backend, draft, n_batch = 2048) == default
+    assert _dflash_gpu_reserve(backend, draft, n_batch = 8192) - default == pytest.approx(
+        3 * MEASURED_LAYER_INPUT, abs = MIB
+    )
+
+
+@pytest.mark.parametrize(
+    "args, env, ctx, fields, expected",
+    [
+        ([], {}, 196096, (), 2048),
+        (["--batch-size", "8192"], {}, 196096, (), 8192),
+        (["-b", "8192"], {}, 4096, (), 4096),
+        ([], {"LLAMA_ARG_BATCH": "4096"}, 196096, (), 4096),
+        ([], {}, 196096, (8192,), 8192),
+        (["-b", "1024"], {}, 196096, (8192,), 1024),
+    ],
+)
+def test_the_layer_input_batch_reads_what_llama_cpp_runs(args, env, ctx, fields, expected):
+    assert lc._layer_input_batch(args, env, ctx, *fields) == expected
 
 
 def test_a_dflash_drafter_without_a_selector_keeps_the_old_price(monkeypatch, tmp_path):
