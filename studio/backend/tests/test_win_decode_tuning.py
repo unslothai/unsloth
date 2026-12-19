@@ -89,14 +89,12 @@ def test_no_power_throttle_only_windows(platform):
 
 
 def test_no_power_throttle_default_and_switch(monkeypatch):
-    assert L._WIN_NO_POWER_THROTTLE_DEFAULT is False
-    assert L._win_no_power_throttle_wanted({}, platform = "win32") is False
+    assert L._WIN_NO_POWER_THROTTLE_DEFAULT is True
+    assert L._win_no_power_throttle_wanted({}, platform = "win32") is True
     assert (
         L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: "1"}, platform = "win32")
         is True
     )
-    monkeypatch.setattr(L, "_WIN_NO_POWER_THROTTLE_DEFAULT", True)
-    assert L._win_no_power_throttle_wanted({}, platform = "win32") is True
     for v in ("0", "off", "false", "no"):
         assert (
             L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: v}, platform = "win32")
@@ -116,10 +114,13 @@ def test_no_power_throttle_child_calls_helper_on_windows(monkeypatch):
     monkeypatch.setattr(L, "_windows_disable_power_throttling", lambda p: calls.append(p) or 0x5)
     proc = types.SimpleNamespace(pid = 42)
     assert L._win_no_power_throttle_child(proc, {L._WIN_NO_POWER_THROTTLE_ENV: "1"}) == 0x5
+    assert L._win_no_power_throttle_child(proc, {}) == 0x5  # on by default
+    assert calls == [proc, proc]
+    monkeypatch.setattr(L, "_WIN_NO_POWER_THROTTLE_DEFAULT", False)
     assert L._win_no_power_throttle_child(proc, {}) == 0
-    assert calls == [proc]
+    assert calls == [proc, proc]
     assert L._win_no_power_throttle_child(proc, {L._WIN_NO_POWER_THROTTLE_ENV: "0"}) == 0
-    assert calls == [proc]
+    assert calls == [proc, proc]
 
 
 def test_no_power_throttle_child_never_raises(monkeypatch):

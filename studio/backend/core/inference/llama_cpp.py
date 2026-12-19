@@ -8043,9 +8043,11 @@ _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
 # Windowless llama-server may be power-throttled (EcoQoS) until ggml opts its own CPU threads out on a long prompt.
-# Opt-in (UNSLOTH_WIN_NO_POWER_THROTTLE=1): it only helped before the first long prompt.
+# On by default (12-19): on a Windows RTX 5090 (i9-13900KS, r14.2, Qwen4 MTP) short-prompt decode was +10% median over
+# 3 rounds (A/A within 1%), the low-decode outlier rounds of the unchanged launch were gone, and prefill / 16K decode
+# did not move (-1% to +0%). UNSLOTH_WIN_NO_POWER_THROTTLE=0 turns it off.
 _WIN_NO_POWER_THROTTLE_ENV = "UNSLOTH_WIN_NO_POWER_THROTTLE"
-_WIN_NO_POWER_THROTTLE_DEFAULT = False
+_WIN_NO_POWER_THROTTLE_DEFAULT = True
 _SWITCH_OFF = ("0", "off", "false", "no")
 _SWITCH_ON = ("1", "on", "true", "yes")
 
