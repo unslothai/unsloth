@@ -209,3 +209,48 @@ def test_a_drafter_fallback_to_ngram_keeps_the_drafter_kind(tmp_path):
     backend._spec_drafter_kind = "mtp"
     backend._settle_spec_drafter_kind()
     assert backend.spec_drafter_kind == "mtp"
+
+
+# The drafter's own context fails to allocate on the text-only launch.
+DRAFTER_OOM = (
+    "srv    load_model: loading model 'model.gguf'",
+    "srv    load_model: loading draft model 'dflash-model-Q8_0.gguf'",
+    "llama_init_from_model: failed to create context with model 'dflash-model-Q8_0.gguf'",
+)
+
+
+@pytest.mark.parametrize("kind", ["dflash", "dspark"])
+@pytest.mark.parametrize("rc", [1, -6], ids = ["exit1", "sigabrt"])
+def test_text_only_drafter_failure_retries_without_the_drafter(tmp_path, kind, rc):
+    """A refused projector keeps the drafter; if the drafter then breaks the text-only launch,
+    the load still ends text-only without it, as it did before."""
+    backend, gguf = h.cuda_backend(tmp_path, draft_key = kind)
+    mmproj = tmp_path / "mmproj-F16.gguf"
+    mmproj.write_bytes(b"clip")
+    backend._resolve_launch_mmproj_path = lambda **_kw: str(mmproj)
+    backend._mmproj_vram_bytes = lambda _path: 926 * h.MIB
+
+    def drafterless(cmd):
+        return "--spec-default" in cmd and "--model-draft" not in cmd
+
+    cmds = h.spawns(
+        backend,
+        gguf,
+        healthy = lambda i, cmd: "--mmproj" not in cmd and drafterless(cmd),
+        crash = lambda i, cmd: None if "--mmproj" not in cmd and drafterless(cmd) else rc,
+        stdout = lambda i, cmd: PROJECTOR_REFUSED if "--mmproj" in cmd else DRAFTER_OOM,
+        is_vision = True,
+        speculative_type = kind,
+        **{f"{kind}_draft_path": h.sidecar(tmp_path, kind)},
+    )
+
+    assert cmds.loaded, [c[-12:] for c in cmds]
+    assert _ladder(cmds) == [
+        (True, f"draft-{kind}", "on"),
+        (False, f"draft-{kind}", "on"),
+        (False, "default", "on"),
+    ], _ladder(cmds)
+    assert backend._mmproj_fallback_reason == "projector_incompatible"
+    assert backend._spec_fallback_reason == "runtime_error"
+    assert backend.spec_drafter_kind == kind
+    assert h.fit_targets(cmds[-1]) != h.fit_targets(cmds[1]), "drafter reserve kept"

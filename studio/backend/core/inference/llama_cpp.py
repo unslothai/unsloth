@@ -50358,7 +50358,115 @@ class LlamaCppBackend:
                                     "Load cancelled during the text-only retry health wait"
                                 ):
                                     return False
-                                if _vulkan_stall_pending():
+                                # A refused projector skipped the drafter rung, so a text-only
+                                # launch the drafter breaks retries once without it, as main did.
+                                _textonly_out = self._start_failure_output()
+                                _textonly_spec_at = _subsequence_index(cmd, spec_flags, _spec_start)
+                                if (
+                                    _projector_refused
+                                    and spec_flags
+                                    and cmd[_textonly_spec_at : _textonly_spec_at + len(spec_flags)]
+                                    == spec_flags
+                                    and (
+                                        _spec_requested_mtp
+                                        or _spec_requested_dspark
+                                        or _spec_requested_dflash
+                                        or _spec_requested_eagle3
+                                    )
+                                    and not _load_cancelled()
+                                    and not _vulkan_stall_pending()
+                                    and not _target_failed_before_drafter(
+                                        _textonly_out, launch_mtp_draft_path
+                                    )
+                                ):
+                                    _nd_reason, self._spec_fallback_reason = _spec_start_failure(
+                                        _textonly_out
+                                    )
+                                    logger.warning(
+                                        "Text-only llama-server failed to start with speculative "
+                                        "drafter (%s); %s.",
+                                        Path(launch_mtp_draft_path).name
+                                        if launch_mtp_draft_path
+                                        else "embedded head",
+                                        _nd_reason,
+                                    )
+                                    _nd_tail = cmd[_textonly_spec_at + len(spec_flags) :]
+                                    _nd_stripped_extras: Optional[List[str]] = None
+                                    if (
+                                        _extra_args_requests_mtp(extra_args, env = _launch_spec_env)
+                                        or _extra_args_requests_dspark(
+                                            extra_args, env = _launch_spec_env
+                                        )
+                                        or _extra_args_requests_dflash(
+                                            extra_args, env = _launch_spec_env
+                                        )
+                                    ):
+                                        _strip_spec_only = dict(
+                                            strip_context = False,
+                                            strip_cache = False,
+                                            strip_spec = True,
+                                            strip_template = False,
+                                            strip_split_mode = False,
+                                        )
+                                        _nd_tail = strip_shadowing_flags(
+                                            _nd_tail, **_strip_spec_only
+                                        )
+                                        for _nd_spec_var in _SPEC_ENV_VARS:
+                                            env.pop(_nd_spec_var, None)
+                                        _nd_stripped_extras = strip_shadowing_flags(
+                                            extra_args or [], **_strip_spec_only
+                                        )
+                                    _nodraft_cmd = (
+                                        cmd[:_textonly_spec_at] + ["--spec-default"] + _nd_tail
+                                    )
+                                    if _sidecar_fit_reserve_mib and not _extra_args_mtp_draft_path(
+                                        _nodraft_cmd, env = env
+                                    ):
+                                        _nodraft_cmd = _drop_sidecar_margins(
+                                            _nodraft_cmd,
+                                            _integrity_flags,
+                                            self._ctx_integrity_flags(
+                                                *_integrity_args,
+                                                fit_target_delta_mib = _fit_target_delta_mib,
+                                                fit_target_delta_by_idx = _fit_target_delta_by_idx,
+                                                fit_target_floor_mib = max(
+                                                    _metal_fit_target_floor_mib,
+                                                    _unified_fit_floor_mib,
+                                                ),
+                                            ),
+                                            _sidecar_override_pairs,
+                                            user_args = _sidecar_user_tokens,
+                                        )
+                                    _unified_withdraw_if_unneeded(
+                                        _nodraft_cmd,
+                                        mtp_engages = False,
+                                        why = "The text-only retry without speculative decoding",
+                                    )
+                                    cmd = _nodraft_cmd
+                                    healthy = _spawn_and_wait(_nodraft_cmd, label = "-textonly-retry")
+                                    if healthy:
+                                        self._speculative_type = "default"
+                                        _mtp_active_for_launched_server = False
+                                        # Same as the drafter rung: keep the spec extras as requested only.
+                                        if _nd_stripped_extras is not None:
+                                            _pv_suppressed_spec_extra_args = (
+                                                _pv_suppressed_spec_extra_args
+                                                if _pv_suppressed_spec_extra_args is not None
+                                                else list(extra_args or [])
+                                            )
+                                            extra_args = _nd_stripped_extras
+                                    else:
+                                        _retry_proc = self._process
+                                        _retry_rc = (
+                                            _retry_proc.poll() if _retry_proc is not None else None
+                                        )
+                                        self._kill_process()
+                                        if _finish_cancelled_health_wait(
+                                            "Load cancelled during the text-only retry without "
+                                            "speculative decoding"
+                                        ):
+                                            return False
+                                if not healthy and _vulkan_stall_pending():
                                     if _recover_vulkan_stall(
                                         _last_spawn_cmd if _projector_msg else _vision_gpu_cmd
                                     ):
