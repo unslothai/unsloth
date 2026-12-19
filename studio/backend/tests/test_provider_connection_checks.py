@@ -368,6 +368,27 @@ def test_the_saved_api_format_holds_without_an_edited_one(monkeypatch, tmp_path)
     assert providers_route._bind_saved_provider_target(shared).api_type == "responses"
 
 
+@pytest.mark.parametrize("reply,other", [("model", "alias"), ("alias", "model")])
+def test_splash_only_names_a_visible_response_model(mock_http, monkeypatch, reply, other):
+    rows = [
+        {"id": reply, "owned_by": "splash", "max_model_len": 4096},
+        {"id": other, "owned_by": "splash", "root": reply},
+        {"id": "malformed", "owned_by": "splash", "root": [reply]},
+        {"id": "unrelated", "owned_by": "other", "root": reply},
+    ]
+    mock_http.state["handler"] = lambda request: httpx.Response(200, json = {"data": rows})
+    payload = ProviderModelsRequest(provider_type = "custom", base_url = "http://gw.example/v1")
+    listed = _run(providers_route.list_provider_models(payload, "tester", False))
+    assert [model.id for model in listed] == [reply, other, "malformed", "unrelated"]
+    assert [model.root for model in listed] == [None, reply, None, None]
+    assert listed[0].context_length == 4096
+
+    monkeypatch.setattr(providers_route, "_shared_target_models", lambda _: {other})
+    shared = _run(providers_route.list_provider_models(payload, "tester", False))
+    assert [(model.id, model.root) for model in shared] == [(other, None)]
+    assert [request.url.path for request in mock_http] == ["/v1/models"] * 2
+
+
 def test_base_url_validation_runs_off_the_event_loop(mock_http, monkeypatch):
     threads = []
 

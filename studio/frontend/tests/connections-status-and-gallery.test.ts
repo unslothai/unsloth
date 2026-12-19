@@ -9,6 +9,7 @@ import {
   checkFailureDetail,
   connectionStatus,
   formatCheckedAgo,
+  splashResponseNames,
   suggestedModelIds,
 } from "../src/features/chat/connection-status.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -219,7 +220,7 @@ test("the gallery leads with popular providers and always offers the self-hosted
   );
   assert.deepEqual(
     groups[1].items.map((item) => item.providerType),
-    ["llama_cpp", "vllm", "sglang", "ollama"],
+    ["llama_cpp", "vllm", "sglang", "ollama", "splash"],
   );
   assert.deepEqual(
     groups[2].items.map((item) => item.name),
@@ -250,6 +251,33 @@ test("Remote Unsloth leads the picker just before Custom, in one group only", ()
     buildConnectionGallery(REGISTRY, "remote unsloth").map((group) => group.id),
     ["popular"],
   );
+});
+
+test("Splash uses a local Custom connection and follows the saved preset across renames", async () => {
+  const providers = await vite.ssrLoadModule("/src/features/chat/external-providers.ts");
+  const sync = await vite.ssrLoadModule("/src/features/chat/sync-external-providers.ts");
+  const url = "http://127.0.0.1:8000/v1";
+  assert.equal(providers.customProviderBaseUrlPlaceholder("splash"), url);
+  assert.equal(providers.toExternalBackendProviderType("splash"), "custom");
+  assert.equal(providers.supportsRemoteModelCatalog("splash"), true);
+  assert.equal(providers.allowsManualModelIdsWithCatalog("splash"), true);
+  assert.equal(providers.isCloudPresetProviderType("splash"), false);
+  const resolve = sync.resolveUiProviderTypeFromConfig;
+  assert.equal(resolve("custom", "My Mac", url, [], "splash"), "splash");
+  assert.equal(resolve("custom", "Splash", url, [], undefined), "custom");
+  assert.equal(resolve("openai", "Splash", url, [], undefined), "openai");
+});
+
+test("Splash suggests the name replies use and keeps every request ID selectable", () => {
+  for (const [reply, other] of [["model", "alias"], ["alias", "model"]]) {
+    const models = [{ id: other, root: reply }, { id: reply }];
+    const names = splashResponseNames(models);
+    assert.deepEqual([...names], [[other, reply]]);
+    assert.deepEqual(suggestedModelIds([], [other, reply].filter((id) => !names.has(id))), [reply]);
+    assert.deepEqual(suggestedModelIds([], [other, reply]), [other, reply]);
+  }
+  assert.equal(splashResponseNames([{ id: "same", root: "same" }]).size, 0);
+  assert.equal(splashResponseNames([{ id: "only", root: "hidden" }]).size, 0);
 });
 
 test("the gallery puts Copilot next to the ChatGPT subscription when available", () => {
@@ -320,7 +348,11 @@ test("a typed key is checked once it stops changing, and a late answer cannot la
   );
   assert.match(
     dialog,
-    /window\.setTimeout\(\s*\(\) => void loadModels\(\{ keepSelection: true \}\),\s*AUTO_CHECK_DELAY_MS,\s*\)/,
+    /const request = formCheckRequestRef\.current;\s*const timer = window\.setTimeout\(/,
+  );
+  assert.match(
+    dialog,
+    /if \(request !== formCheckRequestRef\.current\) return;\s*void loadModels\(\{ keepSelection: true \}\);\s*\}, AUTO_CHECK_DELAY_MS\)/,
   );
   // Only a load the user asked for may untick a model the fresh list lacks.
   assert.match(

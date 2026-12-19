@@ -70,6 +70,7 @@ import {
   checkFailureDetail,
   connectionStatus,
   formatCheckedAgo,
+  splashResponseNames,
   suggestedModelIds,
 } from "./connection-status";
 import {
@@ -324,6 +325,10 @@ const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }
       description:
         "Ensure the SGLang server is running, then reload — or enter model IDs manually below.",
     },
+    splash: {
+      title: "No Splash models found.",
+      description: "Check that your Splash server is running, then reload or enter a model ID below.",
+    },
     vllm: {
       title: "No vLLM models found.",
       description:
@@ -355,6 +360,7 @@ function shouldAppendOpenAiVersionPath(providerType: string): boolean {
     providerType === "llama_cpp" ||
     providerType === "vllm" ||
     providerType === "sglang" ||
+    providerType === "splash" ||
     providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ||
     providerType === LEGACY_CUSTOM_PROVIDER_TYPE
   );
@@ -486,6 +492,7 @@ export function ChatProvidersSettings({
   );
   const [registry, setRegistry] = useState<ProviderRegistryEntry[]>([]);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [responseNames, setResponseNames] = useState<ReadonlyMap<string, string>>();
   const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
   const [providersReady, setProvidersReady] = useState(false);
   const [syncingProviders, setSyncingProviders] = useState(false);
@@ -612,6 +619,7 @@ export function ChatProvidersSettings({
     setFormCheck(null);
     setProviderType(value);
     setReasoningConfig(null);
+    setResponseNames(undefined);
     setAvailableModels([]);
     setSelectedModelIds([]);
     setManualModelIds("");
@@ -816,10 +824,12 @@ export function ChatProvidersSettings({
     ) {
       return;
     }
-    const timer = window.setTimeout(
-      () => void loadModels({ keepSelection: true }),
-      AUTO_CHECK_DELAY_MS,
-    );
+    // An endpoint edit can retire a check before the debounce timer fires.
+    const request = formCheckRequestRef.current;
+    const timer = window.setTimeout(() => {
+      if (request !== formCheckRequestRef.current) return;
+      void loadModels({ keepSelection: true });
+    }, AUTO_CHECK_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [apiKey, page, providerType]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -997,6 +1007,7 @@ export function ChatProvidersSettings({
     setApiType("chat_completions");
     setReasoningConfig(null);
     setEditingBackendProviderType(null);
+    setResponseNames(undefined);
     setAvailableModels([]);
     setSelectedModelIds([]);
     setManualModelIds("");
@@ -1129,10 +1140,10 @@ export function ChatProvidersSettings({
 
   async function loadModels({
     autoLoad,
-    keepSelection = false,
+    keepSelection = providerType === "splash",
   }: {
     autoLoad?: { key: string };
-    /** Nobody asked for this load, so it must not untick an id the fresh list happens to lack. */
+    /** Keep explicit selections when a refresh omits a model or its type changes. */
     keepSelection?: boolean;
   } = {}): Promise<{ listed: string[]; ticked: string[] } | null> {
     const silent = autoLoad !== undefined;
@@ -1241,6 +1252,8 @@ export function ChatProvidersSettings({
       learnCatalogModelCapabilities(providerType, models, baseUrl);
       learnModelDisplayNames(providerType, models);
       if (editingProviderId) learnServedWindows({ id: editingProviderId, baseUrl }, models);
+      const names = providerType === "splash" ? splashResponseNames(models) : undefined;
+      setResponseNames(names);
       const registryDefaults = supportsRemoteModelCatalog(providerType)
         ? []
         : liveModelSeeds(
@@ -1273,7 +1286,8 @@ export function ChatProvidersSettings({
           (autoTicksNewlyListedModels({ providerType }) ||
             supportsRemoteModelCatalog(providerType))
         ) {
-          ticked = suggestedModelIds(registryDefaults, modelIds);
+          const candidates = names ? modelIds.filter((id) => !names.has(id)) : modelIds;
+          ticked = suggestedModelIds(registryDefaults, candidates);
         }
         const suggested = ticked;
         setSelectedModelIds((prev) => {
@@ -1965,6 +1979,7 @@ export function ChatProvidersSettings({
     setClearApiKeyRequested(false);
     setShowApiKey(false);
     setBaseUrlDraft(provider.baseUrl);
+    setResponseNames(undefined);
     setAutoReloadModels(provider.autoReloadModels === true);
     setNewModelCheckDraft(newModelCheckOf(provider));
     setSharedDraft(provider.shared === true);
@@ -2270,6 +2285,7 @@ export function ChatProvidersSettings({
       providerType={providerType}
       panelKey={modelsPanelKey}
       models={filteredAvailableModels}
+      responseNames={responseNames}
       totalCount={availableModels.length}
       selectedIds={checkedModelIds}
       query={modelSearchQuery}
@@ -2923,7 +2939,18 @@ export function ChatProvidersSettings({
                     id="provider-base-url"
                     type="text"
                     value={baseUrlDraft}
-                    onChange={(event) => setBaseUrlDraft(event.target.value)}
+                    onChange={(event) => {
+                      setBaseUrlDraft(event.target.value);
+                      if (providerType === "splash") {
+                        // Retire any listing for the previous server, keeping explicitly saved IDs.
+                        formCheckRequestRef.current += 1;
+                        setModelsLoading(false);
+                        setFormCheck(null);
+                        setResponseNames(undefined);
+                        if (!editingProviderId) setSelectedModelIds([]);
+                        setAvailableModels(editingProviderId ? selectedModelIds : []);
+                      }
+                    }}
                     placeholder={customProviderBaseUrlPlaceholder(providerType)}
                     className="mt-[var(--ui-title-cap-inset)] h-9 text-sm @max-[520px]:mt-0"
                   />

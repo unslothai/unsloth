@@ -99,6 +99,7 @@ export function ConnectionModelList({
   providerType,
   panelKey,
   models,
+  responseNames,
   totalCount,
   selectedIds,
   query,
@@ -114,6 +115,7 @@ export function ConnectionModelList({
   panelKey: string;
   /** Rows after the search. */
   models: string[];
+  responseNames?: ReadonlyMap<string, string>;
   totalCount: number;
   selectedIds: string[];
   query: string;
@@ -137,6 +139,7 @@ export function ConnectionModelList({
   const rows = models.map((model) => ({
     id: model,
     name: providerModelDisplayName(providerType, model),
+    responseName: responseNames?.get(model),
     details: modelDetails(providerType, model),
   }));
   const filtered = query.trim().length > 0;
@@ -199,6 +202,9 @@ export function ConnectionModelList({
           {row.name === row.id ? null : (
             <span className="ml-2 text-xs text-muted-foreground">{row.id}</span>
           )}
+          {row.responseName ? (
+            <span className="ml-2 text-xs text-muted-foreground">Replies as {row.responseName}</span>
+          ) : null}
         </span>
       </label>
     </li>
