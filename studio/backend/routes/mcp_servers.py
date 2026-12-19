@@ -901,6 +901,7 @@ def _validated_edits(
         changes["oauth_callback_host"] = DEFAULT_OAUTH_CALLBACK_HOST
     if changes.get("url", old["url"]) != old["url"] or changes.get("use_oauth") is False:
         changes["oauth_scopes_json"] = None
+        changes["oauth_resource"] = None
     client_id = changes.get("oauth_client_id", old.get("oauth_client_id"))
     # A secret belongs to one client at one origin: a new client ID or URL drops it unless replaced.
     if "oauth_client_secret" not in changes and (
@@ -1275,6 +1276,7 @@ def _import_config(
             connector_id = connector_id,
             oauth_client_id = client_id,
             oauth_client_secret = secret,
+            oauth_resource = entry.oauth_resource if use_oauth and not provider else None,
             oauth_scopes_json = json.dumps(entry.scopes)
             if use_oauth and entry.scopes and not provider
             else None,
