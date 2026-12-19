@@ -10135,10 +10135,9 @@ _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
 _GEMMA_PREFILL_PAIR_ENV = "UNSLOTH_GEMMA_PREFILL_PAIR"
 
 
-# The vision projector needs 1120 target rows. The shared assistant never mirrors
-# the prompt. Leave it a 64-row graph and keep the entire draft compute floor.
-# On by default for Linux CUDA (measured on a 24 GB card). "0" / "off" disables it;
-# "1" / "on" also enables it on Windows CUDA and ROCm.
+# The shared assistant never mirrors the prompt, so its micro-batch can be 64 rows.
+# On by default on Linux CUDA (measured on a 24 GB card).
+# "0" / "off" disables it; "1" / "on" also enables it on Windows CUDA and ROCm.
 _GEMMA_RESIDENT_DRAFT_CTX_ENV = "UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX"
 _GEMMA_RESIDENT_DRAFT_UB = 64
 
@@ -43736,8 +43735,6 @@ class LlamaCppBackend:
                         env = os.environ,
                     )
 
-                    # Reprice after slot selection. Only the assistant's unused prompt
-                    # graph pays for more context. Keep the target graph and placement.
                     if (
                         _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) != "off"
                         and _res_resident
