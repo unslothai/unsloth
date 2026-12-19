@@ -255,13 +255,15 @@ def _save_head_beside_fresh_adapters(
 
 def _push_repo_id(save_directory, kwargs):
     """The repo transformers pushes to: `repo_id`, else the folder name under the token's user."""
-    repo_id = kwargs.get("repo_id") or str(save_directory).rstrip(os.sep).split(os.sep)[-1]
+    repo_id = kwargs.get("repo_id") or os.path.basename(os.path.normpath(os.fspath(save_directory)))
     if "/" not in repo_id:
         try:
             from huggingface_hub import whoami
-            repo_id = f"{whoami(token = kwargs.get('token'))['name']}/{repo_id}"
+            username = whoami(token = kwargs.get("token")).get("name")
         except Exception:
-            pass
+            username = None
+        if username:
+            repo_id = f"{username}/{repo_id}"
     return repo_id
 
 
@@ -316,12 +318,16 @@ def _wrap_save_pretrained(model):
         if push and files:
             # transformers uploaded the folder before the head existed; send the head files after it.
             from huggingface_hub import HfApi
-            HfApi(token = kwargs.get("token")).upload_folder(
-                repo_id = _push_repo_id(save_directory, kwargs),
-                folder_path = save_directory,
-                allow_patterns = files,
-                commit_message = "Add the trained MTP head",
-            )
+
+            upload_kwargs = {
+                "repo_id": _push_repo_id(save_directory, kwargs),
+                "folder_path": save_directory,
+                "allow_patterns": files,
+                "commit_message": "Add the trained MTP head",
+            }
+            if kwargs.get("revision") is not None:
+                upload_kwargs["revision"] = kwargs["revision"]
+            HfApi(token = kwargs.get("token")).upload_folder(**upload_kwargs)
         return result
 
     save_pretrained._unsloth_saves_mtp_head = True
@@ -329,9 +335,10 @@ def _wrap_save_pretrained(model):
 
 
 def attach_saved_mtp_head(model, directory):
-    if not isinstance(directory, str) or not os.path.isfile(
-        os.path.join(directory, "mtp_head.safetensors")
-    ):
+    if not isinstance(directory, (str, os.PathLike)):
+        return None
+    directory = os.fspath(directory)
+    if not os.path.isfile(os.path.join(directory, "mtp_head.safetensors")):
         return None
     return get_mtp_head(model, source = directory)
 
