@@ -9,7 +9,9 @@ Importing this module needs no torch, so the route validates with the same code 
 
 from __future__ import annotations
 
+import json
 import math
+from contextlib import contextmanager
 from typing import Any, Iterable, Optional
 
 from .grpo import _content_text, _finite, _message_text, _row_system_prompt
@@ -93,8 +95,114 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
 # ---------------------------------------------------------------- rows
 
 
+def _iso_text(value: Any) -> str:
+    """The JSON loader reads date strings as timestamps; write them back as dates."""
+    text = value.isoformat() if hasattr(value, "isoformat") else str(value)
+    return text.removesuffix("T00:00:00")
+
+
+def _tool_calls(calls: Any) -> list[dict]:
+    """Calls with JSON string arguments, so every tool fits one Arrow type."""
+    from utils.datasets.chat_templates import _drop_none_values, _json_cell
+
+    calls = _json_cell(calls)
+    out = []
+    for call in calls if isinstance(calls, list) else ():
+        function = (call.get("function") or call) if isinstance(call, dict) else None
+        if not isinstance(function, dict):
+            continue
+        arguments = function.get("arguments")
+        if not isinstance(arguments, str):
+            arguments = json.dumps(
+                _drop_none_values(arguments or {}), ensure_ascii = False, default = _iso_text
+            )
+        out.append(
+            {
+                "id": call.get("id"),
+                "type": "function",
+                "function": {"name": function.get("name"), "arguments": arguments},
+            }
+        )
+    return out
+
+
+def _same_turn(left: dict, right: dict) -> bool:
+    """Equal turns. Arrow types each column on its own, so 5 may be 5.0 or the keys reordered."""
+    from core.inference.chat_template_helpers import _normalize_tool_call_arguments
+
+    return _normalize_tool_call_arguments([left]) == _normalize_tool_call_arguments([right])
+
+
+def _tool_call_form(render):
+    """How this chat template takes tool calls: arguments as objects, as strings, or one call per
+    message (Llama 3, gpt-oss). None when it renders no tool calls."""
+    from core.inference.chat_template_helpers import (
+        _normalize_tool_call_arguments,
+        _split_parallel_tool_calls,
+    )
+
+    marks = ["unslothcall00", "unslothcall01"]
+    calls = [
+        {
+            "id": f"call{i:05d}",
+            "type": "function",
+            "function": {"name": f"{mark}name", "arguments": json.dumps({"probe": f"{mark}value"})},
+        }
+        for i, mark in enumerate(marks)
+    ]
+    probe = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "tool_calls": calls},
+    ]
+    for form in (
+        _normalize_tool_call_arguments,
+        lambda turns: turns,
+        lambda turns: _split_parallel_tool_calls(_normalize_tool_call_arguments(turns)),
+    ):
+        try:
+            text = render(form(probe), tokenize = False)
+        except Exception:
+            continue
+        if all(f"{mark}name" in text and f"{mark}value" in text for mark in marks):
+            return form
+    return None
+
+
+@contextmanager
+def tool_call_rendering(tokenizer, dataset):
+    """While TRL renders the pairs, give the chat template tool calls in the form it takes and
+    without the nulls Arrow fills in."""
+    from utils.datasets.chat_templates import _drop_none_values
+
+    if "tool_calls" not in str(getattr(dataset, "features", None)):
+        yield
+        return
+    own = vars(tokenizer).get("apply_chat_template")
+    render = tokenizer.apply_chat_template
+    form = _tool_call_form(render)
+
+    def apply_chat_template(conversation, *args, **kwargs):
+        turns = _drop_none_values(conversation)
+        if form is not None:
+            return render(form(turns), *args, **kwargs)
+        if turns[-1].get("tool_calls") and not turns[-1]["content"].strip():
+            raise PreferenceConfigError(
+                "A response is only a tool call, which this model's chat template does not render."
+            )
+        turns = [{k: v for k, v in turn.items() if k != "tool_calls"} for turn in turns]
+        return render(turns, *args, **kwargs)
+
+    tokenizer.apply_chat_template = apply_chat_template
+    try:
+        yield
+    finally:
+        del tokenizer.apply_chat_template
+        if own is not None:
+            tokenizer.apply_chat_template = own
+
+
 def _messages(value: Any) -> Optional[list[dict]]:
-    """Normalize roles and content, retaining the assistant reasoning used by chat templates."""
+    """Normalize roles and content, retaining the reasoning and tool calls for the chat template."""
     if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
         return None
     out = []
@@ -107,8 +215,19 @@ def _messages(value: Any) -> Optional[list[dict]]:
         reasoning = m.get("reasoning_content")
         if role == "assistant" and isinstance(reasoning, str) and reasoning:
             message["reasoning_content"] = reasoning
+        tool_calls = _tool_calls(m.get("tool_calls")) if role == "assistant" else None
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        if role == "tool":
+            for key in ("tool_call_id", "name"):
+                if m.get(key) not in (None, ""):
+                    message[key] = str(m[key])
         out.append(message)
     return out
+
+
+def _is_empty(message: dict) -> bool:
+    return not message["content"].strip() and not message.get("tool_calls")
 
 
 def _prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
@@ -165,7 +284,7 @@ def _shared_prefix_row(
             )
     limit = min(len(chosen_messages), len(rejected_messages)) - 1
     shared = 0
-    while shared < limit and chosen_messages[shared] == rejected_messages[shared]:
+    while shared < limit and _same_turn(chosen_messages[shared], rejected_messages[shared]):
         shared += 1
     if shared == 0:
         raise PreferenceConfigError(
@@ -173,7 +292,7 @@ def _shared_prefix_row(
             "set preference.prompt_column."
         )
     chosen, rejected = chosen_messages[shared:], rejected_messages[shared:]
-    if not chosen[-1]["content"].strip() or not rejected[-1]["content"].strip():
+    if _is_empty(chosen[-1]) or _is_empty(rejected[-1]):
         raise PreferenceConfigError("A chosen or rejected response is empty.")
     return {
         "prompt": _prompt_messages(chosen_messages[:shared], system_prompt),
@@ -193,11 +312,11 @@ def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]
         return _assistant(text)
     if messages[-1]["role"] != "assistant":
         raise PreferenceConfigError("A response conversation does not end on an assistant turn.")
-    if not messages[-1]["content"].strip():
+    if _is_empty(messages[-1]):
         raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
     limit = min(len(prompt_turns), len(messages) - 1)
     shared = 0
-    while shared < limit and messages[shared] == prompt_turns[shared]:
+    while shared < limit and _same_turn(messages[shared], prompt_turns[shared]):
         shared += 1
     if shared or messages[0]["role"] == "assistant":
         return messages[shared:]
@@ -228,35 +347,41 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
             "preference.prompt_column."
         )
     prompt = _prompt_messages(shared, system_prompt)
-    if not chosen[0]["content"].strip() or not rejected[0]["content"].strip():
+    if _is_empty(chosen[0]) or _is_empty(rejected[0]):
         raise PreferenceConfigError("A chosen or rejected response is empty.")
     return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
 
 
-def _reasoning_schema(dataset, cols: dict, method: str) -> dict:
-    """Keep the Arrow schema stable when reasoning first appears after the first map batch."""
+def _turn_schema(dataset, cols: dict, method: str) -> dict:
+    """Keep the Arrow schema stable when an optional field first appears after the first batch."""
     features = getattr(dataset, "features", None) or {}
+    source_keys: set = set()
     for name in cols.values():
         column = features.get(name)
         turn = (
             column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
         )
-        if isinstance(turn, dict) and "reasoning_content" in turn:
-            from datasets import Features, Value
+        if isinstance(turn, dict):
+            source_keys.update(turn)
+    optional = {"reasoning_content", "tool_calls", "tool_call_id", "name"} & source_keys
+    if not optional:
+        return {}
+    from datasets import Features, Value
 
-            messages = [
-                {
-                    "role": Value("string"),
-                    "content": Value("string"),
-                    "reasoning_content": Value("string"),
-                }
-            ]
-            if method == "kto":
-                output = {"prompt": messages, "completion": messages, "label": Value("bool")}
-            else:
-                output = {"prompt": messages, "chosen": messages, "rejected": messages}
-            return {"features": Features(output)}
-    return {}
+    text = Value("string")
+    call = {"id": text, "type": text, "function": {"name": text, "arguments": text}}
+    messages = [
+        {
+            "role": text,
+            "content": text,
+            **{key: [call] if key == "tool_calls" else text for key in sorted(optional)},
+        }
+    ]
+    if method == "kto":
+        output = {"prompt": messages, "completion": messages, "label": Value("bool")}
+    else:
+        output = {"prompt": messages, "chosen": messages, "rejected": messages}
+    return {"features": Features(output)}
 
 
 def build_preference_dataset(
@@ -282,7 +407,7 @@ def build_preference_dataset(
             lambda example: _paired_row(example, cols, _system(example)),
             remove_columns = columns,
             desc = desc,
-            **_reasoning_schema(dataset, cols, method),
+            **_turn_schema(dataset, cols, method),
         )
         return mapped, cols
 
@@ -305,7 +430,7 @@ def build_preference_dataset(
                 raise PreferenceConfigError(
                     "No prompt column was found and the completions are plain text; set preference.prompt_column."
                 )
-            if not completion[0]["content"].strip():
+            if _is_empty(completion[0]):
                 raise PreferenceConfigError("A KTO completion is empty.")
             return {
                 "prompt": prompt,
@@ -314,7 +439,7 @@ def build_preference_dataset(
             }
 
         return dataset.map(
-            _kto_row, remove_columns = columns, desc = desc, **_reasoning_schema(dataset, cols, method)
+            _kto_row, remove_columns = columns, desc = desc, **_turn_schema(dataset, cols, method)
         ), cols
 
     # Paired data for KTO: every pair becomes a desirable and an undesirable row.
@@ -335,7 +460,7 @@ def build_preference_dataset(
         batched = True,
         remove_columns = columns,
         desc = desc,
-        **_reasoning_schema(dataset, cols, method),
+        **_turn_schema(dataset, cols, method),
     )
     return mapped, cols
 

@@ -142,6 +142,7 @@ from .preference import (
     method_label,
     preference_config_kwargs,
     preference_metrics_from_logs,
+    tool_call_rendering,
     total_preference_steps,
 )
 from .training import (
@@ -6364,7 +6365,8 @@ class UnslothTrainer:
             if method in ("dpo", "kto"):
                 # None = the LoRA base with the adapter disabled is the reference.
                 trainer_kwargs["ref_model"] = None
-            self.trainer = trainer_cls(**trainer_kwargs)
+            with tool_call_rendering(self.tokenizer, train_dataset):
+                self.trainer = trainer_cls(**trainer_kwargs)
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
