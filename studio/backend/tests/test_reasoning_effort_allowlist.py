@@ -630,6 +630,20 @@ def test_conditional_assignment_is_unreadable():
         "{%- endif %}"
     )
     assert _reasoning_effort_allowlist(enclosing) == ["low", "high"]
+    for branch in ("{%- else %}", "{%- elif messages %}"):
+        sibling = (
+            "{%- set allowed = ['high'] %}"
+            "{%- if tools %}{%- set allowed = ['low'] %}"
+            + branch
+            + "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}"
+            "{%- endif %}"
+        )
+        assert _reasoning_effort_allowlist(sibling) == []
+    nested_else = (
+        "{%- set allowed = ['low', 'high'] %}{%- if tools %}x{%- else %}y{%- endif %}"
+        "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}"
+    )
+    assert _reasoning_effort_allowlist(nested_else) == ["low", "high"]
     reopened = template.replace(
         "{%- if reasoning_effort", "{%- if messages %}{%- if reasoning_effort"
     )
