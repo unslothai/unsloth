@@ -25321,7 +25321,7 @@ class LlamaCppBackend:
 
     def _rocm_moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
         if not (
-            sys.platform.startswith("linux")
+            (sys.platform.startswith("linux") or sys.platform == "win32")
             and (getattr(self, "_n_experts", None) or 0) > 1
             and _moe_switch(_ROCM_MOE_PIN_ENV) != "off"
         ):
@@ -43707,8 +43707,9 @@ class LlamaCppBackend:
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
                         # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
                         _moe_host_short = None
-                        # Pin-for-cache plans (pin, host share) were measured on CUDA only; ROCm gets
-                        # the mapped cache too, on a build that reuses it from pageable experts.
+                        # Pin-for-cache plans (pin, host share) were measured on CUDA first; ROCm gets
+                        # the mapped cache too, on a build that reuses it from pageable experts, and the
+                        # pin only under the ROCm spilled-MoE rule (#24172: 76-84 tok/s pinned vs 13-34).
                         _moe_on_rocm = self._llama_server_runs_on_rocm(binary)
                         _moe_map_for_cache = self._moe_pins_for_cache(model_path)
                         _moe_pin_for_cache = _moe_map_for_cache and not _moe_on_rocm
@@ -43796,7 +43797,16 @@ class LlamaCppBackend:
                             _moe_cache_ram_ok
                             and _cache_mmap_left
                             and _pin_refused
-                            and _moe_pin_for_cache
+                            and (
+                                _moe_pin_for_cache
+                                or (
+                                    # ROCm pins for the cache only where torch has answered the
+                                    # APU question: a torchless install keeps its plan (#21766).
+                                    _moe_map_for_cache
+                                    and LlamaCppBackend._rocm_classification_answered()
+                                    and LlamaCppBackend._rocm_moe_pin_ignores_share(self, gpus)
+                                )
+                            )
                             and self._pinned_load_mode_keeps(
                                 _pin_for_cache_kwargs := {
                                     **_fit_load_mode_kwargs,
@@ -44033,7 +44043,14 @@ class LlamaCppBackend:
                             "Load mode: keeping mmap; on ROCm the spilled experts are pinned past "
                             "%d%% of RAM only together with the expert cache, which this load "
                             "does not get.",
-                            int(_PINNED_HOST_SAFE_FRAC * 100),
+                            int(
+                                (
+                                    _PINNED_HOST_SAFE_FRAC_WINDOWS
+                                    if sys.platform == "win32"
+                                    else _PINNED_HOST_SAFE_FRAC
+                                )
+                                * 100
+                            ),
                         )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # The cache the full raise counted on is not added: residency decides again, except
