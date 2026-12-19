@@ -2,18 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ThreadMessage } from "@assistant-ui/react";
-import {
-  buildLocalTokenCountExtras,
-  buildLocalTokenCountHistory,
-  buildLocalTokenCountReasoning,
-  hasUncountableChatAudio,
-  hasUncountableChatVideo,
-  messagesContainImage,
-} from "../api/chat-adapter";
+import { buildLocalTokenCountReasoning } from "./token-count-reasoning";
 import { countChatInputTokens } from "../api/chat-api";
 import { getMcpServerMutationEpoch } from "../api/mcp-server-mutation-tracker";
 import { isExternalModelId } from "../external-providers";
 import { localMediaToolsForTurn, useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useChatPreferencesStore } from "../stores/chat-preferences-store";
 import type { MessageRecord } from "../types";
 import { savedBranchHead } from "./branch-head";
 import { contextUsageReasoningKey } from "./context-usage-reasoning";
@@ -177,12 +171,14 @@ export function currentContextUsageSettingsKey(
   state: ReturnType<typeof useChatRuntimeStore.getState>,
   browserTools: string,
   globalSystemPromptKey: string,
+  generativeUi: string,
   createImageEnabled: boolean,
 ): string {
   return JSON.stringify([
     state.params.systemPrompt,
     state.params.systemVariables,
     globalSystemPromptKey,
+    generativeUi,
     state.params.maxTokens,
     state.loadedChatTemplateOverride,
     state.autoCompactEnabled,
@@ -260,6 +256,7 @@ export async function refreshContextUsage(
   const capturedThreadId = threadId ?? null;
   const capturedCheckpoint = checkpoint;
   const capturedReasoning = JSON.stringify(buildLocalTokenCountReasoning());
+  const { generativeUi } = useChatPreferencesStore.getState();
   const capturedSettingsEpoch = store.queuedSettingsEpoch;
   const capturedCountEpoch = countEpoch;
   const capturedMcpEpoch = getMcpServerMutationEpoch();
@@ -271,6 +268,7 @@ export async function refreshContextUsage(
 
   const promptChanged = (): boolean =>
     countEpoch !== capturedCountEpoch ||
+    useChatPreferencesStore.getState().generativeUi !== generativeUi ||
     (store.mcpEnabledForChat && getMcpServerMutationEpoch() !== capturedMcpEpoch) ||
     useChatRuntimeStore.getState().params.checkpoint !== capturedCheckpoint ||
     JSON.stringify(buildLocalTokenCountReasoning()) !== capturedReasoning;
@@ -287,6 +285,16 @@ export async function refreshContextUsage(
   let replayQueued = true;
   let inputsChanged = stale;
   try {
+    // Only a local recount needs the chat adapter and its GenUI request code.
+    const {
+      buildLocalTokenCountExtras,
+      buildLocalTokenCountHistory,
+      hasUncountableChatAudio,
+      hasUncountableChatVideo,
+      messagesContainImage,
+    } = await import("../api/chat-adapter");
+    if (stale()) return;
+
     // Exclude a captured null: New Chat keeps the old conversation mounted until the switch settles.
     const readOwnBranch = (): readonly ThreadMessage[] | null =>
       capturedThreadId != null &&
@@ -415,6 +423,7 @@ export async function refreshContextUsage(
       totalTokens: inputTokens,
       cachedTokens: 0,
       cacheWriteTokens: 0,
+      generativeUi,
       reasoningKey: contextUsageReasoningKey(JSON.parse(capturedReasoning)),
     };
     if (promptChanged() || branchChanged()) return;
@@ -439,6 +448,7 @@ export async function refreshContextUsage(
       current.activeThreadId === capturedThreadId &&
       current.params.checkpoint === capturedCheckpoint &&
       (current.queuedSettingsEpoch !== capturedSettingsEpoch ||
+        useChatPreferencesStore.getState().generativeUi !== generativeUi ||
         (store.mcpEnabledForChat && getMcpServerMutationEpoch() !== capturedMcpEpoch));
     if (
       !published &&

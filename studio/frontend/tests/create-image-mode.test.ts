@@ -709,7 +709,7 @@ test("Create image is one global switch, synced across windows like the image mo
   // Context usage prices the same tools the send offers.
   assert.match(
     readSrc("features/chat/runtime-provider.tsx"),
-    /currentContextUsageSettingsKey\(state, browserTools, globalSystemPromptKey, createImageEnabled\)/,
+    /currentContextUsageSettingsKey\(state, browserTools, globalSystemPromptKey, generativeUi, createImageEnabled\)/,
   );
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),

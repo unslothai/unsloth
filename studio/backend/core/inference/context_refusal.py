@@ -190,6 +190,7 @@ _TOOL_LEVERS = {
     "python": "run a shorter program",
     "terminal": "run a shorter command",
     "render_html": "render a smaller page",
+    "render_openui": "render a smaller interface",
     "web_search": "ask a narrower question",
     "search_knowledge_base": "ask a narrower question",
     "search_conversation": "ask a narrower question",

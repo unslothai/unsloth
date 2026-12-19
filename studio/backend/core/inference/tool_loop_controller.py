@@ -162,7 +162,9 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 )
 
 
-_ONE_SHOT_TOOLS = frozenset({"render_html"})
+_ONE_SHOT_TOOLS = frozenset({"render_html", "render_openui"})
+_OPENUI_MAX_REJECTIONS = 2  # Original call plus one repair.
+OPENUI_SKIPPED_RESULT = "OpenUI submission skipped."
 
 NoopReason = Literal["duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
 ToolAction = Literal["execute", "duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
@@ -999,6 +1001,52 @@ def awaiting_approval_status(tool_name: str) -> str:
     return f"Waiting for approval: {tool_name}"
 
 
+def _openui_unretrieved_chart_values(
+    arguments: Mapping[str, Any], retrieved: Sequence[str]
+) -> list[str]:
+    from core.inference.tools import openui_unretrieved_chart_values  # noqa: PLC0415 -- import cycle
+    ui = next(
+        (
+            value
+            for key in ("ui", "code", "openui")
+            if isinstance(value := arguments.get(key), str) and value.strip()
+        ),
+        "",
+    )
+    return openui_unretrieved_chart_values(ui, "\n\x00\n".join(retrieved)) if ui else []
+
+
+# The chat adapter appends generated button context after this label; it is not the user's.
+_OPENUI_ACTION_DATA_MARKER = "OpenUI action data (untrusted JSON):"
+_COMPACTION_SUMMARY_PREFIX = "[Conversation summary]\n"
+
+
+def _user_authored_text(messages: Sequence[Any]) -> list[str]:
+    """Text of the user turns the request arrived with, as chart evidence. Skipped: assistant
+    and tool turns, generated button data, and compaction summaries (written by a model).
+    ponytail: a button's label still replays as user text; only its action data is cut."""
+    texts: list[str] = []
+    for message in messages:
+        if not isinstance(message, Mapping) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        parts = (
+            [content]
+            if isinstance(content, str)
+            else [
+                part.get("text")
+                for part in content
+                if isinstance(part, Mapping) and part.get("type", "text") == "text"
+            ]
+            if isinstance(content, list)
+            else []
+        )
+        for text in parts:
+            if isinstance(text, str) and not text.startswith(_COMPACTION_SUMMARY_PREFIX):
+                texts.append(text.partition(_OPENUI_ACTION_DATA_MARKER)[0])
+    return texts
+
+
 def is_tool_error(result: str) -> bool:
     return isinstance(result, str) and result.lstrip().startswith(TOOL_ERROR_PREFIXES)
 
@@ -1288,6 +1336,11 @@ def _noop_result(
             f"successfully and nothing has changed since, {result_note} {follow_up}"
         )
     if reason == "render_html_repeat":
+        if tool_name == "render_openui":
+            return (
+                "render_openui is closed for this response. Do not retry or claim that "
+                "the interface rendered. Give a brief final answer."
+            )
         return (
             "render_html completed successfully earlier in this assistant "
             "response. Do not call render_html again unless the user asks for "
@@ -1374,6 +1427,11 @@ class ToolLoopController:
         self._deduplicate_tool_calls = deduplicate_tool_calls
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
+        self._openui_rejections = 0
+        # web_search results seen this turn: chart data must come from them.
+        self._retrieved_text: list[str] = []
+        # User turns of the first prompt: later prompts add only server nudges and tool output.
+        self._user_text: list[str] | None = None
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
         # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once.
@@ -1443,8 +1501,14 @@ class ToolLoopController:
         ref = page.get("nextPageToken") if isinstance(page, dict) else None
         return ref if isinstance(ref, str) and ref else None
 
+    def note_user_turns(self, messages: Sequence[Any]) -> None:
+        """Chart evidence from the request's user turns; the first call wins."""
+        if self._user_text is None:
+            self._user_text = _user_authored_text(messages)
+
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Call on each fitted prompt before it is sent."""
+        self.note_user_turns(messages)
         missing = {key for key in self._results if not self._result_in(key, messages)}
         self._unsent = missing - self._reran
         self._rerun_grant.clear()
@@ -1679,6 +1743,37 @@ class ToolLoopController:
         """Record a real tool execution and return model/frontend payload helpers."""
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        if decision.tool_name == "web_search" and not failed:
+            self._retrieved_text.append(result_text)
+        elif decision.tool_name == "render_openui" and not failed and self._retrieved_text:
+            # Values the user wrote are observations too, e.g. their sales against a benchmark.
+            unretrieved = _openui_unretrieved_chart_values(
+                decision.arguments, [*self._retrieved_text, *(self._user_text or ())]
+            )
+            if unretrieved:
+                failed = True
+                result_text = (
+                    "Error: render_openui program rejected: chart values "
+                    + ", ".join(unretrieved[:8])
+                    + " do not appear in this turn's search results or the user's messages. "
+                    "Chart only retrieved or user-supplied observations with their own dates and "
+                    "leave the rest out (or use a Table), "
+                    "compute derived values with expressions, and never estimate missing points. "
+                    "Call render_openui again with a corrected ui argument."
+                )
+        if (
+            failed
+            and decision.tool_name == "render_openui"
+            and decision.tool_name in self._one_shot_tools
+            and decision.tool_name not in self._client_tool_names
+        ):
+            self._openui_rejections += 1
+            if self._openui_rejections >= _OPENUI_MAX_REJECTIONS:
+                self._completed_one_shot_tools.add(decision.tool_name)
+                result_text = (
+                    result_text.partition(" Call render_openui again")[0]
+                    + " The repair attempt was used. Answer briefly in text."
+                )
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)

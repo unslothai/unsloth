@@ -85,6 +85,7 @@ function harness() {
     gate: null as Promise<void> | null,
     historyGate: null as Promise<void> | null,
     storedGate: null as Promise<void> | null,
+    generativeUi: "off",
     mcpEpoch: 0,
     failure: false,
     tokens: 42,
@@ -95,6 +96,7 @@ function harness() {
       import.meta.url,
     ),
     {
+      "./token-count-reasoning": { buildLocalTokenCountReasoning: () => world.reasoning },
       "../api/chat-adapter": {
         buildLocalTokenCountHistory: async (
           messages: readonly ThreadMessage[],
@@ -106,7 +108,6 @@ function harness() {
           };
         },
         buildLocalTokenCountExtras: async () => world.extras,
-        buildLocalTokenCountReasoning: () => world.reasoning,
         hasUncountableChatAudio: () => false,
         hasUncountableChatVideo: () => false,
         messagesContainImage: () => false,
@@ -124,6 +125,7 @@ function harness() {
       },
       "../external-providers": { isExternalModelId: (id: string) => id.startsWith("external:") },
       "../api/mcp-server-mutation-tracker": { getMcpServerMutationEpoch: () => world.mcpEpoch },
+      "../stores/chat-preferences-store": { useChatPreferencesStore: { getState: () => world } },
       "../stores/chat-runtime-store": {
         useChatRuntimeStore: { getState: () => state },
       },
@@ -455,6 +457,22 @@ test("MCP server mutations invalidate counts with otherwise identical requests",
   assert.equal(h.world.requests.length, 2);
   assert.deepEqual(h.world.requests[0], h.world.requests[1]);
   assert.equal((h.state.contextUsage as Usage | null)?.totalTokens, 52);
+});
+
+test("a Generative UI change discards an in-flight count and retries once", async () => {
+  const h = harness();
+  const gate = deferred();
+  h.world.gate = gate.promise;
+  const first = h.refreshContextUsage();
+  await setImmediate();
+  h.world.generativeUi = "auto";
+  h.world.historyFields = { messages: [{ role: "system", content: "Use OpenUI" }] };
+  h.world.tokens = 52;
+  gate.release();
+  await first;
+  await setImmediate();
+  assert.equal(h.world.requests.length, 2);
+  assert.equal(h.state.contextUsage?.totalTokens, 52);
 });
 
 test("MCP changes during an in-flight count cannot publish the old schemas", async () => {

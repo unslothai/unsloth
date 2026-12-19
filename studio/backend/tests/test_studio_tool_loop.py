@@ -22,7 +22,8 @@ from core.inference.studio_tool_loop import (
     ToolLoopRun,
     stream_with_studio_tools,
 )
-from core.inference.tool_loop_controller import _reject_json_constant
+from core.inference.tool_loop_controller import OPENUI_SKIPPED_RESULT, _reject_json_constant
+from core.inference.tools import RENDER_OPENUI_TOOL, _render_openui_result
 
 
 def _shared_setup_1():
@@ -242,6 +243,46 @@ def test_structured_call_executes_and_continues(executed):
     follow_up = transport.requests[1]["messages"]
     assert [message["role"] for message in follow_up[-2:]] == ["assistant", "tool"]
     assert follow_up[-1]["content"] == "RESULT<web_search>"
+
+
+def test_render_openui_returns_one_repair_result_then_closes(monkeypatch):
+    executions = []
+
+    def execute(name, arguments, **_kwargs):
+        assert name == "render_openui"
+        executions.append(arguments["ui"])
+        return _render_openui_result(arguments)
+
+    def call(index, ui):
+        return {
+            "index": index,
+            "id": f"openui-{index}",
+            "function": {"name": "render_openui", "arguments": json.dumps({"ui": ui})},
+        }
+
+    monkeypatch.setattr(loop_mod, "execute_tool", execute)
+    monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    invalid = "root = Stack([missing])"
+    bad_repair = "root = Stack([stillMissing])"
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": [call(0, invalid)]}), _sse(finish = "tool_calls"), _DONE],
+            [
+                _sse({"tool_calls": [call(1, bad_repair), call(2, "root = Stack([])")]}),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"content": "Final answer."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+
+    lines = _run(transport, tools = [RENDER_OPENUI_TOOL])
+    assert executions == [invalid, bad_repair]
+    assert "undefined statement missing" in transport.requests[1]["messages"][-1]["content"]
+    assert not transport.requests[2]["tools"]
+    results = [event["result"] for event in _events(lines, "tool_end")]
+    assert any("The repair attempt was used" in result for result in results)
+    assert results[-1] == OPENUI_SKIPPED_RESULT
 
 
 @pytest.mark.parametrize(

@@ -23,7 +23,10 @@ test("token counting waits for the initial skills discovery", () => {
     /if \(pending\) await Promise\.race\(\[pending\.catch\(\(\) => undefined\), deadline\]\);/,
   );
   assert.match(SKILLS_API_SOURCE, /let stale = !snapshot\.initialized;/);
-  assert.match(CHAT_ADAPTER_SOURCE, /await settleSkillsForText\(userTexts\(messages\)\.join\("\\n"\)\);/);
+  assert.match(
+    CHAT_ADAPTER_SOURCE,
+    /await settleSkillsForText\(userTexts\(messages\)\.join\("\\n"\)\);/,
+  );
   assert.match(
     CHAT_ADAPTER_SOURCE,
     /const skillTools = skillToolNames\(\s*skillsForTools\(\),\s*codeToolsEnabled,\s*userTexts\(messages\),\s*\);/,
@@ -40,10 +43,12 @@ test("a pre-send catalog re-read cannot hold the request past the settle deadlin
 
 test("token counting lists the skill tools only when the completion would", () => {
   const countExtras = CHAT_ADAPTER_SOURCE.slice(
-    CHAT_ADAPTER_SOURCE.indexOf("export async function buildLocalTokenCountExtras"),
+    CHAT_ADAPTER_SOURCE.indexOf(
+      "export async function buildLocalTokenCountExtras",
+    ),
     CHAT_ADAPTER_SOURCE.indexOf("mcp_enabled: mcpEnabledForChat"),
   );
-  assert.match(countExtras, /skillTools\.length === 0\n\s*\) \{/);
+  assert.match(countExtras, /skillTools\.length === 0[^)]*\) \{/);
   assert.match(countExtras, /^\s*\.\.\.skillTools,$/m);
   assert.doesNotMatch(countExtras, /^\s*"read_skill",$/m);
   assert.doesNotMatch(countExtras, /^\s*"create_skill",$/m);
@@ -77,13 +82,20 @@ test("request building waits for skills and preserves the launcher tool catalog"
 });
 
 test("a sign-out drops the module-level skills snapshot", () => {
-  assert.ok(SKILLS_API_SOURCE.includes("window.addEventListener(AUTH_SESSION_CLEARED_EVENT"));
+  assert.ok(
+    SKILLS_API_SOURCE.includes(
+      "window.addEventListener(AUTH_SESSION_CLEARED_EVENT",
+    ),
+  );
   assert.ok(SKILLS_API_SOURCE.includes("publish(EMPTY_SNAPSHOT)"));
 });
 
 test("the count passes the counted history so a Tools-off @mention is priced like the send", () => {
   const refresh = readFileSync(
-    new URL("../src/features/chat/utils/refresh-context-usage.ts", import.meta.url),
+    new URL(
+      "../src/features/chat/utils/refresh-context-usage.ts",
+      import.meta.url,
+    ),
     "utf8",
   );
   assert.match(

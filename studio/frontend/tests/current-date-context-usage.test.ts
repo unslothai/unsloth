@@ -30,9 +30,10 @@ test("a prompt setting change clears local usage even during a run", async () =>
       import.meta.url,
     ),
     {
-      "../api/chat-adapter": {},
+      "./token-count-reasoning": {},
       "../api/chat-api": {},
       "../api/mcp-server-mutation-tracker": {},
+      "../stores/chat-preferences-store": {},
       "../external-providers": {
         isExternalModelId: () => false,
       },
@@ -69,9 +70,10 @@ test("a prompt setting change leaves external usage intact", async () => {
       import.meta.url,
     ),
     {
-      "../api/chat-adapter": {},
+      "./token-count-reasoning": {},
       "../api/chat-api": {},
       "../api/mcp-server-mutation-tracker": {},
+      "../stores/chat-preferences-store": {},
       "../external-providers": {
         isExternalModelId: () => true,
       },

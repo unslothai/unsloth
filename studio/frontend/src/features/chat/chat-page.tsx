@@ -5081,6 +5081,7 @@ export function ChatPage({
               localWindow,
               store.loadedIsGguf ? localWindow : null,
               currentContextUsageReasoningKey(),
+              useChatPreferencesStore.getState().generativeUi,
             ) ??
             estimateBranch(branch);
           if (!usage) return;

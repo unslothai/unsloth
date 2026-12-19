@@ -89,6 +89,7 @@ def _append_mcp_images_owned(
 
 
 from core.inference.tool_loop_controller import (
+    OPENUI_SKIPPED_RESULT,
     UNPARSED_ARGUMENTS_KEY,
     ToolLoopController,
     _reject_json_constant,
@@ -1669,6 +1670,8 @@ async def _stream_with_studio_tools(
         thread_id = thread_id,
         loaded_mcp_tools = run.loaded_mcp_tools,
     )
+    # Not every transport has before_send, so the chart check gets the user's turns here.
+    controller.note_user_turns(conversation)
     if hasattr(transport, "before_send"):
         transport.before_send = controller.messages_to_send
     tool_hint = ", ".join(sorted(allowed_tool_names))
@@ -2131,7 +2134,11 @@ async def _stream_with_studio_tools(
                         call.get("card_id") or call.get("stream_id") or decision.tool_call_id
                     ),
                     arguments = decision.arguments,
-                    result = _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call."),
+                    result = (
+                        OPENUI_SKIPPED_RESULT
+                        if decision.tool_name == "render_openui"
+                        else _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call.")
+                    ),
                     provenance = decision.provenance,
                 ):
                     yield card_line
