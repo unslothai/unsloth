@@ -184,11 +184,11 @@ def _shared_companion_copies(
             if eagle:
                 companions.extend(colocated_split_shards(Path(eagle))[0])
     for detect in (detect_mtp_file, detect_dspark_file, detect_dflash_file):
-        found = detect(weight, search_root = root)
+        found = detect(weight, search_root = root, preserve_entry = True)
         if not found:
             continue
         drafter = Path(found)
-        if directory and drafter.is_relative_to(selected.resolve()):
+        if directory and Path(os.path.realpath(drafter.parent)).is_relative_to(selected.resolve()):
             continue
         shards, complete = colocated_split_shards(drafter)
         if (
@@ -376,8 +376,33 @@ def _prepare_move_plan(
     raise HTTPException(status_code = 404, detail = "Model not found on device")
 
 
+def _check_comfy_encoder_association(
+    source: Path, destination: Path, scan_folders: tuple[Path, ...]
+) -> None:
+    from hub.utils.comfy_models import comfy_text_encoder_files
+
+    src_encoders = comfy_text_encoder_files(source, scan_folders)
+    if not src_encoders:
+        return
+    dst_encoders = comfy_text_encoder_files(destination, scan_folders)
+    src_ids = {_identity(path) for path in src_encoders}
+    dst_ids = {_identity(path) for path in dst_encoders}
+    src_names = {path.name.casefold() for path in src_encoders}
+    dst_names = {path.name.casefold() for path in dst_encoders}
+    if not src_ids.issubset(dst_ids) and not src_names.issubset(dst_names):
+        raise HTTPException(
+            status_code = 409,
+            detail = "This ComfyUI checkpoint relies on text encoders in its ComfyUI folder. Move it into a ComfyUI diffusion models folder or select 'Leave a symlink in the original folder'.",
+        )
+
+
 def resolve_move(
-    row: LocalModelInfo, source: Path, destination: Path, protected: set[str], leave_symlink: bool
+    row: LocalModelInfo,
+    source: Path,
+    destination: Path,
+    protected: set[str],
+    leave_symlink: bool,
+    scan_folders: tuple[Path, ...] = (),
 ) -> MovePlan:
     plan = _prepare_move_plan(row, source, destination, protected)
     outputs = [dst for _, dst in (*plan.transfers, *plan.companion_copies, *plan.retired)]
@@ -390,8 +415,10 @@ def resolve_move(
             _check_local_adapter_paths(source)
         elif plan.kind == "hf_cache" and row.model_id:
             move_cache._check_cache_destination(row, source, destination)
-        elif plan.kind == "files" and source.suffix.lower() == ".gguf":
-            _check_dependent_adapters(plan.sources)
+        elif plan.kind == "files":
+            _check_comfy_encoder_association(source, plan.primary_destination, scan_folders)
+            if source.suffix.lower() == ".gguf":
+                _check_dependent_adapters(plan.sources)
     # Existing shared dependencies still need reservations and commit-time checks.
     copies, reused = [], []
     for src, dst in plan.companion_copies:

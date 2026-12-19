@@ -36,6 +36,8 @@ def detect_dflash_file(
     search_root: Optional[str] = None,
     accept: Optional[Callable[[str], bool]] = None,
     qwen4: Optional[bool] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Searches root and, for Qwen4 targets, MTP/; never dflash/, a real-weight family name."""
     from utils.models.model_config import _local_gguf_load_path
@@ -135,5 +137,5 @@ def detect_dflash_file(
             )
             continue
         logger.info("Detected DFlash drafter: %s", launch)
-        return launch
+        return str(candidate) if preserve_entry else launch
     return None

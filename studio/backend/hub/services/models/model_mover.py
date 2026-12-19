@@ -256,31 +256,44 @@ def _validate_destination_dir(
     return dst
 
 
-def _stt_blocks_move(path: str) -> bool:
-    try:
-        from core.inference import stt_registry
-        resident = stt_registry.resident()
-    except Exception:  # noqa: BLE001 -- unavailable STT registry is not resident
-        return False
-    model = resident.get("model") if isinstance(resident, dict) else None
-    if not model:
-        return False
-    if deletion._loaded_id_matches_repo(str(model), path):
-        return True
-    engine = resident.get("engine")
+def _stt_repo_for_model(engine: str, model: str) -> Optional[str]:
     if engine == "mtmd":
         from core.inference.stt_mtmd_sidecar import MTMD_STT_MODELS
         spec = MTMD_STT_MODELS.get(model)
-        repo = spec.repo if spec else None
-    elif engine == "gguf":
+        return spec.repo if spec else None
+    if engine == "gguf":
         from core.inference.stt_ggml_sidecar import GGML_STT_REPOS
-        repo = GGML_STT_REPOS.get(model)
-    elif engine == "transformers":
+        return GGML_STT_REPOS.get(model)
+    if engine == "transformers":
         from core.inference.stt_sidecar import resolve_model_repo
-        repo = resolve_model_repo(model)
-    else:
+        return resolve_model_repo(model)
+    return None
+
+
+def _stt_blocks_move(path: str) -> bool:
+    try:
+        from core.inference import stt_registry
+    except Exception:  # noqa: BLE001 -- unavailable STT registry is not resident
         return False
-    return bool(repo and deletion._loaded_id_matches_repo(repo, path))
+    for engine in stt_registry.STT_ENGINES:
+        try:
+            sidecar = stt_registry.sidecar_for(engine)
+            models = [getattr(sidecar, "loaded_model", None), getattr(sidecar, "loading_model", None)]
+        except Exception:  # noqa: BLE001 -- one unavailable engine must not hide others
+            continue
+        for model in models:
+            if not model:
+                continue
+            model_str = str(model)
+            if deletion._loaded_id_matches_repo(model_str, path):
+                return True
+            try:
+                repo = _stt_repo_for_model(engine, model_str)
+            except Exception:  # noqa: BLE001 -- keep checking remaining engines
+                repo = None
+            if repo and deletion._loaded_id_matches_repo(repo, path):
+                return True
+    return False
 
 
 def _check_load_guards(spellings: tuple[str, ...]) -> Optional[str]:
@@ -397,6 +410,11 @@ async def move_local_model_response(
     )
     protected = await asyncio.to_thread(local_model_actions._protected_roots, custom_folders)
 
+    scan_folders = tuple(
+        Path(normalize_path(str(folder.get("path")).strip())).expanduser()
+        for folder in custom_folders
+        if str(folder.get("path") or "").strip()
+    )
     repo_id = None
     if row.source == "hf_cache":
         repo_id = row.model_id or source_target.name.removeprefix("models--").replace("--", "/")
@@ -405,7 +423,13 @@ async def move_local_model_response(
             if repo_id:
                 await asyncio.to_thread(move_cache._check_download_state, source_target, repo_id)
             plan = await asyncio.to_thread(
-                move_plan.resolve_move, row, source_target, dst_parent, protected, leave_symlink
+                move_plan.resolve_move,
+                row,
+                source_target,
+                dst_parent,
+                protected,
+                leave_symlink,
+                scan_folders,
             )
             with _reserve_move_paths(plan.reserved_paths):
                 paths = (row.path, str(source_target), *(str(path) for path in plan.reserved_paths))
@@ -427,6 +451,22 @@ async def move_local_model_response(
     except OSError as exc:
         logger.error("Model move failed: %s", scrub_paths(exc))
         raise HTTPException(status_code = 500, detail = "Failed to move the model files") from exc
+
+    if row.source != "hf_cache" and not leave_symlink:
+        try:
+            from utils.openai_auto_switch_settings import rekey_local_model_overrides
+
+            await asyncio.to_thread(
+                rekey_local_model_overrides,
+                str(source_target),
+                str(plan.primary_destination),
+                extra_sources = (os.path.realpath(source_target), row.path),
+            )
+        except Exception as exc:  # noqa: BLE001 -- do not fail a committed move on override migration
+            logger.warning(
+                "Could not rekey server-side launch overrides after moving model: %s",
+                scrub_paths(exc),
+            )
 
     return MoveLocalModelResponse(
         status = "moved",
