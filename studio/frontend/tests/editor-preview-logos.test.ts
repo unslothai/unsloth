@@ -51,3 +51,10 @@ test("the Unsloth tools dialog still opens with its error when the first load fa
   assert.match(src, /if \(!\(tools \|\| error\)\) \{\s*return null;\s*\}/);
   assert.match(src, /tools=\{tools \?\? \[\]\}/);
 });
+
+test("Connected apps lists Unsloth itself, with what it can do", () => {
+  const mcp = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(mcp, /const UNSLOTH_APP_DESCRIPTION = "Ask it to load models, make images, train and export";/);
+  assert.match(mcp, /renderPresetRow\(unsloth, \{ key: "apps-unsloth-studio", description: UNSLOTH_APP_DESCRIPTION \}\)/);
+  assert.match(mcp, /const rows = \[\.\.\.\(unslothRow \? \[unslothRow\] : \[\]\), \.\.\.renderAppRows\(query\)\];/);
+});
