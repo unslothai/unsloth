@@ -38,7 +38,6 @@ export function preferredModelOf(model: CharacterModel | null): string | undefin
   return model.variant ? `${repo}:${model.variant}` : repo;
 }
 
-/** A local model not loaded yet routes to "load"; an off connection falls back to the chat's model. */
 export function routeSpeakerModel(
   model: CharacterModel | null | undefined,
   context: {
@@ -67,7 +66,6 @@ export function speakerModelLabel(model: CharacterModel | null | undefined, name
   return model.variant ? `${name} (${model.variant})` : name;
 }
 
-/** The model picker's value: a local GGUF's quant rides on its id as `id:QUANT`. */
 export function speakerModelValue(model: CharacterModel | null | undefined): string | null {
   if (!model?.id) return null;
   return model.variant ? `${model.id}:${model.variant}` : model.id;

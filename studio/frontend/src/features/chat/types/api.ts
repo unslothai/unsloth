@@ -77,7 +77,6 @@ export interface LoadModelRequest {
 
   force_reload?: boolean;
   alongside?: boolean;
-  /** Fill every field this request leaves unset from the model's saved launch settings. */
   use_saved_settings?: boolean;
   /** Set only after the user confirms: the load replaces the shared llama-server. */
   force_cancel_active?: boolean;

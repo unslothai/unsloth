@@ -221,7 +221,6 @@ export function CharacterEditorPage({
             </p>
           </EditorCard>
 
-          {/* An assistant is mostly its model, so it sits right under the instructions. */}
           {assistant ? modelSection : null}
 
           {assistant ? (

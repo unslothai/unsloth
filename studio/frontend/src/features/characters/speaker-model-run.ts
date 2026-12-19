@@ -83,9 +83,8 @@ function servesModel(status: InferenceStatusResponse, checkpoint: string, varian
   );
 }
 
-/** Beside the chat's model under Keep multiple models loaded (the server ignores `alongside` when off), on its saved settings. */
 async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Promise<boolean> {
-  // A dropped fetch does not stop the server's load; this cancel id does, and never unloads a resident model.
+  // Aborting the fetch does not stop the server's load; this cancel id does.
   const loadRequestId = createNavigationNonce();
   let sent = false;
   const cancel = () => {
@@ -159,7 +158,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
     });
   let loadedModels = await readServing();
   let route = routeOn(loadedModels);
-  // Only a model the character was set to is loaded for it; a card's preferred model stays a hint.
+  // A card's preferred model is only a hint, never loaded.
   if (route.kind === "load" && own && !chosen?.preferred && (await loadSpeakerModel(own, signal))) {
     loadedModels = await readServing();
     route = routeOn(loadedModels);
