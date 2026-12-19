@@ -71,3 +71,18 @@ test("the Unsloth tools gear stays neutral on an enabled row", () => {
   assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /aria-label=\{t\("settings\.mcp\.tools\.title"\)\}\s*data-plain-action=""/);
   assert.match(readSrc("index.css"), /\[data-plain-action\]\[data-plain-action\]\[data-plain-action\] svg \{\s*color: var\(--muted-foreground\) !important;/);
 });
+
+test("preset MCP servers show their logos in Connected apps", () => {
+  const layout = readSrc("features/connectors/connector-layout.tsx");
+  assert.match(layout, /"https:\/\/huggingface\.co\/mcp": "huggingface",\s*"https:\/\/unsloth\.ai\/docs\/~gitbook\/mcp": "unsloth-docs",\s*"https:\/\/mcp\.context7\.com\/mcp": "context7",/);
+  assert.match(readSrc("features/connectors/connectors-page.tsx"), /connectorId=\{serverLogoId\(server\.url, entry\?\.id\)\}/);
+  assert.match(readSrc("features/connectors/connector-detail.tsx"), /connectorId=\{serverLogoId\(server\.url, entry\?\.id\)\}/);
+});
+
+test("Your connected apps lists Unsloth and set-up editors as local apps", () => {
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.match(page, /\.\.\.\(unslothServer && named\("Unsloth \(this app\)"\)/);
+  assert.match(page, /\.filter\(\(app\) => app\.server_id && named\(app\.display_name\)\)/);
+  assert.match(page, /\{\(matches\.length > 0 \|\| localApps\.length > 0\) && \(/);
+  assert.match(readSrc("features/connectors/local-app-row.tsx"), /detail: "Runs on this computer",/);
+});
