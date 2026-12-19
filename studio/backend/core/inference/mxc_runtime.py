@@ -68,6 +68,35 @@ class MxcPin:
 
 # Native BaseContainer only (1.1.0 removed the AppContainer + DACL tier, microsoft/mxc#1558).
 PRIMARY_PIN = MxcPin(
+    version = "1.3.0",
+    revision = "6ed7dd96129b1acce9abcf612a353e5ef93cf20c",
+    archive_size = 43_160_677,
+    archive_sha256 = "870330d01db201fc87e3c131e40854238ad06eff2e39e7c0a5c4bba63ebc9402",
+    artifacts = {
+        ("x86_64", "exec"): (
+            "package/bin/x64/wxc-exec.exe",
+            13_368_168,
+            "99d697f3a29b16432ed6e53b339302acb554cf7750526a9815416e4311bc1bb5",
+        ),
+        ("x86_64", "ffi"): (
+            "package/bin/x64/mxc_ffi.dll",
+            9_041_216,
+            "0d62024eff85addabefce4709e470c07981b298dedbc9cf8aebfe10c26574576",
+        ),
+        ("arm64", "exec"): (
+            "package/bin/arm64/wxc-exec.exe",
+            7_797_048,
+            "328cc9bc9513a4091b0c35c630f698dd021804693589179646d6fe8d5730c912",
+        ),
+        ("arm64", "ffi"): (
+            "package/bin/arm64/mxc_ffi.dll",
+            7_125_816,
+            "abe17da7995f801012580072639659b9204fc009104ce9f5de6b059786920848",
+        ),
+    },
+)
+# The BaseContainer releases below it, newest first: the installer falls back to each in turn.
+MXC_1_2_0_PIN = MxcPin(
     version = "1.2.0",
     revision = "d666552e8d88074f337ac522973341221f5f15cb",
     archive_size = 42_477_758,
@@ -95,8 +124,7 @@ PRIMARY_PIN = MxcPin(
         ),
     },
 )
-# The previous BaseContainer release: the installer falls back to it when this Windows cannot run 1.2.0.
-PREVIOUS_PIN = MxcPin(
+MXC_1_1_0_PIN = MxcPin(
     version = "1.1.0",
     revision = "c66201839d63cae2239db5e92f1f1d6076cf5181",
     archive_size = 40_567_504,
@@ -149,7 +177,7 @@ RETIRED_DACL_EXEC_SHA256 = {
     "dde1c592270e9a659b01dccad70362da7b99fec114885fa4d625507aa775a503",  # 0.8.0 arm64
 }
 # The BaseContainer ladder, newest first: the installer keeps the first one this Windows runs.
-BASE_CONTAINER_PINS = (PRIMARY_PIN, PREVIOUS_PIN)
+BASE_CONTAINER_PINS = (PRIMARY_PIN, MXC_1_2_0_PIN, MXC_1_1_0_PIN)
 PINS = (*BASE_CONTAINER_PINS, LEGACY_PIN)
 PIN_ENV = "UNSLOTH_MXC_PIN"
 # First UBR with BaseContainer per release (MXC docs/backends/process-container/os-version-support.md).
@@ -877,7 +905,7 @@ def probe_host_prep_steps(
 ) -> tuple[str, ...] | None:
     """Host preparation `wxc-exec --probe` reports missing; None when it cannot tell."""
     if not selected_pin().has_host_prep:
-        return ()  # MXC 1.1.0 has no AppContainer + DACL tier, so nothing to prepare
+        return ()  # MXC 1.1.0 and newer have no AppContainer + DACL tier, so nothing to prepare
     try:
         completed = _run_wxc_probe(package_root, env, replay_journal = replay_journal)
         warnings = json.loads(completed.stdout).get("warnings")

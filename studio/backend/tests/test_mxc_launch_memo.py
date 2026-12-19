@@ -64,8 +64,8 @@ def test_each_launch_rereads_the_pin_so_a_new_marker_applies_to_the_next(windows
         assert mxc_runtime.selected_pin() is mxc_runtime.PRIMARY_PIN
     demote()
     with scan_memo():
-        assert mxc_runtime.selected_pin() is mxc_runtime.PREVIOUS_PIN
-        assert mxc_runtime.selected_pin() is mxc_runtime.PREVIOUS_PIN
+        assert mxc_runtime.selected_pin() is mxc_runtime.BASE_CONTAINER_PINS[1]
+        assert mxc_runtime.selected_pin() is mxc_runtime.BASE_CONTAINER_PINS[1]
     assert reads["marker"] == 2
 
 
@@ -74,7 +74,7 @@ def test_outside_a_launch_every_ask_is_live(windows_pin_inputs):
     reads, demote = windows_pin_inputs
     assert mxc_runtime.selected_pin() is mxc_runtime.PRIMARY_PIN
     demote()
-    assert mxc_runtime.selected_pin() is mxc_runtime.PREVIOUS_PIN
+    assert mxc_runtime.selected_pin() is mxc_runtime.BASE_CONTAINER_PINS[1]
     assert reads["marker"] == 2
 
 

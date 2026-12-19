@@ -7,6 +7,7 @@ name: Studio MXC version ladder
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'studio/install_mxc_prebuilt.py'
       - 'studio/backend/core/inference/mxc_*.py'
@@ -14,11 +15,16 @@ on:
       - '.github/workflows/studio-mxc-ladder.yml'
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   ladder:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: MXC ladder (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40

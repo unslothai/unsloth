@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Install Microsoft's pinned MXC runtime for Studio on Windows: the newest BaseContainer release this Windows runs (1.2.0, then 1.1.0), or 1.0.1 without BaseContainer."""
+"""Install Microsoft's pinned MXC runtime for Studio on Windows: the newest BaseContainer release this Windows runs (1.3.0, then 1.2.0, then 1.1.0), or 1.0.1 without BaseContainer."""
 
 from __future__ import annotations
 

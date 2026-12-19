@@ -21,7 +21,7 @@ def _no_npm_registry_env(monkeypatch):
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PRIMARY = mxc_runtime.PRIMARY_PIN
 _LEGACY = mxc_runtime.LEGACY_PIN
-_PREVIOUS = mxc_runtime.PREVIOUS_PIN
+_PREVIOUS = mxc_runtime.BASE_CONTAINER_PINS[1]
 _INSTALLED_PIN = mxc_runtime._installed_pin
 
 
@@ -200,12 +200,18 @@ def test_the_ladder_is_newest_first_and_ends_at_the_legacy_pin():
     [
         ([], "primary"),
         (["primary"], "previous"),
-        (["primary", "previous"], "legacy"),
+        (["primary", "previous"], "oldest"),
+        (["primary", "previous", "oldest"], "legacy"),
         (["previous"], "primary"),
     ],
 )
 def test_each_rung_a_release_demoted_is_skipped(monkeypatch, tmp_path, demoted, expected):
-    pins = {"primary": _PRIMARY, "previous": _PREVIOUS, "legacy": _LEGACY}
+    pins = {
+        "primary": _PRIMARY,
+        "previous": _PREVIOUS,
+        "oldest": mxc_runtime.BASE_CONTAINER_PINS[-1],
+        "legacy": _LEGACY,
+    }
     monkeypatch.delenv(mxc_runtime.PIN_ENV, raising = False)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(mxc_runtime.sys, "platform", "win32")
@@ -254,7 +260,9 @@ def test_a_fallback_recorded_on_an_unreadable_release_keeps_applying(monkeypatch
     assert mxc_runtime.selected_pin() is _PRIMARY
     mxc_runtime.record_probe_demotion("tier: None")
     assert mxc_runtime.selected_pin() is _PREVIOUS
-    mxc_runtime.record_probe_demotion("tier: None", versions = (_PRIMARY.version, _PREVIOUS.version))
+    mxc_runtime.record_probe_demotion(
+        "tier: None", versions = tuple(pin.version for pin in mxc_runtime.BASE_CONTAINER_PINS)
+    )
     assert mxc_runtime.selected_pin() is _LEGACY
 
 
