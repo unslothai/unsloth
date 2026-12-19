@@ -7,6 +7,7 @@ cannot hold them gets a fixed cache where RAM holds the plain mapped load, sized
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -468,3 +469,131 @@ def test_lowram_fixed_mib_takes_the_largest_cache_ram_holds(short_gib, ram_gib, 
 
 def test_lowram_fixed_mib_without_experts_is_the_floor():
     assert lc._moe_cache_lowram_fixed_mib(0, 1.0, lambda _b: True) == 2048
+
+
+# Host shapes for the low-RAM sweep: Qwen4-35B-A3B Q4_K_XL / IQ3_XXS (10.7 GiB lazily read table) and
+# Gemma-4-26B-A4B (no table), on 12 / 16 / 24 GB cards.
+_QWEN4_Q4 = dict(_QWEN4_IQ3, size_gib = 34, expert_gib = 20.4)
+_GEMMA4 = dict(
+    arch = "gemma4", model_identifier = "unsloth/gemma-4-26B-A4B-it-GGUF", size_gib = 18, expert_gib = 13.75
+)
+_CARDS = {12: (11_800, 12_288), 16: (15_800, 16_304), 24: (23_800, 24_564)}
+_SHORT_RE = re.compile(r"routed experts.*?\(?(\d+\.\d)% short")
+
+
+def _sweep_launch(
+    tmp_path,
+    monkeypatch,
+    model,
+    card_gb,
+    avail_gib,
+    rocm,
+    total_gib = None,
+):
+    """(--moe-cache-mib, RAM shortfall % logged by the low-RAM rule or None, sizing calls)."""
+    monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
+    calls = []
+    real = getattr(lc._moe_cache_lowram_fixed_mib, "__wrapped__", lc._moe_cache_lowram_fixed_mib)
+
+    def spy(expert_bytes, short, holds, **kw):
+        got = real(expert_bytes, short, holds, **kw)
+        calls.append((expert_bytes, short, holds, got))
+        return got
+
+    spy.__wrapped__ = real
+    monkeypatch.setattr(lc, "_moe_cache_lowram_fixed_mib", spy)
+    vram_mib, vram_total_mib = _CARDS[card_gb]
+    lines = []
+    real_logger = lc.logger
+
+    class _Recorder:
+        def __getattr__(self, attr):
+            return getattr(real_logger, attr)
+
+        def info(self, msg, *args, **kw):
+            lines.append(str(msg) % args if args else str(msg))
+            return real_logger.info(msg, *args, **kw)
+
+    monkeypatch.setattr(lc, "logger", _Recorder())
+    try:
+        _backend, cmd = _low_ram_spilled_moe(
+            tmp_path,
+            monkeypatch,
+            avail_mib = int(avail_gib * 1024),
+            total_mib = int((avail_gib + 5 if total_gib is None else total_gib) * 1024),
+            vram_mib = vram_mib,
+            vram_total_mib = vram_total_mib,
+            rocm = rocm,
+            **model,
+        )
+    finally:
+        monkeypatch.setattr(lc, "logger", real_logger)
+    assert cmd.count("--moe-cache-mib") <= 1, cmd
+    m = next(filter(None, (_SHORT_RE.search(line) for line in lines if "MoE cache" in line)), None)
+    return _flag(cmd, "--moe-cache-mib"), (float(m.group(1)) if m else None), calls
+
+
+_SWEEP = [
+    (name, model, card, rocm)
+    for name, model in (("q4kxl", _QWEN4_Q4), ("iq3xxs", _QWEN4_IQ3), ("gemma4", _GEMMA4))
+    for card in (12, 16, 24)
+    for rocm in (False, True)
+]
+
+
+@pytest.mark.parametrize(
+    "name, model, card, rocm",
+    _SWEEP,
+    ids = [f"{n}-v{c}-{'rocm' if r else 'cuda'}" for n, _m, c, r in _SWEEP],
+)
+def test_lowram_sweep_never_returns_the_flat_2048_problem(
+    tmp_path, _moe_cache_host, monkeypatch, name, model, card, rocm
+):
+    # #23584 shipped a flat 2048 MiB; on cards with spare VRAM it cut decode from about 120 to 80 tok/s.
+    # Over available RAM 13..30 GiB: a CUDA host at most 10% short of the routed experts keeps auto, and
+    # a fixed cache is the 2048 MiB floor only where RAM left holds no larger one.
+    floor, step = lc._MOE_CACHE_LOWRAM_FIXED_MIB, lc._MOE_CACHE_LOWRAM_STEP_MIB
+    band = 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
+    seen = []
+    for avail_gib in range(13, 31):
+        value, short, calls = _sweep_launch(tmp_path, monkeypatch, model, card, avail_gib, rocm)
+        seen.append((avail_gib, value, short))
+        if short is not None and short <= band and not rocm:
+            assert value == "auto", seen
+        if value in (None, "auto"):
+            continue
+        assert int(value) >= floor and int(value) % step == 0, seen
+        if not rocm:
+            assert short is not None and short > band, seen
+        for expert_bytes, host_short, holds, got in calls:
+            if host_short is None:
+                continue
+            host0 = int(min(expert_bytes, max(0.0, float(host_short))))
+            ceiling = (expert_bytes - host0) // MIB // step * step
+            if got < ceiling:
+                # The largest size: one more step would no longer fit RAM.
+                assert not holds(min(expert_bytes, host0 + (got + step) * MIB)), (
+                    avail_gib,
+                    got,
+                    seen,
+                )
+        if int(value) == floor:
+            assert calls, seen
+            for expert_bytes, host_short, holds, _got in calls:
+                if host_short is None:
+                    continue
+                host0 = int(min(expert_bytes, max(0.0, float(host_short))))
+                assert not holds(min(expert_bytes, host0 + (floor + step) * MIB)), (avail_gib, seen)
+
+
+def test_23584_collapse_host_is_short_and_keeps_its_fixed_cache(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    # RX 9060 XT 16 GB, 15 GiB RAM, 13 GiB available, Qwen4-35B-A3B IQ3_XXS: RAM is 3.7% short of the
+    # routed experts by the CUDA band's measure, yet auto paged there at 6-17 tok/s vs 37-53 for 2048
+    # MiB. ROCm therefore takes no auto band: the host keeps its fixed cache.
+    value, short, _calls = _sweep_launch(
+        tmp_path, monkeypatch, _QWEN4_IQ3, 16, 13, True, total_gib = 15
+    )
+    assert short is not None and 0 < short <= 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC, short
+    assert value == "2048", value

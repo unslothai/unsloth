@@ -44435,14 +44435,24 @@ class LlamaCppBackend:
                             _moe_cache_lazy_table = False
                             _moe_cache_on_mmap = True
                             _moe_cache_fixed_mib = _MOE_CACHE_LOWRAM_FIXED_MIB
+                            _lowram_short_frac = None
                             if not _moe_cache_lowram_flat():
                                 try:
                                     _lowram_short = _fitter_vram_shortfall()
                                 except Exception as e:  # noqa: BLE001 -- unpriced keeps the floor
                                     logger.debug(f"MoE cache: low-RAM cache unsized ({e})")
                                     _lowram_short = None
-                                _lowram_avail = (
-                                    None if _moe_on_rocm else self._host_ram_budget_mib()
+                                _lowram_avail = self._host_ram_budget_mib()
+                                # Experts + host-only load - available RAM, as a share of the routed experts.
+                                _lowram_short_frac = (
+                                    None
+                                    if _lowram_avail is None
+                                    else (
+                                        _moe_expert_bytes
+                                        + _fit_load_mode_kwargs["host_only_bytes"]
+                                        - int(_lowram_avail) * 1024 * 1024
+                                    )
+                                    / _moe_expert_bytes
                                 )
 
                                 def _lowram_holds(host_bytes: int) -> bool:
@@ -44470,7 +44480,7 @@ class LlamaCppBackend:
                                 _moe_cache_fixed_mib = _moe_cache_lowram_fixed_mib(
                                     _moe_expert_bytes, _lowram_short, _lowram_holds
                                 )
-                                if _lowram_avail is not None:
+                                if _lowram_avail is not None and not _moe_on_rocm:
                                     # CUDA reads only the mapped experts it misses: what has to stay in RAM is
                                     # the experts off the card plus a working headroom, not the whole footprint.
                                     _lowram_host_only = _fit_load_mode_kwargs["host_only_bytes"]
@@ -44491,14 +44501,14 @@ class LlamaCppBackend:
                                     * 1024
                                     * 1024
                                 )
-                                if _lowram_avail is not None and (
-                                    _moe_expert_bytes
-                                    + _fit_load_mode_kwargs["host_only_bytes"]
-                                    - int(_lowram_avail) * 1024 * 1024
-                                    <= _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC * _moe_expert_bytes
+                                if (
+                                    not _moe_on_rocm
+                                    and _lowram_short_frac is not None
+                                    and _lowram_short_frac <= _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
                                 ):
                                     # CUDA, RAM only a little short of every routed expert: auto's light
-                                    # paging decodes faster than any fixed cache that fits the RAM.
+                                    # paging decodes faster than any fixed cache that fits the RAM. Not
+                                    # ROCm: the #23584 9060 XT host was 3.7% short and auto paged there.
                                     _moe_cache_fixed_mib = None
                                     _moe_cache_fixed_host_bytes = 0
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
@@ -44507,18 +44517,22 @@ class LlamaCppBackend:
                             _pin_cache_ram_cap = True
                             if _moe_cache_fixed_mib is None:
                                 logger.info(
-                                    "MoE cache: system RAM is less than %.0f%% short of the %.1f GB "
-                                    "of routed experts; keeping --moe-cache-mib auto (light paging "
-                                    "beats a fixed cache that fits).",
-                                    100 * _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC,
+                                    "MoE cache: system RAM is %.1f%% short of the %.1f GB of routed "
+                                    "experts (at most %.0f%%); keeping --moe-cache-mib auto (light "
+                                    "paging beats a fixed cache that fits).",
+                                    100 * _lowram_short_frac,
                                     _moe_expert_bytes / (1024**3),
+                                    100 * _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC,
                                 )
                             else:
                                 logger.info(
                                     "MoE cache: system RAM cannot hold all %.1f GB of routed experts "
-                                    "without disk paging; adding a fixed --moe-cache-mib %d instead "
-                                    "of auto (%s=0 restores auto).",
+                                    "without disk paging (%s short); adding a fixed --moe-cache-mib %d "
+                                    "instead of auto (%s=0 restores auto).",
                                     _moe_expert_bytes / (1024**3),
+                                    "unpriced"
+                                    if _lowram_short_frac is None
+                                    else f"{100 * _lowram_short_frac:.1f}%",
                                     _moe_cache_fixed_mib,
                                     _MOE_CACHE_LOWRAM_FIXED_ENV,
                                 )

@@ -184,6 +184,12 @@ def _ram_avail_gb(ram_gb):
     return {16: 11.5, 24: 19.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
 
 
+def cell_avail_gb(cell):
+    # Low-RAM sweep cells name their available RAM; the rest read it off the host size.
+    avail = cell.get("avail_gb")
+    return _ram_avail_gb(cell["ram_gb"]) if avail is None else avail
+
+
 def cells(full = None):
     if full is None:
         full = os.environ.get("LAUNCH_PLAN_FULL") == "1"
@@ -196,13 +202,16 @@ def cells(full = None):
         gen,
         ram,
         profile = "auto",
+        avail = None,
     ):
-        cid = f"{group}|{model}|v{vram:02d}|g{gen}|r{ram:02d}|{profile}"
-        out.append(
-            dict(
-                id = cid, group = group, model = model, vram_gb = vram, gen = gen, ram_gb = ram, profile = profile
-            )
+        label = profile if avail is None else f"avail{avail:02d}"
+        cid = f"{group}|{model}|v{vram:02d}|g{gen}|r{ram:02d}|{label}"
+        cell = dict(
+            id = cid, group = group, model = model, vram_gb = vram, gen = gen, ram_gb = ram, profile = profile
         )
+        if avail is not None:
+            cell["avail_gb"] = avail
+        out.append(cell)
 
     for model in MODELS:
         for group in GROUPS:
@@ -331,6 +340,14 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
+    # Low-RAM MoE cache sweep (#23584, #24548): available RAM 13..30 GiB, host 5 GiB larger. A host at
+    # most 10% short of the routed experts keeps auto; a fixed cache is never the 2048 MiB floor where RAM
+    # left allows more (test_mapped_moe_cache_ram_paging.py).
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win"):
+        for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "gemma4_26b_a4b_q4kxl"):
+            for vram in (12, 16, 24):
+                for avail in range(13, 31):
+                    add(group, model, vram, 4, avail + 5, avail = avail)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -766,7 +783,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     cpus = PROFILES[cell["profile"]].get("cpus", 16)
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(cell["ram_gb"] * 1024) * MIB
-    avail = int(_ram_avail_gb(cell["ram_gb"]) * 1024) * MIB
+    avail = int(cell_avail_gb(cell) * 1024) * MIB
 
     if torch is not None:
         if vendor == "cuda":
