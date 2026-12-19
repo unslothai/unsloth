@@ -476,6 +476,66 @@ def test_h3_image_cancelled_load_before_lock_preserves_resident_model(
     assert backend._loading is not None and backend._loading.error == "Cancelled"
 
 
+@pytest.mark.parametrize("stop_enabled", [True, False])
+def test_h3_image_stop_during_mapped_encoder(monkeypatch, tmp_path, tiny_assets, stop_enabled):
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "44.6")
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_TE_STOP", raising = False)
+    if not stop_enabled:
+        monkeypatch.setenv("UNSLOTH_H3_IMAGE_TE_STOP", "0")
+    transfers = []
+    _install_fake_hub(
+        monkeypatch, tiny_assets, tmp_path / "hub_stop", on_download = lambda *a: transfers.append(a)
+    )
+    for repo in (BASE, HOSTED, TE_INT8_REPO, TE_MIRROR, TE_UPSTREAM):
+        huggingface_hub.snapshot_download(repo)
+    transfers.clear()
+    real_plan = h3i.plan_placement
+
+    def short_host(**kw):
+        return real_plan(**{**kw, "vram_gb": 12.4})
+
+    monkeypatch.setattr(h3i, "plan_placement", short_host)
+    backend = DiffusionBackend()
+    backend._load_token = 41
+    backend._loading = _LoadingState(repo_id = BASE, base_repo = BASE)
+    backend._run_load(
+        repo_id = BASE,
+        local_files_only = True,
+        model_kind = "pipeline",
+        _load_token = 41,
+        _cancel_event = threading.Event(),
+    )
+    try:
+        pipe = backend._state.pipe
+        plan = pipe._unsloth_h3_plan
+        assert plan.te_mapped and not plan.te_kept_on_host and plan.placement == h3i.PLACE_STREAM
+        layers = []
+        original = h3i.ModuleListStreamer._onload
+
+        def observe(self, module, args):
+            original(self, module, args)
+            if self._unsloth_role == "text_encoder":
+                layers.append(id(module))
+                if len(layers) == 5:
+                    assert backend.cancel_generate()
+
+        monkeypatch.setattr(h3i.ModuleListStreamer, "_onload", observe)
+        request = dict(prompt = "a red cube", seed = 11, width = 256, height = 256, steps = 6, guidance = 1.0)
+        with pytest.raises(RuntimeError) as err:
+            backend.generate(**request)
+        assert str(err.value) == df.DIFFUSION_CANCELLED_MSG
+        assert len(layers) == (5 if stop_enabled else 50)
+        assert pipe.text_encoder is None
+        assert not any(s._unsloth_role == "text_encoder" for s in pipe._unsloth_h3_streamers)
+        assert not backend.cancel_generate()
+        assert backend.generate(**request)["images"]
+        if stop_enabled:
+            assert len(layers) == 55  # retry encoded all layers, no partial prompt cached
+        assert not transfers
+    finally:
+        backend.unload()
+
+
 def test_h3_image_short_host_ram_defers_conditioner_download_outside_lock(
     monkeypatch, tmp_path, tiny_assets
 ):

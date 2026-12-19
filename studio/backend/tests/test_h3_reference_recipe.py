@@ -332,6 +332,41 @@ def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
         np.testing.assert_allclose(image.getpixel((64, 48)), expected, atol = 2)
 
 
+@pytest.mark.parametrize("fmt", ["gray", "gray16le"])
+def test_h3_reference_video_monochrome(tmp_path, monkeypatch, fmt):
+    monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_GRAY", raising = False)
+    path = tmp_path / "gray.mkv"
+    levels = np.array([0, 32, 64, 96, 128, 160, 200, 255], dtype = np.uint8)
+    row = np.repeat(levels, 16)
+    plane = np.tile(row, (96, 1))
+    if fmt == "gray16le":
+        plane = plane.astype("<u2") * 257
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("ffv1", rate = 24)
+        stream.width, stream.height, stream.pix_fmt = 128, 96, fmt
+        for index in range(48):
+            frame = av.VideoFrame.from_ndarray(plane, format = fmt)
+            frame.pts = index
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    blob = path.read_bytes()
+    frames, _, _ = VM.decode_h3_reference_video(blob)
+    assert len(frames) == 48
+    expected = np.broadcast_to(row[None, :, None], (96, 128, 3))
+    for image in frames:
+        np.testing.assert_allclose(np.asarray(image), expected, atol = 2)
+
+    monkeypatch.setenv("UNSLOTH_H3_REF_VIDEO_GRAY", "0")
+    old, _, _ = VM.decode_h3_reference_video(blob)
+    raw = VM.h3_float_rgb_to_uint8(_float_decode(blob)[0][0])
+    assert np.array_equal(np.asarray(old[0]), raw)
+    if np.ptp(raw, axis = 2).max() == 0:
+        assert np.array_equal(np.asarray(frames[0]), raw)
+
+
 @pytest.mark.parametrize(
     "size", [(640, 352), (720, 400)]
 )  # 720 is off the 32 px grid: padded for the conversion
@@ -385,6 +420,32 @@ def test_reference_video_canvas_example_and_no_upscale():
 
 
 # ---- audio ---------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("embedded", [True, False])
+def test_h3_surround_reference_preserves_dialogue(tmp_path, monkeypatch, embedded):
+    # The fixture places a different tone on every speaker, including 380 Hz on FC.
+    blob = _write_video(tmp_path / "ref.mp4", 96, 64, 48, audio_layout = "5.1")
+
+    def decode():
+        if embedded:
+            _, samples, rate = VM.decode_h3_reference_video(blob)
+        else:
+            samples, rate = VM.decode_h3_reference_audio(blob)
+        return VM.conform_h3_reference_audio(samples, rate)
+
+    monkeypatch.delenv("UNSLOTH_H3_SURROUND_DOWNMIX", raising = False)
+    stereo, rate = decode()
+    assert stereo.shape == (2 * rate, 2)
+    amplitudes = 2 * np.abs(np.fft.rfft(stereo[:rate], axis = 0)) / rate
+    assert np.all(amplitudes[380] > 0.06)
+    assert amplitudes[200, 0] > 0.09 and amplitudes[290, 1] > 0.09
+    assert amplitudes[560, 0] > 0.06 and amplitudes[650, 1] > 0.06
+    assert amplitudes[560, 1] < 0.01 and amplitudes[650, 0] < 0.01
+
+    monkeypatch.setenv("UNSLOTH_H3_SURROUND_DOWNMIX", "0")
+    fronts, _ = decode()
+    assert np.all(2 * np.abs(np.fft.rfft(fronts[:rate], axis = 0)[380]) / rate < 0.01)
 
 
 @pytest.mark.parametrize(

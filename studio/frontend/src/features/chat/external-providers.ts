@@ -155,7 +155,6 @@ export function connectionApiFields(
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
   "github_copilot",
   "cohere",
-  "deepseek",
   "mistral",
 ]);
 const VISION_CAPABLE_PROVIDER_TYPES = new Set<string>([
@@ -266,9 +265,6 @@ export function pruneProviderModelCapabilities(knownProviderTypes: Iterable<stri
 }
 
 
-// The backend strips image parts for these, so do not allow attachments.
-const IMAGE_STRIPPING_PROVIDER_TYPES = new Set<string>(["deepseek"]);
-
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -279,7 +275,6 @@ export function providerModelSupportsVision(
     const capability = registryCapabilitiesFor(providerType)?.[modelId];
     if (typeof capability?.vision === "boolean") return capability.vision;
   }
-  if (providerType != null && IMAGE_STRIPPING_PROVIDER_TYPES.has(providerType)) return false;
   const catalogVision = modelCatalogSupportsVision(providerType, modelId);
   if (catalogVision != null) return catalogVision;
   return providerTypeSupportsVision(providerType);

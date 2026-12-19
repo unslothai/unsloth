@@ -56,6 +56,7 @@ import {
   hasUncountableChatVideo,
   messagesContainImage,
   resolveProjectId,
+  mcpServerScope,
 } from "./api/chat-adapter";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
@@ -455,7 +456,8 @@ async function mcpToolOnlyEnabled(): Promise<boolean | null> {
       listMcpServers(),
       projectId ? getChatProject(projectId) : null,
     ]);
-    return mcpImageMappingsEnabled(projectMcpServers(servers, project?.mcpServerIds));
+    const selected = mcpServerScope(state.activeThreadId, state.mcpChatServerIds).mcp_server_ids;
+    return mcpImageMappingsEnabled(projectMcpServers(projectMcpServers(servers, selected), project?.mcpServerIds));
   } catch {
     return null;
   }
@@ -3711,7 +3713,7 @@ function ThreadNewChatSwitch({
     if (!returningToOwnChat) {
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
-      useChatRuntimeStore.getState().resetDraftCodexFastMode();
+      useChatRuntimeStore.getState().resetDraftChatSettings();
     }
     const shouldClearAttachments = switchState.hasSwitched;
     const clearAfterSwitch =

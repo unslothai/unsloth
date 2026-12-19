@@ -19,6 +19,8 @@ PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
 PREFETCH_TE_ENV = "UNSLOTH_DIFFUSION_PREFETCH_TE"
 FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
+# "0": a Windows ROCm integrated GPU keeps the stock per-tensor ``.to()`` (see _windows_rocm_igpu_ring)
+FAST_UPLOAD_WINDOWS_IGPU_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_WINDOWS_IGPU"
 _SWITCH_OFF = ("0", "off", "false", "no")
 
 _PREFETCH_THREADS = 8
@@ -637,6 +639,30 @@ def _subclass_candidates(
     return out
 
 
+def _windows_rocm_igpu_ring(device: Any) -> bool:
+    """Whether a Windows ROCm integrated GPU (Strix Halo) takes the ring although it pins no host weights.
+
+    There the stock ``.to()`` of a placed pipeline is single threaded page faulting of the mapped weights plus one device
+    allocation per tensor: Z-Image-Turbo (13.2 GiB staged) took 8.2-9.1 s on gfx1151 Windows against 1.1 s on Linux,
+    and 5.3-5.4 s through the ring. The ring's fill threads fault in parallel and its pinned buffers are transient
+    (256 MiB, freed after the copy), so no host copy of the weights stays locked. Linux integrated GPUs keep the
+    stock copy."""
+    if sys.platform != "win32" or not _switch_on(FAST_UPLOAD_WINDOWS_IGPU_ENV):
+        return False
+    from .host_pinning import rocm_is_integrated
+
+    return rocm_is_integrated(device)
+
+
+def _host_room_for(nbytes: int) -> tuple[bool, str]:
+    """The ring holds every device copy before the stock swap frees the host side: on an integrated GPU both come out
+    of the same RAM, so it steps aside under the safetensors reader's memory-pressure rule."""
+    from .safetensors_pread import pressure_decision
+
+    pressure, reason = pressure_decision(nbytes)
+    return not pressure, reason
+
+
 def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
     """Device copies of ``sources`` (byte-identical), read through a pinned ring on worker threads."""
     from concurrent.futures import ThreadPoolExecutor
@@ -740,8 +766,17 @@ def fast_upload(
             from .host_pinning import host_pinning_allowed
 
             target = torch.device(device)
-            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead.
-            if target.type == "cuda" and torch.cuda.is_available() and host_pinning_allowed(target):
+            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead, except on Windows ROCm.
+            pinning_ok = (
+                target.type == "cuda" and torch.cuda.is_available() and host_pinning_allowed(target)
+            )
+            windows_igpu = (
+                not pinning_ok
+                and target.type == "cuda"
+                and torch.cuda.is_available()
+                and _windows_rocm_igpu_ring(target)
+            )
+            if pinning_ok or windows_igpu:
                 if target.index is None:
                     target = torch.device("cuda", torch.cuda.current_device())
                 sources = _upload_candidates(modules, target)
@@ -753,6 +788,14 @@ def fast_upload(
                             known.add(id(part))
                             sources.append(part)
                 total = sum(t.numel() * t.element_size() for t in sources)
+                room, room_reason = (True, "") if not windows_igpu else _host_room_for(total)
+                if not room:
+                    sources = []
+                    if logger is not None:
+                        logger.info(
+                            "diffusion.fast_upload: stock copy on this Windows ROCm integrated GPU (%s)",
+                            room_reason,
+                        )
                 if sources and total >= _UPLOAD_MIN_TOTAL_BYTES:
                     with torch.no_grad():
                         copies = _ring_copy(sources, target)

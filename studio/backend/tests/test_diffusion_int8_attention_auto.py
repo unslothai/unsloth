@@ -174,7 +174,7 @@ def test_auto_route_stays_off(card, monkeypatch, case):
         monkeypatch.setattr(
             torch.cuda,
             "get_device_properties",
-            lambda *a, **k: types.SimpleNamespace(gcnArchName = "gfx1100"),
+            lambda *a, **k: types.SimpleNamespace(gcnArchName = "gfx1030"),
         )
     elif case == "cpu":
         target = types.SimpleNamespace(device = "cpu", dtype = torch.bfloat16)
@@ -228,13 +228,15 @@ _R9700_AUTO = ("Flux3Transformer2DModel", "Krea2Transformer2DModel", "ZImageTran
         ("LTX2VideoTransformer3DModel", "gfx1201", "linux", False),
     ]
     + [
-        (dit, arch, platform, False)
+        (dit, arch, platform, races)
         for dit in _R9700_AUTO
-        for arch, platform in (
-            ("gfx1201", "win32"),
-            ("gfx1151", "linux"),
-            ("gfx1151", "win32"),
-            ("gfx1100", "linux"),
+        for arch, platform, races in (
+            ("gfx1201", "win32", False),
+            ("gfx1151", "linux", False),
+            ("gfx1151", "win32", False),
+            # the RX 7900 XTX / RX 9060 XT race FLUX.3 Klein only of these three
+            ("gfx1100", "linux", dit == "Flux3Transformer2DModel"),
+            ("gfx1200", "linux", dit == "Flux3Transformer2DModel"),
         )
     ],
 )

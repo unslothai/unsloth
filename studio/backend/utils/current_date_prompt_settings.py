@@ -186,6 +186,37 @@ def _is_whitespace_normalized_substring(value: str, container: str) -> bool:
 
 
 @lru_cache(maxsize = 16)
+def template_accepts_followup_system(
+    chat_template: str | None, date_line: str, controls: tuple
+) -> bool:
+    """A second system turn must survive both replay and eviction of the preceding exchange."""
+    if not chat_template:
+        return False
+    try:
+        today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+        template = _compile_probe(chat_template, today)
+        history = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello"}]
+        for turns in (history, []):
+            messages = [
+                {"role": "system", "content": date_line},
+                *turns,
+                {"role": "system", "content": _PROBE_SYSTEM},
+                {"role": "user", "content": _PROBE_USER},
+            ]
+            rendered = _render_probe(template, messages, None, dict(controls))
+            before, after = rendered.split(_PROBE_SYSTEM)
+            if (
+                date_line not in before
+                or _PROBE_USER not in after
+                or (turns and "Hello" not in before)
+            ):
+                return False
+    except Exception:
+        return False
+    return True
+
+
+@lru_cache(maxsize = 16)
 def template_system_turn(
     chat_template: str | None,
     today: date,

@@ -1516,7 +1516,10 @@ def purge_cache(key: str) -> dict:
             outcome.errors.extend(root_outcome.errors)
             if definition.key == "hf_hub":
                 from core.inference.audio_cpp_files import prune_link_farm
+                from core.inference.engine_strata import prune_cached_build_links
+
                 prune_link_farm(root)
+                prune_cached_build_links(Path(root))
         return _purge_result(definition, outcome)
     finally:
         _release_downloads(reserved)

@@ -10,7 +10,7 @@ export {
   listConnectorCatalog,
 } from "./api";
 export { ConnectorLogo } from "./connector-layout";
-export { isRemoteServer, menuConnectors, menuSuggestedConnectors, rankMenuConnectors } from "./connector-model";
+export { connectorNeedsSignIn, isRemoteServer, menuConnectors, menuSuggestedConnectors, rankMenuConnectors } from "./connector-model";
 
 export const useConnectorsDeepLink = create<{ serverId: string | null; signIn: boolean; entryId: string | null }>(() => ({
   serverId: null,

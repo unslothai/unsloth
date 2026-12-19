@@ -57,6 +57,7 @@ function run(ms: number): void {
 const { onHolidayFrame } = await import(
   "../src/features/holiday/frame-clock.ts"
 );
+const compositing = await import("../src/features/chat-background/software-compositing.ts");
 
 test("the holiday clock draws about 30 times a second and wakes the main thread only to draw", () => {
   for (const [hz, drawMs] of [
@@ -151,4 +152,127 @@ test("a subscriber that unsubscribes inside its frame stops the clock", () => {
   run(500);
   assert.equal(calls, 1);
   assert.equal(frames.size + timers.size, 0);
+});
+
+test("the decorations' infinite CSS animations step with the clock's draws and resume on the compositor after", () => {
+  vsync = 1000 / 60;
+  const fake = (animationName: string, iterations: number) => {
+    const a = {
+      animationName,
+      playState: "running",
+      currentTime: 400 as number | null,
+      sets: 0,
+      effect: { getComputedTiming: () => ({ iterations }) },
+      pause() {
+        a.playState = "paused";
+      },
+      play() {
+        a.playState = "running";
+      },
+    };
+    return a;
+  };
+  const lights = fake("holiday-twinkle", Number.POSITIVE_INFINITY);
+  const glow = fake("fireside-breathe", Number.POSITIVE_INFINITY);
+  const dialog = fake("holiday-dialog-fade", 1);
+  const other = fake("spin", Number.POSITIVE_INFINITY);
+  const all = [lights, glow, dialog, other];
+  for (const a of all) {
+    let t = a.currentTime;
+    Object.defineProperty(a, "currentTime", {
+      get: () => t,
+      set: (v: number) => {
+        t = v;
+        a.sets++;
+      },
+    });
+  }
+  g.document = { getAnimations: () => all };
+  try {
+    let draws = 0;
+    const stop = onHolidayFrame(() => draws++);
+    const start = now;
+    run(1000);
+    assert.equal(lights.playState, "paused");
+    assert.equal(glow.playState, "paused");
+    assert.equal(
+      dialog.playState,
+      "running",
+      "a finite animation is left alone",
+    );
+    assert.equal(other.playState, "running", "an app animation is left alone");
+    assert.equal(other.sets + dialog.sets, 0);
+    assert.ok(
+      Math.abs(lights.sets - draws) <= 1,
+      `${lights.sets} steps for ${draws} draws`,
+    );
+    const advanced = Number(lights.currentTime) - 400;
+    assert.ok(
+      advanced > now - start - 1000 / 30 - vsync && advanced <= now - start,
+      `advanced ${advanced} in ${now - start} ms`,
+    );
+    // A style change cancels it: no time is ever set on it again.
+    glow.playState = "idle";
+    const glowSets = glow.sets;
+    run(500);
+    assert.equal(glow.sets, glowSets);
+    const lightSets = lights.sets;
+    stop();
+    assert.equal(lights.sets, lightSets + 1);
+    const resumed = Number(lights.currentTime) - 400;
+    assert.ok(
+      resumed > now - start - 1000 / 30 - vsync && resumed <= now - start,
+      `resumed at ${resumed} after ${now - start} ms`,
+    );
+    assert.equal(
+      lights.playState,
+      "running",
+      "handed back to the compositor once nothing draws",
+    );
+    assert.equal(frames.size + timers.size, 0);
+  } finally {
+    g.document = undefined;
+  }
+});
+
+test("painting in software halves the holiday clock; with a GPU it stays at 30 a second", () => {
+  const classes = new Set<string>();
+  g.__UNSLOTH_SOFTWARE_COMPOSITING__ = false;
+  g.document = { documentElement: { classList: { contains: (c: string) => classes.has(c) } } };
+  try {
+    vsync = 1000 / 120;
+    const count = (cls: string | null): number => {
+      classes.clear();
+      if (cls) classes.add(cls);
+      const draws: number[] = [];
+      const stop = onHolidayFrame((t) => draws.push(t));
+      run(2000);
+      stop();
+      return draws.length;
+    };
+    const gpu = count(null);
+    assert.ok(gpu >= 56 && gpu <= 61, `GPU: ${gpu} draws in 2 s`);
+    for (const cls of ["webkit-no-compositing", "webkit-cpu-paint"]) {
+      const n = count(cls);
+      assert.ok(n >= 28 && n <= 31, `${cls}: ${n} draws in 2 s`);
+    }
+    g.__UNSLOTH_SOFTWARE_COMPOSITING__ = true;
+    const { resetSoftwareCompositing } = compositing;
+    resetSoftwareCompositing();
+    const sw = count(null);
+    assert.ok(sw >= 28 && sw <= 31, `software compositing: ${sw} draws in 2 s`);
+  } finally {
+    delete g.document;
+    delete g.__UNSLOTH_SOFTWARE_COMPOSITING__;
+    compositing.resetSoftwareCompositing();
+  }
+});
+
+test("ember drag follows elapsed time, so the 15 a second clock moves embers like the 30 a second one", async () => {
+  const { emberDrag30 } = await import("../src/features/holiday/fireside-embers.ts");
+  assert.deepEqual(emberDrag30(1 / 30), [0.96, 0.995, 0.97]);
+  const half = emberDrag30(1 / 15);
+  const [s30, e30, x30] = emberDrag30(1 / 30);
+  for (const [got, want] of [[half[0], s30 ** 2], [half[1], e30 ** 2], [half[2], x30 ** 2]])
+    assert.ok(Math.abs(got - want) < 1e-12);
 });

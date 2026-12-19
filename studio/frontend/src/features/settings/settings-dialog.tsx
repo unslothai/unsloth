@@ -23,6 +23,7 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
   Download01Icon,
+  Refresh01Icon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -263,6 +264,7 @@ class SettingsPanelBoundary extends Component<
             window.location.reload();
           }}
         >
+          <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
           {this.props.reloadLabel}
         </Button>
       </div>

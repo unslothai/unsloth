@@ -8,7 +8,7 @@ import {
   prepareCharacterRun,
   resolveCharacterTurn,
 } from "@/features/characters/chat-runtime";
-import { speakerModelRun } from "@/features/characters/speaker-model-run";
+import { restoreDisplacedChatModel, speakerModelRun } from "@/features/characters/speaker-model-run";
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
 import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
@@ -163,7 +163,7 @@ import {
   releasePreStreamRunReservation,
 } from "../utils/pre-stream-run-reservation";
 import { readThreadCreationClaim } from "../utils/chat-thread-creation-claim";
-import { withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
+import { boundedMcpServerIds, withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
 import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context-usage";
 import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
@@ -2663,7 +2663,7 @@ export async function buildLocalTokenCountExtras(
       ...localMediaTools,
     ],
     mcp_enabled: mcpEnabledForChat,
-    ...mcpServerScope(threadId),
+    ...mcpServerScope(threadId, state.mcpChatServerIds),
     ...(sessionId ? { session_id: sessionId } : {}),
     // Top level, not in rag_scope: archived threads add search_conversation regardless of RAG.
     ...threadField,
@@ -2790,10 +2790,17 @@ export async function resolveChatInstructions(
   return withProjectInstructions(threadId, safeSystemPrompt, readThreadRecord, { ...opts, clock });
 }
 
-/** A character prompt behind the blocks a send puts ahead of it: AGENTS.md, project instructions, global system prompt. */
-function mcpServerScope(threadId: string | null | undefined): { mcp_server_ids?: string[] } {
-  const ids = assistantMcpServerIds(threadId);
-  return ids ? { mcp_server_ids: ids } : {};
+export function mcpServerScope(
+  threadId: string | null | undefined,
+  selected?: string[],
+  imageServer?: string | null,
+  mcpPillOn = true,
+): { mcp_server_ids?: string[] } {
+  const assistant = assistantMcpServerIds(threadId);
+  const scoped = mcpPillOn ? selected : [];
+  const requested = scoped && imageServer ? [...scoped, imageServer] : scoped;
+  const ids = assistant && requested ? requested.filter((id) => assistant.includes(id)) : requested ?? assistant;
+  return ids ? { mcp_server_ids: boundedMcpServerIds(ids, imageServer) } : {};
 }
 
 function displayModelName(id: string | null | undefined): string | undefined {
@@ -5715,6 +5722,12 @@ export function createOpenAIStreamAdapter(
         speakerModelMeta = speaking.meta;
         speakerChatModel = speaking.chatModel;
         speakerServedModel = speaking.served;
+      } else if (!options.pairId) {
+        await restoreDisplacedChatModel(
+          runtime.params.checkpoint,
+          isExternalModelId(runtime.params.checkpoint) ? null : (runtime.activeGgufVariant ?? null),
+          abortSignal,
+        );
       }
       const { params } = runtime;
       if (
@@ -6459,6 +6472,7 @@ export function createOpenAIStreamAdapter(
                 generationRun?.lastEventSeq ?? Number.POSITIVE_INFINITY,
               ),
               generationLocallyInterrupted: generationStalled,
+              ...(generationRun?.finishReason === "interrupted" ? { generationInterrupted: true } : {}),
               serverManaged: true,
               parseThinkTags: parseThink,
             }
@@ -7658,7 +7672,7 @@ export function createOpenAIStreamAdapter(
                       ...hostedCodeToolsForThisTurn,
                     ],
                     mcp_enabled: mcpEnabledForChat,
-                    ...mcpServerScope(resolvedThreadId),
+                    ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
                     permission_mode: permissionMode,
                     sandbox_level: runtime.sandboxLevel,
                     ...(permissionMode === "auto" || permissionMode === "off"
@@ -7898,7 +7912,7 @@ export function createOpenAIStreamAdapter(
                     ...localMediaTools,
                   ],
                   mcp_enabled: mcpEnabledForChat,
-                  ...mcpServerScope(resolvedThreadId),
+                  ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
                   ...(ragEnabled || projectRagEnabled
                     ? {
                         rag_scope: {

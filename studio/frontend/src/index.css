@@ -2118,6 +2118,14 @@ html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin > * {
 	transform-origin: center;
 }
 
+/* Spinners turn in 30 steps, as VS Code's do. A linear turn asks for a new frame at every display refresh,
+   and WebKitGTK spends a lot on each one however small the spinner; a reply, tool call or download keeps
+   one up for minutes (#24446). Steps draw 20 to 30 frames a second instead. */
+.animate-spin,
+svg.animate-spin > * {
+	animation-timing-function: steps(30, end) !important;
+}
+
 /* WebKitGTK repaints the whole view per keystroke; this blurred shadow made each repaint ~150 ms (#15221). */
 html.tauri.render-linux .media-stage-shadow {
 	box-shadow: none;
@@ -6105,6 +6113,16 @@ main[data-translate-page] {
 	scrollbar-gutter: stable;
 }
 
+.speaker-model-picker .composer-model-chip {
+	border: 1px solid var(--border);
+	background-color: var(--background);
+	padding-left: calc(14px * var(--ui-space-scale, 1));
+	padding-right: calc(11.5px * var(--ui-space-scale, 1));
+}
+.speaker-model-picker .unsloth-thinking-pill:is(:hover:not(:disabled), [data-state="open"]) {
+	background-color: var(--accent);
+}
+
 .translate-page .composer-model-chip {
 	font-size: var(--text-ui-17);
 	/* Uneven: the chevron glyph has its own side bearing. */
@@ -7708,19 +7726,12 @@ html.tauri.client-windows:is([data-glass], [data-glass-clear]):not([data-chat-we
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *) > .aui-thread-viewport {
   background: transparent;
 }
-:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-welcome-greeting {
-  position: relative;
-  isolation: isolate;
+/* Shadows that follow the glyphs and artwork, not a halo behind the row: a halo reads as a dark oval over a photo. */
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-image] .unsloth-welcome-greeting {
+  text-shadow: 0 1px 8px var(--background);
 }
-/* Only over an image (data-wallpaper-image): the plain Glass backdrop is the page colour itself, so the halo
-   changes nothing there, and blending it rounds a step dark in places, which draws rings around the greeting. */
-:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-image] .unsloth-welcome-greeting::before {
-  content: "";
-  position: absolute;
-  inset: -48px -40px;
-  z-index: -1;
-  pointer-events: none;
-  background: radial-gradient(ellipse, color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * 70%), transparent) 0%, transparent 72%);
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-image] .unsloth-welcome-greeting img {
+  filter: drop-shadow(0 1px 8px var(--background));
 }
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface,
 .wallpaper-preview-composer {
@@ -9108,6 +9119,37 @@ html:not(.dark) .glass-lens-rim .glass-lens-copy {
 [data-glass-lens-host="static"] {
   position: relative;
 }
+/* static-glass.ts: while its backdrop holds still, the sidebar's blur is a copy painted once under its fill.
+   Positioned so the copy, its first sibling, paints under it in tree order. */
+[data-slot="sidebar-inner"][data-glass-static] {
+  position: relative;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+[data-windows-glass-frame][data-glass-static]::before {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.glass-static {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+.glass-static-copy,
+.glass-static-tile,
+.glass-static-over {
+  position: absolute;
+}
+.glass-static-tile { overflow: hidden; }
+.glass-static-tile [data-static-no-before]::before,
+.glass-static-tile [data-static-no-after]::after {
+  content: none;
+}
+.glass-static-over { inset: 0; }
+/* A spinner painted with the sidebar repaints its frosted grain each frame (33.7% CPU against 16.4% on a layer). */
+[data-glass-static] :is(.animate-spin, svg.animate-spin > *) {
+  will-change: transform;
+}
 /* The Desktop frame's glass is its ::before at z-index 1: its lens sits on that, under the sidebar, and isolating the frame would drop the strip corner under the conversation. */
 [data-windows-glass-frame][data-glass-lens-host] {
   isolation: auto;
@@ -10093,7 +10135,9 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 }
 /* An unglazed Linux wallpaper hides the rounded corner, so the trim stays straight there. */
 :root:is([data-palette="evergreen"], [data-palette="gingerbread"], [data-palette="candy-cane"]):where(:not([data-chat-wallpaper-ready]:not(.client-windows, [data-glass], [data-glass-clear]))) [data-wallpaper-sidebar-pinned]:not([data-fullscreen]) {
-	& ~ div [data-windows-glass-frame] > [data-slot="sidebar-inner"]::after {
+	/* The :where() fails first off these palettes: once Chromium walks a ~ it restyles the whole app on every popover
+	   or dialog mounted beside it (4,000 elements against 500 to open the model picker under the Desktop frame). */
+	& ~ div [data-windows-glass-frame] > [data-slot="sidebar-inner"]:where(:root:is([data-palette="evergreen"], [data-palette="gingerbread"], [data-palette="candy-cane"]) *)::after {
 		top: calc(var(--studio-custom-titlebar-height) + var(--deco-join, 12px));
 		border-top-left-radius: 0;
 		border-top-right-radius: 0;
@@ -10151,7 +10195,10 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	mask-image: linear-gradient(transparent, #000 26% 74%, transparent);
 }
 
-.holiday-fireside {
+/* The fade to the top sits on the glow alone, where it is painted with the glow, and the ember canvas fades its own
+   sprites by the same stops (FIRESIDE_FADE in fireside-embers.ts). A mask on the container over the animated
+   canvas made the compositor redraw a masked offscreen surface for every frame of the fire. */
+.holiday-fireside-glow {
 	mask-image: linear-gradient(to top, #000 0%, rgb(0 0 0 / 0.85) 22%, rgb(0 0 0 / 0.5) 48%, rgb(0 0 0 / 0.2) 72%, transparent 100%);
 }
 @keyframes fireside-heat {

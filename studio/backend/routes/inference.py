@@ -488,8 +488,10 @@ def _friendly_gen_stream_error(value) -> str:
     return safe_error_detail(RuntimeError(text), fallback = "An internal error occurred.")
 
 
-def _refused_parameter(value) -> Optional[str]:
+def _refused_parameter(value, payload = None) -> Optional[str]:
     param = getattr(value, "openai_param", None)
+    if param == "response_format" and payload is not None:
+        param = _guided_decoding_param(payload)
     return param if getattr(value, "public", False) and param else None
 
 
@@ -4224,6 +4226,7 @@ import base64
 import zlib
 
 from utils.current_date_prompt_settings import (
+    CURRENT_DATE_PROMPT_LINE_RE,
     CURRENT_DATE_PROMPT_PREFIX,
     PROBE_RENDER_KEYS,
     PROBE_TOOLS,
@@ -10260,7 +10263,7 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     if getattr(request, "engine", None) == "strata":
         from core.inference.engine_strata import QWEN4_REPO, is_qwen4_catalog_selection
 
-        # Strata refuses a local copy of its catalog builds; the launch links any cached copy.
+        # Strata needs the catalog build's name with a local copy; the launch gives it both.
         if is_qwen4_catalog_selection(identifier, request.gguf_variant):
             return request
         # The picker sends other Qwen4 quants by repo id too; Strata's import check needs the path.
@@ -11297,7 +11300,7 @@ def _names_a_non_mcp_tool(message) -> bool:
 
 
 # Mirrors NON_VISION_PROVIDER_TYPES in frontend external-providers.ts: the registry marks these vision-capable, but their chat endpoint is text-only.
-_TEXT_ONLY_PROVIDER_TYPES = frozenset({"cohere", "deepseek", "mistral"})
+_TEXT_ONLY_PROVIDER_TYPES = frozenset({"cohere", "mistral"})
 
 
 # Mixed catalogs require model-level vision capability; family flags do not
@@ -11369,6 +11372,14 @@ def _external_takes_mcp_images(
         # something that may not take one, and the failure lands mid-run.
         return False
     return True
+
+
+def _external_reads_caller_images(supports_vision: bool, model, info) -> bool:
+    """The provider flag, unless the registry names this model text-only (deepseek-v4-pro)."""
+    capability = ((info or {}).get("model_capabilities") or {}).get(model) if model else None
+    return supports_vision and not (
+        isinstance(capability, dict) and capability.get("vision") is False
+    )
 
 
 def _messages_mention_mcp_images(messages) -> bool:
@@ -12236,7 +12247,7 @@ def _loaded_satisfies(requested: str) -> bool:
         # a fine-tuning job's "<run>/checkpoint-N" name for the folder loaded by path
         trained = _trained_run_dir(requested)
         matches = trained is not None and _norm_path(trained) == _norm_path(active)
-    if not matches:
+    if not matches or _audio_cpp_other_variant(requested, backend):
         return False
     if looks_like_quant(variant):
         served = _managed_engine_gguf_variant(backend)
@@ -12971,6 +12982,34 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
         from core.inference.audio_cpp_failures import problem_http_exception
         raise problem_http_exception(problem, model)
     return (model.id, model.variant.key, model.id, False)
+
+
+def _audio_cpp_other_variant(requested: str, backend) -> bool:
+    """Whether ``requested`` names an audio.cpp file or :variant other than the one ``backend`` serves.
+    A bare folder id keeps whichever file is loaded."""
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
+    from core.inference.model_identity import same_variant
+
+    active = getattr(backend, "active_model_name", None)
+    if not active or not looks_like_audio_cpp(active) or not looks_like_audio_cpp(requested):
+        return False
+    base, named = split_variant_ref(requested)
+    ref = parse_identifier(base)
+    if ref is None or not (named or ref.variant_hint):
+        return False
+    try:
+        model = resolve(requested, network = False)
+    except Exception:  # noqa: BLE001 - unresolvable: the switch path decides
+        return False
+    if model is None:
+        return False
+    loaded = (getattr(backend, "models", {}).get(active) or {}).get("gguf_variant")
+    return not same_variant(model.variant.key, loaded)
 
 
 async def _refuse_unservable_npu_switch(
@@ -13750,7 +13789,7 @@ async def _maybe_auto_switch_model(
             # Match the load path and advertised repo id, so either load style counts as already serving.
             if not target_is_gguf:
                 active = getattr(target_backend, "active_model_name", None)
-                if not active:
+                if not active or _audio_cpp_other_variant(requested_model, target_backend):
                     return False
                 # _matches_any, not lowercased: case-differing roots are different weights.
                 loaded_keys = [active, getattr(target_backend, "_openai_advertised_id", None)]
@@ -23412,6 +23451,7 @@ async def _load_model_impl(
                     extra_args = extra_llama_args,
                     label = config.identifier,
                     cancelled = lambda: _gguf_load_cancelled(llama_backend, load_cancel_event),
+                    on_fallback = getattr(llama_backend, "note_tensor_split_fallback", None),
                 )
             except Exception:
                 # A GGUF load can raise before killing the old server; restore the preview marker.
@@ -33085,18 +33125,20 @@ def _compaction_share(payload) -> float:
     return percent / 100 if percent else 1 - _EXTERNAL_COMPACTION_HEADROOM
 
 
+# Ollama loads its own num_ctx, and a remote Studio its own context length (#24295): both are
+# usually far below the catalogued or native window the client sized its threshold from.
+_LOADS_OWN_WINDOW_PROVIDERS = frozenset({"ollama", REMOTE_UNSLOTH_PROVIDER_TYPE})
+
+
 async def served_memory_window(
     provider_type, context_window, compaction_threshold, compaction_share, read_served
 ):
     loaded = None
-    if provider_type == "ollama" or not context_window:
+    loads_own = provider_type in _LOADS_OWN_WINDOW_PROVIDERS
+    if loads_own or not context_window:
         loaded = await read_served()
     window = min(filter(None, (context_window, loaded)), default = None)
-    if (
-        window
-        and compaction_share
-        and (not compaction_threshold or (provider_type == "ollama" and loaded))
-    ):
+    if window and compaction_share and (not compaction_threshold or (loads_own and loaded)):
         window = min(_EXTERNAL_COMPACTION_THRESHOLD_MAX, int(window * compaction_share))
     return window
 
@@ -33290,9 +33332,16 @@ def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int
     return context_length, max_tokens
 
 
-def _overflow_retry_thresholds(refused_tokens: int, max_tokens: Optional[int]) -> list[int]:
+def _overflow_retry_thresholds(
+    refused_tokens: int,
+    max_tokens: Optional[int],
+    stated: Optional[tuple[int, int]] = None,
+) -> list[int]:
     """Half the refused prompt, then looser, then the trigger whose prompt budget is one token
-    under the refused prompt: a dominant latest turn still gets the older turns dropped."""
+    under the refused prompt: a dominant latest turn still gets the older turns dropped.
+
+    ``stated`` (prompt tokens, window) from the refusal caps the probes first at that window's
+    trigger, since half a prompt over twice the window still overflows (#24295)."""
     from core.inference.context_window import prompt_budget
 
     low, high = 1, max(2, 2 * refused_tokens + (max_tokens or 0))
@@ -33302,7 +33351,21 @@ def _overflow_retry_thresholds(refused_tokens: int, max_tokens: Optional[int]) -
             high = mid
         else:
             low = mid + 1
-    return [max(1, refused_tokens * eighths // 8) for eighths in (4, 5, 6, 7)] + [low]
+    probes = [max(1, refused_tokens * eighths // 8) for eighths in (4, 5, 6, 7)] + [low]
+    if not stated:
+        return probes
+    stated_prompt, stated_window = stated
+    # The provider counts its own tokens; scale its window by how our count of the same prompt compares.
+    cap = max(
+        1,
+        int(
+            stated_window
+            * (1 - _EXTERNAL_COMPACTION_HEADROOM)
+            * refused_tokens
+            / max(1, stated_prompt)
+        ),
+    )
+    return list(dict.fromkeys([min(probe, cap) for probe in probes] + probes))
 
 
 _CLIPPED_RESULT_MIN_CHARS = 400
@@ -34085,6 +34148,18 @@ async def _heal_upstream_sse(lines, make_healer):
                 pass
 
 
+async def _apply_served_memory(payload, provider_type, client, model) -> None:
+    from core.chat_memory import apply_to_request
+    memory_window = await served_memory_window(
+        provider_type,
+        payload.context_window,
+        payload.compaction_threshold,
+        _compaction_share(payload) if payload.context_overflow == "truncate_oldest" else None,
+        lambda: client.served_context_window(model),
+    )
+    apply_to_request(payload, memory_window)
+
+
 def _first_token_override(saved: Optional[dict], provider_type: str) -> dict:
     # Relayed Remote Unsloth chats run under the peer's own limit, so none of its chats take one.
     if provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE:
@@ -34771,6 +34846,8 @@ async def _proxy_to_external_provider(
             relay_client.set_header_context(payload.thread_id, model)
         relay_headers = relay_client._chat_headers(payload.thread_id)
         if await remote_unsloth.remote_runs_tools(_external_http_client(), base_url, relay_headers):
+            if size_memory:
+                await _apply_served_memory(payload, provider_type, relay_client, model)
             return _relay_to_remote_unsloth(
                 payload,
                 request,
@@ -34812,14 +34889,7 @@ async def _proxy_to_external_provider(
     if extra_headers:
         client.set_header_context(payload.thread_id, model)
     if size_memory:
-        memory_window = await served_memory_window(
-            provider_type,
-            payload.context_window,
-            payload.compaction_threshold,
-            _compaction_share(payload) if payload.context_overflow == "truncate_oldest" else None,
-            lambda: client.served_context_window(model),
-        )
-        apply_to_request(payload, memory_window)
+        await _apply_served_memory(payload, provider_type, client, model)
     _live_inputs = None
     if (
         provider_type == "openrouter"
@@ -34840,8 +34910,8 @@ async def _proxy_to_external_provider(
     _external_promoted_parts: list = []
     chat_messages = await _build_external_messages_async(
         payload.messages,
-        # Provider-wide flag for caller images; model-level answer gates MCP promotion only.
-        _supports_vision,
+        # Model-level answer gates MCP promotion; caller images drop only for a registry text-only model.
+        _external_reads_caller_images(_supports_vision, model, _pinfo),
         provider_type = provider_type,
         base_url = base_url,
         api_type = api_type,
@@ -34964,16 +35034,16 @@ async def _proxy_to_external_provider(
     )
     if _external_nudge:
         chat_messages = _append_to_system_message(chat_messages, _external_nudge)
+    _loads_own_window = provider_type in _LOADS_OWN_WINDOW_PROVIDERS
     # UNSLOTH_CONTEXT_OVERFLOW must not bypass Studio's auto-compact switch.
     if (
         managed is None
         and payload.context_overflow == "truncate_oldest"
-        and (provider_type == "ollama" or not payload.compaction_threshold)
+        and (_loads_own_window or not payload.compaction_threshold)
     ):
         # a self-hosted server reports its startup window when the catalog has none.
         _loaded_window = None
-        if provider_type == "ollama" or not payload.context_window:
-            # Ollama loads its own num_ctx, usually far below the catalogued window.
+        if _loads_own_window or not payload.context_window:
             _loaded_window = await client.served_context_window(model)
         _served_window = min(filter(None, (payload.context_window, _loaded_window)), default = None)
         if _served_window and (_loaded_window or not payload.compaction_threshold):
@@ -34981,12 +35051,19 @@ async def _proxy_to_external_provider(
                 _EXTERNAL_COMPACTION_THRESHOLD_MAX,
                 int(_served_window * _compaction_share(payload)),
             )
+            # The connection's own "Auto-compact after" count stands while the served window holds it.
+            _explicit = (
+                payload.compaction_uncapped
+                and not payload.compaction_percent
+                and payload.compaction_threshold
+                and payload.compaction_threshold <= _served_window
+            )
             payload = payload.model_copy(
                 update = {
                     "context_window": _served_window,
-                    "compaction_threshold": min(
-                        payload.compaction_threshold or _threshold, _threshold
-                    ),
+                    "compaction_threshold": payload.compaction_threshold
+                    if _explicit
+                    else min(payload.compaction_threshold or _threshold, _threshold),
                 }
             )
 
@@ -35210,7 +35287,9 @@ async def _proxy_to_external_provider(
             # The tightest probe that fit by shortening alone, used when no probe can drop a turn.
             clipped = None
             for threshold in _overflow_retry_thresholds(
-                refused_tokens, _effective_max_tokens(unbounded)
+                refused_tokens,
+                _effective_max_tokens(unbounded),
+                cloud_compaction.refused_overflow_counts(),
             ):
                 bound = {"compaction_threshold": threshold}
                 _evicting_payload = unbounded.model_copy(update = bound)
@@ -37451,9 +37530,11 @@ async def produce_openai_chat_completions(
         if payload.context_window and not memory_provider_type and payload.provider_id:
             row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
             memory_provider_type = row["provider_type"] if row else None
-        # Ollama's loaded num_ctx, read in the proxy, can be far below the catalogued window.
+        # The proxy reads a loaded window, often far below the catalogued one.
         memory_window = (
-            payload.context_window if memory_provider_type != "ollama" else None
+            payload.context_window
+            if memory_provider_type not in _LOADS_OWN_WINDOW_PROVIDERS
+            else None
         ) or await asyncio.to_thread(
             connection_memory_window,
             payload.provider_type,
@@ -37806,26 +37887,31 @@ async def produce_openai_chat_completions(
         if payload.stream and _wants_multiple_choices(payload):
             _raise_unsupported_n("streaming chat completions")
         model_info = backend.models.get(backend.active_model_name, {})
-        if _raw_param := _raw_grammar_param(payload):
+        _raw_param = _raw_grammar_param(payload)
+        if _raw_param and (
+            not model_info.get("is_mlx") or is_managed_engine(model_info.get("engine"))
+        ):
             _raise_unsupported_openai_parameter(
                 _raw_param,
-                f"{_raw_param} is a llama-server field and is applied only when a GGUF model "
-                "is loaded.",
+                f"{_raw_param} is a llama-server field and is applied only to GGUF models and "
+                "to MLX models run without a separate inference engine.",
             )
-        if _response_format_constrains_decoding(payload):
+        _guided_param = _guided_decoding_param(payload)
+        _guided = bool(_raw_param) or _response_format_constrains_decoding(payload)
+        if _guided:
             _audio_reply = model_info.get("is_audio") and model_info.get("audio_type") != "whisper"
             _transcribes = model_info.get("audio_type") == "whisper"
             _listens = payload.audio_base64 and model_info.get("has_audio_input")
             if _audio_reply or _transcribes or _listens:
                 _raise_unsupported_openai_parameter(
-                    "response_format",
-                    "response_format is not supported when the reply comes from an audio "
+                    _guided_param,
+                    f"{_guided_param} is not supported when the reply comes from an audio "
                     "route: a waveform admits no grammar, and transcription and audio-input "
                     "answers are decoded without one. Send the request to a text model.",
                 )
         # Callable client tools set the format aside (_response_format_beside_tools), so nothing
         # below applies, unless the request asks for Unsloth's own loop, which keeps the format.
-        if _response_format_constrains_decoding(payload) and (
+        if _guided and (
             _explicit_studio_tool_loop_requested(payload)
             or not _tools_outrank_response_format(payload, payload.tools)
         ):
@@ -37839,16 +37925,22 @@ async def produce_openai_chat_completions(
             if payload.tool_choice not in (None, "auto", "none"):
                 _raise_unsupported_openai_parameter(
                     "tool_choice",
-                    "response_format cannot be combined with a tool_choice that requires a "
+                    f"{_guided_param} cannot be combined with a tool_choice that requires a "
                     "call: guided decoding admits only the document, so no tool would be "
                     "called. Use tool_choice 'auto' or 'none'.",
                 )
-            if _continue_final_message(payload, thought = True):
+            if _continue_final_message(payload, thought = True) and (
+                _engine_grammar or not _continue_final_message(payload)
+            ):
                 _raise_unsupported_openai_parameter(
-                    "response_format",
-                    "response_format cannot resume a partial assistant message: guided "
-                    "decoding starts a new document rather than continuing the text before "
-                    "it. Send the turn without continue_final_message.",
+                    _guided_param,
+                    f"{_guided_param} cannot resume a partial assistant message: guided "
+                    + (
+                        "decoding starts a new document rather than continuing the text before it."
+                        if _engine_grammar
+                        else "decoding would write the document inside the resumed reasoning."
+                    )
+                    + " Send the turn without continue_final_message.",
                 )
             if not _engine_grammar:
                 await asyncio.get_running_loop().run_in_executor(
@@ -38738,7 +38830,7 @@ async def produce_openai_chat_completions(
         # The loop's image cap counts the whole conversation, so seed it with replayed parts.
         _gguf_replayed_image_parts: list = []
         _reject_unresumable_thought(payload, llama_backend, _reject)
-        gguf_messages, _ = await _openai_messages_for_gguf_chat_async(
+        gguf_messages, _gguf_has_image = await _openai_messages_for_gguf_chat_async(
             payload,
             llama_backend.is_vision,
             _gguf_replayed_image_parts,
@@ -39991,6 +40083,36 @@ async def produce_openai_chat_completions(
 
         # ── Standard GGUF path (no tools) ─────────────────────
 
+        # Qwen4 can emit a second thinking block as answer text after a date-only system turn.
+        # Patch before admission counts the prompt; never strip literal tags from model output.
+        _image_prefix = None
+        if (
+            _gguf_has_image
+            and not _user_system_prompt
+            and system_prompt
+            and CURRENT_DATE_PROMPT_LINE_RE.fullmatch(system_prompt)
+            and ("enable_thinking", False) in _date_controls
+            and ("reasoning_effort", "off") in _date_controls
+            and gguf_messages[-1]["role"] == "user"
+            and getattr(llama_backend, "_architecture", None)
+            and not llama_backend.chat_template_override
+            and llama_backend._is_qwen4_model(llama_backend.gguf_path)
+        ):
+            from core.inference.qwen4_vision import apply_image_instruction, remember_image_answer
+
+            # Fixed seeds disable llama-server's prompt cache. Keep those requests stateless.
+            _scope = None
+            _pid = getattr(getattr(llama_backend, "_process", None), "pid", None)
+            if _pid and (payload.seed is None or (payload.seed & 0xFFFFFFFF) == 0xFFFFFFFF):
+                _scope = (current_account_id(), payload.thread_id, _pid, llama_backend.gguf_path)
+            _image_prefix = await asyncio.to_thread(
+                apply_image_instruction,
+                gguf_messages,
+                _local_chat_template(image = True),
+                _date_controls,
+                _scope,
+            )
+
         def gguf_generate(choice_index: int = 0):
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
@@ -40163,6 +40285,9 @@ async def produce_openai_chat_completions(
                     if final_visible:
                         api_monitor.append_reply(monitor_id, final_visible)
                         yield _gguf_chat_delta_line(ChoiceDelta(content = final_visible))
+
+                    if _image_prefix and _stream_finish == "stop" and not cancel_event.is_set():
+                        remember_image_answer(_image_prefix, prev_text)
 
                     # Final chunk
                     final_chunk = ChatCompletionChunk(
@@ -40538,6 +40663,12 @@ async def produce_openai_chat_completions(
                             parse_think_markers = _gguf_parse_think,
                             think_provenance = {**_gguf_think_prov, **_choice_mark},
                         )
+                        if (
+                            _image_prefix
+                            and completion_finish == "stop"
+                            and not cancel_event.is_set()
+                        ):
+                            remember_image_answer(_image_prefix, visible_text)
                         message_kwargs = {"content": visible_text}
                         if reasoning_text:
                             message_kwargs["reasoning_content"] = reasoning_text
@@ -41038,14 +41169,15 @@ async def produce_openai_chat_completions(
             logger.info("MLX thought cut by the context window; the thread's next request compacts")
 
     def _new_sf_reasoning_extractor(think_provenance = None):
-        prefilled = _sf_reasoning_prefilled
+        prefilled, parse = _sf_reasoning_prefilled, _sf_parse_think
         if _sf_continued_turn[0]:
             _sf_continued_turn[0] = False
             prefilled = _sf_resumes_thought
+            parse = parse and not _sf_single_block
         return _TallyingReasoningExtractor(
             _sf_text_tally,
             reply = _sf_reply,
-            parse_think_markers = _sf_parse_think,
+            parse_think_markers = parse,
             reasoning_prefilled = prefilled,
             single_block = _sf_single_block,
             think_provenance = think_provenance,
@@ -41122,15 +41254,16 @@ async def produce_openai_chat_completions(
         _raise_unsupported_n("non-GGUF tool chat completions", monitor_id)
 
     if _sf_use_tools and _response_format_constrains_decoding(payload):
+        _guided_param = _guided_decoding_param(payload)
         raise _reject(
             400,
             openai_error_body(
-                "response_format is not supported with Unsloth tool execution; "
+                f"{_guided_param} is not supported with Unsloth tool execution; "
                 "send the request without enable_tools or mcp_enabled to use "
                 "guided decoding.",
                 status = 400,
                 code = "unsupported_parameter",
-                param = "response_format",
+                param = _guided_param,
             ),
         )
 
@@ -42226,9 +42359,9 @@ async def produce_openai_chat_completions(
                         continue
                     if isinstance(cumulative, GenStreamError):
                         backend.reset_generation_state(cancel_event)
-                        _msg = _friendly_gen_stream_error(cumulative)
+                        _refused = _refused_parameter(cumulative, payload)
+                        _msg = _named_refusal(_friendly_gen_stream_error(cumulative), _refused)
                         api_monitor.fail(monitor_id, _msg)
-                        _refused = _refused_parameter(cumulative)
                         yield _openai_stream_error_sse(
                             openai_error_body(
                                 _msg,
@@ -42376,9 +42509,9 @@ async def produce_openai_chat_completions(
             except GenStreamErrorRaised as exc:
                 # Honor the public flag so operational errors surface their real message (compare-mode adapters).
                 backend.reset_generation_state(cancel_event)
-                _msg = _friendly_gen_stream_error(exc)
+                _refused = _refused_parameter(exc, payload)
+                _msg = _named_refusal(_friendly_gen_stream_error(exc), _refused)
                 api_monitor.fail(monitor_id, _msg)
-                _refused = _refused_parameter(exc)
                 yield _openai_stream_error_sse(
                     openai_error_body(
                         _msg, status = 400, code = "unsupported_parameter", param = _refused
@@ -42526,9 +42659,9 @@ async def produce_openai_chat_completions(
                     )
                 if isinstance(full_text, GenStreamError):
                     backend.reset_generation_state(cancel_event)
-                    _msg = _friendly_gen_stream_error(full_text)
+                    _refused = _refused_parameter(full_text, payload)
+                    _msg = _named_refusal(_friendly_gen_stream_error(full_text), _refused)
                     api_monitor.fail(monitor_id, _msg)
-                    _refused = _refused_parameter(full_text)
                     if _refused:
                         raise _reject(
                             400,
@@ -42548,7 +42681,7 @@ async def produce_openai_chat_completions(
                 # Heal only visible text so tool markup inside reasoning is never promoted.
                 _reasoning_text, _visible_text = _extract_responses_reasoning(
                     full_text,
-                    parse_think_markers = _sf_parse_think,
+                    parse_think_markers = _sf_parse_think and not (_sf_continue and _sf_single_block),
                     reasoning_prefilled = (
                         _sf_resumes_thought if _sf_continue else _sf_reasoning_prefilled
                     ),
@@ -42790,9 +42923,9 @@ async def produce_openai_chat_completions(
         except GenStreamErrorRaised as exc:
             # Compare-mode adapter failure: honor the public flag and the refused parameter so a contract refusal stays a client error
             backend.reset_generation_state(cancel_event)
-            _msg = _friendly_gen_stream_error(exc)
+            _refused = _refused_parameter(exc, payload)
+            _msg = _named_refusal(_friendly_gen_stream_error(exc), _refused)
             api_monitor.fail(monitor_id, _msg)
-            _refused = _refused_parameter(exc)
             if _refused:
                 raise _reject(
                     400,
@@ -44806,7 +44939,9 @@ def _mlx_completion_error(failure, message: str, body: dict) -> tuple:
             param = "json_schema"
     if param is None:
         return 500, {"error": {"message": message, "type": "server_error"}}
-    return 400, openai_error_body(message, status = 400, code = code, param = param)
+    return 400, openai_error_body(
+        _named_refusal(message, param), status = 400, code = code, param = param
+    )
 
 
 def _text_completion_chunk(completion_id, created, model_name, text, finish_reason) -> dict:
@@ -55167,13 +55302,40 @@ def _reject_unhonorable_raw_grammar(payload) -> None:
 
 def _reject_unhonorable_response_format(payload) -> None:
     from core.inference.grammar_constraint import (
+        GRAMMAR_FORMAT_TYPE,
         ResponseFormatError,
         constraint_spec_from_response_format,
     )
+
     try:
         constraint_spec_from_response_format(_extract_response_format(payload))
     except ResponseFormatError as exc:
         _raise_unsupported_openai_parameter("response_format", str(exc))
+    fields = _raw_grammar_fields(payload)
+    if not fields:
+        return
+    param = next(iter(fields))
+    if param == "grammar":
+        response_format = {"type": GRAMMAR_FORMAT_TYPE, "grammar": fields["grammar"]}
+    else:
+        # llama.cpp reads an empty schema as any object, llguidance as any value.
+        schema = fields["json_schema"] or {"type": "object"}
+        response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+    try:
+        constraint_spec_from_response_format(response_format, accepts_grammar = True)
+    except ResponseFormatError as exc:
+        _raise_unsupported_openai_parameter(param, str(exc))
+    payload.response_format = response_format
+
+
+def _guided_decoding_param(payload) -> str:
+    return _raw_grammar_param(payload) or "response_format"
+
+
+def _named_refusal(message: str, param: Optional[str]) -> str:
+    if param and message.removeprefix("Error: ").startswith("response_format"):
+        return message.replace("response_format", param, 1)
+    return message
 
 
 def _tools_outrank_response_format(payload, tools) -> bool:
@@ -58582,6 +58744,32 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+# Direct Images-page runs waiting for another account's slot, outside any batch.
+_serial_image_stops: list[tuple[str, Any]] = []
+
+
+@contextmanager
+def _serial_image_ticket():
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.generation_ticket import (
+        GenerationTicket,
+        TicketStopEvent,
+        generation_ticket,
+    )
+
+    ticket = GenerationTicket()
+    stopped = TicketStopEvent(ticket)
+    entry = (current_account_id(), stopped)
+    _serial_image_stops.append(entry)
+    try:
+        with generation_ticket(ticket):
+            yield
+        if stopped.is_set():
+            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+    finally:
+        _serial_image_stops.remove(entry)
+
+
 async def _generate_diffusion_image_run(
     request: DiffusionGenerateRequest,
     captured: Optional[list] = None,
@@ -58803,7 +58991,16 @@ async def _generate_diffusion_image_run(
                         },
                     )
                 if result is None:
-                    result = await _image_generate_in_thread(backend.generate, **generate_kwargs)
+                    # Queue jobs, grids and chat have their own tickets. Only direct page runs set coalesce.
+                    track = (
+                        coalesce
+                        and os.environ.get("UNSLOTH_IMAGE_SERIAL_STOP", "1") != "0"
+                        and account_access.tracked_generation_account() is not None
+                    )
+                    with _serial_image_ticket() if track else nullcontext():
+                        result = await _image_generate_in_thread(
+                            backend.generate, **generate_kwargs
+                        )
             break
         except ImageActivationShortfallError as exc:
             # Tagged so the Images page can offer "Generate anyway".
@@ -60146,6 +60343,11 @@ async def cancel_diffusion_generation(
     grids = _stop_batched_image_work() or grids
     if account_access.generation_is_foreign("diffusion"):
         if not account_access.generation_is_mine("diffusion"):
+            # Stop only this account's waiting page requests.
+            for owner, stopped in _serial_image_stops:
+                if owner == current_account_id():
+                    stopped.set()
+                    grids = True
             return {"cancelled": grids}
         # Another account renders beside this one (image card replicas): stop only this account's render.
         from core.inference.diffusion_engine_router import get_active_diffusion_engine

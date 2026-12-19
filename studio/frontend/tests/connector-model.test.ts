@@ -19,11 +19,13 @@ import {
   parseSlackCredentials,
   connectorClientReady,
   connectorEdits,
+  connectorNeedsSignIn,
   connectorForServer,
   connectorStatus,
   isSafeAuthorizationUrl,
   maskAccount,
   menuConnectors,
+  menuSuggestedConnectors,
   tokenHeaders,
   googleWorkspaceMatches,
   buildConnectorGallery,
@@ -91,7 +93,7 @@ test("the + menu lists remote connectors in order with a short description, or t
   const servers = [
     server({ id: "c", display_name: "Mine", url: "https://mcp.example.com/mcp", use_oauth: false }),
     server({ id: "b", builtin_id: "blender", url: "http://127.0.0.1:9876/mcp" }),
-    server({ id: "l", connector_id: "notion" }),
+    server({ id: "l", connector_id: "notion", display_name: "Work" }),
     server({ id: "t", url: "studio:tools" }),
   ];
   const rows = menuConnectors(servers, catalog);
@@ -99,6 +101,7 @@ test("the + menu lists remote connectors in order with a short description, or t
     ["c", "mcp.example.com"],
     ["l", "Search pages"],
   ]);
+  assert.equal(menuConnectors(servers, catalog, "Notion")[0]?.server.display_name, "Work");
   assert.deepEqual(menuConnectors(servers, catalog, "SEARCH not").map((row) => row.server.id), ["l"]);
   assert.deepEqual(menuConnectors(servers, catalog, "example").map((row) => row.server.id), ["c"]);
   assert.deepEqual(menuConnectors(servers, catalog, "blender"), []);
@@ -407,6 +410,12 @@ test("every app page's header tile has the same 10px corners, Google Workspace i
   }
 });
 
+test("typed searches include apps outside the default suggestions", () => {
+  const catalog = [entry(), entry({ id: "github", name: "GitHub" })];
+  assert.deepEqual(menuSuggestedConnectors([], catalog), []);
+  assert.deepEqual(menuSuggestedConnectors([], catalog, "github").map((row) => row.id), ["github"]);
+});
+
 test("a failed OAuth registration only requires an ID in OAuth mode", () => {
   const values = { auth: "oauth", clientId: "", clientSecret: "" } as const;
   assert.equal(connectorClientReady(values, true, null, null), false);
@@ -421,4 +430,32 @@ test("a failed OAuth registration only requires an ID in OAuth mode", () => {
   const saved = server({ oauth_client_id: "public", has_oauth_client_secret: true });
   assert.equal(connectorClientReady(client, true, confidential, saved), true);
   assert.equal(connectorClientReady({ ...client, clientId: "new" }, true, confidential, saved), false);
+});
+
+test("a current refusal supersedes a previous successful connector probe", () => {
+  const probe = { ok: true, toolCount: 3, error: null, checkedAt: Date.now() };
+  const row = server({ use_oauth: false, probe_error: "Token refused" });
+  const status = connectorStatus(t, row, { probe });
+  assert.equal(status.tone, "error");
+  assert.equal(status.full, "Token refused");
+  assert.equal(status.action, "check");
+  assert.equal(connectorStatus(t, { ...row, probe_error: null }, { probe }).tone, "ok");
+});
+
+test("a signed-out or expired OAuth app cannot count as active for chat", () => {
+  assert.equal(connectorNeedsSignIn(server(), "signed_out"), true);
+  assert.equal(connectorNeedsSignIn(server(), "expired"), true);
+  assert.equal(connectorNeedsSignIn(server(), "signed_in"), false);
+  assert.equal(connectorNeedsSignIn(server({ use_oauth: false }), "signed_out"), false);
+});
+
+test("a stored refusal keeps the OAuth action needed to restore access", () => {
+  const row = server({ probe_error: "Forbidden" });
+  for (const [authState, action] of [
+    ["expired", "reconnect"], ["signed_out", "sign-in"], ["signed_in", "check"],
+  ] as const) {
+    const status = connectorStatus(t, row, { authState });
+    assert.equal(status.full, "Forbidden");
+    assert.equal(status.action, action);
+  }
 });

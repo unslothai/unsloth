@@ -570,6 +570,9 @@ class _FakeH3Scheduler:
             self.on_step(self.calls)
         return object()
 
+    def set_timesteps(self, steps):
+        pass
+
 
 class _FakeComponentsManager:
     def __init__(self) -> None:
@@ -582,6 +585,10 @@ class _FakeComponentsManager:
 class _FakeModularPipe:
     def __init__(self) -> None:
         self.scheduler = _FakeH3Scheduler()
+        self.after_encode = None
+        self.on_decode = None
+        self.forwards = 0
+        self.decodes = 0
         self.load_kwargs = None
         self.last_kwargs = None
 
@@ -609,9 +616,16 @@ class _FakeModularPipe:
             "output": output,
             **kwargs,
         }
+        if self.after_encode is not None:
+            self.after_encode()
+        self.scheduler.set_timesteps(num_inference_steps)
         # As diffusers' MiniMaxH3Scheduler: grid points include the terminal 0.
         for _ in range(int(num_inference_steps or 2) - 1):
+            self.forwards += 1
             self.scheduler.step(object(), 0, object())
+        self.decodes += 1
+        if self.on_decode is not None:
+            self.on_decode()
         return {"videos": [[object() for _ in range(int(num_frames or 1))]], "audio": None}
 
 
@@ -686,6 +700,10 @@ def fake_runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.video.clear_gpu_cache", lambda: None)
+    # Manual-cast classes cached from the real torch by an earlier test would walk the fake pipes.
+    from core.inference import diffusion_manual_cast
+
+    monkeypatch.setattr(diffusion_manual_cast, "_CLASSES", {})
     # LTX-2.5's Gemma 4 encoder is a spawned worker on the transformers sidecar: never start one here.
     monkeypatch.setattr(
         "core.inference.video_ltx25.start_text_encoder", lambda **_kw: _FakeLtx25Encoder()
@@ -1807,6 +1825,45 @@ def test_cancel_during_export_discards_clip(fake_runtime, monkeypatch):
     monkeypatch.setattr(VideoBackend, "_encode_mp4", staticmethod(_encode_and_cancel))
     with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         backend.generate(prompt = "a fox", steps = 4)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_stop_mid_denoise_skips_the_diffusers_decode(fake_runtime, monkeypatch, enabled):
+    # As in diffusers' Wan / LTX-2 pipelines: an interrupt only skips the remaining steps, then the decode still runs.
+    if enabled:
+        monkeypatch.delenv("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", "0")
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    pipe = backend._state.pipe
+    stop_at = {"step": 1}
+    accepted = []
+
+    def _finish(self, num_inference_steps, num_frames, callback_on_step_end):
+        for step in range(int(num_inference_steps or 1)):
+            if self._interrupt:
+                continue
+            if step == stop_at["step"]:
+                accepted.append(backend.cancel_generate())
+            callback_on_step_end(self, step, 0, {})
+        self.vae.decode(object())
+        return types.SimpleNamespace(
+            frames = [[object() for _ in range(int(num_frames or 1))]], audio = None
+        )
+
+    monkeypatch.setattr(_FakeWanPipeBase, "_finish", _finish)
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    assert accepted == [True]
+    assert pipe.vae.decodes == (0 if enabled else 1)
+    assert "decode" not in vars(pipe.vae)
+
+    # The next render decodes as before.
+    stop_at["step"] = None
+    before = pipe.vae.decodes
+    backend.generate(prompt = "a fox", steps = 4)
+    assert pipe.vae.decodes == before + 1
 
 
 def test_singleton():
@@ -5991,13 +6048,89 @@ def test_h3_modular_generation_ticks_and_cancels_through_the_scheduler(fake_runt
 
     backend = VideoBackend()
     pipe = _load_h3_modular(backend)
-    # The cancel lands during the FIRST step; the next wrapped call must unwind the modular denoise
-    # instead of leaving Cancel to take effect only after the whole multi-minute run returns.
     pipe.scheduler.on_step = lambda n: backend.cancel_generate() if n == 1 else None
     with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         backend.generate(prompt = "a fox", steps = 4)
     assert pipe.scheduler.calls == 1
     assert pipe.scheduler.step.__func__ is _FakeH3Scheduler.step
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("where", ["encode", "wait", "last"])
+def test_h3_modular_stop_before_more_work(fake_runtime, monkeypatch, enabled, where):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    accepted = []
+
+    def stop():
+        accepted.append(backend.cancel_generate())
+
+    if where == "encode":
+        pipe.after_encode = stop
+    elif where == "wait":
+        _patch_events(monkeypatch, run_ahead = False)
+        caught_up = video_module._CompletedStepTicker.caught_up
+
+        def observe(ticker, lead):
+            ready = caught_up(ticker, lead)
+            if not ready:
+                stop()
+                assert accepted == [True]
+            return ready
+
+        monkeypatch.setattr(video_module._CompletedStepTicker, "caught_up", observe)
+    else:
+        pipe.scheduler.on_step = lambda n: stop() if n == 4 else None
+
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    assert accepted == [True]
+    assert (
+        pipe.forwards == {"encode": int(not enabled), "wait": 2 if enabled else 3, "last": 4}[where]
+    )
+    assert pipe.decodes == int(where == "last" and not enabled)
+    assert "set_timesteps" not in vars(pipe.scheduler)
+    assert pipe.scheduler.step.__func__ is _FakeH3Scheduler.step
+
+    pipe.after_encode = pipe.scheduler.on_step = None
+    _patch_events(monkeypatch, done = True)
+    before = pipe.forwards
+    backend.generate(prompt = "a fox", steps = 4)
+    assert pipe.forwards == before + 4
+    assert "set_timesteps" not in vars(pipe.scheduler)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("at", [1, 3])
+def test_h3_modular_stop_during_vae_decode(fake_runtime, monkeypatch, enabled, at):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    calls = []
+
+    def clip(index):
+        calls.append(index)
+        if len(calls) == at:
+            assert backend.cancel_generate()
+        return index
+
+    def decode():
+        for i in (1, 2, 3):
+            assert pipe.vae._decode_clip(i) == i
+        calls.append("audio")
+
+    pipe.vae = types.SimpleNamespace(_decode_clip = clip)
+    pipe.on_decode = decode
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    complete = [1, 2, 3, "audio"]
+    assert calls == (complete[:at] if enabled else complete)
+    assert pipe.vae._decode_clip is clip
+
+    backend.generate(prompt = "a fox", steps = 4)
+    assert calls[-4:] == complete
+    assert pipe.vae._decode_clip is clip
 
 
 @pytest.mark.parametrize("steps", [1, 2, 8, 20])
@@ -7274,6 +7407,37 @@ def test_h3_native_generate_stages_both_keyframes_on_the_canvas(monkeypatch):
     assert calls[0]["init_size"] == (960, 544)
     assert calls[0]["end_size"] == (960, 544)
     assert result["conditioning"] == "fl2va"
+
+
+def test_h3_native_generate_sends_an_nfc_prompt(monkeypatch):
+    pytest.importorskip("PIL.Image")
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    calls: list = []
+    backend = _h3_native_backend(monkeypatch, calls)
+    backend.generate(prompt = "Un cafe\u0301 a\u0300 Montre\u0301al", width = 960, height = 544)
+    assert calls[0]["params"].prompt == "Un caf\u00e9 \u00e0 Montr\u00e9al"
+
+
+def test_h3_native_generate_keeps_composed_prompts_and_the_kill_switch(monkeypatch):
+    pytest.importorskip("PIL.Image")
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    calls: list = []
+    backend = _h3_native_backend(monkeypatch, calls)
+    backend.generate(prompt = "a fox runs through snow \u00e9", width = 960, height = 544)
+    assert calls[0]["params"].prompt == "a fox runs through snow \u00e9"
+    monkeypatch.setenv("UNSLOTH_SD_CPP_QWEN_NFC", "0")
+    backend.generate(prompt = "cafe\u0301", width = 960, height = 544)
+    assert calls[1]["params"].prompt == "cafe\u0301"
+
+
+def test_h3_native_nfc_skips_an_external_tokenizer():
+    from types import SimpleNamespace
+
+    from core.inference.video import _h3_native_nfc_prompt
+
+    assert _h3_native_nfc_prompt("cafe\u0301", SimpleNamespace(tokenizer = "/t.json")) == "cafe\u0301"
+    assert _h3_native_nfc_prompt("cafe\u0301", SimpleNamespace(tokenizer = None)) == "caf\u00e9"
+    assert _h3_native_nfc_prompt("", object()) == ""
 
 
 def test_h3_native_generate_records_the_build_it_ran_on(monkeypatch):

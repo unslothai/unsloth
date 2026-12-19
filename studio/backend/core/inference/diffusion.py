@@ -436,6 +436,7 @@ from .diffusion_compile_config import family_filters_reductions
 from . import diffusion_cond_cache as cond_cache
 from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
+from . import diffusion_failed_load_cleanup as failed_load_cleanup
 from . import diffusion_gc_settle
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
@@ -2088,6 +2089,10 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
 
 
 FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
+# "0": a multi-image Z-Image request on one card goes back to one batched call of all its rows.
+ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
+# "0": a multi-image Qwen-Image-2.1 request under tensor parallel goes back to one batched call of all its rows.
+QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
 
 
 def _generation_chunks(
@@ -5957,6 +5962,62 @@ class _KeyPipe:
         return value
 
 
+def _zimage_rows_spread(pipe: Any, guided: bool = True) -> bool:
+    """Split placement, or an armed CFG-parallel router on a guided call (its CFG split sends one branch per card).
+    An unguided batch on a router has no row split and the token split takes batch 1 only, so it stays on the first
+    card (Kaggle 2xT4 rb4 0.74x of N1): rows alone then token-split over both cards. The Z-Image CFG split arms on
+    every one-card load, so it is not a second card. Unreadable placement: True."""
+    if pipe is None:
+        return False
+    try:
+        from . import diffusion_multigpu as mg
+        if mg.is_split(pipe):
+            return True
+        if mg._CFG_ROUTERS.get(pipe) is None:
+            return False
+    except Exception:  # noqa: BLE001 - unknown placement: keep the batched call
+        return True
+    return guided
+
+
+def _rows_guided(family: Any, guidance: Any) -> bool:
+    """Whether this call runs a negative branch per row (unknown family or guidance: True)."""
+    if guidance is None or family is None:
+        return True
+    try:
+        return bool(_negative_prompt_engaged(family, guidance))
+    except Exception:  # noqa: BLE001 - unknown guidance mode: guided
+        return True
+
+
+def _qwen21_rows_tp(pipe: Any) -> bool:
+    """Qwen-Image-2.1 under tensor parallel: every call already runs on both cards, so its rows lose nothing alone,
+    and a batched call was no faster per image (Kaggle 2xT4 Qwen-Image-2.1-Turbo rb4: 0.92x of N1). One-card and
+    CFG-replica loads keep the batched call (not measured). Unreadable: False, the batched call."""
+    try:
+        from .diffusion_tp2 import is_installed
+        transformer = getattr(pipe, "transformer", None)
+        return transformer is not None and bool(is_installed(transformer))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _zimage_rows_nvidia(pipe: Any) -> bool:
+    """Only measured on NVIDIA CUDA; ROCm, MPS and CPU keep the batched call."""
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if is_rocm_torch(torch) or not torch.cuda.is_available():
+            return False
+        transformer = getattr(pipe, "transformer", None)
+        param = next(iter(transformer.parameters()), None) if transformer is not None else None
+        return param is not None and param.device.type == "cuda"
+    except Exception:  # noqa: BLE001 - unknown device: keep the batched call
+        return False
+
+
 def _flux3_pair_coalesce(
     engine: Any,
     state: Any,
@@ -8502,6 +8563,9 @@ class DiffusionBackend:
         # An image load: a CUTLASS race no earlier load stored runs after the first image (diffusion_int8_cutlass_defer)
         defer_token = int8_defer.arm()
         load_failed = False
+        # ROCm: a failed load before this one may still be releasing its memory; plan against what it frees.
+        failed_load_cleanup.wait_idle(logger)
+        release_token = failed_load_cleanup.request()
         try:
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
@@ -9098,6 +9162,11 @@ class DiffusionBackend:
                     kwargs["repo_id"],
                     exc,
                 )
+                if failed_load_cleanup.deferred():
+                    # the offline attempt left its memory for this handler; the online retry plans without it
+                    failed_load_cleanup.begin()
+                    _clear_exception_frames(exc)
+                    failed_load_cleanup.release(clear_gpu_cache, logger)
                 _prefetch_and_load(False)
             with self._load_cancel_lock:
                 # Only clear the marker if this load is still current (a superseder has its own token).
@@ -9105,43 +9174,56 @@ class DiffusionBackend:
                     self._loading = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             load_failed = True
-            # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
-            if self._load_token != token:
-                return
-            # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
-            # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+            # ROCm: the error first, then the memory (diffusion_failed_load_cleanup); the next load waits for it.
+            release_after = failed_load_cleanup.deferred()
+            if release_after:
+                failed_load_cleanup.begin()
             try:
-                logger.error("diffusion.load_failed: %s", exc, exc_info = True)
-            except Exception:  # noqa: BLE001
-                pass
-            if self._state is not None:
-                from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
-                from hub.services.models.account_access import restore_resident_metadata
+                # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
+                if self._load_token != token:
+                    return
+                # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
+                # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+                try:
+                    logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+                except Exception:  # noqa: BLE001
+                    pass
+                if self._state is not None:
+                    from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
+                    from hub.services.models.account_access import restore_resident_metadata
 
-                restore_owner_account(DIFFUSION)
-                restore_media_need(DIFFUSION)
-                restore_resident_metadata(DIFFUSION)
-            try:
-                clear_gpu_cache()
-            except Exception:  # noqa: BLE001
-                pass
-            # Surfaced verbatim: rewrite gated 403s and redact native paths. Guarded so _loading.error is always set.
-            from utils.native_path_leases import redact_native_paths
+                    restore_owner_account(DIFFUSION)
+                    restore_media_need(DIFFUSION)
+                    restore_resident_metadata(DIFFUSION)
+                if not release_after:
+                    try:
+                        clear_gpu_cache()
+                    except Exception:  # noqa: BLE001
+                        pass
+                # Surfaced verbatim: rewrite gated 403s and redact native paths. Guarded so _loading.error is always set.
+                from utils.native_path_leases import redact_native_paths
 
-            try:
-                text = (
-                    modelscope_missing(exc)
-                    or hub_access_message(exc, had_token = _hf_token_in_play(kwargs.get("hf_token")))
-                    or dynamo_partial_init_message(exc)
-                    or str(exc)
-                )
-            except Exception:  # noqa: BLE001
-                text = str(exc)
-            with self._load_cancel_lock:
-                if self._load_token == token and self._loading is not None:
-                    self._loading.error = redact_native_paths(text)
-                    self._loading.error_code = unified_memory_refusal_code(exc)
+                try:
+                    text = (
+                        modelscope_missing(exc)
+                        or hub_access_message(
+                            exc, had_token = _hf_token_in_play(kwargs.get("hf_token"))
+                        )
+                        or dynamo_partial_init_message(exc)
+                        or str(exc)
+                    )
+                except Exception:  # noqa: BLE001
+                    text = str(exc)
+                with self._load_cancel_lock:
+                    if self._load_token == token and self._loading is not None:
+                        self._loading.error = redact_native_paths(text)
+                        self._loading.error_code = unified_memory_refusal_code(exc)
+            finally:
+                if release_after:
+                    _clear_exception_frames(exc)
+                    failed_load_cleanup.release(clear_gpu_cache, logger)
         finally:
+            failed_load_cleanup.reset(release_token)
             int8_defer.disarm(defer_token)
             # Nothing else knows when the prefetch returned, so this is the drain's only owner.
             with self._load_cancel_lock:
@@ -13285,6 +13367,7 @@ class DiffusionBackend:
                 load_audit = None
                 compile_ctx = None
                 state_committed = False
+                load_raised = False
                 load_bg_compile = None
                 state = None
                 pending_cache_write = None
@@ -16189,6 +16272,7 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - a prebuild, never a failed load
                         pass
                 except BaseException as exc:
+                    load_raised = True
                     _clear_exception_frames(exc)
                     raise
                 finally:
@@ -16241,7 +16325,9 @@ class DiffusionBackend:
                             _uninstall_fused_dit_patches()
                         state = pipe = transformer = None
                         pipe_kwargs.clear()
-                        clear_gpu_cache()
+                        # ROCm: _run_load releases the memory after it reports the error (diffusion_failed_load_cleanup)
+                        if not (load_raised and failed_load_cleanup.deferred()):
+                            clear_gpu_cache()
 
         logger.info(
             # Estimates too: a verdict alone can't be checked from logs; a None term explains a skipped tier.
@@ -20442,8 +20528,14 @@ class DiffusionBackend:
 
                 # Chunks: all jobs in one forward unless batch_size caps it; OOM backoff halves a
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
-                rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)
+                rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                if rows_alone:
+                    logger.info(
+                        "diffusion.rows_alone: %d images render one per call (%s)",
+                        len(jobs),
+                        getattr(state.family, "name", "?"),
+                    )
                 row_order: list[int] = []
                 chunks = _generation_chunks(
                     state.family,
@@ -20828,6 +20920,8 @@ class DiffusionBackend:
                             extra_mib = extra_mib,
                             measured_activation = guard_measured,
                             tiled = verdict.action == ACTIVATION_TILE,
+                            cfg = guard_cfg,
+                            workflow = _peak_workflow(fam, workflow),
                         )
                         # streamed encoders come back for this encode only if they and the whole render fit
                         te_residency.before_encode(state.pipe, te_residency_need, logger = logger)
@@ -21042,7 +21136,15 @@ class DiffusionBackend:
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
+                        te_stop = nullcontext()
+                        if (
+                            getattr(pipe, "_unsloth_h3_te_loader", None) is not None
+                            and not batch_idle_race.racing()
+                        ):
+                            from .diffusion_minimax_h3_image import deferred_te_stop_scope
+                            te_stop = deferred_te_stop_scope(cancel)
                         with (
+                            te_stop,
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
                         ):
@@ -21732,19 +21834,49 @@ class DiffusionBackend:
                 private = True
         return prompt_key, private
 
-    def _flux3_rows_alone(self, state: Any) -> bool:
+    def _flux3_rows_alone(
+        self,
+        state: Any,
+        guidance: Any = None,
+    ) -> bool:
         """Multi-image FLUX.3 renders one image per call where ``request_batching`` is serial: batched rows there are
         no faster per image, compile a new batch size in the first such request, and differ from single renders.
-        A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them."""
-        if not is_flux3_family(getattr(state, "family", None)) or batch_idle_race.racing():
+        A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them.
+        Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only; and on one card plus a CFG
+        replica for unguided calls (:func:`_zimage_rows_spread`). Qwen-Image-2.1 under tensor parallel, unguided
+        (:func:`_qwen21_rows_tp`)."""
+        family = getattr(state, "family", None)
+        name = getattr(family, "name", None)
+        zimage = name == "z-image"
+        qwen21 = name == "qwen-image-2.1"
+        if not (zimage or qwen21 or is_flux3_family(family)) or batch_idle_race.racing():
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
-        if (os.environ.get(FLUX3_ROWS_SERIAL_ENV) or "").strip().lower() in (
+        env = (
+            ZIMAGE_ROWS_SERIAL_ENV
+            if zimage
+            else QWEN21_ROWS_SERIAL_ENV
+            if qwen21
+            else FLUX3_ROWS_SERIAL_ENV
+        )
+        if (os.environ.get(env) or "").strip().lower() in (
             "0",
             "off",
             "false",
             "no",
+        ):
+            return False
+        pipe = getattr(state, "pipe", None)
+        if zimage and (
+            not _zimage_rows_nvidia(pipe)
+            or _zimage_rows_spread(pipe, _rows_guided(family, guidance))
+        ):
+            return False
+        if qwen21 and (
+            not _zimage_rows_nvidia(pipe)
+            or not _qwen21_rows_tp(pipe)
+            or _rows_guided(family, guidance)
         ):
             return False
         try:
@@ -21756,7 +21888,10 @@ class DiffusionBackend:
     def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
         """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
         at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
-        instead of each image taking the token split alone. Not with guidance: its branches take the replica."""
+        instead of each image taking the token split alone. Not with guidance: its branches take the replica.
+        FLUX.3 only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows on one card."""
+        if not is_flux3_family(getattr(state, "family", None)):
+            return False
         try:
             if _negative_prompt_engaged(state.family, guidance):
                 return False

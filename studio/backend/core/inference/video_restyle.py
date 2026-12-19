@@ -343,20 +343,11 @@ def preview(frames: list[Any], source_seconds: Optional[float] = None) -> dict[s
 _COSMOS3_MARKER = b"cosmos3: latent frame"
 # The embedded Metal kernel of builds whose ggml-metal runs IM2COL_3D, the Wan2.2 VAE's conv3d path.
 _METAL_IM2COL_3D_MARKER = b"kernel_im2col_3d"
-_MARKER_CACHE: dict[tuple[str, int, int, bytes], bool] = {}
 
 
 def _file_has_marker(path: Path, marker: bytes) -> bool:
-    import mmap
-    try:
-        stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size, marker)
-        if key not in _MARKER_CACHE:
-            with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as m:
-                _MARKER_CACHE[key] = m.find(marker) >= 0
-        return _MARKER_CACHE[key]
-    except (OSError, ValueError):
-        return False
+    from utils import binary_scan
+    return binary_scan.contains(path, marker)
 
 
 def _binary_has_marker(binary: str, marker: bytes) -> bool:

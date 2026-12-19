@@ -425,7 +425,11 @@ test("the hub's pinned grid never makes a dataset row draggable", async () => {
   const lists = await readSrcAsync("features/hub/catalog/models-catalog-lists.tsx");
   assert.match(
     lists,
-    /const itemPinId = isDataset \? null : inventoryPinId\(item\.row\);\s*const itemPinKey =\s*itemPinId && pinnedSet\.has\(pinKey\(itemPinId\)\)/,
+    /const id = isDataset \? null : inventoryPinId\(item\.row\);\s*if \(id && pinnedSet\.has\(pinKey\(id\)\)\) \{\s*pinKeyByRow\.set\(/,
+  );
+  assert.match(
+    lists,
+    /\{\.\.\.\(pinKeyByRow\.has\(rowKey\) \? pinnedDrag\.rowProps\(rowKey\) : \{\}\)\}/,
   );
   assert.match(
     MODELS_CATALOG_ROWS,
@@ -621,4 +625,21 @@ test("local path pins keep their case; Hub ids still fold case", () => {
   ]);
   usePinnedModelsStore.getState().toggleRepoPinned("/models/llama");
   assert.deepEqual(usePinnedModelsStore.getState().pinned, ["/models/Llama", "Org/Repo::Q4_K_M"]);
+});
+
+test("the hub's favorites reorder with the model picker's pointer drag, not HTML5 drag", async () => {
+  const lists = await readSrcAsync("features/hub/catalog/models-catalog-lists.tsx");
+  assert.doesNotMatch(lists, /draggable=|onDragEnter=|onDrop=/);
+  assert.match(lists, /const pinnedDrag = usePinnedRowDrag\(\{/);
+  assert.match(
+    lists,
+    /const anchor = pinDropAnchor\(store\.pinned, from, target, drop\.edge\);/,
+  );
+  assert.match(lists, /<HugeiconsIcon icon=\{StarIcon\} className="size-3\.5" \/>\s*Favorites/);
+  const rows = await readSrcAsync("features/hub/catalog/models-catalog-rows.tsx");
+  assert.match(rows, /onClick=\{onClick\}\s*data-pinned-row-press=""/);
+  const hook = await readSrcAsync(
+    "features/model-picker/components/model-selector/use-pinned-row-drag.ts",
+  );
+  assert.match(hook, /button:not\(\[data-model-picker-option\]\):not\(\[data-pinned-row-press\]\)/);
 });

@@ -413,7 +413,7 @@ def test_4bit_environment_switch(monkeypatch):
     assert _load()._MOE_GRAPHS_4BIT is True
 
 
-@pytest.mark.parametrize("cap", [(8, 9), (12, 0)])
+@pytest.mark.parametrize("cap", [(8, 0), (8, 9), (12, 0)])
 def test_nf4_stacks_count_as_fused_experts(gemm_check, monkeypatch, cap):
     for name, _ in _HOST_PLANNED:
         monkeypatch.delenv(name, raising = False)
@@ -433,10 +433,14 @@ def test_nf4_on_torch_grouped_mm_stays_plain(gemm_check, monkeypatch):
     assert gemm_check(experts = _nf4_experts(), zoo = zoo) == "MoE layer (torch grouped GEMM)"
 
 
-@pytest.mark.parametrize("cap", [(8, 0)])
-def test_nf4_on_a_gpu_proven_only_for_16bit_stays_plain(gemm_check, monkeypatch, cap):
+def test_nf4_on_a_gpu_proven_only_for_16bit_stays_plain(gemm_check, monkeypatch):
     for name, _ in _HOST_PLANNED:
         monkeypatch.delenv(name, raising = False)
-    why = f"quantized MoE experts (sm_{cap[0]}{cap[1]} unproven)"
-    assert gemm_check(cap, experts = _nf4_experts()) == why
-    assert gemm_check(cap) is None
+    monkeypatch.setattr(bc, "_MOE_4BIT_PROVEN_CAPS", ((8, 9),))
+    assert gemm_check((8, 0), experts = _nf4_experts()) == "quantized MoE experts (sm_80 unproven)"
+    assert gemm_check((8, 0)) is None
+
+
+def test_nf4_proven_caps_are_16bit_proven_caps():
+    assert set(bc._MOE_4BIT_PROVEN_CAPS) <= set(bc._MOE_GRAPHS_PROVEN_CAPS)
+    assert (8, 0) in bc._MOE_4BIT_PROVEN_CAPS

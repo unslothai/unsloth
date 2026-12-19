@@ -110,6 +110,8 @@ def test_a_resident_render_is_not_judged():
 def test_a_host_without_room_for_the_weights_is_refused_naming_q2():
     fit = _fit(AUTO, "auto", accelerator = "cuda", host = 30 * GIB)
     assert "system RAM" in fit.refusal and "Q2_K" in fit.refusal
+    # The manual pick is named: Auto keeps the quality floor and does not step down to Q2_K.
+    assert "choose Q2_K in the model's quant list" in fit.refusal
 
 
 # Denoiser 10, encoder 4, VAEs 2 GiB: 12 GiB pinned with the encoder on the CPU, 15 with sd-cli's overhead.

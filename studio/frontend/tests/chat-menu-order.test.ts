@@ -508,3 +508,19 @@ test("the + menu's scrollbar thumb is 8px wide and sits 10px in from the edge", 
   assert.match(css, /\[data-slot="dropdown-menu-viewport"\]::-webkit-scrollbar \{\s*width: 19px;/);
   assert.match(css, /border-width: 0 10px 0 1px;\s*\/\*[^*]*\*\/\s*border-radius: 5px 14px 14px 5px \/ 4px;/);
 });
+
+test("the normal chat + menu flushes assistant-ui tap state synchronously on draft restore and skill/prompt inserts", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const menuStart = thread.indexOf("const [plusOpen, setPlusOpen] = useState(false);");
+  assert.ok(menuStart > 0);
+  const menuEnd = thread.indexOf("<PromptStorageDialog", menuStart);
+  assert.ok(menuEnd > menuStart);
+  const menu = thread.slice(menuStart, menuEnd);
+  assert.match(
+    menu,
+    /const\s+setPlusText\s*=\s*\(next:\s*string\)\s*=>\s*flushResourcesSync\(\(\)\s*=>\s*aui\.composer\(\)\.setText\(next\)\)/,
+  );
+  assert.match(menu, /usePlusMenuSearch\(\s*plusOpen,\s*plusText,\s*setPlusText,/);
+  assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s*\/>/);
+  assert.match(menu, /insertSavedPrompt\(inputRef\.current,\s*p\.text,\s*setPlusText\)/);
+});

@@ -848,6 +848,19 @@ def _checked_params(module: Any, deltas: dict, label: str) -> dict:
     return params
 
 
+BAKE_FRESH_HOST_ENV = "UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST"
+
+
+def bake_fresh_host_weights_enabled() -> bool:
+    import os
+    return (os.environ.get(BAKE_FRESH_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def bake_into_module_(
     module: Any,
     files: Iterable[tuple[str, float]],
@@ -883,6 +896,7 @@ def bake_into_module_(
         ]
     # Every target is checked before any weight changes.
     checked = [(mod, part, _checked_params(mod, part, lab)) for mod, lab, part in targets]
+    fresh = bake_fresh_host_weights_enabled()
     with torch.no_grad():
         for mod, part, params in checked:
             for m, terms in part.items():
@@ -891,7 +905,14 @@ def bake_into_module_(
                 w = param.data.to(dev, torch.float32)
                 for a, b, scale in terms:
                     w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
-                param.data.copy_(w.to(param.dtype))
+                if fresh and param.device.type == "cpu":
+                    # Writing into the checkpoint mmap makes every page copy-on-write anonymous memory (OOM on 53 GB hosts).
+                    merged = torch.empty_like(param.data)
+                    merged.copy_(w.to(param.dtype))
+                    param.data = merged
+                    del merged
+                else:
+                    param.data.copy_(w.to(param.dtype))
                 del w
             if part:
                 # Read by every cache writer keyed on the base's shards: a merged build must never be served as the base.

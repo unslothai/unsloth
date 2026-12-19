@@ -2904,6 +2904,10 @@ def _mlx_reply_thought(
     return "<think>", "</think>", False
 
 
+def _mlx_guided_thought(constraint, *reply):
+    return None if constraint and not constraint.allows_reasoning else _mlx_reply_thought(*reply)
+
+
 def _mlx_answer_start(text: str, stops) -> Optional[int]:
     """Where the answer starts: past a leading reasoning block (a later literal tag is answer), None inside one."""
     thought = getattr(stops, "thought", None)
@@ -5100,6 +5104,8 @@ def _build_grammar_constraint(
     tools = None,
     reasoning_is_extracted = False,
     reply_keeps_special_tokens = False,
+    messages = None,
+    continue_final_message = False,
 ):
     from core.inference.forced_tool_call import ForcedToolCall, build_forced_call_constraint
 
@@ -5115,16 +5121,19 @@ def _build_grammar_constraint(
         return None
     from core.inference.grammar_constraint import build_constraint
 
+    partial = trailing_assistant_text(messages) if continue_final_message else None
     constraint = build_constraint(
         response_format,
         tokenizer,
-        prompt,
+        prompt[: -len(partial)] if partial and prompt.endswith(partial) else prompt,
         reasoning_markers = reasoning_markers,
         tools = tools,
         reasoning_is_extracted = reasoning_is_extracted,
         reply_keeps_special_tokens = reply_keeps_special_tokens,
     )
     if constraint is not None:
+        if partial and not constraint.allows_reasoning:
+            constraint.resume(partial)
         logger.info("Guided decoding active: response_format=%s", response_format.get("type"))
     return constraint
 
@@ -9007,6 +9016,8 @@ class MLXInferenceBackend:
                 reasoning_is_extracted = reasoning_is_extracted,
                 # Must match the prefill's answer, or a closer it re-emits would be refused.
                 reply_keeps_special_tokens = preserve_native_channels or think_close_survives,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -9113,7 +9124,8 @@ class MLXInferenceBackend:
         # Match sampled text, ahead of prefill and think rewriting: delivered markup would end turns the model never wrote, and never find a requested native marker
         sequences = _mlx_stop_sequences(
             stop,
-            _mlx_reply_thought(
+            _mlx_guided_thought(
+                constraint,
                 think_prefix,
                 reasoning_channel_markers if preserve_native_channels else None,
                 prompt,
@@ -9387,6 +9399,8 @@ class MLXInferenceBackend:
                 reasoning_markers = reasoning_channel_markers,
                 reasoning_is_extracted = reasoning_is_extracted,
                 reply_keeps_special_tokens = preserve_native_channels or think_close_survives,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -9490,7 +9504,8 @@ class MLXInferenceBackend:
             prefix = think_prefix,
             sequences = _mlx_stop_sequences(
                 stop,
-                _mlx_reply_thought(
+                _mlx_guided_thought(
+                    constraint,
                     think_prefix,
                     reasoning_channel_markers if preserve_native_channels else None,
                     prompt,
@@ -9794,6 +9809,8 @@ class MLXInferenceBackend:
                     tools = tools,
                     reasoning_is_extracted = reasoning_is_extracted,
                     reply_keeps_special_tokens = True,
+                    messages = messages,
+                    continue_final_message = continue_final_message,
                 )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -9823,8 +9840,12 @@ class MLXInferenceBackend:
             prefix = think_prefix,
             sequences = _mlx_stop_sequences(
                 stop,
-                _mlx_reply_thought(
-                    think_prefix, markers if normalizer is not None else None, prompt, _continued
+                _mlx_guided_thought(
+                    constraint,
+                    think_prefix,
+                    markers if normalizer is not None else None,
+                    prompt,
+                    _continued,
                 ),
             ),
             normalizer = normalizer,
@@ -10034,6 +10055,8 @@ class MLXInferenceBackend:
                 tools = tools,
                 reasoning_is_extracted = reasoning_is_extracted,
                 reply_keeps_special_tokens = True,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
         )
         document_only = constraint is not None and not constraint.allows_reasoning
