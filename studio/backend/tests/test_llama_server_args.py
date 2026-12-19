@@ -1767,3 +1767,15 @@ def test_the_pageable_rewrite_maps_an_unselected_mode_on_an_igpu():
         ["--load-mode", "mmap"],
         [],
     )
+
+
+def test_drop_managed_flags_drops_all_values_of_poisoned_multi_value_flag():
+    for args in (
+        ["--no-warmup", "--control-vector-layer-range", "\x00", "10"],
+        ["--no-warmup", "--control-vector-layer-range", "1", "\x00"],
+        ["--no-warmup", "--lora-scaled", "\x00", "0.5"],
+        ["--no-warmup", "--control-vector-layer-range=1", "10"],
+    ):
+        kept, dropped = _lsa.drop_managed_flags(args)
+        assert kept == ["--no-warmup"], (args, kept, dropped)
+        assert dropped, args

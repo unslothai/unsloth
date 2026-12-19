@@ -391,17 +391,30 @@ def drop_managed_flags(args: Optional[Iterable[str]]) -> tuple[list[str], list[s
         following = seq[index + 1] if index + 1 < len(seq) else None
         return following is not None and _flag_name(following) is None
 
+    def _owned_value_count(index: int, token: str, flag: str) -> int:
+        attached = _value_is_attached(token, flag)
+        if flag in _TWO_VALUE_FLAGS or flag in _OPTIONAL_SECOND_VALUE_FLAGS:
+            max_values = 1 if attached else 2
+        else:
+            max_values = 0 if attached else 1
+        count = 0
+        while count < max_values and index + 1 + count < len(tokens):
+            if _flag_name(tokens[index + 1 + count]) is not None:
+                break
+            count += 1
+        return count
+
     kept: list[str] = []
     dropped: list[str] = []
-    skip_next = False
+    skip_remaining = 0
     for index, token in enumerate(tokens):
-        if skip_next:
-            skip_next = False
+        if skip_remaining > 0:
+            skip_remaining -= 1
             continue
         flag = _flag_name(token)
         if flag is not None and flag in _DENYLIST:
             dropped.append(flag)
-            skip_next = _takes_next(index, token, flag)
+            skip_remaining = _owned_value_count(index, token, flag)
             continue
         # A poisoned value takes its flag too, else the flag would eat the next token.
         if _has_control_characters(token) or not _is_spawnable(token):
@@ -409,7 +422,7 @@ def drop_managed_flags(args: Optional[Iterable[str]]) -> tuple[list[str], list[s
             dropped.append("<flag>" if flag is not None else "<value>")
             if flag is not None:
                 # Drop the value too: an orphan is a bare positional, read as the model path.
-                skip_next = _takes_next(index, token, flag)
+                skip_remaining = _owned_value_count(index, token, flag)
             elif kept:
                 owner = _flag_name(kept[-1])
                 if owner is not None:
@@ -420,20 +433,25 @@ def drop_managed_flags(args: Optional[Iterable[str]]) -> tuple[list[str], list[s
             # Dropped here, not by the tail-trimming loop, so one bad token does not cost later flags.
             # After the control-character check, so a poisoned name is logged as a placeholder.
             dropped.append(flag)
+            skip_remaining = _owned_value_count(index, token, flag)
             continue
         if flag is not None and token != token.strip():
             # Padded flags are refused with their value, else the value becomes a bare positional arg.
             dropped.append(flag)
-            skip_next = _takes_next(index, token, flag)
+            skip_remaining = _owned_value_count(index, token, flag)
             continue
-        if (
-            flag is not None
-            and _takes_next(index, token, flag)
-            and (_has_control_characters(tokens[index + 1]) or not _is_spawnable(tokens[index + 1]))
-        ):
-            # Log dropped flags, not just skip them; a silently vanished flag is harder to explain later.
-            dropped.append(flag)
-            continue
+        if flag is not None:
+            owned = _owned_value_count(index, token, flag)
+            if owned > 0 and any(
+                _has_control_characters(tokens[index + offset])
+                or not _is_spawnable(tokens[index + offset])
+                for offset in range(1, owned + 1)
+            ):
+                # Log dropped flags, not just skip them; a silently vanished flag is harder to explain later.
+                dropped.append(flag)
+                dropped.extend(["<value>"] * owned)
+                skip_remaining = owned
+                continue
         kept.append(token)
 
     while kept:
