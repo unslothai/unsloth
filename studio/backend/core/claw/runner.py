@@ -444,7 +444,7 @@ class JobRunner:
             if not enabled:
                 store.update_job(job["id"], enabled = False)
             return
-        fields: dict[str, Any] = {"enabled": enabled}
+        fields: dict[str, Any] = {"enabled": enabled, "timezone": claw.timezone}
         turned_on = enabled and not job["enabled"]
         if turned_on:
             fields["consecutiveFailures"] = 0

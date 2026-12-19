@@ -457,6 +457,7 @@ _JOB_COLUMNS = {
     "anchorAt": "anchor_at",
     "consecutiveFailures": "consecutive_failures",
     "timeoutS": "timeout_s",
+    "timezone": "timezone",
 }
 
 
@@ -477,8 +478,26 @@ def update_job(job_id: str, **fields: Any) -> Optional[dict]:
     return _job_from_row(row) if row else None
 
 
+def _delete_runs(conn: sqlite3.Connection, where: str, args: tuple) -> None:
+    """Delete finished runs with their archived threads, as Studio's scheduled tasks drop a trimmed run's chat."""
+    from storage.studio_db import delete_chat_threads_in
+
+    rows = conn.execute(
+        "SELECT id, thread_id FROM claw_job_runs WHERE status NOT IN ('queued', 'running') AND "
+        + where,
+        args,
+    ).fetchall()
+    if not rows:
+        return
+    conn.executemany("DELETE FROM claw_job_runs WHERE id = ?", [(row["id"],) for row in rows])
+    threads = [row["thread_id"] for row in rows if row["thread_id"]]
+    if threads:
+        delete_chat_threads_in(conn, threads)
+
+
 def delete_job(job_id: str) -> None:
     with connect() as conn:
+        _delete_runs(conn, "job_id = ?", (job_id,))
         conn.execute("DELETE FROM claw_jobs WHERE id = ?", (job_id,))
 
 
@@ -608,8 +627,9 @@ def finish_run(
             _insert_outbox(conn, {**entry, "run_id": run_id})
         job = conn.execute("SELECT job_id FROM claw_job_runs WHERE id = ?", (run_id,)).fetchone()
         if job is not None:
-            conn.execute(
-                "DELETE FROM claw_job_runs WHERE job_id = ? AND id NOT IN (SELECT id FROM"
+            _delete_runs(
+                conn,
+                "job_id = ? AND id NOT IN (SELECT id FROM"
                 " claw_job_runs WHERE job_id = ? ORDER BY created_at DESC LIMIT ?) AND id IS NOT"
                 " (SELECT id FROM claw_job_runs WHERE job_id = ? AND delivered = 1"
                 " ORDER BY created_at DESC LIMIT 1)",

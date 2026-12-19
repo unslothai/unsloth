@@ -1177,3 +1177,16 @@ async def test_a_message_withdrawn_after_the_lane_read_it_is_not_answered(claw):
     await service.lane.chat_turn(queued)
     assert script.calls == []
     assert store.inbound_by_key("studio:late")["status"] == "removed"
+
+
+@pytest.mark.asyncio
+async def test_a_new_time_zone_reaches_the_existing_heartbeat(claw):
+    service, script, fake = claw
+    fake.inject_text("/heartbeat on")
+    await _sent(fake, 0)
+    assert store.get_job("heartbeat")["timezone"] == "Europe/Berlin"
+    config = claw_config.load_config()
+    config["timezone"] = "America/New_York"
+    claw_config.save_config(config)
+    await service.apply_settings({"timezone": "America/New_York"})
+    assert store.get_job("heartbeat")["timezone"] == "America/New_York"

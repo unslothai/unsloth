@@ -816,3 +816,36 @@ def test_past_conversations_stay_out_of_runs_and_never_ask(ws, project):
         tools.deactivate(token)
     assert _past(ws, {"query": "x"}, kind = "job").startswith("Error: search_past_conversations")
     assert is_always_safe_tool("search_past_conversations")
+
+
+def test_trimmed_and_deleted_job_runs_take_their_threads(monkeypatch):
+    from storage import studio_db
+
+    clock = iter(range(1_000_000, 2_000_000, 10))
+    monkeypatch.setattr(store, "now_ms", lambda: next(clock))
+    monkeypatch.setattr(store, "RUN_HISTORY_LIMIT", 2)
+    jobs.manage(
+        {"action": "create", "title": "Check", "when": "every 30m", "prompt": "Check."}, "UTC"
+    )
+    job = store.get_job("check")
+    threads = []
+    for _ in range(4):
+        run = store.request_run(job["id"])
+        thread = str(uuid.uuid4())
+        studio_db.upsert_chat_thread(
+            {
+                "id": thread,
+                "title": "run",
+                "modelType": "base",
+                "modelId": "m",
+                "archived": True,
+                "createdAt": 1,
+                "updatedAt": 1,
+            }
+        )
+        store.start_run(run["id"], thread)
+        store.finish_run(run["id"], "done", outcome = "nothing")
+        threads.append(thread)
+    assert [studio_db.get_chat_thread(t) is not None for t in threads] == [False, False, True, True]
+    store.delete_job(job["id"])
+    assert all(studio_db.get_chat_thread(t) is None for t in threads)
