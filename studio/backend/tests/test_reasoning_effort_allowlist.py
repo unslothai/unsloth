@@ -607,3 +607,30 @@ def test_assignment_in_a_closed_loop_scope_is_unreadable():
         "{%- endfor %}"
     )
     assert _reasoning_effort_allowlist(same_scope) == ["low", "high"]
+
+
+def test_conditional_assignment_is_unreadable():
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+
+    template = (
+        "{%- set allowed = ['high'] %}"
+        "{%- if enable_thinking %}{%- set allowed = ['low'] %}{%- else %}{%- endif %}"
+        "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}"
+        "{{ 'low' }}{{ 'high' }}"
+    )
+    assert _reasoning_effort_allowlist(template) == []
+    assert _fit_reasoning_effort_to_template(template, "high") == "high"
+    # An if that also encloses the guard only runs it when the assignment ran.
+    enclosing = (
+        "{%- if enable_thinking %}{%- set allowed = ['low', 'high'] %}"
+        "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}"
+        "{%- endif %}"
+    )
+    assert _reasoning_effort_allowlist(enclosing) == ["low", "high"]
+    reopened = template.replace(
+        "{%- if reasoning_effort", "{%- if messages %}{%- if reasoning_effort"
+    )
+    assert _reasoning_effort_allowlist(reopened + "{%- endif %}") == []
