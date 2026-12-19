@@ -49,7 +49,7 @@ const { speakerModelRun } = loadWithStubs<typeof import("../src/features/charact
     "@/features/chat/stores/chat-runtime-store": { resolvePreserveThinkingOnLoad: () => false },
     "@/features/chat/types/api": { isMultimodalResponse: () => false },
     "@/features/chat/utils/chat-title": {
-      resolveExternalRouting: () => ({ kind: "external" }),
+      resolveExternalRouting: (id: string) => ({ kind: id.includes("conn-off") ? "off" : "external" }),
     },
     "@/features/chat/utils/queued-model-capabilities": { mergeQueuedModelCapabilities: (models: unknown) => models },
     "@/features/hub/lib/model-identity": modelIdentity,
@@ -277,6 +277,14 @@ test("a turn on the chat's model loads it back when a pinned model replaced it",
   assert.equal(loads.length, 1);
   assert.equal(loads[0].model_path, QWEN);
   assert.equal(loads[0].gguf_variant, "Q4_K_M");
+
+  // A fallback turn answers on the chat's model too, so it is loaded back first.
+  serveStatus({}, onlyGemma);
+  loads.length = 0;
+  const offConnection = { id: buildExternalModelId("conn-off", "gpt") };
+  const fallback = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: offConnection }, "otto"), runtime, signal);
+  assert.equal(fallback.meta?.modelFallback, true);
+  assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
 
   // Already serving: nothing loads.
   loads.length = 0;

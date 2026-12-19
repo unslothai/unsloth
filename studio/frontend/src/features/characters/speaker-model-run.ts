@@ -120,7 +120,7 @@ async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Pro
   }
 }
 
-/** Without Keep multiple models loaded a pinned model replaced the chat's; the chat's turns load it back. */
+/** Without Keep multiple models loaded a pinned model replaced the chat's; turns answered by the chat's model load it back. */
 async function reloadChatModel(turn: CharacterTurn, checkpoint: string, variant: string | null, signal: AbortSignal): Promise<void> {
   const pinsLocal = turn.cast.some((character) => {
     const chosen = speakerModelOf(character);
@@ -200,6 +200,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
       };
     }
   }
+  await reloadChatModel(turn, chatCheckpoint, chatVariant, signal);
   if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };
