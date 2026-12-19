@@ -630,3 +630,36 @@ def test_the_module_probe_reads_the_loader_error(tmp_path):
     good.parent.mkdir()
     good.write_bytes(good_bytes)
     assert sdmod.probe_module_loads(good) is None
+
+
+@pytest.mark.parametrize("outcome", ["loaded", "other_path", "cpu", "failed", "timeout", "missing"])
+def test_arm64_vulkan_module_under_emulated_python(monkeypatch, tmp_path, outcome):
+    import contextlib
+    import subprocess
+    import sysconfig
+
+    plugin = tmp_path / "ggml-vulkan.dll"
+    plugin.touch()
+    other = tmp_path / "other.dll"
+    other.touch()
+    cli = tmp_path / "sd-cli.exe"
+    if outcome != "missing":
+        cli.touch()
+    monkeypatch.setattr(sdmod.sys, "platform", "win32")
+    monkeypatch.setattr(sdmod.platform, "machine", lambda: "ARM64")
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    monkeypatch.setattr(sdmod, "_windows_error_mode_suppressed", contextlib.nullcontext)
+    monkeypatch.setattr(sdmod, "_probe_env", lambda _: {})
+
+    def probe(args, **kwargs):
+        if args[0] == sys.executable:
+            return subprocess.CompletedProcess(args, 3, stdout = "[WinError 193] Bad format")
+        assert args == [str(cli), "--list-devices"]
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(args, 5)
+        path = other if outcome == "other_path" else plugin
+        log = "" if outcome == "cpu" else f"load_backend: loaded Vulkan backend from {path}"
+        return subprocess.CompletedProcess(args, int(outcome == "failed"), stdout = "CPU", stderr = log)
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    assert (sdmod.probe_module_loads(plugin) is None) == (outcome == "loaded")

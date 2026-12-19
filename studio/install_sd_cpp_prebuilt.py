@@ -1270,6 +1270,47 @@ def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]
 _VULKAN_MODULES = ("libggml-vulkan.so", "ggml-vulkan.dll")
 
 
+def _arm64_cli_loaded_vulkan(module: Path, timeout: float) -> bool:
+    """An emulated x64 Python cannot load an ARM64 DLL. Ask the sibling native CLI."""
+    import subprocess
+    import sysconfig
+
+    if (
+        sys.platform != "win32"
+        or platform.machine().lower() not in ("arm64", "aarch64")
+        or sysconfig.get_platform() != "win-amd64"
+        or module.name.lower() != "ggml-vulkan.dll"
+    ):
+        return False
+    cli = module.with_name("sd-cli.exe")
+    if not cli.is_file():
+        return False
+    try:
+        with _windows_error_mode_suppressed():
+            result = subprocess.run(
+                [str(cli.absolute()), "--list-devices"],
+                capture_output = True,
+                encoding = "utf-8",
+                errors = "replace",
+                stdin = subprocess.DEVNULL,
+                timeout = timeout,
+                env = _probe_env(cli),
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        if result.returncode:
+            return False
+        # CPU-only discovery can also succeed. Require this exact plugin, never a PATH copy.
+        prefix = "load_backend: loaded Vulkan backend from "
+        for line in (result.stdout + "\n" + result.stderr).splitlines():
+            if line.startswith(prefix):
+                loaded = Path(line[len(prefix) :].strip())
+                if loaded.is_absolute() and loaded.samefile(module):
+                    return True
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    return False
+
+
 def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
     import subprocess
 
@@ -1302,6 +1343,8 @@ def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
     if proc.returncode != 3:
         return None
     line = ((proc.stdout or "").strip().splitlines() or ["refused"])[-1]
+    if "[WinError 193]" in line and _arm64_cli_loaded_vulkan(module, timeout):
+        return None
     return f"the dynamic loader refused it: {line}"[:400]
 
 
