@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isDisplacedChatSelection } from "@/features/chat/lib/displaced-chat-model";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
@@ -796,6 +797,18 @@ export async function syncInferenceStatusToStore(options?: {
       !isSpeechOnlyStatus(statusRes) &&
       !isTranslationHeldSlot(statusRes.active_model, selectedCheckpoint) &&
       !(statusLoading && options?.externalChatSlotLoad);
+    // A character's load displaced the chat's model: keep the pick until it is loaded back.
+    if (
+      isDisplacedChatSelection(selectedCheckpoint, variantNow) &&
+      selectedCheckpoint &&
+      !isExternalSelectionActive &&
+      !selectionChanged &&
+      (resolveInferenceCheckpointId(statusRes) !== selectedCheckpoint ||
+        (statusRes.gguf_variant ?? null) !== (variantNow ?? null))
+    ) {
+      useChatRuntimeStore.setState({ residentCheckpoint: null });
+      return;
+    }
     if (
       chatActiveModel &&
       !isExternalSelectionActive &&

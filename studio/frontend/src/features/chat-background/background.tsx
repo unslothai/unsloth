@@ -22,6 +22,7 @@ import {
 } from "./model";
 import { useAppliedMaterial } from "./material";
 import { GlassLenses } from "./lens";
+import { startStaticGlass } from "./static-glass";
 import { WallpaperArtwork } from "./artwork";
 import { useWallpaperHostFlags } from "./host-flags";
 import { type ImageTone, glassReadability, measureTone } from "./tone";
@@ -246,6 +247,10 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 			root.style.removeProperty("--glass-shade");
 		};
 	}, [appWallpaper, tone, skin.light, glass]);
+	useEffect(
+		() => (appWallpaper && glass ? startStaticGlass(appWallpaper) : undefined),
+		[appWallpaper, glass],
+	);
 	useEffect(() => {
 		// Firefox can keep a backdrop-filter's snapshot from before the image painted (a dark box until
 		// something repaints), so nudge every glass blur once the frame has faded in.

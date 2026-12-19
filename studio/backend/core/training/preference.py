@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable, Optional
 
-from .grpo import _content_text, _finite
+from .grpo import _content_text, _finite, _message_text, _row_system_prompt
 
 METHODS = ("dpo", "orpo", "kto")
 METHOD_LABELS = {"dpo": "DPO", "orpo": "ORPO", "kto": "KTO"}
@@ -94,14 +94,20 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
 
 
 def _messages(value: Any) -> Optional[list[dict]]:
-    """Chat messages (role / content, or ShareGPT from / value) as plain {role, content}; None for text."""
+    """Normalize roles and content, retaining the assistant reasoning used by chat templates."""
     if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
         return None
     out = []
     for m in value:
         role = str(m.get("role") or m.get("from") or "user").strip().lower()
         role = {"human": "user", "gpt": "assistant"}.get(role, role)
-        out.append({"role": role, "content": _content_text(m.get("content", m.get("value")))})
+        message = {"role": role, "content": _message_text(m)}
+        # Preference pairs can differ only in their reasoning. Let the model's
+        # chat template decide how to render it, including the thinking tags.
+        reasoning = m.get("reasoning_content")
+        if role == "assistant" and isinstance(reasoning, str) and reasoning:
+            message["reasoning_content"] = reasoning
+        out.append(message)
     return out
 
 
@@ -117,16 +123,16 @@ def _prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     return messages
 
 
-def _split_conversation(value: Any) -> tuple[Optional[list[dict]], str]:
+def _split_conversation(value: Any) -> tuple[Optional[list[dict]], list[dict]]:
     """A response column that holds the whole conversation: (prompt turns, final assistant reply)."""
     messages = _messages(value)
     if messages is None:
-        return None, _content_text(value)
+        return None, _assistant(_content_text(value))
     if messages[-1]["role"] != "assistant":
         raise PreferenceConfigError(
             "A chosen / rejected conversation does not end on an assistant turn."
         )
-    return messages[:-1] or None, messages[-1]["content"]
+    return messages[:-1] or None, messages[-1:]
 
 
 def _assistant(text: str) -> list[dict]:
@@ -222,9 +228,35 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
             "preference.prompt_column."
         )
     prompt = _prompt_messages(shared, system_prompt)
-    if not chosen.strip() or not rejected.strip():
+    if not chosen[0]["content"].strip() or not rejected[0]["content"].strip():
         raise PreferenceConfigError("A chosen or rejected response is empty.")
-    return {"prompt": prompt, "chosen": _assistant(chosen), "rejected": _assistant(rejected)}
+    return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+
+
+def _reasoning_schema(dataset, cols: dict, method: str) -> dict:
+    """Keep the Arrow schema stable when reasoning first appears after the first map batch."""
+    features = getattr(dataset, "features", None) or {}
+    for name in cols.values():
+        column = features.get(name)
+        turn = (
+            column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
+        )
+        if isinstance(turn, dict) and "reasoning_content" in turn:
+            from datasets import Features, Value
+
+            messages = [
+                {
+                    "role": Value("string"),
+                    "content": Value("string"),
+                    "reasoning_content": Value("string"),
+                }
+            ]
+            if method == "kto":
+                output = {"prompt": messages, "completion": messages, "label": Value("bool")}
+            else:
+                output = {"prompt": messages, "chosen": messages, "rejected": messages}
+            return {"features": Features(output)}
+    return {}
 
 
 def build_preference_dataset(
@@ -242,11 +274,15 @@ def build_preference_dataset(
     system_prompt = (settings.get("system_prompt") or "").strip() or None
     desc = f"Building {method_label(method)} pairs"
 
+    def _system(example):
+        return _row_system_prompt(example, system_prompt, cols.values())
+
     if method != "kto":
         mapped = dataset.map(
-            lambda example: _paired_row(example, cols, system_prompt),
+            lambda example: _paired_row(example, cols, _system(example)),
             remove_columns = columns,
             desc = desc,
+            **_reasoning_schema(dataset, cols, method),
         )
         return mapped, cols
 
@@ -256,7 +292,7 @@ def build_preference_dataset(
             if cols.get("prompt") is not None:
                 raw = example[cols["prompt"]]
                 return {
-                    "prompt": _prompt_messages(raw, system_prompt),
+                    "prompt": _prompt_messages(raw, _system(example)),
                     "completion": _completion_after_prompt(
                         example[cols["completion"]], _prompt_messages(raw, None)
                     ),
@@ -264,34 +300,43 @@ def build_preference_dataset(
                 }
             completion_prompt, completion = _split_conversation(example[cols["completion"]])
             if completion_prompt is not None:
-                prompt = _prompt_messages(completion_prompt, system_prompt)
+                prompt = _prompt_messages(completion_prompt, _system(example))
             else:
                 raise PreferenceConfigError(
                     "No prompt column was found and the completions are plain text; set preference.prompt_column."
                 )
-            if not completion.strip():
+            if not completion[0]["content"].strip():
                 raise PreferenceConfigError("A KTO completion is empty.")
             return {
                 "prompt": prompt,
-                "completion": _assistant(completion),
+                "completion": completion,
                 "label": label_value(example[cols["label"]]),
             }
 
-        return dataset.map(_kto_row, remove_columns = columns, desc = desc), cols
+        return dataset.map(
+            _kto_row, remove_columns = columns, desc = desc, **_reasoning_schema(dataset, cols, method)
+        ), cols
 
     # Paired data for KTO: every pair becomes a desirable and an undesirable row.
     def _unpair(batch):
         out = {"prompt": [], "completion": [], "label": []}
         n = len(batch[columns[0]]) if columns else 0
         for i in range(n):
-            row = _paired_row({c: batch[c][i] for c in columns}, cols, system_prompt)
+            example = {c: batch[c][i] for c in columns}
+            row = _paired_row(example, cols, _system(example))
             for key, label in (("chosen", True), ("rejected", False)):
                 out["prompt"].append(row["prompt"])
                 out["completion"].append(row[key])
                 out["label"].append(label)
         return out
 
-    mapped = dataset.map(_unpair, batched = True, remove_columns = columns, desc = desc)
+    mapped = dataset.map(
+        _unpair,
+        batched = True,
+        remove_columns = columns,
+        desc = desc,
+        **_reasoning_schema(dataset, cols, method),
+    )
     return mapped, cols
 
 

@@ -332,6 +332,41 @@ def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
         np.testing.assert_allclose(image.getpixel((64, 48)), expected, atol = 2)
 
 
+@pytest.mark.parametrize("fmt", ["gray", "gray16le"])
+def test_h3_reference_video_monochrome(tmp_path, monkeypatch, fmt):
+    monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_GRAY", raising = False)
+    path = tmp_path / "gray.mkv"
+    levels = np.array([0, 32, 64, 96, 128, 160, 200, 255], dtype = np.uint8)
+    row = np.repeat(levels, 16)
+    plane = np.tile(row, (96, 1))
+    if fmt == "gray16le":
+        plane = plane.astype("<u2") * 257
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("ffv1", rate = 24)
+        stream.width, stream.height, stream.pix_fmt = 128, 96, fmt
+        for index in range(48):
+            frame = av.VideoFrame.from_ndarray(plane, format = fmt)
+            frame.pts = index
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    blob = path.read_bytes()
+    frames, _, _ = VM.decode_h3_reference_video(blob)
+    assert len(frames) == 48
+    expected = np.broadcast_to(row[None, :, None], (96, 128, 3))
+    for image in frames:
+        np.testing.assert_allclose(np.asarray(image), expected, atol = 2)
+
+    monkeypatch.setenv("UNSLOTH_H3_REF_VIDEO_GRAY", "0")
+    old, _, _ = VM.decode_h3_reference_video(blob)
+    raw = VM.h3_float_rgb_to_uint8(_float_decode(blob)[0][0])
+    assert np.array_equal(np.asarray(old[0]), raw)
+    if np.ptp(raw, axis = 2).max() == 0:
+        assert np.array_equal(np.asarray(frames[0]), raw)
+
+
 @pytest.mark.parametrize(
     "size", [(640, 352), (720, 400)]
 )  # 720 is off the 32 px grid: padded for the conversion

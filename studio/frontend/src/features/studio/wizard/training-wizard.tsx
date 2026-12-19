@@ -31,10 +31,11 @@ import {
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
-import { ChipIcon, Settings01Icon } from "@/lib/hugeicons-derived";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import type { TrainingMethod } from "@/types/training";
 import {
+  AiMagicIcon,
   Database02Icon,
   Edit03Icon,
 } from "@hugeicons/core-free-icons";
@@ -367,7 +368,7 @@ export function TrainingWizard({
       <SectionBox
         title={t("studio.wizard.modelTitle")}
         description={t("studio.wizard.modelDescription")}
-        icon={ChipIcon}
+        icon={AiMagicIcon}
         chipTint="var(--chart-1)"
       >
         <ModelPanel />

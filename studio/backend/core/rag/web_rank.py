@@ -89,7 +89,7 @@ def retrieve_web_chunks(
                 embedding_model = identity,
             )
             doc_ids.append(doc_id)
-            store.add_chunks(conn, scope, doc_id, chunks, vectors)
+            store.add_chunks(conn, scope, doc_id, chunks, vectors, model_name = model)
 
         if not doc_ids:
             return "", []

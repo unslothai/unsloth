@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.ts";
@@ -20,14 +21,24 @@ const { buildExternalModelId } = externalProviders;
 type Status = Record<string, unknown>;
 const toastCalls: { kind: string; title: string }[] = [];
 let statuses: { byModel: Record<string, Status>; primary: Status } = { byModel: {}, primary: {} };
+const loads: Record<string, unknown>[] = [];
+let onLoad: (request: Record<string, unknown>) => void = () => {
+  throw new Error("not on disk");
+};
 
-const { speakerModelRun } = loadWithStubs<typeof import("../src/features/characters/speaker-model-run.ts")>(
+const { restoreDisplacedChatModel, speakerModelRun } = loadWithStubs<typeof import("../src/features/characters/speaker-model-run.ts")>(
   new URL("../src/features/characters/speaker-model-run.ts", import.meta.url),
   {
     "@/features/chat/api/chat-api": {
       getInferenceStatus: async (_signal: AbortSignal, model?: string) => {
         return (model && statuses.byModel[model]) || statuses.primary;
       },
+      loadModel: async (request: Record<string, unknown>, options: { runtime?: string }) => {
+        loads.push({ ...request, runtime: options.runtime });
+        onLoad(request);
+        return {};
+      },
+      unloadModel: async () => undefined,
     },
     "@/features/chat/components/chat-model-notice-switch": noticeSwitch,
     "@/features/chat/external-providers": externalProviders,
@@ -36,13 +47,16 @@ const { speakerModelRun } = loadWithStubs<typeof import("../src/features/charact
       resolveInferenceCheckpointId: (status: Status) => status.model_identifier ?? null,
     },
     "@/features/chat/lib/speech-only-status": { isSpeechOnlyStatus: () => false },
+    "@/features/chat/lib/displaced-chat-model": await import("../src/features/chat/lib/displaced-chat-model.ts"),
     "@/features/chat/stores/chat-runtime-store": { resolvePreserveThinkingOnLoad: () => false },
     "@/features/chat/types/api": { isMultimodalResponse: () => false },
     "@/features/chat/utils/chat-title": {
-      resolveExternalRouting: () => ({ kind: "external" }),
+      resolveExternalRouting: (id: string) => ({ kind: id.includes("conn-off") ? "off" : "external" }),
     },
     "@/features/chat/utils/queued-model-capabilities": { mergeQueuedModelCapabilities: (models: unknown) => models },
     "@/features/hub/lib/model-identity": modelIdentity,
+    "@/features/hub/stores/hf-token-store": { useHfTokenStore: { getState: () => ({ token: "" }) } },
+    "@/lib/navigation-nonce": { createNavigationNonce: () => "nonce-1" },
     "@/features/model-picker/model-config/per-model-config": {
       loadedContextFields: (status: Status) => ({
         loadedContextLength: status.context_length ?? null,
@@ -156,8 +170,32 @@ test("each group turn runs on the speaker's own loaded model and the chat keeps 
   assert.equal(twin.runtime.params.checkpoint, GEMMA);
 });
 
-test("an unavailable speaker model falls back to the chat's model with one notice", async () => {
+test("a speaker model that is not loaded is loaded beside the chat's model and answers", async () => {
+  const onlyQwen = { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] };
+  serveStatus({}, onlyQwen);
+  loads.length = 0;
+  onLoad = () => serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+  const signal = new AbortController().signal;
+  const run = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "mira"), chatRuntime(), signal);
+  assert.equal(loads.length, 1);
+  assert.equal(loads[0].model_path, GEMMA);
+  assert.equal(loads[0].gguf_variant, "Q8_0");
+  assert.equal(loads[0].alongside, true);
+  assert.equal(loads[0].use_saved_settings, true);
+  for (const field of ["max_seq_length", "load_in_4bit", "is_lora"]) assert.equal(field in loads[0], false, field);
+  assert.equal(loads[0].runtime, "character");
+  assert.equal(run.runtime.params.checkpoint, GEMMA);
+  assert.equal(run.served, GEMMA);
+  assert.deepEqual(run.meta, { model: "gemma-3-270m-it-GGUF (Q8_0)" });
+
+  assert.deepEqual(routeSpeakerModel({ id: GEMMA, variant: "Q4_K_M" }, context()), { kind: "load" });
+});
+
+test("a speaker model that cannot be loaded falls back to the chat's model with one notice", async () => {
   serveStatus({}, { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] });
+  onLoad = () => {
+    throw new Error("not on disk");
+  };
   const signal = new AbortController().signal;
   const before = toastCalls.length;
   const runtime = chatRuntime();
@@ -170,15 +208,37 @@ test("an unavailable speaker model falls back to the chat's model with one notic
   await speakerModelRun(turn, runtime, signal);
   assert.equal(toastCalls.length, before + 1);
 
-  assert.deepEqual(routeSpeakerModel({ id: GEMMA, variant: "Q4_K_M" }, context()), { kind: "fallback" });
+  loads.length = 0;
   const connection = buildExternalModelId("conn-1", "llama-3.1-8b");
   assert.deepEqual(routeSpeakerModel({ id: connection }, context({ externalAvailable: () => false })), {
     kind: "fallback",
   });
 });
 
-test("an assistant's preferred model answers when loaded; a card's hint never routes to a connection or exports a path", async () => {
+test("the picker's value round-trips saved models: local quants, paths, connections and the chat's model", () => {
+  const { speakerModelValue, speakerModelFromValue } = speakerModel;
+  const connection = buildExternalModelId("conn-1", "gpt-6.1");
+  for (const model of [
+    { id: GEMMA, variant: "Q8_0" },
+    { id: QWEN },
+    { id: connection },
+    { id: "/Users/me/models/my-model.gguf", variant: "Q4_K_M" },
+    { id: "C:\\models\\my-model.gguf" },
+  ]) {
+    assert.deepEqual(speakerModelFromValue(speakerModelValue(model)), model);
+  }
+  assert.equal(speakerModelValue(null), null);
+  assert.equal(speakerModelValue({ id: "" }), null);
+  assert.equal(speakerModelFromValue(null), null);
+});
+
+test("an assistant's preferred model answers when loaded; a card's hint never loads, routes to a connection or exports a path", async () => {
   const signal = new AbortController().signal;
+  serveStatus({}, { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] });
+  loads.length = 0;
+  const hinted = chatRuntime();
+  assert.equal((await speakerModelRun(turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } }), hinted, signal)).runtime, hinted);
+  assert.equal(loads.length, 0);
   serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
   const loaded = await speakerModelRun(turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } }), chatRuntime(), signal);
   assert.equal(loaded.runtime.params.checkpoint, GEMMA);
@@ -191,4 +251,72 @@ test("an assistant's preferred model answers when loaded; a card's hint never ro
   );
   assert.equal(imported.runtime, runtime);
   assert.equal(speakerModel.preferredModelOf({ id: "/Users/me/models/my-model.gguf" }), undefined);
+});
+
+test("both editors pick with the composer's model picker, and an assistant's model sits right under its instructions", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+  const editor = read("features/characters/components/editor/speaker-model-editor.tsx");
+  assert.match(editor, /<TaskModelPicker value=\{speakerModelValue\(model\)\} onChange=\{pick\} placeholder=\{t\("composerModelPicker\.chip\.selectModel"\)\} align="start" \/>/);
+  assert.match(read("features/characters/pages/assistant-settings-page.tsx"), /<SpeakerModelEditor\b/);
+  const page = read("features/characters/pages/character-editor-page.tsx");
+  const instructions = page.indexOf('id="character-description"');
+  const model = page.indexOf("{assistant ? modelSection : null}");
+  assert.ok(instructions > 0 && model > instructions && model < page.indexOf('id="assistant-summary"'));
+  assert.match(page, /\{assistant \? null : modelSection\}/);
+});
+
+test("a turn on the chat's model loads it back once a pinned model displaced it, pinned cast or not", async () => {
+  const onlyQwen = { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] };
+  const onlyGemma = { ...gemmaStatus, serving: [GEMMA], serving_checkpoints: [GEMMA], serving_quants: ["Q8_0"] };
+  const signal = new AbortController().signal;
+  const runtime = chatRuntime();
+  const displace = async () => {
+    serveStatus({}, onlyQwen);
+    onLoad = () => serveStatus({ [GEMMA]: onlyGemma }, onlyGemma);
+    await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "mira"), chatRuntime(), signal);
+    onLoad = () => serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+    loads.length = 0;
+  };
+
+  await displace();
+  const mark = await import("../src/features/chat/lib/displaced-chat-model.ts");
+  assert.equal(mark.isDisplacedChatSelection(QWEN, "Q4_K_M"), true);
+  assert.equal((await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal)).runtime, runtime);
+  assert.deepEqual(loads.map((load) => [load.model_path, load.gguf_variant]), [[QWEN, "Q4_K_M"]]);
+  assert.equal(mark.displacedChatModel(), null);
+  loads.length = 0;
+  await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal);
+  assert.equal(loads.length, 0);
+
+  await displace();
+  const offConnection = { id: buildExternalModelId("conn-off", "gpt") };
+  const fallback = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: offConnection }, "otto"), runtime, signal);
+  assert.equal(fallback.meta?.modelFallback, true);
+  assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
+
+  await displace();
+  await speakerModelRun(turnOf({ mira: null, otto: null }, "otto"), runtime, signal);
+  assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
+
+  serveStatus({}, onlyQwen);
+  loads.length = 0;
+  let attempts = 0;
+  onLoad = () => {
+    attempts += 1;
+    if (attempts === 1) {
+      serveStatus({}, { ...onlyQwen, serving: [], serving_checkpoints: [], serving_quants: [] });
+      throw new Error("out of memory");
+    }
+    serveStatus({}, onlyQwen);
+  };
+  const failed = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "mira"), runtime, signal);
+  assert.equal(failed.meta?.modelFallback, true);
+  assert.deepEqual(loads.map((load) => load.model_path), [GEMMA, QWEN]);
+
+  await displace();
+  await restoreDisplacedChatModel(QWEN, "Q4_K_M", signal);
+  assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
+  const adapter = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
+  assert.match(adapter, /speakerServedModel = speaking\.served;\s*\} else if \(!options\.pairId\) \{\s*await restoreDisplacedChatModel\(/);
 });

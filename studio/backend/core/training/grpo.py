@@ -128,7 +128,11 @@ def extract_answer(text: Any, mode: str = "auto") -> str:
         found = _last_line(text)
     elif mode == "last_number":
         found = _last_number_text(text)
-    else:  # auto: the most explicit marker present wins
+    else:  # auto: the most explicit marker in the final response wins
+        # The prompt may open <think>; drafts in the reasoning never override the final response.
+        text = text.rpartition("</think>")[2]
+        if "<think>" in text:
+            return ""
         found = _tagged(text, "answer")
         if found is None:
             found = _boxed(text)
@@ -467,13 +471,31 @@ def resolve_columns(
     return prompt, answer
 
 
+def _message_text(message: dict) -> str:
+    # Arrow fills absent fields with null when a dataset mixes the two schemas.
+    content = message.get("content")
+    return _content_text(message.get("value") if content is None else content)
+
+
+def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
+    """Use Studio's text dataset system columns unless the run supplies a fixed prompt."""
+    if configured:
+        return configured
+    for name in ("system", "system_prompt", "system_instruction"):
+        if name not in used_columns:
+            value = example.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
 def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
     if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
         messages = [
             {
                 "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
-                "content": _content_text(m.get("content", m.get("value"))),
+                "content": _message_text(m),
             }
             for m in value
         ]
@@ -504,7 +526,7 @@ def _final_assistant(value: Any) -> Optional[str]:
         if isinstance(m, dict):
             role = str(m.get("role") or m.get("from") or "").strip().lower()
             if role in ("assistant", "gpt"):
-                return _content_text(m.get("content", m.get("value")))
+                return _message_text(m)
     return None
 
 
@@ -550,7 +572,8 @@ def build_prompt_dataset(
             instruction = _content_text(example["instruction"]).strip()
             context = _content_text(prompt).strip()
             prompt = f"{instruction}\n\n{context}".strip()
-        out = {"prompt": prompt_messages(prompt, system_prompt)}
+        system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
+        out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
             value = example[answer_col]
             out["answer"] = (

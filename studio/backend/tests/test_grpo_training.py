@@ -230,6 +230,26 @@ def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
 
 
+def test_auto_answer_ignores_reasoning():
+    draft = r"<think>Try \boxed{5}.</think>"
+    completions = [
+        _chat(draft + " Final answer: 4"),
+        _chat(r"Try \boxed{4}.</think> Final answer: 5"),
+        draft,
+        "  <think>Maybe 5",
+        r"first attempt </think> wait <think>\boxed{5}",
+        "<think><answer>4</answer></think> #### 5",
+        r"<think>4</think><answer>5</answer>",
+        "5",
+    ]
+    assert _score({"type": "numeric_match"}, completions, ["5"] * 8) == [0, 1, 0, 0, 0, 1, 1, 1]
+    assert _score({"type": "exact_match"}, ["<think>no</think> Yes"], ["yes"]) == [1]
+    assert _score({"type": "numeric_match"}, ["4"], [draft + " 4"]) == [1]
+    extract = _grpo_module().extract_answer
+    assert extract(draft, "boxed") == "5"
+    assert extract(draft, "full") == draft
+
+
 def test_exact_match_normalizes_case_space_and_markers():
     completions = ["<answer> Paris </answer>", "\\boxed{x^2}", "paris", "PARIS"]
     answers = ["paris", "x^2", "Paris.", "Paris"]
@@ -359,6 +379,23 @@ def test_question_answer_columns_become_chat_prompts():
         {"role": "user", "content": "1+1?"},
     ]
     assert mapped[0]["answer"] == "#### 2"
+
+
+def test_grpo_uses_the_row_system_message():
+    build = _grpo_module().build_prompt_dataset
+    ds = _dataset(
+        [
+            {"system_instruction": "Double", "question": "7", "answer": 14},
+            {"system_instruction": "Triple", "question": "7", "answer": 21},
+        ]
+    )
+    mapped, _, _ = build(ds)
+    assert [row["prompt"][0]["content"] for row in mapped] == ["Double", "Triple"]
+    assert mapped[0]["prompt"][-1] == {"role": "user", "content": "7"}
+    assert build(ds, system_prompt = "Fixed")[0][0]["prompt"][0]["content"] == "Fixed"
+    assert build(ds, answer_column = "system_instruction")[0][0]["prompt"] == [
+        {"role": "user", "content": "7"}
+    ]
 
 
 def test_explicit_columns_and_numeric_answers():
@@ -1330,6 +1367,44 @@ def test_prepare_grpo_dataset_eval_conversations_keep_the_last_assistant_answer(
     )
     assert info["dataset"][0]["answer"] == "a0"
     assert [row["answer"] for row in eval_mapped] == ["a0", "a1", "a2", "a3"]
+
+
+def test_prepare_grpo_dataset_preserves_mixed_chat_fields():
+    standard = {
+        "messages": [{"role": "user", "content": "A"}, {"role": "assistant", "content": "1"}]
+    }
+    alternate = {
+        "messages": [
+            {"from": "human", "value": "B"},
+            {"from": "gpt", "value": "2"},
+            {"from": "human", "value": "Double that"},
+            {"from": "gpt", "value": "4"},
+        ]
+    }
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(
+        _dataset([standard, alternate]),
+        {"rewards": [{"type": "numeric_match"}]},
+        eval_dataset = _dataset([alternate, standard]),
+    )
+    expected = {
+        "prompt": [
+            {"role": "user", "content": "B"},
+            {"role": "assistant", "content": "2"},
+            {"role": "user", "content": "Double that"},
+        ],
+        "answer": "4",
+    }
+    assert info["dataset"][1] == evaluation[0] == expected
+    assert (
+        info["dataset"][0]
+        == evaluation[1]
+        == {
+            "prompt": [{"role": "user", "content": "A"}],
+            "answer": "1",
+        }
+    )
+    empty = [{"role": "user", "content": "", "value": "ignored"}]
+    assert _grpo_module().prompt_messages(empty, None)[0]["content"] == ""
 
 
 def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():

@@ -43,9 +43,12 @@ CUDA_CARDS = {
     10: ("NVIDIA GeForce RTX 3080", "8.6"),
     12: ("NVIDIA GeForce RTX 3060", "8.6"),
     16: ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
+    23: ("NVIDIA L4", "8.9"),
     24: ("NVIDIA GeForce RTX 4090", "8.9"),
     32: ("NVIDIA GeForce RTX 5090", "12.0"),
     40: ("NVIDIA A100-PCIE-40GB", "8.0"),
+    48: ("NVIDIA RTX 6000 Ada Generation", "8.9"),
+    96: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0"),
 }
 AMD_CARDS = {
     6: "AMD Radeon RX 5600 XT",
@@ -117,6 +120,12 @@ PROFILES = {
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
     "rows_txt16": {"cpus": 16, "phys": 16, "disable_vision": True, "qsa_rows": True},
+    "bigub": {"bigub_lib": True},
+    "bigub_rows": {"bigub_lib": True, "qsa_rows": True},
+    "bigub_off": {
+        "bigub_lib": True,
+        "env": {"UNSLOTH_QWEN4_QSA_COMPACT": "off", "UNSLOTH_INKLING_CAUSAL_SEQS": "off"},
+    },
     "rows_txt16_f11931": {
         "cpus": 16,
         "phys": 16,
@@ -140,6 +149,23 @@ PROFILES = {
     "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
     "no_old": {"hide": ("dspark-Inkling-2-Mini-Q8_0_Old.gguf",)},
     "rx7900xt": {"card": "AMD Radeon RX 7900 XT"},
+    # The b13171-mix-8dc11a8 prebuilt, whose NemoChonk MTP crashes, so Auto launches without a drafter.
+    "r14": {"prebuilt": True, "release_tag": "b13171-mix-8dc11a8"},
+    # A later b13171 fork prebuilt (r14.1) carrying unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
+    "r141": {"prebuilt": True, "release_tag": "b13171-mix-38eddb3"},
+    # UNSLOTH_MMPROJ_DRAFTER_FLOOR: the projector priced at the Auto drafter's context floor (Muse Glimmer
+    # default: the Q8_0 projector on the GPU); "0" is the stock plan, no Q8_0 file or a user --mmproj too.
+    "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
+    "mmfloor_q8": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "q8"}},
+    "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
+    "mmfloor_noq8": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",)},
+    "mmfloor_user": {"extra_args": ("--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf")},
+    "x4_used512_mmoff": {
+        "width": 4,
+        "prebuilt": True,
+        "vram_used_mib": 512,
+        "env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"},
+    },
 }
 
 # --help blocks a profile's build adds to the fixture help text.
@@ -250,6 +276,11 @@ def cells(full = None):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, gen, 64, "rows_txt16_f11931")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 64, "rows_txt16_ub_off")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 10, 3, 64, "rows_txt16")
+    for group in ("cuda-linux", "cuda-win", "rocm-linux"):
+        for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "inkling2_mini_q4kxl"):
+            for vram in (24, 32):
+                for profile in ("bigub", "bigub_rows", "bigub_off"):
+                    add(group, model, vram, 4, 32, profile)
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for vram in (8, 10):
             for ram in (64, 128):
@@ -273,6 +304,28 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
+    for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
+        for group in ("cuda-linux", "cuda-win"):
+            for vram in (8, 12, 16, 24, 32, 48, 96):
+                for ram in (32, 64, 128) if vram == 24 else (64,):
+                    add(group, model, vram, 4, ram)
+    for vram in (12, 16, 24):
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r14")
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r141")
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (24, 32):
+            for profile in ("mmfloor", "mmfloor_q8", "mmfloor_off", "mmfloor_noq8", "mmfloor_user"):
+                add(group, "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
+    # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
+    for group in ("cuda-linux", "cuda-win"):
+        for profile in ("x4_used512", "x4_used512_mmoff"):
+            add(group, ink_ds, 24, 4, 64, profile)
+    # Gemma-4 on a 23 GB card: the stock plan keeps its MTP drafter by dropping to one slot, so the
+    # projector stays on the GPU.
+    for profile in ("x4_used512", "x4_used512_mmoff"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -554,6 +607,10 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     cdp.prime_cuda_driver = lambda *a, **k: None
     from utils import host_memory as HM
     from core.inference import llama_cpp as L
+
+    if os.environ.get("LAUNCH_PLAN_LOG_LEVEL") == "INFO":
+        _std = logging.getLogger("studio")
+        L.logger.info = lambda msg, *a, **k: _std.info(str(msg) % a if a else str(msg))
     from core.inference import cpu_quota as CQ
     from utils.hardware import nvidia as NV
     from routes import inference as RI
@@ -844,7 +901,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.makedirs(dst, exist_ok = True)
         for name in os.listdir(src):
             if name not in prof["hide"] and not os.path.exists(os.path.join(dst, name)):
-                os.link(os.path.join(src, name), os.path.join(dst, name))
+                if os.path.isdir(os.path.join(src, name)):  # e.g. a dflash/ sidecar folder
+                    shutil.copytree(
+                        os.path.join(src, name), os.path.join(dst, name), copy_function = os.link
+                    )
+                else:
+                    os.link(os.path.join(src, name), os.path.join(dst, name))
         model_path = os.path.join(dst, os.path.basename(model_path))
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("prebuilt"):
@@ -852,7 +914,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         import utils.llama_cpp_freshness as _fresh
         _fresh.read_install_marker = lambda _binary = None: {
             "binary_repo": "unslothai/llama.cpp",
-            "binary_release_tag": "b13171-mix-b01aa90",
+            "binary_release_tag": prof.get("release_tag", "b13171-mix-b01aa90"),
             "backend": "cuda",
             "supported_sms": [75, 80, 86, 89, 90, 100, 120],
         }
@@ -862,6 +924,20 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # Stub llama.cpp#33007 as present: QSA row lists, Turing-to-Ada SMs.
         L._llama_lib_has_qsa_kv_rows = lambda *a, **k: True
         B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89}))
+    if prof.get("bigub_lib"):
+        _bigub_reads = L._lib_reads_env
+        _bigub_names = frozenset(
+            {
+                "LLAMA_QSA_COMPACT_ALLFIT",
+                "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
+                "GGML_CUDA_MOE_REDUCE_INPLACE",
+            }
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _bigub_names or _bigub_reads(
+            d, g, name, *a, **k
+        )
+        L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
+        L._llama_lib_has_banded_pos = lambda *a, **k: True
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -913,7 +989,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     kw = dict(
         native_grant_backed = False,
         chat_template_override = None,
-        extra_args = None,
+        extra_args = (
+            [a.replace("{dir}", os.path.dirname(model_path)) for a in prof["extra_args"]]
+            if prof.get("extra_args")
+            else None
+        ),
         placement = _Placement(),
         n_parallel = npar,
     )

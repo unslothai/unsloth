@@ -2,6 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import { useDialogPortalContainer } from "@/components/ui/dialog";
+import { useDropdownGlow } from "@/components/ui/dropdown-glow";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -11,29 +21,130 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { kvCacheDtypeOptions } from "@/features/model-picker/model-config/per-model-config";
+import { useSavedRunSettings } from "@/features/model-picker/model-config/saved-run-settings";
 import { useLlamaCppBackend } from "@/hooks/use-llama-backend";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { cn } from "@/lib/utils";
 import {
   SPECULATIVE_TYPE_LABELS,
   SPECULATIVE_TYPES,
 } from "@/lib/speculative-modes";
 import {
   PlusSignIcon,
-  SlidersHorizontalIcon,
+  Settings01Icon,
 } from "@hugeicons/core-free-icons";
+import { Autocomplete } from "@base-ui/react/autocomplete";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   type AliasLoadSettings,
   type ModelAlias,
   loadModelAliases,
   saveModelAliases,
 } from "../api/model-aliases";
-import { listOpenAIModels } from "../api/openai-models";
+import {
+  aliasLoadSettingsFromRunSettings,
+  aliasRunSettingsModelId,
+} from "../api/alias-run-settings";
+import { aliasModelSuggestions } from "../api/openai-model-catalog";
+import { type OpenAIModel, listOpenAIModels } from "../api/openai-models";
 import { SettingsSection } from "./settings-section";
 
 const SAVED_SETTING = "saved";
+const ICON_BUTTON =
+  "size-control shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground";
+
+type Suggestion = { id: string; loaded: boolean };
+
+function ModelField({
+  value,
+  suggestions,
+  disabled,
+  onOpen,
+  onChange,
+}: {
+  value: string;
+  suggestions: Suggestion[] | null;
+  disabled: boolean;
+  onOpen: () => void;
+  onChange: (value: string) => void;
+}) {
+  const t = useT();
+  const container = useDialogPortalContainer();
+  const glow = useDropdownGlow();
+  const status =
+    suggestions === null
+      ? t("settings.general.modelAliases.loadingModels")
+      : suggestions.length === 0
+        ? t("settings.general.modelAliases.noModels")
+        : null;
+  return (
+    <Autocomplete.Root
+      items={suggestions ?? []}
+      value={value}
+      onValueChange={onChange}
+      onOpenChange={(open) => open && onOpen()}
+      itemToStringValue={(item: Suggestion) => item.id}
+      openOnInputClick={true}
+      disabled={disabled}
+    >
+      <Autocomplete.Input
+        render={
+          <Input
+            placeholder={t("settings.general.modelAliases.modelPlaceholder")}
+            aria-label={t("settings.general.modelAliases.modelAriaLabel")}
+            className="h-control min-w-0 flex-1"
+          />
+        }
+      />
+      <Autocomplete.Portal container={container ?? undefined}>
+        {/* Shared combobox slots pick up the app's menu radius, glow and glass. */}
+        <Autocomplete.Positioner
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          className="isolate z-[120] modal-pe-live pointer-events-auto"
+        >
+          <Autocomplete.Popup
+            data-slot="combobox-content"
+            data-dropdown-glow={glow}
+            className={cn(
+              status === null && "data-empty:hidden",
+              "pointer-events-auto flex max-h-[min(20rem,var(--available-height))] w-(--anchor-width) max-w-(--available-width) flex-col overflow-hidden bg-popover text-popover-foreground duration-100 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
+            )}
+          >
+            <Autocomplete.Empty className="px-3.5 py-2.5 text-xs text-muted-foreground empty:hidden">
+              {status}
+            </Autocomplete.Empty>
+            <Autocomplete.List
+              data-slot="combobox-list"
+              className="no-scrollbar min-h-0 overflow-y-auto overscroll-contain p-1 data-empty:p-0"
+            >
+              {(item: Suggestion) => (
+                <Autocomplete.Item
+                  key={item.id}
+                  value={item}
+                  data-slot="combobox-item"
+                  className="relative flex min-h-menu-row w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+                >
+                  <span className="min-w-0 flex-1 truncate">{item.id}</span>
+                  {item.loaded ? (
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {t("settings.general.modelAliases.loadedModels")}
+                    </span>
+                  ) : null}
+                </Autocomplete.Item>
+              )}
+            </Autocomplete.List>
+          </Autocomplete.Popup>
+        </Autocomplete.Positioner>
+      </Autocomplete.Portal>
+    </Autocomplete.Root>
+  );
+}
 
 function sameAliases(a: ModelAlias[], b: ModelAlias[]): boolean {
   return (
@@ -65,14 +176,69 @@ function loadSettingsSummary(settings: AliasLoadSettings): string {
     .join(" · ");
 }
 
+function FillFromSavedSettings({
+  model,
+  disabled,
+  onFill,
+}: {
+  model: string;
+  disabled: boolean;
+  onFill: (settings: AliasLoadSettings) => void;
+}) {
+  const t = useT();
+  const sets = useSavedRunSettings(aliasRunSettingsModelId(model));
+  if (!model.trim() || sets.length === 0) {
+    return null;
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild={true}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          className="shrink-0 gap-1.5"
+        >
+          {t("settings.general.modelAliases.fillFromSaved")}
+          <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-48">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+          {t("settings.general.modelAliases.fillFromSavedLabel")}
+        </DropdownMenuLabel>
+        {sets.map((set) => (
+          <DropdownMenuItem
+            key={set.name}
+            onSelect={() => onFill(aliasLoadSettingsFromRunSettings(set.config))}
+          >
+            <span className="truncate">{set.name}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function FieldLabel({ label, hint }: { label: string; hint: string }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      {label}
+      <InfoHint>{hint}</InfoHint>
+    </span>
+  );
+}
+
 function LoadSettingSelect({
   label,
+  hint,
   value,
   options,
   disabled,
   onChange,
 }: {
   label: string;
+  hint: string;
   value: string | undefined;
   options: string[][];
   disabled: boolean;
@@ -80,8 +246,8 @@ function LoadSettingSelect({
 }) {
   const t = useT();
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      {label}
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <FieldLabel label={label} hint={hint} />
       <Select
         value={value ?? SAVED_SETTING}
         disabled={disabled}
@@ -109,11 +275,10 @@ function LoadSettingSelect({
 
 export function ModelAliasesSection() {
   const t = useT();
-  const listId = useId();
   const llamaBackend = useLlamaCppBackend();
   const [saved, setSaved] = useState<ModelAlias[] | null>(null);
   const [draft, setDraft] = useState<ModelAlias[]>([]);
-  const [modelIds, setModelIds] = useState<string[]>([]);
+  const [models, setModels] = useState<OpenAIModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [openRow, setOpenRow] = useState<number | null>(null);
@@ -138,11 +303,10 @@ export function ModelAliasesSection() {
             : t("settings.general.modelAliases.loadError"),
         );
       });
-    // Suggestions only: a failed listing leaves the model field free text.
     void listOpenAIModels()
-      .then((models) => {
+      .then((listed) => {
         if (!cancelled) {
-          setModelIds(models.map((m) => m.id));
+          setModels(listed);
         }
       })
       .catch(() => {});
@@ -151,10 +315,15 @@ export function ModelAliasesSection() {
     };
   }, [t]);
 
+  const refreshModels = () => {
+    void listOpenAIModels()
+      .then(setModels)
+      .catch(() => {});
+  };
+
   const aliasNames = new Set(draft.map((a) => a.name.trim().toLowerCase()));
-  const suggestions = modelIds.filter(
-    (id) => !aliasNames.has(id.toLowerCase()),
-  );
+  const suggestions =
+    models === null ? null : aliasModelSuggestions(models, aliasNames);
   const dirty = saved !== null && !sameAliases(saved, draft);
 
   const update = (index: number, patch: Partial<ModelAlias>) => {
@@ -198,12 +367,7 @@ export function ModelAliasesSection() {
       title={t("settings.general.modelAliases.sectionTitle")}
       description={t("settings.general.modelAliases.description")}
     >
-      <datalist id={listId}>
-        {suggestions.map((id) => (
-          <option key={id} value={id} />
-        ))}
-      </datalist>
-      <div className="flex flex-col gap-2 py-3">
+      <div className="flex flex-col gap-3 pt-3 pb-6">
         {draft.map((row, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: rows have no id until saved
           <div key={index} className="flex flex-col gap-1.5">
@@ -214,20 +378,19 @@ export function ModelAliasesSection() {
                 aria-label={t("settings.general.modelAliases.nameAriaLabel")}
                 disabled={saved === null || isSaving}
                 onChange={(event) => update(index, { name: event.target.value })}
-                className="h-8 w-28 sm:w-40"
+                className="h-control w-32 shrink-0 sm:w-44"
               />
-              <Input
+              <ModelField
                 value={row.model}
-                list={listId}
-                placeholder={t("settings.general.modelAliases.modelPlaceholder")}
-                aria-label={t("settings.general.modelAliases.modelAriaLabel")}
+                suggestions={suggestions}
                 disabled={saved === null || isSaving}
-                onChange={(event) => update(index, { model: event.target.value })}
-                className="h-8 min-w-0 flex-1"
+                onOpen={refreshModels}
+                onChange={(model) => update(index, { model })}
               />
               <Button
                 variant="ghost"
-                size="sm"
+                size="icon"
+                className={ICON_BUTTON}
                 aria-label={t("settings.general.modelAliases.loadSettings")}
                 title={t("settings.general.modelAliases.loadSettings")}
                 aria-expanded={openRow === index}
@@ -235,13 +398,14 @@ export function ModelAliasesSection() {
                 onClick={() => setOpenRow(openRow === index ? null : index)}
               >
                 <HugeiconsIcon
-                  icon={SlidersHorizontalIcon}
-                  className="size-3.5"
+                  icon={Settings01Icon}
+                  className="size-4"
                 />
               </Button>
               <Button
                 variant="ghost"
-                size="sm"
+                size="icon"
+                className={ICON_BUTTON}
                 aria-label={t("settings.general.modelAliases.removeAriaLabel")}
                 disabled={saved === null || isSaving}
                 onClick={() => {
@@ -249,18 +413,21 @@ export function ModelAliasesSection() {
                   setDraft((rows) => rows.filter((_, i) => i !== index));
                 }}
               >
-                <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
+                <HugeiconsIcon icon={TrashIcon} className="size-4" />
               </Button>
             </div>
             {openRow === index ? null : (
-              <span className="px-3 text-xs text-muted-foreground tabular-nums empty:hidden">
+              <span className="px-4 text-xs text-muted-foreground tabular-nums empty:hidden">
                 {loadSettingsSummary(row.load_settings)}
               </span>
             )}
             {openRow === index ? (
-              <div className="grid grid-cols-1 gap-x-3 gap-y-2 rounded-xl bg-muted/50 p-3 text-xs text-muted-foreground sm:grid-cols-3">
-                <label className="flex min-w-0 flex-col gap-1">
-                  {t("settings.general.modelAliases.contextLength")}
+              <div className="grid grid-cols-1 gap-3 rounded-2xl bg-muted/40 p-4 text-xs font-medium text-muted-foreground sm:grid-cols-3">
+                <label className="flex min-w-0 flex-col gap-1.5">
+                  <FieldLabel
+                    label={t("settings.general.modelAliases.contextLength")}
+                    hint={t("settings.general.modelAliases.contextLengthHint")}
+                  />
                   <Input
                     type="number"
                     min={1}
@@ -274,11 +441,12 @@ export function ModelAliasesSection() {
                           : undefined,
                       })
                     }
-                    className="h-8"
+                    className="h-control"
                   />
                 </label>
                 <LoadSettingSelect
                   label={t("settings.general.modelAliases.kvCacheType")}
+                  hint={t("settings.general.modelAliases.kvCacheTypeHint")}
                   value={row.load_settings.kv_cache_dtype}
                   options={[
                     "f16",
@@ -294,6 +462,7 @@ export function ModelAliasesSection() {
                 />
                 <LoadSettingSelect
                   label={t("settings.general.modelAliases.speculativeDecoding")}
+                  hint={t("settings.general.modelAliases.speculativeDecodingHint")}
                   value={row.load_settings.speculative_type}
                   options={SPECULATIVE_TYPES.map((type) => [
                     type,
@@ -304,9 +473,13 @@ export function ModelAliasesSection() {
                     updateLoadSettings(index, { speculative_type })
                   }
                 />
-                <span className="sm:col-span-3">
-                  {t("settings.general.modelAliases.loadSettingsHint")}
-                </span>
+                <div className="flex justify-end empty:hidden sm:col-span-3">
+                  <FillFromSavedSettings
+                    model={row.model}
+                    disabled={saved === null || isSaving}
+                    onFill={(settings) => updateLoadSettings(index, settings)}
+                  />
+                </div>
               </div>
             ) : null}
           </div>
@@ -319,7 +492,11 @@ export function ModelAliasesSection() {
             onClick={() =>
               setDraft((rows) => [
                 ...rows,
-                { name: "", model: "", load_settings: {} },
+                {
+                  name: "",
+                  model: suggestions?.find((s) => s.loaded)?.id ?? "",
+                  load_settings: {},
+                },
               ])
             }
           >

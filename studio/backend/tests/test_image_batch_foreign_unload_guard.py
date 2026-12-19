@@ -508,3 +508,131 @@ def test_managed_leader_keeps_its_progress_while_another_account_rides(multi_acc
             assert leader_resp.status_code == 200 and rider_resp.status_code == 200
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_stop_own_serial_image_waiting_for_another_account(
+    multi_account_studio, monkeypatch, enabled
+):
+    app, backend, hold_slot, slot_release, _, _, calls, saved = multi_account_studio
+    monkeypatch.setenv("UNSLOTH_IMAGE_SERIAL_STOP", "1" if enabled else "0")
+    # The fixture normally forces coalescing. Use the standard resident Z-Image policy.
+    monkeypatch.delattr(backend, "request_batching")
+    assert backend.request_batching()["mode"] == "serial"
+
+    def waiting():
+        with backend._generation_cancel_lock:
+            return set(backend._queued_cancel_owners.values())
+
+    async def scenario():
+        path = "/api/inference/images/generate"
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+            done = hold_slot()
+            tasks = []
+            try:
+                for who in ("alice", "bob"):
+                    tasks.append(
+                        asyncio.create_task(
+                            client.post(path, json = _create(who), headers = {"x-test-account": who})
+                        )
+                    )
+                await _until(lambda: waiting() == {ALICE_ACCT.account_id, BOB_ACCT.account_id})
+                answer = await client.post(path + "/cancel", headers = {"x-test-account": "bob"})
+                assert answer.json() == {"cancelled": enabled}
+                if enabled:
+                    await _until(tasks[1].done)
+                    assert waiting() == {ALICE_ACCT.account_id}
+                assert not done.is_set() and not backend.generation_holder().is_set()
+                assert not tasks[0].done()
+            finally:
+                slot_release.set()
+                alice, bob = await asyncio.gather(*tasks)
+            assert alice.status_code == 200
+            assert bob.status_code == (409 if enabled else 200)
+            assert sorted(c["prompt"] for c in calls) == (
+                ["alice"] if enabled else ["alice", "bob"]
+            )
+            assert len(saved) == (1 if enabled else 2)
+            retry = await client.post(
+                path, json = _create("retry"), headers = {"x-test-account": "bob"}
+            )
+            assert retry.status_code == 200
+            assert calls[-1]["prompt"] == "retry"
+
+    asyncio.run(scenario())
+
+
+def test_stop_serial_image_waiting_stops_every_own_request_and_no_other_account(
+    multi_account_studio, monkeypatch
+):
+    import routes.inference as inference
+
+    app, backend, hold_slot, slot_release, _, _, calls, saved = multi_account_studio
+    monkeypatch.delattr(backend, "request_batching")
+
+    def waiting():
+        with backend._generation_cancel_lock:
+            return sorted(backend._queued_cancel_owners.values())
+
+    async def scenario():
+        path = "/api/inference/images/generate"
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+            hold_slot()
+            tasks = []
+            try:
+                # Bob has two tabs waiting, Alice one; Bob's Stop must not reach Alice.
+                for who, prompt in (("bob", "bob1"), ("alice", "alice"), ("bob", "bob2")):
+                    tasks.append(
+                        asyncio.create_task(
+                            client.post(path, json = _create(prompt), headers = {"x-test-account": who})
+                        )
+                    )
+                    await _until(lambda n = len(tasks): len(waiting()) == n)
+                answer = await client.post(path + "/cancel", headers = {"x-test-account": "bob"})
+                assert answer.json() == {"cancelled": True}
+                await _until(lambda: tasks[0].done() and tasks[2].done())
+                assert waiting() == [ALICE_ACCT.account_id]
+                assert not tasks[1].done()
+                assert [owner for owner, _ in getattr(inference, "_serial_image_stops", [])] == [
+                    ALICE_ACCT.account_id
+                ]
+            finally:
+                slot_release.set()
+                bob1, alice, bob2 = await asyncio.gather(*tasks)
+            assert (bob1.status_code, alice.status_code, bob2.status_code) == (409, 200, 409)
+            assert [c["prompt"] for c in calls] == ["alice"]
+            assert [record["account"] for record in saved] == [ALICE_ACCT.account_id]
+            assert inference._serial_image_stops == []
+
+    asyncio.run(scenario())
+
+
+def test_serial_image_ticket_deregisters_when_the_request_is_abandoned(
+    multi_account_studio, monkeypatch
+):
+    import routes.inference as inference
+
+    app, backend, hold_slot, slot_release, _, _, calls, saved = multi_account_studio
+    monkeypatch.delattr(backend, "request_batching")
+
+    async def scenario():
+        path = "/api/inference/images/generate"
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+            hold_slot()
+            task = asyncio.create_task(
+                client.post(path, json = _create("bob"), headers = {"x-test-account": "bob"})
+            )
+            try:
+                await _until(lambda: len(inference._serial_image_stops) == 1)
+                # A client disconnect cancels the request coroutine while its worker still waits.
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert inference._serial_image_stops == []
+            finally:
+                slot_release.set()
+
+    asyncio.run(scenario())

@@ -4226,6 +4226,7 @@ import base64
 import zlib
 
 from utils.current_date_prompt_settings import (
+    CURRENT_DATE_PROMPT_LINE_RE,
     CURRENT_DATE_PROMPT_PREFIX,
     PROBE_RENDER_KEYS,
     PROBE_TOOLS,
@@ -11299,7 +11300,7 @@ def _names_a_non_mcp_tool(message) -> bool:
 
 
 # Mirrors NON_VISION_PROVIDER_TYPES in frontend external-providers.ts: the registry marks these vision-capable, but their chat endpoint is text-only.
-_TEXT_ONLY_PROVIDER_TYPES = frozenset({"cohere", "deepseek", "mistral"})
+_TEXT_ONLY_PROVIDER_TYPES = frozenset({"cohere", "mistral"})
 
 
 # Mixed catalogs require model-level vision capability; family flags do not
@@ -11371,6 +11372,14 @@ def _external_takes_mcp_images(
         # something that may not take one, and the failure lands mid-run.
         return False
     return True
+
+
+def _external_reads_caller_images(supports_vision: bool, model, info) -> bool:
+    """The provider flag, unless the registry names this model text-only (deepseek-v4-pro)."""
+    capability = ((info or {}).get("model_capabilities") or {}).get(model) if model else None
+    return supports_vision and not (
+        isinstance(capability, dict) and capability.get("vision") is False
+    )
 
 
 def _messages_mention_mcp_images(messages) -> bool:
@@ -34901,8 +34910,8 @@ async def _proxy_to_external_provider(
     _external_promoted_parts: list = []
     chat_messages = await _build_external_messages_async(
         payload.messages,
-        # Provider-wide flag for caller images; model-level answer gates MCP promotion only.
-        _supports_vision,
+        # Model-level answer gates MCP promotion; caller images drop only for a registry text-only model.
+        _external_reads_caller_images(_supports_vision, model, _pinfo),
         provider_type = provider_type,
         base_url = base_url,
         api_type = api_type,
@@ -38821,7 +38830,7 @@ async def produce_openai_chat_completions(
         # The loop's image cap counts the whole conversation, so seed it with replayed parts.
         _gguf_replayed_image_parts: list = []
         _reject_unresumable_thought(payload, llama_backend, _reject)
-        gguf_messages, _ = await _openai_messages_for_gguf_chat_async(
+        gguf_messages, _gguf_has_image = await _openai_messages_for_gguf_chat_async(
             payload,
             llama_backend.is_vision,
             _gguf_replayed_image_parts,
@@ -40074,6 +40083,36 @@ async def produce_openai_chat_completions(
 
         # ── Standard GGUF path (no tools) ─────────────────────
 
+        # Qwen4 can emit a second thinking block as answer text after a date-only system turn.
+        # Patch before admission counts the prompt; never strip literal tags from model output.
+        _image_prefix = None
+        if (
+            _gguf_has_image
+            and not _user_system_prompt
+            and system_prompt
+            and CURRENT_DATE_PROMPT_LINE_RE.fullmatch(system_prompt)
+            and ("enable_thinking", False) in _date_controls
+            and ("reasoning_effort", "off") in _date_controls
+            and gguf_messages[-1]["role"] == "user"
+            and getattr(llama_backend, "_architecture", None)
+            and not llama_backend.chat_template_override
+            and llama_backend._is_qwen4_model(llama_backend.gguf_path)
+        ):
+            from core.inference.qwen4_vision import apply_image_instruction, remember_image_answer
+
+            # Fixed seeds disable llama-server's prompt cache. Keep those requests stateless.
+            _scope = None
+            _pid = getattr(getattr(llama_backend, "_process", None), "pid", None)
+            if _pid and (payload.seed is None or (payload.seed & 0xFFFFFFFF) == 0xFFFFFFFF):
+                _scope = (current_account_id(), payload.thread_id, _pid, llama_backend.gguf_path)
+            _image_prefix = await asyncio.to_thread(
+                apply_image_instruction,
+                gguf_messages,
+                _local_chat_template(image = True),
+                _date_controls,
+                _scope,
+            )
+
         def gguf_generate(choice_index: int = 0):
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
@@ -40246,6 +40285,9 @@ async def produce_openai_chat_completions(
                     if final_visible:
                         api_monitor.append_reply(monitor_id, final_visible)
                         yield _gguf_chat_delta_line(ChoiceDelta(content = final_visible))
+
+                    if _image_prefix and _stream_finish == "stop" and not cancel_event.is_set():
+                        remember_image_answer(_image_prefix, prev_text)
 
                     # Final chunk
                     final_chunk = ChatCompletionChunk(
@@ -40621,6 +40663,12 @@ async def produce_openai_chat_completions(
                             parse_think_markers = _gguf_parse_think,
                             think_provenance = {**_gguf_think_prov, **_choice_mark},
                         )
+                        if (
+                            _image_prefix
+                            and completion_finish == "stop"
+                            and not cancel_event.is_set()
+                        ):
+                            remember_image_answer(_image_prefix, visible_text)
                         message_kwargs = {"content": visible_text}
                         if reasoning_text:
                             message_kwargs["reasoning_content"] = reasoning_text
@@ -58696,6 +58744,32 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+# Direct Images-page runs waiting for another account's slot, outside any batch.
+_serial_image_stops: list[tuple[str, Any]] = []
+
+
+@contextmanager
+def _serial_image_ticket():
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.generation_ticket import (
+        GenerationTicket,
+        TicketStopEvent,
+        generation_ticket,
+    )
+
+    ticket = GenerationTicket()
+    stopped = TicketStopEvent(ticket)
+    entry = (current_account_id(), stopped)
+    _serial_image_stops.append(entry)
+    try:
+        with generation_ticket(ticket):
+            yield
+        if stopped.is_set():
+            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+    finally:
+        _serial_image_stops.remove(entry)
+
+
 async def _generate_diffusion_image_run(
     request: DiffusionGenerateRequest,
     captured: Optional[list] = None,
@@ -58917,7 +58991,16 @@ async def _generate_diffusion_image_run(
                         },
                     )
                 if result is None:
-                    result = await _image_generate_in_thread(backend.generate, **generate_kwargs)
+                    # Queue jobs, grids and chat have their own tickets. Only direct page runs set coalesce.
+                    track = (
+                        coalesce
+                        and os.environ.get("UNSLOTH_IMAGE_SERIAL_STOP", "1") != "0"
+                        and account_access.tracked_generation_account() is not None
+                    )
+                    with _serial_image_ticket() if track else nullcontext():
+                        result = await _image_generate_in_thread(
+                            backend.generate, **generate_kwargs
+                        )
             break
         except ImageActivationShortfallError as exc:
             # Tagged so the Images page can offer "Generate anyway".
@@ -60260,6 +60343,11 @@ async def cancel_diffusion_generation(
     grids = _stop_batched_image_work() or grids
     if account_access.generation_is_foreign("diffusion"):
         if not account_access.generation_is_mine("diffusion"):
+            # Stop only this account's waiting page requests.
+            for owner, stopped in _serial_image_stops:
+                if owner == current_account_id():
+                    stopped.set()
+                    grids = True
             return {"cancelled": grids}
         # Another account renders beside this one (image card replicas): stop only this account's render.
         from core.inference.diffusion_engine_router import get_active_diffusion_engine

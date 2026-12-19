@@ -189,13 +189,18 @@ def h3_process_held_host_bytes() -> int:
     return (fields["RssAnon"] + fields["RssShmem"]) * 1024
 
 
+# "0" restores the uncredited cgroup headroom.
+H3_HOST_GUARD_CREDIT_MAPPED_ENV = "UNSLOTH_H3_HOST_GUARD_CREDIT_MAPPED"
+
+
 def h3_host_capacity_bytes() -> int:
-    """Usable host RAM plus memory this process and render hold, capped at the cgroup limit."""
+    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading."""
     import psutil
     from utils import host_memory
 
     available = int(psutil.virtual_memory().available)
-    budgets = host_memory.cgroup_memory_budgets()
+    credit = str(os.environ.get(H3_HOST_GUARD_CREDIT_MAPPED_ENV, "1")).strip() != "0"
+    budgets = host_memory.cgroup_memory_budgets(credit_mapped = credit)
     headroom_mib = host_memory.cgroup_headroom_mib(budgets)
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) << 20)
@@ -838,7 +843,18 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
         src.push(frame)
         source = sink.pull()
     rgb = source.to_ndarray(format = "gbrpf32le", **color)[: frame.height, : frame.width]
-    return Image.fromarray(h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3]), "RGB")
+    pixels = h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3])
+    # swscale 8 (PyAV 15.1) tints gray -> gbrpf32le green; a monochrome frame has no chroma.
+    if (
+        name.startswith(("gray", "ya"))
+        and os.environ.get("UNSLOTH_H3_REF_VIDEO_GRAY", "1") != "0"
+        and (
+            not np.array_equal(pixels[..., 0], pixels[..., 1])
+            or not np.array_equal(pixels[..., 0], pixels[..., 2])
+        )
+    ):
+        return frame.to_image()
+    return Image.fromarray(pixels, "RGB")
 
 
 def h3_rotation_quarter_turns(rotation: Any) -> int:

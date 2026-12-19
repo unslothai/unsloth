@@ -30,13 +30,40 @@ _UNRESOLVED_PYTHON_MARKER = "No virtual environment or system Python installatio
 _MLX_MIN_VERSIONS = {"mlx": "0.22.0", "mlx-lm": "0.31.2", "mlx-vlm": "0.4.4"}
 _MLX_PACKAGE_NAMES = tuple(_MLX_MIN_VERSIONS)
 _MLX_RUNTIME_IMPORTS = ("mlx.core", "mlx_lm", "mlx_lm.sample_utils", "mlx_vlm")
-# What the self-heal INSTALLS; keep in sync with unsloth-zoo's darwin deps. mlx pinned: it breaks in patch releases (unslothai/unsloth#9466), and 0.32.2's GQA-8 decode read row 0's KV for every batch row (mlx#4431). mlx-vlm is a range (the transformers override decides how high it resolves); mlx-lm too: 0.32 needs Python 3.11.
+# What the self-heal INSTALLS; keep in sync with unsloth-zoo's darwin deps. mlx pinned: it breaks in patch releases (unslothai/unsloth#9466), and 0.32.2's GQA-8 decode read row 0's KV for every batch row (mlx#4431). mlx-vlm is a range (the transformers override decides how high it resolves); mlx-lm too: 0.32 needs Python 3.11. mlx 0.33.0 has wheels only for Python 3.11+ on macOS 15+; elsewhere _MLX_FALLBACK_SPEC, as unsloth-zoo pins.
 _MLX_INSTALL_SPECS = {
-    "mlx": "==0.32.5",
+    "mlx": "==0.33.0",
     "mlx-lm": ">=0.31.3,<=0.32.2",
     "mlx-vlm": ">=0.6.4,<=0.8.5",
 }
-MLX_PACKAGES = tuple(f"{name}{spec}" for name, spec in _MLX_INSTALL_SPECS.items())
+_MLX_FALLBACK_SPEC = "==0.32.5"
+
+
+def _mlx_spec() -> str:
+    try:
+        major = int(platform.mac_ver()[0].split(".", 1)[0])
+    except ValueError:
+        major = 0
+    return (
+        _MLX_INSTALL_SPECS["mlx"]
+        if sys.version_info >= (3, 11) and major >= 15
+        else _MLX_FALLBACK_SPEC
+    )
+
+
+MLX_PACKAGES = tuple(
+    f"{name}{_mlx_spec() if name == 'mlx' else spec}" for name, spec in _MLX_INSTALL_SPECS.items()
+)
+
+
+_APPLE_SILICON_MARKERS = {"extra": "mlx", "sys_platform": "darwin", "platform_machine": "arm64"}
+
+
+def _marker_applies(requirement) -> bool:
+    try:
+        return requirement.marker is None or requirement.marker.evaluate(_APPLE_SILICON_MARKERS)
+    except Exception:  # noqa: BLE001 - a marker this packaging cannot evaluate
+        return False
 
 
 def _zoo_declared_specifier(package: str) -> str:
@@ -61,7 +88,12 @@ def _zoo_declared_specifier(package: str) -> str:
             requirement = Requirement(raw)
         except Exception:
             continue
-        if canonicalize_name(requirement.name) == wanted and str(requirement.specifier):
+        if (
+            canonicalize_name(requirement.name) == wanted
+            and str(requirement.specifier)
+            # zoo pins one mlx per Python / macOS range; take the one that applies here.
+            and _marker_applies(requirement)
+        ):
             return str(requirement.specifier)
     return ""
 
@@ -99,7 +131,7 @@ def _install_packages() -> tuple[str, ...]:
     for name, spec in _MLX_INSTALL_SPECS.items():
         declared = _zoo_declared_specifier(name)
         if name == "mlx":
-            packages.append(f"{name}{declared if _follows_zoo_mlx_pin(declared) else spec}")
+            packages.append(f"{name}{declared if _follows_zoo_mlx_pin(declared) else _mlx_spec()}")
         else:
             packages.append(f"{name}{spec},{declared}" if declared else f"{name}{spec}")
     return tuple(packages)

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The halo is applied only with an image: without one it matches the page and draws rings.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -13,18 +11,38 @@ import { readSrc } from "./helpers/kit.ts";
 
 const CSS = readSrc("index.css");
 
-test("the greeting halo is drawn only where the wallpaper is an image", () => {
-  const halos: postcss.Rule[] = [];
+function greetingRules(): postcss.Rule[] {
+  const rules: postcss.Rule[] = [];
   postcss.parse(CSS).walkRules((rule) => {
-    if (rule.selector.includes(".unsloth-welcome-greeting::before")) halos.push(rule);
+    if (rule.selector.includes(".unsloth-welcome-greeting")) rules.push(rule);
   });
-  assert.equal(halos.length, 1, "one halo rule");
-  const [halo] = halos;
-  for (const selector of halo.selectors) {
-    assert.match(selector, /\[data-wallpaper-image\]/, `image hosts only: ${selector}`);
-    assert.doesNotMatch(selector, /:has\(/, "a host flag, not a :has() re-checked on every mutation");
+  return rules;
+}
+
+test("the greeting has no halo box behind it", () => {
+  for (const rule of greetingRules()) {
+    assert.doesNotMatch(rule.selector, /::?(before|after)/, `no pseudo-element halo: ${rule.selector}`);
+    assert.doesNotMatch(rule.toString(), /radial-gradient/, `no gradient halo: ${rule.selector}`);
   }
-  assert.match(halo.toString(), /radial-gradient\(ellipse, color-mix\(in srgb, var\(--background\)/);
+});
+
+test("the greeting shadows are drawn only where the wallpaper is an image", () => {
+  const shadows = greetingRules().filter((rule) => /text-shadow|filter:\s*drop-shadow/.test(rule.toString()));
+  const decls = shadows.map((rule) => {
+    for (const selector of rule.selectors) {
+      assert.match(selector, /\[data-wallpaper-image\]/, `image hosts only: ${selector}`);
+      assert.doesNotMatch(selector, /:has\(/, "a host flag, not a :has() re-checked on every mutation");
+    }
+    return rule.nodes.filter((n): n is postcss.Declaration => n.type === "decl").map((d) => `${d.prop}: ${d.value}`);
+  });
+  assert.deepEqual(decls.flat().sort(), [
+    "filter: drop-shadow(0 1px 8px var(--background))",
+    "text-shadow: 0 1px 8px var(--background)",
+  ]);
+  assert.ok(
+    shadows.some((rule) => rule.selectors.every((s) => s.endsWith(".unsloth-welcome-greeting img"))),
+    "greeting images and icons get the drop-shadow",
+  );
 });
 
 test("the header contrast fade skips the plain Glass backdrop", () => {

@@ -34,7 +34,7 @@ import {
 } from "@/features/chat";
 import { isTauri } from "@/lib/api-base";
 import { ConnectorError, ConnectorLogo, ConnectorSearch } from "./connector-layout";
-import { PlusSignIcon, Refresh01Icon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,
@@ -147,6 +147,9 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
 }) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
+  const [manual, setManual] = useState(false);
+  const required = needsClient || Boolean(item.needs_secret);
+  const showClient = item.auth === "oauth" && (required || manual);
   const [id, setId] = useState(item.client_id ?? "");
   const [secret, setSecret] = useState("");
   return (
@@ -176,9 +179,21 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           </span>
         )}
       </div>
+      {item.auth === "oauth" && !required && (
+        <Button
+          type="button" size="icon-sm" variant="ghost" disabled={adding}
+          className="text-muted-foreground" aria-expanded={manual}
+          aria-label={`${t("settings.connectors.manualClient")} · ${item.name}`}
+          title={t("settings.connectors.manualClient")}
+          onClick={() => setManual((open) => !open)}
+        >
+          <HugeiconsIcon icon={Settings01Icon} />
+        </Button>
+      )}
       <Button type="submit" size="sm" variant="outline" className="h-8 px-3 text-xs" disabled={adding}>
         {adding && <Spinner className="size-3.5" />}
-        {item.replacement ? "Replace token" : t("settings.connectors.connect")}
+        {item.replacement ? "Replace token" : item.auth === "oauth"
+          ? t("settings.connectors.signIn") : t("settings.connectors.connect")}
       </Button>
       {item.replacement && (
         <AlertDialog open={confirming} onOpenChange={setConfirming}>
@@ -197,12 +212,11 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           </AlertDialogContent>
         </AlertDialog>
       )}
-      {item.auth === "oauth" && (
-        <details className="w-full text-xs" open={needsClient || undefined}>
-          <summary className="cursor-pointer">OAuth client settings</summary>
-          <p className="my-2">
-            {needsClient && "Create an OAuth app or use an existing client. "}
-            Register this callback with the provider before connecting.
+      {showClient && (
+        <div className="w-full text-xs">
+          <p className="mb-2">
+            {required ? "Create an OAuth app or use an existing client. " : ""}
+            {t("settings.connectors.redirect")}
             <code className="block select-all break-all" data-connector-callback>{connectorCallbackUrl()}</code>
           </p>
           <div className="flex flex-wrap gap-2">
@@ -212,7 +226,7 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
               placeholder={t("settings.connectors.secret")} required={item.needs_secret}
               value={secret} onChange={(event) => setSecret(event.target.value)} />
           </div>
-        </details>
+        </div>
       )}
     </form>
   );
@@ -254,6 +268,30 @@ export function ConnectorsPage() {
     };
   }, []);
 
+  const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
+    if (!mounted.current) return;
+    if (probe) probeCache.set(serverId, probe);
+    else probeCache.delete(serverId);
+    setProbes((current) => {
+      const next = { ...current };
+      if (probe) next[serverId] = probe;
+      else delete next[serverId];
+      return next;
+    });
+  }, []);
+
+  const resetConnection = useCallback((serverId: string) => {
+    clearCheck(serverId);
+    clearListing(serverId);
+    recordProbe(serverId, null);
+    setTools((current) => {
+      const next = { ...current };
+      delete next[serverId];
+      return next;
+    });
+  }, [clearCheck, clearListing, recordProbe]);
+
+  const previousRefusals = useRef(new Map<string, string>());
   const revision = useRef(0);
   const reload = useCallback(async (minimumMutationEpoch?: number) => {
     const currentRevision = ++revision.current;
@@ -267,6 +305,16 @@ export function ConnectorsPage() {
         listConnectorAuth().catch(() => null),
       ]);
       if (!mounted.current || revision.current !== currentRevision) return rows;
+      const refusals = new Map<string, string>();
+      for (const row of rows) {
+        if (!row.probe_error) continue;
+        refusals.set(row.id, row.probe_error);
+        // A focus reload can repeat the refusal that the user is already retrying.
+        if (previousRefusals.current.get(row.id) === row.probe_error) continue;
+        resetConnection(row.id);
+        autoChecked.current.delete(row.id);
+      }
+      previousRefusals.current = refusals;
       setServers(rows);
       setAuthState(states?.states ?? {});
       setAccounts(states?.accounts ?? {});
@@ -277,7 +325,7 @@ export function ConnectorsPage() {
       setLoaded(true);
       toast.error(t("settings.tabs.connectors"), { description: errorText(error) });
     }
-  }, [t]);
+  }, [resetConnection, t]);
 
   const loadCatalog = useCallback(() => {
     setCatalogLoading(true);
@@ -372,29 +420,6 @@ export function ConnectorsPage() {
     };
   }, [hasOAuth]);
 
-  const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
-    if (!mounted.current) return;
-    if (probe) probeCache.set(serverId, probe);
-    else probeCache.delete(serverId);
-    setProbes((current) => {
-      const next = { ...current };
-      if (probe) next[serverId] = probe;
-      else delete next[serverId];
-      return next;
-    });
-  }, []);
-
-  const resetConnection = useCallback((serverId: string) => {
-    clearCheck(serverId);
-    clearListing(serverId);
-    recordProbe(serverId, null);
-    setTools((current) => {
-      const next = { ...current };
-      delete next[serverId];
-      return next;
-    });
-  }, [clearCheck, clearListing, recordProbe]);
-
   const loadTools = useCallback(async (serverId: string) => {
     const currentRequest = beginListing(serverId);
     try {
@@ -451,7 +476,7 @@ export function ConnectorsPage() {
         } else {
           recordProbe(server.id, probe);
           if (result.ok) void loadTools(server.id);
-          if (!quiet) void reload();
+          if (!quiet || server.probe_error || result.access_refused) void reload();
         }
         if (!quiet && !result.ok) {
           toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, {
@@ -528,7 +553,7 @@ export function ConnectorsPage() {
   useEffect(() => {
     if (!loaded) return;
     for (const server of listed) {
-      if (!canAutoCheck(server, authState) || autoChecked.current.has(server.id) || probes[server.id]) continue;
+      if (server.probe_error || !canAutoCheck(server, authState) || autoChecked.current.has(server.id) || probes[server.id]) continue;
       autoChecked.current.add(server.id);
       void check(server, { quiet: true });
     }
@@ -739,9 +764,9 @@ export function ConnectorsPage() {
         const narrowing = edits.slackPermissions && editing.slack_permissions?.some(
           (permission) => !edits.slackPermissions?.includes(permission),
         );
-        if (editing.use_oauth && !narrowing) {
+        if (!narrowing) {
           beginSignIn(editing.id, detail, { connectorId: entry?.id ?? "custom", edits: {
-            display_name: edits.displayName, url: edits.url,
+            display_name: edits.displayName, url: edits.url, use_oauth: edits.useOauth,
             oauth_client_id: edits.oauthClientId, oauth_client_secret: edits.oauthClientSecret,
             slack_permissions: edits.slackPermissions,
           } });

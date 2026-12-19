@@ -158,7 +158,7 @@ def test_base_rewriting_init_on_offloaded_layer_refuses():
 
 @pytest.mark.parametrize("path", ["llama.py", "vision.py"])
 def test_get_peft_model_wraps_peft_in_the_context(path):
-    tree = ast.parse((MODELS / path).read_text())
+    tree = ast.parse((MODELS / path).read_text(encoding = "utf-8"))
     found = False
     for node in ast.walk(tree):
         if not isinstance(node, ast.With):

@@ -609,6 +609,7 @@ def _new_cudagraph_state():
         "auto": _new_auto_state(),
         "kept": weakref.WeakSet(),
         "gc_kinds": weakref.WeakSet(),
+        "shared_kv_writes": 0,
     }
 
 
@@ -794,6 +795,27 @@ def _padded_to_packed(inputs, ids, mask):
     return out
 
 
+_PACKED_FLASH_DEVICE = {}
+
+
+def _packed_rows_graphable_here():
+    """False where static packed graphs (aten flash varlen, NVIDIA sm80+ only) never run: bucketing only adds pad tokens."""
+    try:
+        if not torch.cuda.is_available():
+            return True
+        if is_rocm_torch(torch):
+            return False
+        index = torch.cuda.current_device()
+        if index not in _PACKED_FLASH_DEVICE:
+            _PACKED_FLASH_DEVICE[index] = (
+                torch.cuda.get_device_capability(index)[0] >= 8
+                and getattr(torch.backends.cuda, "is_flash_attention_available", lambda: True)()
+            )
+        return _PACKED_FLASH_DEVICE[index]
+    except Exception:
+        return True
+
+
 def _router_aux_loss_on(model, inputs):
     """The MoE router auxiliary loss runs on this batch (output_router_logits per call or on the config)."""
     if inputs.get("output_router_logits"):
@@ -861,6 +883,9 @@ def bucket_training_inputs(
             and isinstance(inputs.get("position_ids"), torch.Tensor)
             and inputs.get("cu_seqlens") is None
         )
+        if packed and not _packed_rows_graphable_here():
+            BUCKET_STATS["kept"] += 1
+            return inputs
         if packed and _router_aux_loss_on(model, inputs):
             # The load balancing loss counts every token of packed_seq_lengths: a pad document would join it.
             BUCKET_STATS["kept"] += 1
@@ -1369,6 +1394,50 @@ def _grad_side_inputs(args, kwargs):
     return False
 
 
+_SHARED_KV_KWARG = "shared_kv_states"
+
+
+def _shared_kv_entries(shared):
+    if not isinstance(shared, Mapping) and not (
+        hasattr(shared, "items") and hasattr(shared, "update")
+    ):
+        return None
+    entries = []
+    try:
+        items = list(shared.items())
+    except Exception:
+        return None
+    for key, value in items:
+        if key == _SHARED_KV_LEAVES_KEY:
+            continue  # unsloth_zoo's reentrant-checkpoint leaves, not K/V
+        values = value if isinstance(value, (tuple, list)) else (value,)
+        if not all(v is None or isinstance(v, torch.Tensor) for v in values):
+            return None
+        entries.append((key, value))
+    return entries
+
+
+def _shared_kv_before(kwargs):
+    shared = kwargs.get(_SHARED_KV_KWARG)
+    entries = _shared_kv_entries(shared) if shared is not None else None
+    return None if entries is None else (shared, dict(entries))
+
+
+def _shared_kv_out_of_pool(before):
+    """Copy out K/V a graphed call stored in graph pool memory; under checkpointing the next generation frees it."""
+    if before is None:
+        return
+    shared, seen = before
+    wrote = False
+    for key, value in _shared_kv_entries(shared) or ():
+        if key in seen and seen[key] is value:
+            continue
+        shared[key] = _clone_outputs(value)
+        wrote = True
+    if wrote:
+        _CUDAGRAPH_STATE["shared_kv_writes"] = _CUDAGRAPH_STATE.get("shared_kv_writes", 0) + 1
+
+
 # Bumped on every module / parameter registration (PEFT add_adapter), so cached block parameter
 # lists are rebuilt; None until the global hooks are installed, False if this torch has none.
 _PARAMS_GEN = [None]
@@ -1709,7 +1778,7 @@ _MOE_GRAPHS_4BIT = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT", "1").stri
 _MOE_GRAPHS_MIN_TORCH = "2.13"
 _MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
 # NF4 experts: measured exact and faster (or equal, where auto mode declines) on these.
-_MOE_4BIT_PROVEN_CAPS = ((8, 9), (12, 0))
+_MOE_4BIT_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
@@ -2047,6 +2116,9 @@ _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
 _AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
+# DeepSpeed ZeRO-0/1/2 engines built by accelerate take part like DDP (gradients reduce in hooks after each
+# block's backward, outside any capture); ZeRO-3, offload, model / sequence / pipeline parallel stay off.
+_AUTO_DEEPSPEED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DEEPSPEED", "1").strip() != "0"
 _DISABLE_DYNAMO = (
     getattr(getattr(torch, "compiler", None), "disable", None) or torch._dynamo.disable
 )
@@ -2599,8 +2671,8 @@ def _auto_ddp_call_reason(session, layer):
         if session["owned"].get(layer, False):
             return _auto_ddp_admit(session, layer)
         return _NOT_OURS
-    fsdp2 = session.get("kind") == "FSDP2"
-    if not (session["active"] if fsdp2 else _DDP._get_active_ddp_module() is owner):
+    hooked = session.get("kind") in ("FSDP2", "DeepSpeed")
+    if not (session["active"] if hooked else _DDP._get_active_ddp_module() is owner):
         session["owned"][layer] = False
         return _NOT_OURS
     if layer not in session["members"]:
@@ -2650,6 +2722,20 @@ def _auto_distributed_reason(layer):
     return session["why"]
 
 
+_NONREENTRANT_WHY = "non-reentrant checkpointing"
+_KEEP_PLAN_WAIT_PASSES = 4
+
+
+def _keep_plan_pending(auto, layer, outside):
+    """Non-reentrant checkpointing checkpoints every layer until the keep planner runs; wait for it."""
+    pending = getattr(sys.modules.get("unsloth.models._utils"), "checkpoint_skip_pending", None)
+    if pending is None or not pending():
+        return False
+    if not outside and auto["first"] is not None and auto["first"]() is layer:
+        auto["plan_waits"] = auto.get("plan_waits", 0) + 1
+    return auto.get("plan_waits", 0) <= _KEEP_PLAN_WAIT_PASSES
+
+
 def _auto_call_reason(layer, hidden_states, args, kwargs):
     """Why this probed call rules graphs out (None: it does not)."""
     if _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
@@ -2657,7 +2743,7 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
     if _grad_side_inputs(args, kwargs):
         return "a side input takes a gradient"
     if _in_nonreentrant_checkpoint():
-        return "non-reentrant checkpointing"
+        return _NONREENTRANT_WHY
     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
         return "some layers keep activations, others recompute them"
     why = _moe_graphs_static_reason(layer)
@@ -2700,7 +2786,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
             ):
                 _auto_ddp_veto(auto, "batch shape changed at the DDP switch")
                 return "plain"
-        elif (_AUTO_DDP or _AUTO_FSDP2) and _auto_world() > 1:
+        elif (_AUTO_DDP or _AUTO_FSDP2 or _AUTO_DEEPSPEED) and _auto_world() > 1:
             # Graphs went on in one process, then a process group came up without a DDP model.
             _auto_ddp_veto(auto, "distributed, not DDP")
             return "plain"
@@ -2730,6 +2816,10 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     if why is None and _auto_block_device(hidden_states) != auto["device"]:
         # A device_map split: timing and free memory are only read on one device.
         why = "blocks on several devices"
+    if why == _NONREENTRANT_WHY and _keep_plan_pending(auto, layer, outside):
+        return (
+            "plain"  # no auto-off: the run path refuses this call too; kept layers may graph later
+        )
     if why is not None:
         _auto_off(auto, why)
         return "plain"
@@ -2863,6 +2953,177 @@ def _install_ddp_enrollment():
 
 
 _install_ddp_enrollment()
+
+
+def _auto_deepspeed_local_reason(engine):
+    """Why this DeepSpeed engine never takes part (None: it may); the same answer on every rank."""
+    if _CUDAGRAPH_MODE != "auto":
+        return "UNSLOTH_BLOCK_CUDAGRAPHS is not auto"
+    if not _enabled():
+        return "block compilation disabled"
+    module = engine.module
+    if not any(getattr(getattr(m, "forward", None), _MARK, False) for m in module.modules()):
+        return "no compiled blocks in the DeepSpeed model"
+    param = next(module.parameters(), None)
+    if param is None or not _auto_is_cuda(param):
+        return "not a CUDA device"
+    why = _auto_platform_reason()
+    if why is not None:
+        return why
+    # Measured: ZeRO-1 / ZeRO-2 (overlap_comm) LoRA. ZeRO-3 gathers weights inside the block.
+    if int(engine.zero_optimization_stage()) not in (0, 1, 2):
+        return "DeepSpeed ZeRO-3"
+    offload = getattr(engine, "zero_offload_optimizer", lambda: None)()
+    if (
+        offload is not None
+        and str(getattr(offload, "device", "none")).split(".")[-1].lower() != "none"
+    ):
+        return "DeepSpeed optimizer offload"
+    if type(engine).__name__ == "PipelineEngine" or getattr(engine, "pipeline_parallelism", False):
+        return "pipeline parallel"
+    if int(getattr(engine, "mp_world_size", 1) or 1) > 1:
+        return "DeepSpeed model parallel"
+    if int(getattr(engine, "sequence_parallel_size", 1) or 1) > 1:
+        return "DeepSpeed sequence parallel"
+    if getattr(engine, "_is_compiled", False) or _compiled_module(module):
+        return "torch.compile of the DeepSpeed engine"
+    if _has_dtensor(module.parameters()):
+        return "DTensor weights (tensor parallel)"
+    return None
+
+
+def _auto_deepspeed_enroll(engine):
+    """Right after accelerate builds a DeepSpeed engine, on every rank: the FSDP2-style agreement session."""
+    if not _AUTO_DEEPSPEED:
+        return
+    world = _auto_world()
+    if world <= 1:
+        return
+    auto = _CUDAGRAPH_STATE["auto"]
+    import torch.distributed as dist
+
+    try:
+        group = getattr(engine, "seq_data_parallel_group", None) or getattr(
+            engine, "data_parallel_group", None
+        )
+        group = group if group is not None else dist.group.WORLD
+        partial = dist.get_world_size(group) != world
+    except Exception:
+        group, partial = None, True
+    if partial:
+        _auto_ddp_veto(auto, "DeepSpeed over part of the ranks")
+        return
+    try:
+        why = _auto_deepspeed_local_reason(engine)
+    except Exception:
+        why = "DeepSpeed layout unavailable"
+    members = weakref.WeakSet()
+    try:
+        members.update(engine.module.modules())
+        backend = str(dist.get_backend(group)).lower()
+        param = next(engine.module.parameters(), None)
+        device = param.device if param is not None else torch.device("cpu")
+        if not (device.type == "cuda" and device.index is not None and "nccl" in backend):
+            device = torch.device("cpu")
+        rank = dist.get_rank(group)
+        vote = torch.zeros(4, dtype = torch.int64, device = device)
+    except Exception:
+        why = why or "DeepSpeed layout unavailable"
+        device, rank, vote = torch.device("cpu"), None, None
+    session = {
+        "kind": "DeepSpeed",
+        "owner": weakref.ref(engine),
+        "auto": auto,
+        "members": members,
+        "admitted": weakref.WeakKeyDictionary(),
+        "owned": weakref.WeakKeyDictionary(),
+        "why": why,
+        "device": device,
+        "group": group,
+        "rank": rank,
+        "vote": vote,
+        "count": 0,
+        "next": 1,
+        "interval": 1,
+        "done": False,
+        "switching": False,
+        "active": 0,
+    }
+    _AUTO_DDP_SESSIONS[engine] = session
+    if _auto_deepspeed_pre_forward not in engine._forward_pre_hooks.values():
+        engine.register_forward_pre_hook(_auto_deepspeed_pre_forward)
+        try:
+            engine.register_forward_hook(_auto_fsdp2_post_forward, always_call = True)
+        except TypeError:  # pragma: no cover - torch without always_call
+            engine.register_forward_hook(_auto_fsdp2_post_forward)
+    previous = auto["ddp"]
+    auto["ddp"] = session
+    if previous:
+        return
+    if auto["phase"] == "on":
+        _auto_ddp_veto(auto, "process group started after graphs went on")
+    elif auto["first"] is not None and auto["phase"] == "probe":
+        auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
+        auto["host"].clear()
+        auto["gpu"].clear()
+
+
+def _auto_deepspeed_pre_forward(engine, args):
+    if torch.compiler.is_compiling():
+        return
+    _auto_deepspeed_step(engine, _dynamo_callback_active())
+
+
+@_DISABLE_DYNAMO
+def _auto_deepspeed_step(engine, compiling):
+    session = _AUTO_DDP_SESSIONS.get(engine)
+    if session is None:
+        return
+    if not session["done"]:
+        auto = session["auto"]
+        live = _CUDAGRAPH_STATE["auto"] is auto and auto["ddp"] is session
+        session["switching"] = False
+        # Every rank runs each training micro step (its gradient reduce is a collective); no_sync (ZeRO-0/1) may be rank-local.
+        if (
+            torch.is_grad_enabled()
+            and engine.training
+            and not getattr(engine, "inside_no_sync_ctxt", False)
+        ):
+            if compiling:
+                if live:
+                    _auto_ddp_veto(auto, "torch.compile around the DeepSpeed engine")
+            else:
+                session["count"] += 1
+                if session["count"] >= session["next"]:
+                    _auto_ddp_agree(auto, session, engine, live)
+    session["active"] += 1
+
+
+def _install_deepspeed_enrollment():
+    """accelerate builds the engine in Accelerator._prepare_deepspeed on every rank; enroll it there."""
+    if not _AUTO_DEEPSPEED:
+        return
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return
+    prepare = getattr(Accelerator, "_prepare_deepspeed", None)
+    if prepare is None or getattr(prepare, "_unsloth_block_deepspeed_enroll", False):
+        return
+
+    @functools.wraps(prepare)
+    def _prepare_deepspeed(self, *args, **kwargs):
+        out = prepare(self, *args, **kwargs)
+        engine = getattr(getattr(self, "deepspeed_engine_wrapped", None), "engine", None)
+        if isinstance(engine, torch.nn.Module) and hasattr(engine, "zero_optimization_stage"):
+            _auto_deepspeed_enroll(engine)
+        return out
+
+    _prepare_deepspeed._unsloth_block_deepspeed_enroll = True
+    Accelerator._prepare_deepspeed = _prepare_deepspeed
+
+
+_install_deepspeed_enrollment()
 
 
 def _no_ddp_graph_split():
@@ -4010,15 +4271,16 @@ def _gemma4_router_hook():
         ):
             window = kwargs.get("sliding_window", None) or getattr(module, "sliding_window", None)
             causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
+            # Flags first: an `S <= window` guard on a declined flag splits the length (recompile).
             if (
                 window
-                and query.shape[2] == key.shape[2]
-                and query.shape[2] <= window
                 and (
                     causal
                     if attention_mask is None
                     else getattr(attention_mask, "_unsloth_block_band", False) is True
                 )
+                and query.shape[2] == key.shape[2]
+                and query.shape[2] <= window
             ):
                 out = torch.nn.functional.scaled_dot_product_attention(
                     query,
@@ -4033,11 +4295,11 @@ def _gemma4_router_hook():
             if (
                 window
                 and attention_mask is not None
+                and getattr(attention_mask, _LONG_BAND_ATTR, False) is True
                 and query.shape[2] == key.shape[2]
                 and query.shape[2] > window
                 and not (dropout and module.training)
                 and kwargs.get("softcap", None) is None
-                and getattr(attention_mask, _LONG_BAND_ATTR, False) is True
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[-1] == key.shape[-1] == value.shape[-1]
@@ -5113,19 +5375,23 @@ def _wrap(
     def _graphs_run(self, hidden_states, args, kwargs):
         _param_grads_out_of_pool(self)
         device = hidden_states.device.index
+        shared_kv = _shared_kv_before(kwargs)
         if _pool_outputs_stay_valid(self, hidden_states):
             if hidden_states.requires_grad:
                 hidden_states = _clone_grad(
                     hidden_states, clone = _input_grad_must_leave_pool(hidden_states)
                 )
-            return _note_kept_backward(
+            out = _note_kept_backward(
                 _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
             )
-        if hidden_states.requires_grad and torch.is_grad_enabled():
-            hidden_states = _clone_grad(hidden_states)
-        return _clone_outputs(
-            _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
-        )
+        else:
+            if hidden_states.requires_grad and torch.is_grad_enabled():
+                hidden_states = _clone_grad(hidden_states)
+            out = _clone_outputs(
+                _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
+            )
+        _shared_kv_out_of_pool(shared_kv)
+        return out
 
     def _inline(self, hidden_states, args, kwargs, mode):
         previous = inline_flag[0]

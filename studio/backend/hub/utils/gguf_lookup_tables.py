@@ -178,6 +178,26 @@ def header_of_local(path: str) -> tuple[Optional[str], dict[str, int]]:
         return _read_growing(read, file_size = lambda: size)
 
 
+def _lookup_header_of_local(
+    path: str, arch_only: bool = False
+) -> tuple[Optional[str], dict[str, int]]:
+    """``header_of_local`` that reads the full header only for a lazily read architecture."""
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+
+        def read(n: int) -> bytes:
+            f.seek(0)
+            return f.read(n)
+
+        arch, _ = _read_growing(
+            read, first_read = _SPLIT_SHARD_FIRST_READ, file_size = lambda: size, arch_only = True
+        )
+        # An empty or missing key (a later split shard) defers to the first shard: read it all.
+        if arch_only or (arch and not lazy_architecture(arch)):
+            return arch, {}
+        return _read_growing(read, file_size = lambda: size)
+
+
 def ple_only_local(path: str) -> bool:
     """Whether a local GGUF holds nothing but the per-layer (PLE / Engram) table, which is how
     llama.cpp decides a backbone shard may give way to an external ``--ple`` table."""
@@ -267,7 +287,7 @@ def local_lookup_info(path: Optional[str], mode: str = "auto") -> tuple[Optional
         return hit
     try:
         # Local headers are cheap: every shard, as the launch scanner reads them.
-        answer = _scan_shards(header_of_local, names, mode, max_shards = None)
+        answer = _scan_shards(_lookup_header_of_local, names, mode, max_shards = None)
     except Exception:  # noqa: BLE001 -- unreadable header: price the whole file, as before
         answer = (None, 0)
     _remember(_LOCAL_CACHE, key, answer)

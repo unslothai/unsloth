@@ -22,6 +22,30 @@ type ApiOpenAIModelList = {
 
 const CHAT_TASKS = new Set(["text-generation"]);
 
+export function aliasModelSuggestions(
+  models: OpenAIModel[],
+  aliasNames: ReadonlySet<string>,
+): { id: string; loaded: boolean }[] {
+  const seen = new Set<string>();
+  const out: { id: string; loaded: boolean }[] = [];
+  for (const model of [...models].sort(
+    (a, b) => Number(b.loaded === true) - Number(a.loaded === true),
+  )) {
+    const id =
+      model.quant &&
+      !model.id.toLowerCase().endsWith(`:${model.quant.toLowerCase()}`)
+        ? `${model.id}:${model.quant}`
+        : model.id;
+    const key = id.toLowerCase();
+    if (seen.has(key) || aliasNames.has(key) || aliasNames.has(model.id.toLowerCase())) {
+      continue;
+    }
+    seen.add(key);
+    out.push({ id, loaded: model.loaded === true });
+  }
+  return out;
+}
+
 export type AudioApiTask =
   | "text-to-speech"
   | "automatic-speech-recognition"

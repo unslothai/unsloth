@@ -17,7 +17,7 @@ import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
-  AiBrain01Icon,
+  AiMagicIcon,
   BookOpen01Icon,
   BubbleChatIcon,
   MaskTheater01Icon,
@@ -28,6 +28,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { ClampedNumberInput } from "../components/clamped-number-input";
 import { EditorCard, EditorField, EditorSection } from "../components/editor/editor-section";
 import { GreetingsEditor } from "../components/editor/greetings-editor";
@@ -63,6 +64,14 @@ export function CharacterEditorPage({
     useCharacterDraft(characterId, newKind);
   const contextLength = useLoadedContextLength();
   useAppShellReadySignal();
+  const [headerSentinel, setHeaderSentinel] = useState<HTMLDivElement | null>(null);
+  const [headerStuck, setHeaderStuck] = useState(false);
+  useEffect(() => {
+    if (!headerSentinel) return;
+    const observer = new IntersectionObserver(([entry]) => setHeaderStuck(!entry.isIntersecting));
+    observer.observe(headerSentinel);
+    return () => observer.disconnect();
+  }, [headerSentinel]);
 
   if (!draft) {
     return (
@@ -98,10 +107,26 @@ export function CharacterEditorPage({
     : assistant
       ? t("characters.assistants.newTitle")
       : t("characters.editor.newTitle");
+  const modelSection = (
+    <EditorSection icon={AiMagicIcon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(assistant || speakerModelOf(draft))}>
+      <SpeakerModelEditor
+        model={speakerModelOf(draft)?.model}
+        onChange={(model) => {
+          set("model", model);
+          if (assistant) set("assistant", { ...assistant, preferredModel: preferredModelOf(model) });
+        }}
+      />
+    </EditorSection>
+  );
   // No overflow-x clip on this main: WebKit draws its sticky descendants at stale offsets while scrolling (bugs.webkit.org/328074).
   return (
-    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
-      <div className="flex flex-wrap items-center gap-3">
+    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-3 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
+      <div ref={setHeaderSentinel} aria-hidden={true} />
+      {/* library-header-row: the Library's stuck shadow and wallpaper rules. */}
+      <div
+        data-stuck={headerStuck || undefined}
+        className="library-header-row sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-3 bg-background px-4 py-3 transition-shadow sm:-mx-10 sm:px-10"
+      >
         <Button
           variant="ghost"
           size="icon-sm"
@@ -120,7 +145,7 @@ export function CharacterEditorPage({
       ) : null}
 
       <div className="mt-7 grid gap-8 md:grid-cols-[260px_minmax(0,1fr)] lg:gap-12">
-        <aside className="flex flex-col gap-5 md:sticky md:top-6 md:self-start">
+        <aside className="flex flex-col gap-5 md:sticky md:top-[calc(5.25rem*var(--ui-space-scale,1))] md:self-start">
           <PortraitPicker
             original={original}
             name={draft.name}
@@ -210,6 +235,8 @@ export function CharacterEditorPage({
             </p>
           </EditorCard>
 
+          {assistant ? modelSection : null}
+
           {assistant ? (
             <EditorCard>
               <EditorField label={t("characters.assistants.summary")} htmlFor="assistant-summary" hint={t("characters.assistants.summaryHint")}>
@@ -256,15 +283,7 @@ export function CharacterEditorPage({
             />
           </EditorSection>
 
-          <EditorSection icon={AiBrain01Icon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(speakerModelOf(draft))}>
-            <SpeakerModelEditor
-              model={speakerModelOf(draft)?.model}
-              onChange={(model) => {
-                set("model", model);
-                if (assistant) set("assistant", { ...assistant, preferredModel: preferredModelOf(model) });
-              }}
-            />
-          </EditorSection>
+          {assistant ? null : modelSection}
 
           {promptKept || kept.examples || kept.lorebook || kept.personality ? (
             <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">

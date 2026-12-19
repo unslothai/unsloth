@@ -4534,6 +4534,15 @@ def _apply_block_cuda_graphs(config: dict) -> None:
         os.environ["UNSLOTH_BLOCK_CUDAGRAPHS"] = value
 
 
+def _apply_grpo_kl_cap(config: dict) -> None:
+    """GRPO only; unset leaves a user-set UNSLOTH_GRPO_KL_CAP or Unsloth's default (clamp) alone."""
+    if config.get("rl_method") != "grpo":
+        return
+    kl_cap = (config.get("grpo") or {}).get("kl_cap")
+    if kl_cap:
+        os.environ["UNSLOTH_GRPO_KL_CAP"] = str(kl_cap)
+
+
 def _apply_training_env_toggles(config: dict) -> None:
     for key, env in _TRAINING_ENV_TOGGLES:
         if config.get(key) is True:
@@ -4589,6 +4598,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     _apply_gguf_int8_base(config)
     _apply_training_env_toggles(config)
     _apply_block_cuda_graphs(config)
+    _apply_grpo_kl_cap(config)
     # Until unsloth is imported below; transformers is first imported well before that.
     metadata_scan_cache = _install_metadata_scan_cache()
 

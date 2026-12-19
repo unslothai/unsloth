@@ -36,7 +36,16 @@ def test_research_api_is_isolated_and_cursor_based() -> None:
     assert "event.id <= pending.event.id" in store
     assert "ensureResearchRunFollowed(run.id, run);" in store
     assert "export async function* watchResearchRun" in store
-    assert 'mutate(id, "cancel")' in api
+    assert re.search(
+        r'export const cancelResearchRun = \([^)]*\) =>\s*mutate\(\s*id,[^;]*"cancel"'
+        r"[^;]*`cancel\?expected_attempt=\$\{expectedAttempt\}`",
+        api,
+    )
+    assert re.search(
+        r"export const cancelResearchHandoff = \([^)]*\) =>\s*mutate\(\s*id,\s*"
+        r"`cancel\?expected_attempt=\$\{attempt\}&original_attempt_only=true`",
+        api,
+    )
     # Retry carries the current time budget and website access (#11837).
     assert re.search(r'mutate\(\s*id,\s*"retry",', api)
     assert 'mutate(id, "approve", { planRevision, planHash })' in api
@@ -91,7 +100,9 @@ def test_research_mode_is_single_chat_and_detaches_without_cancel() -> None:
     submit = thread.split("const handleSubmit = useCallback", 1)[1].split("const stopQueue", 1)[0]
     assert "if (isResearchActive)" in submit
     assert "event.preventDefault()" in submit
-    assert "runtime.ragEnabled\n                    ? { thread_id: resolvedThreadId }" in adapter
+    settings = adapter.split("async function deepResearchRunSettings(", 1)[1].split("\n}\n", 1)[0]
+    assert re.search(r"runtime\.ragEnabled\s*\?\s*\{\s*thread_id:\s*threadId\s*\}", settings)
+    assert re.search(r"deepResearchRunSettings\(\s*runtime,\s*resolvedThreadId,", adapter)
     message_error = thread.split("const MessageError: FC = () =>", 1)[1].split(
         "const GeneratingIndicator", 1
     )[0]
@@ -100,7 +111,8 @@ def test_research_mode_is_single_chat_and_detaches_without_cancel() -> None:
     create_block = adapter.split("createdRun = await createResearchRun({", 1)[1].split("});", 1)[0]
     assert "modelId:" not in create_block
     assert "prompt," not in create_block
-    assert "instructions: researchInstructions" in create_block
+    assert "...researchSettings" in create_block
+    assert "instructions: researchInstructions" in settings
     assert "resolveChatInstructions" in adapter
 
 
@@ -398,7 +410,10 @@ def test_research_stop_is_prompt_only_and_deduplicated() -> None:
     assert "cancelResearchRun" not in activity
     assert "Stop research" not in activity
     assert "abortSignal.reason as { detach?: boolean }" in adapter
-    assert "await cancelResearchRun(createdRun.id)" in adapter
+    assert re.search(
+        r"if \(!detached\) \{\s*try \{\s*ingestResearchUpdate\(\s*await cancelResearchHandoff\(\s*createdRun\.id,\s*researchAttempt\s*\)",
+        adapter,
+    )
 
 
 def test_the_handoff_is_keyed_on_the_result_the_backend_writes() -> None:
