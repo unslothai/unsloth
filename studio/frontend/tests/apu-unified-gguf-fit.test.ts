@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A non-Apple host-shared pool (Strix Halo, iGPU, DGX Spark) keeps the OS in the same memory, so a
-// quant that only fits by eating the OS reserve reads `marginal`, not `fits` (#13947).
+// Non-Apple shared pools: a quant that only fits by eating the OS reserve reads `marginal` (#13947).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -34,7 +33,6 @@ const hooks = loadWithStubs<typeof GpuHooks>(
   { relativePassthrough: true },
 );
 
-/** Bytes whose `requiredGgufMemoryGb` (size * 1.15 + 1) is exactly `requiredGb`. */
 const bytesRequiring = (requiredGb: number) => ((requiredGb - 1) / 1.15) * GiB;
 
 type Gpu = ReturnType<typeof hooks.useInferenceGpuInfo>;
@@ -53,7 +51,6 @@ function inferenceOn(
   return hooks.useInferenceGpuInfo();
 }
 
-/** Linux ROCm Strix Halo, 128 GB: the torch row is the GTT pool, all host RAM. */
 function strixHaloRocm(opts?: Parameters<typeof inferenceOn>[1]) {
   return inferenceOn(
     {
@@ -75,7 +72,6 @@ function strixHaloRocm(opts?: Parameters<typeof inferenceOn>[1]) {
   );
 }
 
-/** The reporter's runtime: llama.cpp Vulkan, whose iGPU row is free memory less 1 GiB. */
 function strixHaloVulkan() {
   return inferenceOn({
     available: true,
@@ -108,27 +104,23 @@ function fitOn(gpu: Gpu, requiredGb: number, ceiling = false) {
 test("a ROCm Strix Halo pool keeps max(2 GiB, 20%) for the OS", () => {
   const gpu = strixHaloRocm();
   assert.equal(gpu.memoryTotalGb, 120);
-  // min(120 pool, 118 free - 24) = 94.
   assert.equal(gpu.unifiedLoadBudgetGb, 94);
   assert.equal(gpu.unifiedLoadCeilingGb, 94);
   assert.equal(fitOn(gpu, 80), "fits");
-  // Inside the 97% VRAM Budget (116.4 GiB) but into the OS reserve: a warning, not "fits".
   assert.equal(fitOn(gpu, 110), "marginal");
-  // Past the pool is unchanged.
   assert.notEqual(fitOn(gpu, 130), "fits");
   assert.notEqual(fitOn(gpu, 130), "marginal");
 });
 
 test("the Vulkan iGPU row the reporter loads through gets the same reserve", () => {
   const gpu = strixHaloVulkan();
-  // min(117, 118 - 117 * 0.2 = 94.6), floored to 0.25 GiB.
   assert.equal(gpu.unifiedLoadBudgetGb, 94.5);
   assert.equal(fitOn(gpu, 80), "fits");
   assert.equal(fitOn(gpu, 110), "marginal");
 });
 
 test("a GTT pool capped below RAM leaves the OS its room outside the pool", () => {
-  // DevLab Strix Halo, 100 GiB GTT on 128 GB: min(100.5, 0.5 + 120 free - 20.1) = 100.4, not 100.5 - 20.
+  // min(100.5, 0.5 + 120 free - 20.1) = 100.4, not 100.5 - 20.
   const gpu = inferenceOn(
     {
       available: true,
@@ -152,12 +144,10 @@ test("a GTT pool capped below RAM leaves the OS its room outside the pool", () =
 
 test("free memory held elsewhere narrows the budget, and an unload is never credited", () => {
   const gpu = strixHaloRocm({ availableGb: 18 });
-  // 18 free - 24 reserve: nothing left, never negative.
   assert.equal(gpu.unifiedLoadBudgetGb, 0);
   assert.equal(gpu.unifiedLoadCeilingGb, 0);
   assert.equal(fitOn(gpu, 50, true), "marginal");
 
-  // vram_used_gb is system-wide on ROCm: other processes' share stays after Studio unloads.
   const withUsed = inferenceOn(
     {
       available: true,
@@ -181,7 +171,6 @@ test("free memory held elsewhere narrows the budget, and an unload is never cred
 });
 
 test("a Linux APU with a BIOS carve-out still keeps the OS reserve", () => {
-  // The backend reports the carve-out as the part of the row not backed by host RAM.
   const small = inferenceOn({
     available: true,
     backend: "rocm",
@@ -196,7 +185,6 @@ test("a Linux APU with a BIOS carve-out still keeps the OS reserve", () => {
       },
     ],
   });
-  // min(120, 0.5 carve-out + 118 free - 24) = 94.5.
   assert.equal(small.unifiedLoadBudgetGb, 94.5);
   assert.equal(fitOn(small, 110), "marginal");
 
@@ -217,7 +205,6 @@ test("a Linux APU with a BIOS carve-out still keeps the OS reserve", () => {
     },
     { totalGb: 61, availableGb: 50 },
   );
-  // min(120, 64 carve-out + 50 free - 24) = 90.
   assert.equal(large.unifiedLoadBudgetGb, 90);
 });
 
@@ -232,7 +219,6 @@ test("small pools keep at least 2 GiB", () => {
     },
     { totalGb: 8, availableGb: 7, deviceBackend: "cpu" },
   );
-  // min(6 pool, 7 free - max(2, 1.2)) = 5.
   assert.equal(gpu.unifiedLoadBudgetGb, 5);
 });
 

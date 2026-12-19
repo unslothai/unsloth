@@ -85,9 +85,7 @@ export interface GpuInfo {
   /** Whether host available memory was reported, including a real zero. */
   systemRamAvailableKnown?: boolean;
   systemRamTotalGb: number;
-  /** Apple Silicon: what llama.cpp (and MLX) admit right now, `min(working set, free) * 0.85`
-   *  (`_apple_metal_memory_budget_bytes`). Other host-shared pools (AMD APU, iGPU, DGX Spark): the
-   *  pool less the OS reserve. Null on discrete GPUs and older Apple backends. */
+  /** Apple: `min(working set, free) * 0.85` (`_apple_metal_memory_budget_bytes`). Other host-shared pools: the pool less the OS reserve; null otherwise. */
   unifiedLoadBudgetGb?: number | null;
   /** `min(working set, free + AGX in use) * 0.85`: the budget once the loader has freed a resident model. */
   unifiedLoadCeilingGb?: number | null;
@@ -95,7 +93,7 @@ export interface GpuInfo {
 
 /** `_APPLE_UNIFIED_MEMORY_FRACTION` in llama_cpp.py and mlx_inference.py. */
 const APPLE_UNIFIED_MEMORY_FRACTION = 0.85;
-/** `_reserve_mib("unified_memory")` in diffusion_memory.py: the OS and CPU share the pool. */
+/** Same reserve as `_reserve_mib("unified_memory")` in diffusion_memory.py. */
 const SHARED_POOL_OS_RESERVE_FRACTION = 0.2;
 const SHARED_POOL_OS_RESERVE_MIN_GB = 2;
 
@@ -147,10 +145,8 @@ function appleUnifiedLoadBudgetGb(
   );
 }
 
-/** Non-Apple pool the OS also lives in: `min(pool, carve-out + free host RAM - max(2 GiB, 20% of pool))`,
- *  floored like the Apple budget. The reserve comes out of host RAM, so a GTT pool capped below RAM
- *  is not charged it twice. Also the post-unload ceiling: the used reading is system-wide, so no
- *  share of it is known to be Studio's. */
+/** Non-Apple shared pool; the reserve comes out of host RAM, so a GTT pool capped below RAM is not charged it twice.
+ *  Also the post-unload ceiling: `vram_used_gb` is system-wide, so no unload is credited. */
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
   totals: { dedicated: number; shared: number; total: number },
@@ -242,7 +238,7 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   const appleHost =
     data?.device_backend === "mlx" || gpuData.backend === "metal";
-  // Every row shares host RAM (a Linux APU's BIOS carve-out reads as dedicated, but the OS still lives in the pool).
+  // A Linux APU's BIOS carve-out reads as dedicated, but the OS still lives in the pool.
   const sharedPool =
     !appleHost &&
     memoryTotals.shared > 0 &&

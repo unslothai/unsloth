@@ -301,7 +301,6 @@ test("with more free than the Metal working set, the working set caps a GGUF-onl
 
 test("the Metal budget needs an Apple inventory: a Vulkan iGPU on a CPU host gets the OS reserve instead", () => {
   const { inference } = ggufOnlyMac({ ...METAL_INVENTORY, backend: "vulkan" });
-  // min(16 pool, 6 free) - max(2, 16 * 0.2) = 2.8, floored to 0.25 GiB; the working set plays no part.
   assert.equal(inference.unifiedLoadBudgetGb, 2.75);
 });
 
