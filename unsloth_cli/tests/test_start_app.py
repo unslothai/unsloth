@@ -771,6 +771,168 @@ def test_hermes_app_adds_unsloth_to_the_active_profile(studio):
     assert "--max-seq-length 65536" in result.output
 
 
+def test_set_app_values_yaml_avoids_duplicate_keys_with_blank_lines_or_no_trailing_newline():
+    yaml = pytest.importorskip("yaml")
+    update = [(("providers", "unsloth-studio"), {"base_url": f"{BASE}/v1"})]
+
+    with_blank_line = (
+        "# my hermes config\n"
+        "providers:\n"
+        "  openai:\n"
+        "    api_key: sk-openai\n"
+        "\n"
+        "  anthropic:\n"
+        "    api_key: sk-anthropic\n"
+        "\n"
+        "# model section\n"
+        "model:\n"
+        "  default: openrouter/kimi-k3\n"
+    )
+    out1 = start._set_app_values(with_blank_line, Path("config.yaml"), update)
+    assert out1.count("anthropic:") == 1
+    assert out1.count("providers:") == 1
+    assert "# my hermes config" in out1
+    assert "# model section" in out1
+    assert set(yaml.safe_load(out1)["providers"]) == {"openai", "anthropic", "unsloth-studio"}
+
+    no_newline = "# my hermes config\nproviders: {}"
+    out2 = start._set_app_values(no_newline, Path("config.yaml"), update)
+    assert out2.count("providers:") == 1
+    assert "# my hermes config" in out2
+    assert set(yaml.safe_load(out2)["providers"]) == {"unsloth-studio"}
+
+    # Unindented column-0 comment inside the block triggers duplicate-key fallback safely.
+    column0_comment = (
+        "providers:\n"
+        "  openai:\n"
+        "    api_key: sk-openai\n"
+        "# column-0 comment inside providers\n"
+        "  anthropic:\n"
+        "    api_key: sk-anthropic\n"
+    )
+    out3 = start._set_app_values(column0_comment, Path("config.yaml"), update)
+    assert out3.count("anthropic:") == 1
+    assert set(yaml.safe_load(out3)["providers"]) == {"openai", "anthropic", "unsloth-studio"}
+
+    # Untouched sections using YAML anchors and merge keys (including explicit overrides)
+    # stay intact instead of triggering a comment-stripping safe_dump fallback.
+    with_merge_keys = (
+        "# shared defaults\n"
+        "x-defaults: &defaults\n"
+        "  timeout: 30\n"
+        "  retries: 2\n"
+        "\n"
+        "providers:\n"
+        "  openai:\n"
+        "    api_key: sk-openai\n"
+        "\n"
+        "# model section with merge override\n"
+        "model:\n"
+        "  <<: *defaults\n"
+        "  timeout: 60\n"
+        "  default: openrouter/kimi-k3\n"
+    )
+    out4 = start._set_app_values(with_merge_keys, Path("config.yaml"), update)
+    assert "# shared defaults" in out4
+    assert "# model section with merge override" in out4
+    assert "x-defaults: &defaults" in out4
+    assert "<<: *defaults" in out4
+    parsed4 = yaml.safe_load(out4)
+    assert set(parsed4["providers"]) == {"openai", "unsloth-studio"}
+    assert parsed4["model"] == {"timeout": 60, "retries": 2, "default": "openrouter/kimi-k3"}
+
+    # Nested merge anchor reused via alias must not falsely trip duplicate-key validation.
+    nested_merge_anchor = (
+        "# preserve this comment\n"
+        "base: &base {timeout: 30}\n"
+        "model:\n"
+        "  <<: &fast {<<: *base, timeout: 60}\n"
+        "other: *fast\n"
+        "providers: {}\n"
+    )
+    out5 = start._set_app_values(nested_merge_anchor, Path("config.yaml"), update)
+    assert "# preserve this comment" in out5
+    assert "base: &base {timeout: 30}" in out5
+    assert "other: *fast" in out5
+    parsed5 = yaml.safe_load(out5)
+    assert parsed5["model"] == {"timeout": 60}
+    assert parsed5["other"] == {"timeout": 60}
+
+    # Inline merge mapping with duplicate keys falls back to deduplicated safe_dump.
+    inline_dup_merge = "model:\n  <<: {timeout: 30, timeout: 60}\nproviders: {}\n"
+    out6 = start._set_app_values(inline_dup_merge, Path("config.yaml"), update)
+    assert out6.count("timeout:") == 1
+    assert yaml.safe_load(out6)["model"] == {"timeout": 60}
+
+    # CRLF blank lines keep untouched comments and CRLF endings without fallback.
+    crlf_yaml = "# keep\r\nproviders:\r\n  a: 1\r\n\r\n  b: 2\r\nmodel: {}\r\n"
+    out7 = start._set_app_values(crlf_yaml, Path("config.yaml"), update)
+    assert "# keep\r\n" in out7
+    assert out7.count("b:") == 1
+    assert set(yaml.safe_load(out7)["providers"]) == {"a", "b", "unsloth-studio"}
+
+    # Trailing indented comment after a blank line introducing the next section is preserved.
+    trailing_indented_comment = (
+        "providers:\n"
+        "  openai: {}\n"
+        "\n"
+        "  # Keep this explanation of the next section\n"
+        "model: {}\n"
+    )
+    out8 = start._set_app_values(trailing_indented_comment, Path("config.yaml"), update)
+    assert "  # Keep this explanation of the next section\n" in out8
+    assert set(yaml.safe_load(out8)["providers"]) == {"openai", "unsloth-studio"}
+
+    # Repeated merge keys in a mapping trigger duplicate-key fallback, and CRLF fallback keeps CRLF.
+    repeated_merge_crlf = (
+        "providers: {}\r\nmodel:\r\n  <<: {timeout: 30}\r\n  <<: {timeout: 60}\r\n"
+    )
+    out9 = start._set_app_values(repeated_merge_crlf, Path("config.yaml"), update)
+    assert "<<:" not in out9
+    assert "\r\n" in out9 and "\n" not in out9.replace("\r\n", "")
+    assert yaml.safe_load(out9)["model"] == {"timeout": 60}
+
+    # Block scalar content starting with '#' is fully replaced rather than left behind as a comment.
+    block_scalar_hash = (
+        "providers:\n"
+        "  unsloth-studio:\n"
+        "    api_key: |-\n"
+        "      #OLD_KEY\n"
+        "\n"
+        "# keep model comment\n"
+        "model: {}\n"
+    )
+    out10 = start._set_app_values(block_scalar_hash, Path("config.yaml"), update)
+    assert "#OLD_KEY" not in out10
+    assert "# keep model comment" in out10
+    assert yaml.safe_load(out10)["providers"]["unsloth-studio"] == {"base_url": f"{BASE}/v1"}
+
+    # Deleting the sole top-level key from a commented YAML file still produces a valid mapping.
+    deleted = start._set_app_values(
+        "# hello\nproviders: {}\n", Path("config.yaml"), [(("providers",), start._APP_DELETE)]
+    )
+    assert start._load_app_config(Path("config.yaml"), deleted) == {}
+
+    # Mixed sequence ending in a YAML alias preserves untouched comments and anchors.
+    mixed_alias_seq = (
+        "# keep\n"
+        "a: &a fast\n"
+        "providers:\n"
+        "  openai:\n"
+        "    models:\n"
+        "      - local\n"
+        "      - *a\n"
+        "\n"
+        "# model section\n"
+        "model: {}\n"
+    )
+    out11 = start._set_app_values(mixed_alias_seq, Path("config.yaml"), update)
+    assert "# keep\n" in out11
+    assert "a: &a fast\n" in out11
+    assert "# model section\n" in out11
+    assert yaml.safe_load(out11)["providers"]["openai"]["models"] == ["local", "fast"]
+
+
 def test_app_refuses_a_config_it_cannot_parse(studio):
     config = studio["home"] / ".openclaw" / "openclaw.json"
     config.parent.mkdir()

@@ -8274,19 +8274,156 @@ def _set_app_values(
         return json.dumps(config, indent = 2, ensure_ascii = False) + "\n"
     import yaml
 
+    def _load_unique_yaml(source: str):
+        loader = yaml.SafeLoader(source)
+        try:
+            root = loader.get_single_node()
+            if root is None:
+                return None
+            # Validate explicit keys on the composed node graph before flatten_mapping()
+            # mutates shared anchor nodes in place or bypasses inline merge-source mappings.
+            key_constructor = yaml.constructor.SafeConstructor()
+            visited: set[int] = set()
+
+            def _check_unique(node):
+                node_id = id(node)
+                if node_id in visited:
+                    return
+                visited.add(node_id)
+                if isinstance(node, yaml.MappingNode):
+                    seen = set()
+                    saw_merge = False
+                    for key_node, val_node in node.value:
+                        if key_node.tag == "tag:yaml.org,2002:merge":
+                            if saw_merge:
+                                raise ValueError("Duplicate YAML merge key: '<<'")
+                            saw_merge = True
+                        else:
+                            if key_node.tag == "tag:yaml.org,2002:value":
+                                key_node.tag = "tag:yaml.org,2002:str"
+                            key = key_constructor.construct_object(key_node, deep = True)
+                            if key in seen:
+                                raise ValueError(f"Duplicate YAML key: {key!r}")
+                            seen.add(key)
+                        _check_unique(key_node)
+                        _check_unique(val_node)
+                elif isinstance(node, yaml.SequenceNode):
+                    for item in node.value:
+                        _check_unique(item)
+
+            _check_unique(root)
+            return loader.construct_document(root)
+        finally:
+            loader.dispose()
+
+    def _top_level_block_span(source: str, top: str) -> Optional[tuple[int, int]]:
+        # Use parser events rather than composed nodes so alias occurrences (e.g. `- *a` at
+        # the end of a mixed sequence) retain their physical source positions.
+        events = list(yaml.parse(source, Loader = yaml.SafeLoader))
+        idx = 0
+        while idx < len(events) and isinstance(
+            events[idx], (yaml.StreamStartEvent, yaml.DocumentStartEvent)
+        ):
+            idx += 1
+        if idx >= len(events) or isinstance(
+            events[idx], (yaml.DocumentEndEvent, yaml.StreamEndEvent)
+        ):
+            return None
+        if not isinstance(events[idx], yaml.MappingStartEvent) or events[idx].flow_style:
+            raise ValueError("top-level YAML is not a block mapping")
+        idx += 1
+        resolver = yaml.SafeLoader("")
+        key_constructor = yaml.constructor.SafeConstructor()
+        try:
+            matches = []
+            while idx < len(events) and not isinstance(events[idx], yaml.MappingEndEvent):
+                key_start = idx
+                depth = 0
+                while True:
+                    ev = events[idx]
+                    idx += 1
+                    if isinstance(ev, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                        depth += 1
+                    elif isinstance(ev, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                        depth -= 1
+                    if depth == 0:
+                        break
+                key_events = events[key_start:idx]
+
+                flow_stack: list[bool] = []
+                last_end = key_events[-1].end_mark.index
+                while True:
+                    ev = events[idx]
+                    idx += 1
+                    if isinstance(ev, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                        flow_stack.append(bool(ev.flow_style))
+                    elif isinstance(ev, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                        if flow_stack.pop():
+                            last_end = max(last_end, ev.end_mark.index)
+                    elif isinstance(ev, (yaml.ScalarEvent, yaml.AliasEvent)):
+                        last_end = max(last_end, ev.end_mark.index)
+                    if not flow_stack:
+                        break
+
+                if len(key_events) == 1 and isinstance(key_events[0], yaml.ScalarEvent):
+                    ke = key_events[0]
+                    tag = ke.tag or resolver.resolve(yaml.ScalarNode, ke.value, ke.implicit)
+                    if tag == "tag:yaml.org,2002:merge":
+                        continue
+                    if tag == "tag:yaml.org,2002:value":
+                        tag = "tag:yaml.org,2002:str"
+                    key_val = key_constructor.construct_object(
+                        yaml.ScalarNode(tag, ke.value), deep = True
+                    )
+                    if key_val == top:
+                        matches.append((ke.start_mark.index, last_end))
+        finally:
+            resolver.dispose()
+        if any(
+            not isinstance(ev, (yaml.DocumentEndEvent, yaml.StreamEndEvent))
+            for ev in events[idx + 1 :]
+        ):
+            raise ValueError("multiple YAML documents")
+        if not matches:
+            return None
+        if len(matches) > 1:
+            raise ValueError(f"Duplicate top-level YAML key: {top!r}")
+        start, raw_end = matches[0]
+        if start > 0 and source[start - 1] != "\n":
+            raise ValueError("top-level YAML key is not at line start")
+        if raw_end > 0 and source[raw_end - 1] == "\n":
+            return start, raw_end
+        nl = source.find("\n", raw_end)
+        return start, len(source) if nl == -1 else nl + 1
+
     # Rewrite only the touched top-level blocks so the rest of the file keeps its comments.
     candidate = text or ""
-    for top in dict.fromkeys(keys[0] for keys, _ in updates):
-        block = yaml.safe_dump({top: config[top]}, sort_keys = False, allow_unicode = True)
-        match = re.search(rf"(?m)^{re.escape(top)}:[^\n]*\n(?:[ \t]+[^\n]*\n)*", candidate)
-        if match:
-            candidate = candidate[: match.start()] + block + candidate[match.end() :]
-        else:
-            candidate += ("\n" if candidate and not candidate.endswith("\n") else "") + block
+    newline = "\r\n" if "\r\n" in candidate else "\n"
+    if candidate and not candidate.endswith("\n"):
+        candidate += newline
     with contextlib.suppress(Exception):
-        if _load_app_config(path, candidate) == config:
+        for top in dict.fromkeys(keys[0] for keys, _ in updates):
+            block = (
+                yaml.safe_dump(
+                    {top: config[top]},
+                    sort_keys = False,
+                    allow_unicode = True,
+                    line_break = newline,
+                )
+                if top in config
+                else ""
+            )
+            span = _top_level_block_span(candidate, top)
+            if span is not None:
+                candidate = candidate[: span[0]] + block + candidate[span[1] :]
+            elif block:
+                candidate += block
+        parsed = _load_unique_yaml(candidate)
+        if not candidate.strip():
+            parsed = {}
+        if isinstance(parsed, dict) and parsed == config:
             return candidate
-    return yaml.safe_dump(config, sort_keys = False, allow_unicode = True)
+    return yaml.safe_dump(config, sort_keys = False, allow_unicode = True, line_break = newline)
 
 
 def _set_toml_key(text: str, name: str, line: str) -> tuple:
