@@ -66,7 +66,7 @@ function publish(now: number): void {
     timer = null;
   }
   const threadIds = new Set<string>();
-  let newlySettled = false;
+  const newlySettled: string[] = [];
   let nextDue = Number.POSITIVE_INFINITY;
   for (const [key, { threadId, since }] of parked) {
     const due = since + APPROVAL_SETTLE_MS;
@@ -76,7 +76,7 @@ function publish(now: number): void {
     }
     if (!settled.has(key)) {
       settled.add(key);
-      newlySettled = true;
+      newlySettled.push(key);
     }
     // No saved chat yet: no row to mark, but it still asks for attention.
     if (threadId) threadIds.add(threadId);
@@ -98,9 +98,8 @@ function publish(now: number): void {
     });
   }
 
-  const background = newlySettled && windowIsInBackground();
-  if (newlySettled) alertApprovalNeeded(background);
-  if (background) {
+  if (newlySettled.length > 0) alertApprovalNeeded(newlySettled);
+  if (newlySettled.length > 0 && windowIsInBackground()) {
     attentionRequested = true;
     setWindowAttention(true);
   } else if (settled.size === 0 && attentionRequested) {
@@ -111,14 +110,21 @@ function publish(now: number): void {
 
 // The chime and the system notification are opt in (Settings > Chat). Their module, with its
 // strings, loads only once one is on and a call settles.
-function alertApprovalNeeded(background: boolean): void {
+function alertApprovalNeeded(keys: readonly string[]): void {
   const { chimeWhenApprovalNeeded, notifyWhenApprovalNeeded } =
     useChatPreferencesStore.getState();
-  if (!chimeWhenApprovalNeeded && !(notifyWhenApprovalNeeded && background)) {
+  if (
+    !chimeWhenApprovalNeeded &&
+    !(notifyWhenApprovalNeeded && windowIsInBackground())
+  ) {
     return;
   }
   void import("./approval-alert.ts")
-    .then((alert) => alert.alertApprovalNeeded(background))
+    .then((alert) => {
+      // A first load can be slow: the calls may have been answered, or the user come back, meanwhile.
+      if (!keys.some((key) => settled.has(key))) return;
+      alert.alertApprovalNeeded(windowIsInBackground());
+    })
     .catch(() => undefined);
 }
 

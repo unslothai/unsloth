@@ -107,7 +107,14 @@ async function load(env: Env) {
     windowStub.Notification = api;
   }
   define("window", windowStub);
-  define("document", { visibilityState: hidden ? "hidden" : "visible", hasFocus: () => !hidden });
+  // Mutable, so a case can bring the window back while the alert module loads.
+  const page = { hidden };
+  define("document", {
+    get visibilityState() {
+      return page.hidden ? "hidden" : "visible";
+    },
+    hasFocus: () => !page.hidden,
+  });
 
   const control = ((globalThis as Record<string, unknown>).__TAURI_NOTIFICATION_STUB__ ??= {}) as Control;
   control.sent = [];
@@ -123,7 +130,7 @@ async function load(env: Env) {
   });
   const waiting = await import(`${WAITING}?bust=${generation}`);
   const chimeModule = await import(`${CHIME}?bust=${generation}`);
-  return { waiting, chimeModule, control, created, audio };
+  return { waiting, chimeModule, control, created, audio, page };
 }
 
 mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
@@ -180,6 +187,29 @@ test("a call answered inside the settle window, like Always allow, alerts nothin
   await until(() => control.sent.length > 0 || audio.notes > 0, true);
   assert.equal(control.sent.length, 0);
   assert.equal(audio.notes, 0);
+});
+
+test("a call answered while the alert module loads alerts nothing", async () => {
+  const { waiting, control, audio } = await load({ notify: true, chime: true });
+  park(waiting, ["a"]);
+  mock.timers.tick(waiting.APPROVAL_SETTLE_MS);
+  // Answered before the dynamic import resolves, as on a slow first load.
+  waiting.syncApprovalWaiting({});
+  await until(() => control.sent.length > 0 || audio.notes > 0, true);
+  assert.equal(control.sent.length, 0);
+  assert.equal(audio.notes, 0);
+});
+
+test("coming back to the window while the alert module loads keeps the chime and drops the notification", async () => {
+  const { waiting, control, audio, page } = await load({ notify: true, chime: true });
+  park(waiting, ["a"]);
+  mock.timers.tick(waiting.APPROVAL_SETTLE_MS);
+  page.hidden = false;
+  await until(() => audio.notes === 2);
+  assert.equal(audio.notes, 2, "the call still waits, so it chimes");
+  await until(() => control.sent.length > 0, true);
+  assert.equal(control.sent.length, 0);
+  waiting.syncApprovalWaiting({});
 });
 
 test("calls settling together alert once; a call still waiting never alerts again", async () => {
