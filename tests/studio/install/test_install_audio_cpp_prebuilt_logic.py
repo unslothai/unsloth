@@ -211,8 +211,7 @@ def test_driver_cuda_version_keeps_no_failed_answer(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "fake nvidia-smi is a shell script")
 def test_driver_cuda_version_survives_a_process_path_cut_mid_character(monkeypatch, tmp_path):
-    # nvidia-smi truncates the process name column by bytes: "Документы" can end on half of a
-    # two-byte character. The real subprocess.run decodes it, so a strict decode would raise.
+    # A real subprocess decodes a process row cut on half of a two-byte character.
     exe = tmp_path / "nvidia-smi"
     cut = "/home/u/Документы/Telegram".encode("utf-8")[:-11] + "Документы".encode("utf-8")[:3]
     exe.write_bytes(

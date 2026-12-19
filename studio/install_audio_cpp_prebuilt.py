@@ -250,8 +250,7 @@ def nvidia_driver_cuda_version() -> Optional[tuple[int, int]]:
     ):
         return memo[3]
     try:
-        # The process table cuts long paths by bytes, so a non-ASCII path can end mid-character: a
-        # strict decode would abort the install over a column this never reads.
+        # The process table cuts paths by bytes, mid-character: only the header is read.
         out = runner(
             [exe],
             capture_output = True,
