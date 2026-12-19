@@ -46,6 +46,8 @@ CUDA_CARDS = {
     24: ("NVIDIA GeForce RTX 4090", "8.9"),
     32: ("NVIDIA GeForce RTX 5090", "12.0"),
     40: ("NVIDIA A100-PCIE-40GB", "8.0"),
+    48: ("NVIDIA RTX 6000 Ada Generation", "8.9"),
+    96: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0"),
 }
 AMD_CARDS = {
     6: "AMD Radeon RX 5600 XT",
@@ -146,6 +148,10 @@ PROFILES = {
     "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
     "no_old": {"hide": ("dspark-Inkling-2-Mini-Q8_0_Old.gguf",)},
     "rx7900xt": {"card": "AMD Radeon RX 7900 XT"},
+    # The b13171-mix-8dc11a8 prebuilt, whose NemoChonk MTP crashes, so Auto launches without a drafter.
+    "r14": {"prebuilt": True, "release_tag": "b13171-mix-8dc11a8"},
+    # A later b13171 fork prebuilt (r14.1) carrying unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
+    "r141": {"prebuilt": True, "release_tag": "b13171-mix-38eddb3"},
 }
 
 # --help blocks a profile's build adds to the fixture help text.
@@ -284,6 +290,15 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
+    for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
+        for group in ("cuda-linux", "cuda-win"):
+            for vram in (8, 12, 16, 24, 32, 48, 96):
+                for ram in (32, 64, 128) if vram == 24 else (64,):
+                    add(group, model, vram, 4, ram)
+    for vram in (12, 16, 24):
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r14")
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r141")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -867,7 +882,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         import utils.llama_cpp_freshness as _fresh
         _fresh.read_install_marker = lambda _binary = None: {
             "binary_repo": "unslothai/llama.cpp",
-            "binary_release_tag": "b13171-mix-b01aa90",
+            "binary_release_tag": prof.get("release_tag", "b13171-mix-b01aa90"),
             "backend": "cuda",
             "supported_sms": [75, 80, 86, 89, 90, 100, 120],
         }

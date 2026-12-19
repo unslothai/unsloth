@@ -32,6 +32,58 @@
    "header_bytes": 24000,
    "size": 639348160
   },
+  "unsloth__Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf": {
+   "header_bytes": 2557376,
+   "size": 15686273120
+  },
+  "unsloth__Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf": {
+   "header_bytes": 2518624,
+   "size": 1883987232
+  },
+  "unsloth__Muse-Glimmer-1.5-30B-GGUF/dflash/dflash-Muse-Glimmer-1.5-30B-BF16.gguf": {
+   "header_bytes": 2519008,
+   "size": 5558099616
+  },
+  "unsloth__Muse-Glimmer-1.5-30B-GGUF/dflash/dflash-Muse-Glimmer-1.5-30B-NVFP4.gguf": {
+   "header_bytes": 2521600,
+   "size": 1883991360
+  },
+  "unsloth__Muse-Glimmer-1.5-30B-GGUF/dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf": {
+   "header_bytes": 2520416,
+   "size": 2959526912
+  },
+  "unsloth__Muse-Glimmer-1.5-30B-GGUF/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf": {
+   "header_bytes": 46112,
+   "size": 3852786720
+  },
+  "unsloth__Muse-Glimmer-1.5-30B-GGUF/mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf": {
+   "header_bytes": 46016,
+   "size": 1664293824
+  },
+  "unsloth__Muse-Glimmer-1.5-30B-GGUF/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf": {
+   "header_bytes": 46112,
+   "size": 2055298080
+  },
+  "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf": {
+   "header_bytes": 4306400,
+   "size": 49524185280
+  },
+  "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf": {
+   "header_bytes": 7808,
+   "size": 3858659584
+  },
+  "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/mmproj-BF16.gguf": {
+   "header_bytes": 18912,
+   "size": 3375479264
+  },
+  "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/mmproj-F16.gguf": {
+   "header_bytes": 18912,
+   "size": 3339516384
+  },
+  "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf": {
+   "header_bytes": 4232576,
+   "size": 3530492736
+  },
   "unsloth__Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": {
    "header_bytes": 3047264,
    "size": 22360456160
@@ -169,6 +221,21 @@
    "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
    "weights": [
     "unsloth__Inkling-2-Mini-GGUF__dspark/Inkling-2-Mini-UD-Q4_K_XL.gguf"
+   ]
+  },
+  "muse_glimmer_q4kxl": {
+   "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+   "revision": "29b3d2c34632b7d5f2df1a915c00cba1657d00b2",
+   "weights": [
+    "unsloth__Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+   ]
+  },
+  "nemochonk_95b_a7b_q4kxl": {
+   "repo": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+   "revision": "25d0e9572ce7fec24a70273d1b1e745f5f052290",
+   "weights": [
+    "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf"
    ]
   },
   "qwen36_35b_a3b_q4kxl": {
