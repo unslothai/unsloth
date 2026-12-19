@@ -3221,7 +3221,11 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 flash_attn = True,
                 n_parallel = 1,
                 swa_full = False,
+                kv_unified = None,
+                **_pricing_kwargs,
             ):
+                # Zeroed whatever pricing hints the route passes, so a new keyword (kv_unified
+                # since #24564) cannot turn this into a TypeError the route swallows as 0 GB.
                 return 0
 
         with patch.object(self.route, "LlamaCppBackend", _FakeBackend):
