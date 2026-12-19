@@ -402,6 +402,9 @@ def main() -> int:
     ap.add_argument("--versions", default = DEFAULT_VERSIONS)
     ap.add_argument("--no-studio-arm", action = "store_true")
     ap.add_argument(
+        "--studio-only", action = "store_true", help = "only the checkout's own installer choice"
+    )
+    ap.add_argument(
         "--allow-host-prep", action = "store_true", help = "CI runners only (already admin)"
     )
     ap.add_argument("--child", default = None)
@@ -429,7 +432,11 @@ def main() -> int:
     report["repo_head"] = subprocess.run(
         ["git", "-C", str(args.repo), "rev-parse", "HEAD"], capture_output = True, text = True
     ).stdout.strip()
-    arms = [v for v in args.versions.split(",") if v] + ([] if args.no_studio_arm else ["studio"])
+    arms = (
+        []
+        if args.studio_only
+        else [v for v in args.versions.split(",") if v] + ([] if args.no_studio_arm else ["studio"])
+    )
     for arm in arms:
         env = {
             k: v

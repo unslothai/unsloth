@@ -39,11 +39,29 @@ jobs:
         shell: bash
         run: python -m pip install structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt
 
+      - name: Check out the base tree for the before arm
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base-tree
+          persist-credentials: false
+
+      - name: Before arm (base tree's own installer choice)
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ladder_base'
+          python -u .github/scripts/mxc_ladder.py --repo base-tree --root $root --studio-only *>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'ladder_base.txt')
+          "BEFORE (base ${{ github.event.pull_request.base.sha }}):" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          Get-Content (Join-Path $env:RUNNER_TEMP 'ladder_base.txt') | Where-Object { $_ -like 'MXC_LADDER*' } | ForEach-Object { "    $_" } | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
       - name: Run the ladder
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'ladder'
           python -u .github/scripts/mxc_ladder.py --repo . --root $root --allow-host-prep *>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'ladder.txt')
+          "AFTER (head):" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           Get-Content (Join-Path $env:RUNNER_TEMP 'ladder.txt') | Where-Object { $_ -like 'MXC_LADDER*' } | ForEach-Object { "    $_" } | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           if (-not (Test-Path (Join-Path $root 'ladder.json'))) { Write-Host '::error::no ladder.json'; exit 1 }
 
@@ -54,3 +72,5 @@ jobs:
           path: |
             ${{ runner.temp }}/ladder/ladder.json
             ${{ runner.temp }}/ladder.txt
+            ${{ runner.temp }}/ladder_base/ladder.json
+            ${{ runner.temp }}/ladder_base.txt
