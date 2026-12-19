@@ -29,7 +29,7 @@ def _wire(monkeypatch, failing):
     )
     monkeypatch.setattr(save_mod, "use_local_gguf", contextlib.nullcontext)
     monkeypatch.setattr(save_mod, "convert_to_gguf", _converter)
-    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: True)
     if hasattr(save_mod, "is_bfloat16_supported"):
         monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: True)
 
