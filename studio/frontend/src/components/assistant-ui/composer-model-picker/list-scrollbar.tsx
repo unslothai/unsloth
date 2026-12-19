@@ -16,6 +16,7 @@ export function ListScrollbar({
   inset = INSET,
   thumbClassName,
   stopAt,
+  className,
 }: {
   target: RefObject<HTMLDivElement | null>;
   edge?: boolean;
@@ -27,6 +28,7 @@ export function ListScrollbar({
   thumbClassName?: string;
   /** A pinned element at the list's foot; the track ends at its top rather than running under it. */
   stopAt?: string;
+  className?: string;
 }) {
   const [thumb, setThumb] = useState<{
     top: number;
@@ -90,7 +92,10 @@ export function ListScrollbar({
   return (
     <div
       aria-hidden={true}
-      className="group/bar absolute right-0 w-[calc(14px*var(--ui-space-scale,1))] cursor-default"
+      className={cn(
+        "group/bar absolute right-0 w-[calc(14px*var(--ui-space-scale,1))] cursor-default",
+        className,
+      )}
       style={{ top: thumb.top, height: thumb.height }}
       onPointerEnter={() => setBarHover(true)}
       onPointerLeave={() => setBarHover(false)}

@@ -605,6 +605,74 @@ export function pickerAlignOffset(
   return align === "end" ? left - clamped : clamped - left;
 }
 
+export const PICKER_RESIZE_MIN_W = 300;
+export const PICKER_RESIZE_MIN_H = 220;
+
+export type PickerEdges = { n?: boolean; s?: boolean; e?: boolean; w?: boolean };
+type Box = { left: number; top: number; width: number; height: number };
+
+/** Radix re-anchors the panel at every size; the returned offset holds the ungrabbed edges still. */
+export function pickerResize({
+  edges,
+  start,
+  offset,
+  dx,
+  dy,
+  trigger,
+  side,
+  align,
+  viewport,
+}: {
+  edges: PickerEdges;
+  /** Offset included. */
+  start: Box;
+  offset: { x: number; y: number };
+  dx: number;
+  dy: number;
+  trigger: { left: number; right: number; top: number; bottom: number };
+  side: "top" | "bottom";
+  align: "start" | "end";
+  viewport: { width: number; height: number };
+}): { width: number; height: number; x: number; y: number } {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, hi));
+  const vw = viewport.width;
+  const vh = viewport.height;
+  // PopoverContent caps its width at the window less 32px.
+  const maxW = vw - 32;
+  let left = start.left;
+  let right = start.left + start.width;
+  let top = start.top;
+  let bottom = start.top + start.height;
+  if (edges.w) {
+    left = clamp(left + dx, Math.max(PICKER_EDGE, right - maxW), right - PICKER_RESIZE_MIN_W);
+  }
+  if (edges.e) {
+    right = clamp(right + dx, left + PICKER_RESIZE_MIN_W, Math.min(vw - PICKER_EDGE, left + maxW));
+  }
+  if (edges.n) {
+    top = clamp(top + dy, PICKER_EDGE, bottom - PICKER_RESIZE_MIN_H);
+  }
+  if (edges.s) {
+    bottom = clamp(bottom + dy, top + PICKER_RESIZE_MIN_H, vh - PICKER_EDGE);
+  }
+  const anchorLeft = (w: number) =>
+    clamp(align === "end" ? trigger.right - w : trigger.left, PICKER_EDGE, vw - PICKER_EDGE - w);
+  const anchorTop = (h: number) =>
+    side === "top"
+      ? trigger.top - PICKER_GAP - h
+      : trigger.bottom + pickerDropOffset(trigger.bottom, h, vh);
+  const width = right - left;
+  const height = bottom - top;
+  const slipX = start.left - offset.x - anchorLeft(start.width);
+  const slipY = start.top - offset.y - anchorTop(start.height);
+  return {
+    width,
+    height,
+    x: left - anchorLeft(width) - slipX,
+    y: top - anchorTop(height) - slipY,
+  };
+}
+
 // llama.cpp's stories260K test fixtures, which Discover's all-uploader search surfaces.
 const TEST_FIXTURE = /stories\d+k/i;
 export function isTestFixtureRepo(id: string): boolean {
