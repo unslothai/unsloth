@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""#24171: Inkling-2-Mini on an Arc Pro B70 (Vulkan b13171-mix), 180,224 context, 2 slots, f16 KV."""
+
 from __future__ import annotations
 
 import os
@@ -24,6 +26,7 @@ from test_inkling2_banded_quant_kv import _inkling2_mini  # noqa: E402
 
 MIB = 1 << 20
 CTX, SLOTS, UB = 180224, 2, 512
+# Reporter's startup log (bundled b13171-mix-b01aa90, Vulkan0).
 MEASURED_KV_MIB = 5632.00 + 400.00
 MEASURED_COMPUTE_MIB = 2235.42
 REPORTED_PANEL_COMPUTE_GIB = 17.19
@@ -185,6 +188,8 @@ def _fit(
 
 
 def test_context_search_finds_a_fit_past_a_chunk_step(monkeypatch):
+    # The chunk drops from 128 to 64 rows past 174,592 cells, so 180K is cheaper than 174K; a plain
+    # bisection over 300,032 gave up at 146,432 though 185,344 fits.
     b = _inkling2_mini(VULKAN_B13171)
     assert _fit(b, 9000, requested = 300032)[0] == 185344
     monkeypatch.setattr(b, "_ctx_price_drops", lambda *a, **k: ())
@@ -216,6 +221,7 @@ def test_context_search_returns_the_largest_fitting_context(slots, unified):
 def test_largest_fitting_ctx_searches_every_span():
     price = {c: (c % 100) for c in range(0, 1000)}
     fits = lambda c: price[c] <= 40
+    # Monotone within [0, 99], [100, 199], ...: the top span's best is 940.
     assert LlamaCppBackend._largest_fitting_ctx(0, 999, fits, range(100, 1000, 100)) == 940
     assert LlamaCppBackend._largest_fitting_ctx(0, 999, lambda c: c <= 517) == 517
     assert LlamaCppBackend._largest_fitting_ctx(5, 9, lambda c: False, (7,)) is None

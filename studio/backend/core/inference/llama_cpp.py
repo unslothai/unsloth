@@ -28834,6 +28834,7 @@ class LlamaCppBackend:
         )
 
     def _inkling2_chunk_elems(self, n_ctx: int, ub: int, n_head: int, n_stream: int) -> int:
+        """Largest dense-bias chunk; not monotone in n_ctx, but rounding down to 256 never raises it."""
         n_stream = max(1, int(n_stream))
         cells = max(1, int(n_ctx)) / n_stream
         n_kv_hi = _pad_kv_cells(math.ceil(cells))
@@ -28852,7 +28853,9 @@ class LlamaCppBackend:
         n_parallel: Optional[int] = None,
         n_ubatch: Optional[int] = None,
     ) -> tuple[int, ...]:
-        """Ctx values (multiples of 256) where the price can drop; a superset only costs probes."""
+        """Contexts where the memory price can fall as the context grows: each step down in
+        _inkling2_chunk_elems's rows, for one stream and one per slot (every slot count up to 16
+        when unknown). A superset only costs probes; empty wherever the price is monotone."""
         if getattr(self, "_architecture", None) not in _INKLING2_ARCHS:
             return ()
         if _moe_switch(_INKLING2_VULKAN_CHUNKED_FIT_ENV) == "off":
@@ -28878,7 +28881,9 @@ class LlamaCppBackend:
         fits: Callable[[int], bool],
         drops: Iterable[int] = (),
     ) -> Optional[int]:
-        """Largest c in [lo, hi] with fits(c), else None; plain bisection can miss a fit past a drop."""
+        """Largest c in [lo, hi] with fits(c), else None. Bisects each span between the drops
+        (_ctx_price_drops), top span first, so a price falling at a drop cannot hide a larger
+        fitting context; with no drop inside it is a plain bisection."""
         top = hi
         for start in reversed([lo] + sorted({d for d in drops if lo < d <= hi})):
             if fits(start):
@@ -28902,6 +28907,7 @@ class LlamaCppBackend:
         swa_full: bool = False,
         kv_unified: Optional[bool] = None,
     ) -> int:
+        """Unknown cache layout (kv_unified None) prices the larger of one stream and one per slot."""
         n_head = self._inkling2_bias_heads()
         slots = max(1, int(n_parallel))
         streams = {1, slots} if kv_unified is None else {1 if kv_unified or slots == 1 else slots}
@@ -38588,6 +38594,7 @@ class LlamaCppBackend:
                                 lo, hi = 0, effective_ctx // 256
                                 drops = self._ctx_price_drops(slots or n_parallel)
                                 if drops:
+                                    # Drops are multiples of 256, so the spans stay whole.
                                     return 256 * (
                                         self._largest_fitting_ctx(
                                             lo,
