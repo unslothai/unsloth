@@ -134,15 +134,43 @@ export class ChatGenerationStalledError extends Error {
 
 export class ChatGenerationApiError extends Error {
   readonly status: number;
+  /** Machine-readable error code from a structured `detail` body, if any. */
+  readonly code?: string;
 
   readonly unsupportedResearchSettings: boolean;
 
-  constructor(message: string, status: number, unsupportedResearchSettings = false) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    unsupportedResearchSettings = false,
+  ) {
     super(message);
     this.unsupportedResearchSettings = unsupportedResearchSettings;
     this.name = "ChatGenerationApiError";
     this.status = status;
+    this.code = code;
   }
+}
+
+export const USER_MESSAGE_NOT_PERSISTED_CODE = "user_message_not_persisted";
+// The bare-string form older backends return; kept in one place so the
+// two matcher branches cannot drift apart.
+export const USER_MESSAGE_NOT_PERSISTED_MESSAGE =
+  "userMessageId must identify a user message in the thread";
+
+export function isUserMessageNotPersistedError(error: unknown): boolean {
+  // Match by message too, not just instanceof: the fallback matcher already
+  // fires on message text, and a re-wrapped error must not silently drop
+  // the retry / fallback notice.
+  if (error instanceof ChatGenerationApiError) {
+    return (
+      error.status === 400 &&
+      (error.code === USER_MESSAGE_NOT_PERSISTED_CODE ||
+        error.message === USER_MESSAGE_NOT_PERSISTED_MESSAGE)
+    );
+  }
+  return error instanceof Error && error.message === USER_MESSAGE_NOT_PERSISTED_MESSAGE;
 }
 
 export function isToolEnabledChatGenerationAdmissionError(
@@ -194,6 +222,7 @@ async function json<T>(response: Response): Promise<T> {
       formatApiErrorBody(body) ??
         `Chat generation request failed (${response.status})`,
       response.status,
+      apiErrorCode(body),
       response.status === 422 &&
         issue?.type === "extra_forbidden" &&
         issue.loc?.length === 2 &&
@@ -202,6 +231,17 @@ async function json<T>(response: Response): Promise<T> {
     );
   }
   return body as T;
+}
+
+/** Extract `code` from a structured FastAPI `detail` object, if present. */
+function apiErrorCode(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const detail = (body as { detail?: unknown }).detail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const code = (detail as { code?: unknown }).code;
+    if (typeof code === "string" && code) return code;
+  }
+  return undefined;
 }
 
 function isPermanent(error: unknown): boolean {
@@ -344,10 +384,13 @@ export async function toolApprovalIsPending(
   return (await json<{ pending?: boolean }>(response)).pending !== false;
 }
 
+const USER_MESSAGE_NOT_PERSISTED_MAX_RETRIES = 2;
+
 export async function createChatGenerationRun(
   input: CreateChatGenerationRunInput,
 ): Promise<ChatGenerationRun> {
   let failures = 0;
+  let persistenceRetries = 0;
   while (true) {
     try {
       return await json<ChatGenerationRun>(
@@ -358,6 +401,17 @@ export async function createChatGenerationRun(
         }),
       );
     } catch (error) {
+      // The user message may still be autosaving. The 400 raises before
+      // any insert, so retrying is safe; after the retries are exhausted
+      // the error propagates and the caller falls back as before.
+      if (
+        isUserMessageNotPersistedError(error) &&
+        persistenceRetries < USER_MESSAGE_NOT_PERSISTED_MAX_RETRIES
+      ) {
+        persistenceRetries += 1;
+        await waitForReconnect(250 * 2 ** (persistenceRetries - 1));
+        continue;
+      }
       if (isPermanent(error)) throw error;
       failures += 1;
       await waitForReconnect(reconnectDelay(failures));

@@ -21,6 +21,13 @@ from storage.studio_db import get_connection, insert_server_chat_message, on_wal
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
 
+# Raised by create_run when the referenced user message is not persisted yet.
+# The route maps this exact text to a structured `user_message_not_persisted`
+# 400 so the UI can retry; keep the constant as the single source of truth.
+USER_MESSAGE_NOT_PERSISTED_MESSAGE = (
+    "userMessageId must identify a user message in the thread"
+)
+
 ACTIVE_STATUSES = frozenset({"queued", "running", "cancelling"})
 TERMINAL_STATUSES = frozenset({"cancelled", "completed", "failed"})
 ALL_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES
@@ -620,12 +627,13 @@ def create_run(
         ).fetchone()
         if thread is None:
             raise KeyError("thread")
-        if (
-            user_message is None
-            or user_message["thread_id"] != thread_id
-            or user_message["role"] != "user"
-        ):
-            raise ValueError("userMessageId must identify a user message in the thread")
+        if user_message is None:
+            # Retryable: the autosave may still be in flight.
+            raise ValueError(USER_MESSAGE_NOT_PERSISTED_MESSAGE)
+        if user_message["thread_id"] != thread_id:
+            raise ValueError("userMessageId does not belong to this thread")
+        if user_message["role"] != "user":
+            raise ValueError("userMessageId does not identify a user message")
         active = conn.execute(
             """SELECT 1 FROM chat_generation_runs
                WHERE thread_id=? AND status IN ('queued','running','cancelling')""",
