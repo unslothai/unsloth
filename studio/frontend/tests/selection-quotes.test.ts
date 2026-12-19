@@ -57,3 +57,18 @@ test("quotes are staged after the send gates, before the queue branch", () => {
   const layer = readSrc("components/assistant-ui/selection-quote-layer.tsx");
   assert.match(layer, /<Mark\b[\s\S]*<CommentForm\b/);
 });
+
+test("Read aloud speaks the selection once, and never a stale one", async () => {
+  const { readSelectionNext, takeReadSelection } = await import(
+    "../src/features/chat/voice/read-aloud-selection.ts"
+  );
+  readSelectionNext("just this", 1000);
+  assert.equal(takeReadSelection(1500), "just this");
+  assert.equal(takeReadSelection(1600), null);
+  readSelectionNext("too old", 1000);
+  assert.equal(takeReadSelection(4000), null);
+  assert.match(
+    readSrc("features/chat/adapters/studio-speech-synthesis-adapter.ts"),
+    /takeReadSelection\(\);[\s\S]{0,120}selected \?\? \(routed \? routed\.text : spokenText\)/,
+  );
+});

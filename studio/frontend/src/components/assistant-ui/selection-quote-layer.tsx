@@ -3,6 +3,7 @@
 
 import "@/i18n/en/surfaces";
 
+import { useAui } from "@assistant-ui/react";
 import { MessageAdd01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -28,7 +29,13 @@ import {
   liveQuoteRange,
   useSelectionQuotes,
 } from "@/features/chat/quotes/selection-quotes-store";
+import {
+  readSelectionNext,
+  takeReadSelection,
+} from "@/features/chat/voice/read-aloud-selection";
+import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useT } from "@/i18n";
+import { ReadAloudIcon } from "@/lib/action-bar-icons";
 import { cn } from "@/lib/utils";
 
 const REPLY_SELECTOR = ".aui-assistant-message-content";
@@ -390,6 +397,33 @@ export const SelectionQuoteLayer: FC<{
     }
   });
 
+  const aui = useAui();
+  const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
+  // The reply's own Read aloud, so its voice routing applies; the adapter swaps in the selection.
+  const readAloud = useCallback(() => {
+    if (!picked) {
+      return;
+    }
+    const start = picked.range.startContainer;
+    const id = (
+      start.nodeType === Node.ELEMENT_NODE
+        ? (start as Element)
+        : start.parentElement
+    )
+      ?.closest("[data-message-id]")
+      ?.getAttribute("data-message-id");
+    if (!id) {
+      return;
+    }
+    readSelectionNext(picked.text);
+    try {
+      aui.thread().message({ id }).speak();
+    } catch {
+      takeReadSelection();
+    }
+    setPicked(null);
+  }, [aui, picked]);
+
   const addToChat = useCallback(() => {
     if (!picked) {
       return;
@@ -478,6 +512,27 @@ export const SelectionQuoteLayer: FC<{
                 />
                 {t("chatComposer.quotes.addToChat")}
               </button>
+              {ttsEnabled ? (
+                <>
+                  <span
+                    aria-hidden={true}
+                    className="mx-0.5 h-5 w-px bg-border dark:bg-neutral-600"
+                  />
+                  <button
+                    type="button"
+                    aria-label={t("messageActions.readAloud")}
+                    title={t("messageActions.readAloud")}
+                    className="flex size-9 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
+                    onClick={readAloud}
+                  >
+                    <HugeiconsIcon
+                      icon={ReadAloudIcon}
+                      strokeWidth={1.75}
+                      className="size-4.5"
+                    />
+                  </button>
+                </>
+              ) : null}
             </div>,
             document.body,
           )
