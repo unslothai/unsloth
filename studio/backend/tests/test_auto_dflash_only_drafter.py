@@ -283,3 +283,111 @@ def test_launch_on_vulkan_keeps_ngram_mod_with_the_switch_on(monkeypatch, tmp_pa
     backend, cmd, _draft = _launch(monkeypatch, tmp_path, switch = "1", vulkan = True)
     assert h.last(cmd, "--spec-type") != "draft-dflash"
     assert h.last(cmd, "--model-draft") is None
+
+
+MIB = 1024 * 1024
+# Muse Glimmer 1.5 + dflash Q4_K_M on an RTX PRO 6000 (-c 196096, 4 slots, -b 2048 -ub 512), CUDA0 buffers.
+MEASURED_DRAFT_MODEL = 1784.23 * MIB
+MEASURED_DRAFT_KV = 165.00 * MIB
+MEASURED_DRAFT_COMPUTE = 62.37 * MIB
+MEASURED_LAYER_INPUT = 260.00 * MIB
+MEASURED_TARGET_COMPUTE_GROWTH = (695.71 - 456.31) * MIB
+MEASURED_DFLASH_GPU = (
+    MEASURED_DRAFT_MODEL
+    + MEASURED_DRAFT_KV
+    + MEASURED_DRAFT_COMPUTE
+    + MEASURED_LAYER_INPUT
+    + MEASURED_TARGET_COMPUTE_GROWTH
+)
+
+
+def _muse_dflash2_backend(
+    monkeypatch,
+    tmp_path,
+    selector = True,
+):
+    kv = {"dflash.block_size": 16, "dflash.target_layers": [2, 14, 26, 38, 50]}
+    if selector:
+        kv["dflash.selector_rank"] = 256
+    draft = _gguf_header(tmp_path / "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf", "dflash", kv)
+    backend = LlamaCppBackend()
+    backend._architecture = "muse-glimmer"
+    backend._embedding_length = 6656
+    backend._vocab_size = 202048
+    backend._kv_lora_rank = None
+    monkeypatch.setattr(backend, "_mtp_draft_kv_bytes", lambda *_a, **_k: int(MEASURED_DRAFT_KV))
+    db = LlamaCppBackend.__new__(LlamaCppBackend)
+    db._architecture = "dflash"
+    db._compute_activation_width = lambda: 79872
+    db._embedding_length = 6656
+    db._vocab_size = 202048
+    db._n_heads = 32
+    db._kv_key_length = 128
+    db._qsa_compute_bytes_per_cell = lambda *_a, **_k: 0
+    monkeypatch.setattr(backend, "_draft_backend_for", lambda _path: db)
+    return backend, draft
+
+
+def _dflash_gpu_reserve(
+    backend,
+    draft,
+    n_parallel = 4,
+    n_ubatch = 512,
+):
+    """What the plan charges the GPU for the drafter: the reserve plus the separately charged floor."""
+    return (
+        backend._estimate_mtp_overhead_bytes(
+            196096,
+            spec_draft_n_max = 3,
+            drafter_path = draft,
+            draft_weights_bytes = 1_750_000_000,
+            n_parallel = n_parallel,
+            mtp_keeps_target_ctx = False,
+            target_rollback = False,
+            n_ubatch = n_ubatch,
+        )
+        + backend._MTP_DRAFT_COMPUTE_BYTES
+    )
+
+
+def test_the_dflash2_reserve_matches_the_measured_muse_load(monkeypatch, tmp_path):
+    backend, draft = _muse_dflash2_backend(monkeypatch, tmp_path)
+    reserve = _dflash_gpu_reserve(backend, draft)
+    # Never under the measured 2511 MiB, and no more than 160 MiB over it (was ~3.1 GiB).
+    assert MEASURED_DFLASH_GPU <= reserve <= MEASURED_DFLASH_GPU + 160 * MIB
+
+
+def test_the_dflash2_reserve_scales_with_slots_and_batch(monkeypatch, tmp_path):
+    backend, draft = _muse_dflash2_backend(monkeypatch, tmp_path)
+    four = _dflash_gpu_reserve(backend, draft)
+    # Draft rows are (block + 1) per sequence; four more slots also verify four more rows sets.
+    assert _dflash_gpu_reserve(backend, draft, n_parallel = 8) - four == pytest.approx(
+        MEASURED_DRAFT_COMPUTE + backend._spec_verify_rows_bytes(4, 3), abs = MIB
+    )
+    # The layer-input buffer follows a ubatch past the default 2048 batch.
+    assert _dflash_gpu_reserve(backend, draft, n_ubatch = 4096) - four == pytest.approx(
+        MEASURED_LAYER_INPUT, abs = MIB
+    )
+
+
+def test_a_dflash_drafter_without_a_selector_keeps_the_old_price(monkeypatch, tmp_path):
+    (tmp_path / "v2").mkdir()
+    (tmp_path / "v1").mkdir()
+    backend, dflash2 = _muse_dflash2_backend(monkeypatch, tmp_path / "v2")
+    _backend, dflash1 = _muse_dflash2_backend(monkeypatch, tmp_path / "v1", selector = False)
+    assert lc._dflash2_draft_shape(dflash2) == (16, 5)
+    assert lc._dflash2_draft_shape(dflash1) is None
+    kw = dict(n_parallel = 4, spec_draft_n_max = 3, nextn_only = False)
+    old = backend._mtp_draft_compute_bytes(196096, drafter_path = dflash1, **kw)
+    assert old >= backend._DFLASH_DRAFT_COMPUTE_BYTES
+    assert old != backend._mtp_draft_compute_bytes(196096, drafter_path = dflash2, **kw)
+
+
+def test_a_qwen4_target_keeps_the_old_dflash2_price(monkeypatch, tmp_path):
+    backend, draft = _muse_dflash2_backend(monkeypatch, tmp_path)
+    kw = dict(n_parallel = 4, spec_draft_n_max = 3, nextn_only = False)
+    muse = backend._mtp_draft_compute_bytes(196096, drafter_path = draft, **kw)
+    backend._architecture = "qwen4exp"
+    qwen4 = backend._mtp_draft_compute_bytes(196096, drafter_path = draft, **kw)
+    assert qwen4 != muse
+    assert qwen4 >= backend._DFLASH_DRAFT_COMPUTE_BYTES

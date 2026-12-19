@@ -8160,6 +8160,35 @@ def _dflash_block_size(path: Optional[str]) -> Optional[int]:
         return None
 
 
+# DFlash2 drafters (a selector head) price from a measured load, not the DSpark vocab-wide prompt graph: Muse
+# Glimmer 1.5 30B Q4_K_XL + dflash Q4_K_M, RTX PRO 6000, -c 196096, 4 slots, -b 2048 -ub 512, CUDA0:
+# draft compute 62.37 MiB at the draft n_ubatch of 68 ((block 16 + 1) x 4 seqs), layer input 260.00 MiB
+# (5 extracted layers x 6656 x 2048 x f32), target compute 456.31 -> 695.71 MiB, draft model buffer
+# 1784.23 MiB against a 1.75 GB file; draft KV 165.00 MiB is priced by _mtp_draft_kv_bytes.
+_DFLASH2_DRAFT_COMPUTE_PER_ROW_BYTES = int(62.37 * 1024 * 1024 / 68)
+_DFLASH2_TARGET_COMPUTE_BYTES = 240 * 1024 * 1024
+_DFLASH2_WEIGHTS_OVER_FILE_BYTES = 128 * 1024 * 1024
+# Targets this price was measured on; Qwen4's DFlash2 keeps the older price its launch table was tuned against.
+_DFLASH2_MEASURED_TARGET_ARCHS = frozenset({"muse-glimmer"})
+
+
+def _dflash2_draft_shape(path: Optional[str]) -> Optional[tuple[int, int]]:
+    """(block_size, extracted target layers) of a DFlash2 drafter (dflash.selector_rank set), else None."""
+    if not path:
+        return None
+    try:
+        from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
+        vals = read_gguf_ints(
+            str(path), {"dflash.selector_rank", "dflash.block_size", "dflash.target_layers"}
+        )
+    except Exception:
+        return None
+    layers = vals.get("dflash.target_layers")
+    if not vals.get("dflash.selector_rank") or not vals.get("dflash.block_size") or not layers:
+        return None
+    return int(vals["dflash.block_size"]), len(layers) if isinstance(layers, list) else 1
+
+
 def _dflash_default_draft_n_max(
     path: Optional[str],
     *,
@@ -27962,6 +27991,24 @@ class LlamaCppBackend:
             )
             else ub * 2 * n_ctx
         )
+        if (
+            getattr(db, "_architecture", None) == "dflash"
+            and getattr(self, "_architecture", None) in _DFLASH2_MEASURED_TARGET_ARCHS
+        ):
+            shape = _dflash2_draft_shape(drafter_path)
+            if shape is not None and (getattr(self, "_embedding_length", None) or 0) > 0:
+                block, n_extract = shape
+                # The layer-input buffer holds a logical batch (-b) of extracted target activations.
+                rows = max(_DEFAULT_LLAMA_N_BATCH, ub)
+                extra = (
+                    _DFLASH2_DRAFT_COMPUTE_PER_ROW_BYTES
+                    * (block + 1)
+                    * max(1, int(n_parallel or 1))
+                    + n_extract * int(self._embedding_length) * rows * 4
+                    + _DFLASH2_TARGET_COMPUTE_BYTES
+                    + _DFLASH2_WEIGHTS_OVER_FILE_BYTES
+                )
+                return verify_rows + max(0, extra - self._MTP_DRAFT_COMPUTE_BYTES)
         spec = verify_rows + max(0, mask + qsa + activations - self._MTP_DRAFT_COMPUTE_BYTES)
         if getattr(db, "_architecture", None) == "dflash":
             spec = max(spec, self._DFLASH_DRAFT_COMPUTE_BYTES)
