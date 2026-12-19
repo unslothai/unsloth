@@ -17,6 +17,7 @@ import {
   CONVERSATION_PDF_LABEL,
 } from "../utils/conversation-html-format";
 import { allRecordedSandboxSessionIds } from "../utils/recorded-sandbox-session";
+import { anySandboxHasFiles } from "../utils/chat-sandbox-files";
 import { liveThreadBranch } from "../utils/live-thread-head";
 import {
   forkChatThread,
@@ -327,4 +328,15 @@ export async function sandboxSessionIdsHolding(
     if (await sandboxHasFiles(candidate)) held.push(candidate);
   }
   return [...new Set([...recorded, ...held])];
+}
+
+/**
+ * Whether deleting these chats has any sandbox files to offer deleting. Probes
+ * the recorded sessions too, unlike `sandboxSessionIdsHolding`: a tool run that
+ * saved nothing still records a session, and that alone is not a file.
+ */
+export async function chatHasSandboxFiles(ids: string[]): Promise<boolean> {
+  const recorded = await recordedSandboxSessionIds(ids);
+  const candidates = [...new Set([...recorded, ...ids])];
+  return anySandboxHasFiles(candidates, sandboxHasFiles);
 }
