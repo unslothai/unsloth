@@ -255,14 +255,20 @@ def slerp(val: float, low: Any, high: Any) -> Any:
 
     low_norm = low / torch.norm(low, dim = 1, keepdim = True)
     high_norm = high / torch.norm(high, dim = 1, keepdim = True)
-    dot = (low_norm * high_norm).sum(1)
-    if dot.mean() > 0.9995:
-        return low * val + high * (1 - val)
+    # Clamp: float32 normalization can round a collinear column's dot past 1.0,
+    # and acos of that is NaN.
+    dot = (low_norm * high_norm).sum(1).clamp(-1.0, 1.0)
     omega = torch.acos(dot)
     so = torch.sin(omega)
-    return (torch.sin((1.0 - val) * omega) / so).unsqueeze(1) * low + (
+    spherical = (torch.sin((1.0 - val) * omega) / so).unsqueeze(1) * low + (
         torch.sin(val * omega) / so
     ).unsqueeze(1) * high
+    # Per-column fallback, not a mean check: one identical/collinear column has
+    # sin(omega) == 0, so its spherical weights are NaN even when the mean dot
+    # is well below the threshold. Lerp those columns (weights matching the
+    # spherical endpoints: val=0 is low, val=1 is high).
+    linear = low * (1.0 - val) + high * val
+    return torch.where((dot.abs() > 0.9995).unsqueeze(1), linear, spherical)
 
 
 def variation_noise(base: Any, variation: Any, strength: float) -> Any:
