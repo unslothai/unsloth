@@ -683,12 +683,16 @@ class TestAlwaysAllowFromAnApproval:
         assert folders == [os.path.realpath(tools_dir)]
 
     @pytest.mark.skipif(sys.platform == "win32", reason = "Windows drops a trailing space from names")
-    def test_a_folder_named_with_a_trailing_space_is_trusted_as_named(self, scratch, store):
+    def test_a_folder_named_with_a_trailing_space_is_refused_not_retargeted(self, scratch, store):
+        # Settings trims saved lines, so trusting it would later swap it for "reports".
         named = scratch / "reports "
         named.mkdir()
+        (named / "a.txt").write_text("hi\n")
         (scratch / "reports").mkdir()
-        added, _ = trusted.add_trusted_tool_folders_for([str(named)])
-        assert added == [os.path.realpath(named)]
+        for path in (named, named / "a.txt"):
+            with pytest.raises(ValueError, match = "starts or ends with a space"):
+                trusted.add_trusted_tool_folders_for([str(path)])
+        assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
 
     def test_a_missing_path_never_falls_back_to_its_parent(self, scratch, store):
         with pytest.raises(ValueError, match = "does not exist"):

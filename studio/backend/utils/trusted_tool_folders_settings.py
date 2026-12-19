@@ -103,6 +103,9 @@ def _approval_folder(path: Any) -> str:
         folder = os.path.dirname(real)
     else:
         raise ValueError(f"{real} does not exist.")
+    # Settings trims each saved line, so such a folder would later be swapped for its trimmed sibling.
+    if folder != folder.strip():
+        raise ValueError("A folder whose path starts or ends with a space cannot be trusted.")
     reason = _refusal(folder)
     if reason:
         raise ValueError(f"{folder} cannot be trusted: it is {reason}.")
