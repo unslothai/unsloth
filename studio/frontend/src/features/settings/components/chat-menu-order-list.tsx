@@ -135,12 +135,11 @@ function ItemRow({
         onPointerDown={(e) => controls.start(e)}
       />
       {section ? null : (
-        // Indented under its heading, whose text sits at the grip's edge.
         <span className="ml-2 flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
           {meta.icon}
         </span>
       )}
-      <span className={section ? "font-medium text-muted-foreground text-ui-14" : "text-ui-13 text-foreground"}>
+      <span className={section ? "ml-2 font-medium text-muted-foreground text-ui-14" : "text-ui-13 text-foreground"}>
         {meta.label}
       </span>
       <Switch
@@ -214,7 +213,7 @@ function HeadingRow({
             requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
           }
         }}
-        className="-ml-2.5 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
+        className="-ml-1 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
       />
       <button
         type="button"
