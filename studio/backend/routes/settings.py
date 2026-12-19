@@ -238,7 +238,7 @@ from utils.current_date_prompt_settings import (
 )
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
-    add_trusted_tool_folder_for,
+    add_trusted_tool_folders_for,
     get_trusted_tool_folders,
     set_trusted_tool_folders,
 )
@@ -4628,11 +4628,11 @@ class TrustedToolFoldersResponse(BaseModel):
 class TrustedToolFolderAddPayload(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
-    path: StrictStr = Field(min_length = 1, max_length = 4096)
+    paths: list[StrictStr] = Field(min_length = 1, max_length = MAX_TRUSTED_TOOL_FOLDERS)
 
 
 class TrustedToolFolderAddResponse(BaseModel):
-    folder: str
+    added: list[str]
     folders: list[str]
 
 
@@ -5095,7 +5095,7 @@ def add_trusted_tool_folder_setting(
     _ui_session: None = Depends(_require_ui_session),
 ) -> TrustedToolFolderAddResponse:
     try:
-        folder, folders = add_trusted_tool_folder_for(payload.path)
+        added, folders = add_trusted_tool_folders_for(payload.paths)
     except ValueError as exc:
         raise log_and_http_error(
             exc,
@@ -5107,7 +5107,7 @@ def add_trusted_tool_folder_setting(
     logger.info(
         "settings.trusted_tool_folder_added subject=%s count=%s", current_subject, len(folders)
     )
-    return TrustedToolFolderAddResponse(folder = folder, folders = folders)
+    return TrustedToolFolderAddResponse(added = added, folders = folders)
 
 
 def _chat_memory_response() -> ChatMemoryResponse:

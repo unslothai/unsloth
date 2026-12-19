@@ -69,10 +69,10 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
         useIsAccountOwner: () => owner,
       },
       "@/features/settings/api/trusted-tool-folders": {
-        addTrustedToolFolderFor: async (path: string) => {
+        addTrustedToolFoldersFor: async (paths: string[]) => {
           if (trustRefusal) throw new Error(trustRefusal);
-          trustedPaths.push(path);
-          return path;
+          trustedPaths.push(...paths);
+          return paths;
         },
       },
       "@/lib/toast": { toast: { success: () => undefined } },

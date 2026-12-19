@@ -15,7 +15,7 @@ import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { useFullAccessAllowed, useIsAccountOwner } from "@/features/auth/account-session";
-import { addTrustedToolFolderFor } from "@/features/settings/api/trusted-tool-folders";
+import { addTrustedToolFoldersFor } from "@/features/settings/api/trusted-tool-folders";
 import { toast } from "@/lib/toast";
 import { formatBytes } from "@/features/hub";
 import { FullAccessConfirmContent } from "@/features/chat/permission-mode-select";
@@ -223,11 +223,8 @@ export function ToolConfirmationControls({
     // Pending for the whole save-then-allow: a Deny meanwhile would still trust the folder.
     setPending("allow");
     try {
-      const folders: string[] = [];
-      for (const path of readFolders) {
-        folders.push(await addTrustedToolFolderFor(path, t("toolApproval.folderNotTrusted")));
-      }
-      toast.success(t("toolApproval.folderTrusted", { folder: [...new Set(folders)].join(", ") }));
+      const folders = await addTrustedToolFoldersFor(readFolders, t("toolApproval.folderNotTrusted"));
+      toast.success(t("toolApproval.folderTrusted", { folder: folders.join(", ") }));
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : t("toolApproval.folderNotTrusted"));
       setPending(null);

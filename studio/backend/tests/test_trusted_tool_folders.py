@@ -659,7 +659,7 @@ class TestAlwaysAllowFromAnApproval:
                 store[key] = [*store[key], os.path.realpath(theirs)]
 
         store["race"] = other_approval_saves_first
-        _, folders = trusted.add_trusted_tool_folder_for(str(mine))
+        _, folders = trusted.add_trusted_tool_folders_for([str(mine)])
         assert folders == [os.path.realpath(theirs), os.path.realpath(mine)]
         assert store[key] == folders
 
@@ -668,9 +668,9 @@ class TestAlwaysAllowFromAnApproval:
         first.mkdir()
         second.mkdir()
         (second / "notes.txt").write_text("hi\n")
-        trusted.add_trusted_tool_folder_for(str(first))
-        folder, folders = trusted.add_trusted_tool_folder_for(str(second / "notes.txt"))
-        assert folder == os.path.realpath(second)
+        trusted.add_trusted_tool_folders_for([str(first)])
+        added, folders = trusted.add_trusted_tool_folders_for([str(second / "notes.txt")])
+        assert added == [os.path.realpath(second)]
         assert folders == [os.path.realpath(first), os.path.realpath(second)]
         assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == folders
 
@@ -678,8 +678,8 @@ class TestAlwaysAllowFromAnApproval:
         tools_dir = scratch / "tools"
         tools_dir.mkdir()
         (tools_dir / "run.sh").write_text("echo hi\n")
-        trusted.add_trusted_tool_folder_for(str(tools_dir))
-        _, folders = trusted.add_trusted_tool_folder_for(str(tools_dir / "run.sh"))
+        trusted.add_trusted_tool_folders_for([str(tools_dir)])
+        _, folders = trusted.add_trusted_tool_folders_for([str(tools_dir / "run.sh")])
         assert folders == [os.path.realpath(tools_dir)]
 
     @pytest.mark.skipif(sys.platform == "win32", reason = "Windows drops a trailing space from names")
@@ -687,14 +687,14 @@ class TestAlwaysAllowFromAnApproval:
         named = scratch / "reports "
         named.mkdir()
         (scratch / "reports").mkdir()
-        folder, _ = trusted.add_trusted_tool_folder_for(str(named))
-        assert folder == os.path.realpath(named)
+        added, _ = trusted.add_trusted_tool_folders_for([str(named)])
+        assert added == [os.path.realpath(named)]
 
     def test_a_missing_path_never_falls_back_to_its_parent(self, scratch, store):
         with pytest.raises(ValueError, match = "does not exist"):
-            trusted.add_trusted_tool_folder_for(str(scratch / "gone" / "notes.txt"))
+            trusted.add_trusted_tool_folders_for([str(scratch / "gone" / "notes.txt")])
         with pytest.raises(ValueError, match = "does not exist"):
-            trusted.add_trusted_tool_folder_for(str(scratch) + "/reports ")
+            trusted.add_trusted_tool_folders_for([str(scratch) + "/reports "])
         assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
 
     def test_a_folder_holding_a_credential_is_refused(self, scratch, store):
@@ -703,7 +703,7 @@ class TestAlwaysAllowFromAnApproval:
         (secret / ".env").write_text("TOKEN=x\n")
         (secret / "notes.txt").write_text("hi\n")
         with pytest.raises(ValueError, match = "cannot be trusted"):
-            trusted.add_trusted_tool_folder_for(str(secret / "notes.txt"))
+            trusted.add_trusted_tool_folders_for([str(secret / "notes.txt")])
         assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
 
     @pytest.mark.parametrize(
@@ -713,5 +713,28 @@ class TestAlwaysAllowFromAnApproval:
     )
     def test_refused(self, value, store):
         with pytest.raises(ValueError):
-            trusted.add_trusted_tool_folder_for(value)
+            trusted.add_trusted_tool_folders_for([value])
         assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
+
+    def test_one_refused_path_saves_none_of_the_others(self, scratch, store):
+        good = scratch / "good"
+        good.mkdir()
+        (good / "a.txt").write_text("hi\n")
+        secret = scratch / "secret"
+        secret.mkdir()
+        (secret / ".env").write_text("TOKEN=x\n")
+        (secret / "b.txt").write_text("hi\n")
+        with pytest.raises(ValueError, match = "cannot be trusted"):
+            trusted.add_trusted_tool_folders_for([str(good / "a.txt"), str(secret / "b.txt")])
+        assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
+
+    def test_several_paths_save_their_folders_together(self, scratch, store):
+        first, second = scratch / "first", scratch / "second"
+        first.mkdir()
+        second.mkdir()
+        (first / "a.txt").write_text("hi\n")
+        added, folders = trusted.add_trusted_tool_folders_for(
+            [str(first / "a.txt"), str(first), str(second)]
+        )
+        assert added == [os.path.realpath(first), os.path.realpath(second)]
+        assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == folders == added

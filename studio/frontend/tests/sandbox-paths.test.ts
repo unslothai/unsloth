@@ -45,5 +45,7 @@ test("an owner can always allow a read-only grant's folder, and a writable grant
     new URL("../src/features/settings/api/trusted-tool-folders.ts", import.meta.url),
     "utf8",
   );
-  assert.match(api, /authFetch\(`\$\{ROUTE\}\/add`, \{\s*method: "POST"/);
+  assert.match(api, /authFetch\(`\$\{ROUTE\}\/add`, \{\s*method: "POST"[\s\S]*?JSON\.stringify\(\{ paths \}\)/);
+  // One request for the whole set: a refused folder must not leave the others trusted.
+  assert.match(card, /await addTrustedToolFoldersFor\(readFolders, /);
 });
