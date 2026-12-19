@@ -267,9 +267,10 @@ def test_gfx1151_gtt_replay_with_drafter_and_projector(tmp_path):
     reserve = GTT_FREE_MIB - lc._vram_usable_mib(GTT_FREE_MIB, 0, lc._CTX_FIT_VRAM_FRACTION)
     assert ctx >= 32768, ctx
     assert total_mib <= GTT_FREE_MIB - max(reserve, 2048), (ctx, slots, total_mib)
-    assert _flag(cmd, "--fit-target") == "2048"
-    last = [cmd[i + 1] for i, t in enumerate(cmd) if t == "--fit-target"][-1]
-    assert "--model-draft" in cmd and float(last) >= 2048 + 8 * 1024
+    # One pair reaches the child (#24472): the 2048 margin plus the drafter's reserve.
+    margins = [cmd[i + 1] for i, t in enumerate(cmd) if t == "--fit-target"]
+    assert len(margins) == 1, margins
+    assert "--model-draft" in cmd and float(margins[-1]) >= 2048 + 8 * 1024
     discrete = dict(GFX1151, memory = [(0, GTT_FREE_MIB, 131_072)])
     (tmp_path / "discrete").mkdir()
     cmd_d, _b = _auto(tmp_path / "discrete", mmproj_bytes = MMPROJ, drafter = True, **discrete)

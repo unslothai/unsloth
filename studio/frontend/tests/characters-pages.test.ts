@@ -196,3 +196,10 @@ test("the editor's back button and title stay pinned while the form scrolls, abo
   assert.match(page, /data-stuck=\{headerStuck \|\| undefined\}\s*className="library-header-row sticky top-0 z-20 /);
   assert.match(page, /<aside className="flex flex-col gap-5 md:sticky md:top-\[calc\(5\.25rem\*var\(--ui-space-scale,1\)\)\] md:self-start">/);
 });
+
+test("lorebook entries are plain rows with a line between them and none under an open title", () => {
+  const editor = read("features/characters/components/editor/lorebook-editor.tsx");
+  assert.match(editor, /<ul className="flex flex-col divide-y divide-border\/60" data-testid="lorebook-entries">/);
+  assert.match(editor, /<li>\s*<div className="flex items-center gap-3 py-3">/);
+  assert.doesNotMatch(editor, /rounded-2xl bg-muted\/55|border-t border-border\/60 px-3\.5/);
+});
