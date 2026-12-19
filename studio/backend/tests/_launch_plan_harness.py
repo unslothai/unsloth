@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -611,6 +612,9 @@ def _scrub_env():
 def run_group(group, group_cells, models_dir, workdir, jobs):
     vendor, osname = group.split("-")
     server, smidir = make_tools(os.path.join(workdir, "tools"), vendor)
+    global _TOOL_ROOT
+    _TOOL_ROOT = os.path.realpath(os.path.join(workdir, "tools"))
+    shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
     home = os.path.join(workdir, "home")
     os.makedirs(home, exist_ok = True)
     _scrub_env()
@@ -673,6 +677,18 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     for rel in load_manifest()["files"]:
         audio_cpp_models.read_local_header(os.path.join(models_dir, rel))
         gguf_metadata.read_gguf_general_metadata(os.path.join(models_dir, rel))
+    if group_cells:
+        # Every cell re-reads its model's GGUF metadata; fill the token-walk and template memos once here.
+        logged = dict(L._GGUF_METADATA_LOGGED)
+        probe = B(manages_processes = False)
+        for rel in load_manifest()["files"]:
+            if rel.endswith(".gguf"):
+                try:
+                    probe._read_gguf_metadata(os.path.join(models_dir, rel))
+                except Exception:  # noqa: BLE001
+                    pass
+        L._GGUF_METADATA_LOGGED.clear()
+        L._GGUF_METADATA_LOGGED.update(logged)
     if osname == "win":
         sys.platform = "win32"
 
@@ -781,6 +797,51 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
         except Exception as e:  # noqa: BLE001
             results[cell["id"]] = {"id": cell["id"], "error": f"child died: {e!r} status={_status}"}
     return results
+
+
+def _fake_tool_run(real_run, args, pa, kw):
+    import hashlib
+    import pickle
+    import subprocess as sp
+
+    """subprocess.run for the fake tools, replayed per chunk: their output is a pure function of argv,
+    kwargs and env, and each python -IS start costs more than the rest of a probe."""
+    env = kw.get("env")
+    env = os.environ if env is None else env
+    key = None
+    if isinstance(args, (list, tuple)) and args and not pa:
+        exe = str(args[0])
+        if os.sep not in exe:
+            # The exec-time PATH lookup by hand: shutil.which follows the spoofed sys.platform.
+            dirs = str(env.get("PATH") or "").split(os.pathsep)
+            hits = [os.path.join(d, exe) for d in dirs if d]
+            exe = next((p for p in hits if os.path.isfile(p) and os.access(p, os.X_OK)), "")
+        exe = os.path.realpath(exe) if exe else ""
+        rest = {k: v for k, v in kw.items() if k != "env"}
+        if exe.startswith(_TOOL_ROOT + os.sep) and all(
+            v is None or isinstance(v, (str, bytes, int, float, bool)) for v in rest.values()
+        ):
+            key = repr((exe, [str(a) for a in args], sorted(rest.items()), sorted(env.items())))
+    if key is None:
+        return real_run(args, *pa, **kw)
+    path = os.path.join(_TOOL_ROOT, "outputs", hashlib.sha256(key.encode()).hexdigest())
+    try:
+        with open(path, "rb") as f:
+            k, rc, so, se = pickle.load(f)
+        if k == key:
+            return sp.CompletedProcess(args, rc, so, se)
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError):
+        pass
+    r = real_run(args, *pa, **kw)
+    os.makedirs(os.path.dirname(path), exist_ok = True)
+    tmp = "%s.%d.%d" % (path, os.getpid(), threading.get_ident())
+    with open(tmp, "wb") as f:
+        pickle.dump((key, r.returncode, r.stdout, r.stderr), f)
+    os.replace(tmp, path)
+    return r
+
+
+_TOOL_ROOT = ""
 
 
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
@@ -896,7 +957,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 return sp.CompletedProcess(
                     args, 1, "" if kw.get("text") or kw.get("encoding") else b"", ""
                 )
-        return real_run(args, *pa, **kw)
+        return _fake_tool_run(real_run, args, pa, kw)
 
     sp.run = guarded_run
     L._linux_math_core_count = lambda *x, **k: phys
@@ -1023,6 +1084,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
     if prof.get("lm_reserve_auto_lib"):
         L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
+    # Binary discovery rescans the same static tool dir ~200 times a cell; memoise it per environment.
+    _find = B._find_llama_server_binary
+    _found = {}
+
+    def _find_memo(*, include_denied = False):
+        key = (include_denied, sys.platform, frozenset(os.environ._data.items()))
+        if key not in _found:
+            _found[key] = _find(include_denied = include_denied)
+        return _found[key]
+
+    B._find_llama_server_binary = staticmethod(_find_memo)
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]
@@ -1220,8 +1292,12 @@ def run_matrix(
 
         results = {}
         with cf.ThreadPoolExecutor(jobs) as ex:
-            for res in ex.map(run_chunk, chunks):
-                results.update(res)
+            # Biggest chunks first so a long one never starts last; merged in chunk order as before.
+            futs = {
+                id(c): ex.submit(run_chunk, c) for c in sorted(chunks, key = lambda c: -len(c[2]))
+            }
+            for c in chunks:
+                results.update(futs[id(c)].result())
         return {"models_dir": models_dir, "results": results}
     finally:
         if own:
