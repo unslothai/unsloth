@@ -8097,6 +8097,18 @@ _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
 # Spill ratio = predicted GPU bytes / free VRAM. Measured 12-11: DFlash2 won or tied at 1.05, lost at 0.80, 1.59.
 # Not a measured edge: ratios between 1.05 and 1.59, and 20 GB-class cards, are untested.
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
+# Auto, a model whose only drafter is a DFlash sidecar (no MTP head, MTP or DSpark sidecar) and that fits in
+# CUDA VRAM: DFlash2 instead of --spec-default (ngram-mod). Muse Glimmer 1.5 30B Q4_K_XL, RTX 5090, greedy:
+# DFlash2 Q4_K_M n_max 3 decodes 1.85x-2.17x ngram-mod at d0 / chat / d16k, pp8k -3.2%. Default on for the
+# measured architectures only; UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER=1 extends it to any, =0 (or
+# UNSLOTH_AUTO_DFLASH=0) turns it off.
+_AUTO_DFLASH_ONLY_DRAFTER_DEFAULT = True
+_AUTO_DFLASH_ONLY_DRAFTER_ENV = "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"
+_AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
+# Room the drafter needs beside the target before Auto fetches it: the launch plan prices the Muse Glimmer DFlash
+# Q4_K_M reserve at 2.50 GB at 4k context (1.63 GiB weights, SWA draft KV, DFlash compute). Without it a 16 GB card
+# downloads the sidecar and the plan then drops it.
+_AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 
 
 def _auto_dflash_mode() -> str:
@@ -8111,6 +8123,19 @@ def _auto_dflash_mode() -> str:
 
 def _auto_dflash_enabled() -> bool:
     return _auto_dflash_mode() == "on"
+
+
+def _auto_dflash_only_drafter_enabled(
+    architecture: Optional[str] = None, env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Auto promotes the DFlash sidecar of a model with no other drafter when it fits in CUDA VRAM: the
+    switch on, or unset with the default on and a measured ``architecture`` (None asks for the switch only)."""
+    switch = _moe_switch(_AUTO_DFLASH_ONLY_DRAFTER_ENV, env)
+    if switch != "auto":
+        return switch == "on"
+    return bool(_AUTO_DFLASH_ONLY_DRAFTER_DEFAULT) and (
+        architecture is None or architecture in _AUTO_DFLASH_ONLY_DRAFTER_ARCHS
+    )
 
 
 def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> bool:
@@ -17895,6 +17920,70 @@ class LlamaCppBackend:
             return spills
         except Exception as exc:  # noqa: BLE001 -- unknown keeps MTP
             logger.debug("Auto DFlash spill prediction failed: %s", exc)
+            return False
+
+    def _auto_dflash_only_drafter_resident(
+        self,
+        model_path: Optional[str],
+        *,
+        model_names: Iterable[Optional[str]] = (),
+        mmproj_path: Optional[str] = None,
+        binary: Optional[str] = None,
+        gpu_ids: Optional[Iterable[int]] = None,
+        extra_args: Optional[list[str]] = None,
+    ) -> bool:
+        """Auto DFlash for a model whose only drafter is a DFlash sidecar (the caller checks that): the
+        only-drafter switch is on, the backend is CUDA and the Auto DFlash estimate of
+        _auto_dflash_spill_expected fits free VRAM with its margin plus room for the drafter. Qwen4 keeps
+        the spill rule."""
+        if _auto_dflash_mode() != "spill" or not model_path:
+            return False
+        try:
+            from utils.models.gguf_metadata import read_gguf_architecture
+
+            if not _auto_dflash_only_drafter_enabled(read_gguf_architecture(model_path) or ""):
+                return False
+            if _is_qwen4_family((*model_names, model_path), ()):
+                return False
+            if self._mtp_draft_gpu_backend(binary) != "cuda":
+                return False
+            free = self._get_gpu_free_memory(binary, for_llama_server = True)
+            poll = getattr(getattr(self, "_process", None), "poll", None)
+            if callable(poll) and poll() is None:
+                own = getattr(self, "_planned_vram_mib", None) or {}
+                free = [(i, f + int(own.get(i, 0))) for i, f in free]
+            if gpu_ids is not None:
+                wanted = {int(i) for i in gpu_ids}
+                free = [g for g in free if g[0] in wanted] or free
+            free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
+            if free_bytes <= 0:
+                return False
+            size = self._get_gguf_size_bytes(model_path)
+            host = _host_pinned_input_bytes(
+                self._gguf_tensor_scan(model_path),
+                extra_args,
+                os.environ,
+                lazy_mode = "off",
+                host_forced = self._host_forced_table_archs(binary),
+            )
+            device = max(0, size - max(0, int(host or 0))) + _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
+            if mmproj_path and Path(mmproj_path).is_file():
+                device += Path(mmproj_path).stat().st_size
+            resident = (
+                device * _AUTO_DFLASH_SPILL_MARGIN + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES
+                <= free_bytes
+            )
+            logger.info(
+                "Auto DFlash: %.1f GB on the GPU vs %.1f GB free and no MTP drafter: %s.",
+                device / 1e9,
+                free_bytes / 1e9,
+                "fits in VRAM, DFlash sidecar preferred"
+                if resident
+                else "expected to spill, keeping ngram-mod",
+            )
+            return resident
+        except Exception as exc:  # noqa: BLE001 -- unknown keeps ngram-mod
+            logger.debug("Auto DFlash residency prediction failed: %s", exc)
             return False
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
@@ -35334,6 +35423,33 @@ class LlamaCppBackend:
                         return False
                 return False
 
+            _auto_has_mtp_verdict: list = []
+
+            def _auto_has_mtp() -> bool:
+                """An MTP drafter Auto would run: embedded head, MTP sidecar, extras naming one, or an MTP name."""
+                if mtp_draft_path or _extra_args_mtp_draft_path(
+                    extra_args, env = _child_spec_env(extra_args)
+                ):
+                    return True
+                if not _auto_has_mtp_verdict:
+                    try:
+                        from utils.models.gguf_metadata import read_gguf_nextn_predict_layers
+                        verdict = bool(
+                            (read_gguf_nextn_predict_layers(model_path) or 0) > 0
+                            or _is_mtp_model_name(model_identifier, model_path)
+                        )
+                    except Exception:
+                        verdict = True  # unknown keeps today's Auto
+                    _auto_has_mtp_verdict.append(verdict)
+                return _auto_has_mtp_verdict[0]
+
+            def _auto_model_arch() -> str:
+                try:
+                    from utils.models.gguf_metadata import read_gguf_architecture
+                    return read_gguf_architecture(model_path) or ""
+                except Exception:
+                    return ""
+
             _auto_dflash_spill_verdict: list = []
 
             def _auto_dflash_wanted() -> bool:
@@ -35352,14 +35468,19 @@ class LlamaCppBackend:
                         )
                     except Exception:
                         _projector = None
+                    _fit_kwargs = dict(
+                        model_names = (model_identifier, hf_repo),
+                        mmproj_path = _projector,
+                        binary = binary,
+                        gpu_ids = gpu_ids,
+                        extra_args = extra_args,
+                    )
                     _auto_dflash_spill_verdict.append(
-                        self._auto_dflash_spill_expected(
-                            model_path,
-                            model_names = (model_identifier, hf_repo),
-                            mmproj_path = _projector,
-                            binary = binary,
-                            gpu_ids = gpu_ids,
-                            extra_args = extra_args,
+                        self._auto_dflash_spill_expected(model_path, **_fit_kwargs)
+                        or (
+                            _auto_dflash_mode() == "spill"
+                            and not _auto_has_mtp()
+                            and self._auto_dflash_only_drafter_resident(model_path, **_fit_kwargs)
                         )
                     )
                 return _auto_dflash_spill_verdict[0]
@@ -35606,13 +35727,33 @@ class LlamaCppBackend:
                 and not _extra_args_set_spec_type(extra_args)
                 and not _auto_dflash_wanted()
             ):
-                logger.info(
-                    "Auto: keeping MTP; DFlash sidecar %s is used only when the experts are expected "
-                    "to spill mildly to host RAM, when DFlash is chosen in the Speculative Decoding "
-                    "dropdown, or with %s=1.",
-                    dflash_draft_path,
-                    _AUTO_DFLASH_ENV,
-                )
+                if _auto_has_mtp():
+                    logger.info(
+                        "Auto: keeping MTP; DFlash sidecar %s is used only when the experts are "
+                        "expected to spill mildly to host RAM, when DFlash is chosen in the "
+                        "Speculative Decoding dropdown, or with %s=1.",
+                        dflash_draft_path,
+                        _AUTO_DFLASH_ENV,
+                    )
+                else:
+                    try:
+                        _ngram_mod = bool(_launch_caps(binary).get("supports_ngram_mod"))
+                    except Exception:
+                        _ngram_mod = False
+                    logger.info(
+                        "Auto: no MTP head, so using %s; DFlash sidecar %s is used only when "
+                        "DFlash is chosen in the Speculative Decoding dropdown, with %s=1, or "
+                        "%s.",
+                        "ngram-mod (--spec-default)"
+                        if _ngram_mod
+                        else "llama-server's default speculation (--spec-default; this build "
+                        "does not advertise ngram-mod)",
+                        dflash_draft_path,
+                        _AUTO_DFLASH_ENV,
+                        "when the model fits in CUDA VRAM"
+                        if _auto_dflash_only_drafter_enabled(_auto_model_arch())
+                        else f"with {_AUTO_DFLASH_ONLY_DRAFTER_ENV}=1 when the model fits in CUDA VRAM",
+                    )
             elif (
                 _spec_canon == "auto"
                 and dflash_draft_path
@@ -51408,9 +51549,10 @@ class LlamaCppBackend:
                     "auto-disabling speculative decoding."
                 )
         else:
-            # Non-MTP model: let llama-server choose its default strategy.
+            # Non-MTP model: let llama-server choose its default strategy (ngram-mod), no drafter model.
             flags.append("--spec-default")
             self._speculative_type = "default"
+            self._spec_drafter_kind = "ngram"
         return flags
 
     def adopt_load_intent_if_matched(self, intent: GgufLoadIntent) -> bool:
