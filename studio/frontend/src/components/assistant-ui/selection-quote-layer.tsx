@@ -4,7 +4,6 @@
 import "@/i18n/en/surfaces";
 
 import { useAui } from "@assistant-ui/react";
-import { MessageAdd01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type FC,
@@ -36,6 +35,7 @@ import {
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useT } from "@/i18n";
 import { ReadAloudIcon } from "@/lib/action-bar-icons";
+import { BubbleChatAddIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
 const REPLY_SELECTOR = ".aui-assistant-message-content";
@@ -47,12 +47,6 @@ const PAD = 5;
 
 type Picked = { text: string; range: Range };
 
-function elementOf(node: Node): Element | null {
-  return node.nodeType === Node.ELEMENT_NODE
-    ? (node as Element)
-    : node.parentElement;
-}
-
 export function pickReplySelection(
   viewport: Element,
   selection: Selection | null,
@@ -61,29 +55,40 @@ export function pickReplySelection(
     return null;
   }
   const selected = selection.getRangeAt(0);
-  const range = selected.cloneRange();
-  const start = elementOf(range.startContainer);
-  const reply = start?.closest(REPLY_SELECTOR);
-  if (!start || !reply || !viewport.contains(reply)) {
+  // A whole-paragraph selection ends inside the next block, often a tool row's button.
+  const texts = selectedTextNodes(selected).filter(
+    (text) => !text.parentElement?.closest(EDITABLE_SELECTOR),
+  );
+  const first = texts[0];
+  const last = texts.at(-1);
+  const reply = first?.parentElement?.closest(REPLY_SELECTOR);
+  if (
+    !first ||
+    !last ||
+    !reply ||
+    !viewport.contains(reply) ||
+    !reply.contains(last)
+  ) {
     return null;
   }
-  const end = elementOf(range.endContainer);
-  if (!end || !reply.contains(end)) {
-    // A triple click ends at offset 0 of the next block, which may be the next row.
-    if (range.endOffset !== 0) {
-      return null;
-    }
-    range.setEnd(reply, reply.childNodes.length);
-    // Only the boundary itself may lie past the reply, not later messages.
-    if (range.toString().trim() !== selected.toString().trim()) {
-      return null;
-    }
-  }
-  if (start.closest(EDITABLE_SELECTOR) || end?.closest(EDITABLE_SELECTOR)) {
-    return null;
+  const range = document.createRange();
+  range.setStart(
+    first,
+    first === selected.startContainer ? selected.startOffset : 0,
+  );
+  range.setEnd(
+    last,
+    last === selected.endContainer ? selected.endOffset : last.length,
+  );
+  if (
+    range.compareBoundaryPoints(Range.START_TO_START, selected) !== 0 ||
+    range.compareBoundaryPoints(Range.END_TO_END, selected) !== 0
+  ) {
+    selection.removeAllRanges();
+    selection.addRange(range);
   }
   const text = normalizeQuoteText(selection.toString());
-  return text ? { text, range } : null;
+  return text ? { text, range: range.cloneRange() } : null;
 }
 
 function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
@@ -94,20 +99,31 @@ function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
   );
 }
 
-// Not range.getClientRects(): a triple-click range also reports the next block's element box.
-function textRects(range: Range): DOMRect[] {
+function selectedTextNodes(range: Range): Text[] {
   const common = range.commonAncestorContainer;
-  const root = common.nodeType === Node.TEXT_NODE ? common.parentNode : common;
-  if (!root) {
-    return [];
+  if (common.nodeType === Node.TEXT_NODE) {
+    return (common as Text).data.trim() ? [common as Text] : [];
   }
-  const rects: DOMRect[] = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  const walker = document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text;
-    if (!(range.intersectsNode(text) && text.data.trim())) {
-      continue;
+    if (
+      range.intersectsNode(text) &&
+      text.data.trim() &&
+      !(text === range.endContainer && range.endOffset === 0) &&
+      !(text === range.startContainer && range.startOffset >= text.length)
+    ) {
+      texts.push(text);
     }
+  }
+  return texts;
+}
+
+// Not range.getClientRects(): a triple-click range also reports the next block's element box.
+function textRects(range: Range): DOMRect[] {
+  const rects: DOMRect[] = [];
+  for (const text of selectedTextNodes(range)) {
     const piece = document.createRange();
     piece.selectNodeContents(text);
     if (text === range.startContainer) {
@@ -141,12 +157,7 @@ function markBox(range: Range, viewport: HTMLElement): Box | null {
   };
 }
 
-function place(
-  el: HTMLElement,
-  anchor: DOMRect,
-  bounds: DOMRect,
-  x: number,
-): void {
+function place(el: HTMLElement, anchor: DOMRect, bounds: DOMRect): void {
   const width = el.offsetWidth;
   const height = el.offsetHeight;
   let top = anchor.top - height - GAP;
@@ -154,7 +165,7 @@ function place(
     top = anchor.bottom + GAP;
   }
   const left = Math.min(
-    Math.max(x - width / 2, GAP),
+    Math.max(anchor.left, GAP),
     window.innerWidth - width - GAP,
   );
   el.style.left = `${Math.round(left)}px`;
@@ -168,7 +179,6 @@ export const SelectionQuoteLayer: FC<{
   const t = useT();
   const [picked, setPicked] = useState<Picked | null>(null);
   const [, setFrame] = useState(0);
-  const releaseXRef = useRef<number | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const quotes = useSelectionQuotes(
@@ -241,16 +251,13 @@ export const SelectionQuoteLayer: FC<{
       }
       saveRef.current();
       pointerActive = true;
-      releaseXRef.current = null;
       setPicked(null);
     };
-    const onPointerUp = (event: PointerEvent) => {
+    const onPointerUp = () => {
       if (!pointerActive) {
         return;
       }
       pointerActive = false;
-      releaseXRef.current =
-        event.pointerType === "mouse" ? event.clientX : null;
       // After the browser settles a double or triple click's selection.
       window.clearTimeout(timer);
       timer = window.setTimeout(evaluate, 0);
@@ -352,17 +359,11 @@ export const SelectionQuoteLayer: FC<{
     if (!el || !range || !bounds) {
       return;
     }
-    const rects = range.getClientRects();
-    const first = rects[0] ?? range.getBoundingClientRect();
+    const first = textRects(range)[0] ?? range.getBoundingClientRect();
     const visible = isVisibleIn(range.getBoundingClientRect(), bounds);
     el.style.visibility = visible ? "visible" : "hidden";
     if (visible) {
-      place(
-        el,
-        first,
-        bounds,
-        releaseXRef.current ?? first.left + first.width / 2,
-      );
+      place(el, first, bounds);
     }
   });
 
@@ -477,7 +478,7 @@ export const SelectionQuoteLayer: FC<{
                 onClick={addToChat}
               >
                 <HugeiconsIcon
-                  icon={MessageAdd01Icon}
+                  icon={BubbleChatAddIcon}
                   strokeWidth={2}
                   className="size-4.5"
                 />

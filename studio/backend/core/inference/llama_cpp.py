@@ -7184,6 +7184,7 @@ _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E
 # loader string with the banded reserve, so the build number gates it too.
 _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exceed")
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
+_INKLING2_VULKAN_CHUNKED_FIT_ENV = "UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT"
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
 # r12 r75 expert-first: DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB CUDA card (RTX 5090). Auto DSpark
@@ -8043,9 +8044,9 @@ _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
 # Windowless llama-server may be power-throttled (EcoQoS) until ggml opts its own CPU threads out on a long prompt.
-# Opt-in (UNSLOTH_WIN_NO_POWER_THROTTLE=1): it only helped before the first long prompt.
+# On by default: short-prompt decode gained ~10% on a Windows RTX 5090 (PR #24568); UNSLOTH_WIN_NO_POWER_THROTTLE=0 turns it off.
 _WIN_NO_POWER_THROTTLE_ENV = "UNSLOTH_WIN_NO_POWER_THROTTLE"
-_WIN_NO_POWER_THROTTLE_DEFAULT = False
+_WIN_NO_POWER_THROTTLE_DEFAULT = True
 _SWITCH_OFF = ("0", "off", "false", "no")
 _SWITCH_ON = ("1", "on", "true", "yes")
 
@@ -11313,13 +11314,52 @@ def _thin_cache_takes_cpu_share(
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # A memory-mapped --moe-cache-mib auto keeps every routed expert on the host, so RAM short of them pages
-# from disk (#23584: 2048 MiB beat auto, none, 512 and 1024 on a 9060 XT); "0" restores auto.
+# from disk (#23584). Flat 2048 MiB cut Qwen4-35B-A3B decode ~120 -> 80 tok/s with spare VRAM; default sizes to RAM.
 _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
+_MOE_CACHE_LOWRAM_STEP_MIB = 256
+_MOE_CACHE_LOWRAM_HEADROOM_MIB = 1024
+# CUDA keeps auto while RAM misses at most this share of routed experts (RTX 4090: auto won at 6%, lost at 17%).
+_MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC = 0.10
 
 
 def _moe_cache_lowram_fixed_on() -> bool:
     return _moe_switch(_MOE_CACHE_LOWRAM_FIXED_ENV) != "off"
+
+
+def _moe_cache_lowram_flat() -> bool:
+    return _moe_switch(_MOE_CACHE_LOWRAM_FIXED_ENV) == "on"
+
+
+def _moe_cache_lowram_fixed_mib(
+    expert_bytes: int,
+    host_short_bytes: Optional[float],
+    holds: Callable[[int], bool],
+    *,
+    floor_mib: int = _MOE_CACHE_LOWRAM_FIXED_MIB,
+    step_mib: int = _MOE_CACHE_LOWRAM_STEP_MIB,
+) -> int:
+    """Largest fixed --moe-cache-mib above floor_mib (step_mib steps) that holds() accepts; floor_mib if unpriced."""
+    if not expert_bytes or expert_bytes <= 0 or host_short_bytes is None:
+        return floor_mib
+    host0 = int(min(expert_bytes, max(0.0, float(host_short_bytes))))
+    ceiling_mib = (expert_bytes - host0) // (1024 * 1024) // step_mib * step_mib
+    if ceiling_mib <= floor_mib:
+        return floor_mib
+
+    def fits(mib: int) -> bool:
+        return holds(min(expert_bytes, host0 + mib * 1024 * 1024))
+
+    if not fits(floor_mib + step_mib):
+        return floor_mib
+    lo, hi = (floor_mib + step_mib) // step_mib, ceiling_mib // step_mib
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(mid * step_mib):
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo * step_mib
 
 
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -11610,6 +11650,124 @@ def _lm_group_batch(n_batch: int, n_ubatch: int, n_ctx: int) -> Optional[int]:
     default = min(_LM_LIB_DEFAULT_BATCH, n_ctx)
     default -= default % n_batch
     return want if want > max(default, n_batch) else None
+
+
+# The MTP draft shares the target's compute buffers, freeing ~910 MiB of VRAM for the expert cache.
+_GEMMA_HIP_AUTO_SWITCH = "UNSLOTH_GEMMA_HIP_AUTO"
+# 16 GB class only: 12 GB and 20/24 GB cards were not measured, so they keep the stock launch.
+_GEMMA_HIP_AUTO_VRAM_MIB = (15872, 16896)
+_GEMMA_HIP_AUTO_UBATCH = 2048
+_GEMMA_HIP_AUTO_GROUP = 4
+# Prompt groups briefly add a second compute allocation: 454 MiB at -c 166400, budgeted as 576 MiB.
+_GEMMA_HIP_AUTO_TRANSIENT_MIB = 576
+_GEMMA_HIP_AUTO_TRANSIENT_CTX = 166400
+_GEMMA_HIP_AUTO_INPUT_FACTOR = 1.1
+_GEMMA_HIP_AUTO_HOST_SLACK_MIB = 3072
+_GEMMA_HIP_AUTO_ENV = {
+    "LLAMA_SHARE_COMPUTE_BUFFERS": "1",
+    _LM_BATCH_ENV: str(_GEMMA_HIP_AUTO_UBATCH * _GEMMA_HIP_AUTO_GROUP),
+    "LLAMA_LM_HOST_FAST": "1",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "0",
+}
+_GEMMA_HIP_AUTO_CARD_RE = re.compile(
+    r"\bRadeon (?:RX [79]\d{3}\b|PRO W7\d{3}\b|AI PRO R9\d{3}\b)", re.IGNORECASE
+)
+
+
+def _gemma_hip_auto_margin_mib(n_ctx: int) -> int:
+    scale = max(1.0, n_ctx / _GEMMA_HIP_AUTO_TRANSIENT_CTX)
+    return 512 + int(math.ceil(_GEMMA_HIP_AUTO_TRANSIENT_MIB * scale))
+
+
+def _gemma_hip_auto_host_need_mib(n_ctx: int) -> int:
+    masks = _GEMMA_HIP_AUTO_GROUP * n_ctx * _GEMMA_HIP_AUTO_UBATCH * 2 / (1 << 20)
+    return int(math.ceil(masks * _GEMMA_HIP_AUTO_INPUT_FACTOR)) + _GEMMA_HIP_AUTO_HOST_SLACK_MIB
+
+
+def _gemma_hip_auto_launch(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    binary: str,
+    *,
+    available_mib: Optional[int],
+    peak_bytes: Optional[int],
+    total_mib: Optional[float],
+    arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[tuple[list[str], dict]]:
+    """Shared-compute (argv, env) for a pinned Gemma MTP Auto plan, or None; the caller gates the plan shape."""
+    if (
+        _moe_switch(_GEMMA_HIP_AUTO_SWITCH, switch_env) == "off"
+        or not _GEMMA_HIP_AUTO_VRAM_MIB[0] <= (total_mib or 0) <= _GEMMA_HIP_AUTO_VRAM_MIB[1]
+        or not peak_bytes
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or _moe_switch(_MOE_CACHE_ENV, switch_env) != "auto"
+        or env.get("GGML_BACKEND_PATH")
+        or env.get("LD_PRELOAD")
+        or env.get("LLAMA_HIP_GEMMA_MASK_BUDGET", "0") != "0"
+        or any(k in env for k in _GEMMA_HIP_AUTO_ENV)
+        or any(
+            k.startswith(("LLAMA_ARG_", "LLAMA_FIT_", "LLAMA_MOE_", "GGML_SCHED_PREFETCH"))
+            and k != "LLAMA_MOE_LAYER_MAJOR_LOG"
+            for k in env
+        )
+        or "--kv-unified" not in cmd
+        or any(k in cmd for k in _BATCH_FLAGS)
+        or any(k in cmd for k in ("--mmproj-url", "-mmu"))
+    ):
+        return None
+
+    def value(flag: str) -> Optional[str]:
+        if cmd.count(flag) == 1:
+            i = cmd.index(flag) + 1
+            if i < len(cmd):
+                return cmd[i]
+        return None
+
+    n_ctx = int(value("-c") or 0) if (value("-c") or "").isdigit() else 0
+    if (
+        n_ctx <= 0
+        or value("--load-mode") != "none"
+        or value("--moe-cache-mib") != "auto"
+        or value("--fit") != "on"
+        or value("--fit-target") != "512"
+        or value("--ubatch-size") != str(_GEMMA_HIP_AUTO_UBATCH)
+        or value("--flash-attn") != "on"
+        or value("--spec-type") != "draft-mtp"
+        or not value("--model-draft")
+        or ((available_mib or 0) << 20) < peak_bytes + (_gemma_hip_auto_host_need_mib(n_ctx) << 20)
+    ):
+        return None
+    # Early shared builds can replay stale draft offsets after a prompt: need the #703 allocator check and fitter marker.
+    try:
+        libs = _llama_lib_dir(binary)
+    except (OSError, RuntimeError):
+        return None
+    if not (
+        _lib_reads_env(libs, ("libggml-base.so*",), "GGML_ALLOC_CHECK_CHUNKS")
+        and _lib_reads_env(libs, _LLAMA_COMMON_LIB_NAMES, _LM_BATCH_ENV)
+        and all(
+            _lib_reads_env(libs, _LLAMA_LIB_GLOBS, key)
+            for key in (*_GEMMA_HIP_AUTO_ENV, _LM_UNION_ENV)
+            if key != _LM_BATCH_ENV
+        )
+        and _fitter_has_marker(binary, (b"draft shares compute buffers with target",))
+    ):
+        return None
+    rows = LlamaCppBackend._run_list_device_rows(binary, env)
+    if not rows or len(rows) != 1 or not str(rows[0][0]).startswith("ROCm"):
+        return None
+    card = _LISTED_DEVICE_MEMORY_RE.match(rows[0][1])
+    if not card or not _GEMMA_HIP_AUTO_VRAM_MIB[0] <= int(card[2]) <= _GEMMA_HIP_AUTO_VRAM_MIB[1]:
+        return None
+    gfx = arch() if callable(arch) else arch
+    if not (
+        _hip_pin_arch_measured(gfx) if gfx else _GEMMA_HIP_AUTO_CARD_RE.search(card[1]) is not None
+    ):
+        return None
+    trial = list(cmd)
+    trial[trial.index("--fit-target") + 1] = str(_gemma_hip_auto_margin_mib(n_ctx))
+    return trial, {**env, **_GEMMA_HIP_AUTO_ENV}
 
 
 def _moe_layer_major_batch_env(
@@ -17228,6 +17386,16 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001
             logger.debug("GPU vendor probe failed: %s", exc)
             return False
+
+    def _inkling2_vulkan_chunked_priced(
+        self, cache_type_kv: Optional[str], flash_attn: bool
+    ) -> bool:
+        if not flash_attn or _moe_switch(_INKLING2_VULKAN_CHUNKED_FIT_ENV) == "off":
+            return False
+        support = self._inkling2_banded()
+        if support.backend != "vulkan" or not (support.multi_seq_dense and support.build_known):
+            return False
+        return (cache_type_kv or "f16").strip().lower() in ("f16", "bf16", "f32")
 
     def _inkling2_metal_indexed_priced(self, flash_attn: bool) -> bool:
         if not flash_attn or self._inkling2_banded().backend != "metal":
@@ -23888,7 +24056,8 @@ class LlamaCppBackend:
         )
         avail = self._available_system_memory_mib() if avail_mib is None else avail_mib
         moe_cache_expert_bytes = 0
-        _lowram_fixed = _moe_cache_lowram_fixed_on()
+        # Only the flat opt-in prices every routed expert: by default that drops a pinned auto's cache.
+        _lowram_fixed = _moe_cache_lowram_flat()
         if _lowram_fixed and not child_has_no_gpu and gpus and _argv_moe_cache_auto(argv):
             try:
                 moe_cache_expert_bytes = max(
@@ -26859,6 +27028,7 @@ class LlamaCppBackend:
         usable_mib: Iterable[float],
         reserve_bytes_fn: Callable[[int], int],
         min_ctx: int = 8192,
+        drops: Iterable[int] = (),
     ) -> int:
         """Largest context in [min_ctx, ctx] whose reserve fits every selected GPU; bisects since reserves are monotone; returns 0 if min_ctx fails."""
         values = list(usable_mib)
@@ -26866,12 +27036,21 @@ class LlamaCppBackend:
             return 0
         smallest = min(values)
         lo, hi, best = min_ctx, ctx, 0
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            if reserve_bytes_fn(mid) / (1024 * 1024) <= smallest:
-                best, lo = mid, mid + 1
-            else:
-                hi = mid - 1
+        drops = tuple(drops)
+        if drops:
+            best = (
+                LlamaCppBackend._largest_fitting_ctx(
+                    lo, hi, lambda c: reserve_bytes_fn(c) / (1024 * 1024) <= smallest, drops
+                )
+                or 0
+            )
+        else:
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if reserve_bytes_fn(mid) / (1024 * 1024) <= smallest:
+                    best, lo = mid, mid + 1
+                else:
+                    hi = mid - 1
         best = (best // 256) * 256  # same alignment _fit_context_to_vram uses
         return best if best >= min_ctx else 0
 
@@ -28851,6 +29030,99 @@ class LlamaCppBackend:
             + fixed
         )
 
+    def _inkling2_chunk_elems(self, n_ctx: int, ub: int, n_head: int, n_stream: int) -> int:
+        """Largest dense-bias chunk; not monotone in n_ctx, but rounding down to 256 never raises it."""
+        n_stream = max(1, int(n_stream))
+        cells = max(1, int(n_ctx)) / n_stream
+        n_kv_hi = _pad_kv_cells(math.ceil(cells))
+        n_kv_lo = max(256, int(cells) // 256 * 256)
+        tile = self._INKLING2_DENSE_TILE_ROWS
+        rows_all = max(
+            tile,
+            self._INKLING2_DENSE_CHUNK_ELEMS // (n_kv_lo * max(1, n_head)) // tile * tile,
+            -(-(-(-ub // self._INKLING2_DENSE_CHUNK_MAX)) // tile) * tile,
+        )
+        rows = min(max(1, ub // n_stream), -(-rows_all // n_stream))
+        return n_kv_hi * rows * n_stream * max(1, n_head)
+
+    def _ctx_price_drops(
+        self,
+        n_parallel: Optional[int] = None,
+        n_ubatch: Optional[int] = None,
+    ) -> tuple[int, ...]:
+        """Contexts where the memory price can fall as the context grows: each step down in
+        _inkling2_chunk_elems's rows, for one stream and one per slot (every slot count up to 16
+        when unknown). A superset only costs probes; empty wherever the price is monotone."""
+        if getattr(self, "_architecture", None) not in _INKLING2_ARCHS:
+            return ()
+        if _moe_switch(_INKLING2_VULKAN_CHUNKED_FIT_ENV) == "off":
+            return ()
+        if self._inkling2_banded().backend != "vulkan":
+            return ()
+        n_head = max(1, self._inkling2_bias_heads())
+        tile = self._INKLING2_DENSE_TILE_ROWS
+        ub = max(int(n_ubatch or 0), 4096)
+        streams = {1, max(1, int(n_parallel))} if n_parallel else set(range(1, 17))
+        drops = set()
+        for k in range(1, ub // tile + 2):
+            cells = self._INKLING2_DENSE_CHUNK_ELEMS // (n_head * tile * k) // 256 * 256
+            if cells < 256:
+                break
+            drops.update((cells + 256) * n_stream for n_stream in streams)
+        return tuple(sorted(drops))
+
+    @staticmethod
+    def _largest_fitting_ctx(
+        lo: int,
+        hi: int,
+        fits: Callable[[int], bool],
+        drops: Iterable[int] = (),
+    ) -> Optional[int]:
+        """Largest c in [lo, hi] with fits(c), else None. Bisects each span between the drops
+        (_ctx_price_drops), top span first, so a price falling at a drop cannot hide a larger
+        fitting context; with no drop inside it is a plain bisection."""
+        top = hi
+        for start in reversed([lo] + sorted({d for d in drops if lo < d <= hi})):
+            if fits(start):
+                while start < top:
+                    mid = (start + top + 1) // 2
+                    if fits(mid):
+                        start = mid
+                    else:
+                        top = mid - 1
+                return start
+            top = start - 1
+        return None
+
+    def _inkling2_vulkan_dense_bytes(
+        self,
+        n_ctx: int,
+        ub: int,
+        *,
+        split_extra: int = 0,
+        n_parallel: int = 1,
+        swa_full: bool = False,
+        kv_unified: Optional[bool] = None,
+    ) -> int:
+        """Unknown cache layout (kv_unified None) prices the larger of one stream and one per slot."""
+        n_head = self._inkling2_bias_heads()
+        slots = max(1, int(n_parallel))
+        streams = {1, slots} if kv_unified is None else {1 if kv_unified or slots == 1 else slots}
+        window = self._effective_sliding_window()
+        elems = 0
+        for n_stream in streams:
+            elems = max(elems, self._inkling2_chunk_elems(n_ctx, ub, n_head, n_stream))
+            if window > 0:
+                n_swa = n_ctx if swa_full else min(n_ctx, window * slots + ub)
+                elems = max(elems, self._inkling2_chunk_elems(n_swa, ub, n_head, n_stream))
+        n_kv = _pad_kv_cells(n_ctx)
+        return int(
+            self._INKLING2_REL_BIAS_BYTES_PER_HEAD * elems
+            + (self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra) * n_kv
+            + self._INKLING2_DENSE_BLOCK_BYTES * n_head * ub * ub
+            + self._INKLING2_RESERVED_RUNTIME_BYTES_PER_UB * ub
+        )
+
     def _inkling2_banded_pos_reserve_bytes(
         self,
         n_ctx: int,
@@ -28960,6 +29232,7 @@ class LlamaCppBackend:
         swa_full: bool = False,
         rows_gpu_ids: Optional[Iterable[int]] = None,
         spec_rows_bytes: int = 0,
+        kv_unified: Optional[bool] = None,
     ) -> int:
         """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask.
 
@@ -28975,6 +29248,7 @@ class LlamaCppBackend:
             n_parallel = n_parallel,
             swa_full = swa_full,
             rows_gpu_ids = rows_gpu_ids,
+            kv_unified = kv_unified,
         )
         if spec_rows_bytes <= 0 or n_ctx <= 0:
             return base
@@ -28999,6 +29273,7 @@ class LlamaCppBackend:
         n_parallel: int = 1,
         swa_full: bool = False,
         rows_gpu_ids: Optional[Iterable[int]] = None,
+        kv_unified: Optional[bool] = None,
     ) -> int:
         n_embd = self._embedding_length or 0
         if n_embd <= 0 or n_ctx <= 0:
@@ -29082,6 +29357,16 @@ class LlamaCppBackend:
                     )
                 reserve, regrown, fixed = banded
                 return int(max(reserve, regrown) + fixed)
+            if self._inkling2_vulkan_chunked_priced(cache_type_kv, flash_attn):
+                # No banded kernel on Vulkan: every slot count takes the chunked dense bias (#24171).
+                return self._inkling2_vulkan_dense_bytes(
+                    n_ctx,
+                    ub,
+                    split_extra = split_extra,
+                    n_parallel = n_parallel,
+                    swa_full = swa_full,
+                    kv_unified = kv_unified,
+                )
             if self._inkling2_metal_indexed_priced(flash_attn):
                 return int(
                     (self._INKLING2_METAL_INDEXED_BYTES * ub + split_extra) * n_ctx
@@ -29345,14 +29630,29 @@ class LlamaCppBackend:
         effective_min = min(min_ctx, requested_ctx)
         lo, hi = effective_min, requested_ctx
         best = effective_min
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            kv = self._estimate_kv_cache_bytes(mid, cache_type_kv, **kv_kwargs)
-            if kv + _mtp_at(mid) + _cc_at(mid) <= remaining:
-                best = mid
-                lo = mid + 1
-            else:
-                hi = mid - 1
+        drops = self._ctx_price_drops(n_parallel, n_ubatch)
+        if drops:
+            best = (
+                self._largest_fitting_ctx(
+                    lo,
+                    hi,
+                    lambda c: self._estimate_kv_cache_bytes(c, cache_type_kv, **kv_kwargs)
+                    + _mtp_at(c)
+                    + _cc_at(c)
+                    <= remaining,
+                    drops,
+                )
+                or effective_min
+            )
+        else:
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                kv = self._estimate_kv_cache_bytes(mid, cache_type_kv, **kv_kwargs)
+                if kv + _mtp_at(mid) + _cc_at(mid) <= remaining:
+                    best = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
 
         # Round down to nearest 256 for alignment, never above requested_ctx
         best = (best // 256) * 256
@@ -33439,6 +33739,14 @@ class LlamaCppBackend:
                 if _consumer(ctx) <= kv_budget_b:
                     return ctx
                 lo, hi, best = ctx_floor, ctx, ctx_floor
+                drops = self._ctx_price_drops(n_parallel, n_ubatch)
+                if drops:
+                    return (
+                        self._largest_fitting_ctx(
+                            lo, hi, lambda c: _consumer(c) <= kv_budget_b, drops
+                        )
+                        or ctx_floor
+                    )
                 while lo <= hi:
                     mid = (lo + hi) // 2
                     if _consumer(mid) <= kv_budget_b:
@@ -36707,6 +37015,7 @@ class LlamaCppBackend:
                 _moe_cache_on_mmap_rocm = False
                 # A fixed --moe-cache-mib in MiB instead of auto (_MOE_CACHE_LOWRAM_FIXED_ENV).
                 _moe_cache_fixed_mib: Optional[int] = None
+                _moe_cache_fixed_host_bytes = 0
                 # Host peak with the routed experts as anonymous memory (llama.cpp's copy).
                 _rocm_copy_peak: Optional[int] = None
                 _rocm_cache_fit: Optional[dict] = None
@@ -38028,6 +38337,7 @@ class LlamaCppBackend:
                                 n_parallel = slots or n_parallel,
                                 spec_draft_n_max = _spec_rows_n_max(),
                             ),
+                            kv_unified = planned_kv_unified,
                         )
 
                     def _cc_split_extra(
@@ -38482,6 +38792,18 @@ class LlamaCppBackend:
                                 slots: Optional[int] = None,
                             ) -> int:
                                 lo, hi = 0, effective_ctx // 256
+                                drops = self._ctx_price_drops(slots or n_parallel)
+                                if drops:
+                                    # Drops are multiples of 256, so the spans stay whole.
+                                    return 256 * (
+                                        self._largest_fitting_ctx(
+                                            lo,
+                                            hi,
+                                            lambda u: _mm_fits_at(u * 256, proj, drafter, slots),
+                                            (d // 256 for d in drops),
+                                        )
+                                        or 0
+                                    )
                                 while lo < hi:
                                     mid = (lo + hi + 1) // 2
                                     if _mm_fits_at(mid * 256, proj, drafter, slots):
@@ -38745,7 +39067,10 @@ class LlamaCppBackend:
                                     # report a pin that never happened.
                                     return None
                                 _ctx_wo = self._cap_ctx_to_per_device_reserve(
-                                    _ctx_wo, _usable_wo, _probe_reserve_at
+                                    _ctx_wo,
+                                    _usable_wo,
+                                    _probe_reserve_at,
+                                    drops = self._ctx_price_drops(),
                                 )
                                 if _ctx_wo <= 0:
                                     return None
@@ -39912,7 +40237,10 @@ class LlamaCppBackend:
                                     # Costs no context: a longer prefix never has a larger
                                     # smallest card, and the reserve is one function for n > 1.
                                     capped = self._cap_ctx_to_per_device_reserve(
-                                        capped, _usable_mib, _reserve_at
+                                        capped,
+                                        _usable_mib,
+                                        _reserve_at,
+                                        drops = self._ctx_price_drops(),
                                     )
                                     if capped <= 0:
                                         return None
@@ -40790,7 +41118,10 @@ class LlamaCppBackend:
                                         _usable_mib, _reserve_at(capped)
                                     ):
                                         capped = self._cap_ctx_to_per_device_reserve(
-                                            capped, _usable_mib, _reserve_at
+                                            capped,
+                                            _usable_mib,
+                                            _reserve_at,
+                                            drops = self._ctx_price_drops(),
                                         )
                                 return capped
 
@@ -44377,18 +44708,114 @@ class LlamaCppBackend:
                             _moe_cache_lazy_table = False
                             _moe_cache_on_mmap = True
                             _moe_cache_fixed_mib = _MOE_CACHE_LOWRAM_FIXED_MIB
+                            _lowram_short_frac = None
+                            if not _moe_cache_lowram_flat():
+                                try:
+                                    _lowram_short = _fitter_vram_shortfall()
+                                except Exception as e:  # noqa: BLE001 -- unpriced keeps the floor
+                                    logger.debug(f"MoE cache: low-RAM cache unsized ({e})")
+                                    _lowram_short = None
+                                _lowram_avail = self._host_ram_budget_mib()
+                                # Host-only load plus a named prompt cache (priced in full: nothing resizes it).
+                                # Plus what _fit_derived_load_mode charges to host RAM alone: a CPU-pinned
+                                # projector and, under an effective --no-kv-offload, the whole KV cache.
+                                _lowram_host_only = (
+                                    _fit_load_mode_kwargs["host_only_bytes"]
+                                    + max(0, int(_named_prompt_cache or 0))
+                                    + max(0, int(_fit_load_mode_kwargs["mmproj_pinned_bytes"] or 0))
+                                    + (
+                                        max(0, int(_fit_load_mode_kwargs["kv_cache_bytes"] or 0))
+                                        if not _kv_offload_from_args(_fit_extras, env = _fit_env)
+                                        else 0
+                                    )
+                                )
+                                _lowram_short_frac = (
+                                    None
+                                    if _lowram_avail is None
+                                    else (
+                                        _moe_expert_bytes
+                                        + _lowram_host_only
+                                        - int(_lowram_avail) * 1024 * 1024
+                                    )
+                                    / _moe_expert_bytes
+                                )
+
+                                def _lowram_holds(host_bytes: int) -> bool:
+                                    return (
+                                        self._fit_derived_load_mode(
+                                            **{
+                                                **_fit_load_mode_kwargs,
+                                                "model_size": max(
+                                                    1,
+                                                    _fit_load_mode_kwargs["model_size"]
+                                                    - host_bytes,
+                                                ),
+                                                "host_only_bytes": _fit_load_mode_kwargs[
+                                                    "host_only_bytes"
+                                                ]
+                                                + host_bytes
+                                                + _cache_growth_floor,
+                                                "announce": False,
+                                            }
+                                        )
+                                        == self._FIT_LOAD_MODE
+                                    )
+
+                                _moe_cache_fixed_mib = _moe_cache_lowram_fixed_mib(
+                                    _moe_expert_bytes, _lowram_short, _lowram_holds
+                                )
+                                if _lowram_avail is not None and not _moe_on_rocm:
+                                    # CUDA reads only the experts it misses, so RAM need not hold all of them.
+                                    _moe_cache_fixed_mib = max(
+                                        _moe_cache_fixed_mib,
+                                        _moe_cache_lowram_fixed_mib(
+                                            _moe_expert_bytes,
+                                            _lowram_short,
+                                            lambda b: b
+                                            + _lowram_host_only
+                                            + _MOE_CACHE_LOWRAM_HEADROOM_MIB * 1024 * 1024
+                                            <= int(_lowram_avail) * 1024 * 1024,
+                                        ),
+                                    )
+                                # RAM a cache above the floor takes from the prompt cache sized below.
+                                _moe_cache_fixed_host_bytes = (
+                                    max(0, _moe_cache_fixed_mib - _MOE_CACHE_LOWRAM_FIXED_MIB)
+                                    * 1024
+                                    * 1024
+                                )
+                                if (
+                                    not _moe_on_rocm
+                                    and _lowram_short_frac is not None
+                                    and _lowram_short_frac <= _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
+                                ):
+                                    # CUDA in band: auto beats a fixed cache that fits RAM; ROCm paged at 3.7% short.
+                                    _moe_cache_fixed_mib = None
+                                    _moe_cache_fixed_host_bytes = 0
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
                                 binary, _fit_env
                             )
                             _pin_cache_ram_cap = True
-                            logger.info(
-                                "MoE cache: system RAM cannot hold all %.1f GB of routed experts "
-                                "without disk paging; adding a fixed --moe-cache-mib %d instead "
-                                "of auto (%s=0 restores auto).",
-                                _moe_expert_bytes / (1024**3),
-                                _MOE_CACHE_LOWRAM_FIXED_MIB,
-                                _MOE_CACHE_LOWRAM_FIXED_ENV,
-                            )
+                            if _moe_cache_fixed_mib is None:
+                                logger.info(
+                                    "MoE cache: system RAM is %.1f%% short of the %.1f GB of routed "
+                                    "experts (at most %.0f%%); keeping --moe-cache-mib auto (light "
+                                    "paging beats a fixed cache that fits).",
+                                    100 * _lowram_short_frac,
+                                    _moe_expert_bytes / (1024**3),
+                                    100 * _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC,
+                                )
+                            else:
+                                logger.info(
+                                    "MoE cache: system RAM cannot hold all %.1f GB of routed experts "
+                                    "without disk paging (%s short); adding a fixed --moe-cache-mib %d "
+                                    "instead of auto (%s=0 restores auto).",
+                                    _moe_expert_bytes / (1024**3),
+                                    "unpriced"
+                                    if _lowram_short_frac is None
+                                    else f"{100 * _lowram_short_frac:.1f}%",
+                                    _moe_cache_fixed_mib,
+                                    _MOE_CACHE_LOWRAM_FIXED_ENV,
+                                )
                         elif not _moe_cache_ram_ok:
                             logger.info(
                                 "MoE cache: system RAM cannot hold the %.1f GB of routed "
@@ -44566,6 +44993,7 @@ class LlamaCppBackend:
                                 _mapped_raised = {
                                     **_raised,
                                     "host_only_bytes": _raised["host_only_bytes"]
+                                    + _moe_cache_fixed_host_bytes
                                     + _cache_growth_floor,
                                 }
                             _ok = (
@@ -44683,6 +45111,7 @@ class LlamaCppBackend:
                                             "host_only_bytes": _fit_load_mode_kwargs[
                                                 "host_only_bytes"
                                             ]
+                                            + _moe_cache_fixed_host_bytes
                                             + self._llama_server_growth_bytes(
                                                 _mid * 1024 * 1024, _map_state
                                             ),
@@ -44802,6 +45231,7 @@ class LlamaCppBackend:
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = False
                     _moe_cache_fixed_mib = None
+                    _moe_cache_fixed_host_bytes = 0
                     _rocm_copy_peak = _rocm_cache_fit = None
                     _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
@@ -48937,6 +49367,48 @@ class LlamaCppBackend:
                         _spawn_argv = self._device_fit_target_argv(
                             list(run_cmd), _attempt_env, _child_gpu_physical_ids, extra_args
                         )
+                        if (
+                            sys.platform.startswith("linux")
+                            and not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and not _moe_cache_on_mmap_rocm
+                            and self._moe_cache_flags == ["--moe-cache-mib", "auto"]
+                            and not explicit_ctx
+                            and _spec_canon_requested == "auto"
+                            and _fit_devices == 1
+                            and len(_detected_gpus or ()) == 1
+                            and len(_pin_gpu_ids) == 1
+                            and self._architecture == "gemma4"
+                            and self._n_experts == 128
+                            and _scratch_cache_type_kv == "f16"
+                            and self._mtp_draft_gpu_backend(binary) == "rocm"
+                            and (
+                                _hip_auto := _gemma_hip_auto_launch(
+                                    _spawn_argv,
+                                    _attempt_env,
+                                    binary,
+                                    available_mib = self._host_ram_budget_mib(),
+                                    peak_bytes = self._host_peak_estimate_bytes,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    arch = lambda _i = _pin_gpu_ids[
+                                        0
+                                    ]: self._rocm_arch_by_physical_id().get(_i),
+                                )
+                            )
+                            is not None
+                        ):
+                            _spawn_argv, _attempt_env = _hip_auto
+                            logger.info(
+                                "Gemma ROCm Auto cache: draft shares compute buffers, fit target %s MiB, "
+                                "prompt groups up to %s tokens (set %s=0 to keep the stock launch).",
+                                _spawn_argv[_spawn_argv.index("--fit-target") + 1],
+                                _hip_auto[1][_LM_BATCH_ENV],
+                                _GEMMA_HIP_AUTO_SWITCH,
+                            )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
