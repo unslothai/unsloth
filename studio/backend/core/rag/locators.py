@@ -80,17 +80,15 @@ def _locate(
     page_tokens: tuple[list[str], list[int]] | None = None,
 ) -> list[int] | None:
     tokens, idx_map = page_tokens if page_tokens is not None else _page_tokens(page_words)
-    ambiguous_first: list[int] | None = None
     for size in range(len(needle), MIN_ANCHOR_WORDS - 1, -1):
-        sub = needle[:size]
-        hits = _find_subsequences(tokens, sub)
+        hits = _find_subsequences(tokens, needle[:size])
         if len(hits) == 1:
             p = hits[0]
             return [idx_map[p + k] for k in range(size)]
-        if hits and ambiguous_first is None:
-            p = hits[0]
-            ambiguous_first = [idx_map[p + k] for k in range(size)]
-    return ambiguous_first
+        if hits:
+            # Every shorter prefix still matches these same positions.
+            return None
+    return None
 
 
 def _rects_from_words(page_words: list, indices: list[int], pw: float, ph: float, rotation_matrix):
