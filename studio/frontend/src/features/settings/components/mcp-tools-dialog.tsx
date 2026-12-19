@@ -16,6 +16,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Switch } from "@/components/ui/switch";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useT } from "@/i18n";
 import { FolderExportIcon } from "@/lib/folder-icons";
 import {
@@ -51,8 +52,6 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type ComponentType,
   type ReactElement,
-  useEffect,
-  useState,
 } from "react";
 import type { McpToolSetting } from "../api/mcp-access";
 import {
@@ -231,28 +230,6 @@ function ToolChip({
   );
 }
 
-function useMoreBelow(): [(el: HTMLDivElement | null) => void, boolean] {
-  // A callback ref: the dialog content mounts after this component's first effect.
-  const [el, setEl] = useState<HTMLDivElement | null>(null);
-  const [more, setMore] = useState(false);
-  useEffect(() => {
-    if (!el) {
-      return;
-    }
-    const update = () =>
-      setMore(el.scrollTop + el.clientHeight < el.scrollHeight - 1);
-    update();
-    el.addEventListener("scroll", update, { passive: true });
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => {
-      el.removeEventListener("scroll", update);
-      observer.disconnect();
-    };
-  }, [el]);
-  return [setEl, more];
-}
-
 /** Grouped tool chips for the tools served at /mcp/. Saves each change at once. */
 export function McpToolsDialog({
   open,
@@ -272,7 +249,7 @@ export function McpToolsDialog({
 }): ReactElement {
   const t = useT();
   const groups = groupMcpTools(tools);
-  const [listRef, moreBelow] = useMoreBelow();
+  const { scrolled, moreBelow, attach, onScroll } = useScrollFades();
 
   // Send only the tools that change, so a toggle elsewhere at the same time still lands.
   const setEnabled = (names: readonly string[], on: boolean) => {
@@ -283,9 +260,9 @@ export function McpToolsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* Header and footer stay put; only the tool list scrolls, and only on short windows. */}
+      {/* Header and footer stay put; only the tool list scrolls, as in the scheduled task dialog. */}
       <DialogContent
-        className="flex flex-col gap-5 overflow-hidden outline-none sm:max-w-2xl"
+        className="flex flex-col gap-0 overflow-hidden px-0 pb-6 outline-none sm:max-w-2xl"
         // Focus the dialog itself: Enter on "All tools" would flip every tool, and a focused
         // chip would pop its tooltip. Tab still lands on the first control.
         onOpenAutoFocus={(event) => {
@@ -293,7 +270,12 @@ export function McpToolsDialog({
           (event.currentTarget as HTMLElement).focus();
         }}
       >
-        <DialogHeader className="pe-8">
+        <DialogHeader
+          className={cn(
+            "border-b px-7 pe-15 pb-4 transition-colors",
+            scrolled ? "border-border" : "border-transparent",
+          )}
+        >
           <DialogTitle>{t("settings.mcp.tools.dialogTitle")}</DialogTitle>
           <DialogDescription>
             {t("settings.mcp.tools.description")}
@@ -301,13 +283,14 @@ export function McpToolsDialog({
         </DialogHeader>
 
         {error ? (
-          <p className="text-xs leading-snug text-destructive">{error}</p>
+          <p className="px-7 pb-2 text-xs leading-snug text-destructive">{error}</p>
         ) : null}
 
         <div
-          ref={listRef}
+          ref={attach}
+          onScroll={onScroll}
           data-testid="mcp-tools"
-          className="@container -mx-7 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto scroll-rounded px-7"
+          className="@container flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-7 pt-4 pb-5"
         >
           <AllToolsRow tools={tools} onSet={setEnabled} />
           {groups.map((group) => (
@@ -343,7 +326,7 @@ export function McpToolsDialog({
         {/* A rule shows only while more of the list is below, so nothing hides behind the footer. */}
         <DialogFooter
           className={cn(
-            "-mx-7 -mt-5 flex-row justify-end border-t px-7 pt-5",
+            "flex-row justify-end border-t px-7 pt-4 transition-colors",
             moreBelow ? "border-border" : "border-transparent",
           )}
         >
