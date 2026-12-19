@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Promotes text tool calls for declared tools only; unmatched output is never deleted. Opt out:
-auto_heal_tool_calls false or UNSLOTH_DISABLE_TOOL_CALL_HEALING=1; UNSLOTH_DISABLE_SINGLE_PARAM_HEAL=1
-turns off only the garbled-opener repair for single string parameter tools."""
+"""Promotes text tool calls for declared tools only; unmatched output is never deleted."""
 
 import bisect
 import functools
@@ -539,7 +537,6 @@ _WRAP_OPEN = "<tool_call>"
 _WRAP_CLOSE_TAG = "</tool_call>"
 _XML_FUNC_CLOSE = "</function>"
 _XML_PARAM_CLOSE = "</parameter>"
-# Header that kept the tool name: <function=NAME>, cut <function=NAME= / : / EOL, <=NAME>, <NAME>.
 _SP_HEAD_RE = re.compile(
     r"(<tool_call>\s*)?(?:"
     r"<function=([\w-]+)(?:[=:]([\w-]+)>|(>)|[=:]?(?=[^\S\n]*\n))"
@@ -547,7 +544,6 @@ _SP_HEAD_RE = re.compile(
     r"|<parameter=([\w-]+)>(?=[^\S\n]*\n[^\S\n]*<parameter=)"
     r")[^\S\n]*\n?"
 )
-# Garbled opener line naming the key or tool: <parameter=T> <=T> <T> =T> T> T: T.
 _SP_OPENER_RE = re.compile(
     r"[^\S\n]*(?:"
     r"<(?:parameter|function)[=>]?([\w-]+)>"
@@ -583,7 +579,6 @@ _SP_VALUE_MARKUP = tuple(
 
 
 def _single_string_param_key(name: Any, schema: Any, tool_schemas: dict) -> Optional[str]:
-    """The tool's one required string parameter, or None if its call tags could misread it."""
     key = _string_arg_key_from_schema(schema)
     if key is None:
         return None
@@ -656,7 +651,7 @@ class _SingleParamBlock(NamedTuple):
 def _single_param_block(
     content: str, pos: int, limit: int, func_close: Callable[[int], int], keys: dict
 ) -> tuple:
-    """``(block or None, floor)``: a refused header still owns the text up to its </function>, so nothing in between is a call."""
+    """``(block or None, floor)``; a refusal that found a </function> moves floor past it, so no block starts inside."""
     head = _SP_HEAD_RE.match(content, pos)
     if head is None:
         return None, pos
@@ -733,7 +728,6 @@ def _repair_single_string_params(
     tool_schemas: Optional[dict],
     parses: tuple = (True,),
 ) -> Optional[tuple]:
-    """Returns ``(parsed, spans, repaired spans)`` or None. A block is taken only if its rewrite parses as one call in every ``parses`` mode."""
     keys = getattr(allowed_tools, "single_keys", None)
     if (
         not keys
@@ -791,7 +785,6 @@ def _repair_single_string_params(
     for pos in sorted(candidates):
         if pos < floor:
             continue
-        # An unclosed <function header before pos owns the text up to its closer.
         before = bisect.bisect_left(ends, pos)
         earlier = bisect.bisect_right(headers, ends[before - 1] if before else -1)
         if earlier < len(headers) and headers[earlier] < pos:
@@ -799,7 +792,6 @@ def _repair_single_string_params(
         nxt = bisect.bisect_right(wraps, pos)
         limit = wraps[nxt] if nxt < len(wraps) else len(content)
         if nxt and wraps[nxt - 1] != pos:
-            # A bare <function= inside a still-open wrapper belongs to that wrapper's call.
             closed = bisect.bisect_left(wrap_closes, wraps[nxt - 1])
             if closed == len(wrap_closes) or wrap_closes[closed] > pos:
                 continue
@@ -864,7 +856,6 @@ def _repair_single_string_params(
 
     drop = set()
     added = []
-    # Prefix max of span ends: lets bisect find the calls reaching into a block.
     reach = list(itertools.accumulate((e for _s, e in spans), max)) if sorted_spans else None
     for block, hit in zip(blocks, confirmed):
         if hit is None:
@@ -1144,13 +1135,11 @@ def _resume_bracket_end(text: str, state: list) -> Optional[int]:
     return None
 
 
-# Bracket regex minus ``(?=\{)``: ``_mistral_tag_ends`` reads at most one probe past its match end.
 _MISTRAL_HEAD_RE = re.compile(_MISTRAL_BRACKET_RE.pattern.removesuffix(r"(?=\{)"))
 _MISTRAL_PROBE = len("[CALL_ID]")
 
 
 def _mistral_tag_ends(buffer: str, pos: int) -> tuple:
-    """``(bracket end, array end, final)`` for the tag at ``pos``; ``final`` once appending cannot change them."""
     lead = _WS_RE.match(buffer, pos + len(_CALLS_TAG)).end()
     head = _MISTRAL_HEAD_RE.match(buffer, pos)
     reach = lead if head is None else max(lead, head.end() + _MISTRAL_PROBE)
@@ -1193,8 +1182,6 @@ class _StrictParseGate:
         # Last "}" and last "]" or "}": an opener after them cannot balance yet.
         self._brace_close = -1
         self._any_close = -1
-        # Tags with final openers wait in heaps (one per close kind) until a close lies past them;
-        # rerunning every tag's regex per chunk was quadratic.
         self._calls_final = 0
         self._args_final = 0
         self._pending = ([], [])
@@ -1232,7 +1219,6 @@ class _StrictParseGate:
         brace_close = self._brace_close
         any_close = max(buffer.rfind("]", prev_len), brace_close, self._any_close)
         self._any_close = any_close
-        # Openers _iter_bracket_spans would scan; only a tag whose match can still change reruns its regex.
         calls, args = self._calls, self._args
         by_brace, by_any = self._pending
         while self._calls_final < len(calls):
@@ -1280,8 +1266,7 @@ class _StrictParseGate:
         return False
 
 
-# A held wait ends only when a token completes: a tag closes with ">", a bracket call or JSON object with "]" or "}",
-# a mention or fence with "`" or "~". A delta holding none of these leaves the strict parse unchanged.
+# A held wait can end only at one of these characters; other deltas leave the strict parse unchanged.
 _WAKE_RE = re.compile(r"[>\]}`~]")
 
 
@@ -1324,7 +1309,6 @@ class StreamToolCallHealer:
         self._think = LeadingThinkGate(prefilled_thought_closers) if skip_leading_think else None
         # With a native format, text from its first opener is held to the end and healed whole.
         self._native = native
-        # Chunks, joined once at the end: a growing string copied per delta was quadratic.
         self._relayed: Optional[list] = []
         self._pending: list = []
         self._pending_len = 0
@@ -1366,7 +1350,6 @@ class StreamToolCallHealer:
         return self._buffer
 
     def _defer(self, text: str) -> bool:
-        """Holds ``text`` back unexamined if the held buffer stays under the hold limit."""
         if len(self._buffer) + self._pending_len + len(text) > _MAX_HOLD_CHARS:
             return False
         self._pending.append(text)
@@ -1454,7 +1437,6 @@ class StreamToolCallHealer:
                 else ([], [])
             )
             if may_parse and self._single_param_tools is not None:
-                # Strict like the parse above: only closed blocks are repaired.
                 repaired = _repair_single_string_params(
                     self._buffer,
                     parsed,

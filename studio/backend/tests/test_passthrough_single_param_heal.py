@@ -235,7 +235,6 @@ def _unchanged(
 
 class TestRejectedRepairsKeepTheOldBehaviour:
     def test_think_close_and_a_second_wrapper_are_not_pulled_into_the_value(self):
-        # A looser rule once read the think tag and the second call as this block's argument.
         text = (
             "<tool_call>\n<function=bash>\n</think>\n\n<tool_call>\n<function=bash>\n"
             "<parameter=command>\nls -la\n</parameter>\n</function>\n</tool_call>"
@@ -445,7 +444,6 @@ class TestHealthyAndOtherFormatsAreUntouched:
         "<tool_call>\n<function=fetch>\n<parameter=method>\nGET\n</parameter>\n<parameter=url>\n"
         "http://localhost/x\n</parameter>\n</function>\n</tool_call>",
         '<tool_call>\n<function=bash>\n{"command": "ls -la"}\n</function>\n</tool_call>',
-        # The wrapper never closes: the call still parses on its own.
         "<tool_call>\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n</function>",
         "<tool_call>\n\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n</function>\nDone.",
     ]
@@ -773,7 +771,6 @@ class TestLlamaServerRoutesGateOnTheLoadedTemplate:
         choice = _route_non_streaming(monkeypatch, _route_payload(), template, ROUTE_GARBLED)
         expected = {"role": "assistant", "content": ROUTE_GARBLED}
         heal_openai_message(expected, heal_gate(None, [BASH]), [BASH])
-        # The route gives each healed call a fresh id, so only the function payloads compare.
         assert [c["function"] for c in choice["message"]["tool_calls"]] == [
             c["function"] for c in expected["tool_calls"]
         ]

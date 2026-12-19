@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool-call healing stays linear: 1 MB adversarial replies finish far inside BOUND_S."""
-
 from __future__ import annotations
 
 import random
@@ -162,7 +160,6 @@ def test_stream_heal_is_linear(shape):
 @pytest.mark.parametrize(
     "prefix",
     [
-        # A closed call waiting for its wrapper close, then a long reply: each delta used to reparse the buffer.
         "<tool_call>\n<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\n",
         "<tool_call>\n<function=bash>\n<bash>\nls\n</parameter>\n</function>\n",
         "[TOOL_CALLS]</function>",
@@ -185,7 +182,6 @@ def test_small_deltas_do_not_rescan_the_held_buffer(prefix):
 
 
 def test_native_format_relay_is_linear():
-    # Prose relayed before a native opener used to be re-copied whole on every delta.
     text = _rep("The fox jumps over the lazy dog. ", SIZE) + "<minimax:tool_call>"
 
     def run():
@@ -209,7 +205,6 @@ def test_a_waiting_buffer_is_not_reparsed_per_prose_delta(monkeypatch):
 
     monkeypatch.setattr(ph, "parse_tool_calls_from_text", counting)
     healer = StreamToolCallHealer(_allowed(), TOOLS)
-    # A closed call inside a still-open wrapper waits for </tool_call>.
     assert healer.feed(VALID.replace("</tool_call>\n", "")) == []
     waited = len(calls)
     for _ in range(500):
@@ -222,7 +217,6 @@ def test_a_waiting_buffer_is_not_reparsed_per_prose_delta(monkeypatch):
 
 
 def test_mistral_head_is_the_bracket_regex_without_its_lookahead():
-    # The strict gate settles a tag once its match cannot change; that bound reads this split.
     assert ph._MISTRAL_HEAD_RE.pattern + r"(?=\{)" == _MISTRAL_BRACKET_RE.pattern
 
 

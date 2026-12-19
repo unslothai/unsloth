@@ -1097,7 +1097,6 @@ def _func_close_index(
 
 
 def strip_trailing_close(text: str, tags) -> str:
-    """``re.sub(r"\\s*(?:TAGS)\\s*$", "", text)`` in linear time: that regex retries at every whitespace run."""
     stripped = text.rstrip()
     for tag in tags:
         if stripped.endswith(tag):
@@ -1324,7 +1323,6 @@ def parse_tool_calls_from_text(
     except Exception:  # noqa: BLE001 -- no spans just means the old, unmasked behaviour
         _blocked_spans = []
 
-    # Merged and sorted, so bisect answers each marker: a scan per marker was quadratic.
     _blocked_starts = [begin for begin, _stop in _blocked_spans]
 
     def _in_blocked(pos: int) -> bool:
