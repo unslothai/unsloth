@@ -27,7 +27,6 @@ import itertools
 import json
 import logging
 import math
-import mmap
 import os
 import re
 import struct
@@ -39,6 +38,7 @@ from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_mem
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.rocm_pal_env import strip_copy_serialize_default
+from utils import binary_scan as _binary_scan
 from utils.utils import hf_env_offline
 import shutil
 import signal
@@ -6971,24 +6971,12 @@ def _visual_server_splits_gpus(visual_bin: Optional[str]) -> bool:
     return _binary_has_marker(visual_bin, st.st_mtime_ns, st.st_size, b"multi_gpu_split")
 
 
-@functools.lru_cache(maxsize = 16)
 def _binary_has_any_marker(path: str, _mtime_ns: int, _size: int, markers: tuple) -> bool:
-    """One read of ``path`` for several markers."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except OSError:
-        return False
-    return any(marker in data for marker in markers)
+    return any(_binary_scan.contains_each(path, markers))
 
 
-@functools.lru_cache(maxsize = 16)
 def _binary_has_marker(path: str, _mtime_ns: int, _size: int, marker: bytes) -> bool:
-    try:
-        with open(path, "rb") as f:
-            return marker in f.read()
-    except OSError:
-        return False
+    return _binary_scan.contains(path, marker)
 
 
 # No --help flag or build number announces it: read what the new fit path compiles in. The
@@ -7017,28 +7005,13 @@ _LLAMA_SERVER_IMPL_LIB_NAMES = (
 )
 
 
-# (path, mtime_ns, size) -> embedded library names; the server binary is ~100 MB.
-_LINKED_LIB_NAMES_CACHE: dict = {}
-
-
 def _linked_llama_libs(binary: Path, lib_dir: Path) -> list:
     """Libraries linked by name (DT_NEEDED, LC_LOAD_DYLIB, PE imports), not stray siblings."""
-    try:
-        st = binary.stat()
-        key = (str(binary), st.st_mtime_ns, st.st_size)
-    except OSError:
-        return []
-    embedded = _LINKED_LIB_NAMES_CACHE.get(key)
-    if embedded is None:
-        try:
-            data = binary.read_bytes()
-        except OSError:
-            return []
-        embedded = tuple(
-            tuple(n for n in names if n.encode() in data)
-            for names in (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES)
-        )
-        _LINKED_LIB_NAMES_CACHE[key] = embedded
+    groups = (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES)
+    found = iter(
+        _binary_scan.contains_each(binary, [n.encode() for names in groups for n in names])
+    )
+    embedded = tuple(tuple(n for n in names if next(found)) for names in groups)
     linked = []
     for names in embedded:
         hit = next((n for n in names if (lib_dir / n).exists()), None)
@@ -7264,37 +7237,27 @@ _GGML_GPU_LIB_GLOBS = {
 }
 
 
-@functools.lru_cache(maxsize = 16)
 def _lib_matches(path: str, _mtime_ns: int, _size: int, pattern: "re.Pattern[bytes]") -> bool:
-    try:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data:
-            return pattern.search(data) is not None
-    except (OSError, ValueError):
-        return False
+    return _binary_scan.contains(path, pattern)
+
+
+_lib_matches.cache_clear = _binary_scan.clear  # type: ignore[attr-defined]
 
 
 def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[bytes]") -> bool:
-    """Whether a library matching ``globs`` in ``lib_dir`` contains ``marker``; fails closed."""
+    globs = tuple(globs)
     for pattern in globs:
         try:
-            candidates = sorted(lib_dir.glob(pattern))
+            candidates = _binary_scan.glob_dir(lib_dir, pattern)
         except OSError:
             continue
         for candidate in candidates:
-            try:
-                resolved = candidate.resolve()
-                st = resolved.stat()
-            except OSError:
-                continue
-            if resolved.is_file() and _lib_matches(
-                str(resolved), st.st_mtime_ns, st.st_size, marker
-            ):
+            if _binary_scan.contains(candidate, marker, family = globs):
                 return True
     return False
 
 
 def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> bool:
-    """Whether a library in ``lib_dir`` matching ``globs`` carries env name ``name``; no ``lib_dir`` fails closed."""
     return lib_dir is not None and _lib_dir_matches(
         lib_dir, globs, re.compile(re.escape(name.encode()) + b"\0")
     )
@@ -7304,38 +7267,25 @@ def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> 
 _CUDA_TOOLKIT_STAMP_RE = re.compile(rb"Cuda compilation tools, release (\d+)\.(\d+)")
 
 
-@functools.lru_cache(maxsize = 16)
 def _lib_cuda_toolkit(path: str, _mtime_ns: int, _size: int) -> Optional[tuple[int, int]]:
-    try:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data:
-            match = _CUDA_TOOLKIT_STAMP_RE.search(data)
-            return (int(match.group(1)), int(match.group(2))) if match else None
-    except (OSError, ValueError):
-        return None
+    groups = _binary_scan.search_groups(path, _CUDA_TOOLKIT_STAMP_RE)
+    return (int(groups[0]), int(groups[1])) if groups else None
 
 
 def _ggml_cuda_toolkit(lib_dir: Path) -> Optional[tuple[int, int]]:
-    """CUDA toolkit (major, minor) the ggml CUDA library beside llama-server was built with; None if unknown."""
     for pattern in _GGML_GPU_LIB_GLOBS["cuda"]:
         try:
-            candidates = sorted(lib_dir.glob(pattern))
+            candidates = _binary_scan.glob_dir(lib_dir, pattern)
         except OSError:
             continue
         for candidate in candidates:
-            try:
-                resolved = candidate.resolve()
-                st = resolved.stat()
-            except OSError:
-                continue
-            if resolved.is_file():
-                found = _lib_cuda_toolkit(str(resolved), st.st_mtime_ns, st.st_size)
-                if found is not None:
-                    return found
+            found = _lib_cuda_toolkit(str(candidate), 0, 0)
+            if found is not None:
+                return found
     return None
 
 
 def _gpu_lib_has_banded_quant_kv(lib_dir: Path, backend: str) -> bool:
-    """Whether the ggml CUDA / HIP library beside llama-server has the quantized banded kernel; fails closed."""
     return _lib_dir_matches(
         lib_dir, _GGML_GPU_LIB_GLOBS.get(backend, ()), _INKLING2_BANDED_QUANT_KV_RE
     )
@@ -13395,26 +13345,17 @@ def _main_tensor_overrides(
     return overrides
 
 
-@functools.lru_cache(maxsize = 8)
 def _host_forced_in_files(key: tuple) -> frozenset[str]:
-    """``_host_forced_table_archs`` for the files ``key`` names (path, size, mtime)."""
-    import mmap
-
     for path, _size, _mtime in key:
-        try:
-            with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as m:
-                if m.find(_HOST_FORCED_TABLE_MARKER) >= 0:
-                    return _HOST_FORCED_TABLE_ARCHS
-        except (OSError, ValueError):
-            continue
+        if _binary_scan.contains(path, _HOST_FORCED_TABLE_MARKER):
+            return _HOST_FORCED_TABLE_ARCHS
     return frozenset()
 
 
 def _lazy_read_names(
     architecture: Optional[str], tensor_bytes: Mapping[str, int], mode: str
 ) -> frozenset[str]:
-    """Names of ``tensor_bytes`` llama.cpp reads lazily under ``mode``. It picks the lazy
-    (CPU) buffer before applying ``-ot``, so these stay on the host whatever an override says."""
+    """Names read lazily under ``mode``; ``-ot`` cannot move them off the CPU buffer picked first."""
     return frozenset(
         name
         for name, size in (tensor_bytes or {}).items()
@@ -13780,24 +13721,29 @@ def _resolve_llama_binary(binary: str, *, template_only: bool = False) -> Path:
     resolved = Path(binary).resolve()
     seen = {resolved}
     for _ in range(8):
-        try:
-            with open(resolved, "rb") as _f:
-                _head = _f.read(256)
-        except OSError:
-            break
-        if not _head.startswith(b"#!"):
-            break
-        _m = re.search(r'exec "\$\(dirname "\$0"\)/([^"]+)"', _head.decode("utf-8", "ignore"))
-        if not _m:
+        target = _binary_scan.derived(resolved, "wrapper_exec_target", _wrapper_exec_target)
+        if target is None:
             break
         if template_only and not _is_installer_entrypoint(str(resolved)):
             break
-        nxt = (resolved.parent / _m.group(1)).resolve()
+        nxt = (resolved.parent / target).resolve()
         if nxt in seen:
             break
         seen.add(nxt)
         resolved = nxt
     return resolved
+
+
+def _wrapper_exec_target(path) -> Optional[str]:
+    try:
+        with open(path, "rb") as _f:
+            _head = _f.read(256)
+    except OSError:
+        return None
+    if not _head.startswith(b"#!"):
+        return None
+    _m = re.search(r'exec "\$\(dirname "\$0"\)/([^"]+)"', _head.decode("utf-8", "ignore"))
+    return _m.group(1) if _m else None
 
 
 def _llama_lib_dir(binary: str) -> Path:
@@ -13816,6 +13762,13 @@ def _is_installer_entrypoint(binary: str) -> bool:
         path = Path(binary)
         if path.is_symlink():
             return True
+    except OSError:
+        return True
+    return _binary_scan.derived(path, "installer_entrypoint", _matches_installer_template)
+
+
+def _matches_installer_template(path) -> bool:
+    try:
         with open(path, "rb") as fh:
             head = fh.read(4096)
     except OSError:
@@ -16884,6 +16837,23 @@ class LlamaCppBackend:
     _reasoning_budget_value_cache: dict[tuple[str, int, int, int], bool] = {}
     _capability_cache_lock = threading.Lock()
 
+    @staticmethod
+    def _probe_cache_key(bin_path: str, *extra) -> Optional[tuple]:
+        """Probe cache key; inode and ctime catch updates that keep mtime (archive extract, ``cp -p``)."""
+        try:
+            st = os.stat(bin_path)
+        except (OSError, ValueError):
+            return None
+        return (
+            bin_path,
+            st.st_mtime_ns,
+            st.st_size,
+            st.st_dev,
+            st.st_ino,
+            getattr(st, "st_ctime_ns", 0),
+            *extra,
+        )
+
     # Older builds take a bare boolean -fa and exit on a following "on".
     _FLASH_ATTN_ENUM_RE = re.compile(
         r"(?im)^[^\n]*--flash-attn[^\n]*\bon\b[ \t]*\|[ \t]*\boff\b[^\n]*$"
@@ -16905,11 +16875,7 @@ class LlamaCppBackend:
         bin_path = cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
         if not bin_path or not Path(bin_path).is_file():
             return None
-        try:
-            binary_stat = Path(bin_path).stat()
-            cache_key = (bin_path, binary_stat.st_mtime_ns, binary_stat.st_size)
-        except OSError:
-            cache_key = (bin_path, 0, 0)
+        cache_key = cls._probe_cache_key(bin_path) or (bin_path, 0, 0)
         with cls._capability_cache_lock:
             if cache_key in cls._build_number_cache:
                 return cls._build_number_cache[cache_key]
@@ -17217,14 +17183,7 @@ class LlamaCppBackend:
                 "flags": {},
                 "help_probe_ok": False,
             }
-        try:
-            binary_stat = Path(bin_path).stat()
-            mtime_ns = binary_stat.st_mtime_ns
-            size = binary_stat.st_size
-        except OSError:
-            mtime_ns = 0
-            size = 0
-        cache_key = (bin_path, mtime_ns, size)
+        cache_key = cls._probe_cache_key(bin_path) or (bin_path, 0, 0)
         hit = None
         with cls._capability_cache_lock:
             cached = cls._capability_cache.get(cache_key)
@@ -17748,16 +17707,11 @@ class LlamaCppBackend:
             value_key = f"supports_reasoning_budget_value:{effective_budget}"
             if value_key not in caps:
                 probe_binary = cls._exec_path_for_launch(binary)
-                try:
-                    probe_stat = Path(probe_binary).stat()
-                    value_cache_key = (
-                        str(probe_binary),
-                        probe_stat.st_mtime_ns,
-                        probe_stat.st_size,
-                        effective_budget,
-                    )
-                except OSError:
-                    value_cache_key = None
+                value_cache_key = (
+                    cls._probe_cache_key(str(probe_binary), effective_budget)
+                    if probe_binary
+                    else None
+                )
                 with cls._capability_cache_lock:
                     known = cls._reasoning_budget_value_cache.get(value_cache_key)
                 if known is not None:
@@ -61887,3 +61841,29 @@ class LlamaCppBackend:
         return LlamaCppBackend._codec_mgr.decode(
             audio_type, device, token_ids = token_ids, text = data.get("content", "")
         )
+
+
+_binary_scan.register(
+    _LLAMA_LIB_GLOBS,
+    _NEMOCHONK_MTP_FIX_RE,
+    _NEMOCHONK_MTP_ROLLBACK_RE,
+    _INKLING2_MULTI_SEQ_DENSE_RE,
+    _QSA_KV_ROWS_RE,
+    *_INKLING2_BANDED_POS_RES,
+    _MOE_CACHE_PROMPT_REUSE_RE,
+    _DFLASH2_TAP_FIX_RE,
+    _KV_HOST_FALLBACK_RE,
+    *_LM_RESERVE_AUTO_RES,
+    *(
+        re.compile(re.escape(name.encode()) + b"\0")
+        for name in (
+            _INKLING2_CAUSAL_SEQS_ENV,
+            _QSA_COMPACT_ALLFIT_ENV,
+            _QSA_POOL_RESERVE_UNSHARED_ENV,
+            _LM_UNION_ENV,
+            _LLAMA_FA_POS_MASK_ENV,
+            _LLAMA_DFLASH2_CONV_FUSE_ENV,
+            _LLAMA_DFLASH2_HEAD_VIEW_ENV,
+        )
+    ),
+)
