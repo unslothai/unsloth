@@ -25,6 +25,8 @@ CASES = [
     ("unsloth/FLUX.1-schnell-GGUF", "flux1-schnell-Q2_K.gguf", "simple", 0.0),
     ("unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", "simple", None),
     ("unsloth/Qwen-Image-GGUF", "qwen-image-Q4_K_M.gguf", "simple", 3.0),
+    # Chroma: the beta schedule its diffusers route uses (use_beta_sigmas).
+    ("silveroxides/Chroma-GGUF", "Chroma1-HD/Chroma1-HD-Q8_0.gguf", "beta", None),
     # Qwen-Image-2.1 keeps sd.cpp's resolution-dependent official schedule.
     ("unsloth/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf", None, None),
 ]

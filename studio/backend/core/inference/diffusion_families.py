@@ -535,6 +535,12 @@ _FLUX1_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = (
         "t5xxl_shard",
     ),
 )
+# Chroma conditions on T5-XXL alone (no CLIP-L); its own base repo ships the sharded encoder, read by sd.cpp --t5xxl.
+_CHROMA_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = (
+    ("lodestones/Chroma1-HD", "text_encoder/model.safetensors.index.json", "t5xxl"),
+    ("lodestones/Chroma1-HD", "text_encoder/model-00001-of-00002.safetensors", "t5xxl_shard"),
+    ("lodestones/Chroma1-HD", "text_encoder/model-00002-of-00002.safetensors", "t5xxl_shard"),
+)
 # FLUX.3 Klein's encoder is Qwen3-VL-4B-Instruct (byte-identical), read by sd.cpp --llm at hidden
 # states 4-32; Q8_0 over Q4_K_M as encoder quant error dominates; VAE refs need no projector.
 _FLUX3_SD_CPP_TEXT_ENCODERS = (
@@ -1506,6 +1512,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         scheduler_overrides = (("use_beta_sigmas", True),),
         aliases = ("chroma1", "chroma1-hd", "chroma-hd"),
         fp16_incompatible = True,
+        # Native GGUF route: Chroma decodes with the FLUX.1 VAE; beta schedule as on the diffusers route.
+        sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
+        sd_cpp_text_encoders = _CHROMA_SD_CPP_TEXT_ENCODERS,
+        sd_cpp_scheduler = "beta",
     ),
     DiffusionFamily(
         name = ANIMA_FAMILY_NAME,
