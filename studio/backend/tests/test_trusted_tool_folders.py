@@ -624,8 +624,6 @@ def test_a_plain_file_named_nul_is_still_granted(folder):
 
 
 class TestAlwaysAllowFromAnApproval:
-    """A read approval's "Always allow reading this folder" appends that folder, through the same checks."""
-
     @pytest.fixture(autouse = True)
     def store(self, monkeypatch):
         key = trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY
@@ -684,7 +682,6 @@ class TestAlwaysAllowFromAnApproval:
 
     @pytest.mark.skipif(sys.platform == "win32", reason = "Windows drops a trailing space from names")
     def test_a_folder_named_with_a_trailing_space_is_refused_not_retargeted(self, scratch, store):
-        # Settings trims saved lines, so trusting it would later swap it for "reports".
         named = scratch / "reports "
         named.mkdir()
         (named / "a.txt").write_text("hi\n")

@@ -292,7 +292,6 @@ test("a read-only sandbox grant can always allow its folder, then the call runs"
   const h = harness();
   Object.assign(h.state.toolConfirmations.call, { sandboxPaths: { read: ["/srv/notes/a.txt"], write: [] } });
   click(h.get(h.render(), "MenuItem", "toolApproval.alwaysAllowFolder"));
-  // Saving the folder already holds the card: no Deny can slip in before the Allow.
   assert.equal(h.get(h.render(), "Button", "Deny").props.disabled, true);
   await settle();
   assert.deepEqual(h.trustedPaths, ["/srv/notes/a.txt"]);

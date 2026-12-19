@@ -87,7 +87,6 @@ export async function updateTrustedToolFolders(
   return ((await res.json()) as { folders: string[] }).folders;
 }
 
-/** Trusts every folder a sandbox read approval names (a file's own folder), or none if one is refused. */
 export async function addTrustedToolFoldersFor(
   paths: string[],
   fallbackMessage: string,

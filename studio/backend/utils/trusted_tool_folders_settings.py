@@ -90,7 +90,6 @@ def set_trusted_tool_folders(value: Any) -> list[str]:
 
 
 def _approval_folder(path: Any) -> str:
-    """The folder one approval path names: the path itself, or a file's own folder."""
     # The exact spelling the card showed: trimming or a missing-path fallback would trust a broader parent.
     if not isinstance(path, str) or not path:
         raise ValueError("A path is required.")

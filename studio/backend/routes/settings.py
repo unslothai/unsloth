@@ -5091,7 +5091,6 @@ def update_trusted_tool_folders_setting(
 def add_trusted_tool_folder_setting(
     payload: TrustedToolFolderAddPayload,
     current_subject: str = Depends(get_current_subject),
-    # A tool approval's "Always allow reading this folder": the same console-only gate as the list.
     _ui_session: None = Depends(_require_ui_session),
 ) -> TrustedToolFolderAddResponse:
     try:

@@ -36,7 +36,6 @@ test("an owner can always allow a read-only grant's folder, and a writable grant
     card,
     /isOwner && sandboxPaths && sandboxPaths\.write\.length === 0 \? sandboxPaths\.read : \[\]/,
   );
-  // The call is allowed only after every folder was trusted; a refusal keeps the card asking.
   assert.match(
     card,
     /setFolderError\(err instanceof Error \? err\.message : t\("toolApproval\.folderNotTrusted"\)\);\s*setPending\(null\);\s*return;\s*\}\s*await resolve\("allow"\);/,
@@ -46,6 +45,5 @@ test("an owner can always allow a read-only grant's folder, and a writable grant
     "utf8",
   );
   assert.match(api, /authFetch\(`\$\{ROUTE\}\/add`, \{\s*method: "POST"[\s\S]*?JSON\.stringify\(\{ paths \}\)/);
-  // One request for the whole set: a refused folder must not leave the others trusted.
   assert.match(card, /await addTrustedToolFoldersFor\(readFolders, /);
 });
