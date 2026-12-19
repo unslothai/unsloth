@@ -58,6 +58,11 @@ test("no GPU anywhere stays CPU only", () => {
   );
 });
 
+test("a GPU llama.cpp cannot run on is not the accelerator", () => {
+  const noKernels: InferenceGpu = { ...RADV_9060_XT, deviceCount: 0 };
+  assert.equal(onboardingAccelerator(NO_TORCH_GPU, noKernels, false).gpuName, null);
+});
+
 test("Apple Silicon keeps the Metal label", () => {
   const summary = onboardingAccelerator(NO_TORCH_GPU, RADV_9060_XT, true);
   assert.equal(summary.gpuName, null);

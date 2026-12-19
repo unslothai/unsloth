@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Import-free so node:test can load it.
-
 export type TorchHardware = {
   gpuName: string | null;
   vramTotalGb: number | null;
@@ -36,7 +34,12 @@ export function onboardingAccelerator(
 ): Accelerator {
   const primary = hardware.gpus[0];
   const torchName = hardware.gpuName ?? primary?.name ?? null;
-  if (torchName !== null || appleSilicon || !inference.available) {
+  if (
+    torchName !== null ||
+    appleSilicon ||
+    !inference.available ||
+    inference.deviceCount === 0
+  ) {
     return {
       gpuName: torchName,
       gpuCount: hardware.gpus.length,
