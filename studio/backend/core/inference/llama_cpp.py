@@ -842,6 +842,59 @@ class _StreamingJsonData:
         return True
 
 
+_JSON_TAIL_KEY_RE = re.compile(r'\s*("(?:[^"\\]|\\.)*"?)?')
+
+
+class _StreamingJsonTail:
+    def __init__(self):
+        self._reset("")
+
+    def _reset(self, prefix: str):
+        self.prefix = prefix
+        self.scanned = 0
+        self.depth = 0
+        self.quoted = self.escaped = self.closed = False
+        self.comma = -1
+
+    def hold_from(self, text: str) -> int:
+        """Offset of the comma ahead of a pending or call key, else -1 (nothing to hold)."""
+        if not self.prefix or not text.startswith(self.prefix):
+            self._reset(text)
+        self.prefix = text
+        i, depth, quoted, escaped = self.scanned, self.depth, self.quoted, self.escaped
+        while i < len(text) and not self.closed:
+            ch = text[i]
+            if escaped:
+                escaped = False
+            elif quoted:
+                if ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    quoted = False
+            elif ch == '"':
+                quoted = True
+            elif ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                self.closed = depth <= 0
+            elif ch == "," and depth == 1:
+                self.comma = i
+            i += 1
+        self.scanned, self.depth, self.quoted, self.escaped = i, depth, quoted, escaped
+        if self.closed or self.comma < 0:
+            return -1
+        key = _JSON_TAIL_KEY_RE.match(text, self.comma + 1)
+        token = key.group(1)
+        if token is None:
+            return self.comma if key.end() == len(text) else -1
+        try:
+            name = json.loads(token)
+        except ValueError:
+            return self.comma
+        return self.comma if name in ("name", "function") else -1
+
+
 class _LlamaStreamCancelled(Exception):
     """Internal signal for an expected client/request cancellation."""
 
@@ -3354,6 +3407,36 @@ _FINAL_ANSWER_TOOL_LIMIT_MESSAGE = (
     "The model asked for another tool after its tools ran out, so it gave no answer. "
     "Ask again, or raise Max Tool Calls Per Message if it hit that limit."
 )
+# The route display strip only hides a whole opener literal, so a partial one is held here.
+_FINAL_ANSWER_CALL_OPENERS = (
+    "<tool_call>",
+    "<|tool_call>",
+    "<|tool_call_begin|>",
+    "<|tool_call_start|>",
+    # The strip hides a lone section opener but shows it again until the call opener after it completes.
+    "<|tool_calls_section_begin|><|tool_call_begin|>",
+    "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>",
+    "<｜tool▁call▁begin｜>",
+    "<|python_tag|>",
+    "<minimax:tool_call>",
+    "<seed:tool_call>",
+    "[TOOL_CALLS]",
+    "<function=",
+    "<function ",
+)
+
+
+def _final_answer_opener_pending(answer: str) -> bool:
+    lead = answer[:96].lstrip()
+    if not lead or lead[0] not in "<[" or len(lead) > 64:
+        return False
+    if lead.startswith(("<function=", "<function ")):
+        return ">" not in lead
+    # A whole opener with nothing after it is held too: ``[TOOL_CALLS]`` alone still strips to itself.
+    lead = lead.rstrip()
+    return any(o.startswith(lead) for o in _FINAL_ANSWER_CALL_OPENERS)
+
+
 _FINAL_ANSWER_RETRY_NUDGE = (
     "Tools are no longer available. Write your answer now from the results above, in plain text."
 )
@@ -58192,6 +58275,7 @@ class LlamaCppBackend:
         _final_answer_stripper = _StreamingMarkupStripper(_enabled_names_gate, seg_final = False)
 
         _json_data = _StreamingJsonData() if _STREAM_JSON_DATA else None
+        _json_tail = _StreamingJsonTail()
 
         def _final_answer_visible(
             cleaned: str,
@@ -58201,6 +58285,9 @@ class LlamaCppBackend:
         ):
             """Llama 3.x bare-JSON calls with tool_choice none: hold a leading ;-chain with an open
             peer (name pending), then drop enabled calls as tool rounds do; None means hold."""
+            if not at_end and _final_answer_opener_pending(answer):
+                # Released text cannot be taken back once the opener completes and the strip hides the call.
+                return None
             if not _enabled_names_gate or not cleaned.endswith(answer):
                 return cleaned
             probe = strip_llama3_leading_sentinels(answer.lstrip())
@@ -58226,6 +58313,11 @@ class LlamaCppBackend:
                 return cleaned
             kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
             if kept == answer:
+                if not at_end and len(probe) >= _MAX_BARE_JSON_BUFFER:
+                    # Past the cap a later name or function key can still make the open object a call.
+                    at = _json_tail.hold_from(probe)
+                    if at >= 0:
+                        return cleaned[: len(cleaned) - len(probe) + at]
                 return cleaned
             return cleaned[: len(cleaned) - len(answer)] + kept
 
