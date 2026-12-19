@@ -151,9 +151,15 @@ def test_a_forward_set_after_training_is_kept(tmp_path, scoped_trainer_class):
     assert model.forward is custom and marker
 
 
-def test_a_twice_prepared_model_is_fully_unwrapped():
+def test_a_twice_prepared_model_is_fully_unwrapped(monkeypatch):
     # accelerate < 1.16 wraps again when a prepared model is prepared a second time (a second train()).
     from accelerate import Accelerator
+    from accelerate.state import AcceleratorState, GradientState, PartialState
+
+    # A previous Trainer in this worker may have initialized Accelerate without bf16.
+    # Give this test fresh state and restore the worker's original dictionaries on teardown.
+    for state in (PartialState, AcceleratorState, GradientState):
+        monkeypatch.setattr(state, "_shared_state", {})
 
     scope = _scope()
     model = _MixedPrecisionToy()
