@@ -254,3 +254,38 @@ def test_text_only_drafter_failure_retries_without_the_drafter(tmp_path, kind, r
     assert backend._spec_fallback_reason == "runtime_error"
     assert backend.spec_drafter_kind == kind
     assert h.fit_targets(cmds[-1]) != h.fit_targets(cmds[1]), "drafter reserve kept"
+
+
+@pytest.mark.parametrize("rc", [1, -6], ids = ["exit1", "sigabrt"])
+def test_extras_owned_drafter_also_retries_text_only_without_it(tmp_path, rc):
+    """A drafter set through extra args leaves Studio's spec block empty; it still gets the
+    drafterless text-only retry, with the spec extras stripped."""
+    backend, gguf = h.cuda_backend(tmp_path, draft_key = "dflash")
+    mmproj = tmp_path / "mmproj-F16.gguf"
+    mmproj.write_bytes(b"clip")
+    backend._resolve_launch_mmproj_path = lambda **_kw: str(mmproj)
+    backend._mmproj_vram_bytes = lambda _path: 926 * h.MIB
+    drafter = h.sidecar(tmp_path, "dflash")
+
+    def drafterless(cmd):
+        return "--model-draft" not in cmd and "draft-dflash" not in cmd
+
+    cmds = h.spawns(
+        backend,
+        gguf,
+        healthy = lambda i, cmd: "--mmproj" not in cmd and drafterless(cmd),
+        crash = lambda i, cmd: None if "--mmproj" not in cmd and drafterless(cmd) else rc,
+        stdout = lambda i, cmd: PROJECTOR_REFUSED if "--mmproj" in cmd else DRAFTER_OOM,
+        is_vision = True,
+        speculative_type = "off",
+        extra_args = ["--spec-type", "draft-dflash", "--model-draft", str(drafter)],
+    )
+
+    assert cmds.loaded, [c[-12:] for c in cmds]
+    assert [("--mmproj" in c, drafterless(c)) for c in cmds] == [
+        (True, False),
+        (False, False),
+        (False, True),
+    ], [c[-12:] for c in cmds]
+    assert backend._mmproj_fallback_reason == "projector_incompatible"
+    assert backend._spec_fallback_reason == "runtime_error"

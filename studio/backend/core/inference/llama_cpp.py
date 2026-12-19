@@ -50364,9 +50364,8 @@ class LlamaCppBackend:
                                 _textonly_spec_at = _subsequence_index(cmd, spec_flags, _spec_start)
                                 if (
                                     _projector_refused
-                                    and spec_flags
-                                    and cmd[_textonly_spec_at : _textonly_spec_at + len(spec_flags)]
-                                    == spec_flags
+                                    # A drafter the extras own leaves spec_flags empty; the
+                                    # requested checks below cover both, as in the drafter rung.
                                     and (
                                         _spec_requested_mtp
                                         or _spec_requested_dspark
