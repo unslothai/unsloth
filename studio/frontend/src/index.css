@@ -9119,6 +9119,10 @@ html:not(.dark) .glass-lens-rim .glass-lens-copy {
   position: absolute;
 }
 .glass-static-tile { overflow: hidden; }
+.glass-static-tile [data-static-no-before]::before,
+.glass-static-tile [data-static-no-after]::after {
+  content: none;
+}
 .glass-static-over { inset: 0; }
 /* A spinner painted with the sidebar repaints its frosted grain each frame (33.7% CPU against 16.4% on a layer). */
 [data-glass-static] :is(.animate-spin, svg.animate-spin > *) {

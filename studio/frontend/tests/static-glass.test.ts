@@ -59,6 +59,7 @@ test("the sidebar drops its live blur only while the copy is mounted, and stays 
   assert.match(rule[1], /backdrop-filter: none !important;/);
   assert.match(rule[1], /-webkit-backdrop-filter: none !important;/);
   assert.match(CSS, /\.glass-static \{[^}]*pointer-events: none;/);
+  assert.match(CSS, /\.glass-static-tile \[data-static-no-after\]::after \{\s*content: none;/);
   // A transform, opacity animation or will-change would give the copy its own layer, re-blurred every frame again.
   const copyRules = [...CSS.matchAll(/\.glass-static[\w-]*[^{]*\{([^}]*)\}/g)].map((m) => m[1]).join("\n");
   assert.doesNotMatch(copyRules, /will-change|translateZ|translate3d|animation/);
@@ -75,6 +76,7 @@ class El {
   parentElement: El | null = null;
   style: Record<string, string> = {};
   className = "";
+  pseudo: Record<string, Record<string, string>> = {};
   computed: Record<string, string> = { backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", opacity: "1", backdropFilter: "none" };
   rect: Rect = { left: 0, top: 0, width: 0, height: 0 };
   tag: string;
@@ -199,12 +201,24 @@ function world() {
         return dpr;
       },
       setInterval: (fn: () => void, ms: number) => intervals.push({ fn, ms, next: now + ms }),
-      clearInterval: () => (intervals = []),
+      clearInterval: () => (intervals = intervals.filter((t) => t.ms === Number.POSITIVE_INFINITY)),
       addEventListener: on,
       removeEventListener: off,
     },
     localStorage: { getItem: () => stored },
-    getComputedStyle: (el: El) => ({ ...el.computed, getPropertyValue: () => "" }),
+    setTimeout: (fn: () => void, ms: number) => {
+      const t = { fn: () => {
+        intervals = intervals.filter((x) => x !== t);
+        fn();
+      }, ms: Number.POSITIVE_INFINITY, next: now + ms };
+      intervals.push(t);
+      return t;
+    },
+    clearTimeout: (t: unknown) => (intervals = intervals.filter((x) => x !== t)),
+    getComputedStyle: (el: El, pseudo?: string) => ({
+      ...(pseudo ? { content: "normal", ...el.pseudo[pseudo] } : el.computed),
+      getPropertyValue: () => "",
+    }),
     MutationObserver: class {
       cb: () => void;
       constructor(cb: () => void) {
@@ -277,8 +291,8 @@ test("any change behind the sidebar hands it back to the live blur at once, and 
   assert.ok(engaged(w));
   mutate(w.wallpaper);
   assert.ok(!engaged(w), "a wallpaper change drops the copy in the same task");
-  advance(glass.STABLE_MS + 400);
-  assert.ok(engaged(w), "rebuilt once still");
+  advance(glass.STABLE_MS + 2);
+  assert.ok(engaged(w), "rebuilt as soon as it has held still, not at the next poll");
   fire("transitionrun", w.sidebar);
   assert.ok(!engaged(w), "the sidebar sliding moves the copy with it: the live blur takes over");
   advance(1000);
@@ -313,4 +327,22 @@ test("the live blur stays wherever the copy cannot match it", () => {
     assert.deepEqual(w.container.children, [w.host], name);
     stop();
   }
+});
+
+test("a wallpaper pseudo-element the page turns off stays off in every copy, and turning it back on rebuilds them", () => {
+  const w = world();
+  w.wallpaper.pseudo["::after"] = { content: "none" };
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(1000);
+  assert.ok(engaged(w));
+  const copies = () => w.container.children[0].children[0].children.map((tile) => tile.children[0]);
+  assert.equal(copies().length, 9);
+  assert.ok(copies().every((c) => c.hasAttribute(glass.NO_PSEUDO_ATTR["::after"]) && !c.hasAttribute(glass.NO_PSEUDO_ATTR["::before"])));
+  w.wallpaper.pseudo["::after"] = { content: '""' };
+  advance(300);
+  assert.ok(!engaged(w), "the header fade came back on the chat page: the stale copies go at the next look");
+  advance(1000);
+  assert.ok(engaged(w));
+  assert.ok(copies().every((c) => !c.hasAttribute(glass.NO_PSEUDO_ATTR["::after"])));
+  stop();
 });

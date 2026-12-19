@@ -108,6 +108,12 @@ function columnFills(host: HTMLElement, wallpaper: HTMLElement): { under: string
   return { under, over };
 }
 
+// Rules keyed on the wallpaper's place in the page (`> .chat-wallpaper::after` on pages) miss the copies, so each
+// copy takes the wallpaper's own pseudo-elements on or off.
+const PSEUDOS = ["::before", "::after"] as const;
+export const NO_PSEUDO_ATTR = { "::before": "data-static-no-before", "::after": "data-static-no-after" } as const;
+const pseudoOff = (el: HTMLElement) => PSEUDOS.filter((p) => getComputedStyle(el, p).content === "none");
+
 const layers = (fills: string[]) => fills.map((c) => `linear-gradient(${c}, ${c})`).reverse().join(", ");
 
 function blocked(host: HTMLElement, wallpaper: HTMLElement): boolean {
@@ -145,6 +151,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     const hr = host.getBoundingClientRect();
     const wr = wallpaper.getBoundingClientRect();
     const opacity = getComputedStyle(wallpaper).opacity;
+    const off = pseudoOff(wallpaper);
     const r = blurReach(filter);
     const layer = document.createElement("div");
     layer.className = "glass-static";
@@ -176,6 +183,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
         transform: t.flipX || t.flipY ? `scale(${t.flipX ? -1 : 1}, ${t.flipY ? -1 : 1})` : "",
       });
       const copy = wallpaper.cloneNode(true) as HTMLElement;
+      for (const p of off) copy.setAttribute(NO_PSEUDO_ATTR[p], "");
       Object.assign(copy.style, {
         position: "absolute",
         inset: "auto",
@@ -220,7 +228,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     const key = [
       hr.left, hr.top, hr.width, hr.height,
       wr.left, wr.top, wr.width, wr.height,
-      getComputedStyle(wallpaper).opacity, filter, fills.under.join(), fills.over.join(), version,
+      getComputedStyle(wallpaper).opacity, pseudoOff(wallpaper).join(), filter, fills.under.join(), fills.over.join(), version,
     ].join("|");
     if (engaged) {
       if (engaged.key === key) return;
@@ -245,10 +253,13 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
   };
 
   // Something changed what the copy shows: the live blur takes over at once and the copy is rebuilt once it settles.
+  let settle: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
     version++;
     disengage();
     sync();
+    clearTimeout(settle);
+    settle = setTimeout(sync, STABLE_MS + 1);
   };
   const moving = (event: Event) => {
     const target = event.target;
@@ -270,6 +281,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
 
   return () => {
     window.clearInterval(poll);
+    clearTimeout(settle);
     wallpaperObserver.disconnect();
     rootObserver.disconnect();
     resize.disconnect();
