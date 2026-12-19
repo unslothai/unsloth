@@ -199,6 +199,16 @@ def test_index_url_value_flag_kept_verbatim(shim):
     assert execd == ["--extra-index-url", "https://example.com/simple", "snac"], execd
 
 
+def test_uv_tls_ca_store_value_is_not_an_install_target(shim):
+    # uv 0.13.17 added the global `--tls-ca-store <system|bundled>`. Its value must not
+    # count as a target: with only a baked package left the install is a no-op, exactly
+    # like the `--tls-ca-store=system` spelling, instead of exec'ing uv with no package.
+    execd, _ = _run(shim, "uv", ["--tls-ca-store", "system", "torch"])
+    assert execd is None, execd
+    execd, _ = _run(shim, "uv", ["--tls-ca-store", "bundled", "snac"])
+    assert execd == ["--tls-ca-store", "bundled", "snac"], execd
+
+
 @pytest.mark.parametrize(
     "requirements, tool, flag, expected_program, absent",
     [
