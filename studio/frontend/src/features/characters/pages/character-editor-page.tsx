@@ -111,7 +111,6 @@ export function CharacterEditorPage({
   return (
     <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-3 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
       <div ref={setHeaderSentinel} aria-hidden={true} />
-      {/* library-header-row: the Library's stuck shadow and wallpaper rules. */}
       <div
         data-stuck={headerStuck || undefined}
         className="library-header-row sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-3 bg-background px-4 py-3 transition-shadow sm:-mx-10 sm:px-10"
