@@ -499,8 +499,9 @@ def _mlx_host_refusal() -> Optional[str]:
 
 
 # mflux's own darwin mlx range plus the light deps install_python_stack.py installs beside it (mflux goes in --no-deps).
+# mflux 0.24.0 still caps mlx below 0.33; on 0.33.0 its Z-Image-Turbo images are bit-identical to 0.32.5's (bf16 and 4-bit).
 _MLX_RUNTIME_REQUIREMENTS: tuple[str, ...] = (
-    "mlx>=0.32.0,<0.33.0",
+    "mlx>=0.32.0,<0.34.0",
     # Pillow 13.0.0 breaks every mflux 0.22 import (PIL._typing), so it is refused here, not at load.
     "pillow>=12.3.0,<13",
     "piexif>=1.1.3,<2",
