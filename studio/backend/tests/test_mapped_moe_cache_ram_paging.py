@@ -478,7 +478,7 @@ _GEMMA4 = dict(
     arch = "gemma4", model_identifier = "unsloth/gemma-4-26B-A4B-it-GGUF", size_gib = 18, expert_gib = 13.75
 )
 _CARDS = {12: (11_800, 12_288), 16: (15_800, 16_304), 24: (23_800, 24_564)}
-_SHORT_RE = re.compile(r"routed experts.*?\(?(\d+\.\d)% short")
+_SHORT_RE = re.compile(r"(-?\d+\.\d)% short")
 
 
 def _sweep_launch(
@@ -612,3 +612,24 @@ def test_cuda_sized_cache_leaves_room_for_a_named_prompt_cache(
     )[0]
     assert plain not in (None, "auto") and named not in (None, "auto"), (plain, named)
     assert int(named) <= int(plain) - 1024, (plain, named)
+
+
+def test_cuda_auto_band_counts_a_named_prompt_cache(tmp_path, _moe_cache_host, monkeypatch):
+    # A named prompt cache takes RAM nothing gives back: a host inside the 10% band without one falls
+    # out of it with one, and keeps the fixed cache instead of auto.
+    plain, plain_short, _calls = _sweep_launch(
+        tmp_path, monkeypatch, _QWEN4_IQ3, 16, 13, False, total_gib = 15
+    )
+    named, named_short, _calls = _sweep_launch(
+        tmp_path,
+        monkeypatch,
+        _QWEN4_IQ3,
+        16,
+        13,
+        False,
+        total_gib = 15,
+        extra_args = ["--cache-ram", "1024"],
+    )
+    band = 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
+    assert plain == "auto" and plain_short is not None and plain_short <= band, (plain, plain_short)
+    assert named not in (None, "auto") and named_short > band, (named, named_short)

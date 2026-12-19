@@ -44443,13 +44443,17 @@ class LlamaCppBackend:
                                     logger.debug(f"MoE cache: low-RAM cache unsized ({e})")
                                     _lowram_short = None
                                 _lowram_avail = self._host_ram_budget_mib()
-                                # Experts + host-only load - available RAM, as a share of the routed experts.
+                                # Host-only load plus a named prompt cache (priced in full: nothing resizes it).
+                                _lowram_host_only = _fit_load_mode_kwargs["host_only_bytes"] + max(
+                                    0, int(_named_prompt_cache or 0)
+                                )
+                                # Experts + that load - available RAM, as a share of the routed experts.
                                 _lowram_short_frac = (
                                     None
                                     if _lowram_avail is None
                                     else (
                                         _moe_expert_bytes
-                                        + _fit_load_mode_kwargs["host_only_bytes"]
+                                        + _lowram_host_only
                                         - int(_lowram_avail) * 1024 * 1024
                                     )
                                     / _moe_expert_bytes
@@ -44483,10 +44487,6 @@ class LlamaCppBackend:
                                 if _lowram_avail is not None and not _moe_on_rocm:
                                     # CUDA reads only the mapped experts it misses: what has to stay in RAM is
                                     # the experts off the card plus a working headroom, not the whole footprint.
-                                    # A named prompt cache is priced in full: nothing resizes it later.
-                                    _lowram_host_only = _fit_load_mode_kwargs[
-                                        "host_only_bytes"
-                                    ] + max(0, int(_named_prompt_cache or 0))
                                     _moe_cache_fixed_mib = max(
                                         _moe_cache_fixed_mib,
                                         _moe_cache_lowram_fixed_mib(
