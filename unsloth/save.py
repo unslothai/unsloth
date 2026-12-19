@@ -4699,7 +4699,6 @@ def _has_meta_parameters(model):
 
 
 def _offloaded_hub_snapshot(model, repo_id):
-    """The cached Hub snapshot of an offloaded model, else None: save_pretrained cannot read its meta-device parameters, but the load cached every shard."""
     # Without the load's commit the lookup would fall back to whatever `main` caches.
     revision = getattr(getattr(model, "config", None), "_commit_hash", None)
     if not revision or not _has_meta_parameters(model):
@@ -4745,14 +4744,13 @@ def _weights_name_with_variant(name, variant):
 
 
 def _converter_weight_files(folder):
-    """Weights convert_hf_to_gguf reads (`model*.safetensors`, else `pytorch_model*.bin`); another variant's files in the folder would mix into one GGUF."""
     names = os.listdir(folder)
     safetensors = {n for n in names if n.startswith("model") and n.endswith(".safetensors")}
     return safetensors or {n for n in names if n.startswith("pytorch_model") and n.endswith(".bin")}
 
 
 def _gguf_reused_checkpoint_dir(model, state_dict = None):
-    """The folder a non-PEFT GGUF export converts instead of saving, else None: only when the exported weights are the folder's (full finetuning trains them in place; a `state_dict` replaces them)."""
+    """Folder to convert instead of saving, else None: not after full finetuning (trained in place) or when a `state_dict` replaces the weights."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return None
     if state_dict is not None or getattr(model, "_unsloth_full_finetuning", False):
@@ -4767,7 +4765,6 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
     # The loaded folder holds the stock MTP head; a trained one needs a fresh checkpoint.
     if _attached_mtp_head(model) is not None:
         return None
-    # Packed and dense GGUF loads have no reusable folder: packed exports write their base via write_gguf_dense_base.
     from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
     if is_gguf_packed_model(model) or is_gguf_dense_load(model):
@@ -4947,7 +4944,7 @@ def _sync_rope_section(target, effective, baseline):
 
 
 def _sync_staged_rope_config(model, staged_directory):
-    """Copy only RoPE keys into the staged config.json: a rope_scaling override or auto-extended max length lives only on model.config. Diffs are taken against a read-back through the same config class, so v5's rope_theta-into-rope_parameters folding is not an override."""
+    """Copy only RoPE overrides (set on model.config alone) into the staged config.json; diff against a same-class read-back, so v5's rope_theta folding into rope_parameters is not an override."""
     path = os.path.join(staged_directory, "config.json")
     try:
         config = model.config

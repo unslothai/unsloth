@@ -140,7 +140,6 @@ def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
 
 
 def _default_weight_bytes(files, suffix: str, stem: str) -> int:
-    # transformers loads the single file before an index, so stale shards beside it are not read.
     single = [size for name, size in files if name == stem + suffix]
     if single:
         return single[0]
@@ -152,7 +151,6 @@ def _default_weight_bytes(files, suffix: str, stem: str) -> int:
 
 
 def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Optional[int]:
-    """Bytes the weights take once loaded for export, None when unknown: `dtype=None` loads 16-bit (fp32 counts half), and with no `variant` the default set is preferred over variant shards."""
     try:
         files, folder = _checkpoint_files(model_id, token, local_files_only)
         serialized = _default_weight_bytes(files, ".safetensors", "model") or _default_weight_bytes(
@@ -183,7 +181,7 @@ def _export_memory_budget() -> Optional[Tuple[int, int]]:
 def _adapter_base_fit(
     weight_bytes: int, free_vram: int, free_ram: int
 ) -> Tuple[dict, Optional[str]]:
-    """(load kwargs, refusal) for a 16-bit adapter base. A spill past the GPU lands on meta, which the merge cannot read, so block-swap into RAM instead, or refuse before the load."""
+    """(load kwargs, refusal) for a 16-bit base: a GPU spill lands on meta, which the merge cannot read."""
     reserve = _EXPORT_AUTO_OFFLOAD_KWARGS["device_map_planner_kwargs"]["reserve_bytes"]
     if weight_bytes <= free_vram - reserve:
         return {}, None
@@ -1483,7 +1481,6 @@ class ExportBackend:
             self.diffusion_lm_profile = None
             self._gguf_base = None
             self._qat_export_applied = False
-            # Set when the base cannot be merged; adapter-only exports still run.
             self._merge_refusal = None
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
@@ -1783,7 +1780,7 @@ class ExportBackend:
                 self.is_peft = adapter_config.exists()
             else:
                 self.is_peft = isinstance(model, (PeftModel, PeftModelForCausalLM))
-                # A single-GPU full-precision spill loads silently, and the merge cannot read the spilled weights.
+                # A single-GPU full-precision spill loads silently; the merge cannot read the spilled weights.
                 if self.is_peft and not _device_map_kw and _cpu_offloaded_modules(model):
                     self._merge_refusal = self._merge_refusal or (
                         "The base model did not fit in GPU memory, so part of it was left in system "
