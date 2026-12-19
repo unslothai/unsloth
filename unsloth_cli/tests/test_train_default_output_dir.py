@@ -249,7 +249,9 @@ def test_launch_store_retries_without_libuv(monkeypatch):
             calls.append(kwargs)
             # What a PyTorch wheel built without libuv raises on the default backend.
             if "use_libuv" not in kwargs:
-                raise RuntimeError("use_libuv was requested but PyTorch was built without libuv support")
+                raise RuntimeError(
+                    "use_libuv was requested but PyTorch was built without libuv support"
+                )
             self.values = {}
 
         def set(self, key, value):
