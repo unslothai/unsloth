@@ -28,7 +28,6 @@ HOOK = _source_path("studio/frontend/src/features/chat/hooks/use-chat-model-runt
 CHAT_PAGE = _source_path("studio/frontend/src/features/chat/chat-page.tsx")
 # Inlined, not stubbed: the gate is shared with the send-path poll.
 WAIT_GATE = _source_path("studio/frontend/src/features/chat/lib/server-model-wait.ts")
-# Inlined, not stubbed: the displaced-pick guard reads this module's state.
 DISPLACED = _source_path("studio/frontend/src/features/chat/lib/displaced-chat-model.ts")
 TEMP = WORKDIR / "temp" / "chat_mount_cli_load_adoption"
 OUTGOING = "org/outgoing-A-GGUF"
