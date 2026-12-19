@@ -25,6 +25,12 @@ _NEXT = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13500-mix-000
 _FIX_LINE = b"%s: NemoChonk MTP draft context keeps its indexer cache\n"
 
 
+@pytest.fixture(autouse = True)
+def _auto_mtp_policy_on(monkeypatch):
+    # These cases cover the crash gate; the speed policy (Auto ngram-mod by default) is in test_nemochonk_auto_mtp_policy.py.
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_AUTO_MTP", "1")
+
+
 def _install(
     monkeypatch,
     marker,
