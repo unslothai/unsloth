@@ -602,3 +602,14 @@ def test_cuda_auto_band_counts_a_named_prompt_cache(tmp_path, _moe_cache_host, m
     band = 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
     assert plain == "auto" and plain_short is not None and plain_short <= band, (plain, plain_short)
     assert named not in (None, "auto") and named_short > band, (named, named_short)
+
+
+def test_cuda_sized_cache_leaves_room_for_host_kv(tmp_path, _moe_cache_host, monkeypatch):
+    # --no-kv-offload puts the whole KV cache in host RAM: the fit keeps that much more of the experts
+    # on the card, so the RAM left for the expert cache does not grow.
+    plain = _sweep_launch(tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False)[0]
+    host_kv = _sweep_launch(
+        tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False, extra_args = ["--no-kv-offload"]
+    )[0]
+    assert plain not in (None, "auto") and host_kv not in (None, "auto"), (plain, host_kv)
+    assert int(host_kv) <= int(plain), (plain, host_kv)

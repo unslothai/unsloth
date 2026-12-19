@@ -44599,8 +44599,17 @@ class LlamaCppBackend:
                                     _lowram_short = None
                                 _lowram_avail = self._host_ram_budget_mib()
                                 # Host-only load plus a named prompt cache (priced in full: nothing resizes it).
-                                _lowram_host_only = _fit_load_mode_kwargs["host_only_bytes"] + max(
-                                    0, int(_named_prompt_cache or 0)
+                                # Plus what _fit_derived_load_mode charges to host RAM alone: a CPU-pinned
+                                # projector and, under an effective --no-kv-offload, the whole KV cache.
+                                _lowram_host_only = (
+                                    _fit_load_mode_kwargs["host_only_bytes"]
+                                    + max(0, int(_named_prompt_cache or 0))
+                                    + max(0, int(_fit_load_mode_kwargs["mmproj_pinned_bytes"] or 0))
+                                    + (
+                                        max(0, int(_fit_load_mode_kwargs["kv_cache_bytes"] or 0))
+                                        if not _kv_offload_from_args(_fit_extras, env = _fit_env)
+                                        else 0
+                                    )
                                 )
                                 _lowram_short_frac = (
                                     None
