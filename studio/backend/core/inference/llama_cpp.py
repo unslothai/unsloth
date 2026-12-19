@@ -6166,6 +6166,26 @@ def _auto_mode_drops_mtp(
 
 # Exact tags only: fixed fork releases share the b13171 base, so a base-prefix match would drop MTP on them too.
 _NEMOCHONK_MTP_BROKEN_RELEASES = frozenset({"b13171-mix-8dc11a8"})
+# unslothai/llama.cpp#737 keeps the NemoChonk MTP draft context's indexer cache (draft-mtp SIGSEGVs in
+# sched_reserve without it) and names the fix in libllama with this log line.
+_NEMOCHONK_MTP_FIX_RE = re.compile(rb"NemoChonk MTP draft context keeps its indexer cache")
+# Fork releases known to carry the fix without the libllama marker; empty while every fixed release has it.
+_NEMOCHONK_MTP_FIXED_RELEASES: frozenset[str] = frozenset()
+
+
+def _llama_lib_has_nemochonk_mtp_fix(binary: Optional[str]) -> bool:
+    """Whether libllama beside ``binary`` carries the #737 NemoChonk MTP fix marker; fails closed."""
+    if not binary:
+        return False
+    try:
+        return _lib_dir_matches(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _NEMOCHONK_MTP_FIX_RE)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# unslothai/llama.cpp prebuilt tags: an upstream b#### base plus pinned PRs.
+_FORK_PREBUILT_TAG_RE = re.compile(r"^b\d+-mix-[0-9a-f]+$")
+_FORK_PREBUILT_REPO = "unslothai/llama.cpp"
 # glm5next (upstream glm5-next): MTP covers only the NextN block, so Auto keeps MTP and the fit reserves no copy; old builds retry without speculation.
 _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 # Smallest context Auto shrinks to so a fast MLA head still launches.
@@ -16817,18 +16837,30 @@ class LlamaCppBackend:
         return build
 
     def _auto_mtp_crashes_prebuilt(self, binary: Optional[str] = None) -> bool:
+        """Whether Auto must skip NemoChonk draft-mtp: a fork prebuilt whose libllama lacks the #737
+        fix marker. Upstream and source builds (no fork marker) keep MTP; forced MTP is never gated."""
         if getattr(self, "_architecture", None) != "nemochonk":
             return False
         try:
             from utils.llama_cpp_freshness import read_install_marker
 
             binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
+            if _llama_lib_has_nemochonk_mtp_fix(binary):
+                return False
             marker = read_install_marker(binary) or {}
             tag = marker.get("binary_release_tag") or marker.get("release_tag") or marker.get("tag")
+            tag = tag.strip() if isinstance(tag, str) else ""
+            repo = str(marker.get("published_repo") or "").strip().lower()
         except Exception as exc:  # noqa: BLE001
             logger.debug("NemoChonk MTP prebuilt probe failed: %s", exc)
             return False
-        return isinstance(tag, str) and tag.strip() in _NEMOCHONK_MTP_BROKEN_RELEASES
+        if tag in _NEMOCHONK_MTP_FIXED_RELEASES:
+            return False
+        return (
+            tag in _NEMOCHONK_MTP_BROKEN_RELEASES
+            or bool(_FORK_PREBUILT_TAG_RE.match(tag))
+            or repo == _FORK_PREBUILT_REPO
+        )
 
     @classmethod
     def reserves_micro_batch_outputs(cls, binary: Optional[str] = None) -> bool:
@@ -51267,7 +51299,7 @@ class LlamaCppBackend:
             # Forced mtp still engages above.
             self._spec_fallback_reason = "binary_outdated"
             logger.info(
-                "Auto: this llama.cpp prebuilt crashes with NemoChonk MTP; using %s instead. "
+                "Auto: this llama.cpp prebuilt lacks the NemoChonk MTP fix; using %s instead. "
                 "Run `unsloth studio update`, or choose MTP in the Speculative Decoding "
                 "dropdown to force it.",
                 "ngram-mod" if caps.get("supports_ngram_mod") else "no speculative decoding",
