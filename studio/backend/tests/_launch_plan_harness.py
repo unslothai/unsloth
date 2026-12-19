@@ -166,6 +166,18 @@ PROFILES = {
         "vram_used_mib": 512,
         "env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"},
     },
+    "i24171": {
+        "card": "Intel(R) Arc(TM) Pro B70 Graphics",
+        "ctx": 180224,
+        "kv": "f16",
+        "n_parallel": 2,
+        "multi_seq_dense_lib": True,
+        "free_mib": 28200,
+    },
+}
+PROFILES["i24171_off"] = {
+    **PROFILES["i24171"],
+    "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
 }
 
 # --help blocks a profile's build adds to the fixture help text.
@@ -326,6 +338,8 @@ def cells(full = None):
     # projector stays on the GPU.
     for profile in ("x4_used512", "x4_used512_mmoff"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
+    for profile in ("i24171", "i24171_off"):
+        add("vulkan-linux", "inkling2_mini_q4kxl", 32, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -830,7 +844,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 total_mib = total,
                 name = "AMD Radeon 780M Graphics"
                 if PROFILES[cell["profile"]].get("igpu")
-                else AMD_CARDS[cell["vram_gb"]],
+                else PROFILES[cell["profile"]].get("card", AMD_CARDS[cell["vram_gb"]]),
                 type_known = True,
                 pci_id = "",
             )
@@ -958,6 +972,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _lm_names or _lm_reads(
             d, g, name, *a, **k
         )
+    if prof.get("multi_seq_dense_lib"):
+        L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
     if prof.get("lm_reserve_auto_lib"):
         L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
