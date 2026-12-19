@@ -143,6 +143,8 @@ PROFILES = {
     "igpu": {"igpu": True},
     # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
     "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
+    # NemoChonk at 16 GB: the context cap for a partial micro-batch the expert cache raises to 2048 anyway.
+    "allraise_off": {"env": {"UNSLOTH_MOE_ALL_RAISE_KEEPS_CTX": "0"}},
     "mainline_off": {"env": {"UNSLOTH_INKLING_DSPARK_MAINLINE": "0"}},
     "np3": {"n_parallel": 3},
     "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
@@ -299,6 +301,8 @@ def cells(full = None):
     for vram in (12, 16, 24):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r14")
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r141")
+    for group in ("cuda-linux", "cuda-win"):
+        add(group, "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "allraise_off")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re

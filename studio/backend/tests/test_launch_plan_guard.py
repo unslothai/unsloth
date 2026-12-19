@@ -224,6 +224,33 @@ def test_launch_sanity(plan):
     _report(bad, "with a contradictory or out-of-range launch")
 
 
+def test_the_expert_cache_raise_keeps_the_auto_context(plan):
+    # The kill switch caps the context for a partial micro-batch the expert cache then raises to the
+    # full one anyway; Auto must reach the same micro-batch without giving that context up.
+    res = plan["results"]
+    pairs = [
+        (cid, cid.replace("|auto", "|allraise_off"))
+        for cid in res
+        if cid.endswith("|auto") and cid.replace("|auto", "|allraise_off") in res
+    ]
+    if not pairs:
+        pytest.skip("no kill-switch cells in this matrix")
+    bad = []
+    for on, off in pairs:
+        a, b = res[on].get("argv") or [], res[off].get("argv") or []
+        ub_a, ub_b = _flag(a, "-ub", "--ubatch-size"), _flag(b, "-ub", "--ubatch-size")
+        c_a, c_b = _int(_flag(a, "-c", "--ctx-size")), _int(_flag(b, "-c", "--ctx-size"))
+        if ub_a != ub_b or c_a is None or c_b is None or c_a < c_b:
+            bad.append(f"{on}: ub {ub_a} c {c_a} vs kill switch ub {ub_b} c {c_b}")
+    _report(bad, "giving up context the kill switch keeps")
+    # The kill switch must still cap something here, or this pair checks nothing.
+    assert any(
+        _int(_flag(res[on]["argv"], "-c", "--ctx-size"), 0)
+        > _int(_flag(res[off]["argv"], "-c", "--ctx-size"), 0)
+        for on, off in pairs
+    ), pairs
+
+
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")

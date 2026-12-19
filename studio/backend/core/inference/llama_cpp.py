@@ -10899,6 +10899,8 @@ def _pooled_auto_ctx_cap(
 _MOE_SPILL_N_UBATCH = 2048
 # Smaller raises tried, largest first, when the full one would evict too many resident experts.
 _MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
+# "off" restores capping the spilled Auto context for a partial raise the all-MoE expert cache completes anyway.
+_MOE_ALL_RAISE_KEEPS_CTX_ENV = "UNSLOTH_MOE_ALL_RAISE_KEEPS_CTX"
 _MOE_SPILL_CACHE_MIN_KEPT = 0.9
 # The smallest raise (1024) may keep this share.
 _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT = 0.8
@@ -42068,6 +42070,36 @@ class LlamaCppBackend:
                                     else _DEFAULT_LLAMA_N_UBATCH
                                 ),
                                 _raised_ubatch,
+                            )
+                            self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                        elif (
+                            _all_moe_raise_ok
+                            and _moe_switch(_MOE_ALL_RAISE_KEEPS_CTX_ENV) != "off"
+                            and _spilled_ctx_floor
+                            and effective_ctx > _spilled_ctx_floor
+                            and _share_before is not None
+                            and _kv_step_chosen is None
+                            and not _cache_room_rule
+                            and not (
+                                _reasoning_spill_floor
+                                and effective_ctx // max(1, n_parallel) < _REASONING_SLOT_CTX_FLOOR
+                            )
+                        ):
+                            # The all-MoE expert cache admits the full raise at this context, and the
+                            # cache step below would raise a capped partial width to it anyway: a cap
+                            # paid for the partial width buys nothing. Without the cache the fallback
+                            # below re-judges the raise at this context.
+                            _raise_rides_cache = True
+                            logger.info(
+                                "MoE experts are offloaded to system RAM; raising "
+                                "--ubatch-size %s -> %s, served by the expert cache at the "
+                                "full Auto context.",
+                                (
+                                    _pre_raise[1]
+                                    if _pre_raise[1] is not None
+                                    else _DEFAULT_LLAMA_N_UBATCH
+                                ),
+                                n_ubatch,
                             )
                             self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
                         elif (
