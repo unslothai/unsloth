@@ -1006,7 +1006,7 @@ async def _stamping_progress(
 
 
 class _ToolSteps:
-    def __init__(self) -> None:
+    def __init__(self, session_id: str = "") -> None:
         self.parts: list[dict] = []
         self.text = ""
         self.reasoning = ""
@@ -1019,6 +1019,7 @@ class _ToolSteps:
         self._held: dict[Any, dict[str, list]] = {}
         self._saved: dict[Any, str] = {}
         self._calls: dict[Any, dict] = {}
+        self._session_id = session_id
         self.replay: dict[str, dict] = {}
 
     async def relay(self, lines: Any):
@@ -1056,7 +1057,9 @@ class _ToolSteps:
             call = self._active.pop(event.get("tool_call_id"), None)
             if call is not None:
                 _merge_provenance(call, event.get("provenance"))
-                call["result"] = _tool_result(call["toolName"], event.get("result") or "")
+                call["result"] = _tool_result(
+                    call["toolName"], event.get("result") or "", session_id = self._session_id
+                )
         elif kind == "tool_model_note":
             call = self._calls.get(event.get("tool_call_id"))
             suffix = event.get("suffix")
@@ -1174,20 +1177,94 @@ def _merge_provenance(call: dict, incoming: Any) -> None:
     call["provenance"] = merged
 
 
-def _tool_result(name: str, result: str) -> Any:
+_SANDBOX_RUN_TOOLS = frozenset({"python", "terminal"})
+_SANDBOX_FILE_TOOLS = frozenset(
+    {"python", "terminal", "edit_file", "generate_image", "generate_video"}
+)
+_IMAGE_SENTINEL_TOOLS = frozenset({"python", "terminal", "code_execution", "generate_image"})
+_EDITED_SANDBOX_RECEIPT_RE = re.compile(r"^Edited [^\r\n]+ \([1-9]\d* replacements?\)(?:\n|$)")
+
+
+def _tool_result(
+    name: str,
+    result: str,
+    *,
+    session_id: str = "",
+) -> Any:
     from core.inference import mcp_images, search_images
 
     if name == "web_search":
         text, images = search_images.split_images_envelope(result)
         return {"text": text, "webImages": images} if images else result
-    if name.startswith(mcp_images.MCP_TOOL_PREFIX):
-        result, ui = _split_mcp_ui(result)
+    if mcp_images.is_image_tool(name):
+        ui = None
+        if name.startswith(mcp_images.MCP_TOOL_PREFIX):
+            result, ui = _split_mcp_ui(result)
         text, images = mcp_images.split_images(result)
         shaped: dict = {"text": text, "images": images} if images else {"text": result}
         if ui is not None:
             shaped["ui"] = ui
         return shaped if len(shaped) > 1 else result
+    if name in _SANDBOX_FILE_TOOLS or name in _IMAGE_SENTINEL_TOOLS:
+        text, files = _split_sandbox_files(result) if name in _SANDBOX_FILE_TOOLS else (result, [])
+        text, images = _split_sandbox_images(text) if name in _IMAGE_SENTINEL_TOOLS else (text, [])
+        if (
+            images
+            or files
+            or (
+                session_id
+                and (
+                    name in _SANDBOX_RUN_TOOLS
+                    or (name == "edit_file" and _EDITED_SANDBOX_RECEIPT_RE.match(text))
+                )
+            )
+        ):
+            return {"text": text, "images": images, "sessionId": session_id, "files": files}
+        return text
     return result
+
+
+def _split_sandbox_files(result: str) -> tuple[str, list[dict]]:
+    marker = "\n__FILES__:"
+    start = result.rfind(marker)
+    if start == -1:
+        return result, []
+    payload_start = start + len(marker)
+    next_marker = result.find("\n__", payload_start)
+    end = len(result) if next_marker == -1 else next_marker
+    try:
+        parsed = json.loads(result[payload_start:end])
+    except (ValueError, RecursionError):
+        return result, []
+    if not isinstance(parsed, list) or not all(
+        isinstance(entry, dict)
+        and isinstance(entry.get("name"), str)
+        and bool(entry["name"])
+        and (
+            entry.get("size") is None
+            or (
+                isinstance(entry.get("size"), (int, float))
+                and not isinstance(entry.get("size"), bool)
+            )
+        )
+        for entry in parsed
+    ):
+        return result, []
+    return result[:start] + result[end:], parsed
+
+
+def _split_sandbox_images(result: str) -> tuple[str, list[str]]:
+    marker = "\n__IMAGES__:"
+    start = result.rfind(marker)
+    if start == -1:
+        return result, []
+    try:
+        parsed = json.loads(result[start + len(marker) :])
+    except (ValueError, RecursionError):
+        return result, []
+    if not isinstance(parsed, list) or not all(isinstance(entry, str) for entry in parsed):
+        return result, []
+    return result[:start], parsed
 
 
 def _split_mcp_ui(result: str) -> tuple[str, Optional[dict]]:
@@ -1439,7 +1516,7 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
-            steps = _ToolSteps()
+            steps = _ToolSteps(session_id = payload.session_id or "")
 
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
