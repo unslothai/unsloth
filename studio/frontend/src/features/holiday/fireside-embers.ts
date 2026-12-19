@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { onHolidayFrame } from "./frame-clock.ts";
+import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
 
 export type Embers = { destroy: () => void };
 
@@ -18,7 +18,6 @@ type Ember = {
   spark: boolean;
 };
 
-const FPS = 30;
 const MAX_DPR = 1.5;
 const RATE = 4;
 const MAX = 34;
@@ -163,7 +162,7 @@ export function createEmbers(
   let lastDraw = 0;
 
   const frame = (now: number) => {
-    if (now - lastDraw < 1000 / FPS - 1) {
+    if (now - lastDraw < holidayFrameMs() - 1) {
       return;
     }
     lastDraw = now;

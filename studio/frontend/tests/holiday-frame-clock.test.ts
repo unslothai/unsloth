@@ -57,6 +57,7 @@ function run(ms: number): void {
 const { onHolidayFrame } = await import(
   "../src/features/holiday/frame-clock.ts"
 );
+const compositing = await import("../src/features/chat-background/software-compositing.ts");
 
 test("the holiday clock draws about 30 times a second and wakes the main thread only to draw", () => {
   for (const [hz, drawMs] of [
@@ -231,5 +232,38 @@ test("the decorations' infinite CSS animations step with the clock's draws and r
     assert.equal(frames.size + timers.size, 0);
   } finally {
     g.document = undefined;
+  }
+});
+
+test("painting in software halves the holiday clock; with a GPU it stays at 30 a second", () => {
+  const classes = new Set<string>();
+  g.__UNSLOTH_SOFTWARE_COMPOSITING__ = false;
+  g.document = { documentElement: { classList: { contains: (c: string) => classes.has(c) } } };
+  try {
+    vsync = 1000 / 120;
+    const count = (cls: string | null): number => {
+      classes.clear();
+      if (cls) classes.add(cls);
+      const draws: number[] = [];
+      const stop = onHolidayFrame((t) => draws.push(t));
+      run(2000);
+      stop();
+      return draws.length;
+    };
+    const gpu = count(null);
+    assert.ok(gpu >= 56 && gpu <= 61, `GPU: ${gpu} draws in 2 s`);
+    for (const cls of ["webkit-no-compositing", "webkit-cpu-paint"]) {
+      const n = count(cls);
+      assert.ok(n >= 28 && n <= 31, `${cls}: ${n} draws in 2 s`);
+    }
+    g.__UNSLOTH_SOFTWARE_COMPOSITING__ = true;
+    const { resetSoftwareCompositing } = compositing;
+    resetSoftwareCompositing();
+    const sw = count(null);
+    assert.ok(sw >= 28 && sw <= 31, `software compositing: ${sw} draws in 2 s`);
+  } finally {
+    delete g.document;
+    delete g.__UNSLOTH_SOFTWARE_COMPOSITING__;
+    compositing.resetSoftwareCompositing();
   }
 });
