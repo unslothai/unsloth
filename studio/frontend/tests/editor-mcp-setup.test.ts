@@ -15,15 +15,15 @@ const BLENDER = readSrc("features/chat/blender-mcp-setup.tsx");
 const GUIDE = readSrc("features/chat/mcp-install-guide.ts");
 const PERMISSION = readSrc("features/chat/permission-mode-select.tsx");
 
-test("the MCP menu keeps Blender and adds the three managed editors after it", () => {
+test("the MCP menu lists Blender and the managed editors that are on, used or suggested; the rest under More", () => {
   for (const id of ["unity", "unreal", "godot", "figma", "roblox"]) {
     assert.match(CATALOG, new RegExp(`\\n  ${id}: \\{`));
   }
   assert.match(API, /export type EditorMcpId = "unity" \| "unreal" \| "godot" \| "figma" \| "roblox";/);
-  const blender = COMPOSER.indexOf('<span className="truncate">Blender</span>');
-  const editors = COMPOSER.indexOf(".filter((id) => !EDITOR_MCP[id].more)");
-  const more = COMPOSER.indexOf("<DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>");
-  assert.ok(blender > 0 && editors > blender && more > editors);
+  assert.match(COMPOSER, /<span className="truncate">Blender<\/span>/);
+  assert.match(COMPOSER, /\{mainExamples\.map\(renderExample\)\}/);
+  assert.match(COMPOSER, /<McpMoreSubContent>\s*\{moreExamples\.map\(renderExample\)\}/);
+  assert.match(COMPOSER, /return id === "blender" \? renderBlenderRow\(\) : renderEditorRow\(id as EditorMcpId\);/);
   for (const id of ["unity", "godot", "figma", "roblox"]) {
     assert.match(CATALOG, new RegExp(`${id}: \\{[\\s\\S]*?more: true,`));
   }
@@ -82,4 +82,10 @@ test("editors that run code outside the sandbox say so before consent", () => {
   assert.match(PERMISSION, /descriptionKey: "permissionMenu\.descriptions\.off"/);
   assert.match(enText("permissionMenu.descriptions.off"), /Never ask\. MCP runs outside the sandbox/);
   assert.match(SETUP, /aria-describedby=\{copy\.sandboxWarning \? `\$\{editorId\}-mcp-sandbox-warning` : undefined\}/);
+});
+
+test("configured editors and Blender can be toggled for this chat without a global edit", () => {
+  assert.match(COMPOSER, /managedChatToggle\("blender", blenderBusy\)/);
+  assert.match(COMPOSER, /managedChatToggle\(editorOpen, editorBusy\)/);
+  assert.match(COMPOSER, /managedChatToggle[\s\S]*s\.builtin_id === builtin && s\.is_enabled[\s\S]*selectServer\(server, !on\)/);
 });

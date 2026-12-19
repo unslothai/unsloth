@@ -1405,7 +1405,6 @@ export interface DeviceBudget {
   budgetFraction?: number;
   /** GPUs gpuGb sums, for the loader's per-card VRAM reserve. Absent means one. */
   gpuCount?: number;
-  /** Apple MLX loader budget (`GpuInfo.unifiedLoadBudgetGb`); past it a GGUF reads `marginal`. */
   unifiedLoadBudgetGb?: number | null;
   /** Dense quant schemes this host runs, best first; empty keeps the bf16 sizing rule. */
   denseQuantSchemes?: readonly string[];

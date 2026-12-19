@@ -17,12 +17,15 @@ import {
   completeConnectorUrl,
   discordInstallUrl,
   parseSlackCredentials,
+  connectorClientReady,
   connectorEdits,
+  connectorNeedsSignIn,
   connectorForServer,
   connectorStatus,
   isSafeAuthorizationUrl,
   maskAccount,
   menuConnectors,
+  menuSuggestedConnectors,
   tokenHeaders,
   googleWorkspaceMatches,
   buildConnectorGallery,
@@ -90,7 +93,7 @@ test("the + menu lists remote connectors in order with a short description, or t
   const servers = [
     server({ id: "c", display_name: "Mine", url: "https://mcp.example.com/mcp", use_oauth: false }),
     server({ id: "b", builtin_id: "blender", url: "http://127.0.0.1:9876/mcp" }),
-    server({ id: "l", connector_id: "notion" }),
+    server({ id: "l", connector_id: "notion", display_name: "Work" }),
     server({ id: "t", url: "studio:tools" }),
   ];
   const rows = menuConnectors(servers, catalog);
@@ -98,9 +101,16 @@ test("the + menu lists remote connectors in order with a short description, or t
     ["c", "mcp.example.com"],
     ["l", "Search pages"],
   ]);
+  assert.equal(menuConnectors(servers, catalog, "Notion")[0]?.server.display_name, "Work");
   assert.deepEqual(menuConnectors(servers, catalog, "SEARCH not").map((row) => row.server.id), ["l"]);
   assert.deepEqual(menuConnectors(servers, catalog, "example").map((row) => row.server.id), ["c"]);
   assert.deepEqual(menuConnectors(servers, catalog, "blender"), []);
+});
+
+test("an auth outage has a retry action", () => {
+  const unknown = connectorStatus(t, server(), {});
+  assert.equal(unknown.label, "Unknown");
+  assert.equal(unknown.action, "check");
 });
 
 test("status walks off, sign-in, failure and connected", () => {
@@ -130,6 +140,14 @@ test("status walks off, sign-in, failure and connected", () => {
   assert.deepEqual([ok.tone, ok.detail], ["ok", "2 of 3 on"]);
   const off = server({ is_enabled: false });
   assert.equal(connectorStatus(t, off, { probe: { ok: true, toolCount: 2, error: null, checkedAt: 1 } }).label, "Connected");
+});
+
+test("webhook delivery shows limited capabilities", () => {
+  const limited = connectorStatus(t, server({ use_oauth: false }), {
+    probe: { telegramWebhook: true, ok: true, toolCount: 1, checkedAt: 1, error: null },
+  });
+  assert.equal(limited.tone, "warn");
+  assert.match(limited.detail ?? "", /webhook/);
 });
 
 test("only http(s) sign-in pages are opened", () => {
@@ -286,4 +304,158 @@ test("Slack imports only a labelled client pair", () => {
   });
   assert.equal(parseSlackCredentials("Client ID: 123.456\nSigning Secret: " + secret), null);
   assert.equal(parseSlackCredentials("Client ID: 123.456\nClient Secret: " + secret + "\nOther"), null);
+});
+
+test("the + menu suggests Gmail, Drive, Calendar, Docs, Slack and Discord until each is added", async () => {
+  const { menuSuggestedConnectors } = await import("../src/features/connectors/connector-model.ts");
+  const entry = (id: string, category = "popular") => ({
+    id, name: id, description: `${id} things. More.`, category, url: `https://${id}.example/mcp`, auth: "oauth",
+    docs_url: null, token_header: null, token_prefix: null, token_hint: null, token_url: null, needs_client: false, client_hint: null,
+  });
+  const catalog = [entry("notion"), entry("discord"), entry("slack"), entry("gmail", "google"), entry("google-drive", "google")] as never[];
+  assert.deepEqual(menuSuggestedConnectors([], catalog).map((e: { id: string }) => e.id), ["gmail", "google-drive", "slack", "discord"]);
+  const slack = { id: "s", display_name: "Slack", url: "https://slack.example/mcp", headers: {}, is_enabled: true, use_oauth: true, connector_id: "slack" } as never;
+  assert.deepEqual(menuSuggestedConnectors([slack], catalog).map((e: { id: string }) => e.id), ["gmail", "google-drive", "discord"]);
+  assert.deepEqual(menuSuggestedConnectors([], catalog, "disc").map((e: { id: string }) => e.id), ["discord"]);
+});
+
+test("an app not yet added says Add, in the + menu, its add page and the Google page", () => {
+  assert.equal(en.settings.connectors.add, "Add");
+  assert.match(readSrc("features/connectors/connector-connect.tsx"), /: !editing\s*\? t\("settings\.connectors\.add"\)/);
+  assert.match(readSrc("features/connectors/google-workspace.tsx"), /data-google-connect=\{entry\.id\}\s*>\s*\{t\("settings\.connectors\.add"\)\}/);
+  assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /data-mcp-suggested=\{entry\.id\}[\s\S]{0,400}t\("settings\.connectors\.add"\)/);
+});
+
+test("the + menu shows the 5 most recently used apps, and drops the suggestions once 2 apps are added", async () => {
+  const { rankMenuConnectors, menuSuggestedConnectors } = await import("../src/features/connectors/connector-model.ts");
+  const server = (id: string) => ({ id, display_name: id, url: `https://${id}.example/mcp`, headers: {}, is_enabled: true, use_oauth: true }) as never;
+  const rows = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ server: server(id) as { id: string } }));
+  assert.deepEqual(rankMenuConnectors(rows as never[], ["f", "c"]).map((r: { server: { id: string } }) => r.server.id), ["f", "c", "a", "b", "d"]);
+  assert.equal(rankMenuConnectors(rows as never[], [], "x").length, 7);
+  const entry = (id: string) => ({ id, name: id, description: "x", category: "popular", url: `https://${id}.example/mcp`, auth: "oauth" }) as never;
+  const catalog = [entry("slack"), entry("discord")];
+  assert.equal(menuSuggestedConnectors([server("a")], catalog).length, 2);
+  assert.equal(menuSuggestedConnectors([server("a"), server("b")], catalog).length, 0);
+  assert.equal(menuSuggestedConnectors([server("a"), server("b")], catalog, "slack").length, 1);
+});
+
+test("a tool call or a menu pick marks a connected app as used", async () => {
+  const { mcpToolServerId } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  assert.equal(mcpToolServerId("mcp__abc123__search"), "abc123");
+  assert.equal(mcpToolServerId("web_search"), null);
+  assert.match(readSrc("features/chat/api/chat-adapter.ts"), /if \(toolEvent\.type === "tool_start"\) noteMcpToolUse\(toolEvent\.tool_name\);/);
+  assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /if \(opts\.existing\) noteConnectorUse\(opts\.existing\.id\);/);
+});
+
+test("with apps added, the MCP submenu lists the recent ones under their own Connected apps heading", () => {
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /const appRows = renderAppRows\("", true\);/);
+  assert.match(src, /\{appRows\.length > 0 \? \(\s*<>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>\{t\("settings\.tabs\.connectors"\)\}<\/DropdownMenuLabel>\s*\{appRows\}/);
+  assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon[^>]*\/>\s*\{t\("settings\.connectors\.manageApps"\)\}/);
+  assert.equal(en.settings.connectors.manageApps, "Manage connected apps");
+});
+
+test("the MCP submenu always heads its servers apart from Connected apps, and both Manage rows carry an icon", () => {
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /<>\s*<DropdownMenuItem onSelect=\{\(\) => setMcpEnabledForChat\(!mcpEnabledForChat\)\}>[\s\S]{0,220}?<\/DropdownMenuItem>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>MCP Servers<\/DropdownMenuLabel>/);
+  assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon icon=\{ConnectorPlugIcon\} strokeWidth=\{2\} \/>/);
+  assert.match(src, /<HugeiconsIcon icon=\{McpServerIcon\} strokeWidth=\{2\} \/>\s*\{t\("shell\.commandPalette\.manageMcpServers"\)\}/);
+});
+
+test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, and suggestions until another server is on", async () => {
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "context7", "huggingface", "blender", "unreal"\];/);
+  assert.match(src, /const MCP_RECENT_EXAMPLES = 3;/);
+  assert.match(src, /const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId\[\] = \["godot", "unity", "figma", "roblox", "unreal"\];/);
+  assert.match(src, /const MCP_SUGGEST_UNTIL = 1;/);
+  assert.match(src, /\.filter\(\(id\) => exampleIds\.includes\(id\) && id !== MCP_PINNED_PRESET && !exampleOn\(id\)\)\s*\.slice\(0, MCP_RECENT_EXAMPLES\);/);
+  assert.match(src, /const mainExamples = \[MCP_PINNED_PRESET, \.\.\.examplesOn, \.\.\.recentExamples, \.\.\.suggestedExamples\]/);
+  const { usePlusMenuPrefsStore, noteMcpExamples } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  usePlusMenuPrefsStore.setState({ usedMcpExamples: [] });
+  noteMcpExamples(["context7"]);
+  noteMcpExamples(["blender"]);
+  noteMcpExamples(["unreal", "context7"]);
+  assert.deepEqual(usePlusMenuPrefsStore.getState().usedMcpExamples, ["unreal", "context7", "blender"]);
+  const before = usePlusMenuPrefsStore.getState().usedMcpExamples;
+  noteMcpExamples(["unreal", "context7"]);
+  assert.equal(usePlusMenuPrefsStore.getState().usedMcpExamples, before);
+});
+
+test("only an example turned on counts as a use: not the whole enabled set, not turning one off, not a reload", async () => {
+  const { newlyEnabledExamples, noteMcpExamples, usePlusMenuPrefsStore } = await import(
+    "../src/features/chat/stores/plus-menu-prefs-store.ts"
+  );
+  usePlusMenuPrefsStore.setState({ usedMcpExamples: [] });
+  let seen: string[] | null = null;
+  const observe = (now: string[]) => {
+    const added = newlyEnabledExamples(seen, now, usePlusMenuPrefsStore.getState().usedMcpExamples);
+    seen = now;
+    if (added.length > 0) noteMcpExamples(added);
+  };
+  observe([]);
+  observe(["context7"]);
+  observe(["context7", "huggingface"]);
+  observe(["huggingface"]);
+  observe([]);
+  assert.deepEqual(usePlusMenuPrefsStore.getState().usedMcpExamples, ["huggingface", "context7"]);
+  seen = null;
+  observe(["context7", "huggingface"]);
+  assert.deepEqual(usePlusMenuPrefsStore.getState().usedMcpExamples, ["huggingface", "context7"]);
+  assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /newlyEnabledExamples\(before, now,/);
+});
+
+test("every app page's header tile has the same 10px corners, Google Workspace included", () => {
+  for (const file of ["features/connectors/google-workspace.tsx", "features/connectors/connector-connect.tsx", "features/connectors/connector-detail.tsx"]) {
+    assert.match(readSrc(file), /flex size-12 shrink-0 items-center justify-center rounded-\[10px\] border/, file);
+  }
+});
+
+test("typed searches include apps outside the default suggestions", () => {
+  const catalog = [entry(), entry({ id: "github", name: "GitHub" })];
+  assert.deepEqual(menuSuggestedConnectors([], catalog), []);
+  assert.deepEqual(menuSuggestedConnectors([], catalog, "github").map((row) => row.id), ["github"]);
+});
+
+test("a failed OAuth registration only requires an ID in OAuth mode", () => {
+  const values = { auth: "oauth", clientId: "", clientSecret: "" } as const;
+  assert.equal(connectorClientReady(values, true, null, null), false);
+  for (const auth of ["token", "none"] as const) {
+    assert.equal(connectorClientReady({ ...values, auth }, true, null, null), true);
+  }
+  const client = { ...values, clientId: "public" };
+  assert.equal(connectorClientReady(client, true, null, null), true);
+  assert.equal(connectorClientReady(client, true, entry({ id: "dropbox", needs_client: true }), null), true);
+  const confidential = entry({ id: "hubspot", needs_client: true });
+  assert.equal(connectorClientReady(client, true, confidential, null), false);
+  const saved = server({ oauth_client_id: "public", has_oauth_client_secret: true });
+  assert.equal(connectorClientReady(client, true, confidential, saved), true);
+  assert.equal(connectorClientReady({ ...client, clientId: "new" }, true, confidential, saved), false);
+});
+
+test("a current refusal supersedes a previous successful connector probe", () => {
+  const probe = { ok: true, toolCount: 3, error: null, checkedAt: Date.now() };
+  const row = server({ use_oauth: false, probe_error: "Token refused" });
+  const status = connectorStatus(t, row, { probe });
+  assert.equal(status.tone, "error");
+  assert.equal(status.full, "Token refused");
+  assert.equal(status.action, "check");
+  assert.equal(connectorStatus(t, { ...row, probe_error: null }, { probe }).tone, "ok");
+});
+
+test("a signed-out or expired OAuth app cannot count as active for chat", () => {
+  assert.equal(connectorNeedsSignIn(server(), "signed_out"), true);
+  assert.equal(connectorNeedsSignIn(server(), "expired"), true);
+  assert.equal(connectorNeedsSignIn(server(), "signed_in"), false);
+  assert.equal(connectorNeedsSignIn(server({ use_oauth: false }), "signed_out"), false);
+});
+
+test("a stored refusal keeps the OAuth action needed to restore access", () => {
+  const row = server({ probe_error: "Forbidden" });
+  for (const [authState, action] of [
+    ["expired", "reconnect"], ["signed_out", "sign-in"], ["signed_in", "check"],
+  ] as const) {
+    const status = connectorStatus(t, row, { authState });
+    assert.equal(status.full, "Forbidden");
+    assert.equal(status.action, action);
+  }
 });

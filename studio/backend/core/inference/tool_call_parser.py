@@ -1585,10 +1585,20 @@ _STREAM_SCAN_FAST = os.environ.get("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "1").strip
 # At end of buffer, wait for the next character. Both streaming scans overlap
 # by more than len("<function"), so a split '=' or whitespace is still seen.
 _STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
+_STREAM_XML_PREFIX = (
+    _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_XML_PREFIX", "1").strip() != "0"
+)
+_STREAM_XML_FUNCTION = re.compile(r"<function(?=[=\s])")
+# Reprs like <function f at 0x...> are not calls. Decisions span ≤16 chars, within scanner overlap.
+_STREAM_FUNCTION_REPR = os.environ.get("UNSLOTH_STUDIO_STREAM_FUNCTION_REPR", "1").strip() != "0"
+_STREAM_XML_FUNCTION_REPR = re.compile(r'<function(?==|\s(?:\s|name="))')
+_STREAM_XML_TOOL_CALL = re.compile(r"<tool_call(?=>|\|>)")
 
 
 # Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
 _STREAM_PLAIN_ARGS = os.environ.get("UNSLOTH_STUDIO_STREAM_PLAIN_ARGS", "1").strip() != "0"
+_JSON_NAME_OFFSETS = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_OFFSET", "1").strip() != "0"
+_STREAM_NAMED_CALL = os.environ.get("UNSLOTH_STUDIO_STREAM_NAMED_CALL", "1").strip() != "0"
 _PLAIN_ARGS_OTHER = tuple(s for s in _STRIP_SENTINELS if s not in ("[ARGS]", "call")) + (
     "</tool_call",
     "</function",
@@ -1611,6 +1621,81 @@ def _stream_plain_args_until(checked: int, text: str) -> int:
     # Search on the original string so the lookbehind can see before start.
     if _PLAIN_ARGS_AMBIGUOUS.search(text, start) is not None:
         return -1
+    return len(text)
+
+
+_STREAM_NONCALL_MARKERS = (
+    _STREAM_SCAN_FAST
+    and os.environ.get("UNSLOTH_STUDIO_STREAM_NONCALL_MARKERS", "1").strip() != "0"
+)
+_THINK_PREFIX_TO_EXACT = {
+    "<think": "<think>",
+    "</think": "</think>",
+    "[THINK": "[THINK]",
+    "[/THINK": "[/THINK]",
+}
+_DEEPSEEK_TOOL_PREFIX = "<｜tool"
+_NONCALL_ARGS_OTHER = tuple(
+    _DEEPSEEK_TOOL_PREFIX if s == "<｜" else _THINK_PREFIX_TO_EXACT.get(s, s)
+    for s in _PLAIN_ARGS_OTHER
+    if s != "<function"
+)
+_PLAIN_ARGS_WORD_PREFIX_RE = re.compile(r"(?<=[\w-])\[ARGS\]")
+_SENTINEL_FINDS = tuple(s for s in _STRIP_SENTINELS if s != _GEMMA_BARE_SENTINEL)
+_SENTINEL_FINDS_NARROW = tuple(
+    _DEEPSEEK_TOOL_PREFIX if s == "<｜" else _THINK_PREFIX_TO_EXACT.get(s, s)
+    for s in _SENTINEL_FINDS
+)
+
+
+def _args_prefix_may_promote(start_idx: int, text: str, enabled_tool_names) -> bool:
+    """True if ``text[:start_idx]`` ends with a ``NAME`` (or ``[CALL_ID]`` id) that a strip arm may promote.
+
+    ``text[:start_idx]`` is immutable once ``[ARGS]`` arrives, so an unpromotable name never edits later.
+    """
+    i = start_idx
+    while i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_-"):
+        i -= 1
+    if i >= 9 and text[i - 9 : i] == "[CALL_ID]":
+        return True
+    raw = text[i:start_idx].lstrip("-")
+    if not raw:
+        return False
+    if _tool_healing._markerless_promotable(raw, enabled_tool_names):
+        return True
+    if "-" in raw:
+        idx = raw.find("-")
+        while idx >= 0:
+            cand = raw[idx + 1 :].lstrip("-")
+            if cand and _tool_healing._markerless_promotable(cand, enabled_tool_names):
+                return True
+            idx = raw.find("-", idx + 1)
+    return False
+
+
+def _stream_args_until(
+    checked: int,
+    text: str,
+    enabled_tool_names = None,
+) -> int:
+    """Incremental ``[ARGS]`` check with non-call marker and inactive-name rehearsal filtering."""
+    if not (_STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS):
+        return _stream_plain_args_until(checked, text)
+    if not checked and "[ARGS]" not in text:
+        return -1
+    start = max(0, checked - _PLAIN_ARGS_OVERLAP)
+    if _stream_function_pos(text, start) >= 0:
+        return -1
+    if any(text.find(other, start) >= 0 for other in _NONCALL_ARGS_OTHER):
+        return -1
+    call = _MENTION_CALL.search(text, start)
+    if call is not None and call.end() < len(text):
+        return -1
+    for match in _PLAIN_ARGS_WORD_PREFIX_RE.finditer(text, start):
+        if _args_prefix_may_promote(match.start(), text, enabled_tool_names):
+            return -1
+    if call is not None:
+        return min(len(text), call.start() + _PLAIN_ARGS_OVERLAP)
     return len(text)
 
 
@@ -1676,7 +1761,11 @@ class _StreamTagMentions:
 def _stream_function_pos(text: str, start: int) -> int:
     if not _STREAM_SCAN_FAST:
         return text.find("<function", start)
-    match = _STREAM_FUNCTION_MARKER.search(text, start)
+    if _STREAM_XML_PREFIX:
+        marker = _STREAM_XML_FUNCTION_REPR if _STREAM_FUNCTION_REPR else _STREAM_XML_FUNCTION
+    else:
+        marker = _STREAM_FUNCTION_MARKER
+    match = marker.search(text, start)
     return match.start() if match else -1
 
 
@@ -1687,14 +1776,17 @@ def _first_sentinel(
 ) -> int:
     """Lowest index >= start of a strip sentinel, or -1. A bare call counts if its name is removable or still partial, else prose forces a full strip per token."""
     best = -1
-    for sentinel in _STRIP_SENTINELS:
-        if sentinel == _GEMMA_BARE_SENTINEL:
-            continue
-        found = (
-            _stream_function_pos(text, start)
-            if sentinel == "<function"
-            else text.find(sentinel, start)
-        )
+    literals = (
+        _SENTINEL_FINDS_NARROW if _STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS else _SENTINEL_FINDS
+    )
+    for sentinel in literals:
+        if sentinel == "<function":
+            found = _stream_function_pos(text, start)
+        elif sentinel == "<tool_call" and _STREAM_SCAN_FAST and _STREAM_XML_PREFIX:
+            match = _STREAM_XML_TOOL_CALL.search(text, start)
+            found = match.start() if match else -1
+        else:
+            found = text.find(sentinel, start)
         if found >= 0 and (best < 0 or found < best):
             best = found
     at = start
@@ -2084,7 +2176,9 @@ class StreamingMarkupStripper:
                     return self._unchanged(text)
                 self._first = found - self._floor
             if self._args_checked >= 0 and not self._floor:
-                self._args_checked = _stream_plain_args_until(self._args_checked, text)
+                self._args_checked = _stream_args_until(
+                    self._args_checked, text, self._enabled_tool_names
+                )
                 if self._args_checked >= 0:
                     return self._unchanged(text)
             if self._mentions is not None and not self._floor and self._mentions.unchanged(text):
@@ -3527,10 +3621,14 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
 
 
+_STREAM_JSON_ARRAY = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_ARRAY", "1").strip() != "0"
+
+
 def _top_level_bare_json_name(probe: str) -> Optional[str]:
     """Top-level name of a bare-JSON object, skipping nested ones; truncated tail yields the name so far."""
     if not probe.startswith("{"):
         return None
+    # Passing a start index to raw_decode avoids a suffix copy per field of long objects.
     decoder = json.JSONDecoder()
     function_value = None  # the ``"function"`` alias, used only if no ``"name"`` key
     name_value = None  # last top-level ``"name"``, which is the one json.loads keeps
@@ -3545,12 +3643,15 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
         if probe[i] != '"':
             return name_value or function_value
         try:
-            key, consumed = decoder.raw_decode(probe[i:])
+            if _JSON_NAME_OFFSETS:
+                key, i = decoder.raw_decode(probe, i)
+            else:
+                key, consumed = decoder.raw_decode(probe[i:])
+                i += consumed
         except (json.JSONDecodeError, ValueError):
             return name_value or function_value
         if not isinstance(key, str):
             return name_value or function_value
-        i += consumed
         while i < n and probe[i] in " \t\r\n":
             i += 1
         if i >= n or probe[i] != ":":
@@ -3560,22 +3661,28 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
             i += 1
         if key == "name" and i < n:
             try:
-                value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    value, i = decoder.raw_decode(probe, i)
+                else:
+                    value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 return name_value or function_value
             # Recorded, not returned: json.loads keeps the LAST duplicate, and a falsey last name still
             # overwrites, matching ``obj.get("name") or obj.get("function")``.
             name_value = value if isinstance(value, str) else ""
-            i += consumed
             continue
         if key == "function" and i < n:
             # Like ``name``, the last duplicate ``function`` is the one json.loads keeps.
             try:
-                value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    value, i = decoder.raw_decode(probe, i)
+                else:
+                    value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 return name_value or function_value
             function_value = value if isinstance(value, str) else ""
-            i += consumed
             continue
         # A truncated value cannot prove a further name exists; report what was found.
         if i < n and probe[i] == "{":
@@ -3584,13 +3691,20 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
                 return name_value or function_value
             i = end + 1
         elif i < n and probe[i] == "[":
+            # Only ']' can close the array, so with no ']' ahead it never closes.
+            if _STREAM_JSON_ARRAY and probe.find("]", i + 1) < 0:
+                return name_value or function_value
             end = _balanced_bracket_end(probe, i)
             if end is None:
                 return name_value or function_value
             i = end + 1
         else:
             try:
-                _value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    _value, i = decoder.raw_decode(probe, i)
+                else:
+                    _value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 # Resync instead of giving up: junk before the name key hid a blocked call.
                 nxt = _next_top_level_comma(probe, i, n)
@@ -3598,7 +3712,6 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
                     return name_value or function_value
                 i = nxt + 1
                 continue
-            i += consumed
     return name_value or function_value
 
 

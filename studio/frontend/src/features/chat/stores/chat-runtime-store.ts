@@ -142,6 +142,8 @@ import { DEFAULT_AUTO_COMPACT_ENABLED } from "../utils/auto-compaction";
 import { DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED } from "../utils/keep-running-when-tab-closed";
 import { preserveThinkingDefaultFromLoad } from "../lib/resolve-preserve-thinking-default";
 import {
+  MAX_CHAT_MCP_SERVERS,
+  boundedMcpServerIds,
   THREAD_SAMPLING_EDIT_MARKERS,
   THREAD_SCOPED_PARAM_KEYS,
   THREAD_SCOPED_SETTING_KEYS,
@@ -1076,9 +1078,37 @@ function readThreadScopedSettings(
   return sanitizeThreadScopedSettings(source);
 }
 
+function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
+  return state.mcpChatServerIds !== undefined &&
+    (key === "mcpEnabledForChat" || (key === "deepResearchEnabled" && state.mcpEnabledForChat));
+}
+
+function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
+  const cleared: Partial<ChatRuntimeStore> = {
+    codexFastMode: false,
+    mcpChatServerIds: undefined,
+    mcpChatEpoch: state.mcpChatEpoch + 1,
+  };
+  if (threadScopedSettingsThreadId === null && state.mcpChatServerIds) {
+    const checkpoint = state.params.checkpoint;
+    const remembered = loadModelPills()[checkpoint];
+    cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");
+    cleared.deepResearchEnabled = !cleared.mcpEnabledForChat && state.permissionMode !== "full" &&
+      !isPillClampedOff(state, "deepResearchEnabled") &&
+      (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
+  }
+  return cleared;
+}
+
 /** The defaults new chats fall back to: an NPU model's forced-off pills are not the installation's. */
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
+  settings.codexFastMode = false;
+  if (state.mcpChatServerIds) {
+    settings.mcpEnabledForChat = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+    settings.deepResearchEnabled = loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+    delete settings.mcpChatServerIds;
+  }
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
   const out: Record<string, unknown> = { ...settings };
   for (const key of ["toolsEnabled", "codeToolsEnabled"] as const) {
@@ -2329,7 +2359,12 @@ function heldThreadScopedChanges(
   for (const edit of held) {
     edited[edit.field] =
       edit.value !== undefined &&
-      (edit.field === "reasoningEffort" || isThreadSamplingEditMarker(edit.field) ||
+      (edit.field === "reasoningEffort" ||
+        edit.field === "codexFastMode" ||
+        edit.field === "mcpChatServerIds" ||
+        edit.field === "mcpEnabledForChat" ||
+        edit.field === "deepResearchEnabled" ||
+        isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
         ? edit.value
@@ -3101,6 +3136,9 @@ type ChatRuntimeStore = {
   modelRequiresTrustRemoteCode: boolean;
   supportsReasoning: boolean;
   reasoningAlwaysOn: boolean;
+  codexFastMode: boolean;
+  setCodexFastMode: (enabled: boolean) => void;
+  resetDraftChatSettings: () => void;
   reasoningEnabled: boolean;
   lastOpenRouterChosenModel: string | null;
   reasoningStyle: ReasoningStyle;
@@ -3137,6 +3175,10 @@ type ChatRuntimeStore = {
   // backend reads per call: web_search returns images for inline model output.
   searchImages: boolean;
   mcpEnabledForChat: boolean;
+  mcpChatServerIds?: string[];
+  mcpChatEpoch: number;
+  selectMcpServers: (ids: string[]) => void;
+  includeMcpServer: (id: string) => boolean;
   ragEnabled: boolean;
   /** The files panel's X: hides the panel while retrieval stays on; turning RAG on or picking a source shows it again. */
   ragPanelHidden: boolean;
@@ -3394,7 +3436,7 @@ type ChatRuntimeStore = {
       maxTokensCap?: number;
     },
   ) => void;
-  setActiveThreadId: (threadId: string | null) => void;
+  setActiveThreadId: (threadId: string | null, options?: { draftMaterialized?: boolean }) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
@@ -4550,6 +4592,7 @@ function getHydratedSettingsState(
       }
       continue;
     }
+    if (appSelectionOwnsPill(state, key)) continue;
     if (
       value !== undefined &&
       scalarSettingMutationVersions[key] === versions.scalarSettings[key]
@@ -5297,6 +5340,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     false,
   ),
   searchImages: loadBool(CHAT_SEARCH_IMAGES_KEY, false),
+  codexFastMode: false,
+  setCodexFastMode: (codexFastMode) => {
+    captureThreadScopedEdit("codexFastMode", null, codexFastMode);
+    set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
+  },
+  resetDraftChatSettings: () => {
+    // Flush first: the pending write reads the live value this clears.
+    flushThreadScopedSettingsWrite();
+    set(clearDraftChatSettings);
+  },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
   // mirrors permissionMode so both controls agree on load.
   confirmToolCalls:
@@ -5438,6 +5491,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadedChatTemplateOverride: null,
   activeThreadId: null,
   activeThreadEpoch: 0,
+  mcpChatEpoch: 0,
   queuedSettingsEpoch: 0,
   activeProjectId: null,
   incognito: false,
@@ -6203,8 +6257,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }
   },
   // Re-apply the incoming thread's usage: background runs never wrote the visible value.
-  setActiveThreadId: (activeThreadId) =>
+  setActiveThreadId: (activeThreadId, options) =>
     set((state) => {
+      if (activeThreadId !== state.activeThreadId && threadSettingsWriteThreadId !== null) {
+        flushThreadScopedSettingsWrite();
+      }
       if (activeThreadId) chatFullAccessDecidedSinceOpen.delete(activeThreadId);
       const own = activeThreadId
         ? (state.contextUsageByThreadId[activeThreadId] ?? null)
@@ -6212,6 +6269,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
+        ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
+          ? clearDraftChatSettings(state)
+          : {}),
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,
         contextUsage:
@@ -6226,6 +6286,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
+      if (threadId !== null && threadScopedSettingsThreadId === null &&
+          threadId === state.activeThreadId && state.codexFastMode && !settings?.codexFastMode) {
+        heldFields.add("codexFastMode");
+      }
+      if (threadId !== null && threadScopedSettingsThreadId === null &&
+          threadId === state.activeThreadId && state.mcpChatServerIds && !settings?.mcpChatServerIds) {
+        heldFields.add("mcpChatServerIds");
+        heldFields.add("mcpEnabledForChat");
+      }
       const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
@@ -6276,7 +6345,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             captured[field] = hydratedDefaultsByHeldField.get(field);
           } else if (beforeWindow && field in beforeWindow) {
             captured[field] = beforeWindow[field];
-          } else {
+          } else if (field !== "mcpEnabledForChat" || !state.mcpChatServerIds) {
             delete captured[field];
           }
           hydratedDefaultsByHeldField.delete(field);
@@ -6344,6 +6413,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           } else {
             applied[key] = readThreadScopedValue(state, key);
           }
+          continue;
+        }
+        if (key === "mcpChatServerIds") {
+          nextState.mcpChatServerIds = stored?.mcpChatServerIds;
+          if (stored?.mcpChatServerIds) applied[key] = stored.mcpChatServerIds;
           continue;
         }
         // Full access was accepted via a dialog, so a switch must not drop it.
@@ -6915,6 +6989,34 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveBool(CHAT_SEARCH_IMAGES_KEY, searchImages);
       return { searchImages };
     }),
+  includeMcpServer: (id) => {
+    const state = get();
+    if (state.mcpEnabledForChat && !state.mcpChatServerIds) return true;
+    const ids = state.mcpEnabledForChat ? state.mcpChatServerIds ?? [] : [];
+    if (ids.includes(id)) return true;
+    if (ids.length >= MAX_CHAT_MCP_SERVERS) {
+      toast.warning(`Uncheck an app first. A chat can select up to ${MAX_CHAT_MCP_SERVERS} apps.`);
+      return false;
+    }
+    state.selectMcpServers([...ids, id]);
+    return true;
+  },
+  selectMcpServers: (requested) => {
+    const ids = boundedMcpServerIds(requested);
+    if (requested.length > ids.length && ids.length === MAX_CHAT_MCP_SERVERS) {
+      toast.warning(`Only the first ${MAX_CHAT_MCP_SERVERS} apps are selected. Uncheck an app to add another.`);
+    }
+    const enabled = ids.length > 0;
+    if (enabled && !get().mcpEnabledForChat) saveCapPickedWithMcp(false);
+    captureThreadScopedEdit("mcpChatServerIds", null, ids);
+    captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
+    if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
+    set((state) => ({
+      ...changedPills("mcpEnabledForChat", enabled),
+      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      mcpChatServerIds: ids,
+    }));
+  },
   setMcpEnabledForChat: (mcpEnabledForChat) =>
     set((state) => {
       saveBool(CHAT_MCP_ENABLED_KEY, mcpEnabledForChat);
@@ -7667,6 +7769,7 @@ function pillChange(
     const permissionMode = threadScopedOverride("permissionMode") ?? loadPermissionMode();
     return {
       ...changedPills(field, enabled),
+      mcpChatEpoch: state.mcpChatEpoch + 1,
       codeToolsDeclinedUnderFullAccess: false,
       bypassPermissions: false,
       permissionMode,
@@ -7681,6 +7784,9 @@ function pillChange(
   }
   return {
     ...changedPills(field, enabled),
+    ...(field === "mcpEnabledForChat" || field === "deepResearchEnabled"
+      ? { mcpChatEpoch: state.mcpChatEpoch + 1 }
+      : {}),
     ...(field === "codeToolsEnabled"
       ? { codeToolsDeclinedUnderFullAccess: !enabled && state.permissionMode === "full" }
       : {}),
@@ -7796,7 +7902,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       if (globalThreadScopedDefaults) {
         globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
       }
-      if (openChatHolds(field)) return;
+      if (appSelectionOwnsPill(state, field) || openChatHolds(field)) return;
       // Different models share installation defaults, but a remembered
       // choice wins on New chat, including a tool this mode would disable.
       const current = state.params.checkpoint;
@@ -7847,6 +7953,7 @@ function openChatHolds(key: ThreadScopedSettingKey): boolean {
 }
 
 function hasPinnedResearchConflict(): boolean {
+  if (appSelectionOwnsPill(useChatRuntimeStore.getState(), "deepResearchEnabled")) return true;
   return MODEL_PILL_KEYS.some(
     (key) =>
       key !== "deepResearchEnabled" &&
@@ -8079,6 +8186,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    if (appSelectionOwnsPill(state, key)) continue;
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
       remembered?.[key] ??

@@ -313,6 +313,7 @@ class ReplicaPool:
         self._primary_dispatched = 0
         self._failovers = 0
         self._price_lock = threading.Lock()
+        self._waiting_cancels: dict[threading.Event, Optional[str]] = {}
         self.closed = False
         self.lanes = [_Lane(int(o)) for o in plan.cards]
 
@@ -375,8 +376,13 @@ class ReplicaPool:
         front: bool,
         primary_only: bool = False,
     ) -> Any:
+        from utils.account_context import current_account_id
         from .diffusion_families import DIFFUSION_CANCELLED_MSG
+
+        account = current_account_id()
         with self._cond:
+            if waiting.is_set():
+                raise RuntimeError(DIFFUSION_CANCELLED_MSG)
             if self.closed:
                 return None
             if not front and not self._line and not self._primary_busy:
@@ -386,6 +392,9 @@ class ReplicaPool:
                 self._line.appendleft(ticket)
             else:
                 self._line.append(ticket)
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            if waiting_cancels is not None:
+                waiting_cancels[waiting] = account
             self._spawn_planned_locked()
             try:
                 while True:
@@ -401,14 +410,52 @@ class ReplicaPool:
                             lane.busy = True
                             lane.dispatched += 1
                             return lane
-                    # Timed: cancels and idle replica deaths are polled, not signalled.
+                    # Timed: ticket cancels and idle replica deaths are polled; pool cancels notify _cond.
                     self._cond.wait(timeout = 0.1)
             finally:
+                if waiting_cancels is not None:
+                    waiting_cancels.pop(waiting, None)
                 try:
                     self._line.remove(ticket)
                 except ValueError:
                     pass
                 self._cond.notify_all()
+
+    def has_waiting(self) -> bool:
+        """Lock-free check for progress and liveness probes."""
+        return bool(getattr(self, "_waiting_cancels", None))
+
+    def has_waiting_account(self, account_id: str) -> bool:
+        with self._cond:
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            return bool(waiting_cancels and account_id in waiting_cancels.values())
+
+    def has_foreign_waiting(self, expected_account: str) -> bool:
+        with self._cond:
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            return bool(
+                waiting_cancels
+                and any(
+                    account not in (None, expected_account) for account in waiting_cancels.values()
+                )
+            )
+
+    def cancel_waiting(self, expected_account: Optional[str] = None) -> bool:
+        with self._cond:
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            if not waiting_cancels:
+                return False
+            matched = [
+                event
+                for event, account in list(waiting_cancels.items())
+                if expected_account is None or account == expected_account
+            ]
+            if not matched:
+                return False
+            for event in matched:
+                event.set()
+            self._cond.notify_all()
+            return True
 
     def _take_primary_locked(self) -> str:
         self._primary_busy = True

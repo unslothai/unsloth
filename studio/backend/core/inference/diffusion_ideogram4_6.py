@@ -28,6 +28,7 @@ from loggers import get_logger
 from .diffusion_ideogram4 import (
     _assign_state_dict,
     _empty_weights,
+    _hub_kwargs,
     _open_shards,
     _read_transformer_config,
     _transformer_shard_paths,
@@ -40,6 +41,13 @@ logger = get_logger(__name__)
 
 IDEOGRAM46_PIPELINE_CLASS = "Ideogram46Pipeline"
 IDEOGRAM46_TRANSFORMER_CLASS = "Ideogram46Transformer2DModel"
+IDEOGRAM46_COMPONENT_FOLDERS = {
+    "tokenizer": ("tokenizer", "transformers", "AutoTokenizer"),
+    "scheduler": ("scheduler", "diffusers", "FlowMatchEulerDiscreteScheduler"),
+    "text_encoder": ("text_encoder", "transformers", "Qwen3VLModel"),
+    "vae": ("vae", "diffusers", "AutoencoderKLFlux2"),
+    "transformer": ("transformer", "diffusers", IDEOGRAM46_TRANSFORMER_CLASS),
+}
 
 # The pipeline's own limits (Ideogram46Pipeline): every reference costs (w/32) * (h/32) tokens of a 20480 budget,
 # each side from 256 px, so the budget (not a count) is the real cap: 20 references at 1024 x 1024.
@@ -195,13 +203,18 @@ def checkpoint_format(
     hf_token: Optional[str] = None,
     subfolder: str = "transformer",
     check_cancelled: Optional[Callable[[], None]] = None,
+    local_files_only: bool = False,
 ) -> str:
     """``"fp8"`` (vendor per-row scales), ``"nf4"`` (bitsandbytes states without a quantization_config) or
     ``"bf16"``, from the shard headers."""
     import safetensors
 
     paths = _transformer_shard_paths(
-        repo_id, subfolder, hf_token or None, check_cancelled = check_cancelled
+        repo_id,
+        subfolder,
+        hf_token or None,
+        check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
     )
     for path in paths:
         with safetensors.safe_open(path, "pt") as handle:
@@ -213,10 +226,14 @@ def checkpoint_format(
     return "bf16"
 
 
-def repo_is_fp8(repo_id: str, hf_token: Optional[str] = None) -> bool:
+def repo_is_fp8(
+    repo_id: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+) -> bool:
     """True for the vendor fp8 layout; any failure reads as not fp8 (the dense path then decides)."""
     try:
-        return checkpoint_format(repo_id, hf_token) == "fp8"
+        return checkpoint_format(repo_id, hf_token, local_files_only = local_files_only) == "fp8"
     except Exception:  # noqa: BLE001 -- an unreadable / absent transformer is not fp8
         return False
 
@@ -323,7 +340,11 @@ def convert_nf4_state_dict(
 
 
 def _load_nf4_transformer(
-    repo_id: str, dtype: Any, hf_token: Optional[str], check_cancelled: Callable[[], None]
+    repo_id: str,
+    dtype: Any,
+    hf_token: Optional[str],
+    check_cancelled: Callable[[], None],
+    local_files_only: bool = False,
 ) -> Any:
     """The -nf4 DiT as bitsandbytes ``Linear4bit`` layers built from the stored NF4 states (the official loader's
     ``swap_linears_to_bnb4bit`` + ``Params4bit.from_prequantized``), on the diffusers module layout."""
@@ -331,11 +352,17 @@ def _load_nf4_transformer(
     import torch
 
     token = hf_token or None
-    config = _read_transformer_config(repo_id, "transformer", token)
+    config = _read_transformer_config(
+        repo_id, "transformer", token, local_files_only = local_files_only
+    )
     config.pop("quantization_config", None)
     hidden_size = int(config["attention_head_dim"]) * int(config["num_attention_heads"])
     shard_paths = _transformer_shard_paths(
-        repo_id, "transformer", token, check_cancelled = check_cancelled
+        repo_id,
+        "transformer",
+        token,
+        check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
     )
     cls = transformer_class()
     default_dtype = torch.get_default_dtype()
@@ -415,14 +442,26 @@ def load_ideogram46_transformer(
     hf_token: Optional[str] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
     fp8_storage: bool = False,
+    local_files_only: bool = False,
 ) -> Any:
     """bf16 via ``from_pretrained``; vendor fp8 via the Ideogram 4 converter (same key / scale layout, optionally
     kept as stored fp8 codes); NF4 via bitsandbytes."""
     check_cancelled = check_cancelled or (lambda: None)
-    fmt = checkpoint_format(repo_id, hf_token, check_cancelled = check_cancelled)
+    fmt = checkpoint_format(
+        repo_id,
+        hf_token,
+        check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
+    )
     check_cancelled()
     if fmt == "nf4":
-        model = _load_nf4_transformer(repo_id, dtype, hf_token, check_cancelled)
+        model = _load_nf4_transformer(
+            repo_id,
+            dtype,
+            hf_token,
+            check_cancelled,
+            local_files_only = local_files_only,
+        )
     else:
         storage_kwargs = {"fp8_storage": True} if fp8_storage and fmt == "fp8" else {}
         model = load_ideogram4_transformer(
@@ -432,6 +471,7 @@ def load_ideogram46_transformer(
             hf_token = hf_token,
             check_cancelled = check_cancelled,
             model_class = transformer_class(),
+            local_files_only = local_files_only,
             **storage_kwargs,
         )
     # The fp8 path ends in ``model.to(dtype)``, which rounds the fp32 RoPE ``inv_freq``; image positions start past
@@ -474,6 +514,7 @@ def load_ideogram46_pipeline(
     check_cancelled: Optional[Callable[[], None]] = None,
     text_encoder: Any = None,
     fp8_storage: bool = False,
+    local_files_only: bool = False,
 ) -> Any:
     """Assemble ``Ideogram46Pipeline`` per component. ``text_encoder``: a ready (hosted pre-cast) encoder; else the
     repo's own (bf16, vendor fp8 dequantised, or bitsandbytes NF4)."""
@@ -482,15 +523,25 @@ def load_ideogram46_pipeline(
     import diffusers
 
     token = hf_token or None
+    hub_kw = _hub_kwargs(token, local_files_only)
     pipe_cls = pipeline_class()
     if text_encoder is None:
         text_encoder = load_ideogram4_text_encoder(
-            repo_id, dtype, hf_token = token, check_cancelled = check_cancelled
+            repo_id,
+            dtype,
+            hf_token = token,
+            check_cancelled = check_cancelled,
+            local_files_only = local_files_only,
         )
     else:
         text_encoder = unwrap_text_encoder(text_encoder)
     check_cancelled()
-    tokenizer = load_krea2_tokenizer(repo_id, hf_token = token, check_cancelled = check_cancelled)
+    tokenizer = load_krea2_tokenizer(
+        repo_id,
+        hf_token = token,
+        check_cancelled = check_cancelled,
+        local_files_only = local_files_only,
+    )
     check_cancelled()
     transformer = load_ideogram46_transformer(
         repo_id,
@@ -498,15 +549,14 @@ def load_ideogram46_pipeline(
         hf_token = token,
         check_cancelled = check_cancelled,
         fp8_storage = fp8_storage,
+        local_files_only = local_files_only,
     )
     check_cancelled()
-    model_kwargs: dict[str, Any] = {"torch_dtype": dtype}
-    if token:
-        model_kwargs["token"] = token
+    model_kwargs: dict[str, Any] = {"torch_dtype": dtype, **hub_kw}
     vae = diffusers.AutoencoderKLFlux2.from_pretrained(repo_id, subfolder = "vae", **model_kwargs)
     check_cancelled()
     scheduler = diffusers.FlowMatchEulerDiscreteScheduler.from_pretrained(
-        repo_id, subfolder = "scheduler", token = token
+        repo_id, subfolder = "scheduler", **hub_kw
     )
     check_cancelled()
     logger.info(

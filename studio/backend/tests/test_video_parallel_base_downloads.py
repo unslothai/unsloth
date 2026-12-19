@@ -162,6 +162,82 @@ def test_inline_video_reuses_only_matching_plain_files(tmp_path, monkeypatch):
     assert (cache / "refs/main").read_text() == old
 
 
+@pytest.mark.parametrize("disabled", [False, True])
+def test_inline_wan_pair_reuses_pinned_experts_and_companions(tmp_path, monkeypatch, disabled):
+    import hashlib
+    from huggingface_hub import constants
+    from hub.utils.snapshot_reuse import repo_cache_dir
+
+    repo = "Comfy-Org/Wan-2.2"
+    base = "unsloth/Wan2.2-T2V-A14B-FP8"
+    high = "split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp16.safetensors"
+    low = high.replace("high_noise", "low_noise")
+    vae = "vae/diffusion_pytorch_model.safetensors"
+    encoder = "text_encoder/model.safetensors"
+    old = "a" * 40
+    revisions = {repo: "b" * 40, base: "c" * 40}
+    files = {repo: [high, low], base: ["model_index.json", vae, encoder]}
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    monkeypatch.delenv("UNSLOTH_VIDEO_REUSE_SNAPSHOT", raising = False)
+    if disabled:
+        monkeypatch.setenv("UNSLOTH_VIDEO_REUSE_SNAPSHOT", "0")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "1")
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr("hub.utils.snapshot_reuse._digest_cache_path", lambda: None)
+    monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
+    monkeypatch.setattr("huggingface_hub.file_download.are_symlinks_supported", lambda root: False)
+    monkeypatch.setattr(
+        video_mod,
+        "resolve_diffusion_device_target",
+        lambda **kw: types.SimpleNamespace(device = "cpu"),
+    )
+    listings = {}
+    for source, names in files.items():
+        cache = repo_cache_dir("model", source)
+        (cache / "refs").mkdir(parents = True)
+        (cache / "refs/main").write_text(old)
+        siblings = []
+        for name in names:
+            path = cache / "snapshots" / old / name
+            path.parent.mkdir(parents = True, exist_ok = True)
+            path.write_bytes(b"old")
+            sibling = _sib(name, 3)
+            # Same size, different content for one expert.
+            sibling.lfs = {"sha256": hashlib.sha256(b"new" if name == low else b"old").hexdigest()}
+            siblings.append(sibling)
+        listings[source] = types.SimpleNamespace(sha = revisions[source], siblings = siblings)
+
+    monkeypatch.setattr("huggingface_hub.HfApi.model_info", lambda self, repo, **kw: listings[repo])
+    misses = []
+
+    def fetch(source, name, token, **kw):
+        assert kw["revision"] == revisions[source]
+        path = repo_cache_dir("model", source) / "snapshots" / kw["revision"] / name
+        if not path.is_file():
+            misses.append(name)
+            path.parent.mkdir(parents = True, exist_ok = True)
+            path.write_bytes(b"new" if name == low else b"old")
+        return str(path)
+
+    monkeypatch.setattr("utils.hf_xet_fallback.hf_hub_download_with_xet_fallback", fetch)
+    backend = video_mod.VideoBackend()
+    loaded = {}
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kw: loaded.update(kw))
+    pick = dict(gguf_filename = high, model_kind = "single_file", text_encoder_quant = "none")
+    plan = backend.download_plan(repo, **pick)
+    assert plan["entries"] == [] and plan["required_bytes"] == 15
+    backend._run_load(repo_id = repo, _load_token = backend._load_token, **pick)
+    assert loaded["_checkpoint_fetch"] == (repo, revisions[repo])
+    assert loaded["_base_fetch_revision"] == revisions[base]
+    assert sorted(misses) == (sorted(files[repo] + files[base]) if disabled else [low])
+    for source, names in files.items():
+        cache = repo_cache_dir("model", source)
+        assert (cache / "refs/main").read_text() == old
+        for name in names:
+            path = cache / "snapshots" / revisions[source] / name
+            assert path.read_bytes() == (b"new" if name == low else b"old")
+
+
 def test_base_files_download_a_few_at_a_time(hub, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "3")
     root = _pull(video_mod.VideoBackend())

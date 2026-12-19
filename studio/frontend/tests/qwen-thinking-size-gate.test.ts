@@ -72,8 +72,10 @@ test("the frontend and backend copies of the gate pattern stay in sync", () => {
     read("../src/features/model-picker/components/model-selector/reasoning-enabled-pin.ts").match(
       /const sizeRe = \/(.+?)\/;/,
     ),
+    // The backend gate lives in _default_thinking_for_identifier (#23919); read the size
+    // pattern it searches each path segment with.
     read("../../backend/core/inference/llama_cpp.py").match(
-      /size_re = r"(.+?)"\r?\n/,
+      /def _default_thinking_for_identifier\([\s\S]*?re\.search\(r"(.+?)", segment\)/,
     ),
   ];
   for (const found of patterns) assert.ok(found, "size gate pattern not found");

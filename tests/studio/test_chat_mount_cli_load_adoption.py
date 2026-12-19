@@ -28,6 +28,7 @@ HOOK = _source_path("studio/frontend/src/features/chat/hooks/use-chat-model-runt
 CHAT_PAGE = _source_path("studio/frontend/src/features/chat/chat-page.tsx")
 # Inlined, not stubbed: the gate is shared with the send-path poll.
 WAIT_GATE = _source_path("studio/frontend/src/features/chat/lib/server-model-wait.ts")
+DISPLACED = _source_path("studio/frontend/src/features/chat/lib/displaced-chat-model.ts")
 TEMP = WORKDIR / "temp" / "chat_mount_cli_load_adoption"
 OUTGOING = "org/outgoing-A-GGUF"
 INCOMING = "org/incoming-B-GGUF"
@@ -254,6 +255,9 @@ def _build_harness(run_dir: Path) -> None:
         )
     ).replace(": PollSignal", "")
     assert "export function beginServerModelWait(" in gate
+    displaced = DISPLACED.read_text(encoding = "utf-8")
+    assert "export function isDisplacedChatSelection(" in displaced
+    assert "\nimport " not in displaced
     poll = _between(source, "const CLI_LOAD_POLL_IDLE_MS", "function parseTrailingEpoch(")
     assert "async function waitForServerModel(" in poll
     sync = _between(
@@ -277,7 +281,18 @@ def _build_harness(run_dir: Path) -> None:
     assert "syncInferenceStatusToStore(options)" in refresh
     assert "async function refreshAndWaitForServerModel(" in sync
     (run_dir / "harness.ts").write_text(
-        "// @ts-nocheck\n" + PREAMBLE + "\n" + gate + "\n" + poll + "\n" + sync + "\n" + refresh,
+        "// @ts-nocheck\n"
+        + PREAMBLE
+        + "\n"
+        + displaced
+        + "\n"
+        + gate
+        + "\n"
+        + poll
+        + "\n"
+        + sync
+        + "\n"
+        + refresh,
         encoding = "utf-8",
     )
 

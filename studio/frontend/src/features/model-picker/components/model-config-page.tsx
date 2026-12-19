@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { AdvancedGpuSlider } from "./advanced-gpu-slider";
+import { AdvancedGpuSlider, GpuSliderStackedContext } from "./advanced-gpu-slider";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
-import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
+import { engineForModel, ggufOnManagedEngine, isGgufEngine } from "@/lib/managed-engine";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
@@ -268,6 +268,7 @@ import {
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
 } from "../model-config/per-model-config";
+import { withSavedSizing } from "../model-config/loaded-config-sizing";
 import {
   DeleteConfirmDialog,
   type EngramTableDetail,
@@ -3269,8 +3270,9 @@ export function ModelConfigPage({
     (s) => s.defaultChatTemplate,
   );
   const npuContextFit = useChatRuntimeStore((s) => s.loadedNpuContextFit);
-  const loadedMaxContextLength = useChatRuntimeStore(
-    (s) => s.maxContextLength,
+  // Strata reports its loaded window here, not a memory estimate.
+  const loadedMaxContextLength = useChatRuntimeStore((s) =>
+    isGgufEngine(s.loadedEngine) ? null : s.maxContextLength,
   );
   const configId = target.configId ?? target.id;
   const targetIsNpu = isNpuModelId(target.id);
@@ -3295,7 +3297,14 @@ export function ModelConfigPage({
   const resolveInitial = () => {
     const resolved = resolveInitialConfig(configId, target.ggufVariant);
     if (loadedConfig) {
-      return { config: loadedConfig, remembered: resolved.remembered };
+      return {
+        config: withSavedSizing(
+          loadedConfig,
+          resolved.remembered ? resolved.config : null,
+          getRunSettingsLoadedOnce(configId, target.ggufVariant)?.sent ?? null,
+        ),
+        remembered: resolved.remembered,
+      };
     }
     if (initialConfig) {
       return {
@@ -4009,7 +4018,7 @@ export function ModelConfigPage({
     }
   }, [resolvedIsDiffusion]);
   const fixedLayerPin = fixedLayerContextPin({
-    isGguf: target.isGguf === true,
+    isGguf: target.isGguf === true && !onManagedEngine,
     gpuMemoryMode: loadableConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
     gpuLayers: loadableConfig.gpuLayers,
     customContextLength: loadableConfig.customContextLength,
@@ -4427,6 +4436,7 @@ export function ModelConfigPage({
     const pendingPatch: Partial<PerModelConfig> = {};
     if (committedContext != null) {
       pendingPatch.customContextLength = committedContext;
+      pendingPatch.maxSeqLength = null;
     }
     if (committedMaxSeqLength != null) {
       Object.assign(
@@ -4469,7 +4479,8 @@ export function ModelConfigPage({
           };
     // Recompute from effectiveConfig: the same-click GPU Layers draft was not yet committed.
     const effectiveFixedLayerPin = fixedLayerContextPin({
-      isGguf: target.isGguf === true,
+      isGguf:
+        target.isGguf === true && !ggufOnManagedEngine(true, effectiveConfig.engine),
       gpuMemoryMode: effectiveConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
       gpuLayers: effectiveConfig.gpuLayers,
       customContextLength: effectiveConfig.customContextLength,
@@ -4884,6 +4895,7 @@ export function ModelConfigPage({
   };
 
   return (
+    <GpuSliderStackedContext.Provider value={variant === "sidebar"}>
     <div
       className="hint-on-hover flex flex-col"
       onChange={(event) => {
@@ -5037,7 +5049,10 @@ export function ModelConfigPage({
               activeLoadedContext={autoQuote.loaded}
               refitsLoadedContext={autoQuote.refits}
               inputRef={contextInputRef}
-              onChange={(v) => update({ customContextLength: v === 0 ? null : v })}
+              // API auto-switch reads maxSeqLength first, so one left by the non-GGUF control would win.
+              onChange={(v) =>
+                update({ customContextLength: v === 0 ? null : v, maxSeqLength: null })
+              }
               stacked={variant === "sidebar"}
               renderWarning={(v) =>
                 resolvedIsDiffusion ? (
@@ -5474,5 +5489,6 @@ export function ModelConfigPage({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+    </GpuSliderStackedContext.Provider>
   );
 }

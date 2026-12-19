@@ -98,6 +98,19 @@ def _pinned_host_ram(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_cgroup_memory_limit_mib", staticmethod(lambda: None))
 
 
+# iGPU budgets are capped by available host RAM (#24261); pin it so runner RAM can't shift picks.
+_PINNED_HOST_AVAILABLE_MIB = 240 * 1024
+
+
+@pytest.fixture(autouse = True)
+def _pinned_host_available_ram(monkeypatch):
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_available_system_memory_mib",
+        staticmethod(lambda: _PINNED_HOST_AVAILABLE_MIB),
+    )
+
+
 def _backend(tmp_path: Path, *, vulkan: bool, memory):
     backend = LlamaCppBackend()
     gguf = _write_gguf(tmp_path / "model.gguf")
@@ -3556,11 +3569,12 @@ def test_the_paging_headroom_never_starves_the_carve_out(
 
     assert _modes(cmd, "--load-mode") == ["mmap"], cmd
     assert any("Overriding the unmapped load mode" in line for line in logged), logged
+    # The spawn passes only the last --fit-target, the one llama.cpp uses (#24472).
     margins = [float(v) for v in _modes(cmd, "--fit-target")]
+    assert len(margins) == 1, cmd
     if not headroom:
-        assert len(margins) == 1, cmd
         return
-    assert len(margins) == 2 and margins[-1] == margins[0] + headroom, cmd
+    assert margins[-1] >= headroom + llama_cpp_module._VRAM_FLOOR_RESERVE_MIB, cmd
     if carve_out_mib == 16 * 1024 and used_mib is not None:
         # llama.cpp fits into its raw free reading minus the last margin: the free carve-out.
         fits = row_free_mib + 1024 - margins[-1]

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import base64
+import os
 import re
 import time
 import uuid
@@ -2224,9 +2225,9 @@ class _InferenceRuntimeFields(BaseModel):
     spec_drafter_kind: Optional[str] = Field(
         None,
         description = (
-            "Which drafter the resolution was about: 'mtp', 'dspark' or "
-            "'dflash' ('eagle3' or 'ngram' too on MLX, where 'mtp' also names a Gemma "
-            "assistant). Needed "
+            "Which drafter the resolution was about: 'mtp', 'dspark', "
+            "'dflash', or 'ngram' for a drafterless n-gram launch ('eagle3' too on MLX, "
+            "where 'mtp' also names a Gemma assistant). Needed "
             "because Auto resolves the kind itself, so speculative_type still "
             "reads 'auto', and a fallback leaves the engaged type at 'default': "
             "neither still says which file the UI should tell the user to fix."
@@ -3850,11 +3851,8 @@ class ChatCompletionRequest(BaseModel):
     fast_mode: Optional[bool] = Field(
         None,
         description = (
-            "[x-unsloth] Anthropic fast-mode toggle. On Claude Opus 4.6 / "
-            "4.7 adds the `fast-mode-2026-02-01` beta header and sends "
-            "`speed: 'fast'` for higher OTPS at premium pricing. Silently "
-            "ignored on every other model + provider. See "
-            "https://platform.claude.com/docs/en/build-with-claude/fast-mode"
+            "[x-unsloth] Request priority service for ChatGPT subscription chats "
+            "or fast generation for supported Anthropic models."
         ),
     )
 
@@ -6059,7 +6057,8 @@ class DiffusionGenerateRequest(BaseModel):
     variation_seed: Optional[int] = Field(
         None,
         ge = 0,
-        le = 2**32 - 1,
+        # The variation seed saved for image i is base + i, possibly past uint32.
+        le = 2**32 - 1 if os.environ.get("UNSLOTH_SD_WIDE_VARIATION_SEEDS") == "0" else 2**53 - 1,
         description = "Variation seed (AUTOMATIC1111 subseed): the seed's noise is slerped toward this "
         "seed's noise by variation_strength. Omitted with a strength: random. Text-to-image only.",
     )
@@ -6221,6 +6220,10 @@ class DiffusionGenerateRequest(BaseModel):
                 "seed + batch_size - 1 must not exceed 2**53 - 1 so every per-image seed "
                 "stays JSON-safe (lower the seed or the batch_size)"
             )
+        if self.variation_strength and self.variation_seed is not None:
+            count = len(self.prompts or self.seeds or []) or self.batch_size
+            if self.variation_seed + count - 1 > 2**53 - 1:
+                raise ValueError("variation_seed plus the last image index must be JSON-safe")
         return self
 
 

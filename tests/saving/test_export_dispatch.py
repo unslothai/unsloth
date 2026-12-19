@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import shutil
 
@@ -930,6 +931,24 @@ def test_staged_checkpoint_copies_tokenizer_subfolders_and_resolves_a_relative_s
         save_mod._drop_staged_checkpoint(staged)
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "symlinked Hub cache layout")
+def test_staged_hub_snapshot_links_the_blob_not_its_relative_symlink(tmp_path):
+    repo = tmp_path / "hub" / "models--org--m"
+    (repo / "blobs").mkdir(parents = True)
+    (repo / "blobs" / "abc").write_bytes(b"WEIGHTS")
+    snapshot = repo / "snapshots" / "rev"
+    snapshot.mkdir(parents = True)
+    os.symlink("../../blobs/abc", snapshot / "model.safetensors")
+
+    staged = save_mod._stage_reused_checkpoint(
+        str(snapshot), str(tmp_path / "a" / "b" / "out_gguf")
+    )
+    try:
+        assert open(os.path.join(staged, "model.safetensors"), "rb").read() == b"WEIGHTS"
+    finally:
+        save_mod._drop_staged_checkpoint(staged)
+
+
 @pytest.mark.parametrize("links", ["hard", "symbolic", "none"])
 def test_preflight_prices_a_staged_copy_only_when_nothing_can_link(monkeypatch, tmp_path, links):
     checkpoint = tmp_path / "checkpoint"
@@ -991,3 +1010,64 @@ def test_a_failed_staging_restores_the_callers_chat_template(monkeypatch, tmp_pa
             quantization_method = "q8_0",
         )
     assert tokenizer.chat_template == "{{ bos_token }}x"
+
+
+@pytest.mark.parametrize("override", [True, False])
+def test_non_peft_gguf_converts_the_loaded_rope_settings_not_the_files(
+    monkeypatch, tmp_path, override
+):
+    from transformers import LlamaConfig
+
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    release = {
+        "architectures": ["LlamaForCausalLM"],
+        "model_type": "llama",
+        "rope_theta": 500000.0,
+        "max_position_embeddings": 8192,
+    }
+    (checkpoint / "config.json").write_text(json.dumps(release))
+    (checkpoint / "model.safetensors").write_bytes(b"WEIGHTS")
+    before = {p.name: p.read_bytes() for p in checkpoint.iterdir()}
+    config = LlamaConfig.from_dict(dict(release))
+    if override:
+        config.rope_scaling = {"rope_type": "linear", "factor": 2.0, "rope_theta": 500000.0}
+        config.max_position_embeddings = 16384
+    config._name_or_path = str(checkpoint)
+    model = _FakeModel()
+    model.config = config
+
+    converter_saw = {}
+
+    def _save_to_gguf(**kwargs):
+        with open(os.path.join(kwargs["model_directory"], "config.json"), "rb") as f:
+            converter_saw["config.json"] = f.read()
+        output = tmp_path / "export" / "model_gguf" / "model.Q8_0.gguf"
+        output.parent.mkdir(exist_ok = True)
+        output.write_bytes(b"GGUF")
+        return [str(output)], True, False
+
+    (tmp_path / "export").mkdir()
+    monkeypatch.setattr(save_mod, "_is_vlm", lambda _model: False)
+    monkeypatch.setattr(save_mod, "_is_gpt_oss", lambda _model: False)
+    monkeypatch.setattr(save_mod, "fix_tokenizer_bos_token", lambda _tokenizer: (False, None))
+    monkeypatch.setattr(save_mod, "_resolve_imatrix_file", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(save_mod, "dtype_from_config", lambda _config: save_mod.torch.float16)
+    monkeypatch.setattr(save_mod, "create_ollama_modelfile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(save_mod, "save_to_gguf", _save_to_gguf)
+
+    save_mod.unsloth_save_pretrained_gguf(
+        model,
+        str(tmp_path / "export" / "model"),
+        tokenizer = _FakeTokenizer(),
+        quantization_method = "q8_0",
+    )
+
+    seen = json.loads(converter_saw["config.json"])
+    if override:
+        rope = seen.get("rope_parameters") or seen.get("rope_scaling")
+        assert rope["factor"] == 2.0 and rope["rope_type"] == "linear"
+        assert seen["max_position_embeddings"] == 16384
+    else:
+        assert converter_saw["config.json"] == before["config.json"]
+    assert {p.name: p.read_bytes() for p in checkpoint.iterdir()} == before

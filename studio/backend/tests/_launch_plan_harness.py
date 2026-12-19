@@ -46,6 +46,8 @@ CUDA_CARDS = {
     24: ("NVIDIA GeForce RTX 4090", "8.9"),
     32: ("NVIDIA GeForce RTX 5090", "12.0"),
     40: ("NVIDIA A100-PCIE-40GB", "8.0"),
+    48: ("NVIDIA RTX 6000 Ada Generation", "8.9"),
+    96: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0"),
 }
 AMD_CARDS = {
     6: "AMD Radeon RX 5600 XT",
@@ -85,6 +87,8 @@ PROFILES = {
     },
     "lmr": {"lm_reserve_lib": True},
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
+    # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
+    "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -115,6 +119,12 @@ PROFILES = {
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
     "rows_txt16": {"cpus": 16, "phys": 16, "disable_vision": True, "qsa_rows": True},
+    "bigub": {"bigub_lib": True},
+    "bigub_rows": {"bigub_lib": True, "qsa_rows": True},
+    "bigub_off": {
+        "bigub_lib": True,
+        "env": {"UNSLOTH_QWEN4_QSA_COMPACT": "off", "UNSLOTH_INKLING_CAUSAL_SEQS": "off"},
+    },
     "rows_txt16_f11931": {
         "cpus": 16,
         "phys": 16,
@@ -133,10 +143,15 @@ PROFILES = {
     "igpu": {"igpu": True},
     # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
     "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
+    "mainline_off": {"env": {"UNSLOTH_INKLING_DSPARK_MAINLINE": "0"}},
     "np3": {"n_parallel": 3},
     "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
     "no_old": {"hide": ("dspark-Inkling-2-Mini-Q8_0_Old.gguf",)},
     "rx7900xt": {"card": "AMD Radeon RX 7900 XT"},
+    # The b13171-mix-8dc11a8 prebuilt, whose NemoChonk MTP crashes, so Auto launches without a drafter.
+    "r14": {"prebuilt": True, "release_tag": "b13171-mix-8dc11a8"},
+    # A later b13171 fork prebuilt (r14.1) carrying unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
+    "r141": {"prebuilt": True, "release_tag": "b13171-mix-38eddb3"},
 }
 
 # --help blocks a profile's build adds to the fixture help text.
@@ -247,6 +262,11 @@ def cells(full = None):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, gen, 64, "rows_txt16_f11931")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 64, "rows_txt16_ub_off")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 10, 3, 64, "rows_txt16")
+    for group in ("cuda-linux", "cuda-win", "rocm-linux"):
+        for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "inkling2_mini_q4kxl"):
+            for vram in (24, 32):
+                for profile in ("bigub", "bigub_rows", "bigub_off"):
+                    add(group, model, vram, 4, 32, profile)
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for vram in (8, 10):
             for ram in (64, 128):
@@ -257,6 +277,7 @@ def cells(full = None):
         for ram in (16, 32):
             add(group, "qwen4_35b_a3b_q4kxl", 24, 4, ram, "lmr")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 32, "lmr_off")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 32, "lmr_auto")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 24, 4, 32, "lmr")
     for vram in (12, 16):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", vram, 4, 32, "lmr")
@@ -267,6 +288,17 @@ def cells(full = None):
         add("rocm-linux", ink_ds, 24, 4, 32, profile)
     for group in ("rocm-win", "vulkan-linux", "cuda-linux", "cuda-win"):
         add(group, ink_ds, 24, 4, 32)
+    for group in ("rocm-linux", "cuda-linux"):
+        add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
+    for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
+        for group in ("cuda-linux", "cuda-win"):
+            for vram in (8, 12, 16, 24, 32, 48, 96):
+                for ram in (32, 64, 128) if vram == 24 else (64,):
+                    add(group, model, vram, 4, ram)
+    for vram in (12, 16, 24):
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r14")
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r141")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -548,6 +580,10 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     cdp.prime_cuda_driver = lambda *a, **k: None
     from utils import host_memory as HM
     from core.inference import llama_cpp as L
+
+    if os.environ.get("LAUNCH_PLAN_LOG_LEVEL") == "INFO":
+        _std = logging.getLogger("studio")
+        L.logger.info = lambda msg, *a, **k: _std.info(str(msg) % a if a else str(msg))
     from core.inference import cpu_quota as CQ
     from utils.hardware import nvidia as NV
     from routes import inference as RI
@@ -846,7 +882,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         import utils.llama_cpp_freshness as _fresh
         _fresh.read_install_marker = lambda _binary = None: {
             "binary_repo": "unslothai/llama.cpp",
-            "binary_release_tag": "b13171-mix-b01aa90",
+            "binary_release_tag": prof.get("release_tag", "b13171-mix-b01aa90"),
             "backend": "cuda",
             "supported_sms": [75, 80, 86, 89, 90, 100, 120],
         }
@@ -856,6 +892,20 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # Stub llama.cpp#33007 as present: QSA row lists, Turing-to-Ada SMs.
         L._llama_lib_has_qsa_kv_rows = lambda *a, **k: True
         B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89}))
+    if prof.get("bigub_lib"):
+        _bigub_reads = L._lib_reads_env
+        _bigub_names = frozenset(
+            {
+                "LLAMA_QSA_COMPACT_ALLFIT",
+                "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
+                "GGML_CUDA_MOE_REDUCE_INPLACE",
+            }
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _bigub_names or _bigub_reads(
+            d, g, name, *a, **k
+        )
+        L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
+        L._llama_lib_has_banded_pos = lambda *a, **k: True
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -876,6 +926,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _lm_names or _lm_reads(
             d, g, name, *a, **k
         )
+    if prof.get("lm_reserve_auto_lib"):
+        L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]

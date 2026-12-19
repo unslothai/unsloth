@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import hashlib
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -45,6 +47,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "oauth_flow",
         "oauth_session",
         "disabled_tools_json",
+        "allowed_tools_json",
+        "oauth_scopes_json",
+        "oauth_resource",
+        "pending_setup",
         "slack_permissions",
     ):
         if column not in cols:
@@ -53,6 +59,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "UPDATE mcp_servers SET oauth_callback_host = 'localhost'"
         " WHERE use_oauth = 1 AND oauth_callback_host IS NULL"
+    )
+    # Restarts lose in-memory consent flows; prune only untouched pending rows.
+    conn.execute(
+        "DELETE FROM mcp_servers WHERE pending_setup IS NOT NULL AND oauth_session IS NULL"
+        " AND created_at = updated_at AND datetime(created_at) < datetime('now', '-1 hour')"
     )
     # DML, unlike the DDL above: a read-only first connection would roll it back on close.
     conn.commit()
@@ -100,6 +111,11 @@ def create_server(
     connector_id: Optional[str] = None,
     oauth_flow: Optional[str] = None,
     slack_permissions: Optional[str] = None,
+    disabled_tools_json: Optional[str] = None,
+    allowed_tools_json: Optional[str] = None,
+    pending_setup: Optional[str] = None,
+    oauth_scopes_json: Optional[str] = None,
+    oauth_resource: Optional[str] = None,
 ) -> None:
     from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
@@ -115,8 +131,9 @@ def create_server(
                 (id, display_name, url, headers_json,
                  is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
                  image_input_mappings_json, oauth_client_id, oauth_client_secret,
-                 oauth_callback_host, connector_id, oauth_flow, slack_permissions)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 oauth_callback_host, connector_id, oauth_flow, slack_permissions,
+                 disabled_tools_json, allowed_tools_json, pending_setup, oauth_scopes_json, oauth_resource)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -136,6 +153,11 @@ def create_server(
                 connector_id,
                 oauth_flow,
                 slack_permissions,
+                disabled_tools_json,
+                allowed_tools_json,
+                pending_setup,
+                oauth_scopes_json,
+                oauth_resource,
             ),
         )
         conn.commit()
@@ -214,6 +236,25 @@ def list_servers() -> list[dict]:
 
 # Managed rows name their tools mcp__<builtin_id>__; other rows use their random hex id.
 MANAGED_MCP_IDS = frozenset({"blender", "unity", "unreal", "godot", "figma", "roblox"})
+
+
+def approval_identity(row: dict) -> bytes:
+    fields = (
+        "id",
+        "url",
+        "headers_json",
+        "use_oauth",
+        "oauth_session",
+        "oauth_flow",
+        "connector_id",
+        "oauth_client_id",
+        "oauth_client_secret",
+        "oauth_callback_host",
+        "slack_permissions",
+        "oauth_scopes_json",
+        "oauth_resource",
+    )
+    return hashlib.sha256(json.dumps([row.get(field) for field in fields]).encode()).digest()
 
 
 def get_server_for_tool(key: str) -> Optional[dict]:

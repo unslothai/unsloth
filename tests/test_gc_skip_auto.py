@@ -553,6 +553,72 @@ def test_auto_sizes_by_the_most_expensive_layer_type(monkeypatch):
     monkeypatch.undo()
 
 
+def _plan_with_inputs(
+    monkeypatch,
+    where,
+    input_bytes,
+    layers = 8,
+):
+    import sys, types
+
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 20 * gib)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    zoo_gc = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    zoo_gc.OFFLOAD_GENERATION, zoo_gc.OFFLOAD_SLOT_META = (
+        3,
+        [(2, 0, 0, 7 * gib, None, None)],
+    )
+    if where == "unrecorded":
+        # None, not delitem: a re-import would rebind the package attribute, which undo() does not restore.
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", None)
+    else:
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", zoo_gc)
+    model = _FakeModel([gib] * layers, memory)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    hidden = torch.zeros(1, 16, 4)
+    model(hidden)
+    with torch.no_grad():
+        for index, layer in enumerate(model.model.layers):
+            if where == "resident":
+                memory["allocated"] += input_bytes
+            else:
+                zoo_gc.OFFLOAD_SLOT_META.append(
+                    (3, 0, index, input_bytes, (1, 16, 4), torch.bfloat16)
+                )
+            layer(hidden)
+    for layer in reversed(model.model.layers):
+        layer(hidden)
+    model(hidden)
+    return planner
+
+
+def _zoo_gc_modules():
+    import sys
+    package = sys.modules.get("unsloth_zoo")
+    return (
+        sys.modules.get("unsloth_zoo.gradient_checkpointing"),
+        getattr(package, "gradient_checkpointing", None),
+    )
+
+
+def test_auto_budgets_offloaded_checkpoint_inputs_as_resident(monkeypatch):
+    zoo_gc_before = _zoo_gc_modules()
+    half = 1 << 29
+    resident = len(_plan_with_inputs(monkeypatch, "resident", half).kept)
+    monkeypatch.undo()
+    offloaded = len(_plan_with_inputs(monkeypatch, "offloaded", half).kept)
+    monkeypatch.undo()
+    unrecorded = len(_plan_with_inputs(monkeypatch, "unrecorded", half).kept)
+    monkeypatch.undo()
+    assert all(a is b for a, b in zip(_zoo_gc_modules(), zoo_gc_before))
+    # 20 GB usable, 8 GB recomputed layers, 4 GB inputs: (20 - 12) * 0.75 - 1 = 5 layers of 1 GB.
+    assert resident == offloaded == 5
+    assert unrecorded == 8
+
+
 def _fake_looped_step(monkeypatch, model, rows, order):
     """A looped model's step (Inkling 2 Loop): the forward calls layers in `order` (some several times), the
     checkpoint recomputes run inside backward."""

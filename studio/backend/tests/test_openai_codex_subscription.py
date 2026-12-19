@@ -280,8 +280,9 @@ def test_successful_callback_does_not_wait_for_its_own_connection(monkeypatch):
     [("gpt-5.4", "none")]
     + [("gpt-6-astra", effort) for effort in ("low", "medium", "high", "xhigh", "max")],
 )
+@pytest.mark.parametrize("fast_mode", [False, True])
 def test_fixed_host_transport_sends_subscription_headers_and_normalizes_sse(
-    model, reasoning_effort
+    model, reasoning_effort, fast_mode
 ):
     captured = {}
 
@@ -309,7 +310,7 @@ def test_fixed_host_transport_sends_subscription_headers_and_normalizes_sse(
             return None
 
     async def run():
-        client = OpenAICodexClient("secret-token", "acct-1")
+        client = OpenAICodexClient("secret-token", "acct-1", fast_mode = fast_mode)
         await client._client.aclose()
         client._client = FakeClient()
         lines = [
@@ -334,6 +335,10 @@ def test_fixed_host_transport_sends_subscription_headers_and_normalizes_sse(
     assert captured["headers"]["chatgpt-account-id"] == "acct-1"
     assert captured["headers"]["Authorization"] == "Bearer secret-token"
     assert captured["headers"]["session-id"]
+    if fast_mode:
+        assert captured["json"]["service_tier"] == "priority"
+    else:
+        assert "service_tier" not in captured["json"]
     assert captured["json"]["store"] is False
     assert "max_output_tokens" not in captured["json"]
 
@@ -3632,3 +3637,89 @@ def test_upstream_error_code_reads_code_then_type():
 def test_terminal_quota_detail_is_recognised():
     assert codex_client._is_terminal_quota("You exceeded your current quota (insufficient_quota)")
     assert not codex_client._is_terminal_quota("Rate limit reached, try again in 30s")
+
+
+def test_subscription_usage_refreshes_and_filters_account_data(monkeypatch):
+    async def resolve(provider_id, **kwargs):
+        assert provider_id == "provider"
+        if kwargs:
+            assert kwargs == {"force_refresh": True, "expected_access_token": "old"}
+            return "new", "account"
+        return "old", "account"
+
+    def handle(request):
+        assert str(request.url) == "https://chatgpt.com/backend-api/wham/usage"
+        assert request.headers["chatgpt-account-id"] == "account"
+        if request.headers["authorization"] == "Bearer old":
+            return httpx.Response(401)
+        assert request.headers["authorization"] == "Bearer new"
+        return httpx.Response(
+            200,
+            json = {
+                "email": "private",
+                "rate_limit": {
+                    "primary_window": {
+                        "used_percent": 0,
+                        "limit_window_seconds": 18000,
+                        "reset_at": 1800000000,
+                    },
+                    "secondary_window": {"used_percent": 91, "private": "secret"},
+                },
+            },
+        )
+
+    monkeypatch.setattr(codex_auth, "resolve_access", resolve)
+    monkeypatch.setattr(
+        codex_client,
+        "_create_http_client",
+        lambda: httpx.AsyncClient(transport = httpx.MockTransport(handle)),
+    )
+    assert asyncio.run(codex_client.subscription_usage("provider")) == [
+        {"used_percent": 0, "seconds": 18000, "reset_at": 1800000000},
+        {"used_percent": 91, "seconds": None, "reset_at": None},
+    ]
+
+
+def test_subscription_usage_route_requires_ui_and_redacts_failures(monkeypatch):
+    from fastapi import HTTPException, Response
+    from routes import openai_codex_auth as routes
+
+    def call(api_key = False):
+        return asyncio.run(
+            routes.get_subscription_usage(
+                "provider", Response(), _credential = ("user", "session"), via_api_key = api_key
+            )
+        )
+
+    with pytest.raises(HTTPException) as denied:
+        call(True)
+    assert denied.value.status_code == 403
+
+    monkeypatch.setattr(routes, "_provider", lambda provider_id: {"id": provider_id})
+    monkeypatch.setattr(routes.codex_auth, "auth_status", lambda _id: "disconnected")
+    assert call() == {"windows": []}
+
+    async def unavailable(_provider_id):
+        raise RuntimeError("private upstream details")
+
+    monkeypatch.setattr(routes.codex_auth, "auth_status", lambda _id: "connected")
+    monkeypatch.setattr(routes.codex_client, "subscription_usage", unavailable)
+    with pytest.raises(HTTPException) as failure:
+        call()
+    assert failure.value.status_code == 502
+    assert "private" not in failure.value.detail
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ({}, None),
+        ({"service_tiers": [{"id": "priority", "name": "fast"}]}, True),
+        ({"service_tiers": [], "additional_speed_tiers": ["fast"]}, True),
+        ({"service_tiers": []}, False),
+        ({"service_tiers": "priority"}, None),
+    ],
+)
+def test_catalog_records_fast_tier_support(extra, expected):
+    model = codex_client._normalize_subscription_model({"slug": "gpt-x", **extra})
+    assert model.get("fast") is expected

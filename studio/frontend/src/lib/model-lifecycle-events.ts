@@ -8,8 +8,8 @@ export const MODEL_LIFECYCLE_EVENT = "unsloth:model-lifecycle";
 
 export type EjectedModelRuntime = "image" | "video";
 
-/** "tts" and "translate" share the chat slot; they are named apart so chat can tell loads it did not start. */
-export type ModelRuntime = "chat" | "image" | "video" | "stt" | "tts" | "translate";
+/** "tts", "translate" and "character" share the chat slot; they are named apart so chat can tell loads it did not start. */
+export type ModelRuntime = "chat" | "image" | "video" | "stt" | "tts" | "translate" | "character";
 
 export type ModelLifecycle = {
   runtime: ModelRuntime;

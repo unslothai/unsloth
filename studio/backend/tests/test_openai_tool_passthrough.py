@@ -6819,6 +6819,182 @@ class TestGgufVisionToolRouting:
         assert sent == [{"role": "system", "content": system}, *history]
 
     @pytest.mark.parametrize(
+        "case",
+        [
+            "off",
+            "legacy",
+            "on",
+            "history",
+            "followup",
+            "strict",
+            "custom",
+            "override",
+            "other",
+            "disabled",
+            "api",
+        ],
+    )
+    def test_qwen4_vision_date_only_prompt(self, monkeypatch, case):
+        import routes.inference as inf_mod
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        date = "The current date is 2026-12-18." if case != "disabled" else ""
+        monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kw: date)
+        monkeypatch.setattr(inf_mod, "_request_has_api_key", lambda _request: case == "api")
+        model = LlamaCppBackend.__new__(LlamaCppBackend)
+        model._architecture = "qwen4exp"
+        model._model_identifier = "Qwen3.5" if case == "other" else "Qwen4-35B-A3B"
+        template = "{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}"
+        image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
+        text = {"type": "text", "text": "What color?"}
+        messages = [{"role": "user", "content": [text, image]}]
+        if case == "legacy":
+            messages = [{"role": "user", "content": text["text"]}]
+        if case == "history":
+            messages += [{"role": "assistant", "content": "Red"}, {"role": "user", "content": "Hi"}]
+        if case in ("followup", "strict"):
+            messages[:0] = [
+                {"role": "user", "content": "Say hi"},
+                {"role": "assistant", "content": "Hi"},
+            ]
+        if case == "strict":
+            template = (
+                "{% for m in messages[1:] %}{% if m.role == 'system' %}"
+                "{{ raise_exception('System must come first') }}{% endif %}{% endfor %}" + template
+            )
+        if case == "custom":
+            messages.insert(0, {"role": "developer", "content": "Use French."})
+
+        sent = []
+
+        def _generate(**kwargs):
+            sent.extend(kwargs["messages"])
+            yield "done"
+
+        self._run_gguf_case(
+            monkeypatch,
+            generate = _generate,
+            backend_kwargs = {
+                "is_vision": True,
+                "reasoning_always_on": False,
+                "chat_template": template,
+                "chat_template_override": template if case == "override" else None,
+                "gguf_path": None,
+                "_architecture": model._architecture,
+                "_is_qwen4_model": model._is_qwen4_model,
+                "_request_reasoning_kwargs": lambda enabled, *_: {
+                    "enable_thinking": enabled,
+                    "reasoning_effort": "high" if enabled else "off",
+                },
+            },
+            payload_kwargs = {
+                "messages": messages,
+                "enable_thinking": case == "on",
+                "image_base64": _RED_PNG_B64 if case == "legacy" else None,
+            },
+        )
+
+        if case in ("disabled", "api"):
+            assert sent[0]["role"] == "user"
+            return
+        expected = date
+        cue = "Provide only the requested answer, without a thinking process or thinking tags."
+        if case in ("off", "legacy"):
+            expected += "\n\n" + cue
+        elif case == "followup":
+            assert sent[1:3] == messages[:2]
+            assert sent[3] == {"role": "system", "content": cue}
+            assert sent[4]["role"] == "user"
+        elif case == "strict":
+            assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+        elif case == "custom":
+            expected += "\n\nUse French."
+        assert sent[0] == {"role": "system", "content": expected}
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("first", [False, True])
+    def test_qwen4_reuses_only_the_answered_image_prefix(self, monkeypatch, stream, first):
+        import routes.inference as inf_mod
+
+        date = "The current date is 2026-12-18."
+        monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kw: date)
+        template = "{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}"
+        sent = []
+        process = SimpleNamespace(pid = 12345)
+        metadata = _stop_metadata()
+
+        def generate(**kwargs):
+            sent.append(kwargs["messages"])
+            yield "Red"
+            yield metadata
+
+        def call(
+            messages,
+            thread = "image-thread",
+            **kwargs,
+        ):
+            self._run_gguf_case(
+                monkeypatch,
+                generate = generate,
+                backend_kwargs = {
+                    "is_vision": True,
+                    "reasoning_always_on": False,
+                    "chat_template": template,
+                    "chat_template_override": None,
+                    "gguf_path": "Qwen4.gguf",
+                    "_process": process,
+                    "_architecture": "qwen4exp",
+                    "_is_qwen4_model": lambda _: True,
+                    "_request_reasoning_kwargs": lambda *_: {
+                        "enable_thinking": False,
+                        "reasoning_effort": "off",
+                    },
+                },
+                payload_kwargs = {
+                    "messages": messages,
+                    "enable_thinking": False,
+                    "thread_id": thread,
+                    "stream": stream,
+                    **kwargs,
+                },
+            )
+            return sent[-1]
+
+        start = (
+            []
+            if first
+            else [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello"},
+            ]
+        )
+        image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
+        question = {"role": "user", "content": [{"type": "text", "text": "Color?"}, image]}
+        prompt = [*start, question]
+        answer = {"role": "assistant", "content": "Red"}
+        follow = {"role": "user", "content": "Explain in three steps."}
+        replay = [*prompt, answer, follow]
+        metadata["finish_reason"] = "length"
+        call(prompt, thread = "truncated")
+        metadata["finish_reason"] = "stop"
+        assert "thinking tags" not in str(call(replay, thread = "truncated"))
+        original = call(prompt)
+        assert "thinking tags" in str(original)
+        assert call(replay) == [*original, answer, follow]
+        assert call([*replay, answer, follow]) == [*original, answer, follow, answer, follow]
+        assert "thinking tags" not in str(call(replay, thread = "different"))
+        assert "thinking tags" not in str(call(replay, seed = 42))
+        assert "thinking tags" not in str(call([*prompt, {**answer, "content": "Edited"}, follow]))
+        assert "thinking tags" not in str(
+            call([*start, {**question, "name": "new"}, answer, follow])
+        )
+        with monkeypatch.context() as other:
+            other.setattr(inf_mod, "current_account_id", lambda: "different-account")
+            assert "thinking tags" not in str(call(replay))
+        process.pid += 1
+        assert "thinking tags" not in str(call(replay))
+
+    @pytest.mark.parametrize(
         ("seed", "expected"),
         [
             (41, [41, 42, 43]),
@@ -11859,6 +12035,9 @@ class _MLXCompletionBackend:
         usage = {"prompt_tokens": n, "completion_tokens": n, "total_tokens": 2 * n}
         usage["prompt_tokens_details"] = {"cached_tokens": n - 1}
         stats_holder["stats"] = {"usage": usage, "finish_reason": "length" if n == 2 else "stop"}
+        stats_holder["stats"]["timings"] = {"prompt_n": n}
+        if "word" in (kw["stop"] or ()):
+            stats_holder["stats"].update(finish_reason = "stop", stop_sequence = "word")
 
     def generate_completion_batch(self, rows, cancel_event, stats_holder, **kw):
         self.batches = [*getattr(self, "batches", []), len(rows)]
@@ -12035,7 +12214,7 @@ _LLAMA_IGNORED = (
 _LLAMA_UNSERVED = json.loads(
     '{"best_of": [2, 1], "suffix": ["x", ""],'
     ' "timings_per_token": [true, false], "return_tokens": [true, false],'
-    ' "return_progress": [true, false], "verbose": [true, false], "response_fields": [["id"], []], "lora":'
+    ' "return_progress": [true, false], "verbose": [true, false], "lora":'
     ' [[{"id": 0, "scale": 1}], []], "n_indent": [2, 0], "t_max_predict_ms": [100, -1], "ignore_eos":'
     ' [true, false], "min_keep": [2, 0], "samplers": ["kt", "edskypmxt"], "typical_p": [0.5, 1.0],'
     ' "top_n_sigma": [1.0, -1.0], "xtc_probability": [0.5, 0.0], "dynatemp_range": [0.5, 0.0],'
@@ -12048,8 +12227,23 @@ _LLAMA_DEPENDENT = json.loads(
     ' "mirostat", "mirostat_eta": "mirostat", "dry_base": "dry_multiplier", "dry_allowed_length":'
     ' "dry_multiplier", "dry_penalty_last_n": "dry_multiplier", "dry_sequence_breakers":'
     ' "dry_multiplier", "adaptive_decay": "adaptive_target", "grammar_lazy": "grammar",'
-    ' "post_sampling_probs": "n_probs"}'
+    ' "post_sampling_probs": "n_probs", "response_fields": "verbose"}'
 )
+
+
+@pytest.mark.parametrize("stop, word, kind", [(["z", "word"], "word", "word"), ("x", "", "limit")])
+def test_mlx_completion_reports_the_verbose_fields_it_reproduces(monkeypatch, stop, word, kind):
+    fields = ["stopping_word", "stop_type", "timings/prompt_n", "id"]
+    body = {"prompt": ["P", "PP"], "stop": stop, "verbose": True, "response_fields": fields}
+    _, out = _run_mlx_completion(monkeypatch, body)
+    assert out["__verbose"] == dict(zip(fields, (word, kind, 2)))
+    _, empty = _run_mlx_completion(
+        monkeypatch, {**body, "n_predict": 0, "response_fields": ["tokens_evaluated"]}
+    )
+    assert empty["__verbose"] == {"tokens_evaluated": 2}
+    refusal = inf_mod._mlx_completions_refusal
+    for unserved in ({"response_fields": []}, {"verbose": 1}, {"stream": True}):
+        assert "'verbose'" in refusal({**body, **unserved})
 
 
 def test_mlx_completion_grammar_follows_llama_server_precedence(monkeypatch):

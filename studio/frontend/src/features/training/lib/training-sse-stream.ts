@@ -103,7 +103,7 @@ function parseTrainingProgressPayload(
   };
 }
 
-/** Keeps the finite numbers of a GRPO metrics record; null when there are none. */
+/** Keeps the finite numbers of a GRPO or DPO / ORPO / KTO metrics record; null when there are none. */
 export function parseRlMetrics(value: unknown): RlMetrics | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return null;
@@ -120,6 +120,12 @@ export function parseRlMetrics(value: unknown): RlMetrics | null {
     "eval_reward_std",
     "eval_kl",
     "eval_completion_length",
+    "chosen_reward",
+    "rejected_reward",
+    "reward_margin",
+    "reward_accuracy",
+    "log_odds_ratio",
+    "nll_loss",
   ] as const) {
     if (isFiniteNumber(raw[key])) {
       out[key] = raw[key];

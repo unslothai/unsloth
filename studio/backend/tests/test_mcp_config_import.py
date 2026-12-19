@@ -346,7 +346,11 @@ def test_import_route_creates_and_dedups(tmp_path, monkeypatch):
     assert set(res2.skipped) == {"fs", "remote", "oauth", "disabled"}
 
 
-def _import(config, no_credential = False):
+def _import(
+    config,
+    no_credential = False,
+    via_api_key = False,
+):
     import asyncio
 
     from models.mcp_servers import McpServerImportRequest
@@ -357,6 +361,7 @@ def _import(config, no_credential = False):
             McpServerImportRequest(config = config),
             current_subject = "u",
             no_credential = no_credential,
+            via_api_key = via_api_key,
         )
     )
 
@@ -388,7 +393,9 @@ def test_import_keeps_named_connections_sharing_a_url(tmp_path, monkeypatch):
     assert _names(res.created) == ["fs-a", "fs-b", "github-personal", "github-work"]
     assert res.skipped == ["github-copy"]
     work = next(c for c in res.created if c.display_name == "github-work")
-    assert work.headers == {"Authorization": "Bearer WORK"}
+    assert work.headers == {"Authorization": ""}
+    stored = mcp_servers_db.get_server(work.id)
+    assert mcp_client.parse_server_headers(stored) == {"Authorization": "Bearer WORK"}
 
     assert _import({"mcpServers": {"github-work": _bearer("NEW")}}).skipped == ["github-work"]
     assert set(_import(cfg).skipped) == set(cfg["mcpServers"])
@@ -440,6 +447,7 @@ def test_import_matches_hidden_headers_on_url_alone(tmp_path, monkeypatch):
     _import({"mcpServers": {"github-work": _bearer("WORK")}})
     guesses = {"mcpServers": {"right": _bearer("WORK"), "wrong": _bearer("NOPE")}}
     assert sorted(_import(guesses, no_credential = True).skipped) == ["right", "wrong"]
+    assert sorted(_import(guesses, via_api_key = True).skipped) == ["right", "wrong"]
 
     fresh = {
         "mcpServers": {
@@ -485,3 +493,53 @@ def test_import_route_gates_stdio_when_disabled(tmp_path, monkeypatch):
     assert {c.display_name for c in res.created} == {"remote"}
     assert any("fs" in err for err in res.errors)
     assert len(mcp_servers_db.list_servers()) == 1
+
+
+@pytest.mark.parametrize(
+    "resource", ["relative", "#empty", "https://host/#frag", "https://u@host", 1]
+)
+def test_invalid_oauth_resource_is_reported_per_entry(resource):
+    entries, errors = parse_mcp_config(
+        {
+            "mcpServers": {
+                "bad": {"url": "https://service.test", "oauth": {"oauth_resource": resource}},
+                "good": {"url": "https://other.test"},
+            }
+        }
+    )
+    assert [entry.display_name for entry in entries] == ["good"]
+    assert errors == ["bad: invalid OAuth resource."]
+
+
+def test_codex_token_headers_take_precedence_over_oauth_settings():
+    from core.inference import mcp_local_configs
+
+    config = """
+    [mcp_servers.first]
+    url = "https://first.example/mcp"
+    scopes = ["ledger.read"]
+    http_headers = { " Authorization " = "Bearer example" }
+
+    [mcp_servers.second]
+    url = "https://second.example/mcp"
+    oauth_resource = "https://ledger.example"
+    env_http_headers = { "X-API-Key " = "LEDGER_TOKEN" }
+
+    [mcp_servers.good]
+    url = "https://good.example/mcp"
+    scopes = ["ledger.read"]
+    http_headers = { "X-Team" = "north" }
+    """
+    warnings = []
+    entries = {
+        info["name"]: entry
+        for info, entry in mcp_local_configs.discover(
+            {"LEDGER_TOKEN": "example"}, warnings, {"codex": config}
+        )
+    }
+    assert warnings == [] and set(entries) == {"first", "second", "good"}
+    for name in ("first", "second"):
+        assert not entries[name].use_oauth
+        assert entries[name].scopes is None and entries[name].oauth_resource is None
+    assert entries["good"].use_oauth and entries["good"].scopes == ["ledger.read"]
+    assert entries["good"].headers == {"X-Team": "north"}

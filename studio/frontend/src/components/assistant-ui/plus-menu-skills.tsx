@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   type SkillRecord,
@@ -10,13 +11,13 @@ import {
 } from "@/features/chat";
 import { noteRecentSkills, useRecentSkills } from "@/features/chat/api/recent-skills";
 import { useSkillsSwitchStore } from "@/features/chat/stores/skills-switch-store";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { Scroll01Icon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type RefObject, useEffect, useMemo, useState } from "react";
 import { PlusItemText } from "./plus-menu-parts";
 import {
-  mentionableSkills,
   rankMentionSkills,
   skillMentionText,
 } from "./skill-mention-token";
@@ -43,9 +44,9 @@ export function usePlusSkillMatches(
   }, [searching, loading]);
   const recent = useRecentSkills();
   const matches = useMemo(() => {
-    if (query) return enabled ? rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS) : [];
-    if (!browse) return [];
     const usable = skills.filter((skill) => skill.valid && !skill.shadowed && skill.user_invocable !== false);
+    if (query) return enabled ? rankMentionSkills(usable, query, MAX_SKILL_ROWS) : [];
+    if (!browse) return [];
     const rank = (skill: SkillRecord) => {
       const at = recent.indexOf(skill.name);
       return at >= 0 ? at : recent.length + (skill.enabled ? 0 : 1);
@@ -101,4 +102,15 @@ export function PlusSkillRows({
       />
     </DropdownMenuItem>
   ));
+}
+
+/** Closes the Skills section, so an empty catalog still shows where to add one. */
+export function PlusAddSkillRow({ onAdd }: { onAdd: () => void }) {
+  const t = useT();
+  return (
+    <DropdownMenuItem data-plus-add-skill="" onSelect={onAdd}>
+      <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
+      <PlusItemText label={t("chatComposer.addSkill")} />
+    </DropdownMenuItem>
+  );
 }

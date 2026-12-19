@@ -126,16 +126,25 @@ function GlassThemeSub() {
   );
 }
 
-export function ColorThemeSelect() {
+function usePaletteNameOf(): (id: ColorThemeId) => string {
   const t = useT();
-  const { resolved } = useTheme();
-  const { palette, setPalette } = usePalette();
-
-  const nameOf = (id: ColorThemeId) =>
+  return (id) =>
     COLOR_THEMES[id].name ??
     t(
       `settings.appearance.palette.${id as (typeof UNSLOTH_THEME_IDS)[number]}`,
     );
+}
+
+export function usePaletteName(): string {
+  const nameOf = usePaletteNameOf();
+  return nameOf(usePalette().palette);
+}
+
+export function ColorThemeSelect() {
+  const t = useT();
+  const { resolved } = useTheme();
+  const { palette, setPalette } = usePalette();
+  const nameOf = usePaletteNameOf();
 
   const holidayPhase = useCalendarHolidayPhase();
   const renderItem = (id: ColorThemeId) => (
@@ -148,7 +157,15 @@ export function ColorThemeSelect() {
       aria-checked={palette === id}
       role="menuitemradio"
     >
-      <ThemeChip colors={COLOR_THEMES[id][resolved]} />
+      {isHolidayThemeId(id) ? (
+        <span
+          aria-hidden="true"
+          data-swatch={id}
+          className="holiday-preview relative block size-6 shrink-0 overflow-hidden rounded-full"
+        />
+      ) : (
+        <ThemeChip colors={COLOR_THEMES[id][resolved]} />
+      )}
       <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
       {palette === id ? (
         <HugeiconsIcon icon={Tick02Icon} className="size-4 text-foreground" />

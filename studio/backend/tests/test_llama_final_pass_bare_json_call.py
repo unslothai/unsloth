@@ -107,6 +107,33 @@ def test_final_pass_answers_are_unchanged(monkeypatch, text):
     assert len(payloads) == 2, "a real answer must not be re-asked"
 
 
+def test_bare_json_name_offsets(monkeypatch):
+    from core.inference import tool_call_parser as parser
+
+    probe = (
+        '{"title":"日本語","function":"web_search","name":"data","n":-1.25e3,'
+        '"nested":[{"name":"ignored"}],"name":null,"bad":oops,"tail":"open'
+    )
+    decode = json.JSONDecoder.raw_decode
+    seen = []
+
+    def record(
+        self,
+        text,
+        idx = 0,
+    ):
+        seen.append((text is probe, idx))
+        return decode(self, text, idx)
+
+    monkeypatch.setattr(json.JSONDecoder, "raw_decode", record)
+    for enabled in (False, True):
+        monkeypatch.setattr(parser, "_JSON_NAME_OFFSETS", enabled)
+        seen.clear()
+        assert parser._top_level_bare_json_name(probe) == "web_search"
+        assert len(seen) == 15
+        assert all(same == enabled and (idx > 0) == enabled for same, idx in seen)
+
+
 def test_final_pass_keeps_blocked_execution_call_visible(monkeypatch):
     text = '{"name": "python", "parameters": {"code": "print(1)"}}'
     shown = _final_pass(monkeypatch, text, tools = [_web_search_tool(), _python_tool()])

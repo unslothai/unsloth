@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4 renders JSON-string tool arguments in its trained call syntax (#18847)."""
+"""Render JSON-string tool arguments like dicts in Gemma 4 (#18847), Llama 3.x and Qwen 2.5."""
 
 import ast
 import copy
 import importlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 
@@ -33,16 +34,14 @@ def _load_import_fixes():
     return module
 
 
-def _gemma4_templates():
+def _template(name):
     path = REPO / "unsloth" / "chat_templates.py"
-    namespace = {}
     for node in ast.parse(path.read_text(encoding = "utf-8")).body:
         if isinstance(node, ast.Assign) and any(
-            getattr(t, "id", None) in ("gemma4_template", "gemma4_thinking_template")
-            for t in node.targets
+            getattr(t, "id", None) == name for t in node.targets
         ):
-            exec(compile(ast.Module([node], []), str(path), "exec"), namespace)
-    return {k: namespace[k] for k in ("gemma4_template", "gemma4_thinking_template")}
+            return ast.literal_eval(node.value)
+    raise AssertionError(name)
 
 
 @pytest.fixture
@@ -93,14 +92,14 @@ def _render(template, arguments):
 
 @pytest.mark.parametrize("name", ["gemma4_template", "gemma4_thinking_template"])
 def test_json_string_arguments_render_like_a_dict(fixed, name):
-    template = _gemma4_templates()[name]
+    template = _template(name)
     string_render = _render(template, '{"days": 3, "city": "Paris"}')
     assert string_render == _render(template, {"city": "Paris", "days": 3})
     assert TRAINED_CALL in string_render
 
 
 def test_batched_render_and_input_untouched(fixed):
-    template = _gemma4_templates()["gemma4_template"]
+    template = _template("gemma4_template")
     conversation = _messages('{"city": "Paris", "days": 3}')
     before = copy.deepcopy(conversation)
     rendered = _tokenizer(template).apply_chat_template(
@@ -111,13 +110,39 @@ def test_batched_render_and_input_untouched(fixed):
 
 
 @pytest.mark.parametrize(
+    "name, field", [("llama31_template", "parameters"), ("qwen25_template", "arguments")]
+)
+def test_tool_call_renders_a_json_object(fixed, name, field):
+    arguments = {"city": "Paris", "options": {"days": 3, "alerts": True, "units": None}}
+    tools = [
+        {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}}
+    ]
+    batch = [_messages(json.dumps(arguments)), _messages(arguments)]
+    before = copy.deepcopy(batch)
+    string_render, dict_render = _tokenizer(_template(name)).apply_chat_template(
+        batch, tools = tools, tokenize = False
+    )
+    start = string_render.rindex('{"name": "get_weather", "')
+    call, _ = json.JSONDecoder().raw_decode(string_render, start)
+    assert call[field] == arguments
+    assert string_render == dict_render
+    assert batch == before
+
+
+def test_qwen3_preserves_argument_string_formatting(fixed):
+    arguments = '{"city":"Paris"}'
+    assert arguments in _render(_template("qwen3_instruct_template"), arguments)
+
+
+@pytest.mark.parametrize("name", ["gemma4_template", "llama31_template", "qwen25_template"])
+@pytest.mark.parametrize(
     "arguments", ["not-json", "[1, 2]", '{"city": ', "[" * 100000 + "]" * 100000]
 )
-def test_non_object_strings_render_as_before(fixed, arguments):
-    template = _gemma4_templates()["gemma4_template"]
+def test_non_object_strings_render_as_before(fixed, arguments, name):
+    template = _template(name)
     patched = _render(template, arguments)
-    for name in _MODULES:
-        module = importlib.import_module(name)
+    for module_name in _MODULES:
+        module = importlib.import_module(module_name)
         module.render_jinja_template = module.render_jinja_template.__wrapped__
     assert patched == _render(template, arguments)
 
@@ -128,6 +153,15 @@ def test_other_templates_are_not_touched(fixed):
         "{{ c.function.arguments is string }}|{{ c.function.arguments }}{% endfor %}{% endfor %}"
     )
     assert _render(template, '{"city": "Paris"}') == 'True|{"city": "Paris"}'
+
+
+def test_tojson_alone_does_not_opt_in(fixed):
+    template = (
+        "{% set tool_call = messages[1].tool_calls[0].function %}"
+        "{{ tool_call.arguments | tojson }}"
+    )
+    arguments = '{"city":"Paris"}'
+    assert json.loads(_render(template, arguments)) == arguments
 
 
 def test_every_import_site_patched_once(fixed):
