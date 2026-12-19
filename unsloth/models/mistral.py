@@ -10,7 +10,6 @@
 # limitations under the License.
 
 from .loader_utils import DEFAULT_DEVICE_MAP
-from ._cache_kwarg import pop_cache_kwarg
 from .llama import *
 import os
 from ._utils import __version__, config_return_dict
@@ -46,6 +45,7 @@ from .llama import (
     lm_head_needs_forward,
     output_head_not_fusable,
     _cache_as_legacy_tuple,
+    _cached_decode_position_ids,
     _cached_prefill_defaults,
     _run_backbone,
     _scoring_output_hidden_states,
@@ -203,18 +203,22 @@ def MistralForCausalLM_fast_forward(
     num_logits_to_keep: Optional[int] = 0,
     logits_to_keep: Optional[int] = 0,
     *args,
+    cache = None,
     **kwargs,
 ) -> Union[Tuple, CausalLMOutputWithPast]:
     shift_labels = kwargs.pop("shift_labels", None)
-    # transformers 5.24 callers pass the cache as `cache`, which would otherwise ride along in kwargs.
-    if "cache" in kwargs:
-        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
+    # transformers 5.24 callers pass the cache as `cache`. It is a named parameter: generate rejects a
+    # caller's own cache (`generate(..., past_key_values = prompt_cache)`) the signature does not name.
+    if cache is not None:
+        past_key_values = cache
     # Training may resume without for_training() (trainer callback sampling): free kept graphs here.
     if _decode_graphs.HELD in self.__dict__ and self.training and torch.is_grad_enabled():
         _decode_graphs.release_if_training(self)
     past_key_values = _cache_as_legacy_tuple(past_key_values)
     if past_key_values is not None and len(past_key_values) == 0:
         past_key_values = None
+    if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
+        position_ids = _cached_decode_position_ids(past_key_values, input_ids, position_ids)
     if (
         past_key_values is not None
         and input_ids is not None

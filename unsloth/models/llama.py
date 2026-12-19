@@ -510,6 +510,17 @@ def _cached_prefill_defaults(
     return position_ids, attention_mask
 
 
+def _cached_decode_position_ids(past_key_values, input_ids, position_ids):
+    # A decode step called without position_ids (a manual cache loop, not generate) continues after
+    # the cache as transformers does; the decode path reads position_ids.max() otherwise.
+    if position_ids is None:
+        past_len = past_key_values[0][0].shape[-2]
+        position_ids = torch.full(
+            (input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device
+        )
+    return position_ids
+
+
 def _slice_position_ids(position_ids, seq_length):
     if position_ids is not None and 0 < seq_length < position_ids.shape[-1]:
         position_ids = position_ids[..., -seq_length:]
@@ -2362,13 +2373,15 @@ def CausalLM_fast_forward(fast_forward_inference):
         num_logits_to_keep: Optional[int] = 0,
         logits_to_keep: Optional[int] = 0,
         *args,
+        cache = None,
         **kwargs,
     ) -> Union[Tuple, CausalLMOutputWithPast]:
         # Not a named parameter: HF's find_labels would make it a required eval label.
         shift_labels = kwargs.pop("shift_labels", None)
-        # transformers 5.24 callers pass the cache as `cache`, which would otherwise ride along in kwargs.
-        if "cache" in kwargs:
-            past_key_values = pop_cache_kwarg(kwargs, past_key_values)
+        # transformers 5.24 callers pass the cache as `cache`. It is a named parameter: generate rejects a
+        # caller's own cache (`generate(..., past_key_values = prompt_cache)`) the signature does not name.
+        if cache is not None:
+            past_key_values = cache
         # Training may resume without for_training() (trainer callback sampling): free kept graphs here.
         if _decode_graphs.HELD in self.__dict__ and self.training and torch.is_grad_enabled():
             _decode_graphs.release_if_training(self)
@@ -2376,6 +2389,10 @@ def CausalLM_fast_forward(fast_forward_inference):
         if past_key_values is not None and len(past_key_values) == 0:
             past_key_values = None
         if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
+            position_ids = _cached_decode_position_ids(past_key_values, input_ids, position_ids)
+            # As the prefill branch below: without it a step called without return_dict returns a tuple.
+            if return_dict is None:
+                return_dict = config_return_dict(self.config)
             if labels is None and shift_labels is None and _decode_graphs.enabled():
                 graphed = _decode_graphs.decode_step(
                     self, fast_forward_inference, _decode_logits, _decode_step_mask, input_ids,
