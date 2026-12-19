@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[1]
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+from core.inference import mcp_client, mcp_connectors
+from core.inference.mcp_client import call_tool_sync
+from core.inference.mcp_connectors import get_connector
+
+DRIVE = get_connector("google-drive").url
+TOKEN = "t" * 300
+OAUTH = {"oauth_session": "s1", "oauth_scopes": "drive.readonly"}
+
+
+def _page(ids, token = None):
+    data = {"files": [{"id": i, "name": f"file {i}"} for i in ids]}
+    if token:
+        data["nextPageToken"] = token
+    return SimpleNamespace(
+        content = [SimpleNamespace(type = "text", text = json.dumps(data))],
+        is_error = False,
+        structured_content = data,
+    )
+
+
+@pytest.fixture
+def drive(monkeypatch):
+    calls, pages = [], []
+
+    @contextlib.asynccontextmanager
+    async def client(*args, **kwargs):
+        yield object()
+
+    async def call(_client, name, args, _check):
+        calls.append(dict(args))
+        return pages.pop(0)
+
+    async def granted(*args):
+        return None
+
+    monkeypatch.setattr(mcp_client, "_client", client)
+    monkeypatch.setattr(mcp_client, "_call_tool_with_param_headers", call)
+    monkeypatch.setattr(mcp_client, "_check_tool_grant", granted)
+    monkeypatch.setattr(mcp_connectors, "_account", lambda: "acct")
+    monkeypatch.setattr(
+        mcp_connectors, "_drive_pages", type(mcp_connectors._drive_pages)(maxlen = 128)
+    )
+
+    def run(args, scope = "chat-1"):
+        return call_tool_sync(
+            DRIVE, None, "search_files", args, use_oauth = True, scope = scope, **OAUTH
+        )
+
+    return SimpleNamespace(calls = calls, pages = pages, run = run)
+
+
+def _body(text):
+    return json.loads(text.partition("\n")[2])
+
+
+def test_next_page_token_comes_before_file_metadata():
+    page = _page(["a", "b"], token = TOKEN)
+    out = mcp_connectors.describe_search_page(
+        DRIVE, "search_files", page.structured_content, page.content[0].text
+    )
+    head, _, body = out.partition("\n")
+    assert head.startswith("Google Drive returned 2 files on this page.")
+    assert next(iter(json.loads(body))) == "nextPageToken"
+    assert body.index(TOKEN) < body.index('"files"')
+
+
+def test_short_reference_resolves_only_in_its_own_scope(drive):
+    drive.pages.append(_page(["a", "b"], token = TOKEN))
+    ref = _body(drive.run({"query": "q", "pageSize": 2}))["nextPageToken"]
+    assert ref.startswith("studio-page-") and len(ref) < 40
+
+    drive.pages.append(_page(["c", "d"]))
+    assert [
+        f["id"] for f in _body(drive.run({"query": "q", "pageSize": 2, "pageToken": ref}))["files"]
+    ] == ["c", "d"]
+    assert drive.calls[-1]["pageToken"] == TOKEN
+
+    for scope, args in (("chat-2", {"query": "q"}), ("chat-1", {"query": "other"})):
+        out = drive.run({**args, "pageSize": 2, "pageToken": ref}, scope = scope)
+        assert out.startswith("Error: This Drive page token is unavailable")
+    assert len(drive.calls) == 2
+
+
+def test_overlapping_relevance_page_is_refilled_once(drive):
+    drive.pages.append(_page(["a", "b"], token = TOKEN))
+    ref = _body(drive.run({"query": "q", "pageSize": 2}))["nextPageToken"]
+
+    drive.pages += [_page(["b", "c"], token = TOKEN + "2"), _page(["b", "c", "d"], token = TOKEN + "3")]
+    out = drive.run({"query": "q", "pageSize": 2, "pageToken": ref})
+    assert [f["id"] for f in _body(out)["files"]] == ["c", "d"]
+    assert [c["pageSize"] for c in drive.calls[1:]] == [2, 3]
+    assert drive.calls[2]["pageToken"] == TOKEN
+
+
+def test_original_google_token_still_passes_through(drive):
+    drive.pages.append(_page(["x"]))
+    drive.run({"query": "q", "pageToken": TOKEN})
+    assert drive.calls[-1]["pageToken"] == TOKEN
+
+
+def test_placeholder_token_in_same_batch_uses_previous_page(monkeypatch):
+    from core.inference import tool_loop_controller as tlc
+    from storage import mcp_servers_db
+
+    name = "mcp__drv__search_files"
+    spec = {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    monkeypatch.setattr(
+        mcp_servers_db, "get_server_for_tool", lambda key: {"connector_id": "google-drive"}
+    )
+    page = _page(["a", "b"], token = "studio-page-abcdef1234")
+    first_result = mcp_connectors.describe_search_page(
+        DRIVE, "search_files", page.structured_content, page.content[0].text
+    )
+
+    def call(i, args):
+        return {"id": f"c{i}", "function": {"name": name, "arguments": json.dumps(args)}}
+
+    controller = tlc.ToolLoopController(tools = [spec])
+    controller.begin_batch()
+    first = controller.prepare_call(call(1, {"query": "q"}))
+    controller.record_result(first, first_result)
+    second = controller.prepare_call(call(2, {"query": "q", "pageToken": "NEXT_PAGE_TOKEN"}))
+    assert second.arguments["pageToken"] == "studio-page-abcdef1234"
+
+    controller.begin_batch()
+    third = controller.prepare_call(call(3, {"query": "q", "pageToken": "next_page_token"}))
+    assert third.arguments["pageToken"] == "next_page_token"
