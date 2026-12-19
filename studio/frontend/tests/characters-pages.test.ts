@@ -190,3 +190,10 @@ test("a sort chosen in Settings reaches the mounted library", () => {
   assert.deepEqual(seen, ["name"]);
   assert.match(read("features/characters/components/characters-library.tsx"), /useEffect\(\(\) => subscribeSort\(setSort\), \[\]\);/);
 });
+
+test("lorebook entries are plain rows with a line between them and none under an open title", () => {
+  const editor = read("features/characters/components/editor/lorebook-editor.tsx");
+  assert.match(editor, /<ul className="flex flex-col divide-y divide-border\/60" data-testid="lorebook-entries">/);
+  assert.match(editor, /<li>\s*<div className="flex items-center gap-3 py-3">/);
+  assert.doesNotMatch(editor, /rounded-2xl bg-muted\/55|border-t border-border\/60 px-3\.5/);
+});
