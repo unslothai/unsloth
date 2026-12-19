@@ -505,6 +505,10 @@ def test_unparseable_validator_omits_levels_it_never_names():
     backend = _gguf_backend(tpl)
     assert not backend._request_reasoning_kwargs(None, "none", None)
     assert backend._request_reasoning_kwargs(None, "high", None) == {"reasoning_effort": "high"}
+    for enable_thinking in (None, True, False):
+        assert backend._request_reasoning_kwargs(enable_thinking, "minimal", None) == {
+            "reasoning_effort": "low"
+        }
 
     class _Tokenizer:
         chat_template = tpl

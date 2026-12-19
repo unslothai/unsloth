@@ -4122,9 +4122,10 @@ def _set_variable_members(chat_template: str, name: str, before: int) -> Optiona
     return _literal_members(found.group(1) if found.group(1) is not None else found.group(2), False)
 
 
+@functools.lru_cache(maxsize = 16)
 def _reasoning_effort_guard(chat_template: str):
     """("allow", levels) for a parsed raising allowlist, ("deny", levels) for a raising denylist,
-    ("unknown", []) for a raising membership guard whose set cannot be read, else (None, [])."""
+    ("unknown", ()) for a raising membership guard whose set cannot be read, else (None, ())."""
     scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
     unknown = False
     for guard in _REASONING_EFFORT_GUARD_RE.finditer(chat_template):
@@ -4147,18 +4148,18 @@ def _reasoning_effort_guard(chat_template: str):
         levels = [level for level in scale if members is not None and level in members]
         if not allows:
             if levels:
-                return "deny", levels
+                return "deny", tuple(levels)
             unknown = True
         elif levels:
-            return "allow", levels
+            return "allow", tuple(levels)
         else:
             unknown = True
-    return ("unknown", []) if unknown else (None, [])
+    return ("unknown", ()) if unknown else (None, ())
 
 
 def _reasoning_effort_allowlist(chat_template: str) -> list:
     kind, levels = _reasoning_effort_guard(chat_template)
-    return levels if kind == "allow" else []
+    return list(levels) if kind == "allow" else []
 
 
 def _template_off_alias(chat_template: Optional[str]) -> Optional[str]:
@@ -16356,7 +16357,10 @@ class LlamaCppBackend:
             elif self._reasoning_style == "reasoning_effort":
                 _levels = getattr(self, "_reasoning_effort_levels", None) or ()
                 _template = _rendered_chat_template(self)
-                reasoning_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
+                fitted_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
+                if fitted_effort is None and reasoning_effort == "minimal":
+                    fitted_effort = _fit_reasoning_effort_to_template(_template, "low")
+                reasoning_effort = fitted_effort
                 basic = ("none", "low", "medium", "high")
                 if reasoning_effort in (*basic, *_levels, *_TEMPLATE_OFF_EFFORT_ALIASES):
                     kwargs["reasoning_effort"] = reasoning_effort
