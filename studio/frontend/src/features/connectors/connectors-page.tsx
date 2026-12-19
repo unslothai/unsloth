@@ -48,6 +48,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { UNSLOTH_STUDIO_TOOLS_MCP_URL, normalizeMcpUrl } from "@/features/chat/mcp-server-url";
 import {
   type ConnectorAuthState,
   type ConnectorEntry,
@@ -603,6 +604,24 @@ export function ConnectorsPage() {
     setServers((current) => current.map((row) => (row.id === server.id ? server : row)));
   }
 
+  const unslothUrl = normalizeMcpUrl(UNSLOTH_STUDIO_TOOLS_MCP_URL);
+  const unslothServer = servers.find((server) => normalizeMcpUrl(server.url) === unslothUrl);
+
+  async function addUnsloth() {
+    try {
+      const server = unslothServer
+        ? await updateMcpServer(unslothServer.id, { isEnabled: true })
+        : await createMcpServer({ displayName: "Unsloth", url: UNSLOTH_STUDIO_TOOLS_MCP_URL, isEnabled: true });
+      if (!mounted.current) return;
+      if (unslothServer) applyServer(server);
+      else addServer(server);
+      broadcastMcpServerChange();
+      toast.success("Unsloth (this app) is on for chat");
+    } catch (error) {
+      toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
+    }
+  }
+
   function addServer(server: McpServerConfig) {
     setServers((current) => current.some((row) => row.id === server.id) ? current : [...current, server]);
   }
@@ -1129,6 +1148,7 @@ export function ConnectorsPage() {
           hasSavedResults={matches.length > 0 || found.length > 0}
           onPick={(entry) => pickEntry(entry)}
           onGoogle={() => navigate({ kind: "google" })}
+          onAddUnsloth={unslothServer?.is_enabled ? null : () => void addUnsloth()}
         />
       )}
       {deleteDialog}

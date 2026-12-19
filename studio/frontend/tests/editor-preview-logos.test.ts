@@ -56,5 +56,18 @@ test("Connected apps lists Unsloth itself, with what it can do", () => {
   const mcp = readSrc("features/chat/mcp-composer-button.tsx");
   assert.match(mcp, /const UNSLOTH_APP_DESCRIPTION = "Ask it to load models, make images, train and export";/);
   assert.match(mcp, /renderPresetRow\(unsloth, \{ key: "apps-unsloth-studio", description: UNSLOTH_APP_DESCRIPTION \}\)/);
-  assert.match(mcp, /const rows = \[\.\.\.\(unslothRow \? \[unslothRow\] : \[\]\), \.\.\.renderAppRows\(query\)\];/);
+  assert.match(mcp, /\.indexOf\("gmail"\);\s*items\.splice\(gmail \+ 1, 0, unslothRow\);/);
+});
+
+test("the Connected apps page offers Unsloth in Popular, under Gmail, until it is on", () => {
+  const gallery = readSrc("features/connectors/connector-gallery.tsx");
+  assert.match(gallery, /tiles\.splice\(tiles\.findIndex\(\(tile\) => tile\.id === "gmail"\) \+ 1, 0, \.\.\.unsloth\)/);
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.match(page, /onAddUnsloth=\{unslothServer\?\.is_enabled \? null : \(\) => void addUnsloth\(\)\}/);
+  assert.match(page, /createMcpServer\(\{ displayName: "Unsloth", url: UNSLOTH_STUDIO_TOOLS_MCP_URL, isEnabled: true \}\)/);
+});
+
+test("the Unsloth tools gear stays neutral on an enabled row", () => {
+  assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /aria-label=\{t\("settings\.mcp\.tools\.title"\)\}\s*data-plain-action=""/);
+  assert.match(readSrc("index.css"), /\[data-plain-action\]\[data-plain-action\]\[data-plain-action\] svg \{\s*color: var\(--muted-foreground\) !important;/);
 });
