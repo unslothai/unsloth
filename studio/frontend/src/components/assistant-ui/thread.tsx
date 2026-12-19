@@ -5817,7 +5817,13 @@ const Composer: FC<{
     setPendingSend(false);
     dismissWaitToast();
     // Quotes become an attachment first; that resubmit takes handleSubmit's queue and send paths.
-    if (!overlay && !isResearchActive && stageQuotesRef.current("default")) {
+    if (
+      !overlay &&
+      !isResearchActive &&
+      stageQuotesRef.current(
+        followUpSubmitIntent(useChatPreferencesStore.getState().followUpBehavior, behavior),
+      )
+    ) {
       return;
     }
     if (text.trim().length > 0 || attachments.length > 0) {

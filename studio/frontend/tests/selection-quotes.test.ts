@@ -90,7 +90,11 @@ test("parked sends stage quotes; focus leaving the comment form saves it", () =>
   const release = source.indexOf(
     "// Fire the parked send once all waits clear",
   );
-  const staged = source.indexOf('stageQuotesRef.current("default")', release);
+  // With the parked send's own follow-up behavior, not the current default.
+  const staged = source.indexOf(
+    "stageQuotesRef.current(\n        followUpSubmitIntent(useChatPreferencesStore.getState().followUpBehavior, behavior),",
+    release,
+  );
   assert.ok(staged > release);
   assert.ok(staged < source.indexOf("sendReservedComposer();", release));
   assert.match(
