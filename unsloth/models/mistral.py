@@ -215,6 +215,15 @@ def MistralForCausalLM_fast_forward(
     past_key_values = _cache_as_legacy_tuple(past_key_values)
     if past_key_values is not None and len(past_key_values) == 0:
         past_key_values = None
+    if input_ids is not None and inputs_embeds is not None:
+        raise ValueError(
+            "Unsloth: You cannot specify both decoder_input_ids and "
+            "decoder_inputs_embeds at the same time"
+        )
+    if input_ids is None and inputs_embeds is None:
+        raise ValueError(
+            "Unsloth: You have to specify either decoder_input_ids or decoder_inputs_embeds"
+        )
     if (
         past_key_values is not None
         and input_ids is not None
@@ -238,13 +247,16 @@ def MistralForCausalLM_fast_forward(
                 loss = None, logits = graphed[0], past_key_values = graphed[1],
                 hidden_states = [], attentions = [],
             )  # fmt: skip
+    ref = input_ids if input_ids is not None else inputs_embeds
     # PrefixGrouper brings its own mask; a synthesized one would force a fallback.
     if (
-        causal_mask is None
+        ref is not None
+        and causal_mask is None
         and past_key_values is None
         and kwargs.get("prefix_seg_info", None) is None
     ):
-        bsz, q_len = input_ids.shape
+        bsz, q_len = ref.shape[:2]
+        device = ref.device
         sliding_window = getattr(self.config, "sliding_window", None)
 
         if HAS_XFORMERS:
@@ -273,12 +285,12 @@ def MistralForCausalLM_fast_forward(
                 or q_len <= sliding_window
             ):
                 causal_mask_values = torch.triu(
-                    torch.full((q_len, q_len), -torch.inf, device = input_ids.device),
+                    torch.full((q_len, q_len), -torch.inf, device = device),
                     diagonal = 1,
                 )
             else:
-                q_indices = torch.arange(q_len, device = input_ids.device).view(-1, 1)
-                k_indices = torch.arange(q_len, device = input_ids.device).view(1, -1)
+                q_indices = torch.arange(q_len, device = device).view(-1, 1)
+                k_indices = torch.arange(q_len, device = device).view(1, -1)
 
                 causal_bool_mask = k_indices <= q_indices
                 window_bool_mask = (q_indices - k_indices) < sliding_window
