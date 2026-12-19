@@ -103,6 +103,10 @@ def _last_line(text: str) -> Optional[str]:
 
 
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+_SCIENTIFIC_NOTATION = _re.compile(
+    r"(?<![\w.,/^+-])(?P<mantissa>[+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:\\times|×)\s*10\s*\^\s*"
+    r"(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
+)
 # A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
 # A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
@@ -185,6 +189,13 @@ def parse_number(value: Any) -> Optional[float]:
         pass
     if last is None:
         return None
+    if "\\times" in text or "×" in text:
+        number_end = last.start() + len(last.group().rstrip(","))
+        for match in _SCIENTIFIC_NOTATION.finditer(text):
+            exponent = "braced" if match["braced"] is not None else "bare"
+            if match.end(exponent) == number_end:
+                number = float(f"{match['mantissa']}e{match[exponent]}")
+                return number if math.isfinite(number) else None
     if "/" in text or "frac" in text:
         fraction = _trailing_fraction(text, last.end())
         if fraction is not False:

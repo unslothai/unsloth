@@ -150,6 +150,48 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+def test_numeric_match_reads_scientific_notation_in_openr1_answers():
+    # Scalar scientific-notation answers from open-r1/OpenR1-Math-220k, train split.
+    cases = [
+        (r"3.086 \times 10^{13}", "3.086e13", "13"),
+        (r"1.83 \times 10^{-37}", "1.83e-37", "-37"),
+        (r"4.5 \times 10^{23}", "4.5e23", "23"),
+        (r"3.00 \times 10^{4}", "30000", "4"),
+        (r"4.8\times10^{8}", "480000000", "8"),
+        (r"8\times10^{22}", "8e22", "22"),
+        (r"1.01\times10^{3}", "1010", "3"),
+        (r"8\times10^{5}", "800000", "5"),
+        (r"6\times10^{29}", "6e29", "29"),
+        (r"2.4\times10^{6}", "2400000", "6"),
+        (r"9.46\times10^{4}", "94600", "4"),
+        (r"11\times10^{-8}", "1.1e-7", "-8"),
+    ]
+    latex, correct, exponents = zip(*cases)
+    spec = {"type": "numeric_match", "tolerance": 0}
+    assert _score(spec, correct, latex) == [1] * len(cases)
+    assert _score(spec, exponents, latex) == [0] * len(cases)
+    assert _score({**spec, "extract": "last_number"}, latex, correct) == [1] * len(cases)
+
+
+def test_numeric_match_scientific_notation_keeps_last_number_and_float_limits():
+    spec = {"type": "numeric_match", "tolerance": 0}
+    completions = [
+        "Answer: −0.5 × 10^3,",
+        r"\boxed{.45 \times 10^{+4}}",
+        r"Earlier 2 \times 10^3, final answer 7",
+        "1.83e-37",
+        r"\boxed{2\times10^{2017}}",
+    ]
+    assert _score(spec, completions, ["-500", "4500", "7", "1.83e-37", "2017"]) == [
+        1,
+        1,
+        1,
+        1,
+        0,
+    ]
+    assert _grpo_module().parse_number(r"2\times10^{2017}") is None
+
+
 def test_numeric_match_preserves_math_minus():
     for mode in ("auto", "last_number"):
         spec = {"type": "numeric_match", "extract": mode}
