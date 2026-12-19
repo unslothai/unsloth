@@ -252,17 +252,199 @@ def _pipeline_complete(
     root: Any,
     *,
     without_transformer: bool = False,
+    root_text_encoder_files: Any = (),
 ) -> bool:
     """The loader's own completeness check, with the family's manifest (FLUX.3 and Anima ship a modular one)."""
     from core.inference.diffusion import _base_manifest_name, _fixed_component_folders
     from core.inference.diffusion_families import local_pipeline_components_are_complete
 
+    excluded = ("transformer",) if without_transformer else ()
+    # Pricing only: a pre-cast root encoder stands in for the text_encoder/ shards its download
+    # skips, and only when the request will actually load one: a candidate file of its resolved
+    # source must be cached, at the root or at its resolved copy. A dense request loads the
+    # folder shards instead.
+    fixed = _fixed_component_folders(fam)
+    if root_text_encoder_files and _root_text_encoder_bytes(fam, root, root_text_encoder_files):
+        if fixed is None:
+            # The standard-manifest branch skips an excluded component entirely, but the
+            # substituted encoder still loads its config from the folder: validate it here.
+            import json
+            from pathlib import Path
+
+            try:
+                payload = json.loads(
+                    (Path(root) / "text_encoder" / "config.json").read_text(encoding = "utf-8")
+                )
+            except (OSError, ValueError):
+                return False
+            if not isinstance(payload, dict):
+                return False
+        excluded += ("text_encoder",)
     return local_pipeline_components_are_complete(
         root,
         _base_manifest_name(fam),
-        excluded_components = ("transformer",) if without_transformer else (),
-        fixed_component_folders = _fixed_component_folders(fam),
+        excluded_components = excluded,
+        fixed_component_folders = fixed,
     )
+
+
+def _planned_root_text_encoder_files(
+    fam: Any,
+    request: Any,
+    gpu_ordinal: Any = None,
+    base: Any = None,
+) -> dict:
+    """Candidate filenames (lowercased) of the pre-cast root text encoder this request resolves
+    to, each mapped to the cached copy the loader reads (None when the source has no location
+    to check); empty when it loads dense.
+
+    The resolved source's own candidates, so an automatic int8 pick (which drops the fp8
+    fallbacks) prices only the int8 file, never an fp8 checkpoint the loader will not read."""
+    from core.inference.diffusion_device import resolve_diffusion_device_target
+    from core.inference.diffusion_precision import resolve_te_quant_request
+    from core.inference.diffusion_te_prequant import (
+        TE_PREQUANT_SCHEMES,
+        _cache_only_scope,
+        te_candidate_filenames,
+        te_prequant_sources_for_base,
+    )
+
+    try:
+        planned, _auto = resolve_te_quant_request(
+            getattr(request, "text_encoder_quant", None),
+            getattr(fam, "te_quant_auto", None),
+        )
+        if planned not in TE_PREQUANT_SCHEMES:
+            return {}
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+        with _cache_only_scope(True):
+            sources = te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
+        source = sources.get("text_encoder") if isinstance(sources, dict) else None
+        if source is None:
+            return {}
+        names = te_candidate_filenames(source)
+        if not names and getattr(source, "kind", None) == "path":
+            names = (str(getattr(source, "location", "")).rsplit("/", 1)[-1],)
+        kind = getattr(source, "kind", None)
+        location = getattr(source, "location", None)
+        if kind == "path":
+            import os
+            from pathlib import Path
+
+            path = Path(os.path.expanduser(str(location or "")))
+            if not location or not path.is_file():
+                return {}
+            return {str(name).lower(): str(path) for name in names if name}
+        if kind == "repo":
+            from core.inference.diffusion_prequant import _first_mirrored
+            from core.inference.diffusion_te_prequant import (
+                te_candidate_is_readable,
+                te_prequant_mirror_path,
+            )
+
+            found = {}
+            for name in names:
+                if not name or not te_candidate_is_readable(name):
+                    continue
+                hit = (
+                    te_prequant_mirror_path(location, name)
+                    or _first_mirrored(location, [name], te_candidate_is_readable)
+                    or _cached_pick(str(location), name)
+                )
+                if hit is not None:
+                    found[str(name).lower()] = str(hit)
+            return found
+        return {str(name).lower(): None for name in names if name}
+    except Exception as exc:  # noqa: BLE001 - an unresolvable request stays unpriced on dense side
+        logger.warning("gpu_residency: could not resolve root text encoder files: %s", exc)
+        return {}
+
+
+def _root_text_encoder_bytes(
+    fam: Any,
+    root: Any,
+    candidates: Any = None,
+) -> int:
+    """Size of the largest pre-cast text encoder checkpoint at the root of ``root`` (FP8 repos ship
+    <Model>-text_encoder-<SCHEME> beside text_encoder/), 0 when none is cached. With ``candidates``,
+    only those resolved-source filenames count, sized at the resolved copy when one is known."""
+    from pathlib import Path
+
+    if isinstance(candidates, dict):
+        resolved = [path for path in candidates.values() if path]
+        if resolved:
+            try:
+                return max(Path(path).stat().st_size for path in resolved)
+            except OSError:
+                return 0
+    if candidates is not None:
+        names = {str(name).lower() for name in candidates if name}
+    else:
+        from core.inference.diffusion_te_prequant import (
+            TE_INT8_CONVROT_FILES,
+            te_prequant_repo_stem,
+        )
+
+        names = {
+            (te_prequant_repo_stem(str(row[2]), "text_encoder", scheme) + ext).lower()
+            for row in getattr(fam, "te_prequant_repos", ()) or ()
+            if len(row) >= 3 and row[1] == "text_encoder"
+            for scheme in ("fp8", "int8")
+            for ext in (".safetensors", ".pt")
+        }
+        convrot = TE_INT8_CONVROT_FILES.get(getattr(fam, "name", None), {}).get("text_encoder")
+        if convrot:
+            names.add(str(convrot[1]).lower())
+    try:
+        return max(
+            (
+                f.stat().st_size
+                for f in Path(root).iterdir()
+                if f.name.lower() in names and f.is_file()
+            ),
+            default = 0,
+        )
+    except OSError:
+        return 0
+
+
+def _auto_te_may_keep_bf16(
+    fam: Any,
+    request: Any,
+    gpu_ordinal: Any = None,
+) -> bool:
+    """Whether an automatic encoder pick may keep the dense bf16 encoder on this card. The loader does that only on
+    discrete VRAM (te_bf16_auto_fits); an unanswerable probe reads as True."""
+    from core.inference.diffusion_precision import te_bf16_auto_wanted
+
+    if not te_bf16_auto_wanted(
+        getattr(request, "text_encoder_quant", None),
+        getattr(fam, "name", None),
+        getattr(fam, "te_quant_auto", None),
+        "pipeline",
+    ):
+        return False
+    try:
+        from core.inference.diffusion_device import (
+            diffusion_device_scope,
+            resolve_diffusion_device_target,
+        )
+        from core.inference.diffusion_memory import snapshot_device_memory
+
+        # The memory read follows the current CUDA device, so pin the selected card like the loader does.
+        with diffusion_device_scope(gpu_ordinal):
+            target = (
+                resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                if gpu_ordinal is not None
+                else resolve_diffusion_device_target()
+            )
+            return snapshot_device_memory(target).memory_kind == "discrete_vram"
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
@@ -378,12 +560,67 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         DB._union_over_cached_revs(prefer_ungated_mirror(repo), grab)
         # A partial download would be priced as the whole pipeline.
         prequant = 0
-        if not any(_pipeline_complete(fam, d) for d in dirs):
+        root_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
+        if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
             prequant = _prequant_transformer_bytes(fam, request, dirs)
             if prequant is None:
+                logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
+        te_root = max(
+            (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
+            default = 0,
+        )
+        if root_te_files:
+            if te_root:
+                from core.inference.diffusion_fp16_variant import shadowed_twins
+
+                shadowed = shadowed_twins(rel for rel in files if rel.startswith("text_encoder/"))
+                dense_te = sum(
+                    size
+                    for rel, size in files.items()
+                    if rel.startswith("text_encoder/") and rel not in shadowed
+                )
+                files = {
+                    rel: size
+                    for rel, size in files.items()
+                    if "/" in rel and not rel.startswith("text_encoder/")
+                }
+                encoder_bytes = te_root
+                try:
+                    from core.inference.diffusion_precision import resolve_te_quant_request
+
+                    _planned, _auto = resolve_te_quant_request(
+                        getattr(request, "text_encoder_quant", None),
+                        getattr(fam, "te_quant_auto", None),
+                    )
+                    dense_cached = _auto and any(
+                        _pipeline_complete(fam, d, without_transformer = True) for d in dirs
+                    )
+                    keep_bf16 = (
+                        _auto
+                        and not dense_cached
+                        and _auto_te_may_keep_bf16(fam, request, gpu_ordinal)
+                    )
+                except Exception as exc:  # noqa: BLE001 - conservative fallback on resolver error
+                    logger.warning(
+                        "gpu_residency: could not resolve text encoder quant for %s: %s", repo, exc
+                    )
+                    dense_cached, keep_bf16 = True, False
+                if dense_cached:
+                    encoder_bytes = max(te_root, dense_te)
+                elif keep_bf16:
+                    # The loader may fetch and keep the uncached bf16 encoder here; its size is unknown.
+                    logger.info(
+                        "gpu_residency: %s may load an uncached dense text encoder; unpriced", repo
+                    )
+                    return None
+                prequant += encoder_bytes
+        elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
+            logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
+            return None
+        files = {rel: size for rel, size in files.items() if "/" in rel}
         weights = (
             resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
         ) // mib
