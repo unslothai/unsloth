@@ -1544,6 +1544,9 @@
       "_INFERENCE_WRAPPER_OPENERS": {
         "kind": "assign"
       },
+      "_JSON_NAME_OFFSETS": {
+        "kind": "assign"
+      },
       "_KIMI_ARG_BEGIN": {
         "kind": "assign"
       },
