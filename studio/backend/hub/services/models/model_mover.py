@@ -278,7 +278,10 @@ def _stt_blocks_move(path: str) -> bool:
     for engine in stt_registry.STT_ENGINES:
         try:
             sidecar = stt_registry.sidecar_for(engine)
-            models = [getattr(sidecar, "loaded_model", None), getattr(sidecar, "loading_model", None)]
+            models = [
+                getattr(sidecar, "loaded_model", None),
+                getattr(sidecar, "loading_model", None),
+            ]
         except Exception:  # noqa: BLE001 -- one unavailable engine must not hide others
             continue
         for model in models:
@@ -455,7 +458,6 @@ async def move_local_model_response(
     if row.source != "hf_cache" and not leave_symlink:
         try:
             from utils.openai_auto_switch_settings import rekey_local_model_overrides
-
             await asyncio.to_thread(
                 rekey_local_model_overrides,
                 str(source_target),

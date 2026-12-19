@@ -138,9 +138,7 @@ def _rebased_symlink_target(
     raw_target = os.readlink(src_link)
     link_parent_real = Path(os.path.realpath(src_link.parent))
     joined = (
-        raw_target
-        if os.path.isabs(raw_target)
-        else os.path.join(str(link_parent_real), raw_target)
+        raw_target if os.path.isabs(raw_target) else os.path.join(str(link_parent_real), raw_target)
     )
     resolved = Path(os.path.realpath(joined))
     if resolved == src_real or resolved.is_relative_to(src_real):
