@@ -129,7 +129,6 @@ def _tool_calls(calls: Any) -> list[dict]:
 def _same_turn(left: dict, right: dict) -> bool:
     """Equal turns. Arrow types each column on its own, so 5 may be 5.0 or the keys reordered."""
     from core.inference.chat_template_helpers import _normalize_tool_call_arguments
-
     return _normalize_tool_call_arguments([left]) == _normalize_tool_call_arguments([right])
 
 
