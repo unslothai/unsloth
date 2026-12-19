@@ -870,6 +870,10 @@ export function SettingsDialog() {
             if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
               event.preventDefault();
             }
+            // That Escape closes the field's suggestion popup, not the dialog.
+            if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox" && input.getAttribute("aria-expanded") === "true") {
+              event.preventDefault();
+            }
           }}
           showCloseButton={false}
           // One focus move: each one restyles the page in WebKit.
