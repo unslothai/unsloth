@@ -4115,7 +4115,9 @@ _REASONING_EFFORT_ALLOW_FORMS = (
 _REASONING_EFFORT_DENY_FORM = re.compile(
     _REASONING_EFFORT_TYPE_CHECK + r"reasoning_effort\s+in\s+" + _REASONING_EFFORT_RHS
 )
-_SCOPE_TAG_RE = re.compile(r"\{%-?\s*(?:(end)?(?:if|for|macro|call|filter)|(else|elif))\b")
+_SCOPE_TAG_RE = re.compile(
+    r"\{%-?\s*(?:(end)?(?:if|for|macro|call|filter|with|block)|(else|elif))\b"
+)
 _QUOTED_STRING_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 _QUOTED_KEY_RE = re.compile(r"""(?:'([^']*)'|"([^"]*)")\s*:""")
 
@@ -4146,7 +4148,7 @@ def _set_variable_members(chat_template: str, name: str, before: int) -> Optiona
         pass
     if last is None:
         return None
-    # An assignment inside an if / loop / macro that closed before the guard, or in a sibling branch,
+    # An assignment inside an if / loop / macro / with that closed before the guard, or in a sibling branch,
     # may not be the value it sees.
     depth = 0
     for tag in _SCOPE_TAG_RE.finditer(chat_template, last.end(), before):

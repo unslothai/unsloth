@@ -639,6 +639,18 @@ def test_conditional_assignment_is_unreadable():
             "{%- endif %}"
         )
         assert _reasoning_effort_allowlist(sibling) == []
+    for opener, closer in (
+        ("{%- with %}", "{%- endwith %}"),
+        ("{%- block body %}", "{%- endblock %}"),
+    ):
+        scoped = (
+            "{%- set allowed = ['high'] %}"
+            + opener
+            + "{%- set allowed = ['low'] %}"
+            + closer
+            + "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}"
+        )
+        assert _reasoning_effort_allowlist(scoped) == []
     nested_else = (
         "{%- set allowed = ['low', 'high'] %}{%- if tools %}x{%- else %}y{%- endif %}"
         "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}"
