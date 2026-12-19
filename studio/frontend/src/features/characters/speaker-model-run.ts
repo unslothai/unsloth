@@ -189,10 +189,13 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
   let loadedModels = await readServing();
   let route = routeOn(loadedModels);
   // A card's preferred model is only a hint, never loaded.
-  if (route.kind === "load" && own && !chosen?.preferred && (await loadSpeakerModel(own, signal))) {
+  if (route.kind === "load" && own && !chosen?.preferred) {
+    // Before the load: a failed one may already have unloaded the chat's model.
     if (chatCheckpoint && !isExternalModelId(chatCheckpoint)) displaced = { checkpoint: chatCheckpoint, variant: chatVariant };
-    loadedModels = await readServing();
-    route = routeOn(loadedModels);
+    if (await loadSpeakerModel(own, signal)) {
+      loadedModels = await readServing();
+      route = routeOn(loadedModels);
+    }
   }
   const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
   if (route.kind === "chat") {

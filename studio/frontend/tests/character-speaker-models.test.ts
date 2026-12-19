@@ -300,6 +300,22 @@ test("a turn on the chat's model loads it back once a pinned model displaced it,
   await speakerModelRun(turnOf({ mira: null, otto: null }, "otto"), runtime, signal);
   assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
 
+  // A pinned load that fails after evicting the chat's model still restores it for the fallback.
+  serveStatus({}, onlyQwen);
+  loads.length = 0;
+  let attempts = 0;
+  onLoad = () => {
+    attempts += 1;
+    if (attempts === 1) {
+      serveStatus({}, { ...onlyQwen, serving: [], serving_checkpoints: [], serving_quants: [] });
+      throw new Error("out of memory");
+    }
+    serveStatus({}, onlyQwen);
+  };
+  const failed = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "mira"), runtime, signal);
+  assert.equal(failed.meta?.modelFallback, true);
+  assert.deepEqual(loads.map((load) => load.model_path), [GEMMA, QWEN]);
+
   // A plain chat turn restores it through the same call.
   await displace();
   await restoreDisplacedChatModel(QWEN, "Q4_K_M", signal);
