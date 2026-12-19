@@ -3799,6 +3799,17 @@ export const en = {
       pastedTextOffDescription: "Pasted text always stays in the message box.",
       title: "Chat",
       description: "Customize how chat behaves on this device.",
+      modelPickerSize: {
+        title: "Model picker size",
+        reset: "Reset",
+        auto: "Auto",
+        width: "Width",
+        widthDescription: "How wide the model picker opens. Auto follows the window.",
+        height: "Height",
+        heightDescription: "How tall the model list and Run settings open. Auto follows the window.",
+        scale: "Element size",
+        scaleDescription: "Text, icons and spacing inside the model picker.",
+      },
       modelSelection: {
         title: "Model selection",
         expandQuantizations: "Expand quantizations",

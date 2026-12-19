@@ -4065,6 +4065,17 @@ export const nl = {
         "Geplakte tekst blijft altijd in het berichtvak.",
       title: "Chat",
       description: "Pas aan hoe chat zich op dit apparaat gedraagt.",
+      modelPickerSize: {
+        title: "Grootte van modelkiezer",
+        reset: "Opnieuw instellen",
+        auto: "Automatisch",
+        width: "Breedte",
+        widthDescription: "Hoe breed de modelkiezer opent. Automatisch volgt het venster.",
+        height: "Hoogte",
+        heightDescription: "Hoe hoog de modellijst en de run-instellingen openen. Automatisch volgt het venster.",
+        scale: "Elementgrootte",
+        scaleDescription: "Tekst, pictogrammen en witruimte in de modelkiezer.",
+      },
       modelSelection: {
         title: "Modelselectie",
         expandQuantizations: "Kwantisaties uitvouwen",

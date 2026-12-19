@@ -3828,6 +3828,17 @@ export const de = {
         "Eingefügter Text bleibt unabhängig von seiner Länge im Nachrichtenfeld.",
       title: "Chat",
       description: "Passen Sie an, wie sich der Chat auf diesem Gerät verhält.",
+      modelPickerSize: {
+        title: "Größe der Modellauswahl",
+        reset: "Zurücksetzen",
+        auto: "Automatisch",
+        width: "Breite",
+        widthDescription: "Wie breit sich die Modellauswahl öffnet. Automatisch richtet sich nach dem Fenster.",
+        height: "Höhe",
+        heightDescription: "Wie hoch sich die Modellliste und die Ausführungseinstellungen öffnen. Automatisch richtet sich nach dem Fenster.",
+        scale: "Elementgröße",
+        scaleDescription: "Text, Symbole und Abstände in der Modellauswahl.",
+      },
       modelSelection: {
         title: "Einstellungen für die Modellauswahl",
         expandQuantizations: "Quantisierungen ausklappen",

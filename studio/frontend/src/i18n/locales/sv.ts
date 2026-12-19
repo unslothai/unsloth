@@ -3943,6 +3943,17 @@ export const sv = {
         "Inklistrad text stannar alltid i meddelanderutan.",
       title: "Chatt",
       description: "Anpassa hur chatten fungerar på den här enheten.",
+      modelPickerSize: {
+        title: "Storlek på modellväljaren",
+        reset: "Återställ",
+        auto: "Auto",
+        width: "Bredd",
+        widthDescription: "Hur bred modellväljaren öppnas. Auto följer fönstret.",
+        height: "Höjd",
+        heightDescription: "Hur hög modellistan och körinställningarna öppnas. Auto följer fönstret.",
+        scale: "Elementstorlek",
+        scaleDescription: "Text, ikoner och avstånd i modellväljaren.",
+      },
       modelSelection: {
         title: "Modellval",
         expandQuantizations: "Expandera kvantiseringar",

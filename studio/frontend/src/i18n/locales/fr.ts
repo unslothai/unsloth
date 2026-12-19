@@ -3825,6 +3825,17 @@ export const fr = {
         "Tout le texte collé reste dans le champ de message, quelle que soit sa longueur.",
       title: "Discussion",
       description: "Personnalisez le fonctionnement du chat sur cet appareil.",
+      modelPickerSize: {
+        title: "Taille du sélecteur de modèle",
+        reset: "Réinitialiser",
+        auto: "Auto",
+        width: "Largeur",
+        widthDescription: "Largeur du sélecteur de modèle à l'ouverture. Auto suit la fenêtre.",
+        height: "Hauteur",
+        heightDescription: "Hauteur de la liste des modèles et des paramètres d'exécution à l'ouverture. Auto suit la fenêtre.",
+        scale: "Taille des éléments",
+        scaleDescription: "Texte, icônes et espacement dans le sélecteur de modèle.",
+      },
       modelSelection: {
         title: "Paramètres de sélection du modèle",
         expandQuantizations: "Développer les quantifications",

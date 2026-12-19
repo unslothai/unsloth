@@ -4025,6 +4025,17 @@ export const id = {
         "Teks yang ditempel selalu tetap di kotak pesan.",
       title: "Chat",
       description: "Sesuaikan perilaku chat di perangkat ini.",
+      modelPickerSize: {
+        title: "Ukuran pemilih model",
+        reset: "Atur ulang",
+        auto: "Otomatis",
+        width: "Lebar",
+        widthDescription: "Seberapa lebar pemilih model terbuka. Otomatis mengikuti jendela.",
+        height: "Tinggi",
+        heightDescription: "Seberapa tinggi daftar model dan pengaturan jalankan terbuka. Otomatis mengikuti jendela.",
+        scale: "Ukuran elemen",
+        scaleDescription: "Teks, ikon, dan jarak di dalam pemilih model.",
+      },
       modelSelection: {
         title: "Pemilihan model",
         expandQuantizations: "Luaskan kuantisasi",

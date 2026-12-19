@@ -4023,6 +4023,17 @@ export const vi = {
       title: "Trò chuyện",
       description:
         "Tùy chỉnh cách hoạt động của tính năng trò chuyện trên thiết bị này.",
+      modelPickerSize: {
+        title: "Kích thước bộ chọn mô hình",
+        reset: "Đặt lại",
+        auto: "Tự động",
+        width: "Chiều rộng",
+        widthDescription: "Độ rộng khi mở bộ chọn mô hình. Tự động sẽ theo cửa sổ.",
+        height: "Chiều cao",
+        heightDescription: "Độ cao khi mở danh sách mô hình và cài đặt chạy. Tự động sẽ theo cửa sổ.",
+        scale: "Kích thước phần tử",
+        scaleDescription: "Chữ, biểu tượng và khoảng cách trong bộ chọn mô hình.",
+      },
       modelSelection: {
         title: "Chọn mô hình",
         expandQuantizations: "Mở rộng các mức lượng tử hóa",

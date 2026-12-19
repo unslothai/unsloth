@@ -1091,7 +1091,42 @@ test("the picker caps at 520px on a big screen but keeps its on-screen size zoom
   );
   assert.match(picker, /w-\(--composer-picker-w\)/);
   assert.match(picker, /"--picker-zoom-out": pickerZoomOutState/);
-  assert.match(picker, /pickerWidth\(window\.innerWidth, scale, zoomOut\)/);
+  assert.match(
+    picker,
+    /pickerWidth\(\s+window\.innerWidth,\s+\(scale \* pickerSize\.scale\) \/ 100,\s+zoomOut,\s+pickerSize\.width,\s+\)/,
+  );
+});
+
+test("a width set in Settings replaces the window-relative one, still inside the window", () => {
+  assert.equal(pickerWidth(2560, 1, 1, 900), 900);
+  assert.equal(pickerWidth(2560, 1, 2, 900), 1800);
+  assert.equal(pickerWidth(800, 1, 1, 900), 768);
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /"--composer-picker-w": `min\(calc\(\$\{pickerSize\.width\}px \* var\(--picker-zoom-out, 1\)\), calc\(100vw - 32px\)\)`/,
+  );
+  assert.match(
+    picker,
+    /"--composer-picker-min-h": `min\(calc\(\$\{pickerSize\.height\}px \* var\(--picker-zoom-out, 1\)\), var\(--picker-floor, calc\(100dvh - 16px\)\)\)`/,
+  );
+  // A set height wins over the Advanced settings step.
+  assert.match(picker, /configTarget &&\s+pickerSize\.height === null &&\s+"has-\[\[role=switch\]/);
+  // Element size rescales the interface scale's variables on the panel, not a CSS zoom, whose
+  // rect-vs-style mismatch breaks the stuck header and the list's height glide.
+  assert.match(
+    picker,
+    /"--ui-font-scale": `calc\(var\(--ui-font-size-scale, 0\.9375\) \* var\(--ui-interface-scale, 1\) \* \$\{pickerSize\.scale \/ 100\}\)`/,
+  );
+  assert.match(picker, /"--ui-space-scale": "calc\(var\(--ui-font-scale, 1\) \/ 0\.9375\)"/);
+  assert.doesNotMatch(picker, /zoom: pickerSize/);
+  const css = readSrc("index.css");
+  // The redeclared formulas must match the root ones, or 100% would not be a no-op.
+  assert.match(css, /--ui-font-scale: calc\(var\(--ui-font-size-scale, 0\.9375\) \* var\(--ui-interface-scale, 1\)\);/);
+  assert.match(css, /--ui-space-scale: calc\(var\(--ui-font-scale, 1\) \/ 0\.9375\);/);
+  assert.match(css, /--spacing: calc\(0\.25rem \* var\(--ui-space-scale, 1\)\);/);
 });
 
 test("the Connected tab lists every connection's models, favorites then newest first", () => {

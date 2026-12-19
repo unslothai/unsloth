@@ -49,6 +49,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { useNavigate } from "@tanstack/react-router";
+import { ModelPickerSizeSection } from "../components/model-picker-size-controls";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
@@ -996,6 +997,8 @@ export function ChatTab() {
           />
         </SettingsRow>
       </SettingsSection>
+
+      <ModelPickerSizeSection />
 
 
       <SettingsSection

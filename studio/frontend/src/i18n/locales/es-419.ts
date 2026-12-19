@@ -4072,6 +4072,17 @@ export const es419 = {
         "El texto pegado siempre se queda en el cuadro de mensaje.",
       title: "Chat",
       description: "Personaliza cómo funciona el chat en este dispositivo.",
+      modelPickerSize: {
+        title: "Tamaño del selector de modelos",
+        reset: "Restablecer",
+        auto: "Automático",
+        width: "Ancho",
+        widthDescription: "Qué tan ancho se abre el selector de modelos. Automático sigue a la ventana.",
+        height: "Alto",
+        heightDescription: "Qué tan alto se abren la lista de modelos y la configuración de ejecución. Automático sigue a la ventana.",
+        scale: "Tamaño de los elementos",
+        scaleDescription: "Texto, íconos y espaciado dentro del selector de modelos.",
+      },
       modelSelection: {
         title: "Selección del modelo",
         expandQuantizations: "Expandir las cuantizaciones",

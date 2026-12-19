@@ -4041,6 +4041,17 @@ export const cs = {
       pastedTextOffDescription: "Vložený text vždy zůstane v poli zprávy.",
       title: "Chat",
       description: "Přizpůsobte si chování chatu v tomto zařízení.",
+      modelPickerSize: {
+        title: "Velikost výběru modelu",
+        reset: "Obnovit",
+        auto: "Automaticky",
+        width: "Šířka",
+        widthDescription: "Jak široký se výběr modelu otevře. Automaticky se řídí oknem.",
+        height: "Výška",
+        heightDescription: "Jak vysoký se otevře seznam modelů a nastavení spuštění. Automaticky se řídí oknem.",
+        scale: "Velikost prvků",
+        scaleDescription: "Text, ikony a mezery uvnitř výběru modelu.",
+      },
       modelSelection: {
         title: "Výběr modelu",
         expandQuantizations: "Rozbalit kvantizace",

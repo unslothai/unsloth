@@ -174,6 +174,7 @@ import {
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
 import { useShortcutLabel } from "@/features/settings/hooks/use-shortcut";
+import { useModelPickerSizeStore } from "@/features/settings/stores/model-picker-size-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useGpuInfo, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
@@ -4102,6 +4103,7 @@ export function ComposerModelPicker({
   const [alignOffset, setAlignOffset] = useState(0);
   const [pickerZoomOutState, setPickerZoomOutState] = useState(1);
   const [pickerMinBase, setPickerMinBase] = useState(440);
+  const pickerSize = useModelPickerSizeStore((s) => s.size);
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const [dropOffset, setDropOffset] = useState(PICKER_GAP);
   const dropsDown = openSide === "bottom";
@@ -4187,7 +4189,12 @@ export function ComposerModelPicker({
         pickerAlignOffset(
           align,
           rect,
-          pickerWidth(window.innerWidth, scale, zoomOut),
+          pickerWidth(
+            window.innerWidth,
+            (scale * pickerSize.scale) / 100,
+            zoomOut,
+            pickerSize.width,
+          ),
           window.innerWidth,
         ),
       );
@@ -6289,6 +6296,18 @@ export function ComposerModelPicker({
           {
             "--picker-zoom-out": pickerZoomOutState,
             "--picker-min-base": `${pickerMinBase}px`,
+            // The interface scale's own variables, redeclared here so they resolve against this factor.
+            ...(pickerSize.scale !== 100 && {
+              "--ui-font-scale": `calc(var(--ui-font-size-scale, 0.9375) * var(--ui-interface-scale, 1) * ${pickerSize.scale / 100})`,
+              "--ui-space-scale": "calc(var(--ui-font-scale, 1) / 0.9375)",
+              "--spacing": "calc(0.25rem * var(--ui-space-scale, 1))",
+            }),
+            ...(pickerSize.width !== null && {
+              "--composer-picker-w": `min(calc(${pickerSize.width}px * var(--picker-zoom-out, 1)), calc(100vw - 32px))`,
+            }),
+            ...(pickerSize.height !== null && {
+              "--composer-picker-min-h": `min(calc(${pickerSize.height}px * var(--picker-zoom-out, 1)), var(--picker-floor, calc(100dvh - 16px)))`,
+            }),
           } as CSSProperties
         }
         data-tour="chat-model-selector-popover"
@@ -6310,6 +6329,7 @@ export function ComposerModelPicker({
             ? "h-(--composer-picker-min-h) max-h-[var(--picker-floor,calc(100dvh-16px))]"
             : "max-h-[var(--picker-floor,calc(100dvh-16px))]",
           configTarget &&
+            pickerSize.height === null &&
             "has-[[role=switch][aria-checked=true][data-advanced-settings-switch]]:h-[calc(640px*var(--ui-space-scale,1))]",
         )}
         onOpenAutoFocus={(event) => {

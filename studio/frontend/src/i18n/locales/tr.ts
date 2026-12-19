@@ -4024,6 +4024,17 @@ export const tr = {
         "Yapıştırılan metin her zaman mesaj kutusunda kalır.",
       title: "Sohbet",
       description: "Sohbetin bu cihazda nasıl davranacağını özelleştirin.",
+      modelPickerSize: {
+        title: "Model seçici boyutu",
+        reset: "Sıfırla",
+        auto: "Otomatik",
+        width: "Genişlik",
+        widthDescription: "Model seçicinin ne kadar geniş açılacağı. Otomatik pencereye uyar.",
+        height: "Yükseklik",
+        heightDescription: "Model listesinin ve çalıştırma ayarlarının ne kadar yüksek açılacağı. Otomatik pencereye uyar.",
+        scale: "Öğe boyutu",
+        scaleDescription: "Model seçicideki metin, simgeler ve boşluklar.",
+      },
       modelSelection: {
         title: "Model seçimi",
         expandQuantizations: "Nicelemeleri genişlet",

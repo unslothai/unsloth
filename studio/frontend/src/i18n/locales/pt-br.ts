@@ -3798,6 +3798,17 @@ export const ptBR = {
         "Todo o texto colado fica na caixa de mensagem, independentemente do tamanho.",
       title: "Chat",
       description: "Personalize o funcionamento do chat neste dispositivo.",
+      modelPickerSize: {
+        title: "Tamanho do seletor de modelos",
+        reset: "Redefinir",
+        auto: "Automático",
+        width: "Largura",
+        widthDescription: "A largura com que o seletor de modelos abre. Automático acompanha a janela.",
+        height: "Altura",
+        heightDescription: "A altura com que a lista de modelos e as configurações de execução abrem. Automático acompanha a janela.",
+        scale: "Tamanho dos elementos",
+        scaleDescription: "Texto, ícones e espaçamento dentro do seletor de modelos.",
+      },
       modelSelection: {
         title: "Configurações de seleção de modelo",
         expandQuantizations: "Expandir quantizações",

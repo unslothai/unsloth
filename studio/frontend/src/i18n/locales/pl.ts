@@ -4063,6 +4063,17 @@ export const pl = {
         "Wklejony tekst zawsze pozostaje w polu wiadomości.",
       title: "Czat",
       description: "Dostosuj działanie czatu na tym urządzeniu.",
+      modelPickerSize: {
+        title: "Rozmiar wyboru modelu",
+        reset: "Resetuj",
+        auto: "Automatycznie",
+        width: "Szerokość",
+        widthDescription: "Jak szeroko otwiera się wybór modelu. Automatycznie dopasowuje się do okna.",
+        height: "Wysokość",
+        heightDescription: "Jak wysoko otwierają się lista modeli i ustawienia uruchamiania. Automatycznie dopasowuje się do okna.",
+        scale: "Rozmiar elementów",
+        scaleDescription: "Tekst, ikony i odstępy w wyborze modelu.",
+      },
       modelSelection: {
         title: "Wybór modelu",
         expandQuantizations: "Rozwijaj kwantyzacje",
