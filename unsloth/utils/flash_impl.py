@@ -207,7 +207,7 @@ def _configs(model):
 
 
 def _hidden_size(model):
-    sizes = [getattr(cfg, "hidden_size", None) for cfg in _configs(model)]
+    sizes = [config_value(cfg, "hidden_size") for cfg in _configs(model)]
     sizes = [s for s in sizes if isinstance(s, int) and not isinstance(s, bool) and s > 0]
     return max(sizes) if sizes else None
 
@@ -224,8 +224,9 @@ def model_facts(model):
             value = getattr(cfg, key, None)
             if isinstance(value, (int, float)) and value > 0:
                 dropout = True
-        heads = getattr(cfg, "num_attention_heads", None)
-        hidden = getattr(cfg, "hidden_size", None)
+        # A heterogeneous config raises on an ambiguous global read, which getattr's default misses.
+        heads = config_value(cfg, "num_attention_heads")
+        hidden = config_value(cfg, "hidden_size")
         layer_dims = ()
         try:
             head_dim = getattr(cfg, "head_dim", None)

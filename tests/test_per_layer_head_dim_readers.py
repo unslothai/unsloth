@@ -130,6 +130,17 @@ def test_flash_model_facts_see_every_layer_head_dim():
     assert (heads, kv, window, dropout) == (16, 8, 1024, False)
 
 
+def test_flash_model_facts_read_ambiguous_head_count_from_per_layer():
+    """num_attention_heads raises on a heterogeneous config; getattr's default does not catch it."""
+    config = HeterogeneousConfig()
+    config._per_layer = {"head_dim", "num_key_value_heads", "num_attention_heads", "hidden_size"}
+    model = SimpleNamespace(config = config, dtype = torch.bfloat16)
+    dropout, dims, heads, kv, window, dtype = flash_impl.model_facts(model)
+    assert (heads, kv, window, dropout) == (16, 8, 1024, False)
+    assert (256, 256) in dims and (512, 512) in dims
+    assert flash_impl._hidden_size(model) == 3840
+
+
 def test_flash_model_facts_homogeneous_unchanged():
     model = SimpleNamespace(config = _homogeneous(sliding_window = 512), dtype = torch.bfloat16)
     assert flash_impl.model_facts(model) == (False, [(256, 256)], 16, 8, 512, torch.bfloat16)
