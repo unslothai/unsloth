@@ -965,8 +965,19 @@ def test_the_one_slot_retry_reprices_the_reserve(tmp_path):
     assert retry.count("--fit-target") <= first.count("--fit-target")
 
 
-def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
+def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path, monkeypatch):
     """User --fit-target equal to the reserve stays theirs; retry drops only Studio's pair."""
+    # The spawn passes only the last pair; check the planned argv the retry rebuilds from.
+    planned = []
+    single = lc._single_fit_target_argv
+
+    def record(cmd):
+        out = single(cmd)
+        if cmd and str(cmd[0]) == "/fake/llama-server":
+            planned.append(list(cmd))
+        return out
+
+    monkeypatch.setattr(lc, "_single_fit_target_argv", record)
     (tmp_path / "plain").mkdir()
     backend, gguf = h.cuda_backend(tmp_path / "plain")
     plain = h.spawns(
@@ -979,6 +990,7 @@ def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
         dspark_draft_path = h.sidecar(tmp_path),
     )[0]
     reserved = str(h.margin(plain))
+    planned.clear()
     backend, gguf = h.cuda_backend(tmp_path)
     cmds = _one_slot_retry(
         h.slot_priced(backend),
@@ -987,8 +999,11 @@ def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
         extra_args = ["--fit-target", reserved, "--fit-target", "1024"],
     )
     assert len(cmds) >= 2, [c[-6:] for c in cmds]
-    retry = h.fit_targets(cmds[1])
+    spawned = h.fit_targets(cmds[1])
+    assert len(spawned) == 1, spawned
+    retry = h.fit_targets(next(p for p in planned if single(p) == cmds[1]))
     assert retry[-3:-1] == [reserved, "1024"], retry
+    assert spawned == retry[-1:], (spawned, retry)
     assert FLOOR + 1024 <= int(retry[-1]) < FLOOR + 2 * 1024, retry
 
 
