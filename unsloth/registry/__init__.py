@@ -40,7 +40,7 @@ def search_models(
     if not _ARE_MODELS_REGISTERED:
         register_models()
 
-    model_infos = MODEL_REGISTRY.values()
+    model_infos = list(MODEL_REGISTRY.values())
     if org:
         model_infos = [model_info for model_info in model_infos if model_info.org == org]
     if base_name:
