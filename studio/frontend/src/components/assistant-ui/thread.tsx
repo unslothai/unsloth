@@ -5766,6 +5766,8 @@ const Composer: FC<{
     ],
   );
 
+  // Assigned once stageSelectionQuotes exists, below.
+  const stageQuotesRef = useRef<(intent: ComposerSubmitIntent) => boolean>(() => false);
   // Fire the parked send once all waits clear, unless the composer was emptied. A late-dropped
   // image must land first or it attaches to the next draft.
   useEffect(() => {
@@ -5814,6 +5816,10 @@ const Composer: FC<{
     pendingFollowUpBehaviorRef.current = "queue";
     setPendingSend(false);
     dismissWaitToast();
+    // Quotes become an attachment first; that resubmit takes handleSubmit's queue and send paths.
+    if (!overlay && !isResearchActive && stageQuotesRef.current("default")) {
+      return;
+    }
     if (text.trim().length > 0 || attachments.length > 0) {
       // Read wait mode now: a run may start while settings load, and must not be dispatched over.
       const waitForCurrentRun =
@@ -6150,6 +6156,8 @@ const Composer: FC<{
       );
     return true;
   }, [aui]);
+
+  stageQuotesRef.current = stageSelectionQuotes;
 
   const handleSubmit = useCallback(
     (event: {

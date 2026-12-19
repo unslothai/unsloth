@@ -321,8 +321,17 @@ export const SelectionQuoteLayer: FC<{
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("pointerup", onPointerUp, true);
     document.addEventListener("selectionchange", onSelectionChange);
+    // Keyboard focus leaving the form keeps the comment too, before a Send it may reach.
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element && target.closest(ANNOTATE_UI))) {
+        saveRef.current();
+      }
+    };
     document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
     return () => {
+      document.removeEventListener("focusin", onFocusIn, true);
       window.clearTimeout(timer);
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("pointerup", onPointerUp, true);

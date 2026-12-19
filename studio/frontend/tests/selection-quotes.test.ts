@@ -84,3 +84,17 @@ test("a triple-click boundary may not pull in later messages; reopening drops a 
     /typed\.session === session \? typed\.text : \(editing\?\.comment \?\? ""\)/,
   );
 });
+
+test("parked sends stage quotes; focus leaving the comment form saves it", () => {
+  const source = readSrc("components/assistant-ui/thread.tsx");
+  const release = source.indexOf(
+    "// Fire the parked send once all waits clear",
+  );
+  const staged = source.indexOf('stageQuotesRef.current("default")', release);
+  assert.ok(staged > release);
+  assert.ok(staged < source.indexOf("sendReservedComposer();", release));
+  assert.match(
+    readSrc("components/assistant-ui/selection-quote-layer.tsx"),
+    /addEventListener\("focusin", onFocusIn, true\)/,
+  );
+});
