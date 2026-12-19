@@ -250,7 +250,11 @@ export const SelectionQuoteLayer: FC<{
         return;
       }
       saveRef.current();
-      pointerActive = true;
+      // Only a press in this thread can make a selection here; a click in Settings or another pane
+      // must not re-offer an older selection left in the chat behind it.
+      pointerActive =
+        target instanceof Node &&
+        Boolean(viewportRef.current?.contains(target));
       setPicked(null);
     };
     const onPointerUp = () => {
@@ -360,7 +364,14 @@ export const SelectionQuoteLayer: FC<{
       return;
     }
     const first = textRects(range)[0] ?? range.getBoundingClientRect();
-    const visible = isVisibleIn(range.getBoundingClientRect(), bounds);
+    // Hidden while something covers the passage (Settings, a dialog, another pane).
+    const hit = document.elementFromPoint(
+      first.left + 1,
+      first.top + first.height / 2,
+    );
+    const visible =
+      isVisibleIn(range.getBoundingClientRect(), bounds) &&
+      Boolean(hit && viewportRef.current?.contains(hit));
     el.style.visibility = visible ? "visible" : "hidden";
     if (visible) {
       place(el, first, bounds);
@@ -464,7 +475,7 @@ export const SelectionQuoteLayer: FC<{
               role="toolbar"
               aria-label={t("chatComposer.quotes.toolbar")}
               className={cn(
-                "unsloth-selection-toolbar fixed z-50 flex h-11 items-center rounded-full px-1 text-ui-15",
+                "unsloth-selection-toolbar fixed z-50 flex h-10 items-center rounded-full px-1 text-sm",
                 SURFACE,
               )}
               style={{ left: 0, top: 0, visibility: "hidden" }}
@@ -474,13 +485,13 @@ export const SelectionQuoteLayer: FC<{
             >
               <button
                 type="button"
-                className="flex h-9 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-3 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
+                className="flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
                 onClick={addToChat}
               >
                 <HugeiconsIcon
                   icon={BubbleChatAddIcon}
                   strokeWidth={2}
-                  className="size-4.5"
+                  className="size-4"
                 />
                 {t("chatComposer.quotes.addToChat")}
               </button>
@@ -488,19 +499,19 @@ export const SelectionQuoteLayer: FC<{
                 <>
                   <span
                     aria-hidden={true}
-                    className="mx-0.5 h-5 w-px bg-border dark:bg-neutral-600"
+                    className="mx-0.5 h-4 w-px bg-border dark:bg-neutral-600"
                   />
                   <button
                     type="button"
                     aria-label={t("messageActions.readAloud")}
                     title={t("messageActions.readAloud")}
-                    className="flex size-9 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
+                    className="flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
                     onClick={readAloud}
                   >
                     <HugeiconsIcon
                       icon={ReadAloudIcon}
                       strokeWidth={1.75}
-                      className="size-4.5"
+                      className="size-4"
                     />
                   </button>
                 </>
