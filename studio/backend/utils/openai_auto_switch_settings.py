@@ -1143,6 +1143,7 @@ def rekey_local_model_overrides(
     destination_path: str,
     *,
     extra_sources: tuple[str, ...] = (),
+    keep_source: bool = False,
 ) -> int:
     """Migrate stored auto-switch overrides from ``source_path`` (and descendants) to ``destination_path``."""
     from datetime import datetime, timezone
@@ -1227,8 +1228,12 @@ def rekey_local_model_overrides(
                 continue
             if new_key not in updated:
                 updated[new_key] = value
-            updated.pop(old_key, None)
-            moved += 1
+                if not keep_source:
+                    updated.pop(old_key, None)
+                moved += 1
+            elif not keep_source:
+                updated.pop(old_key, None)
+                moved += 1
         if moved == 0:
             conn.rollback()
             return 0

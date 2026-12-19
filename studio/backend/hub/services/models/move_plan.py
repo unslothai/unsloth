@@ -240,17 +240,126 @@ def _check_audio_package(weight: Path) -> None:
                     )
 
 
-def _check_local_adapter_paths(src: Path) -> None:
+def _base_points_into_source(base: object, src: Path, src_real: Path) -> bool:
+    if not isinstance(base, str):
+        return False
+    cleaned = base.strip()
+    if not cleaned or not os.path.isabs(cleaned):
+        return False
+    candidate = Path(cleaned)
+    if candidate.is_relative_to(src):
+        return True
+    try:
+        return Path(os.path.realpath(cleaned)).is_relative_to(src_real)
+    except OSError:
+        return False
+
+
+def _is_inside_source(path: Path, src: Path, src_real: Path) -> bool:
+    if path == src or path.is_relative_to(src):
+        return True
+    try:
+        resolved = Path(os.path.realpath(path))
+    except OSError:
+        return False
+    return resolved == src_real or resolved.is_relative_to(src_real)
+
+
+def _check_local_adapter_paths(
+    src: Path,
+    *,
+    scan_folders: tuple[Path, ...] = (),
+    candidate_paths: tuple[Path, ...] = (),
+) -> None:
     from utils.models.model_config import get_base_model_from_lora
+    from utils.paths.path_utils import is_move_staging_name
+
+    src_real = Path(os.path.realpath(src))
     for root, _, files in os.walk(src, onerror = _raise_walk_error):
         if "adapter_config.json" not in files:
             continue
         base = get_base_model_from_lora(root)
-        if isinstance(base, str) and os.path.isabs(base) and Path(base).is_relative_to(src):
+        if _base_points_into_source(base, src, src_real):
             raise HTTPException(
                 status_code = 409,
                 detail = "An adapter refers to a base model inside this folder. Leave a symlink in the original folder to preserve the reference.",
             )
+
+    seen_external: set[str] = set()
+
+    def _inspect_external_dir(directory: Path) -> None:
+        try:
+            if not directory.is_dir() or directory.is_symlink():
+                return
+            dir_id = _identity(directory)
+        except OSError:
+            return
+        if dir_id in seen_external or _is_inside_source(directory, src, src_real):
+            return
+        seen_external.add(dir_id)
+        try:
+            if not (directory / "adapter_config.json").is_file():
+                return
+            base = get_base_model_from_lora(str(directory))
+        except OSError:
+            return
+        if _base_points_into_source(base, src, src_real):
+            raise HTTPException(
+                status_code = 409,
+                detail = "An external LoRA adapter refers to this base model path. Leave a symlink in the original folder to preserve the reference.",
+            )
+
+    for candidate in candidate_paths:
+        _inspect_external_dir(candidate)
+        try:
+            if candidate.is_dir() and not candidate.is_symlink():
+                for child in candidate.iterdir():
+                    _inspect_external_dir(child)
+        except OSError:
+            continue
+
+    scan_ids: set[str] = set()
+    roots_with_depth: list[tuple[Path, int]] = []
+    for folder in scan_folders:
+        try:
+            fid = _identity(folder)
+        except OSError:
+            continue
+        if fid not in scan_ids:
+            scan_ids.add(fid)
+            roots_with_depth.append((folder, 4))
+    try:
+        parent_id = _identity(src.parent)
+        if parent_id not in scan_ids:
+            roots_with_depth.append((src.parent, 2))
+    except OSError:
+        pass
+
+    for scan_root, max_depth in roots_with_depth:
+        try:
+            if not scan_root.is_dir():
+                continue
+        except OSError:
+            continue
+        base_depth = len(scan_root.parts)
+        for root, dirs, files in os.walk(scan_root, onerror = lambda _err: None):
+            root_path = Path(root)
+            if _is_inside_source(root_path, src, src_real):
+                dirs[:] = []
+                continue
+            if "adapter_config.json" in files:
+                _inspect_external_dir(root_path)
+            if len(root_path.parts) - base_depth >= max_depth:
+                dirs[:] = []
+                continue
+            dirs[:] = [
+                name
+                for name in dirs
+                if not name.startswith(".")
+                and not is_move_staging_name(name)
+                and not (root_path / name).is_symlink()
+                and not _is_inside_source(root_path / name, src, src_real)
+            ]
 
 
 def _check_dependent_adapters(sources: tuple[Path, ...]) -> None:
@@ -385,15 +494,22 @@ def _check_comfy_encoder_association(
     if not src_encoders:
         return
     dst_encoders = comfy_text_encoder_files(destination, scan_folders)
-    src_ids = {_identity(path) for path in src_encoders}
     dst_ids = {_identity(path) for path in dst_encoders}
-    src_names = {path.name.casefold() for path in src_encoders}
-    dst_names = {path.name.casefold() for path in dst_encoders}
-    if not src_ids.issubset(dst_ids) and not src_names.issubset(dst_names):
-        raise HTTPException(
-            status_code = 409,
-            detail = "This ComfyUI checkpoint relies on text encoders in its ComfyUI folder. Move it into a ComfyUI diffusion models folder or select 'Leave a symlink in the original folder'.",
-        )
+    dst_by_name: dict[str, list[Path]] = {}
+    for path in dst_encoders:
+        dst_by_name.setdefault(path.name.casefold(), []).append(path)
+    for src_enc in src_encoders:
+        if _identity(src_enc) in dst_ids:
+            continue
+        candidates = dst_by_name.get(src_enc.name.casefold(), [])
+        src_real = Path(os.path.realpath(src_enc))
+        if not candidates or not all(
+            _files_identical(src_real, Path(os.path.realpath(dst_enc))) for dst_enc in candidates
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "This ComfyUI checkpoint relies on text encoders in its ComfyUI folder. Move it into a ComfyUI diffusion models folder or select 'Leave a symlink in the original folder'.",
+            )
 
 
 def resolve_move(
@@ -403,6 +519,7 @@ def resolve_move(
     protected: set[str],
     leave_symlink: bool,
     scan_folders: tuple[Path, ...] = (),
+    candidate_paths: tuple[Path, ...] = (),
 ) -> MovePlan:
     plan = _prepare_move_plan(row, source, destination, protected)
     outputs = [dst for _, dst in (*plan.transfers, *plan.companion_copies, *plan.retired)]
@@ -412,7 +529,9 @@ def resolve_move(
         )
     if not leave_symlink:
         if plan.kind == "dir":
-            _check_local_adapter_paths(source)
+            _check_local_adapter_paths(
+                source, scan_folders = scan_folders, candidate_paths = candidate_paths
+            )
         elif plan.kind == "hf_cache" and row.model_id:
             move_cache._check_cache_destination(row, source, destination)
         elif plan.kind == "files":
