@@ -151,7 +151,18 @@ def test_a_forward_set_after_training_is_kept(tmp_path, scoped_trainer_class):
     assert model.forward is custom and marker
 
 
-def test_a_twice_prepared_model_is_fully_unwrapped():
+@pytest.fixture
+def fresh_accelerator_state():
+    # AcceleratorState is a process-wide singleton: an earlier test on the same worker that built an
+    # Accelerator with another mixed_precision makes Accelerator(mixed_precision="bf16") raise.
+    from accelerate.state import AcceleratorState
+
+    AcceleratorState._reset_state(reset_partial_state = True)
+    yield
+    AcceleratorState._reset_state(reset_partial_state = True)
+
+
+def test_a_twice_prepared_model_is_fully_unwrapped(fresh_accelerator_state):
     # accelerate < 1.16 wraps again when a prepared model is prepared a second time (a second train()).
     from accelerate import Accelerator
 
