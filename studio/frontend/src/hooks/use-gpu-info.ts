@@ -147,8 +147,9 @@ function appleUnifiedLoadBudgetGb(
   );
 }
 
-/** Non-Apple pool the OS also lives in: `min(pool, carve-out + free host RAM) - max(2 GiB, 20% of pool)`,
- *  floored like the Apple budget. Also the post-unload ceiling: the used reading is system-wide, so no
+/** Non-Apple pool the OS also lives in: `min(pool, carve-out + free host RAM - max(2 GiB, 20% of pool))`,
+ *  floored like the Apple budget. The reserve comes out of host RAM, so a GTT pool capped below RAM
+ *  is not charged it twice. Also the post-unload ceiling: the used reading is system-wide, so no
  *  share of it is known to be Studio's. */
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
@@ -161,9 +162,9 @@ function sharedPoolLoadBudgetGb(
   );
   const usableGb = Math.min(
     totals.total,
-    totals.dedicated + (freeGb ?? totals.shared),
+    totals.dedicated + (freeGb ?? totals.shared) - reserveGb,
   );
-  return Math.max(0, Math.floor((usableGb - reserveGb) * 4) / 4);
+  return Math.max(0, Math.floor(usableGb * 4) / 4);
 }
 
 const DEFAULT_GPU: GpuInfo = {

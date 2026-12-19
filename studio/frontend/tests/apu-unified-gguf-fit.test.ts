@@ -108,7 +108,7 @@ function fitOn(gpu: Gpu, requiredGb: number, ceiling = false) {
 test("a ROCm Strix Halo pool keeps max(2 GiB, 20%) for the OS", () => {
   const gpu = strixHaloRocm();
   assert.equal(gpu.memoryTotalGb, 120);
-  // min(120 pool, 118 free) - 24 = 94.
+  // min(120 pool, 118 free - 24) = 94.
   assert.equal(gpu.unifiedLoadBudgetGb, 94);
   assert.equal(gpu.unifiedLoadCeilingGb, 94);
   assert.equal(fitOn(gpu, 80), "fits");
@@ -121,10 +121,33 @@ test("a ROCm Strix Halo pool keeps max(2 GiB, 20%) for the OS", () => {
 
 test("the Vulkan iGPU row the reporter loads through gets the same reserve", () => {
   const gpu = strixHaloVulkan();
-  // min(117, 118) - 117 * 0.2 = 93.6, floored to 0.25 GiB.
-  assert.equal(gpu.unifiedLoadBudgetGb, 93.5);
+  // min(117, 118 - 117 * 0.2 = 94.6), floored to 0.25 GiB.
+  assert.equal(gpu.unifiedLoadBudgetGb, 94.5);
   assert.equal(fitOn(gpu, 80), "fits");
   assert.equal(fitOn(gpu, 110), "marginal");
+});
+
+test("a GTT pool capped below RAM leaves the OS its room outside the pool", () => {
+  // DevLab Strix Halo, 100 GiB GTT on 128 GB: min(100.5, 0.5 + 120 free - 20.1) = 100.4, not 100.5 - 20.
+  const gpu = inferenceOn(
+    {
+      available: true,
+      backend: "rocm",
+      devices: [
+        {
+          index: 0,
+          name: "AMD Radeon 8060S",
+          memory_total_gb: 100.5,
+          unified_memory: true,
+          shared_memory: true,
+          shared_memory_host_backed_gb: 100,
+        },
+      ],
+    },
+    { totalGb: 125, availableGb: 120 },
+  );
+  assert.equal(gpu.unifiedLoadBudgetGb, 100.25);
+  assert.equal(fitOn(gpu, 90), "fits");
 });
 
 test("free memory held elsewhere narrows the budget, and an unload is never credited", () => {
@@ -173,7 +196,7 @@ test("a Linux APU with a BIOS carve-out still keeps the OS reserve", () => {
       },
     ],
   });
-  // min(120, 0.5 carve-out + 118 free) - 24 = 94.5.
+  // min(120, 0.5 carve-out + 118 free - 24) = 94.5.
   assert.equal(small.unifiedLoadBudgetGb, 94.5);
   assert.equal(fitOn(small, 110), "marginal");
 
@@ -194,7 +217,7 @@ test("a Linux APU with a BIOS carve-out still keeps the OS reserve", () => {
     },
     { totalGb: 61, availableGb: 50 },
   );
-  // min(120, 64 carve-out + 50 free) - 24 = 90.
+  // min(120, 64 carve-out + 50 free - 24) = 90.
   assert.equal(large.unifiedLoadBudgetGb, 90);
 });
 
@@ -209,8 +232,8 @@ test("small pools keep at least 2 GiB", () => {
     },
     { totalGb: 8, availableGb: 7, deviceBackend: "cpu" },
   );
-  // min(6, 7) - max(2, 1.2) = 4.
-  assert.equal(gpu.unifiedLoadBudgetGb, 4);
+  // min(6 pool, 7 free - max(2, 1.2)) = 5.
+  assert.equal(gpu.unifiedLoadBudgetGb, 5);
 });
 
 test("a carve-out (dedicated) APU, a discrete card and a mixed host stay null", () => {
