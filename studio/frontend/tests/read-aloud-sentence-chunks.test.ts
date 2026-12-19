@@ -5,6 +5,7 @@
 // for a fast start, the next chunk synthesizing while the current one plays.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as speechText from "../src/features/chat/voice/speech-text.ts";
@@ -68,6 +69,7 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": linuxVoice,
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/read-aloud-selection": { takeReadSelection: () => null },
       "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": { markdownToSpeechText: (text: string) => text },
@@ -366,4 +368,46 @@ test("Translate falls back to Linux speech at the first unplayed sentence after 
   await tick(1);
   assert.deepEqual(said, [adapter.readAloudChunks(REPLY).slice(1).join(" ")]);
   assert.equal(u.status.type, "running");
+});
+
+test("Read aloud reads only the selection inside its own reply", async () => {
+  const { readSelectionNext, selectedTextWithin, takeReadSelection } = await import(
+    "../src/features/chat/voice/read-aloud-selection.ts"
+  );
+  const reply = { contains: (node: unknown) => node === "inside" } as unknown as Element;
+  const selection = (start: string, end: string, text: string, collapsed = false) =>
+    ({
+      isCollapsed: collapsed,
+      rangeCount: 1,
+      getRangeAt: () => ({ startContainer: start, endContainer: end }),
+      toString: () => text,
+    }) as unknown as Selection;
+  assert.equal(selectedTextWithin(reply, selection("inside", "inside", "  just this  ")), "just this");
+  // Spilling into another reply, or nothing selected, keeps the whole reply.
+  assert.equal(selectedTextWithin(reply, selection("inside", "outside", "too much")), null);
+  assert.equal(selectedTextWithin(reply, selection("inside", "inside", "", true)), null);
+  assert.equal(selectedTextWithin(null, selection("inside", "inside", "x")), null);
+
+  readSelectionNext("just this", 1000);
+  assert.equal(takeReadSelection(1500), "just this");
+  // Taken once, so a later read (auto read aloud, another reply) gets the whole text.
+  assert.equal(takeReadSelection(1600), null);
+  readSelectionNext("stale", 1000);
+  assert.equal(takeReadSelection(5000), null);
+});
+
+test("the adapter swaps in the selection after routing, and the button records it first", () => {
+  const adapter = readFileSync(
+    new URL("../src/features/chat/adapters/studio-speech-synthesis-adapter.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    adapter,
+    /const routed = routeSpeech\(spokenText\);[\s\S]*?const selected = takeReadSelection\(\);[\s\S]*?selected \?\? \(routed \? routed\.text : spokenText\)/,
+  );
+  const thread = readFileSync(new URL("../src/components/assistant-ui/thread.tsx", import.meta.url), "utf8");
+  assert.match(
+    thread,
+    /<ActionBarPrimitive\.Speak asChild=\{true\}>\s*<TooltipIconButton[\s\S]*?onClickCapture=\{\(event\) =>\s*readSelectionNext\(\s*selectedTextWithin\(/,
+  );
 });

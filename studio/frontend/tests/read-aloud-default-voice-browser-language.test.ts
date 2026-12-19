@@ -60,6 +60,7 @@ function speakWith(
         "../voice/speech-text": {},
         "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
         "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+        "../voice/read-aloud-selection": { takeReadSelection: () => null },
         "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
         "../voice/tts-chunk-plan": {},
         "../utils/speech-text": { markdownToSpeechText: (text: string) => text },
