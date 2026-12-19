@@ -386,6 +386,28 @@ def test_slerp_matches_webui_and_its_endpoints():
     assert torch.equal(slerp(0.25, low, low), low * 0.25 + low * 0.75)
 
 
+def test_slerp_identical_or_collinear_column_stays_finite():
+    torch = pytest.importorskip("torch")
+    # Column 0 is identical (dot == 1) and column 1 orthogonal, so the mean dot
+    # is 0.5: a mean-only check takes the spherical path and sin(0)/sin(0)
+    # makes column 0 NaN.
+    low = torch.tensor([[[1.0, 1.0], [0.0, 0.0], [0.0, 0.0]]])
+    high = torch.tensor([[[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]])
+    out = slerp(0.5, low, high)
+    assert torch.isfinite(out).all()
+    assert torch.equal(out[0, :, 0], torch.tensor([1.0, 0.0, 0.0]))
+    # Endpoints on the near-parallel column: val=0 is low, val=1 is high.
+    assert torch.equal(slerp(0.0, low, high)[0, :, 0], low[0, :, 0])
+    assert torch.equal(slerp(1.0, low, high)[0, :, 0], high[0, :, 0])
+    # Collinear column whose float32 normalized dot rounds past 1.0, so an
+    # unclamped acos(dot) is NaN; the linear fallback gives the midpoint.
+    low2 = torch.tensor([[[1.0, 1.0], [1.0, 0.0], [4.0, 0.0]]])
+    high2 = torch.tensor([[[2.0, 0.0], [2.0, 1.0], [8.0, 0.0]]])
+    out2 = slerp(0.5, low2, high2)
+    assert torch.isfinite(out2).all()
+    assert torch.equal(out2[0, :, 0], torch.tensor([1.5, 1.5, 6.0]))
+
+
 def test_variation_noise_per_image_and_dtype():
     torch = pytest.importorskip("torch")
     g = torch.Generator().manual_seed(1)
