@@ -4017,9 +4017,40 @@ _REASONING_EFFORT_ALLOWLIST_RE = re.compile(
 )
 
 
+# The same guard against a named collection: `{% set effort_map = {'low': 8, ...} %}` then
+# `{% if not (reasoning_effort is string and reasoning_effort in effort_map) %}{{ raise_exception(...) }}`.
+_REASONING_EFFORT_NAMED_ALLOWLIST_RE = re.compile(
+    r"\{%-?\s*(?:if|elif)\s+(?:"
+    r"not\s*\(\s*(?:reasoning_effort\s+is\s+string\s+and\s+)?reasoning_effort\s+in\s+(\w+)\s*\)"
+    r"|(?:reasoning_effort\s+is\s+not\s+none\s+and\s+)?reasoning_effort\s+not\s+in\s+(\w+)"
+    r")\s*-?%\}\s*\{\{-?\s*raise_exception\("
+)
+_QUOTED_DICT_KEY_RE = re.compile(r"""(['"])(\w+)\1\s*:""")
+
+
+def _named_reasoning_effort_allowlist(chat_template: str) -> str:
+    match = _REASONING_EFFORT_NAMED_ALLOWLIST_RE.search(chat_template)
+    if not match:
+        return ""
+    name = re.escape(match.group(1) or match.group(2))
+    collection = re.search(
+        r"\{%-?\s*set\s+" + name + r"\s*=\s*(\{[^}]*\}|\[[^\]]*\]|\([^)]*\))",
+        chat_template[: match.start()],
+    )
+    if not collection:
+        return ""
+    body = collection.group(1)
+    if body.startswith("{"):
+        # Only the keys are levels: a value may quote a level for another purpose.
+        return " ".join(f"'{key}'" for _, key in _QUOTED_DICT_KEY_RE.findall(body))
+    return body
+
+
 def _reasoning_effort_allowlist(chat_template: str) -> list:
     match = _REASONING_EFFORT_ALLOWLIST_RE.search(chat_template)
     levels = (match.group(1) or match.group(2) or "") if match else ""
+    if not match:
+        levels = _named_reasoning_effort_allowlist(chat_template)
     scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
     return _extract_reasoning_effort_levels(levels, scale)
 
