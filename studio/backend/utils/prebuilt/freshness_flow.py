@@ -112,7 +112,6 @@ def read_install_marker(
                 getattr(st, "st_ctime_ns", 0),
             )
             break
-    # Keyed on the marker file's version: an update that rewrites or replaces it is read again.
     cached = cache.get(binary_path)
     if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == stamp:
         return cached[1]

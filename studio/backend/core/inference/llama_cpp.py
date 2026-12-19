@@ -6972,7 +6972,6 @@ def _visual_server_splits_gpus(visual_bin: Optional[str]) -> bool:
 
 
 def _binary_has_any_marker(path: str, _mtime_ns: int, _size: int, markers: tuple) -> bool:
-    """One read of ``path`` per file version for several markers (``utils.binary_scan``)."""
     return any(_binary_scan.contains_each(path, markers))
 
 
@@ -7007,8 +7006,7 @@ _LLAMA_SERVER_IMPL_LIB_NAMES = (
 
 
 def _linked_llama_libs(binary: Path, lib_dir: Path) -> list:
-    """Libraries linked by name (DT_NEEDED, LC_LOAD_DYLIB, PE imports), not stray siblings.
-    The server binary is ~100 MB: its names are read once per file version (``utils.binary_scan``)."""
+    """Libraries linked by name (DT_NEEDED, LC_LOAD_DYLIB, PE imports), not stray siblings."""
     groups = (_LLAMA_SERVER_IMPL_LIB_NAMES, _LLAMA_COMMON_LIB_NAMES)
     found = iter(
         _binary_scan.contains_each(binary, [n.encode() for names in groups for n in names])
@@ -7240,7 +7238,6 @@ _GGML_GPU_LIB_GLOBS = {
 
 
 def _lib_matches(path: str, _mtime_ns: int, _size: int, pattern: "re.Pattern[bytes]") -> bool:
-    """Whether the file at ``path`` matches ``pattern``; answered once per file version (``utils.binary_scan``)."""
     return _binary_scan.contains(path, pattern)
 
 
@@ -7248,9 +7245,6 @@ _lib_matches.cache_clear = _binary_scan.clear  # type: ignore[attr-defined]
 
 
 def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[bytes]") -> bool:
-    """Whether a library matching ``globs`` in ``lib_dir`` contains ``marker``; fails closed.
-    Listings are cached on the directory's mtime and answers on each file's version, so only a
-    new or updated library is read, and that one read answers every marker asked of its globs."""
     globs = tuple(globs)
     for pattern in globs:
         try:
@@ -7264,7 +7258,6 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
 
 
 def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> bool:
-    """Whether a library in ``lib_dir`` matching ``globs`` carries env name ``name``; no ``lib_dir`` fails closed."""
     return lib_dir is not None and _lib_dir_matches(
         lib_dir, globs, re.compile(re.escape(name.encode()) + b"\0")
     )
@@ -7280,7 +7273,6 @@ def _lib_cuda_toolkit(path: str, _mtime_ns: int, _size: int) -> Optional[tuple[i
 
 
 def _ggml_cuda_toolkit(lib_dir: Path) -> Optional[tuple[int, int]]:
-    """CUDA toolkit (major, minor) the ggml CUDA library beside llama-server was built with; None if unknown."""
     for pattern in _GGML_GPU_LIB_GLOBS["cuda"]:
         try:
             candidates = _binary_scan.glob_dir(lib_dir, pattern)
@@ -7294,7 +7286,6 @@ def _ggml_cuda_toolkit(lib_dir: Path) -> Optional[tuple[int, int]]:
 
 
 def _gpu_lib_has_banded_quant_kv(lib_dir: Path, backend: str) -> bool:
-    """Whether the ggml CUDA / HIP library beside llama-server has the quantized banded kernel; fails closed."""
     return _lib_dir_matches(
         lib_dir, _GGML_GPU_LIB_GLOBS.get(backend, ()), _INKLING2_BANDED_QUANT_KV_RE
     )
@@ -13355,8 +13346,6 @@ def _main_tensor_overrides(
 
 
 def _host_forced_in_files(key: tuple) -> frozenset[str]:
-    """``_host_forced_table_archs`` for the files ``key`` names (path, size, mtime); each file is
-    read once per version (``utils.binary_scan``)."""
     for path, _size, _mtime in key:
         if _binary_scan.contains(path, _HOST_FORCED_TABLE_MARKER):
             return _HOST_FORCED_TABLE_ARCHS
@@ -13366,8 +13355,7 @@ def _host_forced_in_files(key: tuple) -> frozenset[str]:
 def _lazy_read_names(
     architecture: Optional[str], tensor_bytes: Mapping[str, int], mode: str
 ) -> frozenset[str]:
-    """Names of ``tensor_bytes`` llama.cpp reads lazily under ``mode``. It picks the lazy
-    (CPU) buffer before applying ``-ot``, so these stay on the host whatever an override says."""
+    """Names read lazily under ``mode``; ``-ot`` cannot move them off the CPU buffer picked first."""
     return frozenset(
         name
         for name, size in (tensor_bytes or {}).items()
@@ -13747,7 +13735,6 @@ def _resolve_llama_binary(binary: str, *, template_only: bool = False) -> Path:
 
 
 def _wrapper_exec_target(path) -> Optional[str]:
-    """The file a ``#!`` wrapper execs beside itself; None for anything else or an unreadable file."""
     try:
         with open(path, "rb") as _f:
             _head = _f.read(256)
@@ -16852,9 +16839,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _probe_cache_key(bin_path: str, *extra) -> Optional[tuple]:
-        """Key for a probe of ``bin_path``: its path, mtime and size, plus inode and ctime, so an
-        update that keeps the mtime (an archive extract, ``cp -p``) or swaps the file by rename
-        still re-probes. None when it cannot be stat'ed."""
+        """Probe cache key; inode and ctime catch updates that keep mtime (archive extract, ``cp -p``)."""
         try:
             st = os.stat(bin_path)
         except (OSError, ValueError):
@@ -61858,7 +61843,6 @@ class LlamaCppBackend:
         )
 
 
-# The libllama markers a launch plan reads: the first read of a new libllama answers them all.
 _binary_scan.register(
     _LLAMA_LIB_GLOBS,
     _NEMOCHONK_MTP_FIX_RE,

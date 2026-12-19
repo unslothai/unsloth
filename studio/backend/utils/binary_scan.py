@@ -1,22 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memoised marker scans of llama.cpp / sd.cpp binaries and shared libraries.
-
-Studio reads build features out of the prebuilt's files (env names, log strings, kernel names).
-A launch plan asks dozens of such questions and libggml-cuda alone is hundreds of MB, so each
-answer is kept per file version: (realpath, st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns).
-An in-place rewrite moves mtime / size / ctime, a replace-by-rename moves the inode, so an
-updated prebuilt is read again and an unchanged one never is. Only results are kept, never bytes.
-
-A query is a bytes literal (``in``), a compiled bytes regex (``search``) or a regex whose first
-match's groups are wanted (``groups``). Every query a file is reached through is remembered under
-its ``family`` (the glob set it was found by), so a new version of that file answers every query
-seen so far in one mapping. That mapping is walked once, in windows: literal markers (and regexes
-that are only literal bytes) use ``bytes.find``, literals sharing their first bytes share one
-search, and bounded regexes run on each window, so N markers do not cost N passes over a 475 MB
-libggml-cuda. Unreadable files fail closed: False, or None for ``groups``.
-"""
+"""Memoised marker scans of llama.cpp / sd.cpp binaries: answers are kept per file version, never bytes.
+A version is (realpath, dev, ino, size, mtime_ns, ctime_ns); a rewritten or replaced file is read again.
+Unreadable files fail closed: False, or None for ``groups``."""
 
 from __future__ import annotations
 
@@ -31,7 +18,6 @@ from typing import Hashable, Iterable, Optional, Union
 
 Query = Union[bytes, "re.Pattern[bytes]"]
 
-# Entries are a few hundred bytes; a launch touches well under a hundred files and dirs.
 _MAX_FILES = 512
 _MAX_KEYS_PER_FILE = 4096
 _MAX_DIRS = 512
@@ -44,12 +30,10 @@ _results: "OrderedDict[tuple, dict]" = OrderedDict()
 _failed: "OrderedDict[tuple, None]" = OrderedDict()
 _globs: "OrderedDict[tuple, tuple]" = OrderedDict()
 _families: dict[Hashable, dict] = {}
-# Files mapped since import (tests and benchmarks read it).
 maps = 0
 
 
 def file_identity(path: Union[str, os.PathLike]) -> Optional[tuple]:
-    """(realpath, dev, ino, size, mtime_ns, ctime_ns) of a regular file; None if missing or not a file."""
     try:
         real = os.path.realpath(path)
         st = os.stat(real)
@@ -75,22 +59,17 @@ def _key(query: Query, kind: str) -> tuple:
     return (kind, query.pattern, query.flags)
 
 
-try:  # Python 3.11+
+try:
     from re import _parser as _sre_parse
 except ImportError:  # pragma: no cover - 3.10
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
-# Files are scanned in windows this size: every pending query runs over a window while it is
-# in CPU cache, so N queries cost one trip through the file instead of N.
 _WINDOW = 4 << 20
-# A regex wider than this (or unbounded, like ``\w*``) runs over the whole mapping instead.
 _MAX_WINDOWED_WIDTH = 1 << 16
 _plans: dict = {}
 
 
 def _plan(kind: str, query) -> tuple:
-    """("lit", bytes) for a regex that is only literal bytes (``bytes.find`` is ~2x faster than
-    ``re``), ("win", pattern, width) for a bounded-width regex, ("whole", pattern) otherwise."""
     if kind == "in":
         return ("lit", query, len(query))
     key = (kind, query.pattern, query.flags)
@@ -124,9 +103,7 @@ _alternations: dict = {}
 
 
 def _alternation(literals: tuple) -> "re.Pattern[bytes]":
-    """One regex for literals sharing their first bytes: ``re`` skips ahead on the shared
-    prefix, so ten ``GGML_CUDA_*`` names cost about one ``find``. Longest first, so a match
-    at a position is the longest literal there and every shorter one is its prefix."""
+    """Regex over literals sharing a prefix; longest first, so a match is the longest literal there."""
     rx = _alternations.get(literals)
     if rx is None:
         ordered = sorted(literals, key = len, reverse = True)
@@ -137,11 +114,9 @@ def _alternation(literals: tuple) -> "re.Pattern[bytes]":
 
 
 def _scan(data, size: int, todo: dict) -> dict:
-    """Answers for ``todo`` {key: (kind, query)} over ``data`` (a read-only mmap) in one windowed
-    pass: literals sharing a 4-byte prefix share one search, bounded regexes run per window."""
     found: dict = {}
     regexes: dict = {}
-    literal_keys: dict = {}  # literal bytes -> keys asking for it
+    literal_keys: dict = {}
     for key, (kind, query) in todo.items():
         plan = _plan(kind, query)
         if plan[0] == "whole":
@@ -179,8 +154,7 @@ def _scan(data, size: int, todo: dict) -> dict:
                 pending.discard(members)
         for key, (kind, plan) in list(regexes.items()):
             match = plan[1].search(data, start, end)
-            # ``endpos`` truncates the file: a match starting in the overlap tail may be cut
-            # short (groups, lookahead), so it is left for the next window to find whole.
+            # endpos can cut a match that starts in the overlap tail short: leave it to the next window.
             if match is not None and (match.start() < start + _WINDOW or end == size):
                 found[key] = _answer(kind, match)
                 del regexes[key]
@@ -237,7 +211,6 @@ def _query_many(
     items,
     family: Hashable = None,
 ) -> list:
-    """Answers for ``items`` [(key, kind, query)] on the current version of ``path``."""
     ident = file_identity(path)
     if ident is None:
         return [_fail_value(kind) for _key_, kind, _q in items]
@@ -266,7 +239,7 @@ def _query_many(
                 mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data,
             ):
                 maps += 1
-                # The mapping must still be the version ``ident`` names; a swap mid-read re-keys.
+                # Re-key if the file was swapped since file_identity() stat'ed it.
                 st = os.fstat(f.fileno())
                 if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != (
                     ident[1],
@@ -307,7 +280,6 @@ def contains(
     query: Query,
     family: Hashable = None,
 ) -> bool:
-    """Whether the file at ``path`` holds ``query`` (bytes literal or compiled bytes regex); fails closed."""
     kind = _kind_of(query)
     return bool(_query_many(path, [(_key(query, kind), kind, query)], family)[0])
 
@@ -317,7 +289,6 @@ def contains_each(
     queries: Iterable[Query],
     family: Hashable = None,
 ) -> list[bool]:
-    """``contains`` for several queries, answered from one mapping of a new file version."""
     items = []
     for q in queries:
         kind = _kind_of(q)
@@ -326,7 +297,6 @@ def contains_each(
 
 
 def search_groups(path, pattern: "re.Pattern[bytes]") -> Optional[tuple]:
-    """``pattern.search(file).groups()`` for the file at ``path``; None if absent or unreadable."""
     return _query_many(path, [(_key(pattern, "groups"), "groups", pattern)])[0]
 
 
@@ -334,9 +304,6 @@ _derived: "OrderedDict[tuple, object]" = OrderedDict()
 
 
 def derived(path, name: Hashable, compute):
-    """``compute(path)`` memoised per (name, file version): for small reads such as a script's
-    first line, read on every call otherwise. ``compute`` keeps its own error handling; a path
-    that cannot be stat'ed is computed uncached."""
     try:
         st = os.stat(path)
     except (OSError, ValueError, TypeError):
@@ -363,8 +330,7 @@ def derived(path, name: Hashable, compute):
 
 
 def glob_dir(directory: Union[str, os.PathLike], pattern: str) -> list[Path]:
-    """``sorted(Path(directory).glob(pattern))`` for a flat pattern, cached on the directory's
-    (dev, ino, mtime_ns, ctime_ns): adding, removing or renaming an entry moves its mtime."""
+    """Cached glob listing, keyed on the directory's stamp; adding, removing or renaming an entry moves its mtime."""
     directory = Path(directory)
     try:
         st = os.stat(directory)

@@ -346,7 +346,6 @@ _METAL_IM2COL_3D_MARKER = b"kernel_im2col_3d"
 
 
 def _file_has_marker(path: Path, marker: bytes) -> bool:
-    """Read once per file version (``utils.binary_scan``); unreadable fails closed."""
     from utils import binary_scan
     return binary_scan.contains(path, marker)
 

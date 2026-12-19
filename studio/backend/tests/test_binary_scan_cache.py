@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Library marker scans read each file version once, answer every marker from that read, and
-read again only when the file changes (in-place rewrite, replace by rename)."""
-
 from __future__ import annotations
 
 import io as io_module
@@ -22,7 +19,7 @@ from utils import llama_cpp_freshness as freshness
 
 try:
     from utils import binary_scan
-except ImportError:  # the base arm of a before / after run
+except ImportError:
     binary_scan = None
 
 _ROLLBACK = b"\0%s: NemoChonk GDP layers roll back rejected drafts in place\n\0"
@@ -53,7 +50,6 @@ def _fresh_cache():
 
 @pytest.fixture
 def reads(monkeypatch):
-    """Files opened for binary reading (``open`` or ``Path.read_bytes``), and every mmap."""
     seen: list[str] = []
     real_open = builtins.open
     real_mmap = mmap.mmap
@@ -102,7 +98,6 @@ def _markers(tmp_path: Path) -> dict[str, bool]:
         "qsa_rows": lc._lib_dir_matches(tmp_path, lc._LLAMA_LIB_GLOBS, lc._QSA_KV_ROWS_RE),
         "fa_pos": reads_env("LLAMA_FA_POS_MASK"),
         "prompt_reuse": reads_env("LLAMA_MOE_CACHE_PROMPT_REUSE"),
-        # Built on the fly: never registered up front.
         "made_up": reads_env("LLAMA_NOT_A_REAL_SWITCH"),
         "made_up_hit": reads_env("LLAMA_KV_HOST_FALLBACK"),
     }
@@ -127,8 +122,7 @@ def test_hits_and_misses(tmp_path):
 def test_one_read_per_file_version_for_every_marker(tmp_path, reads):
     _lib(tmp_path, _ROLLBACK + _ENVS)
     first = _markers(tmp_path)
-    # The registered libllama markers come from the first read; each marker this process has
-    # not asked before (here up to three env-name patterns) costs one more read, once.
+    # Registered markers ride the first read; each marker asked for the first time costs one more.
     assert reads.count("<mmap>") <= 4
     before = len(reads)
     for _ in range(20):
@@ -158,7 +152,6 @@ def test_in_place_rewrite_with_a_new_mtime_rescans(tmp_path):
     lib = _lib(tmp_path, _ROLLBACK)
     assert lc._lib_dir_matches(tmp_path, lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE)
     st = lib.stat()
-    # Same size, same inode: only mtime moves.
     data = lib.read_bytes().replace(b"roll back", b"rollXback")
     with open(lib, "r+b") as f:
         f.write(data)
@@ -173,7 +166,6 @@ def test_in_place_rewrite_with_a_new_size_rescans(tmp_path):
     assert not lc._lib_dir_matches(tmp_path, lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE)
     with open(lib, "ab") as f:
         f.write(_ROLLBACK)
-    # Keep the mtime: only the size tells the versions apart.
     os.utime(lib, ns = (st.st_atime_ns, st.st_mtime_ns))
     assert lc._lib_dir_matches(tmp_path, lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE)
 
@@ -184,7 +176,6 @@ def test_replace_by_rename_with_the_same_mtime_and_size_rescans(tmp_path):
     st = lib.stat()
     staged = tmp_path / "staged.tmp"
     staged.write_bytes(lib.read_bytes().replace(b"roll back", b"rollXback"))
-    # An archive extract keeps the archive's mtime: only the inode (and ctime) differ.
     os.utime(staged, ns = (st.st_atime_ns, st.st_mtime_ns))
     held = open(lib, "rb")  # keep the old inode alive so it cannot be reused
     try:
@@ -200,7 +191,6 @@ def test_replace_by_rename_with_the_same_mtime_and_size_rescans(tmp_path):
 def test_a_relinked_soname_and_a_new_library_are_seen(tmp_path):
     _lib(tmp_path, _MTP_FIX)
     assert not lc._lib_dir_matches(tmp_path, lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE)
-    # The updater drops a new versioned file and repoints the soname.
     (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF" + _ROLLBACK)
     link = tmp_path / "libllama.so.1"
     link.unlink()
@@ -236,7 +226,6 @@ def test_cuda_toolkit_stamp_and_binary_markers(tmp_path, reads):
         assert not lc._binary_has_marker(str(server), 0, 0, b"nope")
         assert lc._binary_has_any_marker(str(server), 0, 0, (b"nope", b"multi_gpu_split"))
     assert reads.count("libggml-cuda.so") == 1
-    # contains_each maps a new version once for all its markers; a later new marker maps again.
     assert reads.count("llama-server") <= 3
 
 
@@ -348,7 +337,6 @@ def test_answers_match_a_direct_regex_search(tmp_path, pattern):
 @pytest.mark.skipif(binary_scan is None, reason = "new scanner only")
 @pytest.mark.parametrize("window", [7, 64, 4 << 20])
 def test_the_windowed_pass_agrees_with_a_whole_file_search(tmp_path, monkeypatch, window):
-    """Markers straddling window edges are still found; regex answers keep their first match."""
     import random
 
     monkeypatch.setattr(binary_scan, "_WINDOW", window)
