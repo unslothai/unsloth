@@ -180,6 +180,39 @@ def test_upload_routes_by_type(fake, tmp_path):
         assert Path(upload["path"]).read_bytes() == path.read_bytes()
 
 
+def test_audio_goes_out_as_audio_or_a_voice_note_and_falls_back_to_a_document(fake, tmp_path):
+    order = []
+    for name in ("song.mp3", "memo.m4a", "note.ogg", "note.opus", "take.wav"):
+        path = tmp_path / name
+        path.write_bytes(b"fake audio " + name.encode())
+        order.append(path)
+
+    async def body(client):
+        ids = [await client.upload_file(OWNER_ID, path) for path in order]
+        fake.refuse["sendVoice"] = "Bad Request: VOICE_MESSAGES_FORBIDDEN"
+        ids.append(await client.upload_file(OWNER_ID, order[2], "<b>memo</b>"))
+        return ids
+
+    ids = run(_with_client(fake, body))
+    sent = [(m["method"], next(iter(m["files"]))) for m in fake.sent]
+    assert sent == [
+        ("sendAudio", "audio"),
+        ("sendAudio", "audio"),
+        ("sendVoice", "voice"),
+        ("sendVoice", "voice"),
+        ("sendDocument", "document"),
+        ("sendDocument", "document"),
+    ]
+    assert ids == [m["message_id"] for m in fake.sent]
+    assert fake.calls["sendVoice"] == 3
+    fallback = fake.sent[-1]
+    assert fallback["caption"] == "<b>memo</b>" and fallback["parse_mode"] == "HTML"
+    for message, path in zip(fake.sent, [*order, order[2]], strict = True):
+        upload = next(iter(message["files"].values()))
+        assert upload["filename"] == path.name
+        assert Path(upload["path"]).read_bytes() == path.read_bytes()
+
+
 def test_file_over_50_mb_is_refused_before_upload(fake, tmp_path):
     big = tmp_path / "big.bin"
     with open(big, "wb") as handle:

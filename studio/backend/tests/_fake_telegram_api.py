@@ -48,6 +48,7 @@ class FakeTelegram:
         self.sent: list[dict] = []
         self.calls: dict[str, int] = {}
         self.fail_next: dict[str, int] = {}
+        self.refuse: dict[str, str] = {}  # method -> 400 description, once
         self.conflict = False
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
@@ -283,7 +284,18 @@ class FakeTelegram:
                         "description": f"Bad Request: can't parse entities: {err}",
                     }
             return 200, {"ok": True, "result": self._record(method, params, {})}
-        if method in ("sendPhoto", "sendDocument", "sendAnimation", "sendVideo"):
+        if method in (
+            "sendPhoto",
+            "sendDocument",
+            "sendAnimation",
+            "sendVideo",
+            "sendAudio",
+            "sendVoice",
+        ):
+            with self._lock:
+                refused = self.refuse.pop(method, None)
+            if refused:
+                return 400, {"ok": False, "error_code": 400, "description": refused}
             if not files:
                 return 400, {
                     "ok": False,

@@ -72,7 +72,8 @@ def _fn(name: str, description: str, properties: dict, required: list[str]) -> d
 SEND_FILE = _fn(
     "send_file",
     "Send a file from the workspace to the owner's phone with your reply. Images arrive as photos, "
-    "GIFs as animations, MP4s as videos, other files as documents. Save the file first.",
+    "GIFs as animations, MP4s as videos, MP3 and M4A files as audio, OGG and Opus files as "
+    "voice notes, other files as documents. Save the file first.",
     {
         "path": {
             "type": "string",
@@ -380,6 +381,10 @@ def _send_file(context: ClawContext, args: dict) -> str:
         if path.suffix.lower() == ".gif"
         else "video"
         if path.suffix.lower() == ".mp4"
+        else "audio"
+        if path.suffix.lower() in (".mp3", ".m4a")
+        else "voice note"
+        if path.suffix.lower() in (".ogg", ".opus")
         else "document"
     )
     when = (

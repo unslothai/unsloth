@@ -32,11 +32,15 @@ PHOTO_MAX_RATIO = 20
 
 _PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 _VIDEO_EXTS = {".mp4"}
+_AUDIO_EXTS = {".mp3", ".m4a"}
+_VOICE_EXTS = {".ogg", ".opus"}
 _FIELD = {
     "sendPhoto": "photo",
     "sendDocument": "document",
     "sendAnimation": "animation",
     "sendVideo": "video",
+    "sendAudio": "audio",
+    "sendVoice": "voice",
 }
 
 _BACKOFF = (1.0, 2.0, 4.0)
@@ -372,7 +376,7 @@ class TelegramClient:
         path: str | Path,
         caption: str = "",
     ) -> int:
-        """Upload a file as a photo, animation, video or document by its type and size, with an HTML caption that fits Telegram's caption limit; returns the message id."""
+        """Upload a file as a photo, animation, video, audio track, voice note or document by its type and size, with an HTML caption that fits Telegram's caption limit; returns the message id."""
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(str(path))
@@ -384,7 +388,7 @@ class TelegramClient:
         try:
             return await self._upload(method, chat_id, path.name, data, caption)
         except TelegramError as exc:
-            # A photo, animation or video Telegram will not take as one still goes out as a file.
+            # Any media Telegram will not take as its kind still goes out as a file.
             if method == "sendDocument" or exc.code != 400:
                 raise
             logger.warning(
@@ -401,6 +405,10 @@ class TelegramClient:
             return "sendAnimation"
         if ext in _VIDEO_EXTS:
             return "sendVideo"
+        if ext in _AUDIO_EXTS:
+            return "sendAudio"
+        if ext in _VOICE_EXTS:
+            return "sendVoice"
         return "sendDocument"
 
     async def _upload(
