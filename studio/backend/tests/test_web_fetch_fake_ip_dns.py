@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fake-IP DNS behind IPv4 and dual-stack tunnels (#13985, #24421)."""
 
 from __future__ import annotations
 

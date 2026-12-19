@@ -17828,11 +17828,11 @@ def _explicit_proxy_applies(scheme: str, host: str) -> bool:
 # Keep in sync with browser_proxy.rs. An IPv4-only probe must never authorize a private IPv6 range.
 _FAKE_IP_NETWORKS = (
     ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("fdfe:dcba:9876::/64"),  # mihomo
-    ipaddress.ip_network("2001:2::/64"),  # Clash Verge Rev TUN
+    ipaddress.ip_network("fdfe:dcba:9876::/64"),
+    ipaddress.ip_network("2001:2::/64"),
 )
 _FAKE_IP_PROBE_TTL = 60.0
-_fake_ip_probe: list = [None, frozenset()]  # (monotonic time checked, confirmed networks)
+_fake_ip_probe: list = [None, frozenset()]
 
 
 def _fake_ip_network(ip):
@@ -17840,7 +17840,6 @@ def _fake_ip_network(ip):
 
 
 def _resolver_fake_ip_networks() -> frozenset:
-    """Trust only networks seen on the random name, and only if every answer is a fake IP."""
     import secrets
     import socket
 

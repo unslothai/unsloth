@@ -581,7 +581,6 @@ async fn connect_within(host: &str, port: u16) -> Result<TcpStream, Refusal> {
     dial(addresses).await
 }
 
-/// Each private answer must belong to a pool seen on the probe. `public_host` rejects literals.
 async fn answers_are_private(answers: &[IpAddr]) -> bool {
     let private = answers.iter().copied().filter(|&ip| ip_is_private(ip));
     let Some(pools) = fake_ip_pools(private) else {
@@ -614,7 +613,6 @@ fn fake_ip_pools(ips: impl Iterator<Item = IpAddr>) -> Option<HashSet<FakeIpPool
 const FAKE_IP_PROBE_TTL: Duration = Duration::from_secs(60);
 static FAKE_IP_RESOLVER: Mutex<Option<(Instant, HashSet<FakeIpPool>)>> = Mutex::new(None);
 
-/// Only trust pools that the resolver uses for an unregistered name.
 async fn resolver_fake_ip_pools() -> HashSet<FakeIpPool> {
     if let Some((checked, answer)) = FAKE_IP_RESOLVER
         .lock()
