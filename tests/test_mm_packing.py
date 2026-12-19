@@ -294,3 +294,31 @@ def test_media_rank_mismatch_raises_the_rank_error_in_any_order(ranks):
             d["pixel_values"] = d["pixel_values"][:, :, 0]
     with pytest.raises(ValueError, match = "pixel_values rank differs"):
         pack_multimodal_documents(docs)
+
+
+def _all_padded(length = 2):
+    d = _text([0] * length)
+    d["attention_mask"] = torch.zeros_like(d["input_ids"])
+    return d
+
+
+def test_boundary_labels_handle_zero_length_documents():
+    trailing = pack_multimodal_documents([_text([1, 2, 3]), _all_padded()])
+    assert trailing["input_ids"].tolist() == [[1, 2, 3]]
+    assert trailing["labels"].tolist() == [[1, 2, 3]]
+    assert trailing["packed_seq_lengths"].tolist() == [3, 0]
+
+    leading = pack_multimodal_documents([_all_padded(), _text([1, 2, 3])])
+    assert leading["input_ids"].tolist() == [[1, 2, 3]]
+    assert leading["labels"].tolist() == [[1, 2, 3]]
+    assert leading["packed_seq_lengths"].tolist() == [0, 3]
+
+    middle = pack_multimodal_documents([_text([1, 2, 3]), _all_padded(), _text([4, 5])])
+    assert middle["input_ids"].tolist() == [[1, 2, 3, 4, 5]]
+    assert middle["labels"].tolist() == [[1, 2, 3, -100, 5]]
+    assert middle["packed_seq_lengths"].tolist() == [3, 0, 2]
+
+    all_empty = pack_multimodal_documents([_all_padded(), _all_padded()])
+    assert all_empty["input_ids"].shape == (1, 0)
+    assert all_empty["labels"].shape == (1, 0)
+    assert all_empty["packed_seq_lengths"].tolist() == [0, 0]

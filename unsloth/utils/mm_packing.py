@@ -129,9 +129,10 @@ def pack_multimodal_documents(
     if "labels" in out:
         labels = out["labels"].clone()
         start = 0
-        for n in lengths[:-1]:
+        for n in lengths:
+            if start > 0 and n > 0:
+                labels[0, start] = ignore_index
             start += n
-            labels[0, start] = ignore_index
         out["labels"] = labels
 
     device = out["input_ids"].device
