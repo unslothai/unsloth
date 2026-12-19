@@ -1064,7 +1064,7 @@ const SIMPLE_MATH_RE =
  *   - `$5 to $10`   -> NOT math (multi-token prose)
  *   - `$1,000$`     -> NOT math (single currency-like token)
  */
-function looksLikeMathBody(body: string): boolean {
+export function looksLikeMathBody(body: string): boolean {
   if (LATEX_CHAR_RE.test(body)) return true;
   const trimmed = body.trim().replace(TRAIL_PUNCT_RE, "");
   if (!trimmed) return false;

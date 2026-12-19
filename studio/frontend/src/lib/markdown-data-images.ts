@@ -8,8 +8,9 @@
  * Sanitize and harden still decide every element.
  */
 import type { Element, Root, RootContent } from "hast";
-import type { Pluggable, Plugin } from "unified";
 import { defaultRehypePlugins } from "streamdown";
+import type { Pluggable, Plugin } from "unified";
+import { tableMathPlugin } from "./table-cell-math.ts";
 
 interface SanitizeSchema {
   tagNames?: string[];
@@ -194,6 +195,9 @@ function literalTagPipeline(
     ],
     ...beforeHarden,
     harden,
+    // Runs after harden so inserted `span.katex` raw HTML survives, matching
+    // how @streamdown/math's plugins are appended.
+    tableMathPlugin,
   ];
 }
 
