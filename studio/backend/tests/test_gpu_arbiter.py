@@ -1263,3 +1263,136 @@ def test_a_failed_first_load_and_an_unpriced_one_restore_nothing_stale(cores, mo
     arb.begin_media_load(arb.VIDEO, "fit", ("org/video",), lambda: None)
     arb.restore_media_need(arb.VIDEO)
     assert arb._media_needs[arb.VIDEO] == {0: 2048}
+
+
+@pytest.mark.parametrize("policy", ["fit", "always"])
+def test_failed_register_beside_resident_rolls_back_phantom_residency_and_owner(cores, policy):
+    # A failing media registration beside an unevicted resident must not leave a phantom resident or clobber _owner.
+    cores.fits()
+    run_as(ALICE, arb.acquire_for, arb.CHAT, gpu_ids = (0,))
+    snapshot_before = arb.owner_snapshot()
+
+    def fail_register():
+        raise RuntimeError("A load is already in progress.")
+
+    with pytest.raises(RuntimeError, match = "already in progress"):
+        run_as(
+            ALICE,
+            arb.acquire_for,
+            arb.DIFFUSION,
+            fail_register,
+            policy = policy,
+            need_mib = {0: 2048},
+            gpu_ids = (0,),
+        )
+
+    assert cores.calls == []
+    assert arb.holds(arb.DIFFUSION) is False
+    assert arb.residents() == {arb.CHAT: frozenset({0})}
+    assert arb.current_owner() == arb.CHAT
+    assert arb.owner_snapshot() == snapshot_before
+    assert arb.owner_account() == ALICE.account_id
+    assert arb.owner_account(arb.CHAT) == ALICE.account_id
+    assert arb._accounts == {}
+    # Downstream allow_evict=False and expected_current calls must still see only CHAT unchanged.
+    run_as(
+        ALICE,
+        arb.acquire_for,
+        arb.CHAT,
+        allow_evict = False,
+        expected_current = snapshot_before,
+    )
+
+
+def test_failed_register_for_parked_resident_restores_current_owner_and_accounts(
+    cores, monkeypatch
+):
+    # Refusing a replacement for a parked media resident via guarded_media_begin keeps both residents and accounts intact.
+    cores.fits()
+    run_as(BOB, arb.acquire_for, arb.DIFFUSION, lambda: None, policy = "always", need_mib = {0: 2048})
+    run_as(ALICE, arb.acquire_for, arb.CHAT, policy = "always", gpu_ids = (0,))
+    assert arb.current_owner() == arb.CHAT
+    assert arb.owner_account(arb.CHAT) == ALICE.account_id
+    assert arb.owner_account(arb.DIFFUSION) == BOB.account_id
+    snapshot_before = arb.owner_snapshot()
+
+    monkeypatch.setattr(arb, "_media_status", lambda owner: {"loaded": True, "repo_id": "org/Flux"})
+    register = arb.guarded_media_begin(arb.DIFFUSION, "always", ("org/Other",), lambda: None)
+
+    with pytest.raises(arb.MultiModelAlwaysRefusal):
+        run_as(
+            BOB,
+            arb.acquire_for,
+            arb.DIFFUSION,
+            register,
+            policy = "always",
+            need_mib = {0: 3072},
+            gpu_ids = (0,),
+        )
+
+    assert arb.residents() == {arb.CHAT: frozenset({0}), arb.DIFFUSION: frozenset({0})}
+    assert arb.current_owner() == arb.CHAT
+    assert arb.owner_snapshot() == snapshot_before
+    assert arb.owner_account() == ALICE.account_id
+    assert arb.owner_account(arb.CHAT) == ALICE.account_id
+    assert arb.owner_account(arb.DIFFUSION) == BOB.account_id
+
+
+@pytest.mark.parametrize("policy", ["off", "fit", "always"])
+def test_failed_register_on_empty_gpu_leaves_no_phantom_resident(cores, policy):
+    # With no prior resident evicted, a raising register loaded nothing and must leave the GPU unclaimed.
+    cores.fits()
+    snapshot_before = arb.owner_snapshot()
+
+    def fail_register():
+        raise ValueError("Missing checkpoint")
+
+    with pytest.raises(ValueError, match = "Missing checkpoint"):
+        run_as(
+            ALICE,
+            arb.acquire_for,
+            arb.DIFFUSION,
+            fail_register,
+            policy = policy,
+            need_mib = {0: 2048},
+            gpu_ids = (0,),
+        )
+
+    assert arb.current_owner() is None
+    assert arb.owner_snapshot() == snapshot_before
+    assert arb.residents() == {}
+    assert arb.holds(arb.DIFFUSION) is False
+    assert arb.owner_account() is None
+
+
+def test_failed_register_after_partial_eviction_keeps_surviving_resident_and_epoch_bump(cores):
+    # When fit evicts CHAT on GPU 0 while VIDEO survives on GPU 1, a failing DIFFUSION register
+    # must drop phantom DIFFUSION, restore VIDEO as owner, and keep the eviction's epoch bump.
+    cores.fits()
+    run_as(BOB, arb.acquire_for, arb.VIDEO, lambda: None, policy = "fit", need_mib = {1: 2048})
+    run_as(ALICE, arb.acquire_for, arb.CHAT, policy = "fit", gpu_ids = (0,))
+    epoch_before = arb.owner_snapshot()[1]
+
+    cores.fits(arb.CHAT)
+
+    def fail_register():
+        raise RuntimeError("A load is already in progress.")
+
+    with pytest.raises(RuntimeError, match = "already in progress"):
+        run_as(
+            ALICE,
+            arb.acquire_for,
+            arb.DIFFUSION,
+            fail_register,
+            policy = "fit",
+            need_mib = {0: 6144},
+            gpu_ids = (0,),
+        )
+
+    assert cores.calls == ["evict-chat"]
+    assert arb.holds(arb.DIFFUSION) is False
+    assert arb.residents() == {arb.VIDEO: frozenset({1})}
+    assert arb.current_owner() == arb.VIDEO
+    assert arb.owner_account() == BOB.account_id
+    assert arb.owner_snapshot()[1] > epoch_before
+    assert arb._accounts == {}
