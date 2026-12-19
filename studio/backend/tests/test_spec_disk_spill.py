@@ -146,3 +146,23 @@ def test_drafter_kept_otherwise(tmp_path, monkeypatch, case):
 
     assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize("kill_switch", [False, True])
+def test_expert_first_stand_down_turns_off_while_paging(tmp_path, monkeypatch, kill_switch):
+    # The expert-share stand-down falls back to ngram-mod; paging from disk turns it off instead.
+    backend, gguf, sidecar = placement._dsv41_spilled_backend(
+        tmp_path, monkeypatch, available_gib = 57
+    )
+    if kill_switch:
+        monkeypatch.setenv(SWITCH, "1")
+
+    cmd = placement._launch_dsv41(backend, gguf, sidecar)
+
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+    if kill_switch:
+        assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    else:
+        assert "--spec-type" not in cmd or cmd[cmd.index("--spec-type") + 1] == "none"
