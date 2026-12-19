@@ -20,9 +20,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 _MODEL = "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
 _BAD = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13171-mix-8dc11a8"}
-# r14.1: same b13171 base, carries #737 38eddb31 but predates the libllama marker.
 _R14_1 = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13171-mix-0000000"}
-# A later-base fork release: it must carry the libllama marker to keep MTP.
 _NEXT = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13500-mix-0000000"}
 _FIX_LINE = b"%s: NemoChonk MTP draft context keeps its indexer cache\n"
 

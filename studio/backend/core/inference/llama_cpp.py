@@ -6166,15 +6166,12 @@ def _auto_mode_drops_mtp(
 
 # Exact tags only: fixed fork releases share the b13171 base, so a base-prefix match would drop MTP on them too.
 _NEMOCHONK_MTP_BROKEN_RELEASES = frozenset({"b13171-mix-8dc11a8"})
-# unslothai/llama.cpp#737 keeps the NemoChonk MTP draft context's indexer cache (draft-mtp SIGSEGVs in
-# sched_reserve without it) and names the fix in libllama with this log line.
+# Log line marking unslothai/llama.cpp#737's indexer-cache fix; without it draft-mtp SIGSEGVs in sched_reserve.
 _NEMOCHONK_MTP_FIX_RE = re.compile(rb"NemoChonk MTP draft context keeps its indexer cache")
-# Fork releases known to carry the fix without the libllama marker; empty while every fixed release has it.
 _NEMOCHONK_MTP_FIXED_RELEASES: frozenset[str] = frozenset()
 
 
 def _llama_lib_has_nemochonk_mtp_fix(binary: Optional[str]) -> bool:
-    """Whether libllama beside ``binary`` carries the #737 NemoChonk MTP fix marker; fails closed."""
     if not binary:
         return False
     try:
@@ -6183,10 +6180,8 @@ def _llama_lib_has_nemochonk_mtp_fix(binary: Optional[str]) -> bool:
         return False
 
 
-# unslothai/llama.cpp prebuilt tags: an upstream b#### base plus pinned PRs.
 _FORK_PREBUILT_TAG_RE = re.compile(r"^b\d+-mix-[0-9a-f]+$")
-# Base whose fork releases predate the libllama marker: 8dc11a8 is the only one that shipped NemoChonk
-# without the fix, and later ones (r14.1) carry #737 38eddb31, so they keep MTP without the marker.
+# b13171 fork releases besides 8dc11a8 (e.g. r14.1) carry #737 without the libllama marker, so they keep MTP.
 _NEMOCHONK_MTP_PREMARKER_BASE = "b13171-mix-"
 _FORK_PREBUILT_REPO = "unslothai/llama.cpp"
 # glm5next (upstream glm5-next): MTP covers only the NextN block, so Auto keeps MTP and the fit reserves no copy; old builds retry without speculation.
@@ -16852,8 +16847,6 @@ class LlamaCppBackend:
         return build
 
     def _auto_mtp_crashes_prebuilt(self, binary: Optional[str] = None) -> bool:
-        """Whether Auto must skip NemoChonk draft-mtp: the r14 prebuilt, or a later-base fork prebuilt whose
-        libllama lacks the #737 fix marker. Upstream and source builds keep MTP; forced MTP is never gated."""
         if getattr(self, "_architecture", None) != "nemochonk":
             return False
         try:
