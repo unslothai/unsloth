@@ -225,8 +225,6 @@ def test_launch_sanity(plan):
 
 
 def test_the_expert_cache_raise_keeps_the_auto_context(plan):
-    # The kill switch caps the context for a partial micro-batch the expert cache then raises to the
-    # full one anyway; Auto must reach the same micro-batch without giving that context up.
     res = plan["results"]
     pairs = [
         (cid, cid.replace("|auto", "|allraise_off"))
@@ -234,7 +232,9 @@ def test_the_expert_cache_raise_keeps_the_auto_context(plan):
         if cid.endswith("|auto") and cid.replace("|auto", "|allraise_off") in res
     ]
     if not pairs:
-        pytest.skip("no kill-switch cells in this matrix")
+        pytest.skip(
+            reason = "LAUNCH_PLAN_FILTER left out the allraise_off kill-switch cells this pair test needs"
+        )
     bad = []
     for on, off in pairs:
         a, b = res[on].get("argv") or [], res[off].get("argv") or []

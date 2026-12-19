@@ -42085,10 +42085,8 @@ class LlamaCppBackend:
                                 and effective_ctx // max(1, n_parallel) < _REASONING_SLOT_CTX_FLOOR
                             )
                         ):
-                            # The all-MoE expert cache admits the full raise at this context, and the
-                            # cache step below would raise a capped partial width to it anyway: a cap
-                            # paid for the partial width buys nothing. Without the cache the fallback
-                            # below re-judges the raise at this context.
+                            # The cache step below would lift a capped partial width to this raise anyway;
+                            # without the cache the fallback below re-judges it at this context.
                             _raise_rides_cache = True
                             logger.info(
                                 "MoE experts are offloaded to system RAM; raising "
