@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { onHolidayFrame } from "./frame-clock.ts";
+import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
+
+/** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
+export function emberDrag30(dt: number): [number, number, number] {
+  const frames = dt * 30;
+  return [0.96 ** frames, 0.995 ** frames, 0.97 ** frames];
+}
 
 export type Embers = { destroy: () => void };
 
@@ -18,7 +24,6 @@ type Ember = {
   spark: boolean;
 };
 
-const FPS = 30;
 const MAX_DPR = 1.5;
 const RATE = 4;
 const MAX = 34;
@@ -163,7 +168,7 @@ export function createEmbers(
   let lastDraw = 0;
 
   const frame = (now: number) => {
-    if (now - lastDraw < 1000 / FPS - 1) {
+    if (now - lastDraw < holidayFrameMs() - 1) {
       return;
     }
     lastDraw = now;
@@ -254,13 +259,14 @@ export function createEmbers(
     });
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = dark ? "lighter" : "source-over";
+    const [sparkDrag, emberDrag, sideDrag] = emberDrag30(dt);
     embers = embers.filter((e) => {
       e.age += dt;
       if (e.age >= e.life) {
         return false;
       }
-      e.vy *= e.spark ? 0.96 : 0.995;
-      e.vx *= 0.97;
+      e.vy *= e.spark ? sparkDrag : emberDrag;
+      e.vx *= sideDrag;
       e.x += (e.vx + Math.sin(e.age * 2.2 + e.phase) * e.sway * 0.6) * dt;
       e.y += e.vy * dt;
       const t = e.age / e.life;
