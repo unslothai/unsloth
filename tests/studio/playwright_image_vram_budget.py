@@ -84,7 +84,7 @@ def run_case(browser, case):
         slider.press("ArrowLeft")
         if case == "navigate-away":
             # Before the 400 ms debounce fires: teardown must flush the changed value.
-            page.get_by_role("button", name = "New chat", exact = True).first.click()
+            page.get_by_role("link", name = "New chat", exact = True).first.click()
         if case == "failed-save":
             expect(page.get_by_text("Budget write refused", exact = True).first).to_be_visible()
             assert state["fraction"] == 0.97

@@ -6608,7 +6608,7 @@ export function AppSidebar() {
               active={false}
               to="/chat"
               search={
-                showReturnToChat && runningTarget && runningTarget.id !== storeThreadId
+                showReturnToChat && runningTarget
                   ? runningTarget.compare
                     ? { compare: runningTarget.id }
                     : { thread: runningTarget.id }
@@ -6616,7 +6616,7 @@ export function AppSidebar() {
               }
               onClick={() => {
                 if (showReturnToChat) {
-                  if (runningTarget && runningTarget.id !== storeThreadId) {
+                  if (runningTarget) {
                     navigate({
                       to: "/chat",
                       search: runningTarget.compare
