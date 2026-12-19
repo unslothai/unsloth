@@ -783,7 +783,7 @@ function NavItem({
         ) : (
           spinner && (
             // mr-1.5 plus the row's pr-2.5 makes 16px, matching the chat row spinner column.
-            <Spinner className="ml-auto mr-1.5 size-3.5 shrink-0 text-muted-foreground group-data-[collapsible=icon]:hidden" />
+            <Spinner stepped className="ml-auto mr-1.5 size-3.5 shrink-0 text-muted-foreground group-data-[collapsible=icon]:hidden" />
           )
         )}
       </SidebarMenuButton>
@@ -794,7 +794,7 @@ function NavItem({
         />
       ) : (
         spinner && (
-          <Spinner className="pointer-events-none absolute right-1 top-1 hidden size-2.5 text-muted-foreground group-data-[collapsible=icon]:block" />
+          <Spinner stepped className="pointer-events-none absolute right-1 top-1 hidden size-2.5 text-muted-foreground group-data-[collapsible=icon]:block" />
         )
       )}
       {overlay}
@@ -6021,6 +6021,7 @@ export function AppSidebar() {
                   <ApprovalMark testId="chat-row-approval" className="size-3.5" />
                 ) : (
                   <Spinner
+                    stepped
                     data-testid="chat-row-spinner"
                     // role="status" + label: announced, not motion-only.
                     label={

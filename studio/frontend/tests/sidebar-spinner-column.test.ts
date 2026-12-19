@@ -31,7 +31,7 @@ test("nav and Recents spinners land on one trailing column", async () => {
   );
   const navSpinner = grab(
     APP_SIDEBAR,
-    /<Spinner className="(ml-auto[^"]*group-data-\[collapsible=icon\]:hidden)"/,
+    /<Spinner stepped className="(ml-auto[^"]*group-data-\[collapsible=icon\]:hidden)"/,
     "NavItem spinner",
   );
   const chatSpinnerAnchor = grab(

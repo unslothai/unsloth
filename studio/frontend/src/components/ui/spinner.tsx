@@ -6,14 +6,19 @@
 import { Loader2Icon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/** Spinner in current text color; `label` overrides the "loading" announcement. */
+/**
+ * Spinner in current text color; `label` overrides the "loading" announcement. `stepped` turns it in
+ * 12 discrete positions, for spinners that stay up for a whole generation or job (see `.spin-stepped`).
+ */
 function Spinner({
   className,
   label = "Loading",
+  stepped = false,
   "data-testid": dataTestId,
 }: {
   className?: string;
   label?: string;
+  stepped?: boolean;
   "data-testid"?: string;
 }) {
   return (
@@ -21,7 +26,11 @@ function Spinner({
       role="status"
       aria-label={label}
       data-testid={dataTestId}
-      className={cn("size-4 shrink-0 animate-spin", className)}
+      className={cn(
+        "size-4 shrink-0 animate-spin",
+        stepped && "spin-stepped",
+        className,
+      )}
     />
   );
 }
