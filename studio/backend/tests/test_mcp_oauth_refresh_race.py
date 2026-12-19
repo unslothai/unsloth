@@ -8,7 +8,7 @@ import time
 from urllib.parse import parse_qs
 
 from mcp.client.auth import oauth2
-from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
 
 from core.inference import mcp_client
 
@@ -48,6 +48,22 @@ class _RotatingServer:
         return http.Response(200 if token in self.access_tokens else 401, request = request)
 
 
+def _signed_in_adapter():
+    """A sign-in as Studio saves it: the tokens plus the discovered server metadata.
+
+    mcp 2.4.0 only refreshes a token saved without `bound_issuer` (any 2.3.x token) once
+    the authorization server metadata is known (modelcontextprotocol/python-sdk#4080);
+    Studio keeps that metadata beside the tokens, so seed it as a real sign-in leaves it.
+    """
+    auth = mcp_client._oauth(URL)
+    auth.context.oauth_metadata = OAuthMetadata(
+        issuer = "https://mcp.example.com",
+        authorization_endpoint = "https://mcp.example.com/authorize",
+        token_endpoint = "https://mcp.example.com/token",
+    )
+    return auth.token_storage_adapter
+
+
 async def _connect(server):
     auth = mcp_client._oauth(URL)
     gen = auth.async_auth_flow(http.Request("POST", URL))
@@ -67,7 +83,7 @@ def _run_parallel_refresh(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_client, "_oauth_token_store", None)
 
     async def seed():
-        adapter = mcp_client._oauth(URL).token_storage_adapter
+        adapter = _signed_in_adapter()
         await adapter.set_client_info(
             OAuthClientInformationFull(
                 client_id = "client",
@@ -134,7 +150,7 @@ def test_parallel_calls_refresh_a_refused_unexpired_token_once(tmp_path, monkeyp
     monkeypatch.setattr(mcp_client, "_oauth_token_store", None)
 
     async def seed():
-        adapter = mcp_client._oauth(URL).token_storage_adapter
+        adapter = _signed_in_adapter()
         await adapter.set_client_info(
             OAuthClientInformationFull(
                 client_id = "client",
