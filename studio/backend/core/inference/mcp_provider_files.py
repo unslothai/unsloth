@@ -25,11 +25,11 @@ def _office_text(archive):
     if "word/document.xml" in archive.namelist():
         separators = {"tab": "\t", "br": "\n", "cr": "\n"}
         for paragraph in xml("word/document.xml").iter("{*}p"):
-            # Tab stops in paragraph properties are also `w:tab`; only run children are text.
+            # Tab stop definitions (`w:pPr/w:tabs/w:tab`) are not text.
             yield "".join(
                 separators.get(etree.QName(node).localname, node.text or "")
                 for node in paragraph.iter("{*}t", "{*}tab", "{*}br", "{*}cr")
-                if etree.QName(node.getparent()).localname == "r"
+                if etree.QName(node.getparent()).localname != "tabs"
             )
         return
     sheets = sorted(
