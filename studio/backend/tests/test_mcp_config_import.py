@@ -511,7 +511,7 @@ def test_invalid_oauth_resource_is_reported_per_entry(resource):
     assert errors == ["bad: invalid OAuth resource."]
 
 
-def test_codex_oauth_rejects_mixed_credentials_after_header_normalization():
+def test_codex_token_headers_take_precedence_over_oauth_settings():
     from core.inference import mcp_local_configs
 
     config = """
@@ -531,9 +531,15 @@ def test_codex_oauth_rejects_mixed_credentials_after_header_normalization():
     http_headers = { "X-Team" = "north" }
     """
     warnings = []
-    entries = list(
-        mcp_local_configs.discover({"LEDGER_TOKEN": "example"}, warnings, {"codex": config})
-    )
-    assert [info["name"] for info, _ in entries] == ["good"]
-    assert entries[0][1].headers == {"X-Team": "north"}
-    assert len(warnings) == 2 and all("mixes token and OAuth" in message for message in warnings)
+    entries = {
+        info["name"]: entry
+        for info, entry in mcp_local_configs.discover(
+            {"LEDGER_TOKEN": "example"}, warnings, {"codex": config}
+        )
+    }
+    assert warnings == [] and set(entries) == {"first", "second", "good"}
+    for name in ("first", "second"):
+        assert not entries[name].use_oauth
+        assert entries[name].scopes is None and entries[name].oauth_resource is None
+    assert entries["good"].use_oauth and entries["good"].scopes == ["ledger.read"]
+    assert entries["good"].headers == {"X-Team": "north"}

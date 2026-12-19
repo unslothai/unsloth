@@ -1260,9 +1260,7 @@ DEFAULT_OAUTH_CALLBACK_HOST = "127.0.0.1"
 def _scoped_client_metadata_type():
     from mcp.shared.auth import OAuthClientMetadata
     class ScopedClientMetadata(OAuthClientMetadata):
-        # Discovery assigns the challenge scope before dynamic registration.
-        # Keep the configured scope for both registration and consent, while
-        # allowing the callback URL and other metadata to change as usual.
+        # Discovery overwrites scope with the server's challenge; keep the configured one.
         def __setattr__(self, name, value):
             if name != "scope":
                 super().__setattr__(name, value)
@@ -1305,8 +1303,7 @@ def _oauth(
         additional_client_metadata = {"client_uri": "https://unsloth.ai"},
     )
     if oauth_resource:
-        # This is an audience identifier, never a discovery endpoint. Keep the SDK's
-        # issuer and protected-resource validation against the actual server URL.
+        # Audience only (RFC 8707): discovery and validation still use the server URL.
         auth.context.get_resource_url = lambda: oauth_resource
         auth.context.should_include_resource_param = lambda protocol_version = None: True
     if oauth_scopes:
