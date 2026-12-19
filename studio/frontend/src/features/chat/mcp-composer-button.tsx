@@ -670,7 +670,7 @@ export function useMcpMenu({
               openDialog(() => setStudioToolsOpen(true));
             }}
             className={cn(
-              "flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+              "-my-1 -mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
               !presetOn(preset) && "ml-auto",
             )}
           >
@@ -681,7 +681,7 @@ export function useMcpMenu({
         <img
           src={`${import.meta.env.BASE_URL}${PRESET_LOGOS[preset.id]}`}
           alt=""
-          className="size-4 shrink-0"
+          className={cn("size-(--icon-size) shrink-0", preset.id === MCP_PINNED_PRESET && "rounded-[5px]")}
         />
       ) : undefined,
     });
