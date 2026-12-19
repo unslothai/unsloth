@@ -9,6 +9,9 @@ import { create } from "zustand";
 /** Studio views that open as panel tabs beside web pages and files. */
 export type SurfaceTarget =
   | { surface: "files" }
+  | { surface: "plan" }
+  | { surface: "side" }
+  | { surface: "activity" }
   | { surface: "research"; runId: string };
 
 export type SurfaceId = SurfaceTarget["surface"];
@@ -26,7 +29,13 @@ export type SurfaceView = {
   component: ComponentType<{ entry: SurfaceEntry; active: boolean }>;
 };
 
-export const SURFACE_ORDER: readonly SurfaceId[] = ["files", "research"];
+export const SURFACE_ORDER: readonly SurfaceId[] = [
+  "plan",
+  "activity",
+  "files",
+  "side",
+  "research",
+];
 
 // Registered by the chat feature, which owns their data; the browser only lays them out.
 export const useSurfaceViews = create<{

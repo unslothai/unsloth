@@ -101,6 +101,7 @@ function userTexts(
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
@@ -2661,6 +2662,7 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ...taskListTools(codeToolsEnabled || browserTools.length > 0),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -7662,6 +7664,7 @@ export function createOpenAIStreamAdapter(
                       ...browserTools,
                       ...computerTools,
                       ...localMediaTools,
+                      ...taskListTools(studioLocalCodeTools.length > 0 || browserTools.length > 0),
                       // Hosted tools with no local stand-in; their pills stay lit regardless, so listing only local
                       // names dropped Images/Fetch whenever another tool selected this branch. Search is excluded
                       // (Unsloth runs it above); Code rides along only when it resolved to the provider's sandbox.
@@ -7910,6 +7913,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ...taskListTools(codeToolsEnabled || browserTools.length > 0),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),

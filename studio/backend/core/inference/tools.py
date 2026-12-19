@@ -7251,6 +7251,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "search_knowledge_base",
         "search_conversation",
         "update_memory",
+        "update_todos",
         "read_skill",
         "deep_research",
         "mcp_tool_search",
@@ -7268,7 +7269,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory", "background_task"}
+    return name in {"search_conversation", "update_memory", "update_todos", "background_task"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -16034,6 +16035,9 @@ def execute_tool(
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
+    if name == "update_todos":
+        from .task_list import execute as update_todos
+        return update_todos(arguments)
 
     if is_computer_tool(name):
         return execute_computer_tool(

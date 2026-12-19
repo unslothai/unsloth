@@ -215,7 +215,7 @@ import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
   ResearchActivitySheet,
 } from "./components/research-activity-panel";
-import "./workspace-surfaces";
+import { WorkspaceBridges } from "./workspace-surfaces";
 import { ChatModelNotice } from "./components/chat-model-notice";
 import {
   chatModelSwitchMeta,
@@ -5843,6 +5843,7 @@ export function ChatPage({
                         contextMeterHost,
                       )}
                       <ChatFilesBridge />
+                      <WorkspaceBridges />
                       {baseView.mode === "project" ? (
                         <ProjectLanding
                           key={baseView.projectId}

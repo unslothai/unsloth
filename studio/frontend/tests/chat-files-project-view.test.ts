@@ -101,6 +101,7 @@ function bridges(view: View): number {
     closeEditorPreview: () => {},
     TemporaryChatSaveBridge: "temporary-save",
     ChatFilesBridge: "chat-files",
+    WorkspaceBridges: "workspace-bridges",
     currentProject: { name: "Project" },
     currentProjectItems: [],
     rotateProjectNewThreadNonce: () => {},

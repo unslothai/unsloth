@@ -69,7 +69,7 @@ function keptEntry(entry: unknown): BrowserEntry | null {
   const { kind, page, url, method, body, from, temporary, surface } = entry as Record<string, unknown>;
   if (kind === "newtab") return { kind };
   // A research run is loaded by its chat, which a reload has not done yet.
-  if (kind === "surface") return surface === "files" ? { kind, surface } : null;
+  if (kind === "surface") return surface === "files" || surface === "plan" || surface === "activity" ? { kind, surface } : null;
   if (kind === "internal") return typeof page === "string" && INTERNAL_PAGES.includes(page) ? { kind, page: page as InternalPage } : null;
   if (kind !== "web" || temporary || body !== undefined || (method !== undefined && method !== "GET")) return null;
   const target = webUrl(url);
