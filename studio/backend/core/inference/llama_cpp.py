@@ -6190,6 +6190,21 @@ def _llama_lib_has_nemochonk_mtp_fix(binary: Optional[str]) -> bool:
         return False
 
 
+# NemoChonk draft-mtp decodes at ~0.6x no-MTP on r14.1 (RTX 5090: d0 82.4 vs 132.3, chat 82.3 vs 139.7 tok/s):
+# llama.cpp has no recurrent-state rollback for it, so every rejected draft restores a checkpoint and replays.
+# Auto keeps ngram-mod; forced MTP still engages; UNSLOTH_NEMOCHONK_AUTO_MTP=1 restores Auto MTP.
+_SLOW_AUTO_MTP_ARCHS = frozenset({"nemochonk"})
+
+
+def _slow_arch_mtp_auto_enabled() -> bool:
+    return os.environ.get("UNSLOTH_NEMOCHONK_AUTO_MTP", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 _FORK_PREBUILT_TAG_RE = re.compile(r"^b\d+-mix-[0-9a-f]+$")
 # b13171 fork releases besides 8dc11a8 (e.g. r14.1) carry #737 without the libllama marker, so they keep MTP.
 _NEMOCHONK_MTP_PREMARKER_BASE = "b13171-mix-"
@@ -16910,6 +16925,12 @@ class LlamaCppBackend:
         with cls._capability_cache_lock:
             cls._build_number_cache[cache_key] = build
         return build
+
+    def _auto_mtp_slower_than_ngram(self) -> bool:
+        return (
+            getattr(self, "_architecture", None) in _SLOW_AUTO_MTP_ARCHS
+            and not _slow_arch_mtp_auto_enabled()
+        )
 
     def _auto_mtp_crashes_prebuilt(self, binary: Optional[str] = None) -> bool:
         if getattr(self, "_architecture", None) != "nemochonk":
@@ -37331,7 +37352,10 @@ class LlamaCppBackend:
                         )
                     )
                     if _auto_studio_mtp and _mtp_effective == "auto":
-                        _auto_studio_mtp = not self._auto_mtp_crashes_prebuilt(binary)
+                        _auto_studio_mtp = (
+                            not self._auto_mtp_crashes_prebuilt(binary)
+                            and not self._auto_mtp_slower_than_ngram()
+                        )
                     _mtp_will_engage = bool(
                         _user_mtp_via_extras or _user_draft_via_extras or _auto_studio_mtp
                     )
@@ -51671,6 +51695,19 @@ class LlamaCppBackend:
                     "Engaging anyway (user override)."
                 )
             _emit_mtp(chain_ngram = chain_ngram)
+            return flags
+
+        if is_mtp_model and self._auto_mtp_slower_than_ngram():
+            # Forced mtp still engages above; the generic "slower than standard decoding" copy fits.
+            self._spec_fallback_reason = "mla_mtp_disabled"
+            logger.info(
+                "Auto: NemoChonk MTP is slower than no speculation on this llama.cpp "
+                "(no recurrent-state rollback); using %s instead. Choose MTP in the "
+                "Speculative Decoding dropdown or set UNSLOTH_NEMOCHONK_AUTO_MTP=1 to force it.",
+                "ngram-mod" if caps.get("supports_ngram_mod") else "no speculative decoding",
+            )
+            if caps.get("supports_ngram_mod"):
+                _emit_ngram_mod()
             return flags
 
         if is_mtp_model and self._auto_mtp_crashes_prebuilt(binary):
