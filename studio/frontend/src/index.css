@@ -10135,7 +10135,9 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 }
 /* An unglazed Linux wallpaper hides the rounded corner, so the trim stays straight there. */
 :root:is([data-palette="evergreen"], [data-palette="gingerbread"], [data-palette="candy-cane"]):where(:not([data-chat-wallpaper-ready]:not(.client-windows, [data-glass], [data-glass-clear]))) [data-wallpaper-sidebar-pinned]:not([data-fullscreen]) {
-	& ~ div [data-windows-glass-frame] > [data-slot="sidebar-inner"]::after {
+	/* The :where() fails first off these palettes: once Chromium walks a ~ it restyles the whole app on every popover
+	   or dialog mounted beside it (4,000 elements against 500 to open the model picker under the Desktop frame). */
+	& ~ div [data-windows-glass-frame] > [data-slot="sidebar-inner"]:where(:root:is([data-palette="evergreen"], [data-palette="gingerbread"], [data-palette="candy-cane"]) *)::after {
 		top: calc(var(--studio-custom-titlebar-height) + var(--deco-join, 12px));
 		border-top-left-radius: 0;
 		border-top-right-radius: 0;
