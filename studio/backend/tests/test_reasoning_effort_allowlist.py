@@ -531,3 +531,20 @@ def test_existing_list_guard_is_unchanged():
     # No validator: every level still passes through untouched.
     for effort in ("none", "low", "xhigh", "max"):
         assert _fit_reasoning_effort_to_template(GPT_OSS_TEMPLATE, effort) == effort
+
+
+def test_nonliteral_reassignment_makes_the_set_unreadable():
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+
+    tpl = (
+        "{%- set levels = ['low', 'medium', 'high'] -%}\n"
+        "{%- set levels = allowed_levels -%}\n"
+        "{%- if reasoning_effort not in levels -%}{{ raise_exception('bad') }}{%- endif -%}"
+    )
+    assert _reasoning_effort_allowlist(tpl) == []
+    assert _fit_reasoning_effort_to_template(tpl, "xhigh") is None
+    literal_last = tpl.replace("allowed_levels", "['low', 'high']")
+    assert _reasoning_effort_allowlist(literal_last) == ["low", "high"]

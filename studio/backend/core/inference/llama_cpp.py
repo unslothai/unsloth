@@ -4107,14 +4107,15 @@ def _literal_members(literal: str, is_mapping_or_set: bool) -> list:
 
 
 def _set_variable_members(chat_template: str, name: str, before: int) -> Optional[list]:
-    """Members of the last `{% set name = <literal> %}` ahead of the guard, else None."""
-    pattern = re.compile(
-        r"\{%-?\s*set\s+" + re.escape(name) + r"\s*=\s*(?:\[(.*?)\]|\((.*?)\)|\{(.*?)\})\s*-?%\}",
-        re.DOTALL,
-    )
-    found = None
-    for match in pattern.finditer(chat_template, 0, before):
-        found = match
+    """Members of the last `{% set name = ... %}` ahead of the guard when it is a literal, else None."""
+    assignment = re.compile(r"\{%-?\s*set\s+" + re.escape(name) + r"\s*=")
+    last = None
+    for last in assignment.finditer(chat_template, 0, before):
+        pass
+    if last is None:
+        return None
+    literal = re.compile(r"\s*(?:\[(.*?)\]|\((.*?)\)|\{(.*?)\})\s*-?%\}", re.DOTALL)
+    found = literal.match(chat_template, last.end(), before)
     if found is None:
         return None
     if found.group(3) is not None:
