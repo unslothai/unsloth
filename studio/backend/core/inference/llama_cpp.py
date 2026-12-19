@@ -6196,8 +6196,7 @@ def _llama_lib_has_nemochonk_mtp_fix(binary: Optional[str]) -> bool:
 _SLOW_AUTO_MTP_ARCHS = frozenset({"nemochonk"})
 
 
-# Logged by builds carrying the NemoChonk recurrent replay (in-place draft rollback); there MTP beats no MTP
-# (RTX 5090 chat 162.9 vs 139.1, d16k 181.4 vs 130.8 tok/s), so Auto keeps it.
+# Logged by builds whose NemoChonk recurrent layers roll rejected drafts back in place; there MTP beats no MTP.
 _NEMOCHONK_MTP_ROLLBACK_RE = re.compile(rb"NemoChonk GDP layers roll back rejected drafts in place")
 
 
