@@ -12,7 +12,7 @@ test("only a CPU-painted Linux Desktop swaps its spinners for a still chat bubbl
 	const rules = [...css.matchAll(/([^{}]*)\{([^}]*)\}/g)].map(([, sel, body]) => ({ sel: sel.trim(), body }));
 	const still = rules.find((r) => r.sel.endsWith(`${SCOPE} :is(.animate-spin, svg.animate-spin > *)`));
 	assert.ok(still, "missing the CPU-paint rule that stops spinners");
-	assert.match(still.body, /animation: none !important;/);
+	assert.match(still.body, /animation: none;/);
 	const dots = rules.find((r) => r.sel.endsWith(`${SCOPE} svg.animate-spin`));
 	assert.ok(dots, "missing the chat-bubble stand-in");
 	assert.match(dots.body, /--working-bubble: url\("data:image\/svg\+xml,/);

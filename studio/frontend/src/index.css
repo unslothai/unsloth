@@ -2127,7 +2127,7 @@ svg.animate-spin > * {
 }
 /* WebKitGTK CPU paint repaints the whole view on every spinner step: stop the spin, and draw a chat bubble with three dots, a shape apart from the unread and approval marks. */
 html.tauri.render-linux.webkit-cpu-paint :is(.animate-spin, svg.animate-spin > *) {
-	animation: none !important;
+	animation: none;
 }
 html.tauri.render-linux.webkit-cpu-paint svg.animate-spin > * {
 	visibility: hidden;
