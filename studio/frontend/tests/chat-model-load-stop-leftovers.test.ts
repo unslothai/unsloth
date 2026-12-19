@@ -35,7 +35,7 @@ test("Stop with no run left to cancel still clears the load status", () => {
 
 test("declining to stop running chats dismisses the load toast it leaves", () => {
   const decline = section("// Declined before anything was unloaded", 'throw new Error("Cancelled");');
-  assert.match(decline, /toast\.dismiss\(toastId\);\n\s*resetLoadingUiForRun\(loadRun\);/);
+  assert.match(decline, /if \(toastId != null\) toast\.dismiss\(toastId\);\n\s*resetLoadingUiForRun\(loadRun\);/);
 });
 
 test("a load run gets its id without crypto.randomUUID, which plain-HTTP LAN origins lack", () => {
