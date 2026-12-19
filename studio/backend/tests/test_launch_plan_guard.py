@@ -41,7 +41,12 @@ MIN_CTX = 4096
 def plan(tmp_path_factory):
     root = tmp_path_factory.mktemp("launch_plan")
     out = root / "plan.json"
-    jobs = str(max(2, min(8, os.cpu_count() or 2)))
+    # CPUs this process may run on (affinity / cpuset), not the host's count.
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 2
+    jobs = str(max(2, min(8, cpus)))
     r = subprocess.run(
         [
             sys.executable,
