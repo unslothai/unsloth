@@ -3440,6 +3440,11 @@ export const fr = {
         carveoutTipRestoreError: "Impossible de réactiver le conseil.",
         unusableDevice: "inutilisable",
         unknownDevice: "GPU inconnu",
+        otherVendorNote:
+          "Également sur cette machine. Le PyTorch {backend} installé ne peut pas entraîner sur ces cartes.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "pas pour l'entraînement",
+        runsGguf: "exécute le chat GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "Utilisé : {value}",

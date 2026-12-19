@@ -3441,6 +3441,11 @@ export const de = {
         carveoutTipRestoreError: "Der Tipp konnte nicht wieder eingeschaltet werden.",
         unusableDevice: "nicht nutzbar",
         unknownDevice: "Unbekannte GPU",
+        otherVendorNote:
+          "Ebenfalls in diesem Rechner. Das installierte {backend}-PyTorch kann darauf nicht trainieren.",
+        vendorDevice: "{vendor}-GPU",
+        notTrainable: "nicht zum Training",
+        runsGguf: "führt GGUF-Chat aus",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} belegt",
