@@ -11652,6 +11652,124 @@ def _lm_group_batch(n_batch: int, n_ubatch: int, n_ctx: int) -> Optional[int]:
     return want if want > max(default, n_batch) else None
 
 
+# The MTP draft shares the target's compute buffers, freeing ~910 MiB of VRAM for the expert cache.
+_GEMMA_HIP_AUTO_SWITCH = "UNSLOTH_GEMMA_HIP_AUTO"
+# 16 GB class only: 12 GB and 20/24 GB cards were not measured, so they keep the stock launch.
+_GEMMA_HIP_AUTO_VRAM_MIB = (15872, 16896)
+_GEMMA_HIP_AUTO_UBATCH = 2048
+_GEMMA_HIP_AUTO_GROUP = 4
+# Prompt groups briefly add a second compute allocation: 454 MiB at -c 166400, budgeted as 576 MiB.
+_GEMMA_HIP_AUTO_TRANSIENT_MIB = 576
+_GEMMA_HIP_AUTO_TRANSIENT_CTX = 166400
+_GEMMA_HIP_AUTO_INPUT_FACTOR = 1.1
+_GEMMA_HIP_AUTO_HOST_SLACK_MIB = 3072
+_GEMMA_HIP_AUTO_ENV = {
+    "LLAMA_SHARE_COMPUTE_BUFFERS": "1",
+    _LM_BATCH_ENV: str(_GEMMA_HIP_AUTO_UBATCH * _GEMMA_HIP_AUTO_GROUP),
+    "LLAMA_LM_HOST_FAST": "1",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "0",
+}
+_GEMMA_HIP_AUTO_CARD_RE = re.compile(
+    r"\bRadeon (?:RX [79]\d{3}\b|PRO W7\d{3}\b|AI PRO R9\d{3}\b)", re.IGNORECASE
+)
+
+
+def _gemma_hip_auto_margin_mib(n_ctx: int) -> int:
+    scale = max(1.0, n_ctx / _GEMMA_HIP_AUTO_TRANSIENT_CTX)
+    return 512 + int(math.ceil(_GEMMA_HIP_AUTO_TRANSIENT_MIB * scale))
+
+
+def _gemma_hip_auto_host_need_mib(n_ctx: int) -> int:
+    masks = _GEMMA_HIP_AUTO_GROUP * n_ctx * _GEMMA_HIP_AUTO_UBATCH * 2 / (1 << 20)
+    return int(math.ceil(masks * _GEMMA_HIP_AUTO_INPUT_FACTOR)) + _GEMMA_HIP_AUTO_HOST_SLACK_MIB
+
+
+def _gemma_hip_auto_launch(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    binary: str,
+    *,
+    available_mib: Optional[int],
+    peak_bytes: Optional[int],
+    total_mib: Optional[float],
+    arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[tuple[list[str], dict]]:
+    """Shared-compute (argv, env) for a pinned Gemma MTP Auto plan, or None; the caller gates the plan shape."""
+    if (
+        _moe_switch(_GEMMA_HIP_AUTO_SWITCH, switch_env) == "off"
+        or not _GEMMA_HIP_AUTO_VRAM_MIB[0] <= (total_mib or 0) <= _GEMMA_HIP_AUTO_VRAM_MIB[1]
+        or not peak_bytes
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or _moe_switch(_MOE_CACHE_ENV, switch_env) != "auto"
+        or env.get("GGML_BACKEND_PATH")
+        or env.get("LD_PRELOAD")
+        or env.get("LLAMA_HIP_GEMMA_MASK_BUDGET", "0") != "0"
+        or any(k in env for k in _GEMMA_HIP_AUTO_ENV)
+        or any(
+            k.startswith(("LLAMA_ARG_", "LLAMA_FIT_", "LLAMA_MOE_", "GGML_SCHED_PREFETCH"))
+            and k != "LLAMA_MOE_LAYER_MAJOR_LOG"
+            for k in env
+        )
+        or "--kv-unified" not in cmd
+        or any(k in cmd for k in _BATCH_FLAGS)
+        or any(k in cmd for k in ("--mmproj-url", "-mmu"))
+    ):
+        return None
+
+    def value(flag: str) -> Optional[str]:
+        if cmd.count(flag) == 1:
+            i = cmd.index(flag) + 1
+            if i < len(cmd):
+                return cmd[i]
+        return None
+
+    n_ctx = int(value("-c") or 0) if (value("-c") or "").isdigit() else 0
+    if (
+        n_ctx <= 0
+        or value("--load-mode") != "none"
+        or value("--moe-cache-mib") != "auto"
+        or value("--fit") != "on"
+        or value("--fit-target") != "512"
+        or value("--ubatch-size") != str(_GEMMA_HIP_AUTO_UBATCH)
+        or value("--flash-attn") != "on"
+        or value("--spec-type") != "draft-mtp"
+        or not value("--model-draft")
+        or ((available_mib or 0) << 20) < peak_bytes + (_gemma_hip_auto_host_need_mib(n_ctx) << 20)
+    ):
+        return None
+    # Early shared builds can replay stale draft offsets after a prompt: need the #703 allocator check and fitter marker.
+    try:
+        libs = _llama_lib_dir(binary)
+    except (OSError, RuntimeError):
+        return None
+    if not (
+        _lib_reads_env(libs, ("libggml-base.so*",), "GGML_ALLOC_CHECK_CHUNKS")
+        and _lib_reads_env(libs, _LLAMA_COMMON_LIB_NAMES, _LM_BATCH_ENV)
+        and all(
+            _lib_reads_env(libs, _LLAMA_LIB_GLOBS, key)
+            for key in (*_GEMMA_HIP_AUTO_ENV, _LM_UNION_ENV)
+            if key != _LM_BATCH_ENV
+        )
+        and _fitter_has_marker(binary, (b"draft shares compute buffers with target",))
+    ):
+        return None
+    rows = LlamaCppBackend._run_list_device_rows(binary, env)
+    if not rows or len(rows) != 1 or not str(rows[0][0]).startswith("ROCm"):
+        return None
+    card = _LISTED_DEVICE_MEMORY_RE.match(rows[0][1])
+    if not card or not _GEMMA_HIP_AUTO_VRAM_MIB[0] <= int(card[2]) <= _GEMMA_HIP_AUTO_VRAM_MIB[1]:
+        return None
+    gfx = arch() if callable(arch) else arch
+    if not (
+        _hip_pin_arch_measured(gfx) if gfx else _GEMMA_HIP_AUTO_CARD_RE.search(card[1]) is not None
+    ):
+        return None
+    trial = list(cmd)
+    trial[trial.index("--fit-target") + 1] = str(_gemma_hip_auto_margin_mib(n_ctx))
+    return trial, {**env, **_GEMMA_HIP_AUTO_ENV}
+
+
 def _moe_layer_major_batch_env(
     env: Mapping[str, str],
     cmd: Sequence[str],
@@ -49249,6 +49367,48 @@ class LlamaCppBackend:
                         _spawn_argv = self._device_fit_target_argv(
                             list(run_cmd), _attempt_env, _child_gpu_physical_ids, extra_args
                         )
+                        if (
+                            sys.platform.startswith("linux")
+                            and not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and not _moe_cache_on_mmap_rocm
+                            and self._moe_cache_flags == ["--moe-cache-mib", "auto"]
+                            and not explicit_ctx
+                            and _spec_canon_requested == "auto"
+                            and _fit_devices == 1
+                            and len(_detected_gpus or ()) == 1
+                            and len(_pin_gpu_ids) == 1
+                            and self._architecture == "gemma4"
+                            and self._n_experts == 128
+                            and _scratch_cache_type_kv == "f16"
+                            and self._mtp_draft_gpu_backend(binary) == "rocm"
+                            and (
+                                _hip_auto := _gemma_hip_auto_launch(
+                                    _spawn_argv,
+                                    _attempt_env,
+                                    binary,
+                                    available_mib = self._host_ram_budget_mib(),
+                                    peak_bytes = self._host_peak_estimate_bytes,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    arch = lambda _i = _pin_gpu_ids[
+                                        0
+                                    ]: self._rocm_arch_by_physical_id().get(_i),
+                                )
+                            )
+                            is not None
+                        ):
+                            _spawn_argv, _attempt_env = _hip_auto
+                            logger.info(
+                                "Gemma ROCm Auto cache: draft shares compute buffers, fit target %s MiB, "
+                                "prompt groups up to %s tokens (set %s=0 to keep the stock launch).",
+                                _spawn_argv[_spawn_argv.index("--fit-target") + 1],
+                                _hip_auto[1][_LM_BATCH_ENV],
+                                _GEMMA_HIP_AUTO_SWITCH,
+                            )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )

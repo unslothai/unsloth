@@ -90,6 +90,10 @@ PROFILES = {
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
+    # Build with draft / target compute sharing, layer-major groups and the #703 allocator check.
+    "hip_auto_lib": {"hip_auto_lib": True},
+    "hip_auto_lib_off": {"hip_auto_lib": True, "env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}},
+    "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -315,6 +319,13 @@ def cells(full = None):
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 24, 4, 32, "lmr")
     for vram in (12, 16):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", vram, 4, 32, "lmr")
+    for vram in (12, 16, 24):
+        for ram in (32, 64):
+            add("rocm-linux", "gemma4_26b_a4b_q4kxl", vram, 4, ram, "hip_auto_lib")
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_off")
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_txt")
+    for group in ("rocm-win", "vulkan-linux", "cuda-linux"):
+        add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib")
     ink_ds = "inkling2_mini_q4kxl_dspark"
     for ram in (32, 64):
         add("rocm-linux", ink_ds, 24, 4, ram)
@@ -989,6 +1000,25 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _lm_names or _lm_reads(
             d, g, name, *a, **k
         )
+    if prof.get("hip_auto_lib"):
+        _ha_reads = L._lib_reads_env
+        _ha_names = frozenset(
+            {
+                "GGML_ALLOC_CHECK_CHUNKS",
+                "LLAMA_SHARE_COMPUTE_BUFFERS",
+                "LLAMA_LM_HOST_FAST",
+                "LLAMA_MOE_LAYER_MAJOR_GROW_MIB",
+                "LLAMA_MOE_LAYER_MAJOR_UNION",
+                "LLAMA_MOE_LAYER_MAJOR_BATCH",
+            }
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _ha_names or _ha_reads(
+            d, g, name, *a, **k
+        )
+        _ha_marker = L._fitter_has_marker
+        L._fitter_has_marker = lambda b, m: m == (
+            b"draft shares compute buffers with target",
+        ) or _ha_marker(b, m)
     if prof.get("multi_seq_dense_lib"):
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
     if prof.get("lm_reserve_auto_lib"):
