@@ -53,8 +53,6 @@ def _calls(node):
             {"_stitch_mtp_head", "_attached_mtp_head", "_push_merged_to_hub_revision"},
         ),
         ("unsloth_save_pretrained_gguf", {"_stitch_mtp_head"}),
-        # The reuse decision lives in `_gguf_reused_checkpoint_dir`; `_gguf_reuses_loaded_checkpoint`
-        # and the GGUF save path both go through it, so a trained head forces a fresh checkpoint.
         ("_gguf_reused_checkpoint_dir", {"_attached_mtp_head"}),
         ("_gguf_reuses_loaded_checkpoint", {"_gguf_reused_checkpoint_dir"}),
         # torchao's reload drops native MTP tensors: say so instead of exporting it silently.
