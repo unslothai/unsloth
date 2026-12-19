@@ -8097,6 +8097,9 @@ _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
+# Muse Glimmer 1.5 (DFlash2 block 8) resident on CUDA: 7 beat 3 everywhere measured; UNSLOTH_MUSE_DFLASH_DEEP=0 keeps 3.
+_DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7}
+_DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
 _AUTO_DFLASH_ENV = "UNSLOTH_AUTO_DFLASH"
@@ -8295,6 +8298,7 @@ def _dflash_default_draft_n_max(
     split: bool = False,
     qwen4: bool = False,
     adaptive: bool = False,
+    muse: bool = False,
 ) -> int:
     override = 0
     if qwen4:
@@ -8312,6 +8316,8 @@ def _dflash_default_draft_n_max(
     else:
         table = _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 if qwen4 else _DFLASH_DRAFT_N_MAX_RESIDENT
         n = table.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
+        if muse and not split and os.environ.get(_DFLASH_MUSE_DEEP_ENV, "1").strip() != "0":
+            n = _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE.get(backend, n)
         if qwen4 and backend in _DFLASH_ADAPTIVE_BACKENDS and not adaptive:
             n = _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA
     block = _dflash_block_size(path)
@@ -37569,6 +37575,7 @@ class LlamaCppBackend:
                                 backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
                                 qwen4 = self._is_qwen4_model(model_path),
+                                muse = getattr(self, "_architecture", None) == "muse-glimmer",
                                 adaptive = bool(
                                     (self.probe_server_capabilities(binary) or {}).get(
                                         "supports_spec_draft_adaptive"
@@ -51692,6 +51699,7 @@ class LlamaCppBackend:
                     spilled = spilled,
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
+                    muse = getattr(self, "_architecture", None) == "muse-glimmer",
                     adaptive = bool(caps.get("supports_spec_draft_adaptive")),
                 )
             if (
