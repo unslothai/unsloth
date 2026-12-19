@@ -423,19 +423,31 @@ def test_resume_after_an_inactive_weight_draws_what_an_uninterrupted_run_draws(s
             )
 
 
+def _bnb_multi_tensor_rounds():
+    """Whether Unsloth's multi-tensor launch takes an installed bitsandbytes Adam's step and rounds its bfloat16
+    weights: not below sm80 (no bfloat16 Triton route) or on ROCm (own_8bit delegates), where each weight takes
+    the one-kernel route. As _multi_tensor_rounds in tests/test_bf16_stochastic_rounding_fused_gpu.py."""
+    return torch.version.hip is None and torch.cuda.get_device_capability()[0] >= 8
+
+
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
 @pytest.mark.parametrize("cut", [1, 2])
 @pytest.mark.parametrize(
-    "route", ["foreach", "fused", "bnb_one_kernel", "bnb_float32_copy", "float32_copy"]
+    "route",
+    ["foreach", "fused", "bnb_multi_tensor", "bnb_one_kernel", "bnb_float32_copy", "float32_copy"],
 )
 def test_resume_after_an_inactive_weight_is_bitwise_on_cuda(sr, monkeypatch, route, cut):
     monkeypatch.delenv("UNSLOTH_BF16_SR_FUSED", raising = False)
     monkeypatch.delenv("UNSLOTH_BF16_SR_FUSED_BNB", raising = False)
+    monkeypatch.delenv("UNSLOTH_BNB_SHIM_MULTI_TENSOR", raising = False)
     if route == "float32_copy":
         monkeypatch.setenv("UNSLOTH_BF16_SR_FUSED", "0")
     if route == "bnb_float32_copy":
         monkeypatch.setenv("UNSLOTH_BF16_SR_FUSED_BNB", "0")
+    if route == "bnb_one_kernel":
+        # one launch per weight, not the multi-tensor launch that steps them all (the default since #21228)
+        monkeypatch.setenv("UNSLOTH_BNB_SHIM_MULTI_TENSOR", "0")
     if route.startswith("bnb"):
         bnb = pytest.importorskip("bitsandbytes")
         # 4096 elements: 8-bit state; 300 and 1024: 32-bit state, so both kernels resume
@@ -446,11 +458,18 @@ def test_resume_after_an_inactive_weight_is_bitwise_on_cuda(sr, monkeypatch, rou
     whole, opt, _, resumed_opt = _inactive_first_resume(sr, opt_fn, "cuda", cut)
     counters = {
         k: opt.__dict__.get(k, 0) + resumed_opt.__dict__.get(k, 0)
-        for k in ("_unsloth_sr_fused_steps", "_unsloth_sr_bnb_fused_steps")
+        for k in (
+            "_unsloth_sr_fused_steps",
+            "_unsloth_sr_bnb_fused_steps",
+            "_unsloth_sr_multi_tensor_steps",
+        )
     }
     expected = {
         "foreach": "_unsloth_sr_fused_steps",
         "fused": "_unsloth_sr_fused_steps",
+        "bnb_multi_tensor": "_unsloth_sr_multi_tensor_steps"
+        if _bnb_multi_tensor_rounds()
+        else "_unsloth_sr_bnb_fused_steps",
         "bnb_one_kernel": "_unsloth_sr_bnb_fused_steps",
     }.get(route)
     for key, count in counters.items():
