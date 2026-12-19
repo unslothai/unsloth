@@ -9309,6 +9309,15 @@ _FIT_LADDER_MARKERS = (b"fit ladder v1",)
 _FIT_REFUSED_LOAD_MARKER = "not loading the model:"
 
 
+# Multi-GPU keeps the drafter reserve: the ladder can fit the target alone and OOM 16 GB cards.
+_MULTI_GPU_SIDECAR_RESERVE_ENV = "UNSLOTH_FIT_LADDER_MULTI_GPU_SIDECAR_RESERVE"
+
+
+def _multi_gpu_sidecar_reserve_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_MULTI_GPU_SIDECAR_RESERVE_ENV, "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 def _fitter_spills_sidecars(binary: Optional[str]) -> bool:
     """Whether the server's fit ladder prices the drafter, so the sidecar reserve would double-count."""
     if str(os.environ.get("UNSLOTH_FIT_LADDER_SKIPS_SIDECAR_RESERVE", "1")).strip() == "0":
@@ -43127,7 +43136,21 @@ class LlamaCppBackend:
                         # Scalar --fit-target: one device only; priced since retry can narrow.
                         if use_fit and (_apple_budget_mib > 0 or _fit_device_count == 1):
                             _sidecar_fit_reserve_mib = _sidecar_fit_reserve_eligible_mib
-                        if _sidecar_fit_reserve_eligible_mib and _fitter_spills_sidecars(binary):
+                        if (
+                            _sidecar_fit_reserve_eligible_mib
+                            and _fit_device_count > 1
+                            and _multi_gpu_sidecar_reserve_enabled()
+                            and _fitter_spills_sidecars(binary)
+                        ):
+                            logger.info(
+                                "%s under --fit on across %d GPUs: Studio keeps its per-card "
+                                "drafter reserve in --fit-target even though this llama.cpp "
+                                "sizes the drafter too (%s=0 hands it to llama.cpp alone).",
+                                "DFlash" if _sidecar_kind_for_fit == "dflash" else "DSpark",
+                                _fit_device_count,
+                                _MULTI_GPU_SIDECAR_RESERVE_ENV,
+                            )
+                        elif _sidecar_fit_reserve_eligible_mib and _fitter_spills_sidecars(binary):
                             logger.info(
                                 "%s under --fit on: this llama.cpp sizes and spills the drafter "
                                 "itself, so Studio adds no sidecar reserve to --fit-target.",
