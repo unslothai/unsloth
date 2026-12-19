@@ -2125,7 +2125,7 @@ html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin > * {
 svg.animate-spin > * {
 	animation-timing-function: steps(30, end) !important;
 }
-/* WebKitGTK CPU paint repaints the whole view on every spinner step: stop the spin, and draw three dots a shape apart from the unread and approval marks. */
+/* WebKitGTK CPU paint repaints the whole view on every spinner step: stop the spin, and draw a chat bubble with three dots, a shape apart from the unread and approval marks. */
 html.tauri.render-linux.webkit-cpu-paint :is(.animate-spin, svg.animate-spin > *) {
 	animation: none !important;
 }
@@ -2133,12 +2133,11 @@ html.tauri.render-linux.webkit-cpu-paint svg.animate-spin > * {
 	visibility: hidden;
 }
 html.tauri.render-linux.webkit-cpu-paint svg.animate-spin {
-	--working-dot: var(--muted-foreground) 0 1.1px, transparent 1.6px;
-	background:
-		radial-gradient(circle at 14% 50%, var(--working-dot)),
-		radial-gradient(circle at 50% 50%, var(--working-dot)),
-		radial-gradient(circle at 86% 50%, var(--working-dot));
-	opacity: 0.6;
+	/* Hugeicons BubbleChatIcon (MIT, already used in the app) as a mask, so it takes the spinner's colour. */
+	--working-bubble: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linejoin='round'%3E%3Cpath d='M12 21.5C17.2467 21.5 21.5 17.2467 21.5 12C21.5 6.75329 17.2467 2.5 12 2.5C6.75329 2.5 2.5 6.75329 2.5 12C2.5 13.3377 2.66372 14.5604 3.1189 15.6954C3.81756 17.4374 3.68195 18.9241 2.5 20.5C3.86146 21.1644 5.86811 21.1419 7 20.0725C8.45323 20.9748 10.1636 21.5 12 21.5Z' stroke-linecap='square'/%3E%3Cpath d='M12.2 12.0002H12M7.69961 11.9999H7.49961M16.6996 11.9999H16.4996M12.4 12.0002C12.4 12.2212 12.2209 12.4002 12 12.4002C11.7791 12.4002 11.6 12.2212 11.6 12.0002C11.6 11.7793 11.7791 11.6002 12 11.6002C12.2209 11.6002 12.4 11.7793 12.4 12.0002ZM7.89961 11.9999C7.89961 12.2208 7.72052 12.3999 7.49961 12.3999C7.2787 12.3999 7.09961 12.2208 7.09961 11.9999C7.09961 11.7789 7.2787 11.5999 7.49961 11.5999C7.72052 11.5999 7.89961 11.7789 7.89961 11.9999ZM16.8996 11.9999C16.8996 12.2208 16.7205 12.3999 16.4996 12.3999C16.2787 12.3999 16.0996 12.2208 16.0996 11.9999C16.0996 11.7789 16.2787 11.5999 16.4996 11.5999C16.7205 11.5999 16.8996 11.7789 16.8996 11.9999Z' stroke-linecap='round'/%3E%3C/svg%3E");
+	background-color: currentColor;
+	-webkit-mask: var(--working-bubble) center / contain no-repeat;
+	mask: var(--working-bubble) center / contain no-repeat;
 }
 
 /* WebKitGTK repaints the whole view per keystroke; this blurred shadow made each repaint ~150 ms (#15221). */
