@@ -980,6 +980,7 @@ def _install_responses_stream_mock(monkeypatch, chunks):
             _request_reasoning_kwargs = (
                 lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
             ),
+            _window_thinking_budget = lambda *_args, **_kwargs: None,
         ),
     )
     return inf_mod

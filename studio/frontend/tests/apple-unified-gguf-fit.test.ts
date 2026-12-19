@@ -266,7 +266,7 @@ const METAL_INVENTORY = {
   ],
 };
 
-test("a GGUF-only 16 GiB Mac with 6 GiB free rates a 2.2 GB quant by the Metal budget, not half of RAM", () => {
+test("a GGUF-only 16 GiB Mac with 6 GiB free rates a 2.2 GB quant by the Metal budget, not as a CPU load", () => {
   const hubFit = (
     gpu: ReturnType<typeof hooks.useInferenceGpuInfo>,
     bytes = 2_200_000_000,
@@ -281,7 +281,7 @@ test("a GGUF-only 16 GiB Mac with 6 GiB free rates a 2.2 GB quant by the Metal b
 
   const before = ggufOnlyMac(undefined);
   assert.equal(before.inference.available, false);
-  assert.equal(hubFit(before.inference), "oom");
+  assert.equal(hubFit(before.inference), "ram");
 
   const after = ggufOnlyMac(METAL_INVENTORY);
   assert.equal(after.training.available, false);
@@ -299,9 +299,9 @@ test("with more free than the Metal working set, the working set caps a GGUF-onl
   assert.equal(ggufOnlyMac(METAL_INVENTORY, 12).inference.unifiedLoadBudgetGb, 9);
 });
 
-test("the unified budget needs an Apple inventory: a Vulkan one on a CPU host stays null", () => {
+test("the Metal budget needs an Apple inventory: a Vulkan iGPU on a CPU host gets the OS reserve instead", () => {
   const { inference } = ggufOnlyMac({ ...METAL_INVENTORY, backend: "vulkan" });
-  assert.equal(inference.unifiedLoadBudgetGb, null);
+  assert.equal(inference.unifiedLoadBudgetGb, 2.75);
 });
 
 test("a model switch on the Metal inventory credits nothing it cannot attribute to the resident", () => {

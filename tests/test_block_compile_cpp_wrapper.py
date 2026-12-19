@@ -23,16 +23,19 @@ _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
 
 
 @pytest.fixture(autouse = True)
-def _block_env(monkeypatch):
+def _block_env(monkeypatch, tmp_path):
     for key in (
         "UNSLOTH_BLOCK_COMPILE",
         "UNSLOTH_COMPILE_DISABLE",
         "UNSLOTH_FORCE_FLOAT32",
         "UNSLOTH_BLOCK_CPP_WRAPPER",
         "UNSLOTH_BLOCK_CPP_WRAPPER_AFTER",
+        "UNSLOTH_BLOCK_CPP_WRAPPER_WARM",
         "CXX",
     ):
         monkeypatch.delenv(key, raising = False)
+    # Warm-cache markers go to Inductor's cache dir: a fresh one per test, never the user's.
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor_cache"))
     # The toolchain probe installs a wrapper on torch's lazy C++ launch; restore it after each test.
     try:
         from torch._inductor.runtime import triton_lazy_compile as lazy
@@ -120,7 +123,6 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
     # Auto mode only on the GPU class measured to gain; forcing it on still works anywhere.
     for name in (
         "NVIDIA L40S",
-        "NVIDIA A100-SXM4-80GB",
         "NVIDIA RTX PRO 6000 Blackwell Server Edition",
         "NVIDIA B200",
         "Tesla T4",
@@ -130,6 +132,12 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
         monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "1")
         assert M._cpp_wrapper_reason() is None
         monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER")
+    for name in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB", "NVIDIA A100 80GB PCIe"):
+        monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, n = name: n)
+        assert "needs torch >= 2.15.0" in M._cpp_wrapper_reason(), name
+        monkeypatch.setattr(torch, "__version__", "2.15.0+cu130")
+        assert M._cpp_wrapper_reason() is None, name
+        monkeypatch.setattr(torch, "__version__", "2.14.1+cu130")
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA L4")
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert M._cpp_wrapper_reason() == "no C++ compiler"
@@ -248,6 +256,153 @@ def test_auto_switch_waits_for_enough_steps_left(monkeypatch, capsys):
         for _ in range(2):
             layer(x)
     assert calls[-1] == "cpp" and M.CPP_WRAPPER_STATS["regions"] == 1, calls
+
+
+def _run_toy(
+    M,
+    monkeypatch,
+    calls,
+    steps = 3,
+):
+    monkeypatch.setattr(torch, "compile", _fake_compile(calls))
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    layer = cls()
+    for _ in range(steps):
+        layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+
+
+def test_warm_cache_starts_the_cpp_region_at_once(monkeypatch, tmp_path, capsys):
+    """A C++ region that built and ran before (same Inductor cache dir) starts at the first call of a
+    later process, without the call threshold or the steps-left gate; a fresh cache dir or
+    UNSLOTH_BLOCK_CPP_WRAPPER_WARM=0 keeps both gates."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "warm"))
+
+    def auto_process():
+        M = _load()
+        monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+        assert M._CPP_WRAPPER_AFTER == 2000
+        monkeypatch.setattr(M, "_cpp_wrapper_steps_left", lambda: 150)  # a short run
+        return M
+
+    # Cold cache: a short auto run keeps the Python wrapper.
+    calls = []
+    _run_toy(auto_process(), monkeypatch, calls)
+    assert set(calls) == {"python"}, calls
+    # A run that built the C++ region (forced here; a long auto run does the same) leaves the marker.
+    M = _load()
+    monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+    monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
+    calls = []
+    _run_toy(M, monkeypatch, calls)
+    assert set(calls) == {"cpp"}, calls
+    # Warm cache: the next short auto run uses the C++ region from its first block call.
+    capsys.readouterr()
+    M = auto_process()
+    calls = []
+    _run_toy(M, monkeypatch, calls)
+    assert calls and set(calls) == {"cpp"}, calls
+    assert M.CPP_WRAPPER_STATS == {"regions": 1, "fallbacks": 0}
+    assert "from the first step" in capsys.readouterr().out
+    # Kill switch.
+    monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER_WARM", "0")
+    calls = []
+    _run_toy(auto_process(), monkeypatch, calls)
+    assert set(calls) == {"python"}, calls
+    monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER_WARM")
+    # Another cache dir is cold again.
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "other"))
+    calls = []
+    _run_toy(auto_process(), monkeypatch, calls)
+    assert set(calls) == {"python"}, calls
+
+
+def test_failed_cpp_build_leaves_no_warm_marker(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    M = _load()
+    monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+    monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
+    calls = []
+    monkeypatch.setattr(torch, "compile", _fake_compile(calls, fail_cpp = True))
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    cls()(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+    assert calls[-1] == "python", calls
+    assert not (tmp_path / "unsloth_block_cpp_wrapper").exists() or not list(
+        (tmp_path / "unsloth_block_cpp_wrapper").iterdir()
+    )
+
+
+def test_later_cpp_build_failure_drops_the_warm_marker(monkeypatch, tmp_path):
+    """The grad-mode C++ graph built and ran (marker written), then the no-grad one fails: the marker goes."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    M = _load()
+    monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+    monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
+    calls = []
+    base = _fake_compile(calls, fail_cpp = True)
+
+    def fake_compile(fn, **kwargs):
+        compiled = base(fn, **kwargs)
+        plain = _fake_compile([])(fn, **kwargs)
+        return lambda *a, **k: (plain if torch.is_grad_enabled() else compiled)(*a, **k)
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    layer = cls()
+    marker_dir = tmp_path / "unsloth_block_cpp_wrapper"
+    layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+    assert M.CPP_WRAPPER_WARM_STATS["markers"] == 1 and list(marker_dir.iterdir())
+    with torch.no_grad():
+        layer(torch.randn(2, 4, 8))
+    assert M.CPP_WRAPPER_STATS["fallbacks"] == 1
+    assert not list(marker_dir.iterdir())
+
+
+def test_warm_marker_waits_for_a_backward(monkeypatch, tmp_path):
+    """No-grad calls and a C++ backward that fails at .backward() leave no marker; a backward that ran does."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    M = _load()
+    monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+    monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
+    monkeypatch.setattr(M, "_cpp_wrapper_probe", lambda device: None)
+    monkeypatch.setattr(torch, "compile", _fake_compile_backward_fails([]))
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    layer = cls()
+    with torch.no_grad():
+        layer(torch.randn(2, 4, 8))
+    with pytest.raises(BackendCompilerFailed):
+        layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+    assert M.CPP_WRAPPER_WARM_STATS["markers"] == 0
+    monkeypatch.setattr(torch, "compile", _fake_compile([]))
+    other = _toy_class()
+    M._wrap(other, dict(M._COMPILE_OPTIONS))
+    other()(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+    assert M.CPP_WRAPPER_WARM_STATS["markers"] == 1
+
+
+def test_warm_marker_keys_on_the_layer_shapes(monkeypatch):
+    M = _load()
+    cls = _toy_class()
+    x = torch.randn(2, 4, 8)
+    a = M._cpp_wrapper_marker(cls, cls.forward, {}, cls(), x)
+    assert a == M._cpp_wrapper_marker(cls, cls.forward, {}, cls(), x)
+    assert a != M._cpp_wrapper_marker(cls, cls.forward, {}, cls().double(), x)
+    assert a != M._cpp_wrapper_marker(cls, cls.forward, {}, cls(), x.double())
+
+
+def test_no_fx_graph_cache_means_no_warm_marker(monkeypatch):
+    M = _load()
+    cls = _toy_class()
+    x = torch.randn(2, 4, 8)
+    assert M._cpp_wrapper_marker(cls, cls.forward, {}, cls(), x) is not None
+    assert M._cpp_wrapper_marker(cls, cls.forward, {"fx_graph_cache": False}, cls(), x) is None
 
 
 def test_active_trainer_state_follows_trainer_train(monkeypatch):

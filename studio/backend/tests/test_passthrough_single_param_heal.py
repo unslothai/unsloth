@@ -773,7 +773,10 @@ class TestLlamaServerRoutesGateOnTheLoadedTemplate:
         choice = _route_non_streaming(monkeypatch, _route_payload(), template, ROUTE_GARBLED)
         expected = {"role": "assistant", "content": ROUTE_GARBLED}
         heal_openai_message(expected, heal_gate(None, [BASH]), [BASH])
-        assert choice["message"]["tool_calls"] == expected["tool_calls"]
+        # The route gives each healed call a fresh id, so only the function payloads compare.
+        assert [c["function"] for c in choice["message"]["tool_calls"]] == [
+            c["function"] for c in expected["tool_calls"]
+        ]
         assert json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"]) == {}
 
     def test_non_streaming_request_opt_out_relays_verbatim(self, monkeypatch):

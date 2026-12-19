@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 EXACT_ENV = "UNSLOTH_DIFFUSION_GGUF_EXACT"
 _QK_K = 256
@@ -28,7 +29,7 @@ def _scale(blocks: Any, word: int) -> Any:
 
 def _half_math(blocks: Any, dtype: Any) -> Any:
     import torch
-    if dtype != torch.float16 or torch.compiler.is_compiling():
+    if dtype != torch.float16 or _thread_compiling():
         return None
     return blocks[:, :2].view(torch.float16)
 
@@ -48,7 +49,7 @@ def _emit(scale: Any, q: Any, m: Any, op: str, n: int, block_size: int, dtype: A
     import torch
 
     if (
-        not torch.compiler.is_compiling()
+        not _thread_compiling()
         and dtype is not None
         and dtype != torch.float32
         and q.device.type in _CAST_ON_STORE
@@ -352,7 +353,7 @@ def dequantize_cast(
     blocks = raw.view(torch.uint8).reshape(-1, type_size)
     if blocks_fn is None:
         blocks_fn = exact_function(quant_type)
-    elif not torch.compiler.is_compiling():
+    elif not _thread_compiling():
         torch._dynamo.maybe_mark_dynamic(blocks, 0)
     return blocks_fn(blocks, block_size, type_size, dtype).reshape(*raw.shape[:-1], -1)
 

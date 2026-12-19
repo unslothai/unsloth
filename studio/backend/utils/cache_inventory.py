@@ -505,7 +505,7 @@ def protected_paths() -> set[Path]:
         documents_root,
         exports_root,
         outputs_root,
-        project_workspaces_root,
+        project_workspaces_roots,
         rag_root,
         studio_bin_root,
         studio_db_path,
@@ -529,7 +529,7 @@ def protected_paths() -> set[Path]:
         tensorboard_root(),
         tmp_root(),
         documents_root(),
-        project_workspaces_root(),
+        *project_workspaces_roots(),
         cache_root(),
     ]
     for name in ("DATA_DESIGNER_HOME", "UNSLOTH_STUDIO_PROJECTS_HOME", "UNSLOTH_STUDIO_HOME"):
@@ -567,7 +567,7 @@ def protected_trees() -> set[Path]:
         documents_root,
         exports_root,
         outputs_root,
-        project_workspaces_root,
+        project_workspaces_roots,
         rag_root,
         studio_bin_root,
         tensorboard_root,
@@ -582,7 +582,7 @@ def protected_trees() -> set[Path]:
         auth_root(),
         rag_root(),
         tensorboard_root(),
-        project_workspaces_root(),
+        *project_workspaces_roots(),
         documents_root(),
         studio_bin_root(),
         tmp_root(),
@@ -1516,7 +1516,10 @@ def purge_cache(key: str) -> dict:
             outcome.errors.extend(root_outcome.errors)
             if definition.key == "hf_hub":
                 from core.inference.audio_cpp_files import prune_link_farm
+                from core.inference.engine_strata import prune_cached_build_links
+
                 prune_link_farm(root)
+                prune_cached_build_links(Path(root))
         return _purge_result(definition, outcome)
     finally:
         _release_downloads(reserved)

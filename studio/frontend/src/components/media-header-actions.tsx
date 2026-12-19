@@ -5,18 +5,23 @@ import { cn } from "@/lib/utils";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 export const MEDIA_HEADER_TIGHT_ATTR = "data-media-header-tight";
+// Set one step later than the tight one: the link labels go only once compact tabs are not enough.
+export const MEDIA_HEADER_ICONS_ATTR = "data-media-header-icons";
 
-function pickStep(need: (number | undefined)[], room: number): 0 | 1 | 2 {
-  for (const step of [0, 1] as const) {
+type HeaderStep = 0 | 1 | 2 | 3;
+
+function pickStep(need: (number | undefined)[], room: number): HeaderStep {
+  for (const step of [0, 1, 2] as const) {
     const width = need[step];
     if (width === undefined || width <= room) {
       return step;
     }
   }
-  return 2;
+  return 3;
 }
 
-// Steps down as space runs short: pill off centre, then compact, then links hidden.
+// Steps down as space runs short: pill off centre, then compact tabs, then link labels dropped, then
+// the links hidden.
 export function MediaHeaderActions({
   className,
   groupClassName,
@@ -29,7 +34,7 @@ export function MediaHeaderActions({
   const slotRef = useRef<HTMLDivElement>(null);
   const groupRef = useRef<HTMLDivElement>(null);
   const need = useRef<(number | undefined)[]>([]);
-  const [step, setStep] = useState<0 | 1 | 2>(0);
+  const [step, setStep] = useState<HeaderStep>(0);
   const stepRef = useRef(step);
   stepRef.current = step;
 
@@ -41,6 +46,7 @@ export function MediaHeaderActions({
       return;
     }
     grid.toggleAttribute(MEDIA_HEADER_TIGHT_ATTR, step > 0);
+    grid.toggleAttribute(MEDIA_HEADER_ICONS_ATTR, step > 1);
   }, [step]);
 
   useLayoutEffect(() => {
@@ -55,7 +61,7 @@ export function MediaHeaderActions({
     );
     const check = () => {
       const current = stepRef.current;
-      if (current < 2 && group.offsetWidth > 0) {
+      if (current < 3 && group.offsetWidth > 0) {
         const style = getComputedStyle(slot);
         need.current[current] =
           (centre?.offsetWidth ?? 0) +
@@ -88,11 +94,11 @@ export function MediaHeaderActions({
     >
       <div
         ref={groupRef}
-        data-fits={step < 2}
+        data-fits={step < 3}
         className={cn(
           "pointer-events-auto flex shrink-0 items-center gap-1",
           groupClassName,
-          step === 2 && "hidden",
+          step === 3 && "hidden",
         )}
       >
         {children}

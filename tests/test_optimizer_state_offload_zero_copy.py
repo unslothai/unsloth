@@ -300,7 +300,8 @@ def test_unmappable_memory_falls_back_to_the_ring(monkeypatch):
         for p in params:
             p.grad = torch.ones_like(p)
         optimizer.step()
-    assert offloader.zero_copy_steps == 0 and offloader.zero_copy_failed
+    # ROCm never plans zero copy, so nothing is mapped there and nothing can fail.
+    assert offloader.zero_copy_steps == 0 and offloader.zero_copy_failed is _ENGAGES
     assert offloader.overlapped_steps == _n(2)
 
 

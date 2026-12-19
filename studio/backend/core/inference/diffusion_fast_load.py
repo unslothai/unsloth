@@ -19,6 +19,8 @@ PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
 PREFETCH_TE_ENV = "UNSLOTH_DIFFUSION_PREFETCH_TE"
 FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
+# "0": a Windows ROCm integrated GPU keeps the stock per-tensor ``.to()`` (see _windows_rocm_igpu_ring)
+FAST_UPLOAD_WINDOWS_IGPU_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_WINDOWS_IGPU"
 _SWITCH_OFF = ("0", "off", "false", "no")
 
 _PREFETCH_THREADS = 8
@@ -420,6 +422,13 @@ def te_precast_files(
                 continue
             if getattr(source, "kind", None) != "repo":
                 continue
+            if getattr(source, "cached_snapshot_path", None):
+                from .diffusion_te_prequant import _cached_pick_path
+
+                pinned = _cached_pick_path(source)
+                if pinned is not None:
+                    out.append(pinned)
+                continue
             names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
             hit = next(
                 (m for m in (te_prequant_mirror_path(source.location, n) for n in names) if m),
@@ -476,6 +485,7 @@ def start_load_prefetch(
     base_local_dir: Optional[str] = None,
     prequant_scheme: Optional[str] = None,
     prequant_path_override: Optional[str] = None,
+    native_resident_act: Optional[bool] = None,
     prequant_base_repo: Optional[str] = None,
     text_encoders_replaced: Iterable[str] = (),
     cache_dir: Optional[str] = None,
@@ -487,6 +497,8 @@ def start_load_prefetch(
         return None
     try:
         paths: list[str] = []
+        snapshot = _snapshot_dir(base, base_local_dir, cache_dir)
+        native = None
         seeded = False
         if prequant_scheme:
             from .diffusion_denoiser_prequant import denoiser_prequant_source
@@ -509,12 +521,24 @@ def start_load_prefetch(
                 if location and os.path.isfile(str(location)):
                     paths.append(str(location))
                     seeded = True
+        elif (
+            native_resident_act is not None
+            and sys.platform.startswith("linux")
+            and _switch_on("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH")
+        ):
+            from .diffusion_native_cache import resident_prefetch_path
+            native = resident_prefetch_path(
+                fam, snapshot, prequant_base_repo or base, native_resident_act
+            )
+            seeded = native is not None
         paths += pipeline_component_files(
-            _snapshot_dir(base, base_local_dir, cache_dir),
+            snapshot,
             skip_denoiser = seeded,
             skip_components = text_encoders_replaced,
             variant = variant,
         )
+        if native:
+            paths.append(native)
         return start_prefetch(paths, logger = logger)
     except Exception as exc:  # noqa: BLE001 - a prefetch is only a hint
         if logger is not None:
@@ -613,6 +637,30 @@ def _subclass_candidates(
             if parts is not None:
                 out.append((tensor, *parts))
     return out
+
+
+def _windows_rocm_igpu_ring(device: Any) -> bool:
+    """Whether a Windows ROCm integrated GPU (Strix Halo) takes the ring although it pins no host weights.
+
+    There the stock ``.to()`` of a placed pipeline is single threaded page faulting of the mapped weights plus one device
+    allocation per tensor: Z-Image-Turbo (13.2 GiB staged) took 8.2-9.1 s on gfx1151 Windows against 1.1 s on Linux,
+    and 5.3-5.4 s through the ring. The ring's fill threads fault in parallel and its pinned buffers are transient
+    (256 MiB, freed after the copy), so no host copy of the weights stays locked. Linux integrated GPUs keep the
+    stock copy."""
+    if sys.platform != "win32" or not _switch_on(FAST_UPLOAD_WINDOWS_IGPU_ENV):
+        return False
+    from .host_pinning import rocm_is_integrated
+
+    return rocm_is_integrated(device)
+
+
+def _host_room_for(nbytes: int) -> tuple[bool, str]:
+    """The ring holds every device copy before the stock swap frees the host side: on an integrated GPU both come out
+    of the same RAM, so it steps aside under the safetensors reader's memory-pressure rule."""
+    from .safetensors_pread import pressure_decision
+
+    pressure, reason = pressure_decision(nbytes)
+    return not pressure, reason
 
 
 def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
@@ -718,8 +766,17 @@ def fast_upload(
             from .host_pinning import host_pinning_allowed
 
             target = torch.device(device)
-            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead.
-            if target.type == "cuda" and torch.cuda.is_available() and host_pinning_allowed(target):
+            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead, except on Windows ROCm.
+            pinning_ok = (
+                target.type == "cuda" and torch.cuda.is_available() and host_pinning_allowed(target)
+            )
+            windows_igpu = (
+                not pinning_ok
+                and target.type == "cuda"
+                and torch.cuda.is_available()
+                and _windows_rocm_igpu_ring(target)
+            )
+            if pinning_ok or windows_igpu:
                 if target.index is None:
                     target = torch.device("cuda", torch.cuda.current_device())
                 sources = _upload_candidates(modules, target)
@@ -731,6 +788,14 @@ def fast_upload(
                             known.add(id(part))
                             sources.append(part)
                 total = sum(t.numel() * t.element_size() for t in sources)
+                room, room_reason = (True, "") if not windows_igpu else _host_room_for(total)
+                if not room:
+                    sources = []
+                    if logger is not None:
+                        logger.info(
+                            "diffusion.fast_upload: stock copy on this Windows ROCm integrated GPU (%s)",
+                            room_reason,
+                        )
                 if sources and total >= _UPLOAD_MIN_TOTAL_BYTES:
                     with torch.no_grad():
                         copies = _ring_copy(sources, target)

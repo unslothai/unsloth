@@ -14,7 +14,9 @@ import weakref
 from typing import Any, Callable, Optional
 
 from . import decode_layers
+from . import diffusion_vae_rows as vae_rows
 from .diffusion_decode_segments import expandable_decode
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 OOM_RETRY_ENV = "UNSLOTH_VAE_OOM_RETRY"
 HOST_MARGIN_MIB = 2048
@@ -75,19 +77,32 @@ def tile_attrs(vae: Any) -> dict:
 def _empty_cache(device: Any) -> None:
     try:
         import torch
-        if getattr(device, "type", None) == "cuda":
+        kind = getattr(device, "type", None)
+        if kind == "cuda":
             torch.cuda.empty_cache()
+        elif kind == "mps":
+            # Queued work pins Metal buffers, which empty_cache cannot free: drain the queue first.
+            from .diffusion_device import mps_synchronize
+            try:
+                mps_synchronize()
+            except Exception:  # noqa: BLE001 - the drain allocates and can OOM itself: still flush the cache
+                pass
+            torch.mps.empty_cache()
     except Exception:  # noqa: BLE001
         pass
 
 
-def _release_cache(z: Any, vae: Any = None) -> None:
+def _clear_causal_cache(vae: Any) -> None:
     try:
         clear = getattr(vae, "clear_cache", None)
         if callable(clear):
             clear()
     except Exception:  # noqa: BLE001
         pass
+
+
+def _release_cache(z: Any, vae: Any = None) -> None:
+    _clear_causal_cache(vae)
     gc.collect()
     _empty_cache(getattr(z, "device", None))
 
@@ -117,8 +132,7 @@ def clear_partial_decode(vae: Any, z: Any = None) -> None:
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -767,6 +781,24 @@ def _device_of(z: Any) -> Any:
     return getattr(z, "device", None)
 
 
+def releasable_mib(vae: Any, device: Any) -> float:
+    """MiB free_first can move off device: other pipeline modules whole on it with no offload hooks."""
+    pipe = _pipe_of(vae)
+    if pipe is None or getattr(device, "type", None) != "cuda":
+        return 0.0
+    import torch
+
+    total = 0
+    for comp in (getattr(pipe, "components", {}) or {}).values():
+        if (
+            comp is not vae
+            and isinstance(comp, torch.nn.Module)
+            and _placement(comp, device) == "plain"
+        ):
+            total += _nbytes(comp)
+    return total / 2**20
+
+
 def free_first(vae: Any, z: Any = None) -> bool:
     """Step (a) before a cheaper OOM fallback: frees the card; True if it freed anything, so the
     wrapper retries first; False outside a decode scope, with retry off, or once freed."""
@@ -919,6 +951,11 @@ def install(
                         vae, strict = True
                     )  # a split VAE never decodes before it is repaired
                 return _retrying(z, args, kwargs, holder)
+            except BaseException as exc:
+                # Nothing retries a non-OOM error, so drop the causal cache here; an OOM keeps the ladder's release.
+                if not is_oom(exc):
+                    _clear_causal_cache(vae)
+                raise
             finally:
                 depth[0] -= 1
                 if owns:
@@ -1083,13 +1120,45 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 return False, None
 
         def decode(*args: Any, **kwargs: Any) -> Any:
-            if _compiling() or oom_retry_disabled() or _scope_session(vae) is not None:
+            if _compiling() or _scope_session(vae) is not None:
+                return inner(*args, **kwargs)
+            # Outermost: each chunk runs the full decode stack (OOM scope, tile choice, compiled path).
+            chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
+            if chunk is not None:
+                return _rows(args, kwargs, chunk)
+            if oom_retry_disabled():
                 return inner(*args, **kwargs)
             with expandable_decode(vae, args[0] if args else kwargs.get("z")):
                 return _scoped(args, kwargs)
 
-        def _scoped(args: tuple, kwargs: dict) -> Any:
+        def _rows(args: tuple, kwargs: dict, chunk: int) -> Any:
+            """One recovery scope across every chunk: a chunk that frees the card keeps it freed for the next ones
+            (each chunk restoring the pipeline only to free it again thrashed), restored once after the last."""
+            if oom_retry_disabled():
+                return vae_rows.decode_rows(inner, vae, args, kwargs, chunk)
             holder: dict = {"session": None}
+            vae.__dict__[_SESSION_ATTR] = holder
+            z = args[0] if args else kwargs.get("z")
+
+            def part(*a: Any, **kw: Any) -> Any:
+                # Only the session carries over: each chunk climbs its own ladder from the untiled decode.
+                for key in ("first_oom", "exhausted", "recovered"):
+                    holder.pop(key, None)
+                with expandable_decode(vae, a[0] if a else kw.get("z")):
+                    return _scoped(a, kw, holder)
+
+            try:
+                return vae_rows.decode_rows(part, vae, args, kwargs, chunk)
+            finally:
+                _close_scope(vae, holder, z)
+                ensure_outermost(vae, logger)
+
+        def _scoped(
+            args: tuple,
+            kwargs: dict,
+            shared: Optional[dict] = None,
+        ) -> Any:
+            holder: dict = shared if shared is not None else {"session": None}
             vae.__dict__[_SESSION_ATTR] = holder
             z = args[0] if args else kwargs.get("z")
             failures: list = []
@@ -1146,8 +1215,9 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 return out
             finally:
                 failures.clear()
-                _close_scope(vae, holder, z)
-                ensure_outermost(vae, logger)
+                if shared is None:
+                    _close_scope(vae, holder, z)
+                    ensure_outermost(vae, logger)
 
         decode._unsloth_vae_oom_guard = True
         decode._unsloth_vae_oom_scope = True
@@ -1183,6 +1253,7 @@ __all__ = [
     "drop_tracebacks",
     "ensure_outermost",
     "free_first",
+    "releasable_mib",
     "settle_deferred",
     "OOM_RETRY_ENV",
     "install",

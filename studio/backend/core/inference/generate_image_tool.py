@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from .diffusion_conditioning import MAX_REQUEST_SIDE
+from .diffusion_conditioning import MAX_REQUEST_SIDE, omitted_txt2img_size
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +37,15 @@ ERR_NO_LOOP = "Error: Unsloth Studio could not reach its server loop to run this
 _DESCRIPTION = (
     "Generate one image with the image model loaded in Unsloth Studio. Write the full prompt "
     "yourself from the user's request: subject, setting, style, lighting and composition. Steps "
-    "and guidance follow the loaded model's own defaults; the size defaults to 1024x1024."
+    "and guidance follow the loaded model's own defaults; the size defaults to {width}x{height}."
 )
 # Kept while the opt-in swap is off, so the tool prompt every other chat sees is unchanged.
 _NO_SWAP_NOTE = " It never loads or unloads a model."
+# Create image names a generator: offered, never forced.
+_CREATE_IMAGE_NOTE = (
+    " The user turned on Create image: call this whenever their message asks for, describes"
+    " or changes an image, and answer anything else in text."
+)
 
 # Even a no-limit chat gets a ceiling, so a stuck render cannot hold the turn forever.
 _MAX_WAIT_S = 900.0
@@ -68,7 +73,7 @@ _MAX_REQUEST_LORAS = 8
 _MAX_LISTED_LORAS = 24
 _LORA_TRIGGER_CHARS = 80
 _LORA_MAX_WEIGHT = 2.0
-# Must mirror diffusion._apply_loras's load-time bake; unbaked adapters need a reload.
+# Must mirror diffusion._apply_loras's load-time bake (skipped on a TP load, status ``tp_lora``).
 _BAKING_SCHEMES = frozenset({"int8", "fp8", "nvfp4", "mxfp8"})
 _MERGES_LORAS_AT_LOAD = frozenset({"minimax-h3-image"})
 
@@ -82,6 +87,10 @@ class _ChatLora:
 
 
 def _hub_lora_cached(entry) -> bool:
+    return _hub_lora_path(entry) is not None
+
+
+def _hub_lora_path(entry) -> Optional[str]:
     try:
         from huggingface_hub import try_to_load_from_cache
 
@@ -89,11 +98,16 @@ def _hub_lora_cached(entry) -> bool:
 
         # Read per call: Settings can move the hub cache after import.
         cache_dir = str(get_hf_cache_paths().hub_cache)
-        return isinstance(
-            try_to_load_from_cache(entry.repo_id, entry.weight_name, cache_dir = cache_dir), str
-        )
+        path = try_to_load_from_cache(entry.repo_id, entry.weight_name, cache_dir = cache_dir)
+        return path if isinstance(path, str) else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def _tp_refusal(entry) -> Optional[str]:
+    from core.inference.diffusion_tp2 import adapter_file_refusal
+    path = entry.local_path if entry.source == "local" else _hub_lora_path(entry)
+    return adapter_file_refusal(path) if path else "it is not downloaded"
 
 
 def _trigger_of(entry) -> str:
@@ -138,7 +152,8 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
         entries = []
     baked = _load_specs(status, "baked_lora_specs")
     quant = str(status.get("transformer_quant") or "").strip().lower()
-    if baked or quant in _BAKING_SCHEMES:
+    tp = status.get("tp_lora") is True
+    if baked or (quant in _BAKING_SCHEMES and not tp):
         known = {entry.id: entry for entry in entries}
         return [
             _ChatLora(i, known[i].display_name, w or 1.0, _trigger_of(known[i]))
@@ -156,6 +171,8 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
         if entry.fmt != "safetensors" and status.get("engine") != "sd_cpp":
             continue
         if entry.source != "local" and (managed or not _hub_lora_cached(entry)):
+            continue
+        if tp and _tp_refusal(entry):
             continue
         offers[entry.id] = _ChatLora(
             entry.id, entry.display_name, float(entry.weight_default or 1.0), _trigger_of(entry)
@@ -211,6 +228,12 @@ def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
         reason = str(status.get("lora_unavailable_reason") or "").strip()
         if status.get("supports_lora") is not True and reason:
             raise ValueError(f"the loaded image model cannot apply LoRAs here: {reason}")
+        for item in raw:
+            lora_id = item.get("id") if isinstance(item, dict) else item
+            if isinstance(lora_id, str) and lora_id.strip():
+                why = _tp_unfit(lora_id.strip(), _catalog_entry(lora_id.strip()), status)
+                if why:
+                    raise ValueError(f"{why}. Omit loras.")
         raise ValueError(
             "no LoRA is available to the chat for the loaded image model. Omit loras, or install and "
             "pick adapters on the Images page."
@@ -236,14 +259,33 @@ def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
     return selection
 
 
+def _catalog_entry(lora_id: str):
+    try:
+        from core.inference import diffusion_lora
+        return next((e for e in diffusion_lora.list_loras() if e.id == lora_id), None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _tp_unfit(lora_id: str, entry, status: dict) -> Optional[str]:
+    family = str(status.get("family") or "").strip().lower()
+    if entry is None or status.get("tp_lora") is not True:
+        return None
+    if entry.families and family not in entry.families:
+        return None
+    why = _tp_refusal(entry)
+    return (
+        f"LoRA '{lora_id}' cannot run on this two-card tensor-parallel load: {why}" if why else None
+    )
+
+
 def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
     available = ", ".join(list(offers)[:_MAX_LISTED_LORAS])
     family = str(status.get("family") or "").strip()
-    try:
-        from core.inference import diffusion_lora
-        entry = next((e for e in diffusion_lora.list_loras() if e.id == lora_id), None)
-    except Exception:  # noqa: BLE001
-        entry = None
+    entry = _catalog_entry(lora_id)
+    why = _tp_unfit(lora_id, entry, status)
+    if why:
+        return f"{why}. Available: {available}."
     if entry is not None and entry.families and family:
         return (
             f"LoRA '{lora_id}' is built for {', '.join(entry.families)}, not the loaded {family} "
@@ -252,8 +294,13 @@ def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
     return f"unknown LoRA '{lora_id}'. Available: {available}."
 
 
+def _default_size(status: dict) -> tuple[int, int]:
+    return omitted_txt2img_size(status.get("family")) or (1024, 1024)
+
+
 def generate_image_schema(status: dict) -> dict:
     multiple, min_side, max_side, max_pixels = _size_limits(status)
+    default_w, default_h = _default_size(status)
     bounds = f"{min_side} to {max_side}, a multiple of {multiple}"
     if max_pixels < max_side * max_side:
         bounds += f", at most {max_pixels:,} pixels in total"
@@ -261,11 +308,11 @@ def generate_image_schema(status: dict) -> dict:
         "prompt": {"type": "string", "description": "The full image prompt."},
         "width": {
             "type": "integer",
-            "description": f"Width in pixels, {bounds}. Default 1024.",
+            "description": f"Width in pixels, {bounds}. Default {default_w}.",
         },
         "height": {
             "type": "integer",
-            "description": f"Height in pixels, {bounds}. Default 1024.",
+            "description": f"Height in pixels, {bounds}. Default {default_h}.",
         },
         "seed": {
             "type": "integer",
@@ -280,9 +327,13 @@ def generate_image_schema(status: dict) -> dict:
     offers = chat_loras(status)
     if offers:
         properties["loras"] = _loras_property(offers)
-    from core.inference.chat_media_swap import swap_enabled
+    from core.inference.chat_media_swap import request_image_model, swap_enabled
 
-    description = _DESCRIPTION if swap_enabled() else _DESCRIPTION + _NO_SWAP_NOTE
+    description = _DESCRIPTION.format(width = default_w, height = default_h)
+    if not swap_enabled():
+        description += _NO_SWAP_NOTE
+    if request_image_model.get():
+        description += _CREATE_IMAGE_NOTE
     hint = status.get("prompt_hint")
     if hint:
         description += " " + str(hint)
@@ -309,8 +360,9 @@ def _snap_size(arguments: dict, status: dict) -> tuple[int, int]:
     def snap(value: Any) -> int:
         return min(max_side, max(min_side, int(round(int(value) / multiple)) * multiple))
 
-    w = snap(arguments.get("width") if arguments.get("width") is not None else 1024)
-    h = snap(arguments.get("height") if arguments.get("height") is not None else 1024)
+    default_w, default_h = _default_size(status)
+    w = snap(arguments.get("width") if arguments.get("width") is not None else default_w)
+    h = snap(arguments.get("height") if arguments.get("height") is not None else default_h)
     while w * h > max_pixels and max(w, h) > min_side:
         if w >= h:
             w -= multiple
@@ -395,16 +447,47 @@ def _http_error(exc) -> str:
 
 def _save_to_workdir(image, workdir: str, account) -> dict:
     from core.inference import image_gallery
+    from core.library import chat_copy_name
     from utils.account_context import run_as
 
     source = run_as(account, image_gallery.image_path, image.id)
     if source is None:
         raise RuntimeError("the generated image is missing from the gallery.")
-    name = f"generated-image-{image.id[:8]}.png"
+    name = chat_copy_name("image", image.id)
     os.makedirs(workdir, exist_ok = True)
     target = os.path.join(workdir, name)
     shutil.copyfile(source, target)
     return {"name": name, "size": os.path.getsize(target), "gallery_image_id": image.id}
+
+
+def _names_resident(selected: str, status: dict) -> bool:
+    """Chat names a loaded loose file ``<repo>:<file>``, which the model index never resolves."""
+    from core.inference.media_model_index import same_identity
+
+    # only the leading side: trailing whitespace may belong to the filename
+    selected = selected.lstrip()
+    repo = str(status.get("repo_id") or "")
+    if same_identity(selected, repo):
+        return True
+    filename = str(status.get("gguf_filename") or "")
+    for name in (repo, status.get("display_repo_id")):
+        # not stripped either: "/models " and "/models" are different folders
+        name = str(name or "")
+        if not name.strip():
+            continue
+        if not filename:
+            if same_identity(selected, name):
+                return True
+            continue
+        # filename keeps filesystem case: a repo id comparison would fold it
+        cut = len(name)
+        if (
+            selected[cut : cut + 1] == ":"
+            and same_identity(selected[:cut], name)
+            and os.path.normcase(selected[cut + 1 :]) == os.path.normcase(filename)
+        ):
+            return True
+    return False
 
 
 def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) -> str:
@@ -436,14 +519,14 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     pinned_resident = None
     if selected := request_image_model.get():
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
-        from core.inference.media_model_index import IMAGE_TASK, resident_is_pick, same_identity
+        from core.inference.media_model_index import IMAGE_TASK, resident_is_pick
         from routes.inference import _resident_load
 
         pick = _resolve_pick(DIFFUSION, selected, IMAGE_TASK)
         if pick is not None:
             matches = resident_is_pick(status, selected, _retired_copy_as_base(pick))
         else:
-            matches = same_identity(selected, status.get("repo_id") or "")
+            matches = _names_resident(selected, status)
         if not matches:
             return "Error: a different image model is loaded. Unload it before using the selected generator."
         pinned_resident = _resident_load(status)

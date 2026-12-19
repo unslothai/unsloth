@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
@@ -41,14 +42,30 @@ ATTENTION_TARGET_MODULES = {"q_proj", "k_proj", "v_proj", "o_proj"}
 MLP_TARGET_MODULES = {"gate_proj", "up_proj", "down_proj"}
 
 # Empirically calibrated bytes/param - see VRAM_ESTIMATION.md for rationale.
-OPTIMIZER_BYTES_PER_PARAM: Dict[str, int] = {
+OPTIMIZER_BYTES_PER_PARAM: Dict[str, float] = {
     "adamw_8bit": 4,
     "paged_adamw_8bit": 4,
     "adamw_bnb_8bit": 4,
     "paged_adamw_32bit": 8,
     "adamw_torch": 6,
     "adamw_torch_fused": 6,
+    "adamw_torch_8bit": 4,
+    # 1.0625 B of 4-bit codes + scales per element, at adamw_8bit's 4 / 2.03 calibration.
+    "adamw_4bit_unsloth": 2.1,
+    "adamw_torch_4bit": 2.1,
+    # Per state: 2 bytes at 8-bit, 4 at 32-bit (adamw_8bit's 4 and paged_adamw_32bit's 8, over two states).
+    "lion_8bit": 2,
+    "paged_lion_8bit": 2,
+    "lion_32bit": 4,
+    "paged_lion_32bit": 4,
+    "ademamix_8bit": 6,
+    "paged_ademamix_8bit": 6,
+    "ademamix": 12,
+    "paged_ademamix_32bit": 12,
     "sgd": 4,
+    "muon": 4,
+    # Priced like muon: the flat rate also covers embeddings / lm_head, which still take AdamW's two moments.
+    "muon_8bit": 4,
 }
 
 # Multipliers are fractions of num_layers; LoRA frozen layers skip storage, ~1 in flight.
@@ -90,6 +107,7 @@ class ModelArchConfig:
     hidden_size_per_layer_input: int = 0
     quantization_skip_modules: list = field(default_factory = list)
     quant_4bit_factor: float = QUANT_4BIT_FACTOR
+    nf4_kept_16bit_elements: int = 0
     moe_has_dense_mlp: bool = False
     dense_layer_indices: tuple = ()
     dense_intermediate_size: Optional[int] = None
@@ -110,6 +128,8 @@ class TrainingVramConfig:
     optimizer: str = "adamw_8bit"
     load_in_4bit: bool = True
     attention_implementation: str = "flash_attention_2"
+    # GPU bytes of weights kept as stored (fp8 / packed NVFP4); replaces the computed 16-bit or NF4 size.
+    model_weights_override: Optional[int] = None
 
 
 @dataclass
@@ -168,7 +188,6 @@ def _max_scalar(value):
 
 
 def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
-    """True if an HF offline env var is truthy (on/true/yes/1); an open force_hf_offline window counts even when the env momentarily disagrees."""
     layer_types = getattr(text_config, "mlp_layer_types", None)
     if layer_types:
         return tuple(
@@ -200,6 +219,11 @@ def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
     if first_k is not None:
         return tuple(range(min(int(first_k), total_layers)))
 
+    # LFM2-MoE / AFMoE keep a dense MLP on layers below num_dense_layers (modeling_lfm2_moe.py, modeling_afmoe.py).
+    num_dense = getattr(text_config, "num_dense_layers", None)
+    if isinstance(num_dense, int) and not isinstance(num_dense, bool):
+        return tuple(range(min(num_dense, total_layers)))
+
     sparse_step = getattr(text_config, "decoder_sparse_step", None)
     mlp_only = getattr(text_config, "mlp_only_layers", None) or []
     if sparse_step is not None and sparse_step > 0:
@@ -210,9 +234,75 @@ def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
     return ()
 
 
+# Mirrors unsloth/models/nf4_hybrid.py, which this module cannot import.
+_NF4_EXPERTS_ONLY_MODEL_TYPE_PREFIXES = ("qwen4_moe", "qwen4_exp")
+
+
+def _nf4_hybrid_kept_elements(text_config) -> int:
+    """Elements of the linears a hybrid MoE keeps in 16 bit: attention, linear attention, shared expert, PLE."""
+
+    def get(name, default = 0):
+        value = getattr(text_config, name, None)
+        return default if value is None else value
+
+    hd = get("hidden_size")
+    n_layers = get("num_hidden_layers")
+    nh = get("num_attention_heads")
+    if not hd or not n_layers or not nh:
+        return 0
+    head_dim = get("head_dim") or hd // nh
+    nkv = get("num_key_value_heads") or nh
+    # q_proj carries the output gate (2x), as in modeling_qwen4_moe / modeling_qwen4_exp.
+    attn = hd * nh * head_dim * 2 + 2 * hd * nkv * head_dim + nh * head_dim * hd
+    if get("indexer_n_heads") and get("indexer_head_dim"):
+        attn += hd * (get("indexer_n_heads") + get("indexer_kv_heads")) * get("indexer_head_dim")
+    key_dim = get("linear_num_key_heads") * get("linear_key_head_dim")
+    value_heads = get("linear_num_value_heads")
+    value_dim = value_heads * get("linear_value_head_dim")
+    linear = hd * (2 * key_dim + value_dim) + hd * value_dim + 2 * hd * value_heads + value_dim * hd
+    layer_types = list(get("layer_types", None) or [])[:n_layers]
+    layer_types += ["full_attention"] * (n_layers - len(layer_types))
+    total = sum(linear if t == "linear_attention" else attn for t in layer_types)
+    total += n_layers * 3 * hd * get("shared_expert_intermediate_size")
+    ple_dim = get("ple_embed_dim")
+    if ple_dim:
+        hc_count = get("hc_count") or 1
+        total += len(get("ple_layer_ids", None) or []) * (ple_dim * hd * hc_count + ple_dim * hd)
+    return int(total)
+
+
+def _nf4_experts_only_default(hf_config, text_config, quantization_config) -> bool:
+    """True when a 4-bit load keeps the hybrid MoE's 16-bit linears (not for non-FP8 pre-quantized checkpoints)."""
+    if quantization_config:
+        if quantization_config.get("quant_method") != "fp8":
+            return False
+        # The FP8 converter keeps the checkpoint's 16-bit linears on its own switch, not the hybrid one.
+        quantize_all = os.environ.get("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT", "0").strip().lower()
+        return quantize_all not in ("1", "true", "on", "yes") and _nf4_hybrid_family(
+            hf_config, text_config
+        )
+    value = os.environ.get("UNSLOTH_NF4_HYBRID_EXPERTS_ONLY", "").strip().lower()
+    if value in ("0", "off", "false", "no", "none"):
+        return False
+    return _nf4_hybrid_family(hf_config, text_config)
+
+
+def _nf4_hybrid_family(hf_config, text_config) -> bool:
+    model_types = (getattr(hf_config, "model_type", None), getattr(text_config, "model_type", None))
+    return any(
+        isinstance(mt, str) and mt.startswith(_NF4_EXPERTS_ONLY_MODEL_TYPE_PREFIXES)
+        for mt in model_types
+    )
+
+
 def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
     text_config = getattr(hf_config, "text_config", None) or hf_config
-    quantization_config = getattr(hf_config, "quantization_config", None) or {}
+    # Some multimodal checkpoints keep it under text_config only.
+    quantization_config = (
+        getattr(hf_config, "quantization_config", None)
+        or getattr(text_config, "quantization_config", None)
+        or {}
+    )
     if not isinstance(quantization_config, dict):
         to_dict = getattr(quantization_config, "to_dict", None)
         quantization_config = to_dict() if to_dict else getattr(quantization_config, "__dict__", {})
@@ -354,6 +444,11 @@ def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
         or 0,
         quantization_skip_modules = list(quantization_config.get("llm_int8_skip_modules", []) or []),
         quant_4bit_factor = quant_4bit_factor,
+        nf4_kept_16bit_elements = (
+            _nf4_hybrid_kept_elements(text_config)
+            if _nf4_experts_only_default(hf_config, text_config, quantization_config)
+            else 0
+        ),
         moe_has_dense_mlp = bool(getattr(text_config, "enable_moe_block", False)),
         dense_layer_indices = dense_layer_indices,
         dense_intermediate_size = dense_intermediate_size,
@@ -503,8 +598,12 @@ def _text_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
     return dims
 
 
+# LFM2 linears: ShortConv in_proj / out_proj, attention out_proj, MLP w1 / w2 / w3 (LFM2-MoE experts are fused).
+_LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
+
+
 def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[int, int]]:
-    if arch.model_type != "lfm2":
+    if arch.model_type not in _LFM2_MODEL_TYPES:
         return _text_linear_dims(arch, layer_idx)
 
     hd = arch.hidden_size
@@ -535,12 +634,14 @@ def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
 
 def _is_lora_attention_linear(arch: ModelArchConfig, name: str) -> bool:
     return name in ATTENTION_TARGET_MODULES or (
-        arch.model_type == "lfm2" and name in {"in_proj", "out_proj"}
+        arch.model_type in _LFM2_MODEL_TYPES and name in {"in_proj", "out_proj"}
     )
 
 
 def _is_lora_mlp_linear(arch: ModelArchConfig, name: str) -> bool:
-    return name in MLP_TARGET_MODULES or (arch.model_type == "lfm2" and name in {"w1", "w2", "w3"})
+    return name in MLP_TARGET_MODULES or (
+        arch.model_type in _LFM2_MODEL_TYPES and name in {"w1", "w2", "w3"}
+    )
 
 
 def _module_path_matches(skip_module: str, alias: str) -> bool:
@@ -789,14 +890,14 @@ def _compute_layer_elements(arch: ModelArchConfig):
         per_layer_dense_mlp = []
         for layer_idx in range(n_layers):
             layer_dense_mlp = 0
-            for name, (in_dim, out_dim) in _text_linear_dims(
+            for name, (in_dim, out_dim) in _lora_linear_dims(
                 arch,
                 layer_idx,
             ).items():
                 elements = in_dim * out_dim
-                if name in ATTENTION_TARGET_MODULES:
+                if _is_lora_attention_linear(arch, name):
                     attn_total += elements
-                elif name in MLP_TARGET_MODULES:
+                elif _is_lora_mlp_linear(arch, name):
                     layer_dense_mlp += elements
             per_layer_dense_mlp.append(layer_dense_mlp)
         if n_experts > 1:
@@ -849,12 +950,71 @@ def compute_model_weights_bytes(
             _compute_skipped_quantizable_elements(arch),
             total_quantizable,
         )
+
         quantized = total_quantizable - skipped_quantizable
+        # The kept linears already count at 4 bit in quantized: add only their rise to 16 bit.
+        kept_16bit = arch.nf4_kept_16bit_elements * 2 * (1 - 1 / arch.quant_4bit_factor)
         return int(
-            quantized * 2 / arch.quant_4bit_factor + skipped_quantizable * 2 + non_quantizable * 2
+            quantized * 2 / arch.quant_4bit_factor
+            + skipped_quantizable * 2
+            + non_quantizable * 2
+            + kept_16bit
         )
 
     return int((total_quantizable + non_quantizable) * 2)
+
+
+def _cfg_get(
+    config,
+    key,
+    default = None,
+):
+    if isinstance(config, dict):
+        return config.get(key, default)
+    return getattr(config, key, default)
+
+
+def frozen_table_params(hf_config, full_finetuning = False) -> int:
+    """Params of the frozen n-gram / engram tables kept off the GPU, as unsloth_zoo places them; 0 when none."""
+    if hf_config is None:
+        return 0
+    mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+    if mode == "gpu":
+        return 0
+    text = _cfg_get(hf_config, "text_config", None) or hf_config
+    total = 0
+
+    def small(params):
+        # auto keeps tables up to 256 MiB on the GPU, counting 1 byte per param.
+        return 0 if mode == "auto" and params <= (256 << 20) else params
+
+    # Checkpoint per-head vocabs are primes just above base; base stands in for them.
+    base = _cfg_get(text, "ngram_vocab_size_base")
+    ngram_size = _cfg_get(text, "ngram_size")
+    heads_per_ngram = _cfg_get(text, "heads_per_ngram")
+    if (
+        all(isinstance(v, int) and v > 0 for v in (base, ngram_size, heads_per_ngram))
+        and ngram_size > 1
+        and not (full_finetuning and mode not in ("disk", "ram"))
+    ):
+        heads = (ngram_size - 1) * heads_per_ngram
+        dim = _cfg_get(text, "ple_embed_dim") or _cfg_get(text, "hidden_size") or 0
+        divisor = _cfg_get(text, "make_ngram_vocab_size_divisible_by") or 1
+        layers = _cfg_get(text, "ple_layer_ids")
+        layers = layers if isinstance(layers, (list, tuple)) else ()
+        rows = -(-(heads * base) // divisor) * divisor
+        total += sum(small(rows * (int(dim) // heads)) for _ in layers)
+    rows = _cfg_get(text, "engram_num_embeddings")
+    layer_ids = _cfg_get(text, "engram_layer_ids")
+    head_dim = _cfg_get(text, "engram_head_dim")
+    if (
+        isinstance(rows, (list, tuple))
+        and isinstance(layer_ids, (list, tuple))
+        and isinstance(head_dim, int)
+        and os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
+    ):
+        total += sum(small(int(r) * head_dim) for r in rows[: len(layer_ids)] if isinstance(r, int))
+    return int(total)
 
 
 def compute_total_params(arch: ModelArchConfig) -> int:
@@ -1065,7 +1225,7 @@ def compute_lora_adapter_bytes(lora_params: int) -> int:
 def compute_optimizer_bytes(trainable_params: int, optimizer: str) -> int:
     optimizer_key = optimizer.lower().replace("-", "_")
     bytes_per_param = OPTIMIZER_BYTES_PER_PARAM.get(optimizer_key, 4)
-    return trainable_params * bytes_per_param
+    return int(trainable_params * bytes_per_param)
 
 
 def compute_gradient_bytes(trainable_params: int) -> int:
@@ -1180,6 +1340,8 @@ def estimate_training_vram(arch: ModelArchConfig, config: TrainingVramConfig) ->
     load_in_4bit = config.load_in_4bit or method == "qlora"
 
     model_weights = compute_model_weights_bytes(arch, method, load_in_4bit)
+    if config.model_weights_override is not None:
+        model_weights = config.model_weights_override
 
     lora_params = 0
     lora_adapter_bytes = 0

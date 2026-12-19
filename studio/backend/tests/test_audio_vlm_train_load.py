@@ -152,6 +152,10 @@ def test_s3_manifest_selects_audio_input_for_the_downloaded_rows(monkeypatch, wi
     from core.training import s3_dataset
     from .test_s3_audio_dataset import _FakeS3Client
 
+    if with_audio:
+        pytest.importorskip("soundfile")
+        pytest.importorskip("librosa")
+
     repo = "LiquidAI/LFM3-Audio-2B"
     row = {"text": "A spoken line.", "id": "episode-001.wav"}
     objects = {}

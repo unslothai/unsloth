@@ -10,6 +10,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { snapRowInsets, useSnappedPaddingRef } from "@/lib/snap-padding";
 import { useWindowChromeCollisionPadding } from "@/lib/window-chrome";
 import { useDropdownGlow } from "@/components/ui/dropdown-glow";
+import { isSubmenuClosing } from "@/lib/submenu-placement";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 
@@ -44,9 +45,13 @@ function DropdownMenuContent({
   sideOffset = 0,
   collisionPadding,
   children,
+  outside,
   ref,
   ...props
-}: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
+  /** Rendered after the scrolling viewport, for controls pinned to the panel. */
+  outside?: React.ReactNode;
+}) {
   const snappedRef = useSnappedPaddingRef(ref);
   return (
     <DropdownMenuPrimitive.Portal>
@@ -72,6 +77,7 @@ function DropdownMenuContent({
         >
           {children}
         </div>
+        {outside}
       </DropdownMenuPrimitive.Content>
     </DropdownMenuPrimitive.Portal>
   );
@@ -271,6 +277,7 @@ function DropdownMenuSubContent({
   sideOffset,
   alignOffset,
   alignEnd,
+  alignCenter,
   collisionPadding,
   style,
   children,
@@ -279,6 +286,8 @@ function DropdownMenuSubContent({
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent> & {
   /** Grow upward so the last item lines up with the trigger. */
   alignEnd?: boolean;
+  /** Centre on the trigger row (Radix only aligns a submenu to its start). */
+  alignCenter?: boolean;
 }) {
   const isMobile = useIsMobile();
   const [contentWidth, setContentWidth] = React.useState(0);
@@ -297,6 +306,7 @@ function DropdownMenuSubContent({
       snapRowInsets(element);
 
       const updateContentSize = () => {
+        if (isSubmenuClosing(element)) return;
         setContentWidth(element.offsetWidth);
         const anchorHeight = Number.parseFloat(
           getComputedStyle(element).getPropertyValue(
@@ -328,10 +338,15 @@ function DropdownMenuSubContent({
     isMobile && contentWidth > 0 ? -contentWidth : sideOffset;
   const endAligned = alignEnd && !isMobile;
   // With alignEnd, alignOffset applies from the bottom edge.
+  const centred = alignCenter && !isMobile;
   const resolvedAlignOffset =
-    endAligned && endShift !== null ? endShift - (alignOffset ?? 0) : alignOffset;
+    endAligned && endShift !== null
+      ? endShift - (alignOffset ?? 0)
+      : centred && endShift !== null
+        ? endShift / 2 + (alignOffset ?? 0)
+        : alignOffset;
   // Transparent, not hidden, while measuring: hidden content misses Radix's keyboard autofocus.
-  const measuring = endAligned && endShift === null;
+  const measuring = (endAligned || centred) && endShift === null;
   return (
     // Portaled: inline, a transform in the parent menu's scroll container clips the submenu.
     <DropdownMenuPrimitive.Portal>

@@ -54,7 +54,7 @@ export const SUPPORTED_DROP_HINT = `Supported files: ${DOC_EXTS.join(",")}, ${OP
 
 export function nativeFileName(path: string): string {
   const segments = path.split(/[\\/]/);
-  return segments[segments.length - 1] || path;
+  return segments.filter(Boolean).at(-1) ?? path;
 }
 
 function hasExt(path: string, ext: string): boolean {
@@ -74,6 +74,7 @@ export type NativeDropClass =
       images: string[];
       audio: string[];
       video: string[];
+      skipped: string[];
     }
   | { kind: "unsupported" };
 
@@ -96,12 +97,6 @@ export function classifyDropPaths(paths: string[]): NativeDropClass {
   const video = paths.filter((path) =>
     VIDEO_EXTS.some((ext) => hasExt(path, ext)),
   );
-  if (
-    docs.length + images.length + audio.length + video.length !==
-    paths.length
-  ) {
-    return { kind: "unsupported" };
-  }
   // Over the per-message cap a batch would only partly attach.
   if (audio.length > MAX_AUDIO_FILES) {
     return { kind: "unsupported" };
@@ -110,22 +105,21 @@ export function classifyDropPaths(paths: string[]): NativeDropClass {
   if (video.length > 1) {
     return { kind: "unsupported" };
   }
-  if (
-    docs.length === 0 &&
-    images.length === 0 &&
-    audio.length === 0 &&
-    video.length === 0
-  ) {
-    return { kind: "none" };
-  }
   const kinds = [docs, images, audio, video].filter(
     (group) => group.length > 0,
   );
-  if (kinds.length === 1) {
+  if (kinds.length === 0) {
+    return { kind: "unsupported" };
+  }
+  const accepted = new Set(kinds.flat());
+  const skipped = paths
+    .filter((path) => !accepted.has(path))
+    .map(nativeFileName);
+  if (kinds.length === 1 && skipped.length === 0) {
     if (docs.length > 0) return { kind: "docs", paths: docs };
     if (images.length > 0) return { kind: "images", paths: images };
     if (audio.length > 0) return { kind: "audio", paths: audio };
     return { kind: "video", paths: video };
   }
-  return { kind: "attach", docs, images, audio, video };
+  return { kind: "attach", docs, images, audio, video, skipped };
 }

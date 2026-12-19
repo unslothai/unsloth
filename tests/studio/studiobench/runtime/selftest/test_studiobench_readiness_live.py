@@ -723,7 +723,7 @@ def test_a_windowed_thread_with_no_viewport_is_refused(browser):
 
 
 def test_residual_stabilizer_padding_settles_the_pin():
-    """use-intent-aware-autoscroll keeps `--aui-scroll-stabilizer` as residual padding after the
+    """use-intent-aware-autoscroll keeps `--aui-scroll-stabilizer` as residual spacer height after the
     pin ends and drops it only when the user scrolls up, on fully mounted builds too."""
     residual = _windowed_probe(pinning = True, stabilizer = "24px")
     assert evaluate(residual, None, 18, MODE_WINDOWED)["pin_settled"] is False

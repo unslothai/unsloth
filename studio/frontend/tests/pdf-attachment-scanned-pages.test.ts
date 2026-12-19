@@ -238,3 +238,22 @@ test("a pdf the server cannot read keeps the text the browser found", async () =
   serve({ detail: "contract.pdf could not be read: no OCR" }, 422);
   assert.equal(await extractPdfAttachmentText(contract()), "Contract terms");
 });
+
+test("a scan whose footer is set in two pieces is sent to the server without reading every page's drawing", async (t) => {
+  const requests = serve({ filename: "scan.pdf", text: "Invoice total: 4,250.00 EUR", truncated: false });
+  // Objects 1 and 2 are the catalog and page tree, then 3 pages and their 3 contents.
+  const page = (n: number) => ({
+    content: `q 200 0 0 200 0 0 cm /Im1 Do Q BT /F1 8 Tf 10 5 Td (Page ${n}) Tj ET BT /F1 8 Tf 120 5 Td (ACME Corp) Tj ET`,
+    resources: "<< /XObject << /Im1 10 0 R >> /Font << /F1 9 0 R >> >>",
+  });
+  const bytes = pdf([page(1), page(2), page(3)], [FONT, IMAGE]);
+  const { getDocumentProxy } = await import("unpdf");
+  const doc = await getDocumentProxy(bytes.slice());
+  const proto = Object.getPrototypeOf(await doc.getPage(1));
+  await doc.destroy();
+  const listed = t.mock.method(proto, "getOperatorList");
+  const scan = new File([bytes], "scan.pdf", { type: "application/pdf" });
+  assert.equal(await extractPdfAttachmentText(scan), "Invoice total: 4,250.00 EUR");
+  assert.equal(requests.length, 1);
+  assert.equal(listed.mock.callCount(), 1);
+});

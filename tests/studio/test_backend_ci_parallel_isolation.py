@@ -148,6 +148,18 @@ BACKEND_ISOLATED = [
         ":101 requires len(chunks) > 2, which one 100ms stall falsifies",
     ),
     ("tests/test_scan_loras_off_event_loop.py", "counts heartbeats during a 0.3s sleep"),
+    (
+        "tests/test_diffusion_int8_cutlass_quick_race.py",
+        "asserts a render starts within 0.08s while the deferred CUTLASS race runs (#21598)",
+    ),
+    (
+        "tests/test_diffusion_int8_cutlass_batch_huge_idle.py",
+        "asserts renders start within 0.1s while the 16384-row CUTLASS race runs in idle spells or is paced",
+    ),
+    (
+        "tests/test_diffusion_int8_cutlass_priced_race.py",
+        "asserts renders wait under 0.05-0.1s while priced CUTLASS race points wait for credit",
+    ),
     ("tests/test_anthropic_messages.py", "counts SSE keepalives emitted during a 0.24s stall"),
     # Tight at :400: `assert elapsed < 0.2` around a 0.03s join.
     ("tests/test_profile_stats.py", ":400 asserts elapsed < 0.2 around a 0.03s join"),
@@ -167,6 +179,15 @@ TIGHT_BOUND_S = 0.1
 
 def _over_the_backend(command: str) -> bool:
     return any(selection in command for selection in _selections("pytest"))
+
+
+def _backend_parallel() -> list[str]:
+    """Every -n run in the backend job: the five matrix shards and any step that names its own files.
+
+    A step such as "Backend tests that need unsloth_zoo" runs a fixed file list under -n 4 on the
+    same four vCPUs, so the backend isolation rules apply to it exactly as to a matrix shard.
+    """
+    return [command for command in _commands_in("pytest") if " -n " in f" {command} "]
 
 
 BACKEND_TESTS = Path(__file__).resolve().parents[2] / "studio" / "backend" / "tests"
@@ -207,6 +228,9 @@ BENIGN_TIMING = {
     # A 120 s poll deadline for the video generate job to go idle: descheduling only delays the poll.
     ("test_video_batch.py", "_wait_idle"),
     ("test_video_batch_ltx25.py", "_wait_idle"),
+    # 60 s poll deadlines for the idle-time compile to finish: descheduling only delays the poll.
+    ("test_video_batch_resident_compile.py", "_wait"),
+    ("test_video_batch_resident_compile.py", "_wait_ready"),
 }
 
 
@@ -358,15 +382,20 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     """Pin the parser: a scan that matched nothing would pass both tests above."""
     commands = _pytest_commands()
     parallel = [command for command in commands if " -n " in f" {command} "]
-    assert len(parallel) == 40, (
-        f"expected forty parallel pytest runs, five shards of the backend matrix and thirty-five "
-        f"of repo-cpu-tests, got {parallel}. If a job stopped running in parallel, or a "
-        f"shard was added or removed, say so here rather than letting this scan quietly "
-        f"cover fewer runs."
+    # From the matrices, so a shard split needs no edit here; the scan must still find every one.
+    shards = len(_entries("repo-cpu-tests")) + len(_entries("distributed-cpu-tests"))
+    assert shards > 2, shards
+    # Backend steps outside the matrix that run their own file list under -n (the unsloth_zoo step).
+    backend_steps = [command for command in _backend_parallel() if not _over_the_backend(command)]
+    assert len(parallel) == shards + 5 + len(backend_steps) + 1, (
+        f"expected {shards + 6 + len(backend_steps)} parallel pytest runs, five shards of the "
+        f"backend matrix, {len(backend_steps)} backend steps with their own file list, {shards} "
+        f"repo-root shards and cp-floor-pins' one, got {parallel}. If a job stopped running in "
+        f"parallel, say so here rather than letting this scan quietly cover fewer runs."
     )
     root = [command for command in parallel if _over_the_repo_tests(command)]
-    assert len(root) == 35, (
-        f"expected the thirty-five repo-root shards, got {root}. The isolation checks above apply "
+    assert len(root) == shards, (
+        f"expected the {shards} repo-root shards, got {root}. The isolation checks above apply "
         f"to those, and a scan that matched none of them would pass on nothing."
     )
     backend = [command for command in parallel if _over_the_backend(command)]
@@ -378,9 +407,14 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     assert not set(root) & set(
         backend
     ), f"a command reads as belonging to both jobs: {set(root) & set(backend)}"
-    assert len(parallel) == len(root) + len(backend), (
-        f"a parallel run belongs to neither job's matrix, so nothing below checks it: "
-        f"{[command for command in parallel if command not in root + backend]}"
+    floor = _commands_in("cp-floor-pins")
+    assert len(floor) == 1 and floor[0] in parallel, floor
+    assert not any(_collects(floor[0], path) for path, _ in ISOLATED), floor
+    assert set(_backend_parallel()) == set(backend) | set(backend_steps)
+    assert not set(root) & set(backend_steps), set(root) & set(backend_steps)
+    assert len(parallel) == len(root) + len(backend) + len(backend_steps) + len(floor), (
+        f"a parallel run belongs to no job this file checks, so nothing below checks it: "
+        f"{[command for command in parallel if command not in root + backend + backend_steps + floor]}"
     )
     # Line joins and matrix substitution must be resolved, or a command has no paths.
     assert all("${{" not in command for command in root + backend)
@@ -406,12 +440,10 @@ def test_the_backend_matrix_still_runs_in_parallel():
 @pytest.mark.parametrize("path, reason", BACKEND_ISOLATED, ids = [p for p, _ in BACKEND_ISOLATED])
 def test_a_backend_isolated_path_is_ignored_by_the_parallel_run(path, reason):
     """Relative timing breaks under four workers on four vCPUs, so isolated files stay out of -n runs."""
-    parallel = [
-        command
-        for command in _pytest_commands()
-        if " -n " in f" {command} " and _over_the_backend(command)
-    ]
-    assert parallel, "the backend parallel run is gone or was renamed past this scan"
+    parallel = _backend_parallel()
+    assert any(
+        _over_the_backend(command) for command in parallel
+    ), "the backend parallel run is gone or was renamed past this scan"
     # Asked of every shard as "does it reach the path", not "does it spell this --ignore".
     for command in parallel:
         assert not _collects(command, path), (

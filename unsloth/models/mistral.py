@@ -41,6 +41,8 @@ from .llama import (
     resolve_logit_scaling,
     resolve_logit_transforms,
     fake_quantize_lm_head_inputs,
+    output_head_ce_not_fusable,
+    output_head_weight,
     lm_head_needs_forward,
     output_head_not_fusable,
     _cache_as_legacy_tuple,
@@ -346,8 +348,8 @@ def MistralForCausalLM_fast_forward(
 
     bsz, q_len, hd = hidden_states.shape
     unsloth_fsdp_unshard(self.lm_head)
-    lm_head = self.lm_head.weight
-    lm_head_device = lm_head.device
+    lm_head, lm_head_meta = output_head_weight(self.lm_head)
+    lm_head_device = lm_head_meta.device
 
     hidden_states = hidden_states.to(lm_head_device)
     if labels is not None:
@@ -386,17 +388,17 @@ def MistralForCausalLM_fast_forward(
         )
 
     if keep is not None:
-        logits = self.lm_head(slice_hidden_to_keep(hidden_states, keep).to(lm_head.dtype))
+        logits = self.lm_head(slice_hidden_to_keep(hidden_states, keep).to(lm_head_meta.dtype))
     elif (
         bsz == 1
         and q_len == 1
         and type(self.lm_head) is torch.nn.Linear
         and self.lm_head.bias is None
     ):
-        logits = torch.mv(lm_head, hidden_states.ravel().to(lm_head.dtype))
+        logits = torch.mv(lm_head, hidden_states.ravel().to(lm_head_meta.dtype))
         logits = logits.unsqueeze(0).unsqueeze(0)
     elif num_logits_to_keep != 0:
-        logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(lm_head.dtype))
+        logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(lm_head_meta.dtype))
     else:
         RETURN_LOGITS = os.environ.get("UNSLOTH_RETURN_LOGITS", "0") == "1" or (
             lm_head_needs_forward(self.lm_head)
@@ -411,7 +413,7 @@ def MistralForCausalLM_fast_forward(
         if (
             not RETURN_LOGITS
             and (labels is not None or shift_labels is not None)
-            and not output_head_not_fusable(self.lm_head)
+            and not output_head_ce_not_fusable(self.lm_head)
         ):
             n_items = kwargs.get("num_items_in_batch", None)
             if n_items is None:
@@ -447,6 +449,7 @@ def MistralForCausalLM_fast_forward(
                 logit_softcapping = logit_softcapping,
                 logit_scale_multiply = logit_scale_multiply,
                 logit_scale_divide = logit_scale_divide,
+                **({"lm_head_module": self.lm_head} if lm_head is None else {}),
             )
             if not return_dict:
                 # Fused CE never materializes logits; use EMPTY_LOGITS like the return_dict branch below (#2068).
@@ -462,7 +465,7 @@ def MistralForCausalLM_fast_forward(
             )
             return output
         pass
-        logits = self.lm_head(hidden_states.to(lm_head.dtype))
+        logits = self.lm_head(hidden_states.to(lm_head_meta.dtype))
     logits = logits.to(_get_dtype(dtype_from_config(self.config)))
 
     loss = None

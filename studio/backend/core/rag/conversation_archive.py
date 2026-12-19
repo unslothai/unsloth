@@ -20,6 +20,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
+from core.inference.message_content import with_attachments
 from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool
@@ -167,6 +168,16 @@ def _text_of(content, *, include_tool_calls: bool = False) -> str:
     return "" if content is None else str(content)
 
 
+def _dropped_answer_copy(message: dict) -> str:
+    """The thought of a reasoning-only reply whose answer copy was emptied for replay: what the user was shown."""
+    if message.get("role") != "assistant" or message.get("tool_calls"):
+        return ""
+    if message.get("content") not in ("", None):
+        return ""
+    reasoning = message.get("reasoning_content")
+    return reasoning if isinstance(reasoning, str) else ""
+
+
 def _probe_text(message: dict) -> str:
     """Matches render_turn's order: text after a tool call flushes the pending calls first."""
     chunks: list[str] = []
@@ -218,7 +229,7 @@ def _probe_text(message: dict) -> str:
             if value:
                 calls.append(str(value))
     flush()
-    return "\n".join(chunks)
+    return "\n".join(chunks) or _dropped_answer_copy(message)
 
 
 def _is_injected(message: dict) -> bool:
@@ -255,6 +266,8 @@ def _render_turn(group: list[dict]) -> tuple[str, str | None]:
             continue
         text = _text_of(message.get("content")).strip()
         calls = message.get("tool_calls") or []
+        if not text:
+            text = _dropped_answer_copy(message).strip()
         if calls:
             # Index bounded tool arguments, not names: the command run is searchable, as is assistant text.
             for call in calls:
@@ -819,14 +832,40 @@ def archive_turns(
         return _archive_turns(thread_id, evicted, live, branch, cancel_check)
 
 
+def _message_key(message: dict) -> str:
+    return json.dumps(message, sort_keys = True, default = str)
+
+
 def _evicted_groups(
     evicted: list[dict],
     branch: Optional[list[dict]],
     superseded: Optional[list] = None,
 ):
+    from core.inference.checkpoint import _RESTATED_RESULT
     from core.inference.context_window import group_turns
-    positions = {id(message): index for index, message in enumerate(branch or ())}
+
+    branch = list(branch or ())
+    positions = {id(message): index for index, message in enumerate(branch)}
+
+    equal: Optional[dict[str, list[int]]] = None
+
+    def last_equal(message: dict, before: int) -> Optional[int]:
+        nonlocal equal
+        if equal is None:
+            equal = {}
+            for position, other in enumerate(branch):
+                equal.setdefault(_message_key(other), []).append(position)
+        found = equal.get(_message_key(message), [])
+        at = bisect.bisect_left(found, before)
+        return found[at - 1] if at else None
+
     for group in group_turns(evicted):
+        # A recap's elided exchange: the reset that wrote it already archived the original turn.
+        if any(
+            message.get("role") == "tool" and message.get("content") == _RESTATED_RESULT
+            for message in group
+        ):
+            continue
         # Adjacent only once tool exchanges are dropped; archive the branch's answer.
         if (
             len(group) == 2
@@ -834,6 +873,15 @@ def _evicted_groups(
             and group[1].get("role") == "assistant"
         ):
             start, end = (positions.get(id(message)) for message in group)
+            if start is None or end is None or end == start + 1:
+                # A compaction recap restates a tool turn's request and answer in copies.
+                end = last_equal(group[1], len(branch) if start is None else start)
+                start = None if end is None else last_equal(group[0], end)
+                if start is not None and any(
+                    message.get("role") not in ("assistant", "tool")
+                    for message in branch[start + 1 : end]
+                ):
+                    start = None
             if start is not None and end is not None and end > start + 1:
                 turn = group_turns(branch[start + 1 : end + 1])[-1]
                 if superseded is not None:
@@ -1083,6 +1131,16 @@ def _archive_groups(
                 logger.debug("conversation_archive.no_write_lock", exc_info = True)
             copies = store.documents_by_hash(conn, scope, digest)
             stale = _stale_document(conn, scope, digest, identity, occurrences = budget)
+            if (
+                stale is not None
+                and stale is not _ARCHIVED
+                and len(group_vectors)
+                and store.vectors_refused(conn, len(group_vectors[0]), model, identity)
+            ):
+                # Its own text-only copies count as archived, or a repeat would replace one instead of adding.
+                stale = _stale_document(
+                    conn, scope, digest, rag_db.VECTORS_DROPPED + identity, occurrences = budget
+                )
             if stale is _ARCHIVED:
                 _restamp(conn, scope, digest, seats, copies = copies)
                 if _write_lock:
@@ -1126,7 +1184,7 @@ def _archive_groups(
                 commit = False,
             )
             try:
-                store.add_chunks(conn, scope, document_id, chunks, group_vectors)
+                store.add_chunks(conn, scope, document_id, chunks, group_vectors, model_name = model)
                 _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
             except Exception:
                 conn.rollback()
@@ -1156,6 +1214,7 @@ def _archive_groups(
                     vectors = group_vectors,
                     seats = seats,
                     legacy_hash = legacy_hash,
+                    model_name = model,
                 ):
                     break
                 _retire_surplus(conn, scope, digest, seats)
@@ -1690,35 +1749,12 @@ def _flushes_local_pair(part: dict) -> bool:
     return part.get("result") is not None
 
 
-def _with_attachments(message: dict):
-    """Content plus attachments, as `collectTextParts` (chat-adapter.ts) sends it; else the turn takes `_fallback_ordinal`."""
-    content = message.get("content")
-    attachments = message.get("attachments")
-    if not isinstance(attachments, list) or str(message.get("role") or "") == "assistant":
-        return content
-    attached = [
-        part
-        for attachment in attachments
-        if isinstance(attachment, dict)
-        and attachment.get("mcpToolOnly") is not True
-        and isinstance(attachment.get("content"), list)
-        for part in attachment["content"]
-        if isinstance(part, dict) and part.get("type") in ("text", "image")
-    ]
-    if not attached:
-        return content
-    if isinstance(content, list):
-        return [*content, *attached]
-    if isinstance(content, str) and content:
-        return [{"type": "text", "text": content}, *attached]
-    return attached
-
-
 def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict]:
     """Splits stored tool-call parts into wire form; pass sanitise_assistant=False for request messages."""
     wire: list[dict] = []
     for message in messages:
-        content = _with_attachments(message)
+        # Matched against stored rows, which keep the answer copy the request dropped.
+        content = _dropped_answer_copy(message) or with_attachments(message)
         parts = content if isinstance(content, list) else None
         # Drop reasoning parts: _probe_text would render them inline and the turn matches no seat.
         if parts is not None and any(
@@ -1969,6 +2005,7 @@ def _write_copy(
     vectors,
     seats: list[int],
     legacy_hash: str | None = None,
+    model_name: str | None = None,
 ) -> bool:
     """One more copy at the next unfilled seat; False when none is left. span is the transcript size, not len(group), since archiving strips retrieval parts."""
     copies = store.documents_by_hash(conn, scope, digest)
@@ -1988,7 +2025,7 @@ def _write_copy(
         commit = False,
     )
     try:
-        store.add_chunks(conn, scope, document_id, chunks, vectors)
+        store.add_chunks(conn, scope, document_id, chunks, vectors, model_name = model_name)
         _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
     except Exception:
         conn.rollback()

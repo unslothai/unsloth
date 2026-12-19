@@ -463,6 +463,9 @@ def test_rollouts_with_caller_callbacks_keep_the_graphs_threshold(monkeypatch):
         ):
             value = object() if name == "streamer" else [lambda *a: None]
             assert fold._min_tokens({name: value}) == 512, name
+        recorder = type("Recorder", (), {"_unsloth_restartable": True})()
+        assert fold._min_tokens({"stopping_criteria": [recorder]}) == 128
+        assert fold._min_tokens({"stopping_criteria": [recorder, lambda *a: None]}) == 512
 
 
 def test_other_threads_wait_for_restore(_clean):
@@ -778,10 +781,10 @@ def _with_blocks(path, name):
 def test_every_generate_path_is_wrapped(path, name):
     calls, withs = _with_blocks(path, name)
     assert calls
-    # The FlashAttention bypass has no OOM redo, so no retry argument.
     wants = (
         "_lora_fold_generate(self, args, kwargs, retry=retry)",
         "_lora_fold_generate(self, args, kwargs)",
+        "_lora_fold_generate(self, args, kwargs, retry=True)",
     )
     for call in calls:
         owner = [w for w in withs if any(c is call for c in ast.walk(w))]

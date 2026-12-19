@@ -52,6 +52,20 @@
       "reason": "Builds setuptools' editable-install finder inside the chat sandbox from the _FINDER_TEMPLATE of the setuptools in Studio's own site-packages; the chat file's MAPPING / NAMESPACES are read with ast.literal_eval, checked to be str to str, and only reach the code through the template's own repr formatting."
     },
     {
+      "file": "unsloth/models/_ga_window_sync.py",
+      "sink": "compile",
+      "digest": "4c5e903bd1348b2a",
+      "count": 1,
+      "reason": "Backport of transformers 5.27.1's gradient-accumulation window-end sync: compiles transformers' own Trainer._run_epoch, read with inspect.getsource from the installed transformers package (applied only to transformers.trainer.Trainer at import), with the single written-out do_sync_step line (_SYNC_LINE) extended by ` or i == len(batch_samples) - 1`; refused unless that line matches exactly once, the window loop is present, the fix is not already upstream, and the result still starts with `def _run_epoch(`. Never user input or a network fetch. Off with UNSLOTH_GA_WINDOW_SYNC=0."
+    },
+    {
+      "file": "unsloth/models/_ga_window_sync.py",
+      "sink": "exec",
+      "digest": "0f02e5cb089849dd",
+      "count": 1,
+      "reason": "Executes the code object compiled on the line above (transformers' own Trainer._run_epoch from inspect.getsource with one do_sync_step condition extended) into that method's own transformers.trainer module globals; never sees user or model input."
+    },
+    {
       "file": "unsloth/models/_utils.py",
       "sink": "eval",
       "digest": "6f65bd10ad34f535",
@@ -327,6 +341,20 @@
     {
       "file": "unsloth/models/rl.py",
       "sink": "compile",
+      "digest": "a94ac5ee5dcf7086",
+      "count": 1,
+      "reason": "Compiles TRL's own AsyncDistillation _compute_loss, read with inspect.getsource from the installed trl class, with its single written-out empty per-teacher stats line (_ASYNC_DISTILL_EMPTY_TEACHER_STATS) given dtype = torch.float32; refused unless that line is present exactly once and the method calls no super(), and exec'd into the method's own module globals. Never user input or a network fetch. See tests/test_async_distillation_teacher_stats_dtype.py."
+    },
+    {
+      "file": "unsloth/models/rl.py",
+      "sink": "compile",
+      "digest": "bf067dce421aaf7d",
+      "count": 1,
+      "reason": "Compiles TRL's own AsyncDistillation _jsd_loss_chunk, read with inspect.getsource from the installed trl module, with its single written-out fp32 lm_head line (_ASYNC_DISTILL_FP32_HEAD) swapped for a call to _async_distill_head_logits; refused unless that line is present exactly once, and exec'd into the function's own module globals. Never user input or a network fetch. See tests/test_async_distillation_bf16_head.py."
+    },
+    {
+      "file": "unsloth/models/rl.py",
+      "sink": "compile",
       "digest": "d624dac397e24af7",
       "count": 1,
       "reason": "Compiles TRL's own AsyncGRPOTrainer.compute_loss, read with inspect.getsource from the installed trl package, with the written-out StableReinforce sampler KL lines from _ASYNC_GRPO_SAMPLER_KL inserted before the single `loss = per_token_loss...` reduction (and the masked-loss swap when importance_sampling_mask=True); built only when a caller passes unsloth_sampler_kl_coef > 0. Never user input or a network fetch. See tests/test_on_policy_distillation.py."
@@ -390,9 +418,9 @@
     {
       "file": "unsloth/models/rl.py",
       "sink": "exec",
-      "digest": "4176f2e522c93467",
+      "digest": "072e6431fe480fe1",
       "count": 1,
-      "reason": "Compiles TRL's own AsyncGRPOTrainer.compute_loss, read with inspect.getsource from the installed trl package, with the written-out TOPR lines from _ASYNC_GRPO_TOPR inserted before the single `loss = per_token_loss.sum()` reduction (refused unless that line is present exactly once); built only when a caller passes unsloth_topr=True. Never user input or a network fetch. See tests/test_async_grpo_patch.py."
+      "reason": "Compiles TRL's own AsyncDistillation _jsd_loss_chunk, read with inspect.getsource from the installed trl module, with its single written-out fp32 lm_head line (_ASYNC_DISTILL_FP32_HEAD) swapped for a call to _async_distill_head_logits; refused unless that line is present exactly once, and exec'd into the function's own module globals. Never user input or a network fetch. See tests/test_async_distillation_bf16_head.py."
     },
     {
       "file": "unsloth/models/rl.py",
@@ -400,6 +428,20 @@
       "digest": "0c82f779093d048a",
       "count": 1,
       "reason": "Re-imports TRL trainer and config classes by name, and installs the RL trainer source this file generates. The names come from this file's own tables."
+    },
+    {
+      "file": "unsloth/models/rl.py",
+      "sink": "exec",
+      "digest": "4176f2e522c93467",
+      "count": 1,
+      "reason": "Compiles TRL's own AsyncGRPOTrainer.compute_loss, read with inspect.getsource from the installed trl package, with the written-out TOPR lines from _ASYNC_GRPO_TOPR inserted before the single `loss = per_token_loss.sum()` reduction (refused unless that line is present exactly once); built only when a caller passes unsloth_topr=True. Never user input or a network fetch. See tests/test_async_grpo_patch.py."
+    },
+    {
+      "file": "unsloth/models/rl.py",
+      "sink": "exec",
+      "digest": "510d7490b89b95e7",
+      "count": 1,
+      "reason": "Compiles TRL's own AsyncDistillation _compute_loss, read with inspect.getsource from the installed trl class, with its single written-out empty per-teacher stats line (_ASYNC_DISTILL_EMPTY_TEACHER_STATS) given dtype = torch.float32; refused unless that line is present exactly once and the method calls no super(), and exec'd into the method's own module globals. Never user input or a network fetch. See tests/test_async_distillation_teacher_stats_dtype.py."
     },
     {
       "file": "unsloth/models/rl.py",

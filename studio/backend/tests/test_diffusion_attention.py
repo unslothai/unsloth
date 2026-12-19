@@ -977,6 +977,53 @@ def test_family_head_dims_narrow_the_mps_answer(device, version, head_dims, math
     assert _quadratic_attention(target, None, pipe) is math_only
 
 
+@pytest.mark.parametrize(
+    "device, version, env, says, never",
+    [
+        # No backend to install on a Mac: the fix is Repair or torch >= 2.13.
+        (
+            "mps",
+            "2.10.0",
+            None,
+            ("PyTorch 2.10.0", "2.13 or newer", "Repair install", "UNSLOTH_TORCH_UPGRADE=1"),
+            ("install a backend", "VRAM", "GPU"),
+        ),
+        (
+            "mps",
+            "2.14.1",
+            None,
+            ("head size", "Lower the resolution"),
+            ("Repair", "install a backend"),
+        ),
+        (
+            "mps",
+            "2.14.1",
+            "1",
+            ("PYTORCH_MPS_DISABLE_PREFILL_ATTENTION",),
+            ("Repair", "install a backend"),
+        ),
+        ("cuda", "2.10.0", None, ("install a backend with a working kernel",), ("Repair",)),
+    ],
+)
+def test_the_math_only_advice_fits_the_device(device, version, env, says, never, monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch, "__version__", version)
+    if env is None:
+        monkeypatch.delenv(att.MPS_PREFILL_ATTENTION_OFF_ENV, raising = False)
+    else:
+        monkeypatch.setenv(att.MPS_PREFILL_ATTENTION_OFF_ENV, env)
+    message = att.sdpa_math_only_message(_target(device))
+    assert all(part in message for part in says), message
+    assert not any(part in message for part in never), message
+    if device == "mps":
+        records = []
+        logger = types.SimpleNamespace(warning = lambda *a: records.append(a))
+        assert att.warn_if_sdpa_math_only(
+            _target(device), logger, {160} if version >= "2.13" else None
+        )
+        assert records and records[0][-1] == message
+
+
 def test_an_unanswerable_probe_is_not_a_math_only_verdict(monkeypatch):
     _stub_probe(monkeypatch, ())
     assert att.sdpa_math_only(_target()) is False

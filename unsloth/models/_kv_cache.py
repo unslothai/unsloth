@@ -126,18 +126,23 @@ if _StaticLayer is not None:
         def _grow(self, size):
             if size <= (self.capacity or 0):
                 return
-            old = self.capacity
-            self.capacity = size
             if not getattr(self, "is_initialized", False):
+                self.capacity = size
                 return
+            old = self.capacity
+            grown = []
             for name in ("keys", "values"):
                 tensor = getattr(self, name)
                 shape = list(tensor.shape)
                 shape[-2] = size
-                grown = tensor.new_zeros(shape)
-                grown[:, :, :old].copy_(tensor)
-                torch._dynamo.mark_static_address(grown)
-                setattr(self, name, grown)
+                new = tensor.new_empty(shape)
+                new[:, :, :old].copy_(tensor)
+                new[:, :, old:].zero_()
+                grown.append((name, new))
+            for name, new in grown:
+                torch._dynamo.mark_static_address(new)
+                setattr(self, name, new)
+            self.capacity = size
 
 else:  # pragma: no cover
     GrowableLayer = None
@@ -168,11 +173,14 @@ class frozen:
 
 
 def _grow_group(group, size):
-    for ref in group.members:
-        layer = ref()
-        if layer is not None:
-            layer._grow(size)
-    group.epoch += 1
+    # Layers grown before a failing one hold new tensors: the epoch bump makes graphs re-capture.
+    try:
+        for ref in group.members:
+            layer = ref()
+            if layer is not None:
+                layer._grow(size)
+    finally:
+        group.epoch += 1
 
 
 _SUPPORTS = {}
@@ -264,7 +272,7 @@ def reserve(
         for layer in members:
             layer.cumulative_length_int = int(written)
     layer = members[0]
-    if layer.capacity is None or int(total) > layer.capacity:
+    if any(m.capacity is None or int(total) > m.capacity for m in members):
         _grow_group(layer.group, bucket(total, max(int(layer.max_cache_len), int(total))))
 
 

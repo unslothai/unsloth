@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
+import { useCreateImageStore } from "../stores/create-image-store.ts";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -12,15 +14,17 @@ const QUEUED_SETTING_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsPreserveThinking",
+  "codexFastMode",
   "reasoningEnabled",
   "reasoningEffort",
   "preserveThinking",
   "toolsEnabled",
   "codeToolsEnabled",
   "codeToolsDeclinedUnderFullAccess",
-  "imageToolsEnabled",
   "mcpEnabledForChat",
+  "mcpChatServerIds",
   "confirmToolCalls",
   "bypassPermissions",
   "permissionMode",
@@ -50,6 +54,9 @@ const QUEUED_SETTING_KEYS = [
   "autoCompactEnabled",
   // A queued send keeps the tab-close choice it was sent with, like every setting above.
   "keepRunningWhenTabClosed",
+  // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.
+  "activePresetSource",
+  "presetEditedKeys",
 ] as const;
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -59,6 +66,12 @@ export type QueuedChatRunSettings = Pick<
   (typeof QUEUED_SETTING_KEYS)[number]
 > & {
   params: ChatRuntimeState["params"];
+  // Sampling the chat itself held at queue time; the load's recommendation cannot replace it.
+  chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+  // When the turn was decided: a pick made after queueing outranks this turn's model.
+  modelIntent?: number;
+  // Create image lives in its own store; a queued turn sent with it off stays off.
+  createImageEnabled?: boolean;
 };
 
 type PendingSettings = {
@@ -72,13 +85,24 @@ const pendingSettings: PendingSettings[] = [];
 
 export function snapshotQueuedChatRunSettings(
   state: ChatRuntimeState,
-  options?: { deferModelResolution?: boolean },
+  options?: {
+    deferModelResolution?: boolean;
+    chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    modelIntent?: number;
+  },
 ): QueuedChatRunSettings {
   const snapshot = {
     params: { ...state.params },
   } as QueuedChatRunSettings;
   for (const key of QUEUED_SETTING_KEYS) {
     Object.assign(snapshot, { [key]: state[key] });
+  }
+  snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
+  if (options?.chatOwnedSamplingKeys) {
+    snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
+  }
+  if (options?.modelIntent !== undefined) {
+    snapshot.modelIntent = options.modelIntent;
   }
   if (options?.deferModelResolution) {
     snapshot.params.checkpoint = "";

@@ -18,6 +18,7 @@ import weakref
 from typing import Any, Optional
 
 from .diffusion_autoopt.patches import source_digest
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FAST_STEP_ENV = "UNSLOTH_DIFFUSION_Q21_FAST_STEP"
 COMPACT_KV_ENV = "UNSLOTH_DIFFUSION_Q21_COMPACT_KV"
@@ -33,7 +34,8 @@ _CLASS = "QwenImage21Transformer2DModel"
 
 # Stock diffusers sources the fast forward relies on; any drift falls back to the stock forward.
 _FINGERPRINTS: dict[str, frozenset] = {
-    "forward": frozenset({"7c1fd48f75efbe41"}),
+    # 0.42.1; 0.43.0 (#15089) changes only the return annotation.
+    "forward": frozenset({"7c1fd48f75efbe41", "8788e29f4f074ce7"}),
     # 0.41.0; main d42ebf9c builds the same int64 block ids from a Python list instead of a tensor-repeats
     # repeat_interleave (Neuron lowering), so the ids are equal element for element.
     "build_token_metadata": frozenset({"51818c1674e0d406", "9282e4c4803957f8"}),
@@ -114,6 +116,29 @@ class _Rows:
     __slots__ = ("rotary_emb", "tails", "__weakref__")
 
 
+def _layout_rope(rope: Any, shapes: list, mask: Any, device: Any) -> Any:
+    # Each block takes h*w tokens but advances the frame by max(h, w), the last one included.
+    positive = mask.numel()
+    negative = 0
+    for _, h, w in shapes:
+        positive += max(h, w) - h * w
+        negative = max(negative, (max(h, w) + 1) // 2)
+    if positive <= 8192 and negative <= 1024:
+        return rope(shapes, mask, device = device)
+
+    # Diffusers' table is [0, 8192) then [-1024, 0): 8192..9215 silently read the negative
+    # tail, 9216+ raise. A private table keeps the shared module stock.
+    import copy
+
+    import torch
+
+    local = copy.copy(rope)
+    with torch.device("cpu"):
+        indices = torch.cat((torch.arange(positive), torch.arange(-negative, 0)))
+        local.freqs = [rope.rope_params(indices, dim, rope.theta) for dim in rope.axes_dim]
+    return local(shapes, mask, device = device)
+
+
 def _build_layout(model: Any, mod: Any, img_mask: Any, shapes: list, device: Any) -> _Layout:
     import torch
 
@@ -123,7 +148,7 @@ def _build_layout(model: Any, mod: Any, img_mask: Any, shapes: list, device: Any
     lay.total = int(lay.image_pad_mask.shape[0])
     lay.image_positions = lay.image_pad_mask.nonzero(as_tuple = True)[0]
     lay.text_positions = (~lay.image_pad_mask).nonzero(as_tuple = True)[0]
-    lay.rotary_emb = model.pos_embed(shapes, lay.image_pad_mask, device = device)
+    lay.rotary_emb = _layout_rope(model.pos_embed, shapes, lay.image_pad_mask, device)
     lay.image_ids, lay.target_token_mask = model.build_token_metadata(lay.image_pad_mask, shapes)
     lay.prefix_len = int((~lay.target_token_mask).sum())
     # Decode steps read rows [prefix_len:] only; all-image tails never need the text projection.
@@ -193,8 +218,12 @@ def warming_mixed_lengths():
 
 
 def _note_mixed_forward(model: Any, rows: int) -> None:
-    import torch
-    if not torch.compiler.is_compiling() and _blocks_compiled(model):
+    from .diffusion_batch_race import stance_forced_eager
+
+    # A forced-eager forward compiled nothing: marking it would let a later request compile this signature.
+    if stance_forced_eager():
+        return
+    if not _thread_compiling() and _blocks_compiled(model):
         model.__dict__.setdefault(MIXED_WARM_ATTR, set()).add(int(rows))
 
 
@@ -345,7 +374,9 @@ def _layout_for(
 
 def _row_table(model: Any, lay: _Layout, shapes: list, joint_valid: Any, device: Any) -> Any:
     table = lay.rotary_emb.clone()
-    table[joint_valid] = model.pos_embed(shapes, lay.image_pad_mask[joint_valid], device = device)
+    table[joint_valid] = _layout_rope(
+        model.pos_embed, shapes, lay.image_pad_mask[joint_valid], device
+    )
     return table
 
 
@@ -437,9 +468,11 @@ def _cached_core(
 
     batch_size = hidden_states.shape[0]
     device = hidden_states.device
-    hidden_states = model.img_in(hidden_states)
-    full = torch.empty((batch_size, total, hidden_states.shape[2]), dtype = text_dtype, device = device)
-    full[:, prefix_len:] = hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :]
+    # Project only the target tokens (references live in the prefix K/V). Copy first: a strided slice (batch > 1 with
+    # references) takes another GEMM path that is slower and not bit-identical to the stock full projection.
+    target = hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :].contiguous()
+    hidden_states = model.img_in(target)
+    joint_hidden_states = hidden_states.to(text_dtype)
 
     timestep = timestep.to(hidden_states.dtype)
     timestep = torch.cat([timestep, timestep.new_zeros(1)], dim = 0)
@@ -455,7 +488,6 @@ def _cached_core(
     block_modulation, block_rows = modulation, modulation_mask
     if broadcast_modulation:
         block_modulation, block_rows = modulation[:-1], None
-    joint_hidden_states = full[:, prefix_len:]
     for index_block, block in enumerate(model.transformer_blocks):
         joint_hidden_states = block(
             hidden_states = joint_hidden_states,
@@ -722,7 +754,7 @@ def _make_forward(mod: Any, stock: Any) -> Any:
     ):
         if kv_cache_mode == GRAPH_STEP_MODE:
             return _graph_step(self, **kv_cache)
-        if torch.is_grad_enabled() or torch.compiler.is_compiling() or fast_step_disabled():
+        if torch.is_grad_enabled() or _thread_compiling() or fast_step_disabled():
             return stock_inner(
                 self,
                 hidden_states,
@@ -793,19 +825,31 @@ def _make_forward(mod: Any, stock: Any) -> Any:
         encoder_hidden_states = self.txt_in(encoder_hidden_states)
         self.__dict__["_unsloth_q21_text_dtype"][dtype_key] = encoder_hidden_states.dtype
         target_tokens = math.prod(img_shapes[0][-1])
-        joint_hidden_states = torch.cat(
-            [
-                encoder_hidden_states,
-                encoder_hidden_states.new_zeros(
-                    batch_size, target_tokens // 4, encoder_hidden_states.shape[2]
-                ),
-            ],
-            dim = 1,
+        direct = (
+            lay.tail_is_image
+            and lay.tail_all_target
+            and lay.text_positions.numel() == prefix_len == encoder_hidden_states.shape[1]
+            and lay.image_positions.numel() == hidden_states.shape[1] == target_tokens
+            and target_tokens % 4 == 0
+            and lay.repeats.numel() == prefix_len + target_tokens // 4
+            and encoder_hidden_states.dtype == hidden_states.dtype
         )
-        joint_hidden_states = joint_hidden_states.repeat_interleave(
-            lay.repeats, dim = 1, output_size = lay.total
-        )
-        joint_hidden_states[:, lay.image_positions] = hidden_states
+        if direct:
+            joint_hidden_states = torch.cat((encoder_hidden_states, hidden_states), dim = 1)
+        else:
+            joint_hidden_states = torch.cat(
+                [
+                    encoder_hidden_states,
+                    encoder_hidden_states.new_zeros(
+                        batch_size, target_tokens // 4, encoder_hidden_states.shape[2]
+                    ),
+                ],
+                dim = 1,
+            )
+            joint_hidden_states = joint_hidden_states.repeat_interleave(
+                lay.repeats, dim = 1, output_size = lay.total
+            )
+            joint_hidden_states[:, lay.image_positions] = hidden_states
 
         rotary_emb = lay.rotary_emb if rows is None else rows.rotary_emb
         target_token_mask = lay.target_token_mask
@@ -817,6 +861,7 @@ def _make_forward(mod: Any, stock: Any) -> Any:
         else:
             modulation_mask = None
         temb = self.time_text_embed(timestep, hidden_states)
+        del hidden_states, encoder_hidden_states
         modulation = self.modulation(temb)
 
         joint_key_valid = None
@@ -989,7 +1034,7 @@ def share_prefix_rows(entries: Any) -> int:
     import torch
 
     oom = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return 0
     if torch.cuda.is_available() and _capturing_on(torch.device("cuda")):
         return 0

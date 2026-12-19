@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import operator
 import os
+import sys
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -74,6 +75,13 @@ def prefix_grouper_enabled(model = None) -> bool:
 # attention_dispatch.APPLIES_PREFIX_SEG_INFO; spelled out so this module loads without attention_dispatch.
 APPLIES_PREFIX_SEG_INFO = "_unsloth_applies_prefix_seg_info"
 _APPLIED_CACHE = "_unsloth_prefix_seg_info_applied"
+_APPLIED_EPOCH = "_unsloth_prefix_seg_info_epoch"
+
+
+def _tree_namespace_epoch() -> int:
+    rl = sys.modules.get(__name__.rsplit(".", 2)[0] + ".models.rl")
+    epoch = getattr(rl, "_TREE_NAMESPACE_EPOCH", None)
+    return epoch[0] if isinstance(epoch, list) and epoch else 0
 
 
 def _running_forward(module):
@@ -112,8 +120,10 @@ def prefix_seg_info_applied(model) -> bool:
     declared = getattr(model, APPLIES_PREFIX_SEG_INFO, None)
     if isinstance(declared, bool):
         return declared
+    epoch = _tree_namespace_epoch()
     cached = getattr(model, _APPLIED_CACHE, None)
-    if isinstance(cached, bool):
+    # A compile since the check released the tree wrappers (rl.release_tree_namespace_patches): check again.
+    if isinstance(cached, bool) and getattr(model, _APPLIED_EPOCH, epoch) == epoch:
         return cached
     applied = False
     try:
@@ -132,6 +142,7 @@ def prefix_seg_info_applied(model) -> bool:
         applied = False
     try:
         setattr(model, _APPLIED_CACHE, applied)
+        setattr(model, _APPLIED_EPOCH, epoch)
     except Exception:
         pass
     if not applied and os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") in ("1", "True", "true"):
@@ -290,11 +301,12 @@ def _build_group_layout_reference(
     *,
     apply_tokr_gate = True,
     max_segment_cap = None,
+    real_mask = None,
 ):
     """Token-level GroupLayout fallback for build_group_layout; prompts left-, completions right-padded."""
     device = input_ids.device
     total_rows, L = input_ids.shape
-    keep = input_ids != pad_id
+    keep = _keep_mask(input_ids, pad_id, real_mask)
     # Completion start column per row, matching create_completion_attention_mask / _pk_cstart.
     cstart = ((L - logits_to_keep) - left_pad_tokens_per_prompt).to(device = device, dtype = torch.long)
     # GRPO rows are one contiguous real run; the O(B*L) scan is only a fallback.
@@ -310,6 +322,7 @@ def _build_group_layout_reference(
             first.to(torch.long),
             n_real.to(torch.long),
             contiguous.to(torch.long).reshape(1),
+            keep.reshape(-1).to(torch.long),
         ]
     ).tolist()
     n_ids = total_rows * L
@@ -317,12 +330,11 @@ def _build_group_layout_reference(
     cstart_cpu = host[n_ids : n_ids + total_rows]
     first_cpu = host[n_ids + total_rows : n_ids + 2 * total_rows]
     n_real_cpu = host[n_ids + 2 * total_rows : n_ids + 3 * total_rows]
-    if host[-1]:
+    keep_cpu = host[n_ids + 3 * total_rows + 1 :]
+    if host[n_ids + 3 * total_rows]:
         real_cols_cpu = [list(range(f, f + n)) for f, n in zip(first_cpu, n_real_cpu)]
     else:
-        real_cols_cpu = [
-            [c for c in range(L) if ids_cpu[r][c] != pad_id] for r in range(total_rows)
-        ]
+        real_cols_cpu = [[c for c in range(L) if keep_cpu[r * L + c]] for r in range(total_rows)]
 
     groups = _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_rows)
     if groups is None:
@@ -413,6 +425,14 @@ def _is_int(x) -> bool:
     return isinstance(x, int) and not isinstance(x, bool)
 
 
+def _keep_mask(input_ids, pad_id, real_mask):
+    if real_mask is None:
+        return input_ids != pad_id
+    if not (isinstance(real_mask, torch.Tensor) and real_mask.shape == input_ids.shape):
+        raise ValueError("PrefixGrouper: real_mask must match input_ids' shape.")
+    return real_mask.to(device = input_ids.device, dtype = torch.bool)
+
+
 def build_group_layout(
     input_ids,
     logits_to_keep,
@@ -422,11 +442,14 @@ def build_group_layout(
     *,
     apply_tokr_gate = True,
     max_segment_cap = None,
+    real_mask = None,
 ):
     """Shared-prefix GroupLayout, or None to fall back to the packed path; input_ids [B, L] with
-    left-padded prompts and right-padded completions; same result as the reference."""
+    left-padded prompts and right-padded completions; real_mask: TRL's attention mask; a real token may equal pad_id."""
     args = (input_ids, logits_to_keep, pad_id, num_generations, left_pad_tokens_per_prompt)
-    kwargs = dict(apply_tokr_gate = apply_tokr_gate, max_segment_cap = max_segment_cap)
+    kwargs = dict(
+        apply_tokr_gate = apply_tokr_gate, max_segment_cap = max_segment_cap, real_mask = real_mask
+    )
     lp = left_pad_tokens_per_prompt
     if not (
         isinstance(input_ids, torch.Tensor)
@@ -450,11 +473,17 @@ def build_group_layout(
     # Completion start column per row, matching create_completion_attention_mask / _pk_cstart.
     cstart = ((L - logits_to_keep) - lp).to(torch.long)
     host = torch.cat(
-        [input_ids.to(torch.long), cstart.unsqueeze(1), lp.to(torch.long).unsqueeze(1)], dim = 1
+        [
+            input_ids.to(torch.long),
+            cstart.unsqueeze(1),
+            lp.to(torch.long).unsqueeze(1),
+            _keep_mask(input_ids, pad_id, real_mask).to(torch.long),
+        ],
+        dim = 1,
     ).cpu()
     ids = host[:, :L]
     cs = host[:, L]
-    keep = ids != pad_id
+    keep = host[:, L + 2 :].bool()
     n_real = keep.sum(dim = 1)
     first = torch.argmax(keep.to(torch.int8), dim = 1)
     ar = torch.arange(L, device = "cpu")
@@ -600,6 +629,10 @@ def build_group_layout(
         signature = sig,
         group_sizes = exact,
     )
+
+
+# unsloth_zoo checks this flag before passing real_mask.
+build_group_layout._unsloth_real_mask = True
 
 
 __all__ = [

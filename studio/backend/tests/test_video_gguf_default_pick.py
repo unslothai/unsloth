@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+import core.inference.video_gguf_default as gd
+
+H3_FILES = [
+    *(
+        f"minimax_h3_fl2va_pruned-{q}.gguf"
+        for q in ("Q2_K", "Q3_K", "Q4_K", "Q5_0", "Q6_K", "Q8_0", "UD-Q2_K_XL", "UD-Q3_K_XL")
+    ),
+    *(
+        f"minimax_h3_ref2va_pruned-{q}.gguf"
+        for q in ("Q2_K", "Q3_K", "Q4_K", "Q5_0", "Q6_K", "Q8_0")
+    ),
+    "qwen3vl_32b_minimax_h3-Q2_K_M.gguf",
+    "qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
+]
+LTX25_FILES = [
+    *(f"ltx-2.5-22b-dev-{q}.gguf" for q in ("BF16", "Q2_K", "Q4_K_M", "UD-Q4_K_XL", "Q8_0")),
+    *(
+        f"distilled/ltx-2.5-22b-distilled-{q}.gguf"
+        for q in ("BF16", "Q2_K", "Q4_K_M", "UD-Q4_K_XL", "Q8_0")
+    ),
+]
+
+
+def test_h3_default_is_a_keyframes_denoiser_never_the_encoder():
+    pick = gd.pick_default_denoiser("unsloth/MiniMax-H3-GGUF", H3_FILES)
+    assert pick == "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
+    assert gd.pick_default_denoiser(
+        "unsloth/MiniMax-H3-GGUF", H3_FILES, h3_task = "ref2va"
+    ).startswith("minimax_h3_ref2va_pruned-")
+    assert (
+        gd.pick_default_denoiser("unsloth/MiniMax-H3-GGUF", [f for f in H3_FILES if "qwen3vl" in f])
+        is None
+    )
+
+
+def test_ltx25_default_is_the_distilled_build():
+    assert (
+        gd.pick_default_denoiser("unsloth/LTX-2.5-GGUF", LTX25_FILES)
+        == "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf"
+    )
+
+
+def test_companion_files_are_never_a_default():
+    files = [
+        "text_encoders/gemma-Q4_K_M.gguf",
+        "vae/wan-Q8_0.gguf",
+        "umt5-xxl-Q8_0.gguf",
+        "wan2.2-Q4_K_M.gguf",
+    ]
+    assert gd.pick_default_denoiser("someone/Wan-GGUF", files) == "wan2.2-Q4_K_M.gguf"
+
+
+def test_only_the_first_split_shard_is_a_pick():
+    files = ["big-Q4_K_M-00001-of-00002.gguf", "big-Q4_K_M-00002-of-00002.gguf"]
+    assert gd.pick_default_denoiser("someone/Big-GGUF", files) == "big-Q4_K_M-00001-of-00002.gguf"
+
+
+def test_fill_only_touches_a_bare_gguf_repo(monkeypatch):
+    monkeypatch.setattr(
+        gd, "resolve_default_video_gguf", lambda repo, **k: "minimax_h3_fl2va_pruned-Q4_K.gguf"
+    )
+    repo = "unsloth/MiniMax-H3-GGUF"
+    assert gd.fill_default_video_gguf(repo, None, None) == (
+        "minimax_h3_fl2va_pruned-Q4_K.gguf",
+        "gguf",
+    )
+    assert gd.fill_default_video_gguf(repo, "x.gguf", None) == ("x.gguf", None)
+    assert gd.fill_default_video_gguf(repo, None, "pipeline") == (None, "pipeline")
+    assert gd.fill_default_video_gguf("Lightricks/LTX-2.5-Diffusers", None, None) == (None, None)
+
+
+def test_offline_lists_the_cache(monkeypatch, tmp_path):
+    from huggingface_hub import constants
+
+    snap = tmp_path / "models--unsloth--MiniMax-H3-GGUF" / "snapshots" / "abc"
+    snap.mkdir(parents = True)
+    for name in ("minimax_h3_fl2va_pruned-Q2_K.gguf", "qwen3vl_32b_minimax_h3-Q2_K_M.gguf"):
+        (snap / name).write_bytes(b"GGUF")
+    # A Studio-configured cache root, not the import-time HF_HUB_CACHE.
+    import hub.utils.hf_cache_state as cs
+
+    monkeypatch.setattr(cs, "hf_cache_roots", lambda scan_errors = None: [tmp_path])
+    stale = tmp_path / "stale"
+    stale.mkdir()
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(stale))
+
+    def _no_listing(*a, **k):
+        raise AssertionError("an offline load must not list the Hub")
+
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", _no_listing)
+    assert (
+        gd.resolve_default_video_gguf("unsloth/MiniMax-H3-GGUF", local_files_only = True)
+        == "minimax_h3_fl2va_pruned-Q2_K.gguf"
+    )
+
+
+def test_unlistable_repo_keeps_the_request(monkeypatch, tmp_path):
+    from huggingface_hub import constants
+
+    import hub.utils.hf_cache_state as cs
+
+    monkeypatch.setattr(cs, "hf_cache_roots", lambda scan_errors = None: [tmp_path])
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+
+    def _fail(*a, **k):
+        raise OSError("offline")
+
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", _fail)
+    assert gd.fill_default_video_gguf("unsloth/MiniMax-H3-GGUF", None, None) == (None, None)
+
+
+def test_route_fills_the_default_before_validation(monkeypatch):
+    import routes.video as rv
+
+    monkeypatch.setattr(
+        gd, "resolve_default_video_gguf", lambda repo, **k: "minimax_h3_fl2va_pruned-Q4_K.gguf"
+    )
+    req = SimpleNamespace(
+        model_path = "unsloth/MiniMax-H3-GGUF",
+        gguf_filename = None,
+        model_kind = None,
+        hf_token = None,
+        h3_task = None,
+    )
+    kind = asyncio.run(rv._fill_default_gguf(req, "pipeline", local_files_only = False))
+    assert kind == "gguf" and req.gguf_filename == "minimax_h3_fl2va_pruned-Q4_K.gguf"
+    pinned = SimpleNamespace(
+        model_path = "unsloth/MiniMax-H3-GGUF",
+        gguf_filename = None,
+        model_kind = "pipeline",
+        hf_token = None,
+        h3_task = None,
+    )
+    assert (
+        asyncio.run(rv._fill_default_gguf(pinned, "pipeline", local_files_only = False)) == "pipeline"
+    )
+    as_gguf = SimpleNamespace(
+        model_path = "unsloth/MiniMax-H3-GGUF",
+        gguf_filename = None,
+        model_kind = "gguf",
+        hf_token = None,
+        h3_task = None,
+    )
+    assert asyncio.run(rv._fill_default_gguf(as_gguf, "gguf", local_files_only = False)) == "gguf"
+    assert as_gguf.gguf_filename == "minimax_h3_fl2va_pruned-Q4_K.gguf"
+
+
+def test_begin_load_validates_the_filled_pick(monkeypatch):
+    """API callers skip the route, so begin_load must fill the pick before validating."""
+    import core.inference.video as v
+
+    monkeypatch.setattr(
+        gd, "resolve_default_video_gguf", lambda repo, **k: "minimax_h3_fl2va_pruned-Q4_K.gguf"
+    )
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def _validate(self, repo_id, **kw):
+        seen.update(kw)
+        raise _Stop
+
+    monkeypatch.setattr(v.VideoBackend, "validate_load_request", _validate)
+    monkeypatch.setattr(
+        "core.inference.diffusion_nvfp4_route.plan_nvfp4_route", lambda **k: None, raising = False
+    )
+    backend = v.VideoBackend.__new__(v.VideoBackend)
+    with pytest.raises(_Stop):
+        v.VideoBackend.begin_load(backend, "unsloth/MiniMax-H3-GGUF", gpu_ids = [0])
+    assert seen["gguf_filename"] == "minimax_h3_fl2va_pruned-Q4_K.gguf"
+    assert seen["model_kind"] == "gguf"

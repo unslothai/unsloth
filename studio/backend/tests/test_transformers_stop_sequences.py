@@ -565,3 +565,48 @@ def test_hidden_stop_through_the_native_tool_token_decoder():
 
     assert stopped.matched.is_set()
     assert "".join(stopped).rstrip() == "alpha"
+
+
+def test_a_stop_quoted_in_a_prefilled_thought_does_not_end_the_reply():
+    # A character chat stops on other speakers' labels; a thought drafting one is not the answer.
+    pieces = ["Leo might add:\nLe", "o: hi\n</think>", "Sure.", "\nAlex:", " thanks"]
+    backend, model = _backend(pieces, _Tokenizer())
+
+    snapshots = list(
+        backend.generate_stream("PROMPT<think>\n", max_new_tokens = 8, stop = ["\nAlex:", "\nLeo:"])
+    )
+
+    assert snapshots[-1] == "<think>\nLeo might add:\nLeo: hi\n</think>Sure."
+    assert model.sent == pieces[:4]
+
+
+@pytest.mark.parametrize(
+    "kind,raw",
+    [
+        (
+            "harmony",
+            "<|channel|>analysis<|message|>Plan\nLeo: hi<|end|><|start|>assistant"
+            "<|channel|>final<|message|>Sure.\nAlex: x",
+        ),
+        ("reasoning", "<|channel>thoughtPlan\nLeo: hi<channel|>Sure.\nAlex: x"),
+    ],
+)
+def test_a_stop_quoted_in_a_native_reasoning_channel_does_not_end_the_reply(kind, raw):
+    inf = pytest.importorskip("core.inference.inference")
+    torch = pytest.importorskip("torch")
+    tokenizer = _Tokenizer()
+    tokenizer.pieces = {2: raw}
+    if kind == "harmony":
+        streamer = inf.HarmonyTextStreamer(tokenizer, skip_prompt = False)
+    else:
+        streamer = inf.ReasoningTextIteratorStreamer(
+            tokenizer,
+            markers = ("<|channel>thought", "<channel|>"),
+            skip_prompt = False,
+        )
+    wrapped = inf._StopSequenceStreamer(streamer, ["\nAlex:", "\nLeo:"])
+    wrapped.put(torch.tensor([2]))
+    wrapped.end()
+    output = "".join(wrapped)
+    assert wrapped.matched.is_set()
+    assert "Leo: hi" in output and output.rstrip().endswith("Sure.")

@@ -20,6 +20,7 @@ compile with fullgraph=True, and PEFT reference scoring (disable_adapter) must r
 import ast
 import os
 import pathlib
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -522,3 +523,36 @@ def test_old_policy_replay_skips_peft_reference_forwards(monkeypatch):
     model(input_ids = ids, attention_mask = mask)
     assert all(torch.equal(seen[i], policy[i]) for i in policy)
     rr.reset_routing_replay()
+
+
+def test_fsdp2_sharded_router_is_primed_on_gathered_weights(replay):
+    dist = pytest.importorskip("torch.distributed")
+    tensor_api = pytest.importorskip("torch.distributed.tensor")
+    from torch.distributed.device_mesh import init_device_mesh
+
+    created = not dist.is_initialized()
+    if created:
+        from tests._rendezvous_port import free_port
+        dist.init_process_group(
+            "gloo", init_method = f"tcp://127.0.0.1:{free_port()}", rank = 0, world_size = 1
+        )
+    try:
+        mesh = init_device_mesh("cpu", (1,))
+        model = _moe()
+        shards = []
+        for layer in model.model.layers:
+            gate = layer.mlp.gate
+            shard = tensor_api.distribute_tensor(gate.weight.detach(), mesh, [tensor_api.Shard(0)])
+            gate.weight = torch.nn.Parameter(shard)
+            shards.append(gate.weight)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            _run_post_init(model)
+        for layer, shard in zip(model.model.layers, shards):
+            gate = layer.mlp.gate
+            assert gate._forward_hooks, "the sharded router lost its replay hook"
+            assert getattr(gate, "_unsloth_replay_formula", None) not in (None, False)
+            assert gate.weight is shard, "priming left the gathered weight in place of the shard"
+    finally:
+        if created:
+            dist.destroy_process_group()

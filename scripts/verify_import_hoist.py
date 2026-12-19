@@ -354,6 +354,14 @@ class _Builder(ast.NodeVisitor):
             else:
                 self._visit_expr(node.elt, child)
             return
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "usefixtures"
+        ):
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    self.soft_uses.append((scope, arg.value, arg.lineno))
         if isinstance(node, ast.NamedExpr):  # walrus binds in enclosing scope
             self._visit_expr(node.value, scope)
             if isinstance(node.target, ast.Name):
@@ -669,6 +677,16 @@ def compare(
 
 # ---------------------------------------------------------------- self-test
 _SELF_TESTS = {
+    "usefixtures_string_use": (
+        "import pytest\n@pytest.mark.parametrize('x', [1])\ndef test_a(x):\n    pass\n",
+        "import pytest\nfrom iso import fx\n@pytest.mark.usefixtures('fx')\ndef test_a():\n    pass\n",
+        None,
+    ),
+    "usefixtures_other_name_unused": (
+        "import pytest\ndef test_a():\n    pass\n",
+        "import pytest\nfrom iso import fx\n@pytest.mark.usefixtures('other')\ndef test_a():\n    pass\n",
+        "BLOCKER",
+    ),
     "dangling_alias": (
         "import os\ndef f():\n    import glob as _b\n    return _b.glob('*')\n",
         "import os\nimport glob\ndef f():\n    return _b.glob('*')\n",

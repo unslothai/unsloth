@@ -39,6 +39,7 @@ CORE_JOB = "consolidated"
 RUN_BY_CORE = {
     "tests/version_compat/test_sft_assistant_mask_fallback_trainer.py",
     "tests/version_compat/test_sft_end_of_turn_eos_trainer.py",
+    "tests/version_compat/test_vllm_generation_sampling_params_all_trainers.py",
 }
 
 

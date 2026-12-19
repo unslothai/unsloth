@@ -331,6 +331,18 @@ def test_patch_summary_names_a_lora_variant():
     assert "_DoubledLoRA" in note and "PEFT's own forward" in note
 
 
+@pytest.mark.parametrize("fused, factored", [(True, True), (False, True), (True, False)])
+def test_patch_summary_dora_note_follows_fused_dora_switches(monkeypatch, fused, factored):
+    from unsloth.models.llama import _lora_variant_note
+
+    monkeypatch.setattr(fast_lora, "FUSED_DORA", fused)
+    monkeypatch.setattr(fast_lora, "DORA_FACTORED_NORM", factored)
+    model, block = _peft_block("cpu", torch.float32, 0.0)
+    block.o_proj.lora_variant["default"] = type("DoraLinearVariant", (_DoubledLoRA,), {})()
+    note = _lora_variant_note(model, "default")
+    assert (note == "") == (fused and factored)
+
+
 def test_routing_compiles_without_graph_breaks(monkeypatch):
     # Routing uses only Python attribute and grad/autocast reads; fullgraph traces every route.
     if not fast_lora.TRACE_LORA_FUNCTIONS:

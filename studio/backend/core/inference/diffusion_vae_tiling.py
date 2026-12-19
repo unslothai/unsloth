@@ -21,7 +21,9 @@ from typing import Any, Optional
 from .diffusion_device import float64_device
 from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
+from .diffusion_vae_oom import releasable_mib
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WIDE_TILES_ENV = "UNSLOTH_DIFFUSION_VAE_WIDE_TILES"
 
@@ -39,6 +41,68 @@ ENCODE_RAMP_LATENTS = 16
 
 def wide_tiles_disabled() -> bool:
     return (os.environ.get(WIDE_TILES_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+# GroupNorm tiles normalise over themselves (colour drift between tiles): free the card for an untiled decode first.
+GROUP_NORM_FREE_FIRST_ENV = "UNSLOTH_DIFFUSION_VAE_GROUPNORM_FREE_FIRST"
+
+
+def group_norm_free_first_disabled() -> bool:
+    return (os.environ.get(GROUP_NORM_FREE_FIRST_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def tiles_split_group_norm(vae: Any) -> bool:
+    """Whether ``vae``'s decoder has GroupNorm layers, whose statistics a tile computes over itself alone."""
+    cached = vae.__dict__.get("_unsloth_tiles_split_group_norm")
+    if cached is None:
+        import torch
+
+        decoder = getattr(vae, "decoder", None)
+        cached = isinstance(decoder, torch.nn.Module) and any(
+            isinstance(m, torch.nn.GroupNorm) for m in decoder.modules()
+        )
+        vae.__dict__["_unsloth_tiles_split_group_norm"] = cached
+    return bool(cached)
+
+
+def free_for_whole_map(vae: Any, z: Any) -> bool:
+    """Frees the card (the OOM retry's free_first) for a GroupNorm decoder the whole-map strips cannot decode, when
+    its whole map does not fit now but fits once the movable rest of the pipeline is off it; True if that freed
+    anything. Otherwise the OOM ladder frees on demand."""
+    if (
+        group_norm_free_first_disabled()
+        or (os.environ.get(MAX_TILE_ENV) or "").strip()
+        or not tiles_split_group_norm(vae)
+    ):
+        return False
+    try:
+        from . import diffusion_vae_strips as strips
+
+        if z.dim() == 4 and strips.full_map_ok(vae):
+            return False  # full_map_decode covers it where it fits; its strip tiles are the measured fallback
+        free = _free_mib(vae, z)
+        area, whole = decode_tile_budget(vae, z), int(z.shape[-2]) * int(z.shape[-1])
+        if free is None or free[0] <= 0 or area is None or area >= whole:
+            return False
+        # the tile budget scales with free memory
+        if area * (free[0] + releasable_mib(vae, z.device)) / free[0] < whole:
+            return False
+    except Exception:  # noqa: BLE001 - unknown figures: decode as before
+        return False
+    if not oom_free_first(vae, z):
+        return False
+    logger = vae.__dict__.get("_unsloth_wide_logger")
+    if logger is not None:
+        logger.info(
+            "diffusion.vae_tiling: %s freed the card before tiling its GroupNorm decoder",
+            type(vae).__name__,
+        )
+    return True
 
 
 def tile_starts(
@@ -403,6 +467,42 @@ def _strips_tile_area(vae: Any, z: Any, budget_mib: float) -> Optional[int]:
         return None
 
 
+# Measured on an RX 9060 XT: ~1.85 MiB per latent for the Qwen-Image-2.1 decode.
+ROCM_WIDE_TILE_ENV = "UNSLOTH_DIFFUSION_VAE_ROCM_WIDE_TILE"
+ROCM_WIDE_TILE_LATENTS = 40
+_ROCM_QWEN21_DECODE_MIB_PER_LATENT = 1.85
+_ROCM_WIDE_TILE_MIN_CARD_MIB = 15 << 10
+
+
+def _card_total_mib(device: Any) -> Optional[float]:
+    import torch
+    try:
+        return torch.cuda.mem_get_info(device)[1] / 2**20
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rocm_wide_tile_ok(vae: Any, z: Any) -> bool:
+    if (os.environ.get(ROCM_WIDE_TILE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        from .host_pinning import device_integrated_status
+
+        if device_integrated_status(z.device) is not False:
+            return False
+        total = _card_total_mib(z.device)
+        if total is None or total < _ROCM_WIDE_TILE_MIN_CARD_MIB:
+            return False
+        free = _free_mib(vae, z)
+        if free is None:
+            return False
+        mib, scale = free
+        need = ROCM_WIDE_TILE_LATENTS**2 * _ROCM_QWEN21_DECODE_MIB_PER_LATENT * scale
+        return need <= FREE_FRACTION * mib
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
     """The decode tile area (latents) a platform pins regardless of free memory, else None."""
     # CUDA-calibrated coefficients under-predict Qwen-Image-2.1 decode on ROCm (40x40, 64x32 and 96x56 OOM at
@@ -414,6 +514,8 @@ def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
         and is_rocm_torch(torch)
         and type(vae).__name__ == "AutoencoderKLQwenImage21"
     ):
+        if _rocm_wide_tile_ok(vae, z):
+            return ROCM_WIDE_TILE_LATENTS**2
         return TILE_LATENTS**2
     return None
 
@@ -718,6 +820,71 @@ def _log_full_map_once(vae: Any, engaged: bool, reason: str) -> None:
         )
 
 
+def _row_plan(vae: Any, z: Any) -> Optional[tuple[bool, tuple[int, int]]]:
+    """(floor tile fits, auto tile) one row decodes in with the device memory now; None without a device reading."""
+    try:
+        if _free_mib(vae, z) is None:
+            return None
+        _, tile, overlap = _geometry(vae)
+        stock = vae.__dict__.get("_unsloth_wide_stock_tile") or (stock_tiles(vae) or (0, 0))[0]
+        th_tw = choose_tiles(
+            z.shape[-2], z.shape[-1], decode_tile_budget(vae, z), tile, overlap, stock
+        )
+        return floor_shortfall(vae, z) is None, th_tw
+    except Exception:  # noqa: BLE001 - unknown figures: decode as before
+        return None
+
+
+# MPS decodes the whole map in the VAE's stock forward (post_quant_conv, decoder) when its estimated peak fits, as an
+# untiled decode does: unified memory usually holds it, and no narrowed row band is read or written. The row strips
+# stay the low-memory path. ``0``: the strips whenever they fit, as before.
+MPS_STOCK_DECODE_ENV = "UNSLOTH_VAE_MPS_STOCK_DECODE"
+
+
+def _stock_whole_first(z: Any) -> bool:
+    return z.device.type == "mps" and (
+        os.environ.get(MPS_STOCK_DECODE_ENV) or ""
+    ).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def stock_whole_mib(vae: Any, z: Any, scale: float) -> float:
+    """Peak MiB of one row of the stock whole-map forward: the class's unfused 16-bit figure per latent (scaled for a
+    32-bit VAE) plus the chunked mid-block attention scores."""
+    from . import diffusion_vae_strips as strips
+
+    per_latent = decode_mib_per_latent(_geometry(vae)[0], False, type(vae).__name__) * scale
+    try:
+        from . import diffusion_vae_attn_chunked as chunked
+        scores = chunked.score_budget_bytes(strips._score_budget_mb()) / 2**20
+    except Exception:  # noqa: BLE001
+        scores = 1024.0
+    return per_latent * int(z.shape[-2]) * int(z.shape[-1]) + scores
+
+
+def _stock_whole(vae: Any, z: Any) -> Any:
+    """AutoencoderKL's untiled decode (``strips.full_map_ok`` checked the body), a row at a time, the mid-block
+    attention chunked as in the strips."""
+    import torch
+
+    from . import diffusion_vae_strips as strips
+
+    rows = []
+    with torch.no_grad(), strips._attention_bound():
+        for i in range(z.shape[0]):
+            row = z[i : i + 1]
+            post = getattr(vae, "post_quant_conv", None)
+            if post is not None:
+                row = post(row)
+            rows.append(vae.decoder(row))
+    vae._unsloth_vae_stock_whole_calls = vae.__dict__.get("_unsloth_vae_stock_whole_calls", 0) + 1
+    return rows[0] if len(rows) == 1 else torch.cat(rows)
+
+
 def full_map_decode(
     vae: Any,
     z: Any,
@@ -726,11 +893,9 @@ def full_map_decode(
     """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``FREE_FRACTION`` of free
     memory (per-tile GroupNorm stats shift colour); None to tile."""
     try:
-        import torch
-
         from . import diffusion_vae_strips as strips
 
-        if torch.compiler.is_compiling() or z.dim() != 4 or not strips.full_map_ok(vae):
+        if _thread_compiling() or z.dim() != 4 or not strips.full_map_ok(vae):
             return None
         if (os.environ.get(MAX_TILE_ENV) or "").strip():
             _log_full_map_once(vae, False, f"{MAX_TILE_ENV} is set")
@@ -742,7 +907,9 @@ def full_map_decode(
         if free is None:
             _log_full_map_once(vae, False, "no free-memory reading on this device")
             return None
-        if need > FREE_FRACTION * free[0]:
+        stock_need = stock_whole_mib(vae, z, free[1]) if _stock_whole_first(z) else None
+        stock = stock_need is not None and stock_need <= FREE_FRACTION * free[0]
+        if not stock and need > FREE_FRACTION * free[0]:
             _log_full_map_once(
                 vae,
                 False,
@@ -751,14 +918,38 @@ def full_map_decode(
             return None
     except Exception:  # noqa: BLE001 - unknown figures: the tiles
         return None
-    try:
-        dec = strips.full_map_decode(vae, z)
-    except Exception as exc:  # noqa: BLE001 - the tiles are the fallback
-        _clear_partial(vae, z)
-        _log_full_map_once(vae, False, f"the whole-map decode failed ({type(exc).__name__}: {exc})")
-        return None
+    dec = None
+    if stock:
+        try:
+            dec = _stock_whole(vae, z)
+            need = stock_need
+        except Exception as exc:  # noqa: BLE001 - the strips, then the tiles, are the fallback
+            _clear_partial(vae, z)
+            if not _is_oom(exc) or need > FREE_FRACTION * free[0]:
+                _log_full_map_once(
+                    vae, False, f"the whole-map decode failed ({type(exc).__name__}: {exc})"
+                )
+                return None
+            stock = False
+    if dec is None:
+        try:
+            if not strips.strips_verified(vae, z, vae.__dict__.get("_unsloth_wide_logger")):
+                _log_full_map_once(
+                    vae, False, "the strip decode failed its self-check on this device"
+                )
+                return None
+            dec = strips.full_map_decode(vae, z)
+        except Exception as exc:  # noqa: BLE001 - the tiles are the fallback
+            _clear_partial(vae, z)
+            _log_full_map_once(
+                vae, False, f"the whole-map decode failed ({type(exc).__name__}: {exc})"
+            )
+            return None
     _log_full_map_once(
-        vae, True, f"peak ~{need:.0f} MiB fits {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free"
+        vae,
+        True,
+        ("in one stock forward, " if stock else "")
+        + f"peak ~{need:.0f} MiB fits {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free",
     )
     if not return_dict:
         return (dec,)
@@ -795,6 +986,36 @@ def install(vae: Any, logger: Any = None) -> bool:
             return full
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
             return _stock(z, return_dict)
+        # One row, not the batch: a batch-wide output allowance would keep a batch tiled that each row alone frees.
+        freed = free_for_whole_map(self, z[:1])
+        if z.shape[0] > 1:
+            # Per row: the tile budget and floor fit are priced for one image.
+            import torch
+
+            rows, parked, solo = [], 0, _row_plan(self, z[:1])
+            for i in range(z.shape[0]):
+                row = z[i : i + 1]
+                if solo is not None and len(rows) > parked and _row_plan(self, row) != solo:
+                    # Earlier rows held on the card shrink this row's tiles (per-tile GroupNorm stats, other
+                    # pixels than alone): park them in host RAM so it decodes in a solo render's tiles.
+                    rows[parked:] = [r.to("cpu", copy = True) for r in rows[parked:]]
+                    parked = len(rows)
+                    _release_cache(row)
+                rows.append(_wide(self, row, False, freed)[0])
+            dec = torch.cat([r.to(z.device) for r in rows])
+            if not return_dict:
+                return (dec,)
+            from diffusers.models.autoencoders.vae import DecoderOutput
+
+            return DecoderOutput(sample = dec)
+        return _wide(self, z, return_dict, freed)
+
+    def _wide(
+        self: Any,
+        z: Any,
+        return_dict: bool,
+        freed: bool = False,
+    ) -> Any:
         # Never trade an OOM for quality: floor tile cannot fit (or OOMs) -> the smaller stock tiles. Before
         # settling for them, the OOM retry frees the card (rest of the pipeline off it) and the wide tiles go again.
         for _round in range(2):
@@ -812,7 +1033,7 @@ def install(vae: Any, logger: Any = None) -> bool:
                     ratio, tile, _ = _geometry(self)
                     if tuple(tried) == (min(tile, z.shape[-2]), min(tile, z.shape[-1])):
                         break
-            if _round or not oom_free_first(self, z):
+            if _round or not (freed or oom_free_first(self, z)):
                 break
         _log_stock_fallback(self, reason)
         _clear_partial(self, z)
@@ -875,6 +1096,7 @@ def uninstall(vae: Any) -> None:
         "_unsloth_wide_fallback_logged",
         "_unsloth_full_map_logged",
         "_unsloth_wide_stock_tile",
+        "_unsloth_tiles_split_group_norm",
     ):
         vae.__dict__.pop(name, None)
     if fast is not None and "tiled_decode" not in vae.__dict__:
