@@ -617,7 +617,9 @@ async function askInPanel(question: Question, context: Run, remember = true, off
   // Even when already open: a project's overlay or Research can be hiding it, and only a new open shows it.
   if (chatOnScreen(context)) store.openPanel();
   else notifyOffScreenQuestion(context.session.chat);
-  const answer = await askUser(context.session.chat, question, context.signal, keep || offerAlways);
+  // The asking thread: a compare pane's, so the sidebar marks the pair's row while it waits.
+  const thread = context.scope && context.scope !== "__default" ? context.scope : undefined;
+  const answer = await askUser(context.session.chat, question, context.signal, keep || offerAlways, thread);
   if (answer === "always" && keep) granted.add(key);
   return answer;
 }
