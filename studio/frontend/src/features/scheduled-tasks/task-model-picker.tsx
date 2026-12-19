@@ -81,12 +81,13 @@ export function TaskModelPicker({
   onChange,
   disabled,
   placeholder,
+  align = "end",
 }: {
   value: string | null;
   onChange: (model: string | null) => void;
   disabled?: boolean;
-  /** Names what an empty choice runs on. */
   placeholder?: string;
+  align?: "start" | "end";
 }): ReactElement {
   const t = useT();
   const modelNamesVersion = useModelDisplayNamesVersion();
@@ -199,7 +200,7 @@ export function TaskModelPicker({
 
   return (
     <ComposerModelPickerContext.Provider value={source}>
-      <ComposerModelPicker side="bottom" align="end" />
+      <ComposerModelPicker side="bottom" align={align} />
     </ComposerModelPickerContext.Provider>
   );
 }

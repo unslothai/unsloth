@@ -6105,6 +6105,16 @@ main[data-translate-page] {
 	scrollbar-gutter: stable;
 }
 
+.speaker-model-picker .composer-model-chip {
+	border: 1px solid var(--border);
+	background-color: var(--background);
+	padding-left: calc(14px * var(--ui-space-scale, 1));
+	padding-right: calc(11.5px * var(--ui-space-scale, 1));
+}
+.speaker-model-picker .unsloth-thinking-pill:is(:hover:not(:disabled), [data-state="open"]) {
+	background-color: var(--accent);
+}
+
 .translate-page .composer-model-chip {
 	font-size: var(--text-ui-17);
 	/* Uneven: the chevron glyph has its own side bearing. */

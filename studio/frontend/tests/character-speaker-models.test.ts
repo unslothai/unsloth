@@ -21,7 +21,6 @@ type Status = Record<string, unknown>;
 const toastCalls: { kind: string; title: string }[] = [];
 let statuses: { byModel: Record<string, Status>; primary: Status } = { byModel: {}, primary: {} };
 const loads: Record<string, unknown>[] = [];
-// What a /load does to the server: a status to serve afterwards, or a rejection.
 let onLoad: (request: Record<string, unknown>) => void = () => {
   throw new Error("not on disk");
 };
@@ -181,7 +180,6 @@ test("a speaker model that is not loaded is loaded beside the chat's model and a
   assert.equal(loads[0].gguf_variant, "Q8_0");
   assert.equal(loads[0].alongside, true);
   assert.equal(loads[0].use_saved_settings, true);
-  // Named apart from chat's own loads, so the chat page re-reads what the server now serves.
   assert.equal(loads[0].runtime, "character");
   assert.equal(run.runtime.params.checkpoint, GEMMA);
   assert.equal(run.served, GEMMA);
@@ -207,7 +205,6 @@ test("a speaker model that cannot be loaded falls back to the chat's model with 
   await speakerModelRun(turn, runtime, signal);
   assert.equal(toastCalls.length, before + 1);
 
-  // An off connection is never loaded, only skipped.
   loads.length = 0;
   const connection = buildExternalModelId("conn-1", "llama-3.1-8b");
   assert.deepEqual(routeSpeakerModel({ id: connection }, context({ externalAvailable: () => false })), {
@@ -257,7 +254,7 @@ test("both editors pick with the composer's model picker, and an assistant's mod
   const { readFileSync } = await import("node:fs");
   const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
   const editor = read("features/characters/components/editor/speaker-model-editor.tsx");
-  assert.match(editor, /<TaskModelPicker value=\{speakerModelValue\(model\)\} onChange=\{pick\} placeholder=\{chatDefault\} \/>/);
+  assert.match(editor, /<TaskModelPicker value=\{speakerModelValue\(model\)\} onChange=\{pick\} placeholder=\{t\("composerModelPicker\.chip\.selectModel"\)\} align="start" \/>/);
   assert.match(read("features/characters/pages/assistant-settings-page.tsx"), /<SpeakerModelEditor\b/);
   const page = read("features/characters/pages/character-editor-page.tsx");
   const instructions = page.indexOf('id="character-description"');

@@ -28,8 +28,8 @@ export function SpeakerModelEditor({
 
   return (
     <EditorField label={t("characters.speakerModel.section")} hint={showHint ? t("characters.speakerModel.hint") : undefined} hideLabel={true}>
-      <div className="flex min-w-0 max-w-md items-center gap-1 [&>button:first-child]:min-w-0" data-testid="speaker-model-picker">
-        <TaskModelPicker value={speakerModelValue(model)} onChange={pick} placeholder={chatDefault} />
+      <div className="speaker-model-picker flex min-w-0 max-w-md items-center gap-1 [&>button:first-child]:min-w-0" data-testid="speaker-model-picker">
+        <TaskModelPicker value={speakerModelValue(model)} onChange={pick} placeholder={t("composerModelPicker.chip.selectModel")} align="start" />
         {model?.id ? (
           <Tooltip>
             <TooltipTrigger asChild={true}>
