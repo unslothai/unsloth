@@ -150,6 +150,8 @@ PROFILES = {
     "rx7900xt": {"card": "AMD Radeon RX 7900 XT"},
     # The b13171-mix-8dc11a8 prebuilt, whose NemoChonk MTP crashes, so Auto launches without a drafter.
     "r14": {"prebuilt": True, "release_tag": "b13171-mix-8dc11a8"},
+    # A later b13171 fork prebuilt (r14.1) carrying unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
+    "r141": {"prebuilt": True, "release_tag": "b13171-mix-38eddb3"},
 }
 
 # --help blocks a profile's build adds to the fixture help text.
@@ -296,6 +298,7 @@ def cells(full = None):
                     add(group, model, vram, 4, ram)
     for vram in (12, 16, 24):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r14")
+        add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r141")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
