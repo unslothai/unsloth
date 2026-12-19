@@ -16558,6 +16558,18 @@ class LlamaCppBackend:
     def speculative_type(self) -> Optional[str]:
         return self._speculative_type
 
+    # Drafterless launches: --spec-default is ngram-mod in llama.cpp's common/arg.cpp.
+    _NGRAM_SPECULATIVE_TYPES = frozenset({"ngram-mod", "ngram-simple", "default"})
+
+    def _settle_spec_drafter_kind(self) -> None:
+        """A drafterless n-gram launch reports "ngram", not the "mtp" the resolver starts from; a
+        fallback keeps the drafter kind, since the UI names the drafter to fix from it."""
+        if (
+            self._spec_fallback_reason is None
+            and self._speculative_type in self._NGRAM_SPECULATIVE_TYPES
+        ):
+            self._spec_drafter_kind = "ngram"
+
     @property
     def spec_drafter_kind(self) -> Optional[str]:
         """Resolved drafter kind (mtp, dspark, dflash), even when Auto chose it; unlike requested_spec_mode (stays auto) or speculative_type (default after fallback)."""
@@ -45270,6 +45282,7 @@ class LlamaCppBackend:
                     self._spec_draft_n_max = (
                         int(spec_draft_n_max) if spec_draft_n_max is not None else None
                     )
+                self._settle_spec_drafter_kind()
                 # Draft KV dtype (the requested one, else the main KV type) applies only when a draft context runs, judged on flags actually built; unknown values are dropped since llama-server exits
                 if (
                     spec_draft_cache_type
@@ -48382,6 +48395,13 @@ class LlamaCppBackend:
                         _capability_crash = _capability_crash or (
                             self._cuda_kernel_image_error("\n".join(self._stdout_lines)) is not None
                         )
+                        # A projector this build cannot read fails at any fit or context: no
+                        # placement retry here, the caller goes text-only with this argv.
+                        _capability_crash = _capability_crash or (
+                            "--mmproj" in run_cmd
+                            and self._is_projector_incompatibility("\n".join(self._stdout_lines))
+                            and not self._is_gpu_memory_start_failure("\n".join(self._stdout_lines))
+                        )
                         if (
                             not _did_rocm_retry
                             and _startup_crashed
@@ -49751,11 +49771,21 @@ class LlamaCppBackend:
                 # An abort after a GPU allocation failure is out of memory, not the FA kernel:
                 # FA off only grows the compute buffer, so that crash never takes this rung.
                 _projector_oom = False
+                # A projector this build cannot read is neither a memory nor a drafter fault:
+                # skip the flash-attn, reserve and drafter rungs so the text-only retry below
+                # keeps the drafter and the fit this launch planned.
+                _projector_refused = False
                 if not healthy and not _load_cancelled():
                     _proc_snap3 = self._process  # snapshot: re-reading races the teardown
                     _fa_rc = _proc_snap3.poll() if _proc_snap3 is not None else None
                     _crash_out = "\n".join(self._stdout_lines)
                     _projector_oom = launched_with_mmproj and _projector_memory_failure(_crash_out)
+                    _projector_refused = (
+                        launched_with_mmproj
+                        and "--mmproj" in _last_spawn_cmd
+                        and self._is_projector_incompatibility(_crash_out)
+                        and not self._is_gpu_memory_start_failure(_crash_out)
+                    )
                     _fa_cmd = (
                         self._with_flash_attn_off(
                             _last_spawn_cmd,
@@ -49764,6 +49794,7 @@ class LlamaCppBackend:
                         )
                         if self._is_signal_crash(_fa_rc)
                         and not self._is_gpu_memory_start_failure(_crash_out)
+                        and not _projector_refused
                         else None
                     )
                     _pre_flash_cmd = list(_last_spawn_cmd)
@@ -49896,6 +49927,7 @@ class LlamaCppBackend:
                     and _sidecar_fit_reserve_mib
                     and _sidecar_override_pairs
                     and not _load_cancelled()
+                    and not _projector_refused
                     and _fit_refused_load(self._stdout_lines)
                     and str(os.environ.get("UNSLOTH_SIDECAR_RESERVE_REFUSAL_RETRY", "1")).strip()
                     != "0"
@@ -49940,6 +49972,7 @@ class LlamaCppBackend:
                     # The projector ran out of GPU memory after the text model loaded: the
                     # drafter is not the cause, so go straight to the projector on CPU.
                     and not _projector_oom
+                    and not _projector_refused
                 ):
                     _spec_cpu_replay_cmd = list(_last_spawn_cmd)
                     # Launched without spec group; keep MTP only in requested state or the next Apply repeats the crash.
