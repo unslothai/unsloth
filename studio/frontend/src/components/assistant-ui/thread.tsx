@@ -2664,9 +2664,13 @@ export const Thread: FC<{
       >
         {!hideComposer && <AutoReadAloud />}
         {!hideComposer && <VoiceShortcuts />}
-        {/* The claw's send takes text and files only; its own Reply quotes a message. */}
-        {!hideComposer && !inCharacterChat && !inClawThread && (
-          <SelectionQuoteLayer threadKey={runtimeThreadId} viewportRef={viewportElRef} />
+        {!hideComposer && !inCharacterChat && (
+          // The claw's send takes text and files only; its own Reply quotes a message.
+          <SelectionQuoteLayer
+            threadKey={runtimeThreadId}
+            viewportRef={viewportElRef}
+            allowAddToChat={!inClawThread}
+          />
         )}
         <IntentAwareScrollProvider value={autoScrollContext}>
           <div
