@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+import struct
 import sys
 from pathlib import Path
 
@@ -167,6 +168,45 @@ def test_catalog_lists_loaded_and_available(monkeypatch):
     assert ".gguf" not in blob
     assert "/srv/" not in blob
     assert "/data/" not in blob
+
+
+def _gguf_with_context(path: Path, context_length: int) -> Path:
+    def _key(key: str) -> bytes:
+        return struct.pack("<Q", len(key)) + key.encode()
+
+    arch = b"qwen4moe"
+    path.write_bytes(
+        struct.pack("<IIQQ", 0x46554747, 3, 0, 2)
+        + _key("general.architecture")
+        + struct.pack("<IQ", 8, len(arch))
+        + arch
+        + _key("qwen4moe.context_length")
+        + struct.pack("<II", 4, context_length)
+    )
+    return path
+
+
+def test_an_unloaded_gguf_lists_its_native_context_window(monkeypatch, tmp_path):
+    # #23596: a client sizing its window before the first load read no context field at all.
+    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: _FakeLlama(loaded = False))
+    monkeypatch.setattr(inf, "get_inference_backend", lambda: _FakeUnsloth())
+    info = _Info("unsloth/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF")
+    info.path = str(_gguf_with_context(tmp_path / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", 1048576))
+
+    async def _fake_catalog():
+        return [info]
+
+    monkeypatch.setattr(inf, "_cached_local_catalog", _fake_catalog)
+    monkeypatch.setattr(resolver, "local_servable_model", lambda _info: (True, ("UD-Q4_K_XL",)))
+
+    row = {m["id"]: m for m in asyncio.run(inf._openai_catalog_objects())}[
+        "unsloth/Qwen4-35B-A3B-GGUF"
+    ]
+
+    assert row["loaded"] is False
+    assert row["context_length"] == 1048576
+    assert row["native_context_length"] == 1048576
+    assert str(tmp_path) not in json.dumps(row)
 
 
 def test_a_resident_non_gguf_model_is_marked_loaded_and_stays_quantless(monkeypatch):
