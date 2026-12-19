@@ -172,6 +172,29 @@ def test_driver_cuda_version_reads_both_spellings(monkeypatch, smi, expected):
     assert M.nvidia_driver_cuda_version() == expected
 
 
+@pytest.mark.parametrize(
+    "header,expected",
+    [
+        (b"CUDA Version: 13.0", (13, 0)),
+        (b"CUDA UMD Version: 13.4", (13, 4)),
+        (b"No devices were found", None),
+    ],
+)
+def test_driver_cuda_version_survives_truncated_process_name(monkeypatch, header, expected):
+    # Exercise subprocess decoding on Windows too, where a reader thread can lose the whole header.
+    run = M.subprocess.run
+    output = header + b"\n| ...\x82/Telegram/Telegram |\n"
+
+    def run_smi(cmd, **kwargs):
+        kwargs.setdefault("encoding", "utf-8")
+        script = f"import sys; sys.stdout.buffer.write({output!r})"
+        return run([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr(M.shutil, "which", lambda name: "nvidia-smi")
+    monkeypatch.setattr(M.subprocess, "run", run_smi)
+    assert M.nvidia_driver_cuda_version() == expected
+
+
 def test_driver_cuda_version_is_read_once_per_binary(monkeypatch, tmp_path):
     # detect_accelerator and the release pick both ask; nvidia-smi runs once.
     exe = tmp_path / "nvidia-smi"
