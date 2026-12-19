@@ -58,3 +58,14 @@ test("the picker reads one fit per variant, companions included", () => {
     /orderGgufVariantsForPicker\(\s*variantGroups,\s*getVariantFit,/,
   );
 });
+
+test("hub Run settings rows fade into the pinned footer, and glass fades its frost in", () => {
+  assert.match(
+    HUB_CSS,
+    /\.hub-page \[data-pinned-footer\]::before \{[^}]*bottom: 100%;[^}]*linear-gradient\(to bottom, transparent, var\(--popover\)\)/,
+  );
+  assert.match(
+    HUB_CSS,
+    /html\[data-glass\] \.hub-page \[data-pinned-footer\]::before \{[^}]*backdrop-filter: blur\(16px\);[^}]*mask-image: linear-gradient\(to bottom, transparent, #000\);/,
+  );
+});

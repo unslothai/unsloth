@@ -159,6 +159,29 @@
     opacity: 1;
   }
 
+  /* Rows fade into the pinned Run settings footer, as in the composer's panel. */
+  .hub-page [data-pinned-footer]::before {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset-inline: 0;
+    bottom: 100%;
+    height: calc(28px * var(--ui-space-scale, 1));
+    background: linear-gradient(to bottom, transparent, var(--popover));
+  }
+
+  .dark .hub-page [data-pinned-footer]::before {
+    background: linear-gradient(to bottom, transparent, var(--sidebar));
+  }
+
+  /* Glass: a band would paint over the glass, so the footer's frost fades in instead. */
+  html[data-glass] .hub-page [data-pinned-footer]::before {
+    background: none;
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    mask-image: linear-gradient(to bottom, transparent, #000);
+  }
+
   .hub-page .hub-carousel-fade {
     pointer-events: none;
     position: absolute;
