@@ -115,6 +115,7 @@ from core.inference.mcp_client import (
     mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
+    oauth_storage_kwargs,
     parse_server_headers,
     parse_stdio_command,
     probe_timeout,
@@ -16292,7 +16293,7 @@ def execute_tool(
                 )
             result = mcp_image.redact(result)
         fitted = _fit_result_to_room(result, name)
-        if fitted != result and server.get("connector_id") == "discord":
+        if fitted != result and server.get("connector_id") in ("dropbox", "discord"):
             from .mcp_providers import fit_page
             return fit_page(
                 tool_name,
@@ -16300,6 +16301,7 @@ def execute_tool(
                 result,
                 fitted,
                 lambda page: _fit_result_to_room(page, name),
+                oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
             )
         return fitted
     if name == "deep_research":
