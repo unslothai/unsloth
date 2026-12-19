@@ -33,13 +33,12 @@ INSTALL_KIND_BACKENDS: dict[str, str] = {
 # metal is absent: it is the only macOS build, so there is nothing to choose.
 REQUESTABLE_BACKENDS = ("auto", "cpu", "cuda", "rocm", "vulkan")
 
-# The build a backend switch replaced, one per backend, parked next to the install so switching back is a rename instead of a download.
+# One replaced build per backend: switching back is a rename, not a download.
 BACKEND_CACHE_DIR_NAME = ".backend-cache"
 PARKABLE_BACKENDS = tuple(sorted(set(INSTALL_KIND_BACKENDS.values())))
 
 
 def backend_cache_root(install_dir: Path) -> Path:
-    """Inside the install once a mounted one parked there (its parent is another, often throwaway, filesystem), else beside it."""
     inner = Path(install_dir) / BACKEND_CACHE_DIR_NAME
     return inner if inner.is_dir() else Path(install_dir).parent / BACKEND_CACHE_DIR_NAME
 

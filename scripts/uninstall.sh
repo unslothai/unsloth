@@ -802,7 +802,6 @@ _unsloth_uninstall_main() {
             done
             # Shared .staging is pruned only when empty; rmdir, not a recursive delete.
             rmdir "$_mr_root/.staging" 2>/dev/null || true
-            # llama.cpp builds a backend switch parked, marker-gated like llama.cpp itself.
             for _mr_parked in "$_mr_root/.backend-cache"/llama.cpp.*; do
                 if [ -f "$_mr_parked/.unsloth-studio-owned" ]; then
                     _remove_path "$_mr_parked"
@@ -838,7 +837,6 @@ _unsloth_uninstall_main() {
     # Shared llama.cpp build + cache, siblings of studio in default mode (deleting studio misses
     # them). No-op in env/custom mode and when absent. A user-set UNSLOTH_LLAMA_CPP_PATH is kept.
     _remove_path "$HOME/.unsloth/llama.cpp"
-    # llama.cpp builds a backend switch parked beside it.
     _remove_path "$HOME/.unsloth/.backend-cache"
     # A user's own stable-diffusion.cpp checkout may sit here, so require our owner marker.
     _default_sd_cpp="$HOME/.unsloth/stable-diffusion.cpp"

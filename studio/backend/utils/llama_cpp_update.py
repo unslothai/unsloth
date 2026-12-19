@@ -636,7 +636,6 @@ def _env_backend_override() -> Optional[str]:
 
 
 def _parked_builds(install_dir: Optional[Path]) -> set[tuple]:
-    """(asset, release_tag) of the builds an earlier switch kept beside the install; switching to one downloads nothing."""
     parked = set()
     if install_dir is None:
         return parked

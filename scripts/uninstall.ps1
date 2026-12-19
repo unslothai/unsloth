@@ -1030,7 +1030,6 @@ Environment:
                                 ".whisper.cpp.install.lock", ".audio.cpp.install.lock", ".sd.cpp.install.lock")) {
             _RemoveLockFile (Join-Path $masterRoot $lockName)
         }
-        # llama.cpp builds a backend switch parked, marker-gated like llama.cpp itself.
         $masterParked = Join-Path $masterRoot ".backend-cache"
         foreach ($parked in @(Get-ChildItem -LiteralPath $masterParked -Directory -Force -Filter "llama.cpp.*" -ErrorAction SilentlyContinue)) {
             if (Test-Path -LiteralPath (Join-Path $parked.FullName ".unsloth-studio-owned") -PathType Leaf) {
@@ -1051,7 +1050,6 @@ Environment:
     }
     # Shared llama.cpp build + cache, siblings of studio under ~/.unsloth in default mode.
     if ($defaultLlamaCpp) { _RemovePath $defaultLlamaCpp }
-    # llama.cpp builds a backend switch parked beside it.
     if ($defaultUnslothHome) { _RemovePath (Join-Path $defaultUnslothHome ".backend-cache") }
     # Require our marker: an upstream git clone produces the same directory name.
     if ($defaultSdCpp -and (Test-Path -LiteralPath $defaultSdCpp) -and -not (Test-Path -LiteralPath (Join-Path $defaultSdCpp ".unsloth-studio-owned") -PathType Leaf)) {

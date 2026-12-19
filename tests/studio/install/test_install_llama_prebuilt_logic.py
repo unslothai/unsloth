@@ -3314,7 +3314,6 @@ def test_install_prebuilt_skips_download_when_existing_install_matches(
 
 
 def _backend_switch_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A cpu install plus a Vulkan build of the same release, with a fake download that records each asset it fetched."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_linux_install_shape(install_dir)
@@ -3394,7 +3393,6 @@ def test_a_switch_back_restores_the_replaced_build_without_a_download(tmp_path, 
     assert _installed_asset(install_dir) == vulkan.name
 
     assert state["downloads"] == [vulkan.name]
-    # One parked build per backend: only the one just replaced.
     assert _cached_backends(install_dir) == ["llama.cpp.cpu"]
 
 
@@ -3434,7 +3432,6 @@ def test_an_update_drops_parked_builds_of_the_older_release(tmp_path, monkeypatc
     assert _installed_asset(install_dir) == newer_vulkan.name
     assert _cached_backends(install_dir) == []
 
-    # Back to cpu on the new release must download it, never restore the older one.
     newer_cpu = asset_choice(name = "llama-b9002-bin-ubuntu-x64.tar.gz", expected_sha256 = "e" * 64)
     state["plans"] = [
         release_plan(
@@ -3557,7 +3554,6 @@ def test_an_in_place_swap_leaves_the_parked_builds_where_they_are(tmp_path):
 
 
 def test_a_parked_build_found_beside_a_mounted_install_is_dropped(tmp_path, monkeypatch):
-    """A lookup reads one place, so a build left in the other is unreachable."""
     monkeypatch.setenv(INSTALL_LLAMA_PREBUILT.IN_PLACE_SWAP_ENV, "1")
     install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
     outside = tmp_path / INSTALL_LLAMA_PREBUILT.BACKEND_CACHE_DIR_NAME / "llama.cpp.rocm"

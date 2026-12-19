@@ -5140,7 +5140,6 @@ def install_dir_needs_in_place_swap(install_dir: Path) -> bool:
 
 
 def _in_place_swap_entries(install_dir: Path) -> list[str]:
-    """Entries the swap moves: everything except its own work and backup dirs and the parked builds."""
     return sorted(
         name
         for name in os.listdir(install_dir)
@@ -5267,7 +5266,6 @@ def park_replaced_build(
     *,
     label: str = "rollback path",
 ) -> None:
-    """Keep the build a backend switch replaced (same release, other backend) for a switch back; remove anything else as before."""
     old = None if _is_link_or_junction(replaced) else load_prebuilt_metadata(replaced)
     if old is not None:
         # Builds a mounted install parked inside itself must not ride along into a parked tree.
@@ -5327,7 +5325,6 @@ def prune_backend_cache(install_dir: Path) -> None:
 def parked_build_for_plan(
     install_dir: Path, host: HostInfo, plan: InstallReleasePlan
 ) -> Path | None:
-    """A build an earlier backend switch parked that is exactly what ``plan`` would download."""
     if not plan.attempts:
         return None
     choice = plan.attempts[0]
@@ -5335,7 +5332,6 @@ def parked_build_for_plan(
         slot = backend_cache_slot(install_dir, backend)
         if not slot.is_dir() or _is_link_or_junction(slot):
             continue
-        # The cheap check first: matching runs the binary preflights.
         if (load_prebuilt_metadata(slot) or {}).get("asset") != choice.name:
             continue
         if existing_install_matches_plan(
