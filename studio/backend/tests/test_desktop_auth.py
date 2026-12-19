@@ -825,6 +825,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     accounts_module.router = APIRouter()
     system_live_module = ModuleType("routes.system_live")
     system_live_module.router = APIRouter()
+    # main.py wires this one with __import__("routes.tool_tasks"), which the
+    # stubbed routes package cannot satisfy; stub it the same way.
     tool_tasks_module = ModuleType("routes.tool_tasks")
     tool_tasks_module.router = APIRouter()
     library_module = ModuleType("routes.library")
@@ -835,6 +837,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     unsloth_instance_module.router = APIRouter()
     systemone_module = ModuleType("routes.systemone")
     systemone_module.router = APIRouter()
+    claude_desktop_module = ModuleType("routes.claude_desktop")
+    claude_desktop_module.router = APIRouter()
     from fastmcp import FastMCP
 
     systemone_module.MCP_PATH = "/mcp/decisions"
@@ -878,6 +882,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)
     monkeypatch.setitem(sys.modules, "routes.systemone", systemone_module)
     monkeypatch.setitem(sys.modules, "routes.browser", browser_module)
+    monkeypatch.setitem(sys.modules, "routes.claude_desktop", claude_desktop_module)
 
     import studio.backend.main as backend_main
 
