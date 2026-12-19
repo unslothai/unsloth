@@ -609,7 +609,8 @@ def choose_pin(
         # The API set could not be asked: the documented build floors decide, and unknown
         # (a build between rows, an unreadable UBR) tries the newest pin; its probe has the last word.
         builtin = builtin_container_supported(release)
-        source = f"{where} {'is below' if builtin is False else 'meets'} the documented built-in container floor"
+        verdict = {False: "is below", True: "meets"}.get(builtin, "has no entry for")
+        source = f"{where} {verdict} the documented built-in container floor"
     for pin, needs_builtin in COMPATIBILITY:
         if needs_builtin and builtin is False:
             continue
