@@ -34,11 +34,9 @@ import { cn } from "@/lib/utils";
 const REPLY_SELECTOR = ".aui-assistant-message-content";
 const EDITABLE_SELECTOR =
   "textarea, input, select, button, [contenteditable]:not([contenteditable='false'])";
-// Annotate mode's commenting UI, which carries this attribute; a press there is not "outside".
 const ANNOTATE_UI = "[data-annotate-ui]";
 const HIGHLIGHT_NAME = "unsloth-quote";
 const GAP = 8;
-// Annotate mode's padding around a mark.
 const PAD = 5;
 
 type Picked = { text: string; range: Range };
@@ -49,7 +47,6 @@ function elementOf(node: Node): Element | null {
     : node.parentElement;
 }
 
-/** A selection that lies inside one reply of this thread, else null. */
 export function pickReplySelection(
   viewport: Element,
   selection: Selection | null,
@@ -98,7 +95,7 @@ function highlightApi(): HighlightApi | null {
   return { registry: scope.CSS.highlights, Highlight: scope.Highlight };
 }
 
-// Every mounted layer (Compare shows two threads) shares one highlight name.
+// Compare mounts two layers; they share one highlight name.
 const highlightRanges = new Map<symbol, Range[]>();
 function paintQuoteHighlights(): void {
   const api = highlightApi();
@@ -121,10 +118,7 @@ function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
   );
 }
 
-/**
- * The selected text's line boxes. Not range.getClientRects(): a range ending at the start of the
- * next block (a triple click) also reports that block's element box.
- */
+// Not range.getClientRects(): a triple-click range also reports the next block's element box.
 function textRects(range: Range): DOMRect[] {
   const common = range.commonAncestorContainer;
   const root = common.nodeType === Node.TEXT_NODE ? common.parentNode : common;
@@ -155,7 +149,6 @@ function textRects(range: Range): DOMRect[] {
   return rects;
 }
 
-/** The padded box around a passage, in the viewport's scrolled content coordinates. */
 function markBox(range: Range, viewport: HTMLElement): Box | null {
   const rects = textRects(range);
   if (rects.length === 0) {
@@ -174,7 +167,6 @@ function markBox(range: Range, viewport: HTMLElement): Box | null {
   };
 }
 
-/** Above the anchor when it fits under the bounds' top, else below; clamped to the window. */
 function place(
   el: HTMLElement,
   anchor: DOMRect,
@@ -195,10 +187,6 @@ function place(
   el.style.top = `${Math.round(top)}px`;
 }
 
-/**
- * Selecting text in a reply offers Add to chat. It annotates the passage with annotate mode's own
- * mark and comment form, and the composer sends the annotations as annotate mode's attachment.
- */
 export const SelectionQuoteLayer: FC<{
   threadKey: string;
   viewportRef: RefObject<HTMLElement | null>;
@@ -223,8 +211,7 @@ export const SelectionQuoteLayer: FC<{
   // biome-ignore lint/correctness/useExhaustiveDependencies: a thread switch drops the offer.
   useEffect(() => setPicked(null), [threadKey]);
 
-  // The form edits the opened annotation's comment. Keyed by id, so opening another one shows its
-  // comment on the first frame rather than the last one's draft.
+  // Keyed by id: another annotation opens with its own comment, not the last draft.
   const [typed, setTyped] = useState<{ id: string; text: string } | null>(null);
   const draft =
     typed && typed.id === editingId ? typed.text : (editing?.comment ?? "");
@@ -236,7 +223,7 @@ export const SelectionQuoteLayer: FC<{
     },
     [editingId],
   );
-  // In the commit that mounts the form, so the first keystroke after Add to chat lands in it.
+  // Layout effect: the first keystroke after Add to chat must land in the form.
   useLayoutEffect(() => {
     if (editingId) {
       inputRef.current?.focus();
@@ -275,7 +262,6 @@ export const SelectionQuoteLayer: FC<{
       if (target instanceof Element && target.closest(ANNOTATE_UI)) {
         return;
       }
-      // As in annotate mode, a press elsewhere keeps the annotation and its comment so far.
       saveRef.current();
       pointerActive = true;
       releaseXRef.current = null;
@@ -330,7 +316,7 @@ export const SelectionQuoteLayer: FC<{
     };
   }, [viewportRef]);
 
-  // The document listeners outlive renders; they reach the current handlers through refs.
+  // For the document listeners, which outlive renders.
   const saveRef = useRef(saveComment);
   const closeRef = useRef(closeEditor);
   useLayoutEffect(() => {
@@ -357,7 +343,6 @@ export const SelectionQuoteLayer: FC<{
         setFrame((frame) => frame + 1);
       });
     };
-    // Marks scroll with the reply; these catch reflow (width steps, panes opening) and the toolbar.
     window.addEventListener("scroll", bump, { capture: true, passive: true });
     window.addEventListener("resize", bump);
     const viewport = viewportRef.current;
@@ -373,7 +358,6 @@ export const SelectionQuoteLayer: FC<{
     };
   }, [tracking, viewportRef]);
 
-  // The passage being commented on stays painted, standing in for the cleared selection.
   useEffect(() => {
     const key = Symbol(threadKey);
     highlightRanges.set(key, editingRange ? [editingRange] : []);
@@ -384,7 +368,7 @@ export const SelectionQuoteLayer: FC<{
     };
   }, [editingRange, threadKey]);
 
-  // Runs every render: scrolling re-renders through setFrame, and the anchor is a live range.
+  // Every render: setFrame re-renders on scroll and the anchor is a live range.
   useLayoutEffect(() => {
     const el = toolbarRef.current;
     const range = picked?.range;
@@ -428,7 +412,7 @@ export const SelectionQuoteLayer: FC<{
     <>
       {viewport && layer
         ? createPortal(
-            // In the scroller, so marks scroll with their reply and stay under the composer.
+            // In the scroller: marks scroll with the reply and stay under the composer.
             <div className="aui-selection-annotations pointer-events-none absolute top-0 left-0 z-20 size-0 overflow-visible">
               {quotes.map((quote, index) => {
                 const range = liveQuoteRange(quote.id);
@@ -473,7 +457,6 @@ export const SelectionQuoteLayer: FC<{
               ref={toolbarRef}
               role="toolbar"
               aria-label={t("chatComposer.quotes.toolbar")}
-              // Annotate mode's floating surface and its bar's buttons.
               className={cn(
                 "unsloth-selection-toolbar fixed z-50 flex h-11 items-center rounded-full px-1 text-ui-15",
                 SURFACE,

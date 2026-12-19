@@ -7077,7 +7077,6 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	color: #1a1a1a;
 }
 
-/* Reply text added to the composer with Add to chat. */
 ::highlight(unsloth-quote) {
 	background-color: color-mix(in oklab, var(--primary) 22%, transparent);
 }

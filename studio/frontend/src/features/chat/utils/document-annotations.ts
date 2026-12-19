@@ -3,10 +3,7 @@
 
 export type DocumentAnnotation = { quote: string; request: string };
 
-/**
- * A file's annotations, or a web page's: `file` is then the page's title and `url` its address.
- * `chat`: passages of earlier replies in this chat (Add to chat), where `file` names the chat.
- */
+/** A file's annotations, a web page's (`file` is its title, `url` its address), or this chat's replies (`chat`). */
 export type DocumentAnnotations = {
   file: string;
   url?: string;

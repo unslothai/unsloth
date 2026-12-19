@@ -3,7 +3,6 @@
 
 export type QuoteParts = { text: string; comment: string };
 
-/** Selected reply text as the composer keeps it: line endings unified, runs of blank lines folded. */
 export function normalizeQuoteText(text: string): string {
   return text
     .replace(/\r\n?/g, "\n")

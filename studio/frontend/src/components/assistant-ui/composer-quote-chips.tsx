@@ -41,7 +41,6 @@ import { cn } from "@/lib/utils";
 
 const LIST_PANEL = "w-[min(30rem,calc(100vw-32px))] gap-0 p-1.5";
 
-/** Annotations added with Add to chat, sent ahead of the typed prompt. */
 export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
   threadKey,
 }) => {
@@ -51,7 +50,6 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
   );
   const [listOpen, setListOpen] = useState(false);
   if (quotes.length === 0) {
-    // Or the list reopens on its own with the next Add to chat.
     if (listOpen) {
       setListOpen(false);
     }
@@ -64,13 +62,11 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
       <PopoverAnchor asChild={true}>
         <div className="aui-composer-quotes mb-[calc(0.5rem*var(--ui-space-scale,1))] flex w-full min-w-0 flex-row items-center gap-0.5 px-1.5 pb-1">
           <div className="flex min-w-0 flex-row items-center gap-2 overflow-hidden pt-1.5 pr-1.5">
-            {/* Padded so the overflow clip leaves room for each chip's corner remove button. */}
             {quotes.map((quote) => (
               <div
                 key={quote.id}
                 className="group/quote-chip relative min-w-0 max-w-56 shrink-0"
               >
-                {/* The sent annotations chip's look (AnnotationsAttachmentUI), one per passage. */}
                 <button
                   type="button"
                   className={cn(
@@ -92,7 +88,6 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                   />
                   <span className="truncate">{quoteChipLabel(quote.text)}</span>
                 </button>
-                {/* The attachment cards' remove button. */}
                 <Button
                   type="button"
                   variant="ghost"
@@ -109,7 +104,6 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
               </div>
             ))}
           </div>
-          {/* Right after the last chip, not pinned to the composer edge. */}
           {quotes.length > 0 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild={true}>
@@ -131,11 +125,10 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
                 side="top"
                 align="end"
                 className="w-auto min-w-40"
-                // Focus returning to the trigger would count as outside the list and close it.
                 onCloseAutoFocus={(event) => event.preventDefault()}
               >
                 <DropdownMenuItem
-                  // After the menu has closed, or its dismissal closes the list too.
+                  // After the menu closes, or its dismissal closes the list too.
                   onSelect={() => window.setTimeout(() => setListOpen(true), 0)}
                 >
                   {t("chatComposer.quotes.viewAll")}
@@ -192,7 +185,6 @@ export const ComposerQuoteChips: FC<{ threadKey: string }> = ({
   );
 };
 
-/** Numbered "Selected text / User comment" rows; editable when handlers are given. */
 const AnnotationList: FC<{
   annotations: readonly QuoteParts[];
   onComment?: (index: number, comment: string) => void;
@@ -201,7 +193,7 @@ const AnnotationList: FC<{
   <ol className="flex max-h-96 flex-col divide-y divide-border/60 overflow-y-auto">
     {annotations.map((annotation, index) => (
       <AnnotationRow
-        // biome-ignore lint/suspicious/noArrayIndexKey: only a sent list, which never changes, falls back to the index.
+        // biome-ignore lint/suspicious/noArrayIndexKey: ids are used when present
         key={"id" in annotation ? String(annotation.id) : index}
         index={index}
         annotation={annotation}
@@ -237,7 +229,7 @@ const AnnotationRow: FC<{
         </span>
         {editing ? (
           <Input
-            // biome-ignore lint/a11y/noAutofocus: opened by the edit button to change this comment.
+            // biome-ignore lint/a11y/noAutofocus: opened by the edit button
             autoFocus={true}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}

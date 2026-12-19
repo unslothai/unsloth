@@ -10,9 +10,8 @@ export type SelectionQuote = QuoteParts & { id: string };
 type QuoteEditor = { threadKey: string; id: string };
 
 type SelectionQuotesState = {
-  // Keyed by the thread list item id, which stays put when a new chat is first saved.
+  // Thread list item id: stable when a new chat is first saved.
   byThread: Record<string, SelectionQuote[]>;
-  // The quote whose comment card is open, from Add to chat, a highlight badge or the list.
   editing: QuoteEditor | null;
   add: (threadKey: string, text: string, range: Range | null) => string;
   setComment: (threadKey: string, id: string, comment: string) => void;
@@ -21,7 +20,7 @@ type SelectionQuotesState = {
   openEditor: (editor: QuoteEditor | null) => void;
 };
 
-// Ranges are DOM objects, so they stay out of the store. The length spots a range React re-rendered under.
+// DOM ranges stay out of the store; the length spots one React re-rendered under.
 const liveRanges = new Map<string, { range: Range; length: number }>();
 
 export function liveQuoteRange(id: string): Range | null {

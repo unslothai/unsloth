@@ -2639,7 +2639,6 @@ export const Thread: FC<{
       >
         {!hideComposer && <AutoReadAloud />}
         {!hideComposer && <VoiceShortcuts />}
-        {/* Not in character chats: their prompts render through the persona frame, not the annotations pill. */}
         {!hideComposer && !inCharacterChat && (
           <SelectionQuoteLayer threadKey={runtimeThreadId} viewportRef={viewportElRef} />
         )}
@@ -4434,7 +4433,7 @@ const Composer: FC<{
   const quoteCount = useSelectionQuotes(
     (s) => s.byThread[composerIdentity]?.length ?? 0,
   );
-  // An image edit sends its own wrapped prompt, so added quotes wait for the next message.
+  // An image edit sends its own wrapped prompt.
   const hasQuotes = quoteCount > 0 && !overlay;
   const hasSendableContent =
     composerText.trim().length > 0 || hasAttachments || hasPendingAudio || hasQuotes;
@@ -6113,12 +6112,9 @@ const Composer: FC<{
     formRef.current?.requestSubmit();
   }, [isDictating, aui, composerIdentity, dictationBlocked, composerText]);
 
-  // Added quotes go out as the browser's annotations attachment, so the sent message and the
-  // model's view match annotate mode. The add is async: this stages it and submits again, once the
-  // composer holds it, through the attachment paths. False when there is nothing to stage.
+  // Quotes go out as annotate mode's attachment; adding it is async, so this stages it and resubmits.
   const stagingQuotesRef = useRef(false);
   const stageSelectionQuotes = useCallback((intent: ComposerSubmitIntent): boolean => {
-    // A second press while the attachment is being added would stage the quotes twice.
     if (stagingQuotesRef.current) return true;
     const key = composerIdentityRef.current;
     const quotes = useSelectionQuotes.getState().byThread[key];
