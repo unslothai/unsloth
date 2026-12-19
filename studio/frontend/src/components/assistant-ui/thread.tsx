@@ -3191,7 +3191,8 @@ const ThreadWelcome: FC<{
       >
         {composerAtBottom ? (
           <div className="aui-thread-welcome-message flex w-full flex-col justify-center">
-            {greetingRow}
+            {/* One box for the glass header fade (index.css), which would replace a child's own entrance animation. */}
+            <div className="flex flex-col">{greetingRow}</div>
             {!hideComposer && !incognito && (
               <PlusMenuAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
             )}
