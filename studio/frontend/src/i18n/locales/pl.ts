@@ -2844,14 +2844,15 @@ export const pl = {
         loadError: "Nie udało się wczytać aliasów modeli.",
         saveError: "Nie udało się zapisać aliasów modeli.",
         contextLength: "Długość kontekstu",
+        contextLengthHint: "Ile tokenów model może pomieścić. Tryb automatyczny używa zapisanych ustawień uruchamiania tego modelu, jeśli je masz; w przeciwnym razie Unsloth dopasowuje kontekst do pamięci.",
         kvCacheType: "Typ pamięci podręcznej KV",
+        kvCacheTypeHint: "Jak dokładnie przechowywana jest pamięć podręczna uwagi. q8_0 lub q4_0 mieszczą więcej kontekstu kosztem niewielkiej utraty jakości. Tryb automatyczny używa zapisanych ustawień tego modelu, jeśli je masz; w przeciwnym razie Unsloth wybiera wartość domyślną.",
         speculativeDecoding: "Dekodowanie spekulatywne",
+        speculativeDecodingHint: "Szkicuje tokeny z wyprzedzeniem, by przyspieszyć generowanie. Tryb automatyczny używa zapisanych ustawień tego modelu, jeśli je masz; w przeciwnym razie Unsloth wybiera wartość domyślną.",
         savedSetting: "Automatycznie",
         loadSettings: "Ustawienia wczytywania",
         fillFromSaved: "Wypełnij z zapisanego ustawienia",
         fillFromSavedLabel: "Kopiuje kontekst, pamięć KV i dekodowanie spekulatywne",
-        loadSettingsHint:
-          "Tylko modele GGUF. Puste pola wczytują model tak jak Unsloth: z zapisanymi ustawieniami uruchamiania albo automatycznie, z kontekstem dopasowanym do pamięci.",
       },
       previewSharing: {
         sectionTitle: "Udostępnianie podglądu",

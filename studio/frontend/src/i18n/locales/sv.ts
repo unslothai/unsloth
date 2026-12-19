@@ -2751,14 +2751,15 @@ export const sv = {
         loadError: "Det gick inte att läsa in modellalias.",
         saveError: "Det gick inte att spara modellalias.",
         contextLength: "Kontextlängd",
+        contextLengthHint: "Hur många tokens modellen kan hålla. Auto använder dina sparade körinställningar för den här modellen om du har några; annars anpassar Unsloth kontexten efter ditt minne.",
         kvCacheType: "Typ av KV-cache",
+        kvCacheTypeHint: "Hur exakt uppmärksamhetscachen lagras. q8_0 eller q4_0 får plats med mer kontext i minnet mot en liten kvalitetsförlust. Auto använder dina sparade inställningar för den här modellen om du har några; annars väljer Unsloth standardvärdet.",
         speculativeDecoding: "Spekulativ avkodning",
+        speculativeDecodingHint: "Skissar tokens i förväg för att snabba upp genereringen. Auto använder dina sparade inställningar för den här modellen om du har några; annars väljer Unsloth standardvärdet.",
         savedSetting: "Auto",
         loadSettings: "Inläsningsinställningar",
         fillFromSaved: "Fyll i från sparad inställning",
         fillFromSavedLabel: "Kopierar kontext, KV-cache och spekulativ avkodning",
-        loadSettingsHint:
-          "Endast GGUF-modeller. Tomma fält läser in modellen som Unsloth gör: med dess sparade körinställningar, annars automatiskt med en kontext som ryms i ditt minne.",
       },
       previewSharing: {
         sectionTitle: "Delning av förhandsvisning",

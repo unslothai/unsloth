@@ -2660,14 +2660,15 @@ export const de = {
         loadError: "Modell-Aliase konnten nicht geladen werden.",
         saveError: "Modell-Aliase konnten nicht gespeichert werden.",
         contextLength: "Kontextlänge",
+        contextLengthHint: "Wie viele Tokens das Modell halten kann. Auto nutzt deine gespeicherten Ausführungseinstellungen für dieses Modell, falls vorhanden; sonst passt Unsloth den Kontext an deinen Speicher an.",
         kvCacheType: "KV-Cache-Typ",
+        kvCacheTypeHint: "Wie genau der Attention-Cache gespeichert wird. q8_0 oder q4_0 bringen mehr Kontext in den Speicher, bei leicht geringerer Qualität. Auto nutzt deine gespeicherten Ausführungseinstellungen für dieses Modell, falls vorhanden; sonst wählt Unsloth den Standard.",
         speculativeDecoding: "Spekulative Dekodierung",
+        speculativeDecodingHint: "Entwirft Tokens im Voraus, um die Generierung zu beschleunigen. Auto nutzt deine gespeicherten Ausführungseinstellungen für dieses Modell, falls vorhanden; sonst wählt Unsloth den Standard.",
         savedSetting: "Auto",
         loadSettings: "Ladeeinstellungen",
         fillFromSaved: "Aus gespeicherter Einstellung übernehmen",
         fillFromSavedLabel: "Übernimmt Kontext, KV-Cache und spekulatives Dekodieren",
-        loadSettingsHint:
-          "Nur GGUF-Modelle. Leere Felder laden das Modell wie Unsloth: mit seinen gespeicherten Ausführungseinstellungen oder automatisch mit einem Kontext, der in deinen Speicher passt.",
       },
       previewSharing: {
         sectionTitle: "Vorschau-Freigabe",

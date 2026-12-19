@@ -2816,14 +2816,15 @@ export const id = {
         loadError: "Gagal memuat alias model.",
         saveError: "Gagal menyimpan alias model.",
         contextLength: "Panjang konteks",
+        contextLengthHint: "Berapa banyak token yang dapat ditampung model. Otomatis memakai pengaturan jalan tersimpan Anda untuk model ini jika ada; jika tidak, Unsloth menyesuaikan konteks dengan memori Anda.",
         kvCacheType: "Jenis cache KV",
+        kvCacheTypeHint: "Seberapa presisi cache atensi disimpan. q8_0 atau q4_0 memuat konteks lebih banyak di memori dengan sedikit penurunan kualitas. Otomatis memakai pengaturan tersimpan Anda untuk model ini jika ada; jika tidak, Unsloth memilih bawaan.",
         speculativeDecoding: "Decoding spekulatif",
+        speculativeDecodingHint: "Menyusun token lebih dulu untuk mempercepat pembuatan. Otomatis memakai pengaturan tersimpan Anda untuk model ini jika ada; jika tidak, Unsloth memilih bawaan.",
         savedSetting: "Otomatis",
         loadSettings: "Pengaturan pemuatan",
         fillFromSaved: "Isi dari pengaturan tersimpan",
         fillFromSavedLabel: "Menyalin konteks, cache KV, dan decoding spekulatif",
-        loadSettingsHint:
-          "Hanya model GGUF. Kolom kosong memuat model seperti Unsloth: dengan pengaturan jalan yang tersimpan, atau Otomatis dengan konteks yang muat di memori Anda.",
       },
       previewSharing: {
         sectionTitle: "Berbagi pratinjau",

@@ -2821,14 +2821,15 @@ export const vi = {
         loadError: "Không thể tải bí danh mô hình.",
         saveError: "Không thể lưu bí danh mô hình.",
         contextLength: "Độ dài ngữ cảnh",
+        contextLengthHint: "Số token mô hình có thể giữ. Tự động dùng cài đặt chạy bạn đã lưu cho mô hình này nếu có; nếu không, Unsloth chỉnh ngữ cảnh vừa bộ nhớ của bạn.",
         kvCacheType: "Loại bộ nhớ đệm KV",
+        kvCacheTypeHint: "Độ chính xác khi lưu bộ đệm attention. q8_0 hoặc q4_0 chứa được nhiều ngữ cảnh hơn trong bộ nhớ, đổi lại giảm nhẹ chất lượng. Tự động dùng cài đặt bạn đã lưu cho mô hình này nếu có; nếu không, Unsloth chọn giá trị mặc định.",
         speculativeDecoding: "Giải mã suy đoán",
+        speculativeDecodingHint: "Soạn trước token để tăng tốc tạo văn bản. Tự động dùng cài đặt bạn đã lưu cho mô hình này nếu có; nếu không, Unsloth chọn giá trị mặc định.",
         savedSetting: "Tự động",
         loadSettings: "Cài đặt nạp",
         fillFromSaved: "Điền từ cài đặt đã lưu",
         fillFromSavedLabel: "Sao chép ngữ cảnh, bộ đệm KV và giải mã suy đoán",
-        loadSettingsHint:
-          "Chỉ mô hình GGUF. Ô để trống sẽ tải mô hình như Unsloth: theo cài đặt chạy đã lưu, hoặc Tự động với ngữ cảnh vừa bộ nhớ của bạn.",
       },
       previewSharing: {
         sectionTitle: "Chia sẻ bản xem trước",

@@ -2654,14 +2654,15 @@ export const en = {
         loadError: "Failed to load model aliases.",
         saveError: "Failed to save model aliases.",
         contextLength: "Context length",
+        contextLengthHint: "How many tokens the model can hold. Auto uses your saved run settings for this model if you have any; otherwise Unsloth fits the context to your memory.",
         kvCacheType: "KV cache type",
+        kvCacheTypeHint: "How precisely the attention cache is stored. q8_0 or q4_0 fit more context in memory at a small quality cost. Auto uses your saved run settings for this model if you have any; otherwise Unsloth picks the default.",
         speculativeDecoding: "Speculative decoding",
+        speculativeDecodingHint: "Drafts tokens ahead to speed up generation. Auto uses your saved run settings for this model if you have any; otherwise Unsloth picks the default.",
         savedSetting: "Auto",
         loadSettings: "Load settings",
         fillFromSaved: "Fill from saved setting",
         fillFromSavedLabel: "Copies context, KV cache and speculative decoding",
-        loadSettingsHint:
-          "GGUF models only. Blank fields load the model the way Unsloth would: its saved run settings, or Auto, which fits the context to your memory.",
       },
       previewSharing: {
         sectionTitle: "Preview sharing",

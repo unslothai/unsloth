@@ -2829,14 +2829,15 @@ export const cs = {
         loadError: "Aliasy modelů se nepodařilo načíst.",
         saveError: "Aliasy modelů se nepodařilo uložit.",
         contextLength: "Délka kontextu",
+        contextLengthHint: "Kolik tokenů model pojme. Automaticky se použije vaše uložené nastavení spuštění pro tento model, pokud nějaké máte; jinak Unsloth přizpůsobí kontext vaší paměti.",
         kvCacheType: "Typ mezipaměti KV",
+        kvCacheTypeHint: "Přesnost uložení cache pozornosti. q8_0 nebo q4_0 vejdou do paměti delší kontext za cenu mírné ztráty kvality. Automaticky se použije vaše uložené nastavení spuštění pro tento model, pokud nějaké máte; jinak Unsloth zvolí výchozí hodnotu.",
         speculativeDecoding: "Spekulativní dekódování",
+        speculativeDecodingHint: "Předem navrhuje tokeny a tím zrychluje generování. Automaticky se použije vaše uložené nastavení spuštění pro tento model, pokud nějaké máte; jinak Unsloth zvolí výchozí hodnotu.",
         savedSetting: "Automaticky",
         loadSettings: "Nastavení načtení",
         fillFromSaved: "Vyplnit z uloženého nastavení",
         fillFromSavedLabel: "Zkopíruje kontext, KV cache a spekulativní dekódování",
-        loadSettingsHint:
-          "Jen modely GGUF. Prázdná pole načtou model jako Unsloth: s uloženým nastavením spuštění, nebo automaticky s kontextem podle vaší paměti.",
       },
       previewSharing: {
         sectionTitle: "Sdílení náhledů",

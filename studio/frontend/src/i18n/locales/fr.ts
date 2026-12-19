@@ -2660,14 +2660,15 @@ export const fr = {
         loadError: "Impossible de charger les alias de modèles.",
         saveError: "Impossible d’enregistrer les alias de modèles.",
         contextLength: "Longueur du contexte",
+        contextLengthHint: "Nombre de tokens que le modèle peut contenir. Auto utilise vos réglages d’exécution enregistrés pour ce modèle s’il y en a ; sinon, Unsloth adapte le contexte à votre mémoire.",
         kvCacheType: "Type de cache KV",
+        kvCacheTypeHint: "Précision de stockage du cache d’attention. q8_0 ou q4_0 font tenir plus de contexte en mémoire, avec une légère perte de qualité. Auto utilise vos réglages enregistrés pour ce modèle s’il y en a ; sinon, Unsloth choisit la valeur par défaut.",
         speculativeDecoding: "Décodage spéculatif",
+        speculativeDecodingHint: "Ébauche des tokens à l’avance pour accélérer la génération. Auto utilise vos réglages enregistrés pour ce modèle s’il y en a ; sinon, Unsloth choisit la valeur par défaut.",
         savedSetting: "Auto",
         loadSettings: "Paramètres de chargement",
         fillFromSaved: "Remplir depuis un réglage enregistré",
         fillFromSavedLabel: "Copie le contexte, le cache KV et le décodage spéculatif",
-        loadSettingsHint:
-          "Modèles GGUF uniquement. Les champs vides chargent le modèle comme Unsloth le ferait : avec ses réglages d’exécution enregistrés, sinon en Auto avec un contexte adapté à votre mémoire.",
       },
       previewSharing: {
         sectionTitle: "Partage de l'aperçu",

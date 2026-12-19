@@ -11,6 +11,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -224,14 +225,25 @@ function FillFromSavedSettings({
   );
 }
 
+function FieldLabel({ label, hint }: { label: string; hint: string }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      {label}
+      <InfoHint>{hint}</InfoHint>
+    </span>
+  );
+}
+
 function LoadSettingSelect({
   label,
+  hint,
   value,
   options,
   disabled,
   onChange,
 }: {
   label: string;
+  hint: string;
   value: string | undefined;
   options: string[][];
   disabled: boolean;
@@ -240,7 +252,7 @@ function LoadSettingSelect({
   const t = useT();
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      {label}
+      <FieldLabel label={label} hint={hint} />
       <Select
         value={value ?? SAVED_SETTING}
         disabled={disabled}
@@ -420,7 +432,10 @@ export function ModelAliasesSection() {
             {openRow === index ? (
               <div className="grid grid-cols-1 gap-3 rounded-2xl bg-muted/40 p-4 text-xs font-medium text-muted-foreground sm:grid-cols-3">
                 <label className="flex min-w-0 flex-col gap-1.5">
-                  {t("settings.general.modelAliases.contextLength")}
+                  <FieldLabel
+                    label={t("settings.general.modelAliases.contextLength")}
+                    hint={t("settings.general.modelAliases.contextLengthHint")}
+                  />
                   <Input
                     type="number"
                     min={1}
@@ -439,6 +454,7 @@ export function ModelAliasesSection() {
                 </label>
                 <LoadSettingSelect
                   label={t("settings.general.modelAliases.kvCacheType")}
+                  hint={t("settings.general.modelAliases.kvCacheTypeHint")}
                   value={row.load_settings.kv_cache_dtype}
                   options={[
                     "f16",
@@ -454,6 +470,7 @@ export function ModelAliasesSection() {
                 />
                 <LoadSettingSelect
                   label={t("settings.general.modelAliases.speculativeDecoding")}
+                  hint={t("settings.general.modelAliases.speculativeDecodingHint")}
                   value={row.load_settings.speculative_type}
                   options={SPECULATIVE_TYPES.map((type) => [
                     type,
@@ -464,10 +481,7 @@ export function ModelAliasesSection() {
                     updateLoadSettings(index, { speculative_type })
                   }
                 />
-                <div className="flex items-center justify-between gap-3 sm:col-span-3">
-                  <span className="font-normal">
-                    {t("settings.general.modelAliases.loadSettingsHint")}
-                  </span>
+                <div className="flex justify-end empty:hidden sm:col-span-3">
                   <FillFromSavedSettings
                     model={row.model}
                     disabled={saved === null || isSaving}

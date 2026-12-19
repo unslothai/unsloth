@@ -2812,14 +2812,15 @@ export const tr = {
         loadError: "Model takma adları yüklenemedi.",
         saveError: "Model takma adları kaydedilemedi.",
         contextLength: "Bağlam uzunluğu",
+        contextLengthHint: "Modelin tutabileceği token sayısı. Otomatik, bu model için kayıtlı çalıştırma ayarlarınız varsa onları kullanır; yoksa Unsloth bağlamı belleğinize göre ayarlar.",
         kvCacheType: "KV önbelleği türü",
+        kvCacheTypeHint: "Dikkat önbelleğinin ne kadar hassas saklandığı. q8_0 veya q4_0, küçük bir kalite kaybıyla belleğe daha fazla bağlam sığdırır. Otomatik, bu model için kayıtlı ayarlarınız varsa onları kullanır; yoksa Unsloth varsayılanı seçer.",
         speculativeDecoding: "Spekülatif kod çözme",
+        speculativeDecodingHint: "Üretimi hızlandırmak için token'ları önceden taslak olarak hazırlar. Otomatik, bu model için kayıtlı ayarlarınız varsa onları kullanır; yoksa Unsloth varsayılanı seçer.",
         savedSetting: "Otomatik",
         loadSettings: "Yükleme ayarları",
         fillFromSaved: "Kayıtlı ayardan doldur",
         fillFromSavedLabel: "Bağlamı, KV önbelleğini ve spekülatif kod çözmeyi kopyalar",
-        loadSettingsHint:
-          "Yalnızca GGUF modelleri. Boş alanlar modeli Unsloth'un yükleyeceği gibi yükler: kayıtlı çalıştırma ayarlarıyla ya da belleğinize sığan bir bağlamla otomatik olarak.",
       },
       previewSharing: {
         sectionTitle: "Önizleme paylaşımı",

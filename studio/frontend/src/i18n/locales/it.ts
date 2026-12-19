@@ -2453,14 +2453,15 @@ export const it = {
         loadError: "Impossibile caricare gli alias dei modelli.",
         saveError: "Impossibile salvare gli alias dei modelli.",
         contextLength: "Lunghezza del contesto",
+        contextLengthHint: "Quanti token può contenere il modello. Auto usa le tue impostazioni di esecuzione salvate per questo modello, se ne hai; altrimenti Unsloth adatta il contesto alla tua memoria.",
         kvCacheType: "Tipo di cache KV",
+        kvCacheTypeHint: "Con quale precisione viene salvata la cache di attenzione. q8_0 o q4_0 fanno stare più contesto in memoria con una lieve perdita di qualità. Auto usa le tue impostazioni salvate per questo modello, se ne hai; altrimenti Unsloth sceglie il valore predefinito.",
         speculativeDecoding: "Decodifica speculativa",
+        speculativeDecodingHint: "Prepara i token in anticipo per velocizzare la generazione. Auto usa le tue impostazioni salvate per questo modello, se ne hai; altrimenti Unsloth sceglie il valore predefinito.",
         savedSetting: "Auto",
         loadSettings: "Impostazioni di caricamento",
         fillFromSaved: "Compila da un'impostazione salvata",
         fillFromSavedLabel: "Copia contesto, cache KV e decodifica speculativa",
-        loadSettingsHint:
-          "Solo modelli GGUF. I campi vuoti caricano il modello come farebbe Unsloth: con le impostazioni di esecuzione salvate, oppure in automatico con un contesto adatto alla tua memoria.",
       },
       previewSharing: {
         sectionTitle: "Condivisione delle anteprime",

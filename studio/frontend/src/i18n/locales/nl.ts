@@ -2847,14 +2847,15 @@ export const nl = {
         loadError: "Kan de modelaliassen niet laden.",
         saveError: "Kan de modelaliassen niet opslaan.",
         contextLength: "Contextlengte",
+        contextLengthHint: "Hoeveel tokens het model kan bevatten. Automatisch gebruikt je opgeslagen run-instellingen voor dit model als je die hebt; anders past Unsloth de context aan je geheugen aan.",
         kvCacheType: "Type KV-cache",
+        kvCacheTypeHint: "Hoe nauwkeurig de attention-cache wordt opgeslagen. q8_0 of q4_0 passen meer context in het geheugen tegen een klein kwaliteitsverlies. Automatisch gebruikt je opgeslagen instellingen voor dit model als je die hebt; anders kiest Unsloth de standaard.",
         speculativeDecoding: "Speculatieve decodering",
+        speculativeDecodingHint: "Ontwerpt tokens vooraf om het genereren te versnellen. Automatisch gebruikt je opgeslagen instellingen voor dit model als je die hebt; anders kiest Unsloth de standaard.",
         savedSetting: "Automatisch",
         loadSettings: "Laadinstellingen",
         fillFromSaved: "Invullen vanuit opgeslagen instelling",
         fillFromSavedLabel: "Kopieert context, KV-cache en speculatieve decodering",
-        loadSettingsHint:
-          "Alleen GGUF-modellen. Lege velden laden het model zoals Unsloth dat doet: met de opgeslagen run-instellingen, of automatisch met een context die in je geheugen past.",
       },
       previewSharing: {
         sectionTitle: "Voorbeelden delen",

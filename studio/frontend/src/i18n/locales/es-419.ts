@@ -2845,14 +2845,15 @@ export const es419 = {
         loadError: "No se pudieron cargar los alias de modelos.",
         saveError: "No se pudieron guardar los alias de modelos.",
         contextLength: "Longitud de contexto",
+        contextLengthHint: "Cuántos tokens puede contener el modelo. Automático usa tu configuración guardada para este modelo si tienes una; si no, Unsloth ajusta el contexto a tu memoria.",
         kvCacheType: "Tipo de caché KV",
+        kvCacheTypeHint: "Con qué precisión se guarda la caché de atención. q8_0 o q4_0 caben más contexto en memoria con una pequeña pérdida de calidad. Automático usa tu configuración guardada para este modelo si tienes una; si no, Unsloth elige el valor predeterminado.",
         speculativeDecoding: "Decodificación especulativa",
+        speculativeDecodingHint: "Genera tokens por adelantado para acelerar la generación. Automático usa tu configuración guardada para este modelo si tienes una; si no, Unsloth elige el valor predeterminado.",
         savedSetting: "Automático",
         loadSettings: "Configuración de carga",
         fillFromSaved: "Completar desde una configuración guardada",
         fillFromSavedLabel: "Copia el contexto, la caché KV y la decodificación especulativa",
-        loadSettingsHint:
-          "Solo modelos GGUF. Los campos vacíos cargan el modelo como lo haría Unsloth: con su configuración guardada o en automático, con un contexto que cabe en tu memoria.",
       },
       previewSharing: {
         sectionTitle: "Compartir vista previa",

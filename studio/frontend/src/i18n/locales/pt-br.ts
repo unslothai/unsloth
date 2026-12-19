@@ -2645,14 +2645,15 @@ export const ptBR = {
         loadError: "Não foi possível carregar os aliases de modelos.",
         saveError: "Não foi possível salvar os aliases de modelos.",
         contextLength: "Tamanho do contexto",
+        contextLengthHint: "Quantos tokens o modelo consegue manter. Automático usa suas configurações de execução salvas para este modelo, se houver; senão, o Unsloth ajusta o contexto à sua memória.",
         kvCacheType: "Tipo de cache KV",
+        kvCacheTypeHint: "Com que precisão o cache de atenção é armazenado. q8_0 ou q4_0 cabem mais contexto na memória com uma pequena perda de qualidade. Automático usa suas configurações salvas para este modelo, se houver; senão, o Unsloth escolhe o padrão.",
         speculativeDecoding: "Decodificação especulativa",
+        speculativeDecodingHint: "Gera tokens antecipadamente para acelerar a geração. Automático usa suas configurações salvas para este modelo, se houver; senão, o Unsloth escolhe o padrão.",
         savedSetting: "Automático",
         loadSettings: "Configurações de carregamento",
         fillFromSaved: "Preencher com uma configuração salva",
         fillFromSavedLabel: "Copia o contexto, o cache KV e a decodificação especulativa",
-        loadSettingsHint:
-          "Somente modelos GGUF. Campos vazios carregam o modelo como o Unsloth faria: com as configurações de execução salvas ou no automático, com um contexto que cabe na sua memória.",
       },
       previewSharing: {
         sectionTitle: "Compartilhamento de pré-visualização",
