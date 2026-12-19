@@ -2,8 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Mapped --moe-cache-mib auto must price all routed experts in host RAM to avoid disk paging; a host that
-cannot hold them gets a fixed 2048 MiB cache where RAM holds the plain mapped load
-(UNSLOTH_MOE_CACHE_LOWRAM_FIXED=0 restores auto)."""
+cannot hold them gets a fixed 2048 MiB cache where RAM holds the plain mapped load. The fixed cache is opt-in
+(UNSLOTH_MOE_CACHE_LOWRAM_FIXED=1); unset keeps auto, which won on cards with spare VRAM."""
 
 from __future__ import annotations
 
@@ -122,6 +122,7 @@ def test_fleet3_9060xt_15gb_host_qwen4_iq3_skips_mapped_moe_cache(
 ):
     # 16 GB card + 15 GiB host (~13 GiB available) + Qwen4-35B-IQ3 (25 GiB GGUF = 10.7 GiB lazy
     # lookup table + 13.5 GiB routed experts): all 13.5 GiB experts exceed usable RAM (11 GiB).
+    monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "1")
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -230,8 +231,9 @@ def test_mapped_moe_cache_falls_back_to_lazy_table_when_resident_table_plus_expe
     ],
 )
 def test_launch_host_shortfall_prices_routed_experts_under_moe_cache_auto(
-    tmp_path, model_gib, expert_gib, vram_mib, avail_mib, with_cache, warns
+    tmp_path, monkeypatch, model_gib, expert_gib, vram_mib, avail_mib, with_cache, warns
 ):
+    monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "1")
     backend = object.__new__(LlamaCppBackend)
     backend._get_gguf_size_bytes = lambda _path: int(model_gib * GIB)
     backend._gguf_tensor_scan = lambda _path: ("gemma4", {}, int(expert_gib * GIB))
@@ -274,7 +276,7 @@ _QWEN4_IQ3 = dict(
 def test_low_ram_host_gets_a_fixed_moe_cache_instead_of_auto(
     tmp_path, _moe_cache_host, monkeypatch, avail_gib, total_gib, rocm, expected
 ):
-    monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
+    monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "1")
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -287,11 +289,16 @@ def test_low_ram_host_gets_a_fixed_moe_cache_instead_of_auto(
     assert cmd.count("--moe-cache-mib") == 1, cmd
 
 
+@pytest.mark.parametrize("switch", [None, "0"])
 @pytest.mark.parametrize("avail_gib, total_gib, rocm", [(13, 15, True), (16, 20, False)])
 def test_lowram_fixed_switch_off_restores_moe_cache_auto(
-    tmp_path, _moe_cache_host, monkeypatch, avail_gib, total_gib, rocm
+    tmp_path, _moe_cache_host, monkeypatch, avail_gib, total_gib, rocm, switch
 ):
-    monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "0")
+    # Unset is the default: auto, as before #23584.
+    if switch is None:
+        monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
+    else:
+        monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, switch)
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -306,6 +313,7 @@ def test_lowram_fixed_switch_off_restores_moe_cache_auto(
 def test_fixed_moe_cache_is_the_launch_owned_flag_a_retry_drops(
     tmp_path, _moe_cache_host, monkeypatch
 ):
+    monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "1")
     backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
