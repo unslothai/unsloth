@@ -870,7 +870,7 @@ export function SettingsDialog() {
             if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
               event.preventDefault();
             }
-            // That Escape closes the field's suggestion popup, not the dialog.
+            // Escape closes the suggestion popup, not the dialog.
             if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox" && input.getAttribute("aria-expanded") === "true") {
               event.preventDefault();
             }

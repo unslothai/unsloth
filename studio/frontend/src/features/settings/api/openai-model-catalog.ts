@@ -22,7 +22,6 @@ type ApiOpenAIModelList = {
 
 const CHAT_TASKS = new Set(["text-generation"]);
 
-/** Loaded models first, GGUFs pinned to their quant (the form the alias field takes). */
 export function aliasModelSuggestions(
   models: OpenAIModel[],
   aliasNames: ReadonlySet<string>,

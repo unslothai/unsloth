@@ -10,7 +10,6 @@ test("alias suggestions list the loaded model first, GGUFs pinned to their quant
   const models = [
     { id: "unsloth/gemma-3-1b-it", loaded: false },
     { id: "unsloth/Qwen3-4B-GGUF", loaded: true, quant: "Q4_K_M" },
-    // The catalog's own pinned row duplicates the loaded one.
     { id: "unsloth/Qwen3-4B-GGUF:Q4_K_M", loaded: true, quant: "Q4_K_M" },
     { id: "qwen2", loaded: true },
   ];

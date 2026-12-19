@@ -53,13 +53,11 @@ import { type OpenAIModel, listOpenAIModels } from "../api/openai-models";
 import { SettingsSection } from "./settings-section";
 
 const SAVED_SETTING = "saved";
-// One control height across the row, so the icons line up with the pill fields.
 const ICON_BUTTON =
   "size-control shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground";
 
 type Suggestion = { id: string; loaded: boolean };
 
-/** Free text with your models offered under it as you type; anything typed is kept as is. */
 function ModelField({
   value,
   suggestions,
@@ -76,7 +74,6 @@ function ModelField({
   const t = useT();
   const container = useDialogPortalContainer();
   const glow = useDropdownGlow();
-  // A typed id that matches nothing closes the popup; only an empty library says so.
   const status =
     suggestions === null
       ? t("settings.general.modelAliases.loadingModels")
@@ -103,7 +100,7 @@ function ModelField({
         }
       />
       <Autocomplete.Portal container={container ?? undefined}>
-        {/* The shared combobox slots, so this takes the app's menu radius, glow and glass. */}
+        {/* Shared combobox slots pick up the app's menu radius, glow and glass. */}
         <Autocomplete.Positioner
           side="bottom"
           align="start"
@@ -179,8 +176,6 @@ function loadSettingsSummary(settings: AliasLoadSettings): string {
     .join(" · ");
 }
 
-/** A one-time copy: the alias keeps these values if the saved setting changes later. Saved
- * settings live in this browser, so the server could not follow a live link to one anyway. */
 function FillFromSavedSettings({
   model,
   disabled,
@@ -283,7 +278,6 @@ export function ModelAliasesSection() {
   const llamaBackend = useLlamaCppBackend();
   const [saved, setSaved] = useState<ModelAlias[] | null>(null);
   const [draft, setDraft] = useState<ModelAlias[]>([]);
-  // Null until the first listing answers: the first scan can take seconds.
   const [models, setModels] = useState<OpenAIModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -321,8 +315,6 @@ export function ModelAliasesSection() {
     };
   }, [t]);
 
-  // Suggestions only: a failed listing leaves the model field free text. Re-read on every
-  // open, since a model loaded or downloaded after this page opened belongs there too.
   const refreshModels = () => {
     void listOpenAIModels()
       .then(setModels)
@@ -500,7 +492,6 @@ export function ModelAliasesSection() {
             onClick={() =>
               setDraft((rows) => [
                 ...rows,
-                // The loaded model is the usual target.
                 {
                   name: "",
                   model: suggestions?.find((s) => s.loaded)?.id ?? "",
