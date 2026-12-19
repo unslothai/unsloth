@@ -291,7 +291,10 @@ WAIT_PROMPT = "Take your time before answering."
 PENDING = """() => !!document.querySelector('.aui-composer-cancel') && window.__gatePending > 0"""
 # An endless animation redraws at the display rate (120 Hz on the reporter's screen), and under a glass
 # surface every redraw re-blurs it. Ambient ones must be stepped: steps(30) per turn is ~30 redraws/s.
-AMBIENT_ALLOWED: dict[str, str] = {}
+AMBIENT_ALLOWED: dict[str, str] = {
+    # Runs only with motion turned on (+motion modes); stepping it would visibly change the sweep.
+    "generating-glint": "the Working... shimmer, only when the user turns motion on",
+}
 AMBIENT_AUDIT = """() => document.getAnimations().filter((a) => a.playState === 'running').flatMap((a) => {
   const fx = a.effect, el = fx && fx.target;
   if (!fx || fx.getComputedTiming().iterations !== Infinity || !(el instanceof Element)) return [];

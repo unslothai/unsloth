@@ -1006,3 +1006,11 @@ def test_the_desktop_frame_is_measured_against_plain_glass():
     frame = [m for m in am.app_modes() if m["set"].get("frame")]
     assert [(m["name"], m["base"]) for m in frame] == [(f"{am.GLASS}+desktop-frame", am.GLASS)]
     assert "idle" in am.VARIANT_AREAS and "wait" in am.VARIANT_AREAS
+
+
+def test_every_allowed_ambient_animation_still_exists():
+    css = (Path(__file__).resolve().parents[2] / "studio/frontend/src/index.css").read_text(
+        encoding = "utf-8"
+    )
+    for name, why in am.AMBIENT_ALLOWED.items():
+        assert why and f"@keyframes {name} " in css, name
