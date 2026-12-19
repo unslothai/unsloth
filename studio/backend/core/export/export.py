@@ -158,7 +158,8 @@ def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Op
         )
         if not serialized:
             return None
-        if _checkpoint_dtype(model_id, folder, token) in ("float32", "float"):
+        dtype = _checkpoint_dtype(model_id, folder, token)
+        if dtype in ("float32", "float"):
             return serialized // 2
         return serialized
     except Exception:
