@@ -4139,6 +4139,14 @@ export const nl = {
         "Meldingen zijn geblokkeerd. Sta ze toe voor Unsloth in je browser- of systeeminstellingen en probeer het opnieuw.",
       replyNotificationKeywords:
         "melden melding waarschuwing klaar voltooid gereed antwoord reactie achtergrond geminimaliseerd bureaublad geluid notify notification alert done reply",
+      approvalNotification: "Melden wanneer goedkeuring nodig is",
+      approvalNotificationDescription:
+        "Een systeemmelding tonen wanneer een tool of browsergebruik op je goedkeuring wacht terwijl Unsloth geminimaliseerd is of op de achtergrond draait.",
+      approvalChime: "Geluid afspelen wanneer goedkeuring nodig is",
+      approvalChimeDescription:
+        "Een kort belsignaal afspelen wanneer een tool of browsergebruik op je goedkeuring wacht.",
+      approvalKeywords:
+        "melding waarschuwing geluid signaal goedkeuring goedkeuren toestemming toestaan weigeren tool agent browser achtergrond notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Linkvoorbeelden",
       showLinkPreviewsDescription: "Toon voorbeelden wanneer je de muisaanwijzer boven bronlinks houdt.",
       showResponseModel: "Antwoordmodel",
@@ -8468,6 +8476,8 @@ export const nl = {
   notifications: {
     replyFinished: "Antwoord klaar",
     replyFinishedBody: "Je antwoord in Unsloth staat klaar.",
+    approvalNeeded: "Goedkeuring nodig",
+    approvalNeededBody: "Een actie in Unsloth wacht op je goedkeuring.",
     trainingFinished: "Training voltooid",
     trainingFinishedBody: "{model} is voltooid.",
     trainingFailed: "Training mislukt",

@@ -3832,6 +3832,13 @@ export const ko = {
         "알림이 차단되어 있습니다. 브라우저 또는 시스템 설정에서 Unsloth의 알림을 허용한 후 다시 시도하세요.",
       replyNotificationKeywords:
         "알림 통지 완료 끝 준비 응답 백그라운드 최소화 notify notification alert done finished reply background",
+      approvalNotification: "승인이 필요하면 알림",
+      approvalNotificationDescription:
+        "Unsloth가 최소화되었거나 백그라운드에 있을 때 도구나 브라우저 사용이 승인을 기다리면 시스템 알림을 표시합니다.",
+      approvalChime: "승인이 필요하면 소리 재생",
+      approvalChimeDescription: "도구나 브라우저 사용이 승인을 기다리면 짧은 알림음을 재생합니다.",
+      approvalKeywords:
+        "알림 경고 소리 알림음 승인 권한 허용 거부 도구 에이전트 브라우저 백그라운드 notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "링크 미리보기",
       showLinkPreviewsDescription: "출처 링크 위에 마우스를 올리면 미리보기를 표시합니다.",
       showResponseModel: "응답 모델 표시",
@@ -7932,6 +7939,8 @@ export const ko = {
   notifications: {
     replyFinished: "응답 완료",
     replyFinishedBody: "Unsloth에서 응답이 준비되었습니다.",
+    approvalNeeded: "승인 필요",
+    approvalNeededBody: "Unsloth의 작업이 승인을 기다리고 있습니다.",
     trainingFinished: "학습 완료",
     trainingFinishedBody: "{model} 학습이 완료되었습니다.",
     trainingFailed: "학습 실패",

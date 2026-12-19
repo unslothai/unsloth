@@ -3901,6 +3901,14 @@ export const de = {
         "Benachrichtigungen sind blockiert. Erlaube sie für Unsloth in den Browser- oder Systemeinstellungen und versuche es erneut.",
       replyNotificationKeywords:
         "Benachrichtigung benachrichtigen Hinweis fertig abgeschlossen bereit Antwort Hintergrund minimiert notify notification alert done finished reply background",
+      approvalNotification: "Benachrichtigen, wenn eine Freigabe nötig ist",
+      approvalNotificationDescription:
+        "Zeigt eine Systembenachrichtigung, wenn ein Tool oder die Browsersteuerung auf deine Freigabe wartet, während Unsloth minimiert oder im Hintergrund ist.",
+      approvalChime: "Ton abspielen, wenn eine Freigabe nötig ist",
+      approvalChimeDescription:
+        "Spielt einen kurzen Signalton, wenn ein Tool oder die Browsersteuerung auf deine Freigabe wartet.",
+      approvalKeywords:
+        "Benachrichtigung Hinweis Ton Klang Signal Freigabe Genehmigung Berechtigung erlauben ablehnen Tool Agent Browser Hintergrund notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Linkvorschauen",
       showLinkPreviewsDescription: "Vorschauen beim Bewegen des Mauszeigers über Quellenlinks anzeigen.",
       showResponseModel: "Antwortmodell anzeigen",
@@ -8090,6 +8098,8 @@ export const de = {
   notifications: {
     replyFinished: "Antwort fertig",
     replyFinishedBody: "Deine Antwort in Unsloth ist bereit.",
+    approvalNeeded: "Freigabe nötig",
+    approvalNeededBody: "Eine Aktion in Unsloth wartet auf deine Freigabe.",
     trainingFinished: "Training abgeschlossen",
     trainingFinishedBody: "{model} ist fertig.",
     trainingFailed: "Training fehlgeschlagen",

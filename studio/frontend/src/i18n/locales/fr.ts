@@ -3898,6 +3898,14 @@ export const fr = {
         "Les notifications sont bloquées. Autorisez-les pour Unsloth dans les réglages du navigateur ou du système, puis réessayez.",
       replyNotificationKeywords:
         "notification notifier alerte terminé fini prêt réponse arrière-plan réduit notify notification alert done finished reply background",
+      approvalNotification: "Notifier quand une approbation est requise",
+      approvalNotificationDescription:
+        "Affiche une notification système quand un outil ou l'utilisation du navigateur attend votre approbation alors qu'Unsloth est réduit ou en arrière-plan.",
+      approvalChime: "Jouer un son quand une approbation est requise",
+      approvalChimeDescription:
+        "Joue un court carillon quand un outil ou l'utilisation du navigateur attend votre approbation.",
+      approvalKeywords:
+        "notification notifier alerte son carillon approbation approuver autorisation autoriser refuser outil agent navigateur arrière-plan notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Aperçus des liens",
       showLinkPreviewsDescription: "Afficher un aperçu au survol des liens vers les sources.",
       showResponseModel: "Afficher le modèle de réponse",
@@ -8098,6 +8106,8 @@ export const fr = {
   notifications: {
     replyFinished: "Réponse terminée",
     replyFinishedBody: "Votre réponse dans Unsloth est prête.",
+    approvalNeeded: "Approbation requise",
+    approvalNeededBody: "Une action dans Unsloth attend votre approbation.",
     trainingFinished: "Entraînement terminé",
     trainingFinishedBody: "{model} est terminé.",
     trainingFailed: "Échec de l'entraînement",

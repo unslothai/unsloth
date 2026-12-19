@@ -3870,6 +3870,14 @@ export const ptBR = {
         "As notificações estão bloqueadas. Permita-as para o Unsloth nas configurações do navegador ou do sistema e tente novamente.",
       replyNotificationKeywords:
         "notificação avisar alerta terminou concluído pronto resposta segundo plano minimizado notify notification alert done finished reply background",
+      approvalNotification: "Avisar quando for preciso aprovar",
+      approvalNotificationDescription:
+        "Mostra uma notificação do sistema quando uma ferramenta ou o uso do navegador aguarda sua aprovação enquanto o Unsloth está minimizado ou em segundo plano.",
+      approvalChime: "Tocar um som quando for preciso aprovar",
+      approvalChimeDescription:
+        "Toca um som curto quando uma ferramenta ou o uso do navegador aguarda sua aprovação.",
+      approvalKeywords:
+        "notificação aviso alerta som toque aprovação aprovar permissão permitir negar ferramenta agente navegador segundo plano notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Prévias de links",
       showLinkPreviewsDescription: "Mostrar prévias ao passar o cursor sobre os links das fontes.",
       showResponseModel: "Mostrar o modelo da resposta",
@@ -8028,6 +8036,8 @@ export const ptBR = {
   notifications: {
     replyFinished: "Resposta concluída",
     replyFinishedBody: "Sua resposta no Unsloth está pronta.",
+    approvalNeeded: "Aprovação necessária",
+    approvalNeededBody: "Uma ação no Unsloth está aguardando sua aprovação.",
     trainingFinished: "Treinamento concluído",
     trainingFinishedBody: "{model} foi concluído.",
     trainingFailed: "O treinamento falhou",

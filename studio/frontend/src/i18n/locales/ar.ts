@@ -3855,6 +3855,13 @@ export const ar = {
         "الإشعارات محظورة. اسمح بها لـ Unsloth في إعدادات المتصفح أو النظام، ثم حاول مرة أخرى.",
       replyNotificationKeywords:
         "إشعار تنبيه انتهى اكتمل جاهز رد خلفية مصغر notify notification alert done finished reply background",
+      approvalNotification: "الإشعار عند الحاجة إلى موافقة",
+      approvalNotificationDescription:
+        "إظهار إشعار من النظام عندما تنتظر أداة أو استخدام المتصفح موافقتك بينما يكون Unsloth مصغرًا أو في الخلفية.",
+      approvalChime: "تشغيل صوت عند الحاجة إلى موافقة",
+      approvalChimeDescription: "تشغيل نغمة قصيرة عندما تنتظر أداة أو استخدام المتصفح موافقتك.",
+      approvalKeywords:
+        "إشعار تنبيه صوت نغمة موافقة إذن سماح رفض أداة وكيل متصفح خلفية notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "معاينات الروابط",
       showLinkPreviewsDescription: "عرض المعاينات عند تمرير المؤشر فوق روابط المصادر.",
       showResponseModel: "إظهار نموذج الاستجابة",
@@ -7981,6 +7988,8 @@ export const ar = {
   notifications: {
     replyFinished: "اكتمل الرد",
     replyFinishedBody: "ردّك في Unsloth جاهز.",
+    approvalNeeded: "الموافقة مطلوبة",
+    approvalNeededBody: "إجراء في Unsloth ينتظر موافقتك.",
     trainingFinished: "اكتمل التدريب",
     trainingFinishedBody: "اكتمل: {model}.",
     trainingFailed: "فشل التدريب",

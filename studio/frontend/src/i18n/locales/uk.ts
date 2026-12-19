@@ -4125,6 +4125,14 @@ export const uk = {
         "Сповіщення заблоковано. Дозвольте їх для Unsloth у налаштуваннях браузера або системи, а потім повторіть спробу.",
       replyNotificationKeywords:
         "сповіщення сповістити оповіщення готово завершено виконано відповідь фон згорнуто робочий стіл звук notification",
+      approvalNotification: "Сповіщати, коли потрібне підтвердження",
+      approvalNotificationDescription:
+        "Показувати системне сповіщення, коли інструмент або керування браузером чекає на ваше підтвердження, а Unsloth згорнуто або працює у фоні.",
+      approvalChime: "Звуковий сигнал, коли потрібне підтвердження",
+      approvalChimeDescription:
+        "Відтворювати короткий звуковий сигнал, коли інструмент або керування браузером чекає на ваше підтвердження.",
+      approvalKeywords:
+        "сповіщення оповіщення звук сигнал підтвердження дозвіл дозволити заборонити інструмент агент браузер фон notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Попередній перегляд посилань",
       showLinkPreviewsDescription: "Показувати попередній перегляд під час наведення на посилання на джерела.",
       showResponseModel: "Модель відповіді",
@@ -8441,6 +8449,8 @@ export const uk = {
   notifications: {
     replyFinished: "Відповідь готова",
     replyFinishedBody: "Ваша відповідь в Unsloth готова.",
+    approvalNeeded: "Потрібне підтвердження",
+    approvalNeededBody: "Дія в Unsloth чекає на ваше підтвердження.",
     trainingFinished: "Навчання завершено",
     trainingFinishedBody: "{model}: завершено.",
     trainingFailed: "Навчання не вдалося",

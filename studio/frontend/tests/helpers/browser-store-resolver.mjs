@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The browser stores only need the chat feature to close its artifact surface and to see a temporary chat; stub those.
+// The browser stores only need the chat feature to close its artifact surface, to see a temporary chat and to
+// report agent questions as waiting approvals; stub those. Reported questions collect in __approvalSyncs.
 const CHAT_STUB =
   "data:text/javascript," +
   encodeURIComponent(
@@ -12,7 +13,9 @@ const CHAT_STUB =
       " export const onChatThreadsDeleted = (listener) => void (globalThis.__chatDeleted = listener);" +
       " export const visibleChatItems = () => globalThis.__chatItems ?? [];" +
       " export const getStoredChatThread = async (id) => (globalThis.__storedThreads?.has(id) ? { id } : undefined);" +
-      " export const openChatItemById = (item) => void (globalThis.__openedChats ??= []).push(item);",
+      " export const openChatItemById = (item) => void (globalThis.__openedChats ??= []).push(item);" +
+      " export const syncApprovalWaiting = (waiting, now, source) =>" +
+      " void (globalThis.__approvalSyncs ??= []).push({ waiting, source });",
   );
 
 const I18N_STUB =
@@ -40,6 +43,7 @@ const CHAT_SPECIFIERS = new Set([
   "@/features/chat/stores/chat-runtime-store",
   "@/features/chat/utils/chat-thread-tombstones",
   "@/features/chat/utils/chat-history-storage",
+  "@/features/chat/utils/approval-waiting",
 ]);
 
 export function resolve(specifier, context, next) {

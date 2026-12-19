@@ -4097,6 +4097,14 @@ export const vi = {
         "Thông báo đang bị chặn. Hãy cho phép thông báo của Unsloth trong cài đặt trình duyệt hoặc hệ thống, rồi thử lại.",
       replyNotificationKeywords:
         "notify notification alert done finished complete ready response reply background minimized desktop sound thông báo cảnh báo xong hoàn tất sẵn sàng trả lời chạy nền thu nhỏ âm thanh",
+      approvalNotification: "Thông báo khi cần phê duyệt",
+      approvalNotificationDescription:
+        "Hiển thị thông báo hệ thống khi một công cụ hoặc thao tác dùng trình duyệt đang chờ bạn phê duyệt trong lúc Unsloth đang thu nhỏ hoặc chạy nền.",
+      approvalChime: "Phát âm thanh khi cần phê duyệt",
+      approvalChimeDescription:
+        "Phát một tiếng chuông ngắn khi một công cụ hoặc thao tác dùng trình duyệt đang chờ bạn phê duyệt.",
+      approvalKeywords:
+        "thông báo cảnh báo âm thanh chuông phê duyệt quyền cho phép từ chối công cụ tác tử trình duyệt chạy nền notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Xem trước liên kết",
       showLinkPreviewsDescription: "Hiển thị bản xem trước khi di chuột qua liên kết nguồn.",
       showResponseModel: "Mô hình trả lời",
@@ -8396,6 +8404,8 @@ export const vi = {
   notifications: {
     replyFinished: "Đã trả lời xong",
     replyFinishedBody: "Câu trả lời của bạn trong Unsloth đã sẵn sàng.",
+    approvalNeeded: "Cần phê duyệt",
+    approvalNeededBody: "Một thao tác trong Unsloth đang chờ bạn phê duyệt.",
     trainingFinished: "Huấn luyện hoàn tất",
     trainingFinishedBody: "{model} đã hoàn tất.",
     trainingFailed: "Huấn luyện thất bại",

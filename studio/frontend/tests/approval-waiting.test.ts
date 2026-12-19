@@ -15,8 +15,13 @@ const page = { visibilityState: "visible", focused: true };
 
 Object.assign(globalThis, {
   __TAURI_WINDOW_STUB__: control,
-  // lib/api-base reads this to decide it is running inside the desktop app.
-  window: { __TAURI_INTERNALS__: {}, location: { protocol: "tauri:" } },
+  // lib/api-base reads this to decide it is running inside the desktop app; the chat preferences
+  // store (the opt-in alerts' switches) listens for other windows' changes.
+  window: {
+    __TAURI_INTERNALS__: {},
+    location: { protocol: "tauri:" },
+    addEventListener() {},
+  },
   document: {
     get visibilityState() {
       return page.visibilityState;
