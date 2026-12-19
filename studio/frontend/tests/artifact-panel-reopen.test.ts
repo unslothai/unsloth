@@ -79,7 +79,7 @@ test("the browser over the chat is a modal: focus moves in, is trapped, and Esca
 
 test("compare's hidden base view leaves the browser to the overlay, so a page runs once", () => {
   const page = read("../src/features/chat/chat-page.tsx");
-  assert.match(page, /const showBrowserPanel = !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;/);
+  assert.match(page, /const showBrowserPanel = !isMobile && !browserOverlaid && browserOpen;/);
   assert.match(page, /<BrowserOverlaidContext\.Provider value=\{baseBackgrounded\}>/);
   assert.match(page, /const showBrowserOverlay =\s*active &&\s*browserOpen &&\s*\(view\.mode === "compare" \|\|\s*isMobile \|\|/);
 });
@@ -125,12 +125,16 @@ test("a browser-use question re-opens the panel even when it is already open, so
   assert.match(executor, /if \(tabId\) store\.revealIn\(context\.session\.chat, tabId\);\s*(\/\/[^\n]*\n\s*)?if \(chatOnScreen\(context\)\) store\.openPanel\(\);/);
 });
 
-test("opening the browser closes Research, which would otherwise hide it in the side pane", () => {
+test("a desktop research run opens as a side panel tab beside the chat's pages, not in place of them", () => {
   const page = read("../src/features/chat/chat-page.tsx");
-  assert.match(page, /if \(handledBrowserOpenRef\.current === browserOpenSequence\) return;/);
-  assert.match(page, /if \(!browserOpen \|\| browserOverlaid\) return;/);
+  assert.doesNotMatch(page, /showResearchPanel/);
   assert.doesNotMatch(page, /showEditorPreview/);
-  assert.match(page, /if \(researchMatchesThread && !isMobile\) closeResearchPanel\(\);/);
+  assert.match(
+    page,
+    /if \(!researchMatchesThread \|\| !openResearchRunId \|\| isMobile \|\| browserOverlaid \|\| !chatActive\) return;\s*useBrowserStore\.getState\(\)\.openSurface\(\{ surface: "research", runId: openResearchRunId \}\);\s*closeResearchPanel\(\);/,
+  );
+  // Phones keep the sheet, which the desktop hand-off above never leaves open.
+  assert.match(page, /<ResearchActivitySheet\s+runId=\{openResearchRunId\}\s+open=\{chatActive && isMobile\}/);
 });
 
 test("Request edits stays in overlays, staging the prompt for the visible composer", () => {

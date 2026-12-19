@@ -122,7 +122,7 @@ test("new inventories only build file groups and rows while the popover content 
         ChatFileIcon: () => null,
         chatFileExtension: () => "txt",
       },
-      "@/features/browser": {},
+      "@/features/browser": { browserPanelAvailable: () => false },
       "@/components/assistant-ui/link-context-menu": {},
       "./chat-header-menu": {},
     },

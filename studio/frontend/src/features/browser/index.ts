@@ -7,7 +7,8 @@ import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-ty
 import { useBrowserPrefsStore } from "./prefs-store";
 import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import type { SandboxHtmlTarget } from "@/components/assistant-ui/sandbox-html-open";
-import { type FileViewMode, type OpenFileInput, useBrowserStore } from "./store";
+import { type FileViewMode, type OpenFileInput, chatTabs, useBrowserStore } from "./store";
+import { type SurfaceTarget, surfaceOpenKey } from "./surfaces";
 
 export { ClearBrowsingDataDialog } from "./clear-data-dialog";
 export { BrowserToggleButton } from "./browser-toggle";
@@ -50,6 +51,12 @@ export {
 } from "./agent/permissions";
 
 export { browserPanelAvailable, setBrowserPanelAvailable, useBrowserPanelAvailable } from "./panel-availability";
+export { registerSurface, type SurfaceTarget } from "./surfaces";
+
+export function useSurfaceTabId(target: SurfaceTarget | null): string | null {
+  const key = target ? surfaceOpenKey(target) : null;
+  return useBrowserStore((state) => (key ? (chatTabs(state).find((tab) => tab.openKey === key)?.id ?? null) : null));
+}
 export { PinnedPageRow, usePinnedPages } from "./pinned-page-row";
 export type { PinnedPage } from "./pinned-pages-store";
 

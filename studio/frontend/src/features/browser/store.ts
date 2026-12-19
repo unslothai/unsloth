@@ -13,6 +13,7 @@ import { setShownBrowserChat } from "./panel-availability";
 import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
+import { type SurfaceEntry, type SurfaceTarget, surfaceOpenKey } from "./surfaces";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
@@ -39,7 +40,8 @@ export type BrowserEntry =
       openKey?: string;
       chatPage?: boolean;
       diff?: string;
-    };
+    }
+  | SurfaceEntry;
 
 export type InternalPage = "history" | "downloads" | "bookmarks" | "editor";
 
@@ -413,6 +415,8 @@ type BrowserState = {
   focusAddress: () => void;
   bookmarkPage: () => void;
   openInternal: (page: InternalPage) => void;
+  /** Focuses the view's tab or opens one; `inTabId`, a blank tab, becomes it instead. */
+  openSurface: (target: SurfaceTarget, inTabId?: string) => void;
   setZoom: (tabId: string, zoom: number) => void;
   setDevice: (device: DeviceMode) => void;
   setFullView: (fullView: boolean) => void;
@@ -955,6 +959,25 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const openKey = `internal:${page}`;
       if (focusExisting(openKey)) return;
       openTab(createTab({ kind: "internal", page }, openKey));
+    },
+    openSurface: (target, inTabId) => {
+      const openKey = surfaceOpenKey(target);
+      const blank = inTabId ? chatTabs(get()).find((tab) => tab.id === inTabId && isBlankTab(tab)) : undefined;
+      if (focusExisting(openKey)) {
+        if (blank) get().closeTab(blank.id);
+        return;
+      }
+      const entry: BrowserEntry = { kind: "surface", ...target };
+      if (!blank) {
+        openTab(createTab(entry, openKey));
+        return;
+      }
+      set((state) => ({
+        tabs: patchTab(state.tabs, blank.id, (tab) => ({ ...tab, history: [entry], index: 0, title: "", openKey })),
+        activeTabId: blank.id,
+        open: true,
+        openSequence: state.openSequence + 1,
+      }));
     },
     setZoom: (tabId, zoom) =>
       set((state) => ({

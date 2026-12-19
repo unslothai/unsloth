@@ -182,6 +182,7 @@ import {
   useBrowserStore,
 } from "./store";
 import { sendFrameCommand, useFrameAvailable } from "./page-frame";
+import { type SurfaceId, useSurfaceViews } from "./surfaces";
 import { TabView } from "./tab-view";
 import { ZOOM_STEPS, canZoom, homeZoom, stepZoom, zoomTab } from "./zoom";
 import { useShallow } from "zustand/shallow";
@@ -376,6 +377,7 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
   if (tab.loading) return <Spinner className="size-4 shrink-0" />;
   if (entry.kind === "file")
     return <KindIcon name={entry.name} contentType={entry.contentType} />;
+  if (entry.kind === "surface") return <SurfaceTabIcon surface={entry.surface} />;
   if (entry.kind === "internal") {
     const icon = INTERNAL_PAGE_ICONS[entry.page];
     return (
@@ -412,13 +414,20 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
   );
 }
 
+function SurfaceTabIcon({ surface }: { surface: SurfaceId }) {
+  const icon = useSurfaceViews((state) => state.views[surface]?.icon);
+  return <HugeiconsIcon icon={icon ?? InternetIcon} strokeWidth={1.75} className="mx-px size-3.5 shrink-0" />;
+}
+
 function useTabTitle() {
   const t = useT();
+  const views = useSurfaceViews((state) => state.views);
   return (tab: BrowserTab, entry: BrowserEntry) => {
     if (tab.customTitle) return tab.customTitle;
     if (tab.title) return tab.title;
     if (entry.kind === "newtab") return t("browser.newTab");
     if (entry.kind === "internal") return t(`browser.pages.${entry.page}`);
+    if (entry.kind === "surface") return t(views[entry.surface]?.title ?? "browser.newTab");
     return entry.kind === "web" ? hostOf(entry.url) : entry.name;
   };
 }
@@ -2562,6 +2571,8 @@ export const BrowserPanel = memo(function BrowserPanel({
     }
   };
   const fileTab = activeEntry?.kind === "file";
+  // Studio's own views bring their own header; the address bar is for pages.
+  const surfaceShown = activeEntry?.kind === "surface";
   const floatingFileControls = activeEntry?.kind === "file" && !usesBrowserChrome(activeEntry);
   const documentShown = fileTab || Boolean(activeTab?.documentType);
   const deviceWidth =
@@ -2634,7 +2645,7 @@ export const BrowserPanel = memo(function BrowserPanel({
           className={cn(
             "browser-chrome @container flex shrink-0 items-center gap-2 px-2.5",
             // Kept mounted, so its shortcuts still reach the page.
-            floating && "!hidden",
+            (floating || surfaceShown) && "!hidden",
             (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
             floatingFileControls
               ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
@@ -2652,7 +2663,7 @@ export const BrowserPanel = memo(function BrowserPanel({
             <WebToolbar tab={activeTab} visible={active} />
           )}
         </div>
-        {floatingFileControls || floating ? null : (
+        {floatingFileControls || floating || surfaceShown ? null : (
           <BookmarksBar tab={activeTab} />
         )}
         {deviceWidth && !floating ? <DeviceBar /> : null}

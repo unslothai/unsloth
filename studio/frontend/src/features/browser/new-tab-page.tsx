@@ -28,6 +28,7 @@ import { useNativeBrowser } from "./native-support";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { SiteFavicon } from "./site-favicon";
 import { useBrowserStore } from "./store";
+import { SurfaceLaunchers } from "./surface-tab";
 
 type Site = { title: string; url: string; icon?: string };
 
@@ -426,6 +427,7 @@ export function NewTabPage({ tabId }: { tabId: string }) {
   return (
     <div className="size-full overflow-auto">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-9 px-6 pb-10 pt-8">
+        <SurfaceLaunchers tabId={tabId} title={t("browser.surfaces.open")} />
         <section className="flex flex-col gap-3">
           <SectionTitle>{t("browser.tools")}</SectionTitle>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
