@@ -172,7 +172,9 @@ def test_driver_cuda_version_reads_both_spellings(monkeypatch, smi, expected):
     assert M.nvidia_driver_cuda_version() == expected
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason = "needs an executable shell script as nvidia-smi")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason = "needs an executable shell script as nvidia-smi"
+)
 def test_driver_cuda_version_survives_a_truncated_utf8_process_path(monkeypatch, tmp_path):
     # nvidia-smi cuts long process names by bytes, so a non-ASCII path can end mid-character.
     exe = tmp_path / "nvidia-smi"
