@@ -63,6 +63,7 @@ import {
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import {
   createContext,
   type FC,
@@ -272,6 +273,8 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
                 <span className="flex min-w-0 items-center gap-2 text-ui-13 text-primary">
                   {annotations.url ? (
                     <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-4 text-muted-foreground" />
+                  ) : annotations.chat ? (
+                    <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className="size-4 text-muted-foreground" />
                   ) : (
                     <AttachmentKindIcon kind={kind} className={cn("size-4", ATTACHMENT_KIND_ICON_CLASS[kind])} />
                   )}
@@ -280,7 +283,10 @@ const AnnotationsAttachmentUI: FC<{ annotations: DocumentAnnotations; isComposer
                   </span>
                 </span>
                 <span className="truncate text-ui-13 text-muted-foreground">{item.quote}</span>
-                <span className="whitespace-pre-wrap break-words text-ui-14 text-foreground">{item.request}</span>
+                {/* Add to chat may leave a passage without a comment. */}
+                {item.request ? (
+                  <span className="whitespace-pre-wrap break-words text-ui-14 text-foreground">{item.request}</span>
+                ) : null}
               </div>
             ))}
           </div>

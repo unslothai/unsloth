@@ -44,6 +44,10 @@ import {
 } from "@/components/assistant-ui/generated-image-overlay-context";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
+import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
+import { ComposerQuoteChips } from "@/components/assistant-ui/composer-quote-chips";
+import { createAnnotationsFile } from "@/features/chat/utils/document-annotations";
+import { useSelectionQuotes } from "@/features/chat/quotes/selection-quotes-store";
 import { CompactionDivider } from "@/components/assistant-ui/compaction-divider";
 import { ModelSwitchCaption } from "@/components/assistant-ui/model-switch-caption";
 import {
@@ -2635,6 +2639,10 @@ export const Thread: FC<{
       >
         {!hideComposer && <AutoReadAloud />}
         {!hideComposer && <VoiceShortcuts />}
+        {/* Not in character chats: their prompts render through the persona frame, not the annotations pill. */}
+        {!hideComposer && !inCharacterChat && (
+          <SelectionQuoteLayer threadKey={runtimeThreadId} viewportRef={viewportElRef} />
+        )}
         <IntentAwareScrollProvider value={autoScrollContext}>
           <div
             ref={composedViewportRef}
@@ -4423,8 +4431,13 @@ const Composer: FC<{
   const promptQueueActive = usePromptQueueUI((s) =>
     Boolean(findPromptQueueEntry(s, promptQueueThreadIds)),
   );
+  const quoteCount = useSelectionQuotes(
+    (s) => s.byThread[composerIdentity]?.length ?? 0,
+  );
+  // An image edit sends its own wrapped prompt, so added quotes wait for the next message.
+  const hasQuotes = quoteCount > 0 && !overlay;
   const hasSendableContent =
-    composerText.trim().length > 0 || hasAttachments || hasPendingAudio;
+    composerText.trim().length > 0 || hasAttachments || hasPendingAudio || hasQuotes;
   const composerAcceptsQueueing =
     !hasPendingAudio &&
     !isComposing &&
@@ -4435,7 +4448,9 @@ const Composer: FC<{
     !disabled &&
     !overlay;
   const canQueueCurrentPrompt =
-    composerText.trim().length > 0 && !hasAttachments && composerAcceptsQueueing;
+    (composerText.trim().length > 0 || hasQuotes) &&
+    !hasAttachments &&
+    composerAcceptsQueueing;
   // validated text uploads and long pastes can join the per-chat queue
   const canQueueTextAttachmentsPrompt =
     attachmentsAreQueueableText && composerAcceptsQueueing;
@@ -6098,14 +6113,57 @@ const Composer: FC<{
     formRef.current?.requestSubmit();
   }, [isDictating, aui, composerIdentity, dictationBlocked, composerText]);
 
+  // Added quotes go out as the browser's annotations attachment, so the sent message and the
+  // model's view match annotate mode. The add is async: this stages it and submits again, once the
+  // composer holds it, through the attachment paths. False when there is nothing to stage.
+  const stagingQuotesRef = useRef(false);
+  const stageSelectionQuotes = useCallback((intent: ComposerSubmitIntent): boolean => {
+    // A second press while the attachment is being added would stage the quotes twice.
+    if (stagingQuotesRef.current) return true;
+    const key = composerIdentityRef.current;
+    const quotes = useSelectionQuotes.getState().byThread[key];
+    if (!quotes?.length) return false;
+    stagingQuotesRef.current = true;
+    const file = createAnnotationsFile({
+      file: aui.threadListItem().getState().title || "Chat",
+      chat: true,
+      items: quotes.map((quote) => ({ quote: quote.text, request: quote.comment })),
+    });
+    void aui
+      .composer()
+      .addAttachment(file)
+      .then(
+        () => {
+          stagingQuotesRef.current = false;
+          useSelectionQuotes.getState().clear(key);
+          // Two frames, so the composer has rendered the attachment it now sends.
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              if (composerIdentityRef.current !== key) return;
+              submitIntentRef.current = intent;
+              formRef.current?.requestSubmit();
+            }),
+          );
+        },
+        (error: unknown) => {
+          stagingQuotesRef.current = false;
+          toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
+            description: error instanceof Error ? error.message : undefined,
+          });
+        },
+      );
+    return true;
+  }, [aui]);
+
   const handleSubmit = useCallback(
     (event: {
       preventDefault: () => void;
       stopPropagation?: () => void;
     }) => {
+      const intent = submitIntentRef.current;
       const behavior = composerFollowUpBehavior(
         useChatPreferencesStore.getState().followUpBehavior,
-        submitIntentRef.current,
+        intent,
       );
       submitIntentRef.current = "default";
       pendingFollowUpBehaviorRef.current = behavior;
@@ -6226,6 +6284,10 @@ const Composer: FC<{
       if (threadScopedSettingsPending && !overlay) {
         event.preventDefault();
         enqueueSend("settings");
+        return;
+      }
+      if (!overlay && stageSelectionQuotes(intent)) {
+        event.preventDefault();
         return;
       }
 
@@ -6362,6 +6424,7 @@ const Composer: FC<{
     },
     [
       aui,
+      stageSelectionQuotes,
       canQueueAttachmentPrompt,
       canQueueCurrentPrompt,
       canQueueTextAttachmentsPrompt,
@@ -6464,11 +6527,12 @@ const Composer: FC<{
   const attachments = useMemo(
     () => (
       <>
+        <ComposerQuoteChips threadKey={composerIdentity} />
         <ComposerAttachments oneRowInChat={true} />
         <PendingAudioChip />
       </>
     ),
-    [],
+    [composerIdentity],
   );
   const toolStatus = useMemo(() => <ToolStatusDisplay />, []);
   // Read send/dictate at click time so the controls survive keystrokes without re-running the picker.
@@ -9796,6 +9860,7 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
     <UserMessageAudio align={align} />
   </>
 );
+
 
 const UserMessage: FC = () => {
   const t = useT();
