@@ -120,17 +120,26 @@ async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Pro
   }
 }
 
-/** Without Keep multiple models loaded a pinned model replaced the chat's; turns answered by the chat's model load it back. */
-async function reloadChatModel(turn: CharacterTurn, checkpoint: string, variant: string | null, signal: AbortSignal): Promise<void> {
-  const pinsLocal = turn.cast.some((character) => {
-    const chosen = speakerModelOf(character);
-    return chosen && !chosen.preferred && !isExternalModelId(chosen.model.id);
-  });
-  if (!pinsLocal || !checkpoint || isExternalModelId(checkpoint)) return;
+// Without Keep multiple models loaded a pinned model's load evicts the chat's; any later turn on the chat's model, character or not, loads it back.
+let displaced: { checkpoint: string; variant: string | null } | null = null;
+
+/** Called before every turn that answers on the chat's model; free unless a character's load displaced it. */
+export async function restoreDisplacedChatModel(checkpoint: string, variant: string | null, signal: AbortSignal): Promise<void> {
+  const held = displaced;
+  if (!held) return;
+  if (held.checkpoint !== checkpoint || held.variant !== variant) {
+    displaced = null;
+    return;
+  }
   const serving = await fetchServingModels(signal).catch(() => null);
   signal.throwIfAborted();
-  if (!serving || chatModelLoadedTarget({ modelId: checkpoint, ggufVariant: variant }, serving)) return;
-  await loadSpeakerModel(variant ? { id: checkpoint, variant } : { id: checkpoint }, signal);
+  if (!serving) return;
+  if (
+    chatModelLoadedTarget({ modelId: checkpoint, ggufVariant: variant }, serving) ||
+    (await loadSpeakerModel(variant ? { id: checkpoint, variant } : { id: checkpoint }, signal))
+  ) {
+    if (displaced === held) displaced = null;
+  }
 }
 
 const noticed = new Set<string>();
@@ -146,7 +155,16 @@ function noticeFallback(turn: CharacterTurn, name: string, model: string): void 
 }
 
 export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime, signal: AbortSignal): Promise<SpeakerModelRun> {
-  if (!turn.cast.some((character) => speakerModelOf(character))) return { runtime };
+  const restoreChat = () =>
+    restoreDisplacedChatModel(
+      runtime.params.checkpoint,
+      isExternalModelId(runtime.params.checkpoint) ? null : (runtime.activeGgufVariant ?? null),
+      signal,
+    );
+  if (!turn.cast.some((character) => speakerModelOf(character))) {
+    await restoreChat();
+    return { runtime };
+  }
   const speaker = turn.cast.find((character) => character.id === turn.speaker.speakerId);
   const chosen = speakerModelOf(speaker);
   const own = chosen?.model ?? null;
@@ -172,12 +190,13 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
   let route = routeOn(loadedModels);
   // A card's preferred model is only a hint, never loaded.
   if (route.kind === "load" && own && !chosen?.preferred && (await loadSpeakerModel(own, signal))) {
+    if (chatCheckpoint && !isExternalModelId(chatCheckpoint)) displaced = { checkpoint: chatCheckpoint, variant: chatVariant };
     loadedModels = await readServing();
     route = routeOn(loadedModels);
   }
   const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
   if (route.kind === "chat") {
-    await reloadChatModel(turn, chatCheckpoint, chatVariant, signal);
+    await restoreChat();
     return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   }
   if (route.kind === "external") {
@@ -200,7 +219,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
       };
     }
   }
-  await reloadChatModel(turn, chatCheckpoint, chatVariant, signal);
+  await restoreChat();
   if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };

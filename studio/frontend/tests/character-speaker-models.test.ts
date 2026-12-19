@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.ts";
@@ -25,7 +26,7 @@ let onLoad: (request: Record<string, unknown>) => void = () => {
   throw new Error("not on disk");
 };
 
-const { speakerModelRun } = loadWithStubs<typeof import("../src/features/characters/speaker-model-run.ts")>(
+const { restoreDisplacedChatModel, speakerModelRun } = loadWithStubs<typeof import("../src/features/characters/speaker-model-run.ts")>(
   new URL("../src/features/characters/speaker-model-run.ts", import.meta.url),
   {
     "@/features/chat/api/chat-api": {
@@ -265,29 +266,44 @@ test("both editors pick with the composer's model picker, and an assistant's mod
   assert.match(page, /\{assistant \? null : modelSection\}/);
 });
 
-test("a turn on the chat's model loads it back when a pinned model replaced it", async () => {
+test("a turn on the chat's model loads it back once a pinned model displaced it, pinned cast or not", async () => {
+  const onlyQwen = { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] };
   const onlyGemma = { ...gemmaStatus, serving: [GEMMA], serving_checkpoints: [GEMMA], serving_quants: ["Q8_0"] };
-  serveStatus({}, onlyGemma);
-  loads.length = 0;
-  onLoad = () => serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
   const signal = new AbortController().signal;
   const runtime = chatRuntime();
-  const run = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal);
-  assert.equal(run.runtime, runtime);
-  assert.equal(loads.length, 1);
-  assert.equal(loads[0].model_path, QWEN);
-  assert.equal(loads[0].gguf_variant, "Q4_K_M");
+  // Without Keep multiple models loaded, loading Gemma for Mira evicts the chat's Qwen.
+  const displace = async () => {
+    serveStatus({}, onlyQwen);
+    onLoad = () => serveStatus({ [GEMMA]: onlyGemma }, onlyGemma);
+    await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "mira"), chatRuntime(), signal);
+    onLoad = () => serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+    loads.length = 0;
+  };
 
-  // A fallback turn answers on the chat's model too, so it is loaded back first.
-  serveStatus({}, onlyGemma);
+  await displace();
+  assert.equal((await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal)).runtime, runtime);
+  assert.deepEqual(loads.map((load) => [load.model_path, load.gguf_variant]), [[QWEN, "Q4_K_M"]]);
+  // Restored once: the next turn loads nothing.
   loads.length = 0;
+  await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal);
+  assert.equal(loads.length, 0);
+
+  // A fallback turn answers on the chat's model too.
+  await displace();
   const offConnection = { id: buildExternalModelId("conn-off", "gpt") };
   const fallback = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: offConnection }, "otto"), runtime, signal);
   assert.equal(fallback.meta?.modelFallback, true);
   assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
 
-  // Already serving: nothing loads.
-  loads.length = 0;
-  await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal);
-  assert.equal(loads.length, 0);
+  // Mira's pin cleared after she displaced it: the cast has no pins left, and it is still restored.
+  await displace();
+  await speakerModelRun(turnOf({ mira: null, otto: null }, "otto"), runtime, signal);
+  assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
+
+  // A plain chat turn restores it through the same call.
+  await displace();
+  await restoreDisplacedChatModel(QWEN, "Q4_K_M", signal);
+  assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
+  const adapter = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
+  assert.match(adapter, /speakerServedModel = speaking\.served;\s*\} else if \(!options\.pairId\) \{\s*await restoreDisplacedChatModel\(/);
 });
