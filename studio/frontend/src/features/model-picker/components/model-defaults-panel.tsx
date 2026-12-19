@@ -51,7 +51,6 @@ export function ModelDefaultsPanel({
           <p className="mt-1 truncate font-mono text-ui-12 text-muted-foreground">
             {quant ? `${name} · ${quant}` : name}
           </p>
-          {/* The two sections are long; these skip the scroll between them. */}
           <nav aria-label="Sections" className="mt-3 flex flex-wrap gap-2">
             <Button
               type="button"

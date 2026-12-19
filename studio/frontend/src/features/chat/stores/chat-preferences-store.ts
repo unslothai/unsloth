@@ -78,8 +78,7 @@ export interface ChatPreferencesState {
 }
 
 export const COMPOSER_POSITION_MIDDLE = 50;
-// Above the middle, so a model picker opening down has room under the composer; higher on the
-// web, whose browser toolbar takes height the desktop window does not.
+// Above the middle so a picker opening down fits; higher on the web, where browser chrome takes height.
 export const COMPOSER_POSITION_DEFAULT = isTauri ? 45 : 40;
 export const COMPOSER_POSITION_BOTTOM = 100;
 // Records from the old on/off setting carry only newChatComposerAtBottom.

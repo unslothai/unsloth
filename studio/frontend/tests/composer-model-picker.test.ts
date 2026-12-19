@@ -809,7 +809,6 @@ test("the picker height follows the screen: 420px short landscape, 440px most wi
 test("a resize drag moves only the grabbed edges, inside the window", () => {
   const viewport = { width: 1440, height: 900 };
   const offset = { x: 0, y: 0 };
-  // Opening up, right-aligned to the chip: anchored at its top, so the bottom edge stays put.
   const up = {
     start: { left: 600, top: 352, width: 400, height: 440 },
     offset,
@@ -824,11 +823,9 @@ test("a resize drag moves only the grabbed edges, inside the window", () => {
   assert.deepEqual(drag({ edges: { s: true }, dy: 50 }), { width: 400, height: 490, x: 0, y: 50 });
   assert.deepEqual(drag({ edges: { w: true }, dx: -100 }), { width: 500, height: 440, x: 0, y: 0 });
   assert.deepEqual(drag({ edges: { e: true }, dx: 100 }), { width: 500, height: 440, x: 100, y: 0 });
-  // Window top and the minimum size bound it.
   assert.equal(drag({ edges: { n: true }, dy: -1000 }).height, 792 - PICKER_EDGE);
   assert.equal(drag({ edges: { e: true }, dx: -500 }).width, PICKER_RESIZE_MIN_W);
   assert.equal(drag({ edges: { s: true }, dy: -500 }).height, PICKER_RESIZE_MIN_H);
-  // A second drag starts from the first one's offset.
   assert.deepEqual(
     drag({
       start: { left: 600, top: 352, width: 500, height: 440 },
@@ -839,7 +836,6 @@ test("a resize drag moves only the grabbed edges, inside the window", () => {
     }),
     { width: 520, height: 470, x: 120, y: 30 },
   );
-  // Opening down, left-aligned: the top edge stays put while there is room below.
   const down = {
     ...up,
     start: { left: 100, top: 138, width: 400, height: 440 },

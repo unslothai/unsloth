@@ -4149,7 +4149,6 @@ export function ComposerModelPicker({
   const [dropOffset, setDropOffset] = useState(PICKER_GAP);
   const dropsDown = openSide === "bottom";
   const [size, setSize] = useState(readSize);
-  // Per opening: the next one re-anchors to the trigger at the remembered size.
   const [shift, setShift] = useState({ x: 0, y: 0 });
   const resizing = useRef<{
     edges: PickerEdges;
@@ -4208,7 +4207,7 @@ export function ComposerModelPicker({
     };
     setSize(drag.size);
     setShift({ x: next.x, y: next.y });
-    // Set with the size, not after its ResizeObserver, so the panel never jumps for a frame.
+    // Now, not after the ResizeObserver, or the panel jumps for a frame.
     setAlignOffset(
       pickerAlignOffset(align, drag.trigger, next.width, window.innerWidth),
     );
@@ -6440,7 +6439,7 @@ export function ComposerModelPicker({
         className={cn(
           monoIcons && "picker-mono",
           "unsloth-plus-menu composer-model-picker relative w-(--composer-picker-w) gap-0 overflow-hidden p-2",
-          // The available height is measured from the anchored spot, which a dragged-down panel left.
+          // Radix measures from the anchor, which a dragged panel has left.
           openSide !== "bottom" &&
             shift.y === 0 &&
             "[--picker-floor:var(--radix-popover-content-available-height)]",

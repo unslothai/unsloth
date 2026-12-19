@@ -611,8 +611,7 @@ export const PICKER_RESIZE_MIN_H = 220;
 export type PickerEdges = { n?: boolean; s?: boolean; e?: boolean; w?: boolean };
 type Box = { left: number; top: number; width: number; height: number };
 
-/** Moves the grabbed edges with the pointer, inside the window. Radix re-anchors the panel to the
- * trigger at every size, so the returned offset is what holds the other edges still. */
+/** Radix re-anchors the panel at every size; the returned offset holds the ungrabbed edges still. */
 export function pickerResize({
   edges,
   start,
@@ -625,7 +624,7 @@ export function pickerResize({
   viewport,
 }: {
   edges: PickerEdges;
-  /** The panel's rect at pointer down, offset included. */
+  /** Offset included. */
   start: Box;
   offset: { x: number; y: number };
   dx: number;
@@ -664,7 +663,7 @@ export function pickerResize({
       : trigger.bottom + pickerDropOffset(trigger.bottom, h, vh);
   const width = right - left;
   const height = bottom - top;
-  // Whatever the anchor model misses (the measured start against it) carries over unchanged.
+  // Any gap between the anchor model and the measured start carries over.
   const slipX = start.left - offset.x - anchorLeft(start.width);
   const slipY = start.top - offset.y - anchorTop(start.height);
   return {
