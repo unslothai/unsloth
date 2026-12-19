@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import type { TranslationKey } from "@/i18n";
 import type { IconSvgElement } from "@hugeicons/react";
 import type { ComponentType } from "react";
@@ -27,6 +28,7 @@ export type SurfaceView = {
   /** What the launcher opens for the chat on screen, or null while there is nothing to show. */
   useTarget: () => SurfaceTarget | null;
   component: ComponentType<{ entry: SurfaceEntry; active: boolean }>;
+  shortcut?: ShortcutId;
 };
 
 export const SURFACE_ORDER: readonly SurfaceId[] = [
@@ -54,3 +56,8 @@ export function surfaceOpenKey(target: SurfaceTarget): string {
     ? `surface:research:${target.runId}`
     : `surface:${target.surface}`;
 }
+
+/** Work running in the chat's views, so the closed panel's toggle can say so. Set by the chat feature. */
+export const usePanelRunning = create<{ running: boolean }>(() => ({
+  running: false,
+}));

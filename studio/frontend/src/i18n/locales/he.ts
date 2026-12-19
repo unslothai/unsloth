@@ -232,6 +232,8 @@ export const he = {
       files: "קבצים",
       filesDescription: "קבצים מצורפים וקבצים שנוצרו בצ'אט הזה",
       filesEmpty: "עדיין אין קבצים בצ'אט הזה",
+      filesChat: "הצ'אט הזה",
+      filesProject: "תיקיית הפרויקט",
       research: "מחקר",
       researchDescription: "התקדמות ומקורות של המחקר המעמיק בצ'אט הזה",
       researchEmpty: "עדיין אין מחקר מעמיק בצ'אט הזה",
@@ -244,7 +246,7 @@ export const he = {
       tasksHide: "הסתרת השלבים",
       side: "צ'אט צדדי",
       sideDescription: "שאלו על הצ'אט הזה בלי להוסיף לו",
-      sideEmpty: "טענו מודל מקומי כדי להתחיל צ'אט צדדי",
+      sideEmpty: "טענו מודל או בחרו מודל מחובר כדי להתחיל צ'אט צדדי",
       sideNote: "קורא את הצ'אט עד כה; התשובות נשארות מחוצה לו",
       sideThinking: "חושב…",
       sideBringBack: "החזרה לצ'אט",
@@ -1960,6 +1962,22 @@ export const he = {
         toggleBrowserFullView: {
           label: "החלפת תצוגה מלאה של הדפדפן",
           description: "הצג את הדפדפן על פני כל החלון, כשהצ'אט צף מעליו",
+        },
+        openSidePanelPlan: {
+          label: "פתיחת התוכנית בחלונית הצד",
+          description: "הצגת רשימת המשימות של הצ'אט בחלונית הצד",
+        },
+        openSidePanelActivity: {
+          label: "פתיחת הפעילות בחלונית הצד",
+          description: "הצגת מה שהעוזר הריץ בצ'אט הזה",
+        },
+        openSidePanelFiles: {
+          label: "פתיחת הקבצים בחלונית הצד",
+          description: "הצגת הקבצים של הצ'אט הזה בחלונית הצד",
+        },
+        openSidePanelSideChat: {
+          label: "פתיחת הצ'אט הצדדי",
+          description: "לשאול על הצ'אט הזה בלי להוסיף לו",
         },
         toggleEditorPreview: {
           label: "הצגה או הסתרה של תצוגה מקדימה של העורך",

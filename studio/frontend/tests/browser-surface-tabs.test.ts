@@ -53,15 +53,24 @@ test("picking a view on a new tab turns that tab into it, or closes it when the 
   assert.deepEqual(shown(), ["files", "web", "research:r9"]);
 });
 
-test("a reload keeps a Files tab but not a research run's, which only its chat can load", () => {
+test("a reload keeps Studio view tabs, a research tab with its run id; unknown views are dropped", () => {
   const base = { title: "", favicon: null, documentType: null, displayUrl: null, loading: false, reloadKey: 0, zoom: 1, nativeHistory: null, nativeError: null, customTitle: null, muted: false, pinnedId: null, chat: "single:a" };
+  const tab = (id: string, entry: Record<string, unknown>, openKey: string) => ({ ...base, id, history: [entry], index: 0, openKey });
   const tabs = [
-    { ...base, id: "files", history: [{ kind: "surface" as const, surface: "files" as const }], index: 0, openKey: "surface:files" },
-    { ...base, id: "research", history: [{ kind: "surface" as const, surface: "research" as const, runId: "r1" }], index: 0, openKey: "surface:research:r1" },
+    tab("files", { kind: "surface", surface: "files" }, "surface:files"),
+    tab("plan", { kind: "surface", surface: "plan" }, "surface:plan"),
+    tab("side", { kind: "surface", surface: "side" }, "surface:side"),
+    tab("research", { kind: "surface", surface: "research", runId: "r1" }, "surface:research:r1"),
+    tab("bogus", { kind: "surface", surface: "terminal" }, "surface:terminal"),
+    tab("no-run", { kind: "surface", surface: "research" }, "surface:research:undefined"),
   ];
-  const raw = serializeTabSession({ tabs, chat: "single:a", chats: {}, open: true, activeTabId: "files", fullView: false, floating: false });
+  // biome-ignore lint/suspicious/noExplicitAny: saved data is untrusted by design
+  const raw = serializeTabSession({ tabs: tabs as any, chat: "single:a", chats: {}, open: true, activeTabId: "files", fullView: false, floating: false });
   const restored = parseTabSession(raw);
-  assert.deepEqual(restored.tabs.map((tab) => [tab.id, tab.openKey, tab.history]), [["files", "surface:files", [{ kind: "surface", surface: "files" }]]]);
+  assert.deepEqual(
+    restored.tabs.map((restoredTab) => [restoredTab.id, restoredTab.openKey]),
+    [["files", "surface:files"], ["plan", "surface:plan"], ["side", "surface:side"], ["research", "surface:research:r1"]],
+  );
 });
 
 test("Studio views hide the address bar and bookmarks, which are for pages", () => {

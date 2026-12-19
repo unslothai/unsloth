@@ -231,6 +231,8 @@ export const hi = {
       files: "फ़ाइलें",
       filesDescription: "इस चैट में अटैचमेंट और बनाई गई फ़ाइलें",
       filesEmpty: "इस चैट में अभी कोई फ़ाइल नहीं है",
+      filesChat: "यह चैट",
+      filesProject: "प्रोजेक्ट फ़ोल्डर",
       research: "रिसर्च",
       researchDescription: "इस चैट की डीप रिसर्च की प्रगति और स्रोत",
       researchEmpty: "इस चैट में अभी कोई डीप रिसर्च नहीं है",
@@ -243,7 +245,7 @@ export const hi = {
       tasksHide: "चरण छिपाएँ",
       side: "साइड चैट",
       sideDescription: "इस चैट में कुछ जोड़े बिना इसके बारे में पूछें",
-      sideEmpty: "साइड चैट शुरू करने के लिए कोई लोकल मॉडल लोड करें",
+      sideEmpty: "साइड चैट शुरू करने के लिए कोई मॉडल लोड करें या कनेक्टेड मॉडल चुनें",
       sideNote: "अब तक की चैट पढ़ता है; जवाब उसमें नहीं जुड़ते",
       sideThinking: "सोच रहा है…",
       sideBringBack: "चैट में लाएँ",
@@ -1921,6 +1923,22 @@ export const hi = {
         toggleBrowserFullView: {
           label: "ब्राउज़र पूर्ण दृश्य टॉगल करें",
           description: "ब्राउज़र को पूरी विंडो में दिखाएँ, चैट उसके ऊपर तैरती रहे",
+        },
+        openSidePanelPlan: {
+          label: "साइड पैनल में योजना खोलें",
+          description: "चैट की कार्य सूची साइड पैनल में दिखाएँ",
+        },
+        openSidePanelActivity: {
+          label: "साइड पैनल में गतिविधि खोलें",
+          description: "दिखाएँ कि असिस्टेंट ने इस चैट में क्या चलाया",
+        },
+        openSidePanelFiles: {
+          label: "साइड पैनल में फ़ाइलें खोलें",
+          description: "इस चैट की फ़ाइलें साइड पैनल में दिखाएँ",
+        },
+        openSidePanelSideChat: {
+          label: "साइड चैट खोलें",
+          description: "इस चैट में कुछ जोड़े बिना इसके बारे में पूछें",
         },
         toggleEditorPreview: {
           label: "एडिटर पूर्वावलोकन टॉगल करें",

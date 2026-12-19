@@ -74,6 +74,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -934,14 +936,18 @@ function ChatFilesContents({
 }
 
 /** The chat's files as a side panel tab; files open in tabs beside it. */
-export function ChatFilesPanel() {
+const ProjectFilesPanel = lazy(() =>
+  import("./project-files-panel").then((module) => ({ default: module.ProjectFilesPanel })),
+);
+
+function ChatFilesList() {
   const t = useT();
   const files = useChatFiles((state) => state.files);
   const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
   const search = useRef<HTMLInputElement>(null);
   if (files.length === 0) {
     return (
-      <div role="status" className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
+      <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
         {t("browser.surfaces.filesEmpty")}
       </div>
     );
@@ -959,8 +965,61 @@ export function ChatFilesPanel() {
   );
 }
 
+/** The Files tab; a project chat can switch to its project's folder, kept apart from the chat's own files. */
+export function ChatFilesPanel() {
+  const t = useT();
+  const projectId = useChatProjectScope();
+  const [source, setSource] = useState<"chat" | "project">("chat");
+  if (!projectId) return <ChatFilesList />;
+  return (
+    <div className="flex size-full min-h-0 flex-col">
+      <div className="flex shrink-0 px-3 pt-3">
+        <div className="flex items-center gap-0.5 rounded-full bg-muted p-0.5">
+          {(["chat", "project"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={source === value}
+              data-active={source === value}
+              onClick={() => setSource(value)}
+              className="flex h-7 items-center rounded-full px-3 text-ui-13 font-medium transition-colors data-[active=false]:text-muted-foreground data-[active=false]:hover:text-foreground data-[active=true]:bg-background data-[active=true]:text-foreground data-[active=true]:shadow-sm"
+            >
+              {t(value === "chat" ? "browser.surfaces.filesChat" : "browser.surfaces.filesProject")}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {source === "chat" ? (
+          <ChatFilesList />
+        ) : (
+          <Suspense fallback={null}>
+            <div className="p-3">
+              <ProjectFilesPanel projectId={projectId} />
+            </div>
+          </Suspense>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Published from inside the chat's runtime, so the header's panel menu, outside it, sees it too.
+const useFilesProject = create<{ projectId: string | null }>(() => ({ projectId: null }));
+
+export function FilesProjectBridge() {
+  const projectId = useChatProjectScope();
+  useEffect(() => {
+    useFilesProject.setState({ projectId });
+    return () => useFilesProject.setState({ projectId: null });
+  }, [projectId]);
+  return null;
+}
+
+/** A project chat always has its project's folder to show. */
 export function useChatHasFiles(): boolean {
-  return useChatFiles((state) => state.files.length > 0);
+  const projectId = useFilesProject((state) => state.projectId);
+  return useChatFiles((state) => state.files.length > 0) || projectId !== null;
 }
 
 export function ChatFilesMenu() {

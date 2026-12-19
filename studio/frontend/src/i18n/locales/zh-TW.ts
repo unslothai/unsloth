@@ -235,6 +235,8 @@ export const zhTW = {
       files: "檔案",
       filesDescription: "此對話中的附件和產生的檔案",
       filesEmpty: "此對話中還沒有檔案",
+      filesChat: "此對話",
+      filesProject: "專案資料夾",
       research: "研究",
       researchDescription: "此對話深度研究的進度和來源",
       researchEmpty: "此對話中還沒有深度研究",
@@ -247,7 +249,7 @@ export const zhTW = {
       tasksHide: "隱藏步驟",
       side: "旁聊",
       sideDescription: "詢問此對話而不加入其中",
-      sideEmpty: "載入本機模型以開始旁聊",
+      sideEmpty: "載入模型或選擇已連線的模型以開始旁聊",
       sideNote: "讀取到目前為止的對話；回答不會加入對話",
       sideThinking: "思考中…",
       sideBringBack: "帶回對話",
@@ -1965,6 +1967,22 @@ export const zhTW = {
         toggleBrowserFullView: {
           label: "切換瀏覽器全畫面檢視",
           description: "讓瀏覽器佔滿整個視窗，聊天則浮動於其上",
+        },
+        openSidePanelPlan: {
+          label: "在側邊面板中開啟計畫",
+          description: "在側邊面板中顯示對話的任務清單",
+        },
+        openSidePanelActivity: {
+          label: "在側邊面板中開啟活動",
+          description: "顯示助理在此對話中執行的內容",
+        },
+        openSidePanelFiles: {
+          label: "在側邊面板中開啟檔案",
+          description: "在側邊面板中顯示此對話的檔案",
+        },
+        openSidePanelSideChat: {
+          label: "開啟旁聊",
+          description: "詢問此對話而不加入其中",
         },
         toggleEditorPreview: {
           label: "切換編輯器預覽",

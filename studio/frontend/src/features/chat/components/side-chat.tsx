@@ -2,10 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
-import { useBrowserStore } from "@/features/browser";
+import { chatKeyOfThread, useBrowserStore } from "@/features/browser";
+import { onChatAdopted } from "@/features/browser/store";
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import { servedCheckpoint } from "@/features/hub/lib/model-identity";
 import { useT } from "@/i18n";
+import { accountDatabaseName } from "@/lib/account-transition";
 import { useAui } from "@assistant-ui/react";
 import {
   ArrowUp02Icon,
@@ -21,25 +23,72 @@ import { useChatArtifactsStore } from "../artifacts/store";
 import { isExternalModelId } from "../external-providers";
 import {
   type SideTurn,
+  parseSideChats,
+  serializeSideChats,
+  sideChatBody,
   sideChatHistory,
   sideChatMessages,
+  visibleAnswer,
 } from "../lib/side-chat";
+import { getProviderCapabilities } from "../provider-capabilities";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import type { OpenAIChatCompletionsRequest } from "../types/api";
+import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
+import {
+  buildExternalRoutingFields,
+  resolveExternalRouting,
+} from "../utils/chat-title";
 import {
   localCompactionFields,
   localSamplingFields,
 } from "../utils/local-request-fields";
+import { extractDeltaText } from "../utils/parse-assistant-content";
 
 type MessageLike = { role: string; content: readonly unknown[] };
 
-// Per chat key (browser store `chat`), so a side chat stays with the chat it was asked in. Not saved.
+const SIDE_CHATS_KEY = accountDatabaseName("unsloth_side_chats");
+
+function sideChatStorage(): Storage | null {
+  try {
+    return globalThis.sessionStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Per chat key (browser store `chat`); kept for the window's session, like the panel's tabs.
 const useSideChatStore = create<{
   turns: Record<string, SideTurn[]>;
   running: Record<string, boolean>;
 }>(() => ({
-  turns: {},
+  turns: parseSideChats(sideChatStorage()?.getItem(SIDE_CHATS_KEY) ?? null),
   running: {},
 }));
+
+useSideChatStore.subscribe((state, previous) => {
+  if (state.turns === previous.turns) return;
+  try {
+    sideChatStorage()?.setItem(SIDE_CHATS_KEY, serializeSideChats(state.turns));
+  } catch {
+    // A full or blocked storage only loses the side chats on reload.
+  }
+});
+
+function moveSideChat(from: string, to: string | null): void {
+  useSideChatStore.setState((state) => {
+    if (!(from in state.turns)) return state;
+    const { [from]: moved, ...turns } = state.turns;
+    return {
+      turns: to && moved && !(to in turns) ? { ...turns, [to]: moved } : turns,
+    };
+  });
+}
+
+onChatAdopted((from, to) => moveSideChat(from, to));
+onChatThreadsDeleted((threadIds) => {
+  for (const threadId of threadIds)
+    moveSideChat(chatKeyOfThread(threadId), null);
+});
 const controllers = new Map<string, AbortController>();
 let mainThreadMessages: () => readonly MessageLike[] = () => [];
 
@@ -60,14 +109,54 @@ export function useSideChatRunning(chat: string): boolean {
   return useSideChatStore((state) => state.running[chat] === true);
 }
 
-/** A local model is resident: the side chat runs on it, not on a provider. */
-export function useSideChatAvailable(): boolean {
-  return useChatRuntimeStore(
-    (state) =>
-      Boolean(state.params.checkpoint) &&
-      !isExternalModelId(state.params.checkpoint) &&
-      state.residentCheckpoint !== null,
+async function sideChatRequest(
+  messages: ReturnType<typeof sideChatMessages>,
+): Promise<OpenAIChatCompletionsRequest | null> {
+  const state = useChatRuntimeStore.getState();
+  const checkpoint = state.params.checkpoint;
+  const routing = resolveExternalRouting(checkpoint);
+  if (routing.kind === "unavailable") return null;
+  if (routing.kind === "local") {
+    return sideChatBody(messages, {
+      local: true,
+      model: servedCheckpoint(
+        state.loadedModels,
+        checkpoint,
+        state.activeGgufVariant,
+      ),
+      fields: {
+        ...localSamplingFields(state.params),
+        // No thread_id: a side question must not touch the main chat's compaction state.
+        ...localCompactionFields(state, true),
+      },
+    });
+  }
+  const caps = getProviderCapabilities(
+    routing.provider.providerType,
+    routing.provider.apiType,
+    routing.modelId,
+    routing.provider.baseUrl,
   );
+  return sideChatBody(messages, {
+    local: false,
+    model: checkpoint,
+    fields: {
+      // Forwarded verbatim, so only what the provider accepts.
+      ...(caps?.temperature !== false
+        ? { temperature: state.params.temperature }
+        : {}),
+      ...(await buildExternalRoutingFields(routing)),
+    },
+  });
+}
+
+export function useSideChatAvailable(): boolean {
+  const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
+  const resident = useChatRuntimeStore((state) => state.residentCheckpoint);
+  if (!checkpoint) return false;
+  if (isExternalModelId(checkpoint))
+    return resolveExternalRouting(checkpoint).kind === "external";
+  return resident !== null;
 }
 
 function patchTurn(chat: string, id: string, patch: Partial<SideTurn>) {
@@ -98,38 +187,22 @@ async function ask(
   }));
   const controller = new AbortController();
   controllers.set(chat, controller);
-  const state = useChatRuntimeStore.getState();
   let answer = "";
   try {
-    const stream = streamChatCompletions(
-      {
-        model: servedCheckpoint(
-          state.loadedModels,
-          state.params.checkpoint,
-          state.activeGgufVariant,
-        ),
-        messages: sideChatMessages(
-          sideChatHistory(mainThreadMessages()),
-          earlier,
-          question,
-        ),
-        stream: true,
-        ...localSamplingFields(state.params),
-        enable_thinking: false,
-        // Never tools: --enable-tools overrides enable_tools, so withdraw the catalog too.
-        enable_tools: false,
-        tool_choice: "none",
-        enabled_tools: [],
-        // No thread_id: a side question must not touch the main chat's compaction state.
-        ...localCompactionFields(state, true),
-      },
-      controller.signal,
+    const body = await sideChatRequest(
+      sideChatMessages(
+        sideChatHistory(mainThreadMessages()),
+        earlier,
+        question,
+      ),
     );
+    if (!body) throw new Error(failure);
+    const stream = streamChatCompletions(body, controller.signal);
     for await (const chunk of stream) {
-      const delta = chunk.choices?.[0]?.delta?.content;
-      if (typeof delta === "string" && delta) {
+      const delta = extractDeltaText(chunk.choices?.[0]?.delta?.content).text;
+      if (delta) {
         answer += delta;
-        patchTurn(chat, turn.id, { answer });
+        patchTurn(chat, turn.id, { answer: visibleAnswer(answer) });
       }
     }
   } catch (error) {

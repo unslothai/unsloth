@@ -80,3 +80,96 @@ export function sideChatMessages(
   }
   return [{ role: "system", content: SIDE_CHAT_SYSTEM }, ...turnsList];
 }
+
+type Target = {
+  local: boolean;
+  model: string;
+  fields: Record<string, unknown>;
+};
+
+/** Tools stay off either way; a provider is sent no tool_choice, which some reject without tools. */
+export function sideChatBody(messages: ChatMessage[], target: Target) {
+  return {
+    model: target.model,
+    messages,
+    stream: true as const,
+    ...target.fields,
+    // --enable-tools overrides enable_tools, so a local request withdraws the catalog too.
+    enable_tools: false,
+    ...(target.local
+      ? {
+          enable_thinking: false,
+          tool_choice: "none" as const,
+          enabled_tools: [],
+        }
+      : {}),
+  };
+}
+
+/** A provider's reasoning can arrive inline; only the answer is shown and brought back. */
+export function visibleAnswer(text: string): string {
+  return text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, "").trimStart();
+}
+
+export const MAX_SAVED_SIDE_CHATS = 20;
+export const MAX_SAVED_SIDE_TURNS = 30;
+const MAX_SAVED_TEXT = 20_000;
+
+const savedText = (value: unknown) =>
+  typeof value === "string" ? value.slice(0, MAX_SAVED_TEXT) : null;
+
+/** The newest chats' newest turns, as text; a turn still streaming is saved as far as it got. */
+export function serializeSideChats(
+  turns: Readonly<Record<string, readonly SideTurn[]>>,
+): string {
+  const kept = Object.entries(turns)
+    .filter(([, list]) => list.length > 0)
+    .slice(-MAX_SAVED_SIDE_CHATS)
+    .map(([chat, list]) => [
+      chat,
+      list.slice(-MAX_SAVED_SIDE_TURNS).map((turn) => ({
+        id: turn.id,
+        question: turn.question.slice(0, MAX_SAVED_TEXT),
+        answer: turn.answer.slice(0, MAX_SAVED_TEXT),
+        ...(turn.error ? { error: turn.error.slice(0, 500) } : {}),
+      })),
+    ]);
+  return JSON.stringify(Object.fromEntries(kept));
+}
+
+export function parseSideChats(raw: string | null): Record<string, SideTurn[]> {
+  if (!raw) return {};
+  try {
+    const saved = JSON.parse(raw) as unknown;
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+    const chats: Record<string, SideTurn[]> = {};
+    for (const [chat, list] of Object.entries(saved).slice(
+      -MAX_SAVED_SIDE_CHATS,
+    )) {
+      if (!Array.isArray(list)) continue;
+      const turns = list
+        .slice(-MAX_SAVED_SIDE_TURNS)
+        .flatMap((item): SideTurn[] => {
+          const { id, question, answer, error } = (item ?? {}) as Record<
+            string,
+            unknown
+          >;
+          const text = savedText(question);
+          if (typeof id !== "string" || !text) return [];
+          const failure = savedText(error);
+          return [
+            {
+              id,
+              question: text,
+              answer: savedText(answer) ?? "",
+              ...(failure ? { error: failure } : {}),
+            },
+          ];
+        });
+      if (turns.length > 0) chats[chat] = turns;
+    }
+    return chats;
+  } catch {
+    return {};
+  }
+}

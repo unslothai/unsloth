@@ -18,6 +18,8 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { toggleEditorPreviewTab } from "./editor-preview-tab";
 import { EnterFullViewIcon } from "./icons";
+import { SurfaceMenuItems } from "./surface-tab";
+import { usePanelRunning } from "./surfaces";
 import { useBrowserStore } from "./store";
 
 // Long enough that passing over the button, or crossing the gap to the menu, doesn't toggle it.
@@ -113,6 +115,7 @@ export function BrowserToggleButton({
     timer.current = null;
     setMenuOpen(false);
   }, [open]);
+  const running = usePanelRunning((state) => state.running);
   if (hideWhenOpen && open) return null;
   const label = t("browser.newTab");
   const onMouse = (handler: () => void) => (event: { pointerType: string }) => {
@@ -134,9 +137,15 @@ export function BrowserToggleButton({
             openTab();
           }}
           onClick={() => openTab()}
-          className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white"
+          className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white"
         >
           <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*0.95)]" />
+          {running ? (
+            <span
+              data-panel-running=""
+              className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background"
+            />
+          ) : null}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -156,6 +165,7 @@ export function BrowserToggleButton({
           {label}
           {newTabShortcut ? <DropdownMenuShortcut className="text-ui-11">{newTabShortcut}</DropdownMenuShortcut> : null}
         </DropdownMenuItem>
+        <SurfaceMenuItems />
         {layoutControls ? (
           <>
             <DropdownMenuItem onSelect={() => openTab("fullView")}>

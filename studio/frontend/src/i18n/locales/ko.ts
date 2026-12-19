@@ -231,6 +231,8 @@ export const ko = {
       files: "파일",
       filesDescription: "이 채팅의 첨부 파일과 생성된 파일",
       filesEmpty: "이 채팅에 아직 파일이 없습니다",
+      filesChat: "이 채팅",
+      filesProject: "프로젝트 폴더",
       research: "리서치",
       researchDescription: "이 채팅의 딥 리서치 진행 상황과 출처",
       researchEmpty: "이 채팅에 아직 딥 리서치가 없습니다",
@@ -243,7 +245,7 @@ export const ko = {
       tasksHide: "단계 숨기기",
       side: "사이드 채팅",
       sideDescription: "이 채팅에 추가하지 않고 질문하기",
-      sideEmpty: "사이드 채팅을 시작하려면 로컬 모델을 불러오세요",
+      sideEmpty: "사이드 채팅을 시작하려면 모델을 불러오거나 연결된 모델을 선택하세요",
       sideNote: "지금까지의 채팅을 읽으며, 답변은 채팅에 추가되지 않습니다",
       sideThinking: "생각 중…",
       sideBringBack: "채팅으로 가져오기",
@@ -1906,6 +1908,22 @@ export const ko = {
         toggleBrowserFullView: {
           label: "브라우저 전체 보기 전환",
           description: "브라우저를 창 전체에 표시하고 채팅을 그 위에 띄웁니다",
+        },
+        openSidePanelPlan: {
+          label: "사이드 패널에서 계획 열기",
+          description: "채팅의 작업 목록을 사이드 패널에 표시",
+        },
+        openSidePanelActivity: {
+          label: "사이드 패널에서 활동 열기",
+          description: "이 채팅에서 어시스턴트가 실행한 작업 표시",
+        },
+        openSidePanelFiles: {
+          label: "사이드 패널에서 파일 열기",
+          description: "이 채팅의 파일을 사이드 패널에 표시",
+        },
+        openSidePanelSideChat: {
+          label: "사이드 채팅 열기",
+          description: "이 채팅에 추가하지 않고 질문하기",
         },
         toggleEditorPreview: {
           label: "편집기 미리보기 전환",

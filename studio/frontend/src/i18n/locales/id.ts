@@ -239,6 +239,8 @@ export const id = {
       files: "File",
       filesDescription: "Lampiran dan file yang dibuat di chat ini",
       filesEmpty: "Belum ada file di chat ini",
+      filesChat: "Chat ini",
+      filesProject: "Folder proyek",
       research: "Riset",
       researchDescription: "Progres dan sumber riset mendalam di chat ini",
       researchEmpty: "Belum ada riset mendalam di chat ini",
@@ -251,7 +253,7 @@ export const id = {
       tasksHide: "Sembunyikan langkah",
       side: "Chat samping",
       sideDescription: "Tanyakan tentang chat ini tanpa menambahkannya",
-      sideEmpty: "Muat model lokal untuk memulai chat samping",
+      sideEmpty: "Muat model atau pilih model yang terhubung untuk memulai chat samping",
       sideNote: "Membaca chat sejauh ini; jawaban tidak masuk ke dalamnya",
       sideThinking: "Berpikir…",
       sideBringBack: "Bawa ke chat",
@@ -2050,6 +2052,22 @@ export const id = {
           label: "Alihkan tampilan penuh browser",
           description:
             "Tampilkan browser di seluruh jendela, dengan chat mengambang di atasnya",
+        },
+        openSidePanelPlan: {
+          label: "Buka Rencana di panel samping",
+          description: "Tampilkan daftar tugas chat di panel samping",
+        },
+        openSidePanelActivity: {
+          label: "Buka Aktivitas di panel samping",
+          description: "Tampilkan yang dijalankan asisten di chat ini",
+        },
+        openSidePanelFiles: {
+          label: "Buka File di panel samping",
+          description: "Tampilkan file chat ini di panel samping",
+        },
+        openSidePanelSideChat: {
+          label: "Buka chat samping",
+          description: "Tanyakan tentang chat ini tanpa menambahkannya",
         },
         toggleEditorPreview: {
           label: "Alihkan pratinjau editor",

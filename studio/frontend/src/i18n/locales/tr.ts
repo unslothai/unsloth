@@ -239,6 +239,8 @@ export const tr = {
       files: "Dosyalar",
       filesDescription: "Bu sohbetteki ekler ve oluşturulan dosyalar",
       filesEmpty: "Bu sohbette henüz dosya yok",
+      filesChat: "Bu sohbet",
+      filesProject: "Proje klasörü",
       research: "Araştırma",
       researchDescription: "Bu sohbetin derin araştırmasının ilerlemesi ve kaynakları",
       researchEmpty: "Bu sohbette henüz derin araştırma yok",
@@ -251,7 +253,7 @@ export const tr = {
       tasksHide: "Adımları gizle",
       side: "Yan sohbet",
       sideDescription: "Bu sohbete bir şey eklemeden onunla ilgili soru sorun",
-      sideEmpty: "Yan sohbet başlatmak için yerel bir model yükleyin",
+      sideEmpty: "Yan sohbet başlatmak için bir model yükleyin veya bağlı bir model seçin",
       sideNote: "Şimdiye kadarki sohbeti okur; yanıtlar sohbete eklenmez",
       sideThinking: "Düşünüyor…",
       sideBringBack: "Sohbete aktar",
@@ -2048,6 +2050,22 @@ export const tr = {
           label: "Tarayıcı tam görünümünü aç/kapat",
           description:
             "Tarayıcıyı tüm pencere boyunca gösterin, sohbet üzerinde yüzer",
+        },
+        openSidePanelPlan: {
+          label: "Planı yan panelde aç",
+          description: "Sohbetin görev listesini yan panelde göster",
+        },
+        openSidePanelActivity: {
+          label: "Etkinliği yan panelde aç",
+          description: "Asistanın bu sohbette çalıştırdıklarını göster",
+        },
+        openSidePanelFiles: {
+          label: "Dosyaları yan panelde aç",
+          description: "Bu sohbetin dosyalarını yan panelde göster",
+        },
+        openSidePanelSideChat: {
+          label: "Yan sohbeti aç",
+          description: "Bu sohbete bir şey eklemeden onunla ilgili soru sor",
         },
         toggleEditorPreview: {
           label: "Düzenleyici önizlemesini aç/kapat",

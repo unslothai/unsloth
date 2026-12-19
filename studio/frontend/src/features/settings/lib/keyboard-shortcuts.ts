@@ -41,6 +41,10 @@ export type ShortcutId =
   | "newBrowserTab"
   | "toggleBrowserFullView"
   | "toggleEditorPreview"
+  | "openSidePanelPlan"
+  | "openSidePanelActivity"
+  | "openSidePanelFiles"
+  | "openSidePanelSideChat"
   | "toggleApiMonitor"
   | "toggleSidebar"
   | "openMcpServers"
@@ -186,6 +190,11 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("newBrowserTab", "Mod+Shift+KeyB"),
   def("toggleBrowserFullView", "Mod+Shift+KeyF"),
   def("toggleEditorPreview", "Mod+Shift+KeyE"),
+  // macOS only: off macOS Ctrl+Alt is AltGr, which types characters on many layouts.
+  def("openSidePanelPlan", "Ctrl+Alt+KeyP", { nonMacDefaultBinding: null }),
+  def("openSidePanelActivity", "Ctrl+Alt+KeyA", { nonMacDefaultBinding: null }),
+  def("openSidePanelFiles", "Ctrl+Alt+KeyF", { nonMacDefaultBinding: null }),
+  def("openSidePanelSideChat", "Ctrl+Alt+KeyS", { nonMacDefaultBinding: null }),
   // ⌥⌘U is view source on macOS; off macOS U is taken by the two unread actions, so M for monitor.
   def("toggleApiMonitor", "Ctrl+Shift+KeyU", {
     nonMacDefaultBinding: "Mod+Alt+Shift+KeyM",
@@ -306,7 +315,15 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ...RECENT_SLOT_DEFS.map((d) => d.id),
     ...WORKSPACE_IDS,
   ]),
-  group("browsers", ["newBrowserTab", "toggleBrowserFullView", "toggleEditorPreview"]),
+  group("browsers", [
+    "newBrowserTab",
+    "toggleBrowserFullView",
+    "toggleEditorPreview",
+    "openSidePanelPlan",
+    "openSidePanelActivity",
+    "openSidePanelFiles",
+    "openSidePanelSideChat",
+  ]),
   group("other", [
     "logOut",
     "toggleApiMonitor",

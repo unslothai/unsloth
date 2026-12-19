@@ -239,6 +239,8 @@ export const vi = {
       files: "Tệp",
       filesDescription: "Tệp đính kèm và tệp được tạo trong cuộc trò chuyện này",
       filesEmpty: "Chưa có tệp nào trong cuộc trò chuyện này",
+      filesChat: "Cuộc trò chuyện này",
+      filesProject: "Thư mục dự án",
       research: "Nghiên cứu",
       researchDescription: "Tiến độ và nguồn của nghiên cứu chuyên sâu trong cuộc trò chuyện này",
       researchEmpty: "Chưa có nghiên cứu chuyên sâu nào trong cuộc trò chuyện này",
@@ -251,7 +253,7 @@ export const vi = {
       tasksHide: "Ẩn các bước",
       side: "Trò chuyện phụ",
       sideDescription: "Hỏi về cuộc trò chuyện này mà không thêm gì vào",
-      sideEmpty: "Tải một mô hình cục bộ để bắt đầu trò chuyện phụ",
+      sideEmpty: "Tải một mô hình hoặc chọn mô hình đã kết nối để bắt đầu trò chuyện phụ",
       sideNote: "Đọc cuộc trò chuyện đến hiện tại; câu trả lời không được thêm vào",
       sideThinking: "Đang suy nghĩ…",
       sideBringBack: "Đưa vào trò chuyện",
@@ -2052,6 +2054,22 @@ export const vi = {
           label: "Bật/tắt chế độ xem toàn bộ trình duyệt",
           description:
             "Hiển thị trình duyệt trên toàn bộ cửa sổ, với cuộc trò chuyện nổi phía trên",
+        },
+        openSidePanelPlan: {
+          label: "Mở kế hoạch trong bảng bên",
+          description: "Hiện danh sách việc của cuộc trò chuyện trong bảng bên",
+        },
+        openSidePanelActivity: {
+          label: "Mở hoạt động trong bảng bên",
+          description: "Hiện những gì trợ lý đã chạy trong cuộc trò chuyện này",
+        },
+        openSidePanelFiles: {
+          label: "Mở tệp trong bảng bên",
+          description: "Hiện tệp của cuộc trò chuyện này trong bảng bên",
+        },
+        openSidePanelSideChat: {
+          label: "Mở trò chuyện phụ",
+          description: "Hỏi về cuộc trò chuyện này mà không thêm gì vào",
         },
         toggleEditorPreview: {
           label: "Bật/tắt xem trước trình chỉnh sửa",

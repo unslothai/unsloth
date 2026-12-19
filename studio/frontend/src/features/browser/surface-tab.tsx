@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+} from "@/components/ui/dropdown-menu";
+import { useShortcutLabel } from "@/features/settings/hooks/use-shortcut";
+import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { useT } from "@/i18n";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
@@ -22,6 +28,13 @@ export function SurfaceTabView({
   if (!view) return null;
   const { component: Body } = view;
   return <Body entry={entry} active={active} />;
+}
+
+function ShortcutHint({ id }: { id: ShortcutId }) {
+  const label = useShortcutLabel(id);
+  return label ? (
+    <span className="shrink-0 text-ui-12 text-muted-foreground">{label}</span>
+  ) : null;
 }
 
 function SurfaceCard({ view, tabId }: { view: SurfaceView; tabId: string }) {
@@ -54,6 +67,7 @@ function SurfaceCard({ view, tabId }: { view: SurfaceView; tabId: string }) {
           {t(target ? view.description : view.empty)}
         </span>
       </span>
+      {target && view.shortcut ? <ShortcutHint id={view.shortcut} /> : null}
       {target ? (
         <HugeiconsIcon
           icon={ChevronRightStandardIcon}
@@ -87,5 +101,43 @@ export function SurfaceLaunchers({
         ))}
       </div>
     </section>
+  );
+}
+
+function MenuShortcut({ id }: { id: ShortcutId }) {
+  const label = useShortcutLabel(id);
+  return label ? (
+    <DropdownMenuShortcut className="text-ui-11">{label}</DropdownMenuShortcut>
+  ) : null;
+}
+
+function SurfaceMenuItem({ view }: { view: SurfaceView }) {
+  const t = useT();
+  const target = view.useTarget();
+  if (!target) return null;
+  return (
+    <DropdownMenuItem
+      onSelect={() => useBrowserStore.getState().openSurface(target)}
+    >
+      <HugeiconsIcon
+        icon={view.icon}
+        strokeWidth={1.75}
+        className="size-icon"
+      />
+      {t(view.title)}
+      {view.shortcut ? <MenuShortcut id={view.shortcut} /> : null}
+    </DropdownMenuItem>
+  );
+}
+
+export function SurfaceMenuItems() {
+  const views = useSurfaceViews((state) => state.views);
+  return (
+    <>
+      {SURFACE_ORDER.map((id) => {
+        const view = views[id];
+        return view ? <SurfaceMenuItem key={id} view={view} /> : null;
+      })}
+    </>
   );
 }

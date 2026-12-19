@@ -231,6 +231,8 @@ export const fr = {
       files: "Fichiers",
       filesDescription: "Pièces jointes et fichiers créés dans cette discussion",
       filesEmpty: "Aucun fichier dans cette discussion pour l'instant",
+      filesChat: "Cette discussion",
+      filesProject: "Dossier du projet",
       research: "Recherche",
       researchDescription: "Progression et sources de la recherche approfondie de cette discussion",
       researchEmpty: "Aucune recherche approfondie dans cette discussion pour l'instant",
@@ -243,7 +245,7 @@ export const fr = {
       tasksHide: "Masquer les étapes",
       side: "Discussion annexe",
       sideDescription: "Posez une question sur cette discussion sans rien y ajouter",
-      sideEmpty: "Chargez un modèle local pour lancer une discussion annexe",
+      sideEmpty: "Chargez un modèle ou choisissez-en un connecté pour lancer une discussion annexe",
       sideNote: "Lit la discussion jusqu'ici ; les réponses n'y sont pas ajoutées",
       sideThinking: "Réflexion…",
       sideBringBack: "Reprendre",
@@ -1929,6 +1931,22 @@ export const fr = {
         toggleBrowserFullView: {
           label: "Basculer le plein écran du navigateur",
           description: "Afficher le navigateur dans toute la fenêtre, avec le chat par-dessus",
+        },
+        openSidePanelPlan: {
+          label: "Ouvrir le plan dans le panneau latéral",
+          description: "Afficher la liste de tâches de la discussion dans le panneau latéral",
+        },
+        openSidePanelActivity: {
+          label: "Ouvrir l'activité dans le panneau latéral",
+          description: "Afficher ce que l'assistant a exécuté dans cette discussion",
+        },
+        openSidePanelFiles: {
+          label: "Ouvrir les fichiers dans le panneau latéral",
+          description: "Afficher les fichiers de cette discussion dans le panneau latéral",
+        },
+        openSidePanelSideChat: {
+          label: "Ouvrir la discussion annexe",
+          description: "Poser une question sur cette discussion sans rien y ajouter",
         },
         toggleEditorPreview: {
           label: "Afficher ou masquer l’aperçu de l’éditeur",

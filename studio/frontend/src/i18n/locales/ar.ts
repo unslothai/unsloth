@@ -231,6 +231,8 @@ export const ar = {
       files: "الملفات",
       filesDescription: "المرفقات والملفات التي أُنشئت في هذه المحادثة",
       filesEmpty: "لا توجد ملفات في هذه المحادثة بعد",
+      filesChat: "هذه المحادثة",
+      filesProject: "مجلد المشروع",
       research: "البحث",
       researchDescription: "تقدّم البحث المعمّق في هذه المحادثة ومصادره",
       researchEmpty: "لا يوجد بحث معمّق في هذه المحادثة بعد",
@@ -243,7 +245,7 @@ export const ar = {
       tasksHide: "إخفاء الخطوات",
       side: "محادثة جانبية",
       sideDescription: "اسأل عن هذه المحادثة دون الإضافة إليها",
-      sideEmpty: "حمّل نموذجًا محليًا لبدء محادثة جانبية",
+      sideEmpty: "حمّل نموذجًا أو اختر نموذجًا متصلًا لبدء محادثة جانبية",
       sideNote: "تقرأ هذه المحادثة حتى الآن؛ وتبقى الإجابات خارجها",
       sideThinking: "يفكّر…",
       sideBringBack: "إعادة إلى المحادثة",
@@ -1918,6 +1920,22 @@ export const ar = {
         toggleBrowserFullView: {
           label: "تبديل العرض الكامل للمتصفح",
           description: "عرض المتصفح عبر النافذة بالكامل مع طفو الدردشة فوقه",
+        },
+        openSidePanelPlan: {
+          label: "فتح الخطة في اللوحة الجانبية",
+          description: "عرض قائمة مهام المحادثة في اللوحة الجانبية",
+        },
+        openSidePanelActivity: {
+          label: "فتح النشاط في اللوحة الجانبية",
+          description: "عرض ما شغّله المساعد في هذه المحادثة",
+        },
+        openSidePanelFiles: {
+          label: "فتح الملفات في اللوحة الجانبية",
+          description: "عرض ملفات هذه المحادثة في اللوحة الجانبية",
+        },
+        openSidePanelSideChat: {
+          label: "فتح المحادثة الجانبية",
+          description: "اسأل عن هذه المحادثة دون الإضافة إليها",
         },
         toggleEditorPreview: {
           label: "تبديل معاينة المحرر",

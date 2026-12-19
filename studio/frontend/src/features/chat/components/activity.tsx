@@ -46,6 +46,12 @@ const useClearedStore = create<{
 }>(() => ({ cleared: {} }));
 const NONE: ReadonlySet<string> = new Set();
 
+export function useToolsRunning(): boolean {
+  return useToolActivityStore((state) =>
+    state.items.some((item) => item.state === "running"),
+  );
+}
+
 export function useHasToolActivity(): boolean {
   return useToolActivityStore((state) => state.items.length > 0);
 }
@@ -181,9 +187,7 @@ export function ActivityPanel() {
   const failedLabel = t("browser.surfaces.activityFailed");
   if (running.length === 0 && finished.length === 0) {
     return (
-      <div
-        className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground"
-      >
+      <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
         {t("browser.surfaces.activityEmpty")}
       </div>
     );

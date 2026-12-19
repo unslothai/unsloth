@@ -2605,6 +2605,13 @@ export const BrowserPanel = memo(function BrowserPanel({
           event.preventDefault();
           useBrowserStore.getState().bookmarkPage();
         }
+        // Ctrl+Tab cycles the panel's tabs while focus is here; elsewhere it stays the chat switcher.
+        if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab" && tabs.length > 1) {
+          event.preventDefault();
+          const at = tabs.findIndex((tab) => tab.id === activeTabId);
+          const next = tabs[(at + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length];
+          if (next) useBrowserStore.getState().activateTab(next.id);
+        }
       }}
       className={cn(
         "side-pane-lock-cover relative flex h-full min-h-0 flex-col overflow-hidden bg-muted",

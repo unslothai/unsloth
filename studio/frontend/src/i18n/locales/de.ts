@@ -231,6 +231,8 @@ export const de = {
       files: "Dateien",
       filesDescription: "Anhänge und in diesem Chat erstellte Dateien",
       filesEmpty: "Noch keine Dateien in diesem Chat",
+      filesChat: "Dieser Chat",
+      filesProject: "Projektordner",
       research: "Recherche",
       researchDescription: "Fortschritt und Quellen der Tiefenrecherche dieses Chats",
       researchEmpty: "Noch keine Tiefenrecherche in diesem Chat",
@@ -243,7 +245,7 @@ export const de = {
       tasksHide: "Schritte ausblenden",
       side: "Nebenchat",
       sideDescription: "Frag zu diesem Chat, ohne etwas hinzuzufügen",
-      sideEmpty: "Lade ein lokales Modell, um einen Nebenchat zu starten",
+      sideEmpty: "Lade ein Modell oder wähle ein verbundenes, um einen Nebenchat zu starten",
       sideNote: "Liest den bisherigen Chat; Antworten bleiben draußen",
       sideThinking: "Denkt nach…",
       sideBringBack: "Übernehmen",
@@ -1928,6 +1930,22 @@ export const de = {
         toggleBrowserFullView: {
           label: "Browser-Vollansicht umschalten",
           description: "Den Browser im ganzen Fenster zeigen, mit dem Chat darüber",
+        },
+        openSidePanelPlan: {
+          label: "Plan in der Seitenleiste öffnen",
+          description: "Die Aufgabenliste des Chats in der Seitenleiste zeigen",
+        },
+        openSidePanelActivity: {
+          label: "Aktivität in der Seitenleiste öffnen",
+          description: "Zeigen, was der Assistent in diesem Chat ausgeführt hat",
+        },
+        openSidePanelFiles: {
+          label: "Dateien in der Seitenleiste öffnen",
+          description: "Die Dateien dieses Chats in der Seitenleiste zeigen",
+        },
+        openSidePanelSideChat: {
+          label: "Nebenchat in der Seitenleiste öffnen",
+          description: "Zu diesem Chat fragen, ohne etwas hinzuzufügen",
         },
         toggleEditorPreview: {
           label: "Editor-Vorschau umschalten",

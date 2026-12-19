@@ -239,6 +239,8 @@ export const nl = {
       files: "Bestanden",
       filesDescription: "Bijlagen en bestanden die in deze chat zijn gemaakt",
       filesEmpty: "Nog geen bestanden in deze chat",
+      filesChat: "Deze chat",
+      filesProject: "Projectmap",
       research: "Onderzoek",
       researchDescription: "Voortgang en bronnen van het diepgaande onderzoek in deze chat",
       researchEmpty: "Nog geen diepgaand onderzoek in deze chat",
@@ -251,7 +253,7 @@ export const nl = {
       tasksHide: "Stappen verbergen",
       side: "Zijchat",
       sideDescription: "Vraag iets over deze chat zonder er iets aan toe te voegen",
-      sideEmpty: "Laad een lokaal model om een zijchat te starten",
+      sideEmpty: "Laad een model of kies een verbonden model om een zijchat te starten",
       sideNote: "Leest de chat tot nu toe; antwoorden blijven erbuiten",
       sideThinking: "Denkt na…",
       sideBringBack: "Terugzetten",
@@ -2067,6 +2069,22 @@ export const nl = {
           label: "Volledige browserweergave aan/uit",
           description:
             "De browser over het hele venster weergeven, met de chat erboven zwevend",
+        },
+        openSidePanelPlan: {
+          label: "Plan openen in het zijpaneel",
+          description: "De takenlijst van de chat in het zijpaneel tonen",
+        },
+        openSidePanelActivity: {
+          label: "Activiteit openen in het zijpaneel",
+          description: "Tonen wat de assistent in deze chat heeft uitgevoerd",
+        },
+        openSidePanelFiles: {
+          label: "Bestanden openen in het zijpaneel",
+          description: "De bestanden van deze chat in het zijpaneel tonen",
+        },
+        openSidePanelSideChat: {
+          label: "Zijchat openen",
+          description: "Iets vragen over deze chat zonder er iets aan toe te voegen",
         },
         toggleEditorPreview: {
           label: "Editorvoorbeeld in- of uitschakelen",

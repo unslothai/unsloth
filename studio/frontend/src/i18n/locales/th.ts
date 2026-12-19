@@ -236,6 +236,8 @@ export const th = {
       files: "ไฟล์",
       filesDescription: "ไฟล์แนบและไฟล์ที่สร้างในแชตนี้",
       filesEmpty: "ยังไม่มีไฟล์ในแชตนี้",
+      filesChat: "แชตนี้",
+      filesProject: "โฟลเดอร์โปรเจกต์",
       research: "การค้นคว้า",
       researchDescription: "ความคืบหน้าและแหล่งข้อมูลของการค้นคว้าเชิงลึกในแชตนี้",
       researchEmpty: "ยังไม่มีการค้นคว้าเชิงลึกในแชตนี้",
@@ -248,7 +250,7 @@ export const th = {
       tasksHide: "ซ่อนขั้นตอน",
       side: "แชตข้าง",
       sideDescription: "ถามเกี่ยวกับแชตนี้โดยไม่เพิ่มอะไรลงไป",
-      sideEmpty: "โหลดโมเดลในเครื่องเพื่อเริ่มแชตข้าง",
+      sideEmpty: "โหลดโมเดลหรือเลือกโมเดลที่เชื่อมต่อไว้เพื่อเริ่มแชตข้าง",
       sideNote: "อ่านแชตจนถึงตอนนี้ คำตอบจะไม่ถูกเพิ่มลงในแชต",
       sideThinking: "กำลังคิด…",
       sideBringBack: "นำกลับไปที่แชต",
@@ -1980,6 +1982,22 @@ export const th = {
         toggleBrowserFullView: {
           label: "สลับมุมมองเต็มของเบราว์เซอร์",
           description: "แสดงเบราว์เซอร์เต็มหน้าต่าง โดยมีแชทลอยอยู่ด้านบน",
+        },
+        openSidePanelPlan: {
+          label: "เปิดแผนในแผงด้านข้าง",
+          description: "แสดงรายการงานของแชตในแผงด้านข้าง",
+        },
+        openSidePanelActivity: {
+          label: "เปิดกิจกรรมในแผงด้านข้าง",
+          description: "แสดงสิ่งที่ผู้ช่วยเรียกใช้ในแชตนี้",
+        },
+        openSidePanelFiles: {
+          label: "เปิดไฟล์ในแผงด้านข้าง",
+          description: "แสดงไฟล์ของแชตนี้ในแผงด้านข้าง",
+        },
+        openSidePanelSideChat: {
+          label: "เปิดแชตข้าง",
+          description: "ถามเกี่ยวกับแชตนี้โดยไม่เพิ่มอะไรลงไป",
         },
         toggleEditorPreview: {
           label: "สลับตัวอย่างตัวแก้ไข",

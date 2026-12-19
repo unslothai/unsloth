@@ -239,6 +239,8 @@ export const pl = {
       files: "Pliki",
       filesDescription: "Załączniki i pliki utworzone w tym czacie",
       filesEmpty: "W tym czacie nie ma jeszcze plików",
+      filesChat: "Ten czat",
+      filesProject: "Folder projektu",
       research: "Badanie",
       researchDescription: "Postęp i źródła dogłębnego badania w tym czacie",
       researchEmpty: "W tym czacie nie ma jeszcze dogłębnego badania",
@@ -251,7 +253,7 @@ export const pl = {
       tasksHide: "Ukryj kroki",
       side: "Czat boczny",
       sideDescription: "Zapytaj o ten czat, nic do niego nie dodając",
-      sideEmpty: "Wczytaj model lokalny, aby rozpocząć czat boczny",
+      sideEmpty: "Wczytaj model lub wybierz połączony, aby rozpocząć czat boczny",
       sideNote: "Czyta dotychczasowy czat; odpowiedzi nie trafiają do niego",
       sideThinking: "Myślę…",
       sideBringBack: "Przenieś do czatu",
@@ -2063,6 +2065,22 @@ export const pl = {
           label: "Przełącz pełny widok przeglądarki",
           description:
             "Pokaż przeglądarkę w całym oknie, z czatem unoszącym się nad nią",
+        },
+        openSidePanelPlan: {
+          label: "Otwórz plan w panelu bocznym",
+          description: "Pokaż listę zadań czatu w panelu bocznym",
+        },
+        openSidePanelActivity: {
+          label: "Otwórz aktywność w panelu bocznym",
+          description: "Pokaż, co asystent uruchomił w tym czacie",
+        },
+        openSidePanelFiles: {
+          label: "Otwórz pliki w panelu bocznym",
+          description: "Pokaż pliki tego czatu w panelu bocznym",
+        },
+        openSidePanelSideChat: {
+          label: "Otwórz czat boczny",
+          description: "Zapytaj o ten czat, nic do niego nie dodając",
         },
         toggleEditorPreview: {
           label: "Przełącz podgląd edytora",

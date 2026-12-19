@@ -239,6 +239,8 @@ export const fa = {
       files: "فایل‌ها",
       filesDescription: "پیوست‌ها و فایل‌های ساخته‌شده در این گفتگو",
       filesEmpty: "هنوز فایلی در این گفتگو نیست",
+      filesChat: "این گفتگو",
+      filesProject: "پوشهٔ پروژه",
       research: "پژوهش",
       researchDescription: "پیشرفت و منابع پژوهش عمیق این گفتگو",
       researchEmpty: "هنوز پژوهش عمیقی در این گفتگو نیست",
@@ -251,7 +253,7 @@ export const fa = {
       tasksHide: "پنهان کردن گام‌ها",
       side: "گفتگوی کناری",
       sideDescription: "دربارهٔ این گفتگو بپرسید بی‌آنکه چیزی به آن اضافه شود",
-      sideEmpty: "برای شروع گفتگوی کناری یک مدل محلی بارگذاری کنید",
+      sideEmpty: "برای شروع گفتگوی کناری یک مدل بارگذاری کنید یا یک مدل متصل انتخاب کنید",
       sideNote: "این گفتگو را تا اینجا می‌خواند؛ پاسخ‌ها بیرون از آن می‌مانند",
       sideThinking: "در حال فکر کردن…",
       sideBringBack: "بازگرداندن به گفتگو",
@@ -2040,6 +2042,22 @@ export const fa = {
         toggleBrowserFullView: {
           label: "تغییر حالت نمای کامل مرورگر",
           description: "نمایش مرورگر در کل پنجره، با گفتگوی شناور روی آن",
+        },
+        openSidePanelPlan: {
+          label: "باز کردن برنامه در پنل کناری",
+          description: "نمایش فهرست کارهای گفتگو در پنل کناری",
+        },
+        openSidePanelActivity: {
+          label: "باز کردن فعالیت در پنل کناری",
+          description: "نمایش آنچه دستیار در این گفتگو اجرا کرد",
+        },
+        openSidePanelFiles: {
+          label: "باز کردن فایل‌ها در پنل کناری",
+          description: "نمایش فایل‌های این گفتگو در پنل کناری",
+        },
+        openSidePanelSideChat: {
+          label: "باز کردن گفتگوی کناری",
+          description: "پرسیدن دربارهٔ این گفتگو بی‌آنکه چیزی به آن اضافه شود",
         },
         toggleEditorPreview: {
           label: "نمایش یا پنهان کردن پیش‌نمایش ویرایشگر",

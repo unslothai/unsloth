@@ -231,6 +231,8 @@ export const es = {
       files: "Archivos",
       filesDescription: "Adjuntos y archivos creados en este chat",
       filesEmpty: "Aún no hay archivos en este chat",
+      filesChat: "Este chat",
+      filesProject: "Carpeta del proyecto",
       research: "Investigación",
       researchDescription: "Progreso y fuentes de la investigación a fondo de este chat",
       researchEmpty: "Aún no hay investigación a fondo en este chat",
@@ -243,7 +245,7 @@ export const es = {
       tasksHide: "Ocultar pasos",
       side: "Chat lateral",
       sideDescription: "Pregunta sobre este chat sin añadir nada",
-      sideEmpty: "Carga un modelo local para iniciar un chat lateral",
+      sideEmpty: "Carga un modelo o elige uno conectado para iniciar un chat lateral",
       sideNote: "Lee este chat hasta ahora; las respuestas quedan fuera",
       sideThinking: "Pensando…",
       sideBringBack: "Traer al chat",
@@ -1925,6 +1927,22 @@ export const es = {
         toggleBrowserFullView: {
           label: "Alternar vista completa del navegador",
           description: "Mostrar el navegador en toda la ventana, con el chat flotando encima",
+        },
+        openSidePanelPlan: {
+          label: "Abrir el plan en el panel lateral",
+          description: "Mostrar la lista de tareas del chat en el panel lateral",
+        },
+        openSidePanelActivity: {
+          label: "Abrir la actividad en el panel lateral",
+          description: "Mostrar lo que el asistente ha ejecutado en este chat",
+        },
+        openSidePanelFiles: {
+          label: "Abrir los archivos en el panel lateral",
+          description: "Mostrar los archivos de este chat en el panel lateral",
+        },
+        openSidePanelSideChat: {
+          label: "Abrir el chat lateral",
+          description: "Preguntar sobre este chat sin añadir nada",
         },
         toggleEditorPreview: {
           label: "Alternar vista previa del editor",

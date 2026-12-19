@@ -246,6 +246,8 @@ export const en = {
       files: "Files",
       filesDescription: "Attachments and files made in this chat",
       filesEmpty: "No files in this chat yet",
+      filesChat: "This chat",
+      filesProject: "Project folder",
       research: "Research",
       researchDescription: "Progress and sources of this chat's deep research",
       researchEmpty: "No deep research in this chat yet",
@@ -258,7 +260,7 @@ export const en = {
       tasksHide: "Hide steps",
       side: "Side chat",
       sideDescription: "Ask about this chat without adding to it",
-      sideEmpty: "Load a local model to start a side chat",
+      sideEmpty: "Load a model or pick a connected one to start a side chat",
       sideNote: "Reads this chat so far; answers stay out of it",
       sideThinking: "Thinking…",
       sideBringBack: "Bring back",
@@ -1925,6 +1927,22 @@ export const en = {
         toggleBrowserFullView: {
           label: "Toggle browser full view",
           description: "Show the browser across the whole window, with the chat floating over it",
+        },
+        openSidePanelPlan: {
+          label: "Open Plan in the side panel",
+          description: "Show the chat's task list in the side panel",
+        },
+        openSidePanelActivity: {
+          label: "Open Activity in the side panel",
+          description: "Show what the assistant ran in this chat",
+        },
+        openSidePanelFiles: {
+          label: "Open Files in the side panel",
+          description: "Show this chat's files in the side panel",
+        },
+        openSidePanelSideChat: {
+          label: "Open Side chat in the side panel",
+          description: "Ask about this chat without adding to it",
         },
         toggleEditorPreview: {
           label: "Toggle editor preview",

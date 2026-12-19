@@ -229,6 +229,8 @@ export const sv = {
       files: "Filer",
       filesDescription: "Bilagor och filer som skapats i den här chatten",
       filesEmpty: "Inga filer i den här chatten än",
+      filesChat: "Den här chatten",
+      filesProject: "Projektmapp",
       research: "Djupsökning",
       researchDescription: "Förlopp och källor för den här chattens djupsökning",
       researchEmpty: "Ingen djupsökning i den här chatten än",
@@ -241,7 +243,7 @@ export const sv = {
       tasksHide: "Dölj steg",
       side: "Sidochatt",
       sideDescription: "Fråga om den här chatten utan att lägga till något",
-      sideEmpty: "Läs in en lokal modell för att starta en sidochatt",
+      sideEmpty: "Läs in en modell eller välj en ansluten för att starta en sidochatt",
       sideNote: "Läser chatten hittills; svaren hamnar inte i den",
       sideThinking: "Tänker…",
       sideBringBack: "Ta tillbaka",
@@ -1997,6 +1999,22 @@ export const sv = {
         toggleBrowserFullView: {
           label: "Växla webbläsarens helvy",
           description: "Visa webbläsaren i helfönster med chatten ovanpå",
+        },
+        openSidePanelPlan: {
+          label: "Öppna plan i sidopanelen",
+          description: "Visa chattens uppgiftslista i sidopanelen",
+        },
+        openSidePanelActivity: {
+          label: "Öppna aktivitet i sidopanelen",
+          description: "Visa vad assistenten har kört i den här chatten",
+        },
+        openSidePanelFiles: {
+          label: "Öppna filer i sidopanelen",
+          description: "Visa den här chattens filer i sidopanelen",
+        },
+        openSidePanelSideChat: {
+          label: "Öppna sidochatt",
+          description: "Fråga om den här chatten utan att lägga till något",
         },
         toggleEditorPreview: {
           label: "Växla redigerarförhandsvisning",

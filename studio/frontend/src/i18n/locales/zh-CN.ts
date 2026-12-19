@@ -231,6 +231,8 @@ export const zhCN = {
       files: "文件",
       filesDescription: "此对话中的附件和生成的文件",
       filesEmpty: "此对话中还没有文件",
+      filesChat: "此对话",
+      filesProject: "项目文件夹",
       research: "研究",
       researchDescription: "此对话深度研究的进度和来源",
       researchEmpty: "此对话中还没有深度研究",
@@ -243,7 +245,7 @@ export const zhCN = {
       tasksHide: "隐藏步骤",
       side: "旁聊",
       sideDescription: "询问此对话而不添加到其中",
-      sideEmpty: "加载本地模型以开始旁聊",
+      sideEmpty: "加载一个模型或选择已连接的模型以开始旁聊",
       sideNote: "读取到目前为止的对话；回答不会加入对话",
       sideThinking: "思考中…",
       sideBringBack: "带回对话",
@@ -1903,6 +1905,22 @@ export const zhCN = {
         toggleBrowserFullView: {
           label: "切换浏览器全屏视图",
           description: "在整个窗口中显示浏览器，聊天浮于其上",
+        },
+        openSidePanelPlan: {
+          label: "在侧边面板中打开计划",
+          description: "在侧边面板中显示对话的任务列表",
+        },
+        openSidePanelActivity: {
+          label: "在侧边面板中打开活动",
+          description: "显示助手在此对话中运行的内容",
+        },
+        openSidePanelFiles: {
+          label: "在侧边面板中打开文件",
+          description: "在侧边面板中显示此对话的文件",
+        },
+        openSidePanelSideChat: {
+          label: "打开旁聊",
+          description: "询问此对话而不添加到其中",
         },
         toggleEditorPreview: {
           label: "切换编辑器预览",

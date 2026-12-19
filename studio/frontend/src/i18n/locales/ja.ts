@@ -232,6 +232,8 @@ export const ja = {
       files: "ファイル",
       filesDescription: "このチャットの添付ファイルと作成されたファイル",
       filesEmpty: "このチャットにはまだファイルがありません",
+      filesChat: "このチャット",
+      filesProject: "プロジェクトフォルダー",
       research: "リサーチ",
       researchDescription: "このチャットのディープリサーチの進行状況と情報源",
       researchEmpty: "このチャットにはまだディープリサーチがありません",
@@ -244,7 +246,7 @@ export const ja = {
       tasksHide: "手順を隠す",
       side: "サイドチャット",
       sideDescription: "このチャットに追加せずに質問できます",
-      sideEmpty: "サイドチャットを始めるにはローカルモデルを読み込んでください",
+      sideEmpty: "サイドチャットを始めるには、モデルを読み込むか接続済みのモデルを選んでください",
       sideNote: "これまでのチャットを読みます。回答はチャットに追加されません",
       sideThinking: "考え中…",
       sideBringBack: "チャットに戻す",
@@ -1907,6 +1909,22 @@ export const ja = {
         toggleBrowserFullView: {
           label: "ブラウザの全画面表示を切り替え",
           description: "ブラウザをウィンドウ全体に表示し、チャットをその上に重ねます",
+        },
+        openSidePanelPlan: {
+          label: "サイドパネルで計画を開く",
+          description: "チャットのタスクリストをサイドパネルに表示",
+        },
+        openSidePanelActivity: {
+          label: "サイドパネルでアクティビティを開く",
+          description: "このチャットでアシスタントが実行した内容を表示",
+        },
+        openSidePanelFiles: {
+          label: "サイドパネルでファイルを開く",
+          description: "このチャットのファイルをサイドパネルに表示",
+        },
+        openSidePanelSideChat: {
+          label: "サイドチャットを開く",
+          description: "このチャットに追加せずに質問する",
         },
         toggleEditorPreview: {
           label: "エディタープレビューの切り替え",

@@ -239,6 +239,8 @@ export const cs = {
       files: "Soubory",
       filesDescription: "Přílohy a soubory vytvořené v tomto chatu",
       filesEmpty: "V tomto chatu zatím nejsou žádné soubory",
+      filesChat: "Tento chat",
+      filesProject: "Složka projektu",
       research: "Výzkum",
       researchDescription: "Průběh a zdroje hloubkového výzkumu v tomto chatu",
       researchEmpty: "V tomto chatu zatím neproběhl hloubkový výzkum",
@@ -251,7 +253,7 @@ export const cs = {
       tasksHide: "Skrýt kroky",
       side: "Vedlejší chat",
       sideDescription: "Zeptejte se na tento chat, aniž byste do něj něco přidali",
-      sideEmpty: "Pro vedlejší chat načtěte místní model",
+      sideEmpty: "Pro vedlejší chat načtěte model nebo vyberte připojený",
       sideNote: "Čte dosavadní chat; odpovědi do něj nepřidává",
       sideThinking: "Přemýšlí…",
       sideBringBack: "Vrátit do chatu",
@@ -2053,6 +2055,22 @@ export const cs = {
           label: "Přepnout zobrazení prohlížeče přes celé okno",
           description:
             "Zobrazit prohlížeč přes celé okno s chatem plovoucím nad ním",
+        },
+        openSidePanelPlan: {
+          label: "Otevřít plán v postranním panelu",
+          description: "Zobrazit seznam úkolů chatu v postranním panelu",
+        },
+        openSidePanelActivity: {
+          label: "Otevřít aktivitu v postranním panelu",
+          description: "Zobrazit, co asistent v tomto chatu spustil",
+        },
+        openSidePanelFiles: {
+          label: "Otevřít soubory v postranním panelu",
+          description: "Zobrazit soubory tohoto chatu v postranním panelu",
+        },
+        openSidePanelSideChat: {
+          label: "Otevřít vedlejší chat v postranním panelu",
+          description: "Zeptat se na tento chat, aniž by se do něj něco přidalo",
         },
         toggleEditorPreview: {
           label: "Přepnout náhled editoru",

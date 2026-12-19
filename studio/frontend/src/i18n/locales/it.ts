@@ -228,6 +228,8 @@ export const it = {
       files: "File",
       filesDescription: "Allegati e file creati in questa chat",
       filesEmpty: "Ancora nessun file in questa chat",
+      filesChat: "Questa chat",
+      filesProject: "Cartella del progetto",
       research: "Ricerca",
       researchDescription: "Avanzamento e fonti della ricerca approfondita di questa chat",
       researchEmpty: "Ancora nessuna ricerca approfondita in questa chat",
@@ -240,7 +242,7 @@ export const it = {
       tasksHide: "Nascondi i passaggi",
       side: "Chat laterale",
       sideDescription: "Chiedi di questa chat senza aggiungervi nulla",
-      sideEmpty: "Carica un modello locale per avviare una chat laterale",
+      sideEmpty: "Carica un modello o scegline uno collegato per avviare una chat laterale",
       sideNote: "Legge la chat finora; le risposte restano fuori",
       sideThinking: "Sto pensando…",
       sideBringBack: "Riporta nella chat",
@@ -1719,6 +1721,22 @@ export const it = {
         toggleBrowserFullView: {
           label: "Attiva/disattiva vista completa del browser",
           description: "Mostra il browser su tutta la finestra, con la chat sovrapposta",
+        },
+        openSidePanelPlan: {
+          label: "Apri il piano nel pannello laterale",
+          description: "Mostra l'elenco di attività della chat nel pannello laterale",
+        },
+        openSidePanelActivity: {
+          label: "Apri l'attività nel pannello laterale",
+          description: "Mostra cosa ha eseguito l'assistente in questa chat",
+        },
+        openSidePanelFiles: {
+          label: "Apri i file nel pannello laterale",
+          description: "Mostra i file di questa chat nel pannello laterale",
+        },
+        openSidePanelSideChat: {
+          label: "Apri la chat laterale",
+          description: "Chiedi di questa chat senza aggiungervi nulla",
         },
         toggleEditorPreview: {
           label: "Attiva/disattiva anteprima editor",

@@ -5,7 +5,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { SIDE_CHAT_SYSTEM, sideChatHistory, sideChatMessages } from "../src/features/chat/lib/side-chat.ts";
+import {
+  SIDE_CHAT_SYSTEM,
+  sideChatBody,
+  sideChatHistory,
+  sideChatMessages,
+  visibleAnswer,
+  MAX_SAVED_SIDE_CHATS,
+  parseSideChats,
+  serializeSideChats,
+} from "../src/features/chat/lib/side-chat.ts";
 
 const text = (role: string, value: string) => ({ role, content: [{ type: "text", text: value }] });
 
@@ -53,9 +62,35 @@ test("side questions follow the chat and earlier side answers, alternating roles
   assert.equal(history[2].content, "Add Florence");
 });
 
-test("a side question never runs tools or touches the main chat's compaction", () => {
+test("a side question never runs tools, and only a local request names the local-only fields", () => {
+  const messages = [{ role: "user" as const, content: "q" }];
+  const local = sideChatBody(messages, { local: true, model: "m", fields: { temperature: 0.7 } });
+  assert.deepEqual(
+    { ...local, messages: undefined },
+    { model: "m", messages: undefined, stream: true, temperature: 0.7, enable_tools: false, enable_thinking: false, tool_choice: "none", enabled_tools: [] },
+  );
+  const external = sideChatBody(messages, { local: false, model: "external:p:gpt", fields: { provider_id: "p" } });
+  assert.equal(external.enable_tools, false);
+  assert.equal("tool_choice" in external, false);
+  assert.equal("enable_thinking" in external, false);
   const panel = readFileSync(new URL("../src/features/chat/components/side-chat.tsx", import.meta.url), "utf8");
-  assert.match(panel, /enable_tools: false,\s*tool_choice: "none",\s*enabled_tools: \[\],/);
   assert.doesNotMatch(panel, /^\s*thread_id:/m);
   assert.match(panel, /localCompactionFields\(state, true\)/);
+});
+
+test("reasoning a provider sends inline is left out of the answer", () => {
+  assert.equal(visibleAnswer("<think>hmm</think>\nParis."), "Paris.");
+  assert.equal(visibleAnswer("<think>still thinking"), "");
+});
+
+test("side chats survive a reload as text, newest chats first in, and junk is ignored", () => {
+  const turns = { "single:a": [{ id: "t1", question: "q", answer: "a", error: "boom" }], "single:empty": [] };
+  assert.deepEqual(parseSideChats(serializeSideChats(turns)), { "single:a": [{ id: "t1", question: "q", answer: "a", error: "boom" }] });
+  const many = Object.fromEntries(Array.from({ length: MAX_SAVED_SIDE_CHATS + 5 }, (_, n) => [`single:${n}`, [{ id: "t", question: "q", answer: "" }]]));
+  const kept = Object.keys(parseSideChats(serializeSideChats(many)));
+  assert.equal(kept.length, MAX_SAVED_SIDE_CHATS);
+  assert.equal(kept.at(-1), `single:${MAX_SAVED_SIDE_CHATS + 4}`);
+  for (const raw of [null, "{", "[]", '{"single:a":{}}', '{"single:a":[{"id":1,"question":"q"}]}']) {
+    assert.deepEqual(parseSideChats(raw), {});
+  }
 });
