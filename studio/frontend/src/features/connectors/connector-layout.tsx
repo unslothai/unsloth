@@ -218,7 +218,7 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
   "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog", "telegram",
-  "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
+  "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides", "context7",
 ]);
 
 // Google publishes the gradient G only as a PNG.
@@ -228,6 +228,19 @@ const DARK_INVERT = new Set(["notion", "github", "intercom"]);
 // Multi-colour marks with a black part: `<id>-dark.svg` swaps it for white.
 const DARK_VARIANT = new Set(["posthog"]);
 
+export const UNSLOTH_APP_ID = "unsloth-studio";
+
+// MCP menu presets carry no connector id; their address names the logo.
+const PRESET_LOGO_BY_URL: Record<string, string> = {
+  "https://huggingface.co/mcp": "huggingface",
+  "https://unsloth.ai/docs/~gitbook/mcp": "unsloth-docs",
+  "https://mcp.context7.com/mcp": "context7",
+};
+
+export function serverLogoId(url: string, connectorId?: string | null): string | null {
+  return connectorId ?? PRESET_LOGO_BY_URL[url.trim().replace(/\/+$/, "")] ?? null;
+}
+
 // Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
 const LOGO_VERSION = 5;
 
@@ -235,6 +248,8 @@ function connectorLogoSrc(connectorId: string | null | undefined): string | unde
   const base = import.meta.env.BASE_URL;
   if (!connectorId) return undefined;
   if (connectorId === "huggingface") return `${base}hub/profile/logo/hf.svg`;
+  if (connectorId === UNSLOTH_APP_ID) return `${base}rounded.png`;
+  if (connectorId === "unsloth-docs") return `${base}sticker.png`;
   if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png?v=${LOGO_VERSION}`;
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
 }
@@ -267,6 +282,7 @@ export function ConnectorLogo({ connectorId, name, className }: {
     "size-5 shrink-0 object-contain",
     connectorId === "dropbox" && "scale-[1.4]",
     connectorId === "huggingface" && "scale-[1.25]",
+    connectorId === UNSLOTH_APP_ID && "rounded-[35%]",
     connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
     className,
   );

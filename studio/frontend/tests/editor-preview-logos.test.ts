@@ -51,3 +51,46 @@ test("the Unsloth tools dialog still opens with its error when the first load fa
   assert.match(src, /if \(!\(tools \|\| error\)\) \{\s*return null;\s*\}/);
   assert.match(src, /tools=\{tools \?\? \[\]\}/);
 });
+
+test("Connected apps lists Unsloth itself, with what it can do", () => {
+  const mcp = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(mcp, /const UNSLOTH_APP_DESCRIPTION = "Ask it to load models, make images, train and export";/);
+  assert.match(mcp, /renderPresetRow\(unsloth, \{ key: "apps-unsloth-studio", description: UNSLOTH_APP_DESCRIPTION \}\)/);
+  assert.match(mcp, /\.indexOf\("gmail"\);\s*items\.splice\(gmail \+ 1, 0, unslothRow\);/);
+});
+
+test("the Connected apps page offers Unsloth in Popular, under Gmail, until it is on", () => {
+  const gallery = readSrc("features/connectors/connector-gallery.tsx");
+  assert.match(gallery, /tiles\.splice\(tiles\.findIndex\(\(tile\) => tile\.id === "gmail"\) \+ 1, 0, \.\.\.unsloth\)/);
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.match(page, /onAddUnsloth=\{unslothServer\?\.is_enabled \? null : \(\) => void addUnsloth\(\)\}/);
+  assert.match(page, /createMcpServer\(\{ displayName: "Unsloth", url: UNSLOTH_STUDIO_TOOLS_MCP_URL, isEnabled: true \}\)/);
+});
+
+test("the Unsloth tools gear stays neutral on an enabled row", () => {
+  assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /aria-label=\{t\("settings\.mcp\.tools\.title"\)\}\s*data-plain-action=""/);
+  assert.match(readSrc("index.css"), /\[data-plain-action\]\[data-plain-action\]\[data-plain-action\] svg \{\s*color: var\(--muted-foreground\) !important;/);
+});
+
+test("preset MCP servers show their logos in Connected apps", () => {
+  const layout = readSrc("features/connectors/connector-layout.tsx");
+  assert.match(layout, /"https:\/\/huggingface\.co\/mcp": "huggingface",\s*"https:\/\/unsloth\.ai\/docs\/~gitbook\/mcp": "unsloth-docs",\s*"https:\/\/mcp\.context7\.com\/mcp": "context7",/);
+  assert.match(readSrc("features/connectors/connectors-page.tsx"), /connectorId=\{serverLogoId\(server\.url, entry\?\.id\)\}/);
+  assert.match(readSrc("features/connectors/connector-detail.tsx"), /connectorId=\{serverLogoId\(server\.url, entry\?\.id\)\}/);
+});
+
+test("Your connected apps lists Unsloth and set-up editors as local apps", () => {
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.match(page, /\.\.\.\(unslothServer && named\("Unsloth \(this app\)"\)/);
+  assert.match(page, /\.filter\(\(app\) => app\.server_id && named\(app\.display_name\)\)/);
+  assert.match(page, /\{\(matches\.length > 0 \|\| localApps\.length > 0\) && \(/);
+  assert.match(readSrc("features/connectors/local-app-row.tsx"), /detail: "Runs on this computer",/);
+});
+
+test("adding Unsloth runs once, and built-in toggles send the saved settings", () => {
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.match(page, /if \(addingUnsloth\.current\) return;\s*addingUnsloth\.current = true;/);
+  assert.match(page, /finally \{\s*addingUnsloth\.current = false;/);
+  assert.match(page, /const app = \(await listMcpBuiltins\(\)\)\.find\(\(row\) => row\.builtin_id === shown\.builtin_id\) \?\? shown;/);
+  assert.match(page, /subscribeToMcpServerMutationSettlements\(\(\) => loadBuiltins\(\)\)/);
+});

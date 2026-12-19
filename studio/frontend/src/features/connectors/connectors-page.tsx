@@ -33,7 +33,7 @@ import {
   updateMcpServer,
 } from "@/features/chat";
 import { isTauri } from "@/lib/api-base";
-import { ConnectorError, ConnectorLogo, ConnectorSearch } from "./connector-layout";
+import { ConnectorError, ConnectorLogo, ConnectorSearch, serverLogoId } from "./connector-layout";
 import { PlusSignIcon, Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -48,6 +48,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { UNSLOTH_STUDIO_TOOLS_MCP_URL, normalizeMcpUrl } from "@/features/chat/mcp-server-url";
 import {
   type ConnectorAuthState,
   type ConnectorEntry,
@@ -79,6 +80,18 @@ import {
   tokenHeaders,
 } from "./connector-model";
 import { ConnectorRow } from "./connector-row";
+import { LocalAppRow } from "./local-app-row";
+import { UNSLOTH_APP_ID } from "./connector-layout";
+import { EditorLogo } from "@/features/chat/editor-preview/editor-logo";
+import {
+  type EditorMcpId,
+  type McpBuiltinConfig,
+  listMcpBuiltins,
+  updateBlenderMcp,
+  updateEditorMcp,
+} from "@/features/chat/api/mcp-servers-api";
+import { useIsAccountOwner } from "@/features/auth";
+import { StudioMcpToolsDialog } from "@/features/settings/components/studio-mcp-tools-dialog";
 import { useConnectorsDeepLink } from ".";
 import { GoogleWorkspace } from "./google-workspace";
 import { connectorCallbackUrl, type SignInResult, useConnectorSignIn } from "./use-connector-sign-in";
@@ -603,6 +616,88 @@ export function ConnectorsPage() {
     setServers((current) => current.map((row) => (row.id === server.id ? server : row)));
   }
 
+  const [builtins, setBuiltins] = useState<McpBuiltinConfig[]>([]);
+  const [localBusy, setLocalBusy] = useState<string | null>(null);
+  const [studioToolsOpen, setStudioToolsOpen] = useState(false);
+  const isOwner = useIsAccountOwner();
+  const loadBuiltins = useCallback(() => {
+    listMcpBuiltins().then(
+      (rows) => mounted.current && setBuiltins(rows),
+      (error) => console.warn("Couldn't load the built-in apps.", error),
+    );
+  }, []);
+  useEffect(() => {
+    loadBuiltins();
+    const unsubscribe = subscribeToMcpServerMutationSettlements(() => loadBuiltins());
+    const onVisible = () => document.visibilityState === "visible" && loadBuiltins();
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loadBuiltins]);
+  const addingUnsloth = useRef(false);
+
+  async function toggleBuiltin(shown: McpBuiltinConfig, enabled: boolean) {
+    setLocalBusy(shown.builtin_id);
+    try {
+      // Send the saved port and project, not this page's possibly stale copy.
+      const app = (await listMcpBuiltins()).find((row) => row.builtin_id === shown.builtin_id) ?? shown;
+      if (app.builtin_id === "blender") {
+        await updateBlenderMcp({ port: app.port, blender_path: app.blender_path, is_enabled: enabled, consent: false });
+      } else {
+        await updateEditorMcp(app.builtin_id as EditorMcpId, {
+          port: app.port,
+          project_path: app.project_path ?? "",
+          is_enabled: enabled,
+          consent: false,
+        });
+      }
+      broadcastMcpServerChange();
+    } catch (error) {
+      toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
+    } finally {
+      if (mounted.current) setLocalBusy(null);
+      loadBuiltins();
+    }
+  }
+
+  async function toggleUnsloth(server: McpServerConfig, enabled: boolean) {
+    setLocalBusy(UNSLOTH_APP_ID);
+    try {
+      applyServer(await updateMcpServer(server.id, { isEnabled: enabled }));
+      broadcastMcpServerChange();
+    } catch (error) {
+      toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
+    } finally {
+      if (mounted.current) setLocalBusy(null);
+    }
+  }
+
+  const unslothUrl = normalizeMcpUrl(UNSLOTH_STUDIO_TOOLS_MCP_URL);
+  const unslothServer = servers.find((server) => normalizeMcpUrl(server.url) === unslothUrl);
+
+  async function addUnsloth() {
+    if (addingUnsloth.current) return;
+    addingUnsloth.current = true;
+    try {
+      const server = unslothServer
+        ? await updateMcpServer(unslothServer.id, { isEnabled: true })
+        : await createMcpServer({ displayName: "Unsloth", url: UNSLOTH_STUDIO_TOOLS_MCP_URL, isEnabled: true });
+      if (!mounted.current) return;
+      if (unslothServer) applyServer(server);
+      else addServer(server);
+      broadcastMcpServerChange();
+      toast.success("Unsloth (this app) is on for chat");
+    } catch (error) {
+      toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
+    } finally {
+      addingUnsloth.current = false;
+    }
+  }
+
   function addServer(server: McpServerConfig) {
     setServers((current) => current.some((row) => row.id === server.id) ? current : [...current, server]);
   }
@@ -995,6 +1090,38 @@ export function ConnectorsPage() {
     statusFor,
   );
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const named = (name: string) => terms.every((term) => name.toLowerCase().includes(term));
+  // Built in and running here, so listed once set up, with on/off but no sign-in, address or remove.
+  const localApps = [
+    ...(unslothServer && named("Unsloth (this app)")
+      ? [
+          <LocalAppRow
+            key={UNSLOTH_APP_ID}
+            id={UNSLOTH_APP_ID}
+            name="Unsloth (this app)"
+            logo={<ConnectorLogo connectorId={UNSLOTH_APP_ID} name="Unsloth" className="size-6" />}
+            enabled={unslothServer.is_enabled}
+            busy={localBusy === UNSLOTH_APP_ID}
+            onEnabledChange={(enabled) => void toggleUnsloth(unslothServer, enabled)}
+            onSettings={isOwner ? () => setStudioToolsOpen(true) : undefined}
+            settingsLabel={t("settings.mcp.tools.title")}
+          />,
+        ]
+      : []),
+    ...builtins
+      .filter((app) => app.server_id && named(app.display_name))
+      .map((app) => (
+        <LocalAppRow
+          key={app.builtin_id}
+          id={app.builtin_id}
+          name={app.display_name}
+          logo={<EditorLogo editor={app.builtin_id} className="size-6" />}
+          enabled={app.is_enabled}
+          busy={localBusy === app.builtin_id}
+          onEnabledChange={(enabled) => void toggleBuiltin(app, enabled)}
+        />
+      )),
+  ];
   const found = local.filter((item) => {
     const text = [item.name, item.app, item.target, item.project, item.provider_name].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
@@ -1033,7 +1160,8 @@ export function ConnectorsPage() {
           {t("settings.connectors.custom")}
         </Button>
       </div>
-      {matches.length > 0 && (
+      {isOwner ? <StudioMcpToolsDialog open={studioToolsOpen} onOpenChange={setStudioToolsOpen} /> : null}
+      {(matches.length > 0 || localApps.length > 0) && (
         <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.yours")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <AppSectionHeading title={t("settings.connectors.yours")} />
@@ -1063,7 +1191,7 @@ export function ConnectorsPage() {
                 <ConnectorRow
                   key={server.id}
                   server={server}
-                  connectorId={entry?.id ?? null}
+                  connectorId={serverLogoId(server.url, entry?.id)}
                   status={statusFor(server)}
                   source={entry && entry.name === server.display_name ? "" : serverHost(server.url)}
                   busy={busyIds.has(server.id)}
@@ -1083,6 +1211,7 @@ export function ConnectorsPage() {
                 />
               );
             })}
+            {localApps}
           </div>
         </section>
       )}
@@ -1129,6 +1258,7 @@ export function ConnectorsPage() {
           hasSavedResults={matches.length > 0 || found.length > 0}
           onPick={(entry) => pickEntry(entry)}
           onGoogle={() => navigate({ kind: "google" })}
+          onAddUnsloth={unslothServer?.is_enabled ? null : () => void addUnsloth()}
         />
       )}
       {deleteDialog}
