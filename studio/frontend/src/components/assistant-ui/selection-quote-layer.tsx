@@ -4,7 +4,6 @@
 import "@/i18n/en/surfaces";
 
 import { useAui } from "@assistant-ui/react";
-import { MessageAdd01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type FC,
@@ -36,6 +35,7 @@ import {
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useT } from "@/i18n";
 import { ReadAloudIcon } from "@/lib/action-bar-icons";
+import { BubbleChatAddIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
 const REPLY_SELECTOR = ".aui-assistant-message-content";
@@ -483,7 +483,7 @@ export const SelectionQuoteLayer: FC<{
                 onClick={addToChat}
               >
                 <HugeiconsIcon
-                  icon={MessageAdd01Icon}
+                  icon={BubbleChatAddIcon}
                   strokeWidth={2}
                   className="size-4.5"
                 />
