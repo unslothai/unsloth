@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -65,6 +66,9 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
+    "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
+    "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
+    "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
     # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
     "c112k": {"ctx": 114688},
@@ -146,6 +150,16 @@ PROFILES = {
     },
     # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
     "igpu": {"igpu": True},
+    # Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on Windows Vulkan with 96 GB set aside in the BIOS:
+    # the iGPU reports 114507 MiB (carve-out + 16 GB shared) and Windows sees 32406 MiB of RAM.
+    "strix_win": {
+        "igpu": True,
+        "card": "AMD Radeon(TM) 8060S Graphics",
+        "total_mib": 114507,
+        "free_mib": 108777,
+        "ram_mib": 32406,
+        "avail_mib": 24576,
+    },
     # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
     "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
     "mainline_off": {"env": {"UNSLOTH_INKLING_DSPARK_MAINLINE": "0"}},
@@ -263,6 +277,10 @@ def cells(full = None):
         for gen in (3, 4):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
+    for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
+    for group in ("cuda-win", "rocm-linux", "rocm-win"):
+        add(group, "gemma4_26b_a4b_q4kxl", 24, 4, 32, "g26_ctx")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
@@ -368,6 +386,8 @@ def cells(full = None):
             for vram in (12, 16, 24):
                 for avail in range(13, 31):
                     add(group, model, vram, 4, avail + 5, avail = avail)
+    # Qwen4-35B-A3B on that Strix Halo (#24261 kept it in system RAM): the whole model stays on the GPU.
+    add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -573,7 +593,7 @@ def fake_gpu(cell):
     S = cell["vram_gb"]
     if vendor == "cpu" or not S:
         return vendor, None, 0, 0
-    total = S * 1024 - S * 5
+    total = PROFILES[cell["profile"]].get("total_mib", S * 1024 - S * 5)
     free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
     free = PROFILES[cell["profile"]].get("free_mib", free)
     width = PROFILES[cell["profile"]].get("width", 16)
@@ -581,7 +601,7 @@ def fake_gpu(cell):
         name, cc = CUDA_CARDS[S]
         spec = "%s|%d|%d|%s|595.99|13.2|%d|16|%d" % (name, total, free, cc, cell["gen"], width)
     else:
-        name = PROFILES[cell["profile"]].get("card", AMD_CARDS[S])
+        name = PROFILES[cell["profile"]].get("card") or AMD_CARDS[S]
         spec = "%s|%d|%d|0.0|0|0|%d|16|16" % (name, total, free, cell["gen"])
     return vendor, spec, total, free
 
@@ -611,6 +631,9 @@ def _scrub_env():
 def run_group(group, group_cells, models_dir, workdir, jobs):
     vendor, osname = group.split("-")
     server, smidir = make_tools(os.path.join(workdir, "tools"), vendor)
+    global _TOOL_ROOT
+    _TOOL_ROOT = os.path.realpath(os.path.join(workdir, "tools"))
+    shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
     home = os.path.join(workdir, "home")
     os.makedirs(home, exist_ok = True)
     _scrub_env()
@@ -673,6 +696,18 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     for rel in load_manifest()["files"]:
         audio_cpp_models.read_local_header(os.path.join(models_dir, rel))
         gguf_metadata.read_gguf_general_metadata(os.path.join(models_dir, rel))
+    if group_cells:
+        # Every cell re-reads its model's GGUF metadata; fill the token-walk and template memos once here.
+        logged = dict(L._GGUF_METADATA_LOGGED)
+        probe = B(manages_processes = False)
+        for rel in load_manifest()["files"]:
+            if rel.endswith(".gguf"):
+                try:
+                    probe._read_gguf_metadata(os.path.join(models_dir, rel))
+                except Exception:  # noqa: BLE001
+                    pass
+        L._GGUF_METADATA_LOGGED.clear()
+        L._GGUF_METADATA_LOGGED.update(logged)
     if osname == "win":
         sys.platform = "win32"
 
@@ -783,6 +818,51 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     return results
 
 
+def _fake_tool_run(real_run, args, pa, kw):
+    """subprocess.run for the fake tools, replayed per chunk: their output is a pure function of argv,
+    kwargs and env, and each python -IS start costs more than the rest of a probe."""
+    import hashlib
+    import pickle
+    import subprocess as sp
+
+    env = kw.get("env")
+    env = os.environ if env is None else env
+    key = None
+    if isinstance(args, (list, tuple)) and args and not pa:
+        exe = str(args[0])
+        if os.sep not in exe:
+            # The exec-time PATH lookup by hand: shutil.which follows the spoofed sys.platform.
+            dirs = str(env.get("PATH") or "").split(os.pathsep)
+            hits = [os.path.join(d, exe) for d in dirs if d]
+            exe = next((p for p in hits if os.path.isfile(p) and os.access(p, os.X_OK)), "")
+        exe = os.path.realpath(exe) if exe else ""
+        rest = {k: v for k, v in kw.items() if k != "env"}
+        if exe.startswith(_TOOL_ROOT + os.sep) and all(
+            v is None or isinstance(v, (str, bytes, int, float, bool)) for v in rest.values()
+        ):
+            key = repr((exe, [str(a) for a in args], sorted(rest.items()), sorted(env.items())))
+    if key is None:
+        return real_run(args, *pa, **kw)
+    path = os.path.join(_TOOL_ROOT, "outputs", hashlib.sha256(key.encode()).hexdigest())
+    try:
+        with open(path, "rb") as f:
+            k, rc, so, se = pickle.load(f)
+        if k == key:
+            return sp.CompletedProcess(args, rc, so, se)
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError):
+        pass
+    r = real_run(args, *pa, **kw)
+    os.makedirs(os.path.dirname(path), exist_ok = True)
+    tmp = "%s.%d.%d" % (path, os.getpid(), threading.get_ident())
+    with open(tmp, "wb") as f:
+        pickle.dump((key, r.returncode, r.stdout, r.stderr), f)
+    os.replace(tmp, path)
+    return r
+
+
+_TOOL_ROOT = ""
+
+
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
     import collections
     import inspect
@@ -802,8 +882,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.environ.pop("FAKE_GPU", None)
     cpus = PROFILES[cell["profile"]].get("cpus", 16)
     phys = PROFILES[cell["profile"]].get("phys", 8)
-    ram = int(cell["ram_gb"] * 1024) * MIB
-    avail = int(cell_avail_gb(cell) * 1024) * MIB
+    ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
+    avail = int(PROFILES[cell["profile"]].get("avail_mib", cell_avail_gb(cell) * 1024)) * MIB
 
     if torch is not None:
         if vendor == "cuda":
@@ -870,7 +950,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 free_mib = free,
                 is_igpu = bool(PROFILES[cell["profile"]].get("igpu")),
                 total_mib = total,
-                name = "AMD Radeon 780M Graphics"
+                name = PROFILES[cell["profile"]].get("card", "AMD Radeon 780M Graphics")
                 if PROFILES[cell["profile"]].get("igpu")
                 else PROFILES[cell["profile"]].get("card", AMD_CARDS[cell["vram_gb"]]),
                 type_known = True,
@@ -896,7 +976,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 return sp.CompletedProcess(
                     args, 1, "" if kw.get("text") or kw.get("encoding") else b"", ""
                 )
-        return real_run(args, *pa, **kw)
+        return _fake_tool_run(real_run, args, pa, kw)
 
     sp.run = guarded_run
     L._linux_math_core_count = lambda *x, **k: phys
@@ -1023,6 +1103,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
     if prof.get("lm_reserve_auto_lib"):
         L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
+    # Binary discovery rescans the same static tool dir ~200 times a cell; memoise it per environment.
+    _find = B._find_llama_server_binary
+    _found = {}
+
+    def _find_memo(*, include_denied = False):
+        key = (include_denied, sys.platform, frozenset(os.environ._data.items()))
+        if key not in _found:
+            _found[key] = _find(include_denied = include_denied)
+        return _found[key]
+
+    B._find_llama_server_binary = staticmethod(_find_memo)
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]
@@ -1220,8 +1311,12 @@ def run_matrix(
 
         results = {}
         with cf.ThreadPoolExecutor(jobs) as ex:
-            for res in ex.map(run_chunk, chunks):
-                results.update(res)
+            # Biggest chunks first so a long one never starts last; merged in chunk order as before.
+            futs = {
+                id(c): ex.submit(run_chunk, c) for c in sorted(chunks, key = lambda c: -len(c[2]))
+            }
+            for c in chunks:
+                results.update(futs[id(c)].result())
         return {"models_dir": models_dir, "results": results}
     finally:
         if own:

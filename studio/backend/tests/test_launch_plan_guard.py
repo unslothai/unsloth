@@ -41,7 +41,12 @@ MIN_CTX = 4096
 def plan(tmp_path_factory):
     root = tmp_path_factory.mktemp("launch_plan")
     out = root / "plan.json"
-    jobs = str(max(2, min(8, os.cpu_count() or 2)))
+    # CPUs this process may run on (affinity / cpuset), not the host's count.
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 2
+    jobs = str(max(2, min(8, cpus)))
     r = subprocess.run(
         [
             sys.executable,
@@ -213,6 +218,10 @@ def test_launch_sanity(plan):
             bad.append(f"{cid}: {st} with n_max {n_max}")
         if "--moe-cache-cpu-share" in argv and "--moe-cache-mib" not in argv:
             bad.append(f"{cid}: CPU share without an expert cache")
+        # llama.cpp keeps only the last --fit-target and warns; an earlier pair is a planner leak.
+        n_ft = sum(1 for a in argv if a in ("--fit-target", "-fitt"))
+        if n_ft > 1:
+            bad.append(f"{cid}: {n_ft} --fit-target pairs (llama.cpp uses only the last)")
         ft = _int(_flag(argv, "--fit-target"))
         if ft is not None and (ft < 0 or (cell["vram_gb"] and ft >= cell["vram_gb"] * 1024 // 2)):
             bad.append(f"{cid}: --fit-target {ft} MiB on a {cell['vram_gb']} GB card")

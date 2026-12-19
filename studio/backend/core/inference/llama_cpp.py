@@ -767,6 +767,134 @@ class GgufDownloadCancelled(RuntimeError):
     __slots__ = ()
 
 
+# Post-cap final answers resume the delimiter scan of a nested first value instead of rescanning it
+# per token. UNSLOTH_STUDIO_STREAM_JSON_DATA=0 restores the full classifier on every update.
+_STREAM_JSON_DATA = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_DATA", "1").strip() != "0"
+
+
+class _StreamingJsonData:
+    """Track the first nested data value in one final answer, after the initial JSON hold."""
+
+    def __init__(self):
+        self.prefix = ""
+        self.opener = ""
+        self.closer = ""
+        self.depth = 0
+        self.quoted = False
+        self.escaped = False
+
+    def _start(self, text: str) -> int:
+        # Require an ordinary first key. Decode escapes so e.g. na\u006de is still a call key.
+        i = 1
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        if not text.startswith("{") or not text.startswith('"', i):
+            return -1
+        try:
+            key, i = json.JSONDecoder().raw_decode(text, i)
+        except ValueError:
+            return -1
+        if key in ("name", "function"):
+            return -1
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        if not text.startswith(":", i):
+            return -1
+        i += 1
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        if i == len(text) or text[i] not in "[{":
+            return -1
+        self.opener = text[i]
+        self.closer = "]" if text[i] == "[" else "}"
+        return i
+
+    def incomplete(self, text: str) -> bool:
+        i = len(self.prefix)
+        if not i or not text.startswith(self.prefix):
+            self.opener = ""
+            self.depth = 0
+            self.quoted = self.escaped = False
+            i = self._start(text)
+        self.prefix = text
+        if not self.opener:
+            return False
+
+        # Like _top_level_bare_json_name, count only the selected delimiter pair,
+        # even on malformed input. An escape at a chunk boundary consumes the next char.
+        while i < len(text):
+            ch = text[i]
+            i += 1
+            if self.escaped:
+                self.escaped = False
+            elif self.quoted and ch == "\\":
+                self.escaped = True
+            elif ch == '"':
+                self.quoted = not self.quoted
+            elif not self.quoted:
+                if ch == self.opener:
+                    self.depth += 1
+                elif ch == self.closer:
+                    self.depth -= 1
+                    if self.depth == 0:
+                        self.opener = ""
+                        return False
+        return True
+
+
+_JSON_TAIL_KEY_RE = re.compile(r'\s*("(?:[^"\\]|\\.)*"?)?')
+
+
+class _StreamingJsonTail:
+    def __init__(self):
+        self._reset("")
+
+    def _reset(self, prefix: str):
+        self.prefix = prefix
+        self.scanned = 0
+        self.depth = 0
+        self.quoted = self.escaped = self.closed = False
+        self.comma = -1
+
+    def hold_from(self, text: str) -> int:
+        """Offset of the comma ahead of a pending or call key, else -1 (nothing to hold)."""
+        if not self.prefix or not text.startswith(self.prefix):
+            self._reset(text)
+        self.prefix = text
+        i, depth, quoted, escaped = self.scanned, self.depth, self.quoted, self.escaped
+        while i < len(text) and not self.closed:
+            ch = text[i]
+            if escaped:
+                escaped = False
+            elif quoted:
+                if ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    quoted = False
+            elif ch == '"':
+                quoted = True
+            elif ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                self.closed = depth <= 0
+            elif ch == "," and depth == 1:
+                self.comma = i
+            i += 1
+        self.scanned, self.depth, self.quoted, self.escaped = i, depth, quoted, escaped
+        if self.closed or self.comma < 0:
+            return -1
+        key = _JSON_TAIL_KEY_RE.match(text, self.comma + 1)
+        token = key.group(1)
+        if token is None:
+            return self.comma if key.end() == len(text) else -1
+        try:
+            name = json.loads(token)
+        except ValueError:
+            return self.comma
+        return self.comma if name in ("name", "function") else -1
+
+
 class _LlamaStreamCancelled(Exception):
     """Internal signal for an expected client/request cancellation."""
 
@@ -3279,6 +3407,36 @@ _FINAL_ANSWER_TOOL_LIMIT_MESSAGE = (
     "The model asked for another tool after its tools ran out, so it gave no answer. "
     "Ask again, or raise Max Tool Calls Per Message if it hit that limit."
 )
+# The route display strip only hides a whole opener literal, so a partial one is held here.
+_FINAL_ANSWER_CALL_OPENERS = (
+    "<tool_call>",
+    "<|tool_call>",
+    "<|tool_call_begin|>",
+    "<|tool_call_start|>",
+    # The strip hides a lone section opener but shows it again until the call opener after it completes.
+    "<|tool_calls_section_begin|><|tool_call_begin|>",
+    "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>",
+    "<｜tool▁call▁begin｜>",
+    "<|python_tag|>",
+    "<minimax:tool_call>",
+    "<seed:tool_call>",
+    "[TOOL_CALLS]",
+    "<function=",
+    "<function ",
+)
+
+
+def _final_answer_opener_pending(answer: str) -> bool:
+    lead = answer[:96].lstrip()
+    if not lead or lead[0] not in "<[" or len(lead) > 64:
+        return False
+    if lead.startswith(("<function=", "<function ")):
+        return ">" not in lead
+    # A whole opener with nothing after it is held too: ``[TOOL_CALLS]`` alone still strips to itself.
+    lead = lead.rstrip()
+    return any(o.startswith(lead) for o in _FINAL_ANSWER_CALL_OPENERS)
+
+
 _FINAL_ANSWER_RETRY_NUDGE = (
     "Tools are no longer available. Write your answer now from the results above, in plain text."
 )
@@ -10060,6 +10218,13 @@ _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
 _GEMMA_PREFILL_PAIR_ENV = "UNSLOTH_GEMMA_PREFILL_PAIR"
 
 
+# The shared assistant never mirrors the prompt, so its micro-batch can be 64 rows.
+# On by default on Linux CUDA (measured on a 24 GB card).
+# "0" / "off" disables it; "1" / "on" also enables it on Windows CUDA and ROCm.
+_GEMMA_RESIDENT_DRAFT_CTX_ENV = "UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX"
+_GEMMA_RESIDENT_DRAFT_UB = 64
+
+
 def _gemma_shared_assistant(path, caps, args, env) -> bool:
     """Only the shared-KV assistant skips prompt catch-up and reads one row per slot."""
     if (
@@ -13026,6 +13191,20 @@ _MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
 # no drafter with the cache 54.5 / 54.8 / 53.4, 1502 tok/s; MTP with the cache 41.9 / 38.9 / 41.9 (the drafter
 # costs ~1 GB of cache, 86% -> 74% hits). Set to 0 to keep the drafter.
 _GEMMA_SPILL_MTP_CACHE_ENV = "UNSLOTH_GEMMA_SPILL_MTP_CACHE"
+# The gemma-4 rule above for the other spilled MoEs on the all_moe cache gate (_moe_cache_all_moe: NemoChonk,
+# Qwen3.8-Flash-Next, ...) whose Auto MTP drafter alone puts the resident expert share under that gate's floor
+# (_moe_cache_all_min_share), behind a link faster than _MOE_CACHE_WEAK_LINK_MAX_GBPS. On by default only where it
+# was measured (see _spill_mtp_cache_all_wanted); 1 opts every all_moe arch and VRAM class in, 0 turns it off.
+# NemoChonk-Nano-95B-A7B UD-Q4_K_XL, RTX 5070 Ti 16 GB, PCIe 4 x16: the MTP plan (4.24 GB reserve, 5.6% resident vs a
+# 6.7% floor) loads with no expert cache and computes the misses on the CPU. Dropping the drafter for a 4.2 GB cache
+# at the same 291,328 context: d0 22.8 -> 46.4, chat 26.6 -> 44.8, 16K 22.6 -> 46.1 tok/s, 8K / 32K prefill
+# 456 -> 1206 / 414 -> 1208 tok/s (A/A within 1.2%). Behind PCIe 3 x8 (RTX 5060 Ti) the cache plan decoded 20 vs
+# 22-24 tok/s, so a weak link keeps the drafter.
+_SPILL_MTP_CACHE_ALL_ENV = "UNSLOTH_SPILL_MTP_CACHE_ALL"
+_SPILL_MTP_CACHE_DEFAULT_ARCHS = frozenset({"nemochonk"})
+# 16 GB class (RTX 5070 Ti reports 16303 MiB). 12 GB loses context to the trade and 24 / 32 GB keep the cache beside
+# the drafter, so neither is on by default.
+_SPILL_MTP_CACHE_DEFAULT_VRAM_MIB = (15872, 17408)
 
 
 def _drafter_alone_blocks_cache(
@@ -13039,6 +13218,40 @@ def _drafter_alone_blocks_cache(
         < _MOE_CACHE_MIN_RESIDENT_SHARE
         <= share_without
         <= _MOE_CACHE_MAX_RESIDENT_SHARE
+    )
+
+
+def _spill_mtp_cache_all_wanted(
+    architecture: Optional[str],
+    detected_gpus,
+    total_by_idx: Optional[Mapping[int, float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether the all_moe drafter/cache trade may run: always with the switch on, never with it off, and on Auto
+    only for a measured arch on one CUDA card of the 16 GB class (see _SPILL_MTP_CACHE_ALL_ENV)."""
+    switch = _moe_switch(_SPILL_MTP_CACHE_ALL_ENV, env)
+    if switch != "auto":
+        return switch == "on"
+    if architecture not in _SPILL_MTP_CACHE_DEFAULT_ARCHS or len(detected_gpus or ()) != 1:
+        return False
+    total = (total_by_idx or {}).get(detected_gpus[0][0]) or 0
+    lo, hi = _SPILL_MTP_CACHE_DEFAULT_VRAM_MIB
+    return lo <= total <= hi
+
+
+def _drafter_alone_blocks_all_moe_cache(
+    share_with: Optional[float],
+    share_without: Optional[float],
+    min_share: float,
+    link_gbps: Optional[float],
+) -> bool:
+    """The all_moe twin of _drafter_alone_blocks_cache (see _SPILL_MTP_CACHE_ALL_ENV); an unknown link keeps the drafter."""
+    return (
+        share_with is not None
+        and share_without is not None
+        and share_with < min_share <= share_without < _MOE_CACHE_ALL_MAX_RESIDENT_SHARE
+        and link_gbps is not None
+        and link_gbps > _MOE_CACHE_WEAK_LINK_MAX_GBPS
     )
 
 
@@ -20058,6 +20271,17 @@ class LlamaCppBackend:
             except (IndexError, KeyError, ValueError):
                 continue
         return links
+
+    @classmethod
+    def _planned_gpus_host_link(cls, detected_gpus) -> Optional[float]:
+        """Slowest host link (GB/s) among the planned cards, not the host's fastest; None when any is unreadable."""
+        if cls._GPU_IDS_ARE_PCI_INDICES is not True or not detected_gpus:
+            return None
+        links = cls._nvidia_host_links()
+        ids = [g[0] for g in detected_gpus]
+        if any(i not in links for i in ids):
+            return None
+        return min(links[i] for i in ids)
 
     @classmethod
     def _spill_cache_share_cuda(cls, gpu_ids) -> float:
@@ -36999,6 +37223,7 @@ class LlamaCppBackend:
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 _gemma_pair = False
+                _gemma_resident_draft_ub = None
                 _gemma_mtp_dropped_for_cache = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
@@ -38254,6 +38479,8 @@ class LlamaCppBackend:
                         # Reserve scales with slots/ubatch for compact SWA and MLA+recurrent.
                         if mtp_overhead_fn is None:
                             return 0
+                        if _gemma_resident_draft_ub:
+                            ubatch = _gemma_resident_draft_ub
                         if slots is None:
                             if ubatch:
                                 return mtp_overhead_fn(ctx, _n_ubatch = ubatch)
@@ -42411,8 +42638,23 @@ class LlamaCppBackend:
                         and not explicit_ctx
                         and not extra_args
                         and self.n_moe_layers > 0
-                        and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
-                        and _moe_switch(_GEMMA_SPILL_MTP_CACHE_ENV) != "off"
+                        and (
+                            (
+                                getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
+                                and _moe_switch(_GEMMA_SPILL_MTP_CACHE_ENV) != "off"
+                            )
+                            or (
+                                _spill_mtp_cache_all_wanted(
+                                    getattr(self, "_architecture", None),
+                                    _detected_gpus,
+                                    total_by_idx,
+                                )
+                                and _engaged_is_mtp
+                                and getattr(self, "_architecture", None)
+                                not in _MOE_PIN_FOR_CACHE_ARCHS
+                                and self._moe_cache_all_moe(model_path)
+                            )
+                        )
                         and _moe_switch(_MOE_CACHE_ENV) == "auto"
                         # An mmap / mlock / dio load never gets the cache, so the drafter would buy nothing.
                         and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
@@ -42441,7 +42683,34 @@ class LlamaCppBackend:
                         model_size_fit -= self._MTP_DRAFT_COMPUTE_BYTES
                         _soft_overhead -= self._MTP_DRAFT_COMPUTE_BYTES
                         _gm_without = _moe_resident_share_now()
-                        if _drafter_alone_blocks_cache(_gm_with, _gm_without):
+                        _gm_all_moe = (
+                            getattr(self, "_architecture", None) not in _MOE_PIN_FOR_CACHE_ARCHS
+                        )
+                        if _gm_all_moe:
+                            _gm_floor = self._moe_cache_all_min_share(model_path)
+                            _gm_link = self._planned_gpus_host_link(_detected_gpus)
+                            _gm_blocks = _drafter_alone_blocks_all_moe_cache(
+                                _gm_with, _gm_without, _gm_floor, _gm_link
+                            )
+                        else:
+                            _gm_blocks = _drafter_alone_blocks_cache(_gm_with, _gm_without)
+                        if _gm_blocks and _gm_all_moe:
+                            _gemma_mtp_dropped_for_cache = True
+                            _mtp_reserves_gpu = False
+                            _mtp_kv_unsized = False
+                            _mtp_gpu_bytes_remain = False
+                            logger.info(
+                                "Auto: the MTP drafter would keep the GPU's share of the routed experts at "
+                                "%.1f%%, under the %.1f%% the expert cache needs (%.1f%% without it, "
+                                "%.0f GB/s host link), so it is dropped for --moe-cache-mib. Choose MTP in the "
+                                "Speculative Decoding dropdown to force it (%s=0 keeps it).",
+                                100 * _gm_with,
+                                100 * _gm_floor,
+                                100 * _gm_without,
+                                _gm_link,
+                                _SPILL_MTP_CACHE_ALL_ENV,
+                            )
+                        elif _gm_blocks:
                             _gemma_mtp_dropped_for_cache = True
                             _mtp_reserves_gpu = False
                             _mtp_kv_unsized = False
@@ -43548,6 +43817,84 @@ class LlamaCppBackend:
                         extra_args = extra_args,
                         env = os.environ,
                     )
+
+                    if (
+                        _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) != "off"
+                        and _res_resident
+                        and not _moe_cache_candidate
+                        and sys.platform in ("linux", "win32")
+                        and len(_detected_gpus or ()) == len(gpus) == 1
+                        and len(_planned_card_ids()) == 1
+                        and 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
+                        and not _caller_owns_budget
+                        and not extra_args
+                        and not explicit_ctx
+                        and not _oom_ctx_cap
+                        and not _user_named_batch
+                        and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                        and "LLAMA_SHARE_COMPUTE_BUFFERS" not in os.environ
+                        and self._architecture == "gemma4"
+                        and self._n_layers == 30
+                        and self._n_experts == 128
+                        and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                        and launch_mmproj_path
+                        and not _mmproj_cpu_pinned
+                        and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
+                        and n_parallel == 1
+                        and planned_kv_unified
+                        and planned_flash_attn
+                        and not swa_full
+                        and _scratch_cache_type_kv == "f16"
+                        and not cache_type_kv
+                        and not getattr(self, "_reserves_micro_batch_outputs", True)
+                        and _spec_canon_requested == "auto"
+                        and spec_draft_n_max is None
+                        and _mtp_eff_n_max == 2
+                        and _mtp_reserves_gpu
+                        and _mtp_will_engage
+                        and _mtp_draft_for_budget == mtp_draft_path
+                        and _engaged_is_mtp
+                        and not _draft_on_cpu
+                        and not _mtp_kv_unsized
+                        and mtp_overhead_fn is not None
+                        and effective_ctx == _vram_fit_ctx == max_available_ctx
+                        and 65536 <= effective_ctx
+                        and effective_ctx // 256 < original_ctx // 256
+                        and (_gemma_rd_backend := self._mtp_draft_gpu_backend(binary))
+                        in ("cuda", "rocm")
+                        and (
+                            _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) == "on"
+                            or (sys.platform == "linux" and _gemma_rd_backend == "cuda")
+                        )
+                        and _gemma_shared_assistant(
+                            _mtp_draft_for_budget, server_caps, extra_args, os.environ
+                        )
+                    ):
+
+                        def _gemma_bytes(ctx: int, draft_ub: int) -> int:
+                            return _kv_bytes(ctx) + _cc_bytes(ctx) + _mtp_bytes(ctx, 1, draft_ub)
+
+                        _gemma_budget = min(
+                            _gemma_bytes(effective_ctx, _effective_ubatch),
+                            int(_pool_budget_mib(gpus, _pin_fraction) * 1024**2) - model_size_fit,
+                        )
+                        _gemma_steps = self._largest_fitting_ctx(
+                            effective_ctx // 256 + 1,
+                            original_ctx // 256,
+                            lambda i: _gemma_bytes(i * 256, _GEMMA_RESIDENT_DRAFT_UB)
+                            <= _gemma_budget,
+                        )
+                        if _gemma_steps is not None:
+                            _gemma_resident_draft_ub = _GEMMA_RESIDENT_DRAFT_UB
+                            logger.info(
+                                "Gemma 4 Auto context %d -> %d with assistant micro-batch %d "
+                                "(%s=0 restores the target width).",
+                                effective_ctx,
+                                _gemma_steps * 256,
+                                _gemma_resident_draft_ub,
+                                _GEMMA_RESIDENT_DRAFT_CTX_ENV,
+                            )
+                            effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
 
                     # Use final slots and micro-batch, not defaults captured before reduction
                     _mtp_reserve_bytes = (
@@ -45226,6 +45573,7 @@ class LlamaCppBackend:
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
                     _placement_unpriced = True
+                    _gemma_resident_draft_ub = None
                     kv_cache_bytes = None
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
@@ -46476,6 +46824,14 @@ class LlamaCppBackend:
                             "llama-server has no draft KV cache flags; skipping the requested %s.",
                             _draft_cache_type,
                         )
+                if (
+                    _gemma_resident_draft_ub
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" in spec_flags
+                    and spec_flags[spec_flags.index("--model-draft") + 1]
+                    == str(_mtp_draft_for_budget)
+                ):
+                    spec_flags.extend(["--spec-draft-n-ubatch", str(_gemma_resident_draft_ub)])
                 if _gemma_pair and (n_batch, n_ubatch) == (1792, 896):
                     if (
                         _moe_cache_candidate
@@ -57918,6 +58274,9 @@ class LlamaCppBackend:
         # Caller's continue_final_message is restored once a turn progresses; forced only to join one answer.
         _final_answer_stripper = _StreamingMarkupStripper(_enabled_names_gate, seg_final = False)
 
+        _json_data = _StreamingJsonData() if _STREAM_JSON_DATA else None
+        _json_tail = _StreamingJsonTail()
+
         def _final_answer_visible(
             cleaned: str,
             answer: str,
@@ -57926,6 +58285,9 @@ class LlamaCppBackend:
         ):
             """Llama 3.x bare-JSON calls with tool_choice none: hold a leading ;-chain with an open
             peer (name pending), then drop enabled calls as tool rounds do; None means hold."""
+            if not at_end and _final_answer_opener_pending(answer):
+                # Released text cannot be taken back once the opener completes and the strip hides the call.
+                return None
             if not _enabled_names_gate or not cleaned.endswith(answer):
                 return cleaned
             probe = strip_llama3_leading_sentinels(answer.lstrip())
@@ -57940,8 +58302,22 @@ class LlamaCppBackend:
                     chain = strip_llama3_leading_sentinels(chain[end + 1 :].lstrip()).lstrip(
                         " \t\n\r;"
                     )
+            # Inside the first non-call value, no top-level name or function is possible
+            # yet. The closing chunk, later fields, chains and final flush use the full strip.
+            if (
+                _json_data is not None
+                and not at_end
+                and len(probe) >= _MAX_BARE_JSON_BUFFER
+                and _json_data.incomplete(probe)
+            ):
+                return cleaned
             kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
             if kept == answer:
+                if not at_end and len(probe) >= _MAX_BARE_JSON_BUFFER:
+                    # Past the cap a later name or function key can still make the open object a call.
+                    at = _json_tail.hold_from(probe)
+                    if at >= 0:
+                        return cleaned[: len(cleaned) - len(probe) + at]
                 return cleaned
             return cleaned[: len(cleaned) - len(answer)] + kept
 
