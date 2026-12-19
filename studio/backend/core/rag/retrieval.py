@@ -170,7 +170,10 @@ def retrieve_hybrid(
     if mode == "lexical":
         return retrieve_lexical(conn, scope, query, k, match_query = lexical_query)
     if mode == "dense":
-        return retrieve_dense(conn, scope, query, k, model_name = model_name)
+        return filter_min_score(
+            retrieve_dense(conn, scope, query, k, model_name = model_name),
+            min_score,
+        )
     lexical = retrieve_lexical(
         conn, scope, query, lexical_k or config.TOP_K_LEXICAL, match_query = lexical_query
     )
