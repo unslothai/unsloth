@@ -872,6 +872,17 @@ test("a drag whose release was missed ends instead of resizing on hover", () => 
   assert.match(picker, /setShift\(\{ x: 0, y: 0 \}\);\s*resizing\.current = null;/);
 });
 
+test("the right resize edge stays outside the list scrollbar's thumb", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /\{ edges: \{ e: true \}, className: "inset-y-4 right-0 w-1 cursor-ew-resize" \}/);
+  assert.match(
+    readSrc("components/assistant-ui/composer-model-picker/list-scrollbar.tsx"),
+    /: "right-\[calc\(5px\*var\(--ui-space-scale,1\)\)\]"/,
+  );
+});
+
 test("opening down, a panel short of room rides up over the composer", () => {
   assert.equal(pickerDropOffset(480, 420, 900), -8);
   assert.equal(pickerDropOffset(400, 300, 900), 8);

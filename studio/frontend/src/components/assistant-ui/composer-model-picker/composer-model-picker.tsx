@@ -400,8 +400,9 @@ function writeSize(size: PickerSize): void {
 const RESIZE_HANDLES: { edges: PickerEdges; className: string }[] = [
   { edges: { n: true }, className: "inset-x-4 top-0 h-1.5 cursor-ns-resize" },
   { edges: { s: true }, className: "inset-x-4 bottom-0 h-1.5 cursor-ns-resize" },
-  { edges: { w: true }, className: "inset-y-4 left-0 w-1.5 cursor-ew-resize" },
-  { edges: { e: true }, className: "inset-y-4 right-0 w-1.5 cursor-ew-resize" },
+  { edges: { w: true }, className: "inset-y-4 left-0 w-1 cursor-ew-resize" },
+  // 4px: the list scrollbar thumb starts 5px in, so the edge never covers it.
+  { edges: { e: true }, className: "inset-y-4 right-0 w-1 cursor-ew-resize" },
   { edges: { n: true, w: true }, className: "top-0 left-0 size-3 cursor-nwse-resize" },
   { edges: { n: true, e: true }, className: "top-0 right-0 size-3 cursor-nesw-resize" },
   { edges: { s: true, w: true }, className: "bottom-0 left-0 size-3 cursor-nesw-resize" },
