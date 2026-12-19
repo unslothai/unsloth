@@ -2345,6 +2345,7 @@ export const Thread: FC<{
   const threadId = targetThreadId ?? activeThreadId ?? null;
   // Turn ticks would count a character chat's hidden turns, and roleplay reads as one scene.
   const inCharacterChat = useInCharacterChat();
+  const inClawThread = useInClawThread();
   const aui = useAui();
   useThreadForkCounts();
   useTrackForkBoundaryAnchor(threadId);
@@ -2663,7 +2664,8 @@ export const Thread: FC<{
       >
         {!hideComposer && <AutoReadAloud />}
         {!hideComposer && <VoiceShortcuts />}
-        {!hideComposer && !inCharacterChat && (
+        {/* The claw's send takes text and files only; its own Reply quotes a message. */}
+        {!hideComposer && !inCharacterChat && !inClawThread && (
           <SelectionQuoteLayer threadKey={runtimeThreadId} viewportRef={viewportElRef} />
         )}
         <IntentAwareScrollProvider value={autoScrollContext}>
