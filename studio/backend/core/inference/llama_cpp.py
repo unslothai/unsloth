@@ -842,6 +842,59 @@ class _StreamingJsonData:
         return True
 
 
+_JSON_TAIL_KEY_RE = re.compile(r'\s*("(?:[^"\\]|\\.)*"?)?')
+
+
+class _StreamingJsonTail:
+    def __init__(self):
+        self._reset("")
+
+    def _reset(self, prefix: str):
+        self.prefix = prefix
+        self.scanned = 0
+        self.depth = 0
+        self.quoted = self.escaped = self.closed = False
+        self.comma = -1
+
+    def hold_from(self, text: str) -> int:
+        """Offset of the comma ahead of a pending or call key, else -1 (nothing to hold)."""
+        if not self.prefix or not text.startswith(self.prefix):
+            self._reset(text)
+        self.prefix = text
+        i, depth, quoted, escaped = self.scanned, self.depth, self.quoted, self.escaped
+        while i < len(text) and not self.closed:
+            ch = text[i]
+            if escaped:
+                escaped = False
+            elif quoted:
+                if ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    quoted = False
+            elif ch == '"':
+                quoted = True
+            elif ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                self.closed = depth <= 0
+            elif ch == "," and depth == 1:
+                self.comma = i
+            i += 1
+        self.scanned, self.depth, self.quoted, self.escaped = i, depth, quoted, escaped
+        if self.closed or self.comma < 0:
+            return -1
+        key = _JSON_TAIL_KEY_RE.match(text, self.comma + 1)
+        token = key.group(1)
+        if token is None:
+            return self.comma if key.end() == len(text) else -1
+        try:
+            name = json.loads(token)
+        except ValueError:
+            return self.comma
+        return self.comma if name in ("name", "function") else -1
+
+
 class _LlamaStreamCancelled(Exception):
     """Internal signal for an expected client/request cancellation."""
 
@@ -3354,6 +3407,36 @@ _FINAL_ANSWER_TOOL_LIMIT_MESSAGE = (
     "The model asked for another tool after its tools ran out, so it gave no answer. "
     "Ask again, or raise Max Tool Calls Per Message if it hit that limit."
 )
+# The route display strip only hides a whole opener literal, so a partial one is held here.
+_FINAL_ANSWER_CALL_OPENERS = (
+    "<tool_call>",
+    "<|tool_call>",
+    "<|tool_call_begin|>",
+    "<|tool_call_start|>",
+    # The strip hides a lone section opener but shows it again until the call opener after it completes.
+    "<|tool_calls_section_begin|><|tool_call_begin|>",
+    "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>",
+    "<｜tool▁call▁begin｜>",
+    "<|python_tag|>",
+    "<minimax:tool_call>",
+    "<seed:tool_call>",
+    "[TOOL_CALLS]",
+    "<function=",
+    "<function ",
+)
+
+
+def _final_answer_opener_pending(answer: str) -> bool:
+    lead = answer[:96].lstrip()
+    if not lead or lead[0] not in "<[" or len(lead) > 64:
+        return False
+    if lead.startswith(("<function=", "<function ")):
+        return ">" not in lead
+    # A whole opener with nothing after it is held too: ``[TOOL_CALLS]`` alone still strips to itself.
+    lead = lead.rstrip()
+    return any(o.startswith(lead) for o in _FINAL_ANSWER_CALL_OPENERS)
+
+
 _FINAL_ANSWER_RETRY_NUDGE = (
     "Tools are no longer available. Write your answer now from the results above, in plain text."
 )
@@ -4084,19 +4167,137 @@ def _extract_reasoning_effort_levels(chat_template: str, levels = _REASONING_EFF
 
 
 # Only a validation guard: a plain membership branch can group levels or reject the ones it names.
-_REASONING_EFFORT_ALLOWLIST_RE = re.compile(
-    r"\{%-?\s*(?:if|elif)\s+(?:reasoning_effort\s+is\s+not\s+none\s+and\s+)?"
-    r"reasoning_effort\s+not\s+in\s+(?:\[([^\]]*)\]|\(([^)]*)\))\s*-?%\}\s*"
+_REASONING_EFFORT_GUARD_RE = re.compile(
+    r"\{%-?\s*(?:if|elif)\s+((?:(?!%\}).)*?\breasoning_effort\s+(?:not\s+)?in\b(?:(?!%\}).)*?)"
+    r"\s*-?%\}\s*"
     r"(?:\{%-?\s*if\s+reasoning_effort\s+is\s+none\s*-?%\}\s*)?"
-    r"\{\{-?\s*raise_exception\("
+    r"\{\{-?\s*raise_exception\(",
+    re.DOTALL,
 )
+# The whole condition must be one of these shapes; anything else (filters, concatenation, extra
+# clauses) is treated as unreadable rather than parsed from a prefix.
+_REASONING_EFFORT_RHS = (
+    r"(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|([A-Za-z_]\w*)(?:\s*\.\s*keys\s*\(\s*\))?)"
+)
+_REASONING_EFFORT_TYPE_CHECK = (
+    r"(?:reasoning_effort\s+is\s+(?:not\s+none|defined|string)\s+and\s+)?"
+)
+_REASONING_EFFORT_ALLOW_FORMS = (
+    re.compile(
+        _REASONING_EFFORT_TYPE_CHECK + r"reasoning_effort\s+not\s+in\s+" + _REASONING_EFFORT_RHS
+    ),
+    re.compile(r"not\s+reasoning_effort\s+in\s+" + _REASONING_EFFORT_RHS),
+    re.compile(
+        r"not\s*\(\s*"
+        + _REASONING_EFFORT_TYPE_CHECK
+        + r"reasoning_effort\s+in\s+"
+        + _REASONING_EFFORT_RHS
+        + r"\s*\)"
+    ),
+)
+_REASONING_EFFORT_DENY_FORM = re.compile(
+    _REASONING_EFFORT_TYPE_CHECK + r"reasoning_effort\s+in\s+" + _REASONING_EFFORT_RHS
+)
+_SCOPE_TAG_RE = re.compile(
+    r"\{%-?\s*(?:(end)?(?:if|for|macro|call|filter|with|block)|(else|elif))\b"
+)
+_QUOTED_STRING_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+_QUOTED_KEY_RE = re.compile(r"""(?:'([^']*)'|"([^"]*)")\s*:""")
+
+
+_STR = r"""\s*(?:'[^']*'|"[^"]*")\s*"""
+_CONST = r"""\s*(?:'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|true|false|none|True|False|None)\s*"""
+_CONSTANT_SEQUENCE_RE = re.compile(rf"(?:{_STR}(?:,{_STR})*,?)?\s*")
+_CONSTANT_MAPPING_RE = re.compile(rf"(?:{_STR}:{_CONST}(?:,{_STR}:{_CONST})*,?)?\s*")
+
+
+def _literal_members(literal: str, is_mapping_or_set: bool) -> Optional[list]:
+    """Members of a list / tuple / set of strings, or the keys of a dict with constant values; None
+    when the collection holds anything else (filters, variables, calls)."""
+    if is_mapping_or_set and _QUOTED_KEY_RE.search(literal):
+        if not _CONSTANT_MAPPING_RE.fullmatch(literal):
+            return None
+        return [m.group(1) or m.group(2) or "" for m in _QUOTED_KEY_RE.finditer(literal)]
+    if not _CONSTANT_SEQUENCE_RE.fullmatch(literal):
+        return None
+    return [m.group(1) or m.group(2) or "" for m in _QUOTED_STRING_RE.finditer(literal)]
+
+
+def _set_variable_members(chat_template: str, name: str, before: int) -> Optional[list]:
+    """Members of the last `{% set name = ... %}` ahead of the guard when it is a literal, else None."""
+    assignment = re.compile(r"\{%-?\s*set\s+" + re.escape(name) + r"\s*=")
+    last = None
+    for last in assignment.finditer(chat_template, 0, before):
+        pass
+    if last is None:
+        return None
+    # An assignment inside an if / loop / macro / with that closed before the guard, or in a sibling branch,
+    # may not be the value it sees.
+    depth = 0
+    for tag in _SCOPE_TAG_RE.finditer(chat_template, last.end(), before):
+        if tag.group(2):
+            # A sibling branch at the assignment's level never ran it.
+            if depth == 0:
+                return None
+            continue
+        depth += -1 if tag.group(1) else 1
+        if depth < 0:
+            return None
+    literal = re.compile(r"\s*(?:\[(.*?)\]|\((.*?)\)|\{(.*?)\})\s*-?%\}", re.DOTALL)
+    found = literal.match(chat_template, last.end(), before)
+    if found is None:
+        return None
+    if found.group(3) is not None:
+        return _literal_members(found.group(3), True)
+    return _literal_members(found.group(1) if found.group(1) is not None else found.group(2), False)
+
+
+@functools.lru_cache(maxsize = 16)
+def _reasoning_effort_guard(chat_template: str):
+    """("allow", levels) for a parsed raising allowlist, ("deny", levels) for a raising denylist,
+    ("unknown", ()) for a raising membership guard whose set cannot be read, else (None, ())."""
+    scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
+    unknown, denied = False, None
+    for guard in _REASONING_EFFORT_GUARD_RE.finditer(chat_template):
+        condition = guard.group(1).strip()
+        allows, membership = True, None
+        for form in _REASONING_EFFORT_ALLOW_FORMS:
+            membership = form.fullmatch(condition)
+            if membership is not None:
+                break
+        if membership is None:
+            allows, membership = False, _REASONING_EFFORT_DENY_FORM.fullmatch(condition)
+        if membership is None:
+            unknown = True
+            continue
+        as_list, as_tuple, as_braces, as_name = membership.groups()
+        if as_list is not None:
+            members = _literal_members(as_list, False)
+        elif as_tuple is not None:
+            members = _literal_members(as_tuple, False)
+        elif as_braces is not None:
+            members = _literal_members(as_braces, True)
+        else:
+            members = _set_variable_members(chat_template, as_name, guard.start())
+        levels = [level for level in scale if members is not None and level in members]
+        if not allows:
+            if levels:
+                # A later guard may still name the allowlist.
+                denied = denied or tuple(levels)
+            else:
+                unknown = True
+        elif levels:
+            return "allow", tuple(levels)
+        else:
+            unknown = True
+    if unknown:
+        return "unknown", ()
+    return ("deny", denied) if denied else (None, ())
 
 
 def _reasoning_effort_allowlist(chat_template: str) -> list:
-    match = _REASONING_EFFORT_ALLOWLIST_RE.search(chat_template)
-    levels = (match.group(1) or match.group(2) or "") if match else ""
-    scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
-    return _extract_reasoning_effort_levels(levels, scale)
+    kind, levels = _reasoning_effort_guard(chat_template)
+    return list(levels) if kind == "allow" else []
 
 
 def _template_off_alias(chat_template: Optional[str]) -> Optional[str]:
@@ -4143,6 +4344,15 @@ def _fit_reasoning_effort_to_template(
         for level in (*_TEMPLATE_OFF_EFFORT_ALIASES, "none"):
             if level in allowed:
                 return level
+    if not allowed and isinstance(effort, str):
+        # The template validates reasoning_effort against a set this parser cannot read: a level it
+        # never quotes is likely rejected, and omitting the kwarg keeps the template's own default
+        # rather than failing the render.
+        kind, _ = _reasoning_effort_guard(chat_template or "")
+        if kind == "unknown" and effort not in _extract_reasoning_effort_levels(
+            chat_template or "", (effort,)
+        ):
+            return None
     if not allowed or effort in allowed:
         return effort
     return _clamp_reasoning_effort_to_levels("none" if effort_off else effort, allowed) or effort
@@ -10135,6 +10345,13 @@ _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
 _GEMMA_PREFILL_PAIR_ENV = "UNSLOTH_GEMMA_PREFILL_PAIR"
 
 
+# The shared assistant never mirrors the prompt, so its micro-batch can be 64 rows.
+# On by default on Linux CUDA (measured on a 24 GB card).
+# "0" / "off" disables it; "1" / "on" also enables it on Windows CUDA and ROCm.
+_GEMMA_RESIDENT_DRAFT_CTX_ENV = "UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX"
+_GEMMA_RESIDENT_DRAFT_UB = 64
+
+
 def _gemma_shared_assistant(path, caps, args, env) -> bool:
     """Only the shared-KV assistant skips prompt catch-up and reads one row per slot."""
     if (
@@ -16019,6 +16236,8 @@ class LlamaCppBackend:
                 ),
                 thinking_off = not effort and not enable_thinking,
             )
+            if effort is None:
+                return {}
             return _coerce_reasoning_effort(
                 getattr(self, "_architecture", None), {"reasoning_effort": effort}
             )
@@ -16283,18 +16502,27 @@ class LlamaCppBackend:
             elif self._reasoning_style == "reasoning_effort":
                 _levels = getattr(self, "_reasoning_effort_levels", None) or ()
                 _template = _rendered_chat_template(self)
-                reasoning_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
+                fitted_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
+                if fitted_effort is None and reasoning_effort == "minimal":
+                    fitted_effort = _fit_reasoning_effort_to_template(_template, "low")
+                reasoning_effort = fitted_effort
                 basic = ("none", "low", "medium", "high")
                 if reasoning_effort in (*basic, *_levels, *_TEMPLATE_OFF_EFFORT_ALIASES):
                     kwargs["reasoning_effort"] = reasoning_effort
                 elif reasoning_effort == "minimal":
                     kwargs["reasoning_effort"] = "low"
-                elif enable_thinking is not None:
-                    kwargs["reasoning_effort"] = _fit_reasoning_effort_to_template(
-                        _template,
-                        "high" if enable_thinking else _thinking_off_effort(_template),
-                        thinking_off = not enable_thinking,
+                elif (
+                    enable_thinking is not None
+                    and (
+                        fitted := _fit_reasoning_effort_to_template(
+                            _template,
+                            "high" if enable_thinking else _thinking_off_effort(_template),
+                            thinking_off = not enable_thinking,
+                        )
                     )
+                    is not None
+                ):
+                    kwargs["reasoning_effort"] = fitted
             else:
                 if enable_thinking is not None:
                     kwargs["enable_thinking"] = enable_thinking
@@ -37133,6 +37361,7 @@ class LlamaCppBackend:
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 _gemma_pair = False
+                _gemma_resident_draft_ub = None
                 _gemma_mtp_dropped_for_cache = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
@@ -38388,6 +38617,8 @@ class LlamaCppBackend:
                         # Reserve scales with slots/ubatch for compact SWA and MLA+recurrent.
                         if mtp_overhead_fn is None:
                             return 0
+                        if _gemma_resident_draft_ub:
+                            ubatch = _gemma_resident_draft_ub
                         if slots is None:
                             if ubatch:
                                 return mtp_overhead_fn(ctx, _n_ubatch = ubatch)
@@ -43725,6 +43956,84 @@ class LlamaCppBackend:
                         env = os.environ,
                     )
 
+                    if (
+                        _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) != "off"
+                        and _res_resident
+                        and not _moe_cache_candidate
+                        and sys.platform in ("linux", "win32")
+                        and len(_detected_gpus or ()) == len(gpus) == 1
+                        and len(_planned_card_ids()) == 1
+                        and 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
+                        and not _caller_owns_budget
+                        and not extra_args
+                        and not explicit_ctx
+                        and not _oom_ctx_cap
+                        and not _user_named_batch
+                        and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                        and "LLAMA_SHARE_COMPUTE_BUFFERS" not in os.environ
+                        and self._architecture == "gemma4"
+                        and self._n_layers == 30
+                        and self._n_experts == 128
+                        and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                        and launch_mmproj_path
+                        and not _mmproj_cpu_pinned
+                        and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
+                        and n_parallel == 1
+                        and planned_kv_unified
+                        and planned_flash_attn
+                        and not swa_full
+                        and _scratch_cache_type_kv == "f16"
+                        and not cache_type_kv
+                        and not getattr(self, "_reserves_micro_batch_outputs", True)
+                        and _spec_canon_requested == "auto"
+                        and spec_draft_n_max is None
+                        and _mtp_eff_n_max == 2
+                        and _mtp_reserves_gpu
+                        and _mtp_will_engage
+                        and _mtp_draft_for_budget == mtp_draft_path
+                        and _engaged_is_mtp
+                        and not _draft_on_cpu
+                        and not _mtp_kv_unsized
+                        and mtp_overhead_fn is not None
+                        and effective_ctx == _vram_fit_ctx == max_available_ctx
+                        and 65536 <= effective_ctx
+                        and effective_ctx // 256 < original_ctx // 256
+                        and (_gemma_rd_backend := self._mtp_draft_gpu_backend(binary))
+                        in ("cuda", "rocm")
+                        and (
+                            _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) == "on"
+                            or (sys.platform == "linux" and _gemma_rd_backend == "cuda")
+                        )
+                        and _gemma_shared_assistant(
+                            _mtp_draft_for_budget, server_caps, extra_args, os.environ
+                        )
+                    ):
+
+                        def _gemma_bytes(ctx: int, draft_ub: int) -> int:
+                            return _kv_bytes(ctx) + _cc_bytes(ctx) + _mtp_bytes(ctx, 1, draft_ub)
+
+                        _gemma_budget = min(
+                            _gemma_bytes(effective_ctx, _effective_ubatch),
+                            int(_pool_budget_mib(gpus, _pin_fraction) * 1024**2) - model_size_fit,
+                        )
+                        _gemma_steps = self._largest_fitting_ctx(
+                            effective_ctx // 256 + 1,
+                            original_ctx // 256,
+                            lambda i: _gemma_bytes(i * 256, _GEMMA_RESIDENT_DRAFT_UB)
+                            <= _gemma_budget,
+                        )
+                        if _gemma_steps is not None:
+                            _gemma_resident_draft_ub = _GEMMA_RESIDENT_DRAFT_UB
+                            logger.info(
+                                "Gemma 4 Auto context %d -> %d with assistant micro-batch %d "
+                                "(%s=0 restores the target width).",
+                                effective_ctx,
+                                _gemma_steps * 256,
+                                _gemma_resident_draft_ub,
+                                _GEMMA_RESIDENT_DRAFT_CTX_ENV,
+                            )
+                            effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
+
                     # Use final slots and micro-batch, not defaults captured before reduction
                     _mtp_reserve_bytes = (
                         _mtp_bytes(effective_ctx, n_parallel, _effective_ubatch)
@@ -45402,6 +45711,7 @@ class LlamaCppBackend:
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
                     _placement_unpriced = True
+                    _gemma_resident_draft_ub = None
                     kv_cache_bytes = None
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
@@ -46652,6 +46962,14 @@ class LlamaCppBackend:
                             "llama-server has no draft KV cache flags; skipping the requested %s.",
                             _draft_cache_type,
                         )
+                if (
+                    _gemma_resident_draft_ub
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" in spec_flags
+                    and spec_flags[spec_flags.index("--model-draft") + 1]
+                    == str(_mtp_draft_for_budget)
+                ):
+                    spec_flags.extend(["--spec-draft-n-ubatch", str(_gemma_resident_draft_ub)])
                 if _gemma_pair and (n_batch, n_ubatch) == (1792, 896):
                     if (
                         _moe_cache_candidate
@@ -58095,6 +58413,7 @@ class LlamaCppBackend:
         _final_answer_stripper = _StreamingMarkupStripper(_enabled_names_gate, seg_final = False)
 
         _json_data = _StreamingJsonData() if _STREAM_JSON_DATA else None
+        _json_tail = _StreamingJsonTail()
 
         def _final_answer_visible(
             cleaned: str,
@@ -58104,6 +58423,9 @@ class LlamaCppBackend:
         ):
             """Llama 3.x bare-JSON calls with tool_choice none: hold a leading ;-chain with an open
             peer (name pending), then drop enabled calls as tool rounds do; None means hold."""
+            if not at_end and _final_answer_opener_pending(answer):
+                # Released text cannot be taken back once the opener completes and the strip hides the call.
+                return None
             if not _enabled_names_gate or not cleaned.endswith(answer):
                 return cleaned
             probe = strip_llama3_leading_sentinels(answer.lstrip())
@@ -58129,6 +58451,11 @@ class LlamaCppBackend:
                 return cleaned
             kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
             if kept == answer:
+                if not at_end and len(probe) >= _MAX_BARE_JSON_BUFFER:
+                    # Past the cap a later name or function key can still make the open object a call.
+                    at = _json_tail.hold_from(probe)
+                    if at >= 0:
+                        return cleaned[: len(cleaned) - len(probe) + at]
                 return cleaned
             return cleaned[: len(cleaned) - len(answer)] + kept
 

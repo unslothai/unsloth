@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Install Microsoft's pinned MXC runtime for Studio on Windows: the newest BaseContainer release this Windows runs (1.3.0, then 1.2.0, then 1.1.0), or 1.0.1 without BaseContainer."""
+"""Install Microsoft's pinned MXC runtime for Studio on Windows: the one release this Windows runs, chosen from its OS facts (1.3.0 with the built-in container, else 1.0.1)."""
 
 from __future__ import annotations
 
@@ -291,47 +291,28 @@ def _require_builtin_container(
     print(f"[mxc-prebuilt] {problem}; installing it", file = sys.stderr)
 
 
-def _install_newest_runnable(
-    install_dir: Path, first: mxc_runtime.MxcPin
+def _install_selected(
+    install_dir: Path, pin: mxc_runtime.MxcPin
 ) -> tuple[bool, mxc_runtime.MxcPin]:
-    """Walk the BaseContainer ladder from ``first``, newest first, and keep the first pin this Windows runs.
+    """Install the one BaseContainer ``pin`` the selector chose, qualified by its own `wxc-exec --probe`.
 
-    Each candidate is qualified by its own `wxc-exec --probe` before it replaces anything; when none
-    qualifies, MXC 1.0.1 (AppContainer + DACL fallback) is installed. (changed, installed pin)."""
-    ladder = mxc_runtime.BASE_CONTAINER_PINS
-    demoted = mxc_runtime.demoted_versions()
-    candidates = [
-        pin for pin in ladder[ladder.index(first) :] if pin is first or pin.version not in demoted
-    ]
-    failed: list[tuple[mxc_runtime.MxcPin, NoBuiltinContainer]] = []
-    chosen = None
-    for pin in candidates:
-        qualify = functools.partial(_require_builtin_container, install_dir = install_dir, pin = pin)
-        try:
-            changed = install_mxc_release(install_dir, pin, qualify = qualify)
-        except NoBuiltinContainer as exc:
-            print(
-                f"[mxc-prebuilt] this Windows cannot run MXC {pin.version} ({exc}); trying an older release"
-            )
-            failed.append((pin, exc))
-            continue
-        chosen = pin
-        break
-    if chosen is None:
-        print(
-            f"[mxc-prebuilt] this Windows has no built-in container for MXC "
-            f"{', '.join(pin.version for pin, _exc in failed)}; installing MXC "
-            f"{mxc_runtime.LEGACY_PIN.version} for the fallback sandbox"
-        )
-        changed = install_mxc_release(install_dir, mxc_runtime.LEGACY_PIN)
-        chosen = mxc_runtime.LEGACY_PIN
-    if failed:
-        # Only once a runtime is in place: a failed fallback retries the whole choice next time.
-        mxc_runtime.record_probe_demotion(
-            "; ".join(f"MXC {pin.version} {exc}" for pin, exc in failed),
-            versions = tuple(sorted(demoted | {pin.version for pin, _exc in failed})),
-        )
-    return changed, chosen
+    Only when that probe reports another tier does it fall back one step, to MXC 1.0.1 (AppContainer +
+    DACL), and record that for this Windows release. The BaseContainer pins share one OS requirement,
+    so no older one is tried. (changed, installed pin)."""
+    qualify = functools.partial(_require_builtin_container, install_dir = install_dir, pin = pin)
+    try:
+        return install_mxc_release(install_dir, pin, qualify = qualify), pin
+    except NoBuiltinContainer as exc:
+        failure = exc
+    legacy = mxc_runtime.LEGACY_PIN
+    print(
+        f"[mxc-prebuilt] this Windows cannot run MXC {pin.version} ({failure}); "
+        f"installing MXC {legacy.version} for the fallback sandbox"
+    )
+    changed = install_mxc_release(install_dir, legacy)
+    # Only once a runtime is in place: a failed fallback asks the newest pin again next time.
+    mxc_runtime.record_probe_demotion(f"MXC {pin.version} {failure}")
+    return changed, legacy
 
 
 def install_mxc_release(
@@ -611,9 +592,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--install-dir is required")
     install_dir = args.install_dir.expanduser().resolve()
     try:
-        pin = mxc_runtime.target_pin()
+        pin, reason = mxc_runtime.selection()
+        print(f"[mxc-prebuilt] selected MXC {pin.version}: {reason}")
         if pin in mxc_runtime.BASE_CONTAINER_PINS and mxc_runtime.forced_pin() is None:
-            changed, pin = _install_newest_runnable(install_dir, pin)
+            changed, pin = _install_selected(install_dir, pin)
         else:
             changed = install_mxc_release(install_dir, pin)
     except KeptCurrentRuntime as exc:

@@ -95,7 +95,7 @@ PRIMARY_PIN = MxcPin(
         ),
     },
 )
-# The BaseContainer releases below it, newest first: the installer falls back to each in turn.
+# Older BaseContainer releases: what UNSLOTH_MXC_PIN can force, and an install of one keeps running until replaced.
 MXC_1_2_0_PIN = MxcPin(
     version = "1.2.0",
     revision = "d666552e8d88074f337ac522973341221f5f15cb",
@@ -176,11 +176,27 @@ RETIRED_DACL_EXEC_SHA256 = {
     "6049c64723af1173c3739dc6cd6b2f33f6c021bb2832c4216233cba7f71aee9a",  # 0.8.0 x64
     "dde1c592270e9a659b01dccad70362da7b99fec114885fa4d625507aa775a503",  # 0.8.0 arm64
 }
-# The BaseContainer ladder, newest first: the installer keeps the first one this Windows runs.
-BASE_CONTAINER_PINS = (PRIMARY_PIN, MXC_1_2_0_PIN, MXC_1_1_0_PIN)
-PINS = (*BASE_CONTAINER_PINS, LEGACY_PIN)
+# The pinned compatibility table, newest first: (pin, needs Windows' built-in container). Every pin runs
+# on Windows x64 and ARM64 from build MIN_WINDOWS_BUILD. 1.1.0, 1.2.0 and 1.3.0 run only on the built-in
+# container (BaseContainer, "PSEC"), and all three decide that with the same check: the
+# SECURITY_ENVIRONMENT_API_SET below (BaseContainerRunner::is_base_container_api_present). Their documented
+# OS floors (docs/backends/process-container/os-version-support.md) are identical at v1.0.1 through v1.3.0.
+# So a Windows that cannot run the newest BaseContainer pin cannot run an older one either: the
+# selector picks the newest pin, or 1.0.1, never a release in between.
+COMPATIBILITY = (
+    (PRIMARY_PIN, True),
+    (MXC_1_2_0_PIN, True),
+    (MXC_1_1_0_PIN, True),
+    (LEGACY_PIN, False),
+)
+BASE_CONTAINER_PINS = tuple(pin for pin, builtin in COMPATIBILITY if builtin)
+PINS = tuple(pin for pin, _builtin in COMPATIBILITY)
+_BASE_CONTAINER_VERSIONS = frozenset(pin.version for pin in BASE_CONTAINER_PINS)
 PIN_ENV = "UNSLOTH_MXC_PIN"
+# What every MXC release asks Windows (IsApiSetImplemented) before it reports the base-container tier.
+SECURITY_ENVIRONMENT_API_SET = "api-win-appmodel-processmodel~securityenvironment"
 # First UBR with BaseContainer per release (MXC docs/backends/process-container/os-version-support.md).
+# Used only when the API set cannot be asked.
 BUILTIN_CONTAINER_MIN_UBR = {26100: 9278, 26200: 9278, 26300: 9550, 28000: 2804}
 _DEMOTED_MARKER = "pin-demoted.json"
 _ARCHITECTURES = ("x86_64", "arm64")
@@ -457,6 +473,32 @@ def host_prep_runs_here() -> bool:
     return process_elevated() or host_prep_uac_allowed()
 
 
+@functools.lru_cache(maxsize = 1)  # Windows adds the API set at an update, which applies at reboot
+def builtin_container_api_present() -> bool | None:
+    """Whether Windows implements the built-in container API set every MXC release checks; None when unknown.
+
+    The same IsApiSetImplemented call `wxc-exec --probe` makes, without installing or starting MXC."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        # System32 only (LOAD_LIBRARY_SEARCH_SYSTEM32); the API set contract, then the DLL behind it.
+        for name in ("api-ms-win-core-apiquery-l2-1-0.dll", "kernelbase.dll"):
+            try:
+                function = ctypes.WinDLL(name, winmode = 0x00000800).IsApiSetImplemented
+                break
+            except (OSError, AttributeError):
+                continue
+        else:
+            return None
+        function.argtypes = [ctypes.c_char_p]
+        function.restype = ctypes.c_int  # BOOL
+        return bool(function(SECURITY_ENVIRONMENT_API_SET.encode("ascii")))
+    except (OSError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def builtin_container_supported(release: tuple[int, int, int] | None) -> bool | None:
     """Whether this Windows has the built-in container the primary pin needs; None when it cannot tell."""
     if release is None:
@@ -500,13 +542,15 @@ def demoted_versions(release: tuple[int, int, int] | None = None) -> frozenset[s
 
 
 def demoted_by_probe(release: tuple[int, int, int] | None = None) -> bool:
-    """The installer saw the primary pin fail on this exact Windows release."""
-    return PRIMARY_PIN.version in demoted_versions(release)
+    """The installer saw a built-in container pin fail on this exact Windows release.
+
+    One verdict covers them all: they share one OS requirement (see COMPATIBILITY)."""
+    return bool(demoted_versions(release) & _BASE_CONTAINER_VERSIONS)
 
 
 def record_probe_demotion(reason: str, versions: tuple[str, ...] | None = None) -> None:
     label = _release_label(_windows_release())
-    versions = tuple(versions or (PRIMARY_PIN.version,))
+    versions = tuple(versions or sorted(_BASE_CONTAINER_VERSIONS, reverse = True))
     path = _demoted_marker_path()
     path.parent.mkdir(parents = True, exist_ok = True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -530,18 +574,63 @@ def forced_pin() -> MxcPin | None:
     return next((pin for pin in PINS if override == pin.version), None)
 
 
-def target_pin() -> MxcPin:
+def _release_text(release: tuple[int, int, int] | None) -> str:
+    if release is None:
+        return "an unreadable Windows release"
+    product_type, build, ubr = release
+    kind = "Windows Server" if product_type != 1 else "Windows"
+    return f"{kind} build {build}.{ubr if ubr >= 0 else '?'}"
+
+
+def choose_pin(
+    release: tuple[int, int, int] | None,
+    api_present: bool | None,
+    demoted: frozenset[str] = frozenset(),
+) -> tuple[MxcPin, str]:
+    """The single newest pin in COMPATIBILITY this Windows runs, and why. Pure: OS facts in, one pin out.
+
+    ``release`` is (product type, build, UBR); ``api_present`` is builtin_container_api_present();
+    ``demoted`` the pins the installer's probe saw fail on this exact release."""
+    where = _release_text(release)
+    if release is not None and release[1] < MIN_WINDOWS_BUILD:
+        # Studio keeps the software sandbox here (mxc_probe); the pin only names what setup would fetch.
+        return LEGACY_PIN, f"{where} is older than build {MIN_WINDOWS_BUILD}"
+    if demoted & _BASE_CONTAINER_VERSIONS:
+        return LEGACY_PIN, (
+            f"MXC {', '.join(sorted(demoted & _BASE_CONTAINER_VERSIONS, reverse = True))} "
+            f"failed its probe on {where}"
+        )
+    if api_present is not None:
+        builtin = api_present
+        source = (
+            f"the built-in container API set is {'present' if api_present else 'absent'} on {where}"
+        )
+    else:
+        # The API set could not be asked: the documented build floors decide, and unknown
+        # (a build between rows, an unreadable UBR) tries the newest pin; its probe has the last word.
+        builtin = builtin_container_supported(release)
+        verdict = {False: "is below", True: "meets"}.get(builtin, "has no entry for")
+        source = f"{where} {verdict} the documented built-in container floor"
+    for pin, needs_builtin in COMPATIBILITY:
+        if needs_builtin and builtin is False:
+            continue
+        return pin, source
+    return LEGACY_PIN, source
+
+
+def selection() -> tuple[MxcPin, str]:
+    """(pin, reason): UNSLOTH_MXC_PIN when it names a pin, else choose_pin() on this Windows' facts."""
     forced = forced_pin()
     if forced is not None:
-        return forced
+        return forced, f"{PIN_ENV}={forced.version}"
     if sys.platform != "win32":
-        return PRIMARY_PIN
+        return PRIMARY_PIN, "not Windows"
     release = _windows_release()
-    if builtin_container_supported(release) is False:
-        return LEGACY_PIN
-    demoted = demoted_versions(release)
-    # Newest first; a pin the installer saw fail on this Windows release is skipped.
-    return next((pin for pin in BASE_CONTAINER_PINS if pin.version not in demoted), LEGACY_PIN)
+    return choose_pin(release, builtin_container_api_present(), demoted_versions(release))
+
+
+def target_pin() -> MxcPin:
+    return selection()[0]
 
 
 def _installed_pin() -> MxcPin | None:
@@ -589,12 +678,10 @@ def selected_pin() -> MxcPin:
 def _selected_pin_uncached() -> MxcPin:
     target = target_pin()
     if target in BASE_CONTAINER_PINS and forced_pin() is None and sys.platform == "win32":
-        # Another approved pin already installed (1.0.1, or a rung of the ladder) runs until the
-        # installer replaces it, unless the installer saw it fail on this Windows release.
+        # Another approved pin already installed (1.0.1, or an older BaseContainer pin) runs until the
+        # installer replaces it.
         installed = _installed_pin()
-        if installed is LEGACY_PIN or (
-            installed in BASE_CONTAINER_PINS and installed.version not in demoted_versions()
-        ):
+        if installed is LEGACY_PIN or installed in BASE_CONTAINER_PINS:
             return installed
     return target
 

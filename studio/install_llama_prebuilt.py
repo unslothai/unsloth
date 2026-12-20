@@ -129,6 +129,8 @@ WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 # Vulkan beats HIP on these APUs; an allowlist because CDNA ships no Vulkan ICD.
 # gfx1152 / gfx1153 (Krackan Point): no ROCm bundle; a gfx1150 one under HSA_OVERRIDE gave wrong output.
 VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
+# Linux only: the r14.2 HIP bundle beats Vulkan on Strix Halo (pp8k +24%); gfx1150 / 1152 / 1153 unmeasured.
+LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS = frozenset({"gfx1151"})
 
 # Linux discrete RDNA 4: Vulkan (RADV) decodes faster than ROCm on a 32 GB R9700. The VRAM floor
 # exists because 16 GB cards spill MoE experts to RAM, where ROCm won and the MoE expert cache is
@@ -10728,7 +10730,7 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
     """True when every AMD GPU here is an integrated part Vulkan serves better.
 
     A preference, not a fallback: unlike _should_auto_vulkan_for_amd_windows these archs
-    have a working HIP prebuilt, just slower. Both platforms, the Linux fault being worse.
+    have a working HIP prebuilt, just slower.
     Every guard that fallback applies is applied here for the same reasons, over every
     PHYSICAL gfx so a masked-off discrete card is not moved.
     """
@@ -10745,7 +10747,28 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
     targets = list(dict.fromkeys([*_host_rocm_gfx_targets(host), active]))
     if not all(target in VULKAN_PREFERRED_GFX_TARGETS for target in targets):
         return False
+    if _linux_apu_keeps_rocm(host, targets):
+        return False
     return _amd_vulkan_icd_present()
+
+
+def _linux_apu_keeps_rocm(host: HostInfo, targets: list) -> bool:
+    if not host.is_linux:
+        return False
+    raw = (os.environ.get("UNSLOTH_LINUX_APU_ROCM") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if not all(target in LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS for target in targets):
+        return False
+    return _kfd_usable()
+
+
+def _kfd_usable() -> bool:
+    """The bundle ships its own HIP runtime; without read/write on /dev/kfd (render group) it cannot start."""
+    try:
+        return os.access(_KFD_DEVICE, os.R_OK | os.W_OK)
+    except OSError:
+        return False
 
 
 def _rdna4_vulkan_setting() -> bool | None:
