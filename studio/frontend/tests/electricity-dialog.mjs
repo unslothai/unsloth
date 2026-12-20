@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Full settings dialog with isolated data. Run with CHROMIUM set to Edge or Chrome.
+import { build } from "vite";
+import { createServer } from "node:http";
+import {
+  readFileSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  mkdirSync,
+} from "node:fs";
+import { resolve, join, extname, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { promisify } from "node:util";
+import { execFile } from "node:child_process";
+import assert from "node:assert/strict";
+const base = mkdtempSync(join(tmpdir(), "studio-system-")),
+  dist = join(base, "dist");
+const output = process.env.SCREEN_DIR;
+if (output) mkdirSync(output, { recursive: true });
+// Headless Edge exposes a fine pointer. Substitute only the form's coarse
+// pointer media condition. The viewport and all container sizes remain real.
+// Render the owner-visible tab with no session or remote backend.
+const entry = `
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {createRouter,createRootRoute,createMemoryHistory,RouterProvider} from "@tanstack/react-router";
+import {TooltipProvider} from "./src/components/ui/tooltip";
+import {SettingsDialog} from "./src/features/settings/settings-dialog";
+import {useSettingsDialogStore} from "./src/features/settings/stores/settings-dialog-store";
+import {usePower} from "./src/features/monitor/energy-collector";
+import {initial,preset,addZone} from "./src/features/monitor/electricity";
+import "./src/index.css";
+usePower.setState({plan:addZone({...initial,enabled:true,rates:["8.50","9.25","11.00"],slots:preset(3)})});
+useSettingsDialogStore.getState().openDialog("resources");
+const route=createRootRoute({component:()=> <TooltipProvider><SettingsDialog/></TooltipProvider>});
+const router=createRouter({routeTree:route,history:createMemoryHistory({initialEntries:["/"]})});
+createRoot(document.querySelector("#root")).render(<RouterProvider router={router}/>);
+`;
+const page = `<!doctype html><html class="dark"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">CSS<style>*{animation:none!important;transition:none!important}</style><body><div id="root"></div><script>
+window.fetch=async()=>new Response("{}",{status:503});
+window.onerror=(msg)=>parent.postMessage({error:String(msg)},location.origin);
+let n=0;
+const poll=setInterval(()=>{
+ const form=document.querySelector(".energy-form"),scroll=document.querySelector("[data-settings-main-scroll]");
+ if(!form||!scroll){if(++n>80){clearInterval(poll);parent.postMessage({error:document.body.innerText.slice(0,200)||"no dialog"},location.origin)}return}
+ clearInterval(poll);
+ setTimeout(()=>{
+ const rows=[...form.querySelectorAll(".energy-row")], rect=x=>x.getBoundingClientRect();
+ const box=rect(form),pane=rect(scroll),dialog=rect(document.querySelector('[role=dialog]'));
+ const cuts=[...form.querySelectorAll('input,button,select,.energy-grid')].filter(x=>x.offsetWidth&&(x.scrollWidth>x.clientWidth+1||x.scrollHeight>x.clientHeight+1)).map(x=>x.outerHTML.slice(0,80));
+ const button=document.querySelector('[data-testid="settings-tab-resources"]'),rail=rect(button.closest("nav")),tab=rect(button);
+ const close=rect(scroll.previousElementSibling);const arrow=getComputedStyle(rows[0].querySelector("span"),"::before").content;
+ const r={clear:close.bottom<=pane.top+1||close.right<=pane.left+1,arrow:(arrow==="none"&&getComputedStyle(form.querySelector(".energy-head")).display!=="none")||arrow.includes("\\u2192"),nav:tab.left>=rail.left-1&&tab.right<=rail.right+1,touch:matchMedia("(pointer:coarse)").matches,none:matchMedia("(pointer:none)").matches,w:innerWidth,h:innerHeight,rows:rows.length,outer:Math.round(dialog.left),left:Math.round(box.left-pane.left),right:Math.round(pane.right-box.right),overflow:scroll.scrollWidth-scroll.clientWidth,cuts,actions:new Set(rows.map(x=>rect(x.querySelector("button")).left)).size,min:Math.min(...[...form.querySelectorAll("button,select,input:not([type=checkbox])")].filter(x=>x.offsetWidth).map(x=>rect(x).height))};
+ const anchor=location.search.includes("schedule")?form.querySelector(":scope > strong"):form.closest("section");
+ if(location.search.includes("schedule"))scroll.scrollTop+=rect(anchor).top-pane.top-18;
+ setTimeout(()=>parent.postMessage(r,location.origin),150);
+ },300);
+},50)
+</script><script type=module src="/entry.js"></script>`;
+let css = "";
+const server = createServer((req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  if (url.pathname === "/") {
+    const [w, h] = url.searchParams.get("size").split("x").map(Number);
+    res.setHeader("Content-Type", "text/html;charset=utf-8");
+    res.end(
+      '<body style="margin:0;overflow:hidden"><script>addEventListener("message",e=>{if(e.origin===location.origin)document.title=JSON.stringify(e.data)})</script><iframe style="border:0;width:' +
+        w +
+        "px;height:" +
+        h +
+        'px" src="/test?' +
+        url.searchParams.get("view") +
+        '"></iframe>',
+    );
+    return;
+  }
+  if (url.pathname === "/test") {
+    res.setHeader("Content-Type", "text/html");
+    res.end(page.replace("CSS", () => css));
+    return;
+  }
+  const file = resolve(dist, "." + url.pathname);
+  if (!file.startsWith(dist + sep) || !existsSync(file)) {
+    res.writeHead(404).end();
+    return;
+  }
+  res.setHeader(
+    "Content-Type",
+    { ".css": "text/css", ".js": "text/javascript", ".woff2": "font/woff2" }[
+      extname(file)
+    ] || "application/octet-stream",
+  );
+  res.end(readFileSync(file));
+});
+try {
+  const result = await build({
+    logLevel: "error",
+    plugins: [
+      {
+        name: "settings-test",
+        enforce: "pre",
+        transform(code, id) {
+          if (id.endsWith("/monitor/electricity.css"))
+            return code.replaceAll(
+              /\(pointer:\s*coarse\)/g,
+              "(min-width: 1px)",
+            );
+          if (
+            id.endsWith("/features/settings/settings-dialog.tsx") ||
+            id.endsWith("/features/settings/tabs/resources-tab.tsx")
+          )
+            return code.replace(
+              "const isOwner = useIsAccountOwner();",
+              "const isOwner = true;",
+            );
+        },
+        resolveId(id) {
+          if (id === resolve("dialog-test.jsx")) return id;
+        },
+        load(id) {
+          if (id === resolve("dialog-test.jsx")) return entry;
+        },
+      },
+    ],
+    build: {
+      outDir: dist,
+      copyPublicDir: false,
+      cssCodeSplit: false,
+      rolldownOptions: {
+        input: resolve("dialog-test.jsx"),
+        output: { entryFileNames: "entry.js" },
+      },
+    },
+  });
+  css = [result]
+    .flat()
+    .flatMap((x) => x.output)
+    .filter((x) => x.fileName.endsWith(".css"))
+    .map((x) => '<link rel="stylesheet" href="/' + x.fileName + '">')
+    .join("");
+  const boot = [result]
+    .flat()
+    .flatMap((x) => x.output)
+    .find((x) => x.fileName.includes("viewport-media"));
+  assert(boot);
+  css = '<script src="/' + boot.fileName + '"></script>' + css;
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const run = promisify(execFile);
+  const pairs = [
+    [320, 568],
+    [360, 800],
+    [390, 844],
+    [412, 915],
+    [480, 854],
+    [768, 1024],
+    [820, 1180],
+    [1024, 1366],
+  ];
+  const results = [];
+  for (const pair of pairs)
+    for (const [w, h] of [pair, [...pair].reverse()]) {
+      const size = w + "x" + h;
+      if (process.env.ONLY && !process.env.ONLY.split(",").includes(size))
+        continue;
+      const url =
+        "http://127.0.0.1:" +
+        server.address().port +
+        "/?size=" +
+        size +
+        "&view=";
+      const args = [
+        "--headless=new",
+        "--touch-events=enabled",
+        "--no-first-run",
+        "--disable-extensions",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=1",
+        "--user-data-dir=" + join(base, "profile"),
+        "--window-size=" + w + "," + h,
+        "--virtual-time-budget=6500",
+      ];
+      const options = { windowsHide: true, timeout: 30000, maxBuffer: 5000000 };
+      const { stdout } = await run(
+        process.env.CHROMIUM,
+        [...args, "--dump-dom", url + "form"],
+        options,
+      );
+      const value = stdout.match(/<title>(.*?)<\/title>/)?.[1];
+      if (!value) throw Error(stdout.slice(0, 350));
+      const r = JSON.parse(value);
+      console.log(size, JSON.stringify(r));
+      results.push(r);
+      if (output)
+        for (const view of ["form", "schedule"])
+          await run(
+            process.env.CHROMIUM,
+            [
+              ...args,
+              "--screenshot=" + join(output, size + "-" + view + ".png"),
+              url + view,
+            ],
+            options,
+          );
+      if (r.error) throw Error(r.error);
+    }
+  assert(results.length);
+  for (const r of results)
+    assert(
+      r.clear &&
+        r.arrow &&
+        r.nav &&
+        r.rows === 7 &&
+        r.actions === 1 &&
+        !r.cuts.length &&
+        r.overflow <= 1 &&
+        Math.abs(r.left - r.right) <= 1 &&
+        r.left >= 15 &&
+        r.min >= 44,
+      JSON.stringify(r),
+    );
+} finally {
+  server.close();
+  rmSync(base, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 300,
+  });
+}

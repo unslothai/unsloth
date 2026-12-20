@@ -331,7 +331,7 @@ export function ElectricitySettings() {
           />
         </label>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="energy-presets flex flex-wrap items-center gap-2">
         <strong>
           {t("electricity.zones")} ({p.rates.length})
         </strong>

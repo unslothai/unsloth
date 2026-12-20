@@ -796,9 +796,12 @@ export function SettingsDialog() {
       if (document.activeElement !== tabButtonRefs.current[activeTab]) {
         focusTabButton(activeTab);
       }
+      if (stacked && activeTab === "resources") {
+        tabButtonRefs.current.resources?.scrollIntoView({ block: "nearest", inline: "center" });
+      }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open, activeTab, focusTabButton]);
+  }, [open, activeTab, focusTabButton, stacked]);
 
   const renderNavTab = (tab: TabDef) => {
     const active = activeTab === tab.id;
@@ -921,6 +924,8 @@ export function SettingsDialog() {
             <aside
               className={cn(
                 "font-heading flex w-[min(calc(248px*var(--ui-space-scale,1)),50%)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground px-2 py-2 dark:border-r-0 group-data-stacked/settings:w-full group-data-stacked/settings:border-r-0 group-data-stacked/settings:border-b group-data-stacked/settings:border-sidebar-border",
+                // Reserve the close target before the deferred System pane mounts.
+                stacked && activeTab === "resources" && "pe-[52px]",
                 !stacked && "md:max-lg:w-[min(calc(208px*var(--ui-space-scale,1)),50%)]",
               )}
             >
