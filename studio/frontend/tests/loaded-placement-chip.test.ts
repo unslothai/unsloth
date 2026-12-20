@@ -11,7 +11,15 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 register("./thread-sampling-resolver.mjs", import.meta.url);
-const { describePlacement, loadedPlacementFrom, placementChip, placementPool, placementResident } = await import(
+const {
+  describePlacement,
+  loadedPlacementFrom,
+  offloadCountsFrom,
+  offloadWarning: offloadWarningOf,
+  placementChip,
+  placementPool,
+  placementResident,
+} = await import(
   "../src/features/chat/lib/partial-offload.ts"
 );
 const { en } = await import("../src/i18n/locales/en.ts");
@@ -81,17 +89,44 @@ test("the chip warns when layers run on the CPU that nobody asked to put there",
   assert.equal(placementChip(manualAuto, t)?.tone, "warn");
 });
 
-test("a GPU backend that failed to start reads 0 on the GPU and warns even under a Manual split", () => {
+test("a GPU backend that failed to start warns even under a Manual split or -ngl, as the toast does", () => {
+  const offloadWarning = (r: Record<string, unknown>) => offloadWarningOf(offloadCountsFrom(r));
   // CUDA build, no usable device: llama.cpp still logs "offloaded 29/29 layers", with only host buffers.
-  const failed = loadedPlacementFrom({ is_gguf: true, offloaded_layers: 29, offload_total_layers: 29, gpu_weights_mib: 0, host_weights_mib: 499.8, gpu_memory_mode: "manual", gpu_layers: 29 });
-  assert.ok(failed);
-  const chip = placementChip(failed, t);
-  assert.equal(chip?.label, "0/29");
-  assert.equal(chip?.tone, "warn");
-  // Manual 0 layers is a CPU run the user asked for.
-  const cpu = loadedPlacementFrom({ is_gguf: true, offloaded_layers: 0, offload_total_layers: 29, gpu_weights_mib: 0, host_weights_mib: 499.8, gpu_memory_mode: "manual", gpu_layers: 0 });
-  assert.ok(cpu);
-  assert.equal(placementChip(cpu, t)?.tone, "neutral");
+  const logsAll = { is_gguf: true, offloaded_layers: 29, offload_total_layers: 29, gpu_weights_mib: 0, host_weights_mib: 499.8, gpu_backend_unavailable: true };
+  // Or it logs 0 layers outright (review: a Manual pin or -ngl override must not read as the user's CPU choice).
+  const logsNone = { ...logsAll, offloaded_layers: 0 };
+  for (const failure of [logsAll, logsNone]) {
+    for (const pin of [
+      { gpu_memory_mode: "manual", gpu_layers: 29 },
+      { offload_overridden: true },
+      { gpu_memory_mode: "auto" },
+    ]) {
+      const response = { ...failure, ...pin };
+      const placement = loadedPlacementFrom(response);
+      assert.ok(placement);
+      const chip = placementChip(placement, t);
+      assert.equal(chip?.label, "0/29");
+      assert.equal(chip?.tone, "warn", JSON.stringify(response));
+      // The chip and the load toast agree.
+      assert.ok(offloadWarning(response));
+    }
+  }
+  // Manual 0 layers is a CPU run the user asked for, backend or not.
+  for (const backendDown of [false, true]) {
+    const cpu = { is_gguf: true, offloaded_layers: 0, offload_total_layers: 29, gpu_weights_mib: 0, host_weights_mib: 499.8, gpu_memory_mode: "manual", gpu_layers: 0, gpu_backend_unavailable: backendDown };
+    const placement = loadedPlacementFrom(cpu);
+    assert.ok(placement);
+    assert.equal(placementChip(placement, t)?.tone, "neutral");
+    assert.equal(offloadWarning(cpu), null);
+  }
+});
+
+test("a CPU fallback warns like its toast", () => {
+  const fallback = { is_gguf: true, offloaded_layers: 0, offload_total_layers: 29, gpu_weights_mib: 0, host_weights_mib: 499.8, gpu_memory_mode: "manual", gpu_layers: 29, cpu_fallback_reason: "vulkan_startup_crash" };
+  const placement = loadedPlacementFrom(fallback);
+  assert.ok(placement);
+  assert.equal(placementChip(placement, t)?.tone, "warn");
+  assert.ok(offloadWarningOf(offloadCountsFrom(fallback)));
 });
 
 test("experts kept in RAM by --fit are how a large MoE fits, not a warning", () => {

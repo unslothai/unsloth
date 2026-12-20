@@ -179,6 +179,8 @@ export function loadedPlacementFrom(response: {
   gpu_memory_mode?: string | null;
   gpu_layers?: number | null;
   offload_overridden?: boolean | null;
+  gpu_backend_unavailable?: boolean | null;
+  cpu_fallback_reason?: string | null;
   n_cpu_moe?: number | null;
 }): LoadedPlacement | null {
   if (response.is_gguf === false) return null;
@@ -193,11 +195,8 @@ export function loadedPlacementFrom(response: {
     hostWeightsMib: count(response.host_weights_mib),
     hostMappedMib: count(response.host_mapped_weights_mib),
     expertCacheMib: count(response.expert_cache_mib) || null,
-    splitChosen: splitChosenByUser({
-      gpuMemoryMode: response.gpu_memory_mode,
-      gpuLayers: response.gpu_layers,
-      offloadOverridden: response.offload_overridden,
-    }),
+    // The toast's own verdict, so the chip warns exactly when the load toast did.
+    shortfall: shortfallCause(offloadCountsFrom(response)) !== null,
   };
   return placement.total === null &&
     placement.gpuWeightsMib === null &&
@@ -276,7 +275,8 @@ export function describePlacement(
 export interface PlacementChip {
   /** "GPU layers/total", or null when the log gave no layer count. */
   label: string | null;
-  /** "warn" when layers, not only MoE experts, run on the CPU and nobody asked for that: the toast's case. */
+  /** "warn" when the load toast warned: layers (not only MoE experts) on the CPU that nobody asked for, a failed GPU
+   *  backend, or a CPU fallback. */
   tone: "neutral" | "warn";
   layers: string | null;
   memory: string | null;
@@ -300,10 +300,8 @@ export function placementChip(
     const noGpuBuffers = p.gpuWeightsMib === 0 && (p.hostWeightsMib ?? 0) > 0;
     const onGpu = noGpuBuffers ? 0 : Math.min(offloaded, total);
     label = `${onGpu}/${total}`;
-    // A failed GPU backend (layers logged as offloaded, no GPU buffer) is never what a Manual split asked for.
-    if (onGpu < total && (p.splitChosen !== true || (noGpuBuffers && offloaded > 0)))
-      tone = "warn";
   }
+  if (p.shortfall === true) tone = "warn";
   return {
     label,
     tone,
