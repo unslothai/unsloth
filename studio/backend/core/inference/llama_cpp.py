@@ -59897,7 +59897,17 @@ class LlamaCppBackend:
                             context_policy, compaction_headroom_ratio, compaction_percent
                         ),
                     )
-                    # Accounted for in this request now, whatever the fit decided.
+                    if (
+                        _after_tool
+                        and requested_choice == "auto"
+                        and _edit_draft is None
+                        and truncation
+                        and not truncation.get("fits")
+                        and truncation["prompt_tokens_after"] >= self._effective_context_length
+                    ):
+                        _last_sent_tools = None
+                        _append_budget_exhausted_nudge = False
+                        break
                     _sticky_boundary_applied = True
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
                     _fit_recall_cap = float("inf")
@@ -63012,11 +63022,6 @@ class LlamaCppBackend:
             _final_preflight_context_length = self._effective_context_length
             try:
                 _before_final_fit = conversation
-                # Withheld, not `tools`: this is the synthesised final answer and
-                # `stream_payload` below sends tool_choice "none", so the request's
-                # catalogue answers a question it does not pose and would let a NEW epoch
-                # start on the one pass that can never call `search_conversation`.
-                # Replaying an epoch already in force is unaffected.
                 _final_can_reset = _can_reset_epoch(
                     thread_id, _backend_supports_tools(self), tools_withheld = True
                 )
@@ -63033,8 +63038,7 @@ class LlamaCppBackend:
                         compaction_headroom_ratio = compaction_headroom_ratio,
                     )
                 )
-                conversation, truncation = _fit_with_instruction_pins(
-                    conversation,
+                final_fit = dict(
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
                     max_tokens = _final_max_tokens,
@@ -63062,6 +63066,18 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                conversation, truncation = _fit_with_instruction_pins(conversation, **final_fit)
+                # The final pass keeps schemas only for prefix reuse. A full window cannot decode.
+                if (
+                    _final_tools
+                    and truncation
+                    and not truncation.get("fits")
+                    and truncation["prompt_tokens_after"] >= self._effective_context_length
+                ):
+                    _final_tools = None
+                    conversation, truncation = _fit_with_instruction_pins(
+                        _before_final_fit, **final_fit
+                    )
                 _sticky_boundary_applied = True
                 if truncation:
                     _recalled = _archive_and_recall(

@@ -7470,6 +7470,42 @@ def test_an_mcp_tool_search_leaves_a_budget_of_one_for_the_tool_it_found(monkeyp
     assert payloads[2]["tools"] == payloads[0]["tools"]
 
 
+@pytest.mark.parametrize("rounds", [1, 3])
+@pytest.mark.parametrize("remaining", [-14, 0, 1])
+def test_reclaim_tool_catalogue_only_after_a_result_fills_the_window(
+    monkeypatch, rounds, remaining
+):
+    first = [_tool_call_sse("web_search", {"query": "winning recording"}, "call_1"), _done()]
+    backend, payloads = _backend_and_payloads(
+        monkeypatch, [first, [_sse({"content": "Luther."}), _done()]]
+    )
+    backend._effective_context_length = 2048
+    calls = _record_tool_calls(monkeypatch, "The winning recording was Luther.")
+
+    def count(messages, _system, tools, **kwargs):
+        if any(m.get("role") == "tool" and "Luther" in m["content"] for m in messages):
+            return 2048 - remaining if tools else 920
+        return 1500
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Find the winner."}],
+        [_web_search_tool()],
+        context_overflow = "truncate_oldest",
+        max_tool_iterations = rounds,
+    )
+    assert len(calls) == 1
+    assert len(payloads) == 2
+    reply = payloads[-1]
+    assert any(
+        m.get("tool_call_id") == "call_1" and "Luther" in m["content"] for m in reply["messages"]
+    )
+    assert bool(reply.get("tools")) == (remaining > 0)
+    assert count(reply["messages"], None, reply.get("tools")) < 2048
+    assert any(e.get("text") == "Luther." for e in events)
+
+
 def test_budget_exhausted_final_pass_keeps_the_cached_tool_catalogue(monkeypatch):
     # Tools render at the top of the prompt, so dropping them on the final pass forces a full
     # reprocess.
