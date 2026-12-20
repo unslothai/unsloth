@@ -175,7 +175,6 @@ Describe "Find-InstalledUv" {
         $script:SetupUvTooNew = $null
     }
 
-    # #24546: uv 0.14 refuses AMD's amdclang++ console script; it is passed over, never replaced.
     It "passes over a uv at the cap and points the pinned install at Studio's own dir" -Skip:$IsWindows {
         $StudioHome = Join-Path $script:Sandbox 'studio home'
         $mine = Join-Path $script:Sandbox 'my uv'

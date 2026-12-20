@@ -7199,8 +7199,6 @@ function Get-SetupUvExecutableVerdict {
 }
 
 function Get-UvInstallDir {
-    # astral's destination priority, shared so install and lookup cannot drift. Studio's own dir
-    # comes first behind a too-new uv (#24546), so the user's is never overwritten.
     foreach ($candidate in @((Get-Variable -Name SetupUvPrivateDir -Scope Script -ValueOnly -ErrorAction SilentlyContinue),
                              $env:UV_INSTALL_DIR, $env:UV_UNMANAGED_INSTALL, $env:XDG_BIN_HOME)) {
         if ($candidate) { return $candidate }
@@ -7391,15 +7389,12 @@ function Find-InstalledUv {
 # the Windows installer accepts. Below 0.13.4 uv's bundled roots still trust the compromised
 # emSign CAs.
 $SetupUvMinVersion = "0.13.4"
-# install.ps1's UvCapVersion: the first uv that refuses AMD's "amdclang++" console script
-# (astral-sh/uv#23558, no opt-out; #24546). One at or above it is passed over and never replaced:
-# the pinned uv goes to Studio's own dir. Offline it is still used.
+# install.ps1's UvCapVersion: the first uv that rejects AMD's "amdclang++" console script (#24546).
 $SetupUvCapVersion = "0.14.0"
 $script:SetupUvTooNew = $null
 $script:SetupUvPrivateDir = $null
 
 function Test-SetupUvAtCap {
-    # A prerelease of the cap counts as the cap. Unparseable is $false.
     param([string]$VersionLine)
     if (-not $VersionLine) { return $false }
     if ($VersionLine -notmatch '(?m)^\s*uv\s+(\d+(?:\.\d+){0,2})') { return $false }
@@ -7456,7 +7451,6 @@ function Get-SetupPathUvTooOld {
         -not (Test-SetupUvVersionAtLeast -VersionLine "$line" -Minimum $SetupUvMinVersion)) {
         return $pathUv.Source
     }
-    # Passed over like an old one, and kept the same way when the download fails (#24546).
     if (Test-SetupUvAtCap -VersionLine "$line") {
         Set-SetupUvTooNew -Path $pathUv.Source
         return $pathUv.Source

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""uv 0.14.0 refuses console-script names outside [A-Za-z0-9._-] (astral-sh/uv#23558, no opt-out),
-and AMD's rocm-sdk-core ships "amdclang++", so ROCm torch cannot install with it (#24546). The
-installers leave such a uv alone and run the pinned uv from Studio's own directory instead."""
+"""uv 0.14+ rejects AMD's amdclang++ console script (#24546); the installers leave such a uv alone."""
 
 from __future__ import annotations
 
@@ -91,9 +89,6 @@ def test_both_shells_name_the_same_cap():
     assert tuple(map(int, pinned.split("."))) < (0, 14, 0)
 
 
-# ── install.sh ──
-
-
 def _install_checks() -> str:
     return "\n".join(
         [
@@ -117,7 +112,6 @@ def _install_selection(
     path: str,
     env = None,
 ) -> dict[str, str]:
-    # From the private-dir choice through the decision to install the pinned uv.
     block = _between(INSTALL_SH, '_STUDIO_UV_DIR=""\n', "    # Raising the floor pulled")
     script = f"""
 set -e
@@ -177,16 +171,13 @@ def test_install_sh_sends_the_pinned_uv_beside_studio_behind_uv_014(tmp_path):
     assert found["needs"] == "yes"
     assert "rejects AMD ROCm wheels" in found["substep"]
 
-    # Even with UV_INSTALL_DIR set the user's dir is not the destination: it holds their uv.
     found = _install_selection(home, studio, path, {"UV_INSTALL_DIR": str(mine.parent)})
     assert (found["uvdir"], found["needs"]) == (f"{studio}/uv", "yes")
 
-    # A pinned uv left beside Studio by an earlier run is used, with nothing to download.
     _astral_uv(studio / "uv", "0.13.5")
     found = _install_selection(home, studio, path)
     assert (found["uv"], found["needs"], found["stale"]) == (f"{studio}/uv/uv", "no", "false")
 
-    # A copy there at the cap is stale and gets replaced.
     _astral_uv(studio / "uv", "0.14.1")
     found = _install_selection(home, studio, path)
     assert (found["stale"], found["needs"]) == ("true", "yes")
@@ -209,11 +200,7 @@ def test_install_sh_keeps_a_uv_below_the_cap(tmp_path):
 def test_install_sh_pinned_uv_lands_in_studios_dir_first():
     body = _function(INSTALL_SH, "_uv_install_pinned")
     assert 'for _uip_candidate in "${_STUDIO_UV_DIR:-}" "${UV_INSTALL_DIR:-}"' in body
-    # Never written to a profile: Studio's own dir is skipped by the PATH persistence.
     assert '&& [ "$_UNSLOTH_UV_BIN_DIR" != "${_STUDIO_UV_DIR:-}" ]; then' in INSTALL_SH
-
-
-# ── setup.sh ──
 
 
 def _setup_helpers() -> str:
@@ -250,7 +237,6 @@ def _setup_selection(
     env = None,
 ) -> dict[str, str]:
     block = _between(SETUP_SH, "\nUSE_UV=false\n", "\nfast_install() {")
-    # The download is stubbed: it lands the pinned uv where the real one computes its destination.
     dest = _between(SETUP_SH, '    _siup_dest="', "\n")[len('    _siup_dest="') :]
     install = (
         f'_setup_install_uv_pinned() {{ _siup_dest="{dest}\n'
@@ -279,7 +265,6 @@ echo "uv=$(command -v uv || true)"
 echo "unmanaged=${{UV_UNMANAGED_INSTALL:-}}"
 """
     child = {"HOME": str(home), "PATH": path, **(env or {})}
-    # setup.sh is a bash script.
     return _sh(script, child, "bash")
 
 
@@ -296,16 +281,13 @@ def test_setup_sh_installs_the_pinned_uv_beside_studio_behind_uv_014(tmp_path):
     assert found["use"] == "true"
     assert found["unmanaged"] == f"{studio}/uv"
     assert "rejects AMD ROCm wheels" in found["step"]
-    # The user's uv is untouched.
     assert "uv 0.14.0" in mine.read_text()
 
-    # UV_INSTALL_DIR pointing at the user's uv does not make it the destination.
     shutil.rmtree(studio)
     found = _setup_selection(home, studio, path, env = {"UV_INSTALL_DIR": str(mine.parent)})
     assert found["dest"] == f"{studio}/uv"
     assert "uv 0.14.0" in mine.read_text()
 
-    # A second run reuses the one beside Studio without downloading.
     found = _setup_selection(home, studio, path)
     assert "dest" not in found
     assert found["uv"] == f"{studio}/uv/uv"
@@ -328,9 +310,6 @@ def test_setup_sh_keeps_a_uv_below_the_cap(tmp_path):
     found = _setup_selection(home, studio, f"{mine.parent}:{BASE_PATH}")
     assert (found["use"], found["uv"], found["unmanaged"]) == ("true", str(mine), "")
     assert "dest" not in found
-
-
-# ── install.ps1 ──
 
 
 def _ps1_selection(
@@ -410,10 +389,8 @@ def test_install_ps1_keeps_a_uv_below_the_cap(tmp_path):
 
 
 def test_install_ps1_skips_winget_and_the_user_path_for_the_private_dir():
-    # winget would upgrade the user's uv; Install-UvFromRelease edits the user PATH only without a private dir.
     assert "if ($script:WingetAvailable -and -not $script:StudioPrivateUvDir) {" in INSTALL_PS1
     assert "-not $env:UV_UNMANAGED_INSTALL -and -not $privateDir) {" in INSTALL_PS1
-    # Offline, the too-new uv is still kept rather than failing the install.
     assert "$keptUv = Test-UvVersionOk $UvOfflineMinVersion -Below ''" in INSTALL_PS1
 
 

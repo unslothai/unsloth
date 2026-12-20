@@ -39,7 +39,6 @@ printf '%s\n' "$HELPER" | grep -q '^_SETUP_UV_MIN_VERSION=' || {
     echo "FATAL: could not extract _SETUP_UV_MIN_VERSION from setup.sh" >&2; exit 1; }
 printf '%s\n' "$HELPER" | grep -q '^_SETUP_UV_CAP_VERSION="0.14.0"$' || {
     echo "FATAL: could not extract _SETUP_UV_CAP_VERSION from setup.sh" >&2; exit 1; }
-# #24546: reports the private dir a too-new uv points the pinned install at.
 NEWDIAG="$WORK/newdiag.sh"
 {
     printf '%s\n' "$HELPER"
@@ -134,7 +133,6 @@ for shell in sh bash; do
     fake_uv "$OLD" 0 "0.13.5-rc1"
     assert_eq "$shell: a prerelease above the minimum version is reused" \
         "found=$OLD" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$OLD" "$shell" "$PROBE")"
-    # #24546: uv 0.14 refuses AMD's amdclang++ console script, so it is passed over, never replaced.
     NEW="$CASE/new uv"
     STUDIO="$CASE/studio home"
     fake_uv "$NEW" 0 0.14.0

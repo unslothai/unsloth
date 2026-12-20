@@ -4771,8 +4771,7 @@ function Install-UnslothStudio {
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
         $patterns = @(
-            # uv 0.14+ rejects a console-script name it considers invalid (AMD ships "amdclang++"): a
-            # permanent wheel rejection, so no cache clean can fix it (#24546).
+            # Not cache damage: uv 0.14+ rejects AMD's "amdclang++" console script (#24546); no cache clean fixes it.
             '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid(?![^\r\n]*Invalid entry point name)|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
         )
         $names = @(foreach ($pattern in $patterns) {
@@ -6485,9 +6484,7 @@ exit 0
     # The floor before that. A host that cannot download keeps a uv between the two, as install.sh
     # does with UV_OFFLINE_MIN_VERSION: an offline install makes no TLS connections.
     $UvOfflineMinVersion = "0.8.16"
-    # First uv that refuses console-script names outside [A-Za-z0-9._-] (astral-sh/uv#23558, no
-    # opt-out). AMD's rocm-sdk-core ships "amdclang++", so a newer uv cannot install ROCm torch
-    # (#24546). A uv at or above it is left alone; Studio runs the pinned release from its own dir.
+    # First uv that rejects AMD's "amdclang++" console script (astral-sh/uv#23558, no opt-out; #24546).
     $UvCapVersion = "0.14.0"
 
     # Profile aliases/functions outrank PATH, so resolve a real executable. $null means none.
@@ -6541,7 +6538,6 @@ exit 0
     }
 
     function Test-UvCandidateVersion {
-        # -Below '' lifts the cap: offline, a too-new uv still beats no uv.
         param([string]$exe, [string]$Minimum = $UvMinVersion, [string]$Below = $UvCapVersion)
         if (-not $exe) { return $false }
         try {
@@ -6787,8 +6783,7 @@ exit 0
         }
     }
 
-    # A uv at or above the cap stays the user's (#24546): never upgraded by winget, replaced or put on
-    # the user PATH. The pinned uv goes to Studio's own dir, which Studio puts first at runtime.
+    # A uv at or above the cap stays the user's (#24546): never upgraded by winget, replaced or put on the user PATH.
     $script:UvPathTooNew = $null
     if (-not (Test-UvVersionOk) -and (Test-UvVersionOk -Below '')) {
         $script:UvPathTooNew = $script:UvExe

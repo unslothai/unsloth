@@ -2616,7 +2616,6 @@ _setup_install_uv_pinned() {
     [ -n "${HOME:-}" ] || return 1
 
     # astral's full destination priority, including XDG_DATA_HOME.
-    # Studio's own dir first when the user's uv is too new (#24546): theirs is never overwritten.
     _siup_dest="${_SETUP_UV_PRIVATE_DIR:-${UV_INSTALL_DIR:-${UV_UNMANAGED_INSTALL:-${XDG_BIN_HOME:-}}}}"
     if [ -z "$_siup_dest" ] && [ -n "${XDG_DATA_HOME:-}" ]; then _siup_dest="$XDG_DATA_HOME/../bin"; fi
     [ -n "$_siup_dest" ] || _siup_dest="$HOME/.local/bin"
@@ -2885,19 +2884,15 @@ _SETUP_UV_TOO_OLD=""
 # install.sh's UV_MIN_VERSION, for its reason: below it uv's bundled roots still trust the
 # compromised emSign CAs.
 _SETUP_UV_MIN_VERSION="0.13.4"
-# install.sh's UV_CAP_VERSION: the first uv that refuses AMD's "amdclang++" console script
-# (astral-sh/uv#23558, no opt-out; #24546). One at or above it is passed over, never replaced: the
-# pinned uv goes to Studio's own dir. Offline it is still used.
+# install.sh's UV_CAP_VERSION: the first uv that rejects AMD's "amdclang++" console script (#24546).
 _SETUP_UV_CAP_VERSION="0.14.0"
 _SETUP_UV_TOO_NEW=""
 _SETUP_UV_PRIVATE_DIR=""
 
-# A prerelease of the cap counts as the cap: the check landed before 0.14.0 shipped.
 _setup_uv_at_cap() {
     _setup_uv_version_at_least "$(printf '%s\n' "$1" | awk 'NR == 1 { sub(/[-+].*$/, "", $2); print $1, $2 }')" "$_SETUP_UV_CAP_VERSION"
 }
 
-# Marks a uv too new for Studio (#24546) and points the pinned install at Studio's own dir.
 _setup_uv_mark_too_new() {
     _SETUP_UV_TOO_NEW="$1"
     [ -n "${STUDIO_HOME:-}" ] || return 0
@@ -3037,7 +3032,6 @@ if command -v uv &>/dev/null && command -v mktemp >/dev/null 2>&1; then
             "uv "*) _setup_uv_version_at_least "$_spu_ver" "$_SETUP_UV_MIN_VERSION" \
                         || _SETUP_UV_PATH_OLD=$(command -v uv)
                     if [ -z "$_SETUP_UV_PATH_FOREIGN" ] && _setup_uv_at_cap "$_spu_ver"; then
-                        # Passed over like an old one, and kept the same way when the download fails.
                         _SETUP_UV_PATH_OLD=$(command -v uv)
                         _setup_uv_mark_too_new "$_SETUP_UV_PATH_OLD"
                     fi ;;
