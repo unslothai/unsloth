@@ -3981,6 +3981,7 @@ export const vi = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Tin nhắn của bạn không được lưu kịp, vì vậy phản hồi này đang được tạo ở chế độ streaming và sẽ bị mất nếu bạn đóng tab.",
       groups: {
         replies: { title: "Phản hồi" },
         thinkingTools: { title: "Suy nghĩ và công cụ" },

@@ -3984,6 +3984,7 @@ export const id = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Pesan Anda tidak tersimpan tepat waktu, jadi balasan ini berjalan dalam mode streaming dan tidak akan bertahan setelah Anda menutup tab.",
       groups: {
         replies: { title: "Balasan" },
         thinkingTools: { title: "Penalaran dan alat" },

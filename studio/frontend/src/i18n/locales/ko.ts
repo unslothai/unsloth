@@ -3733,6 +3733,7 @@ export const ko = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "메시지가 제때 저장되지 않아 이 답변이 스트리밍 모드로 실행되고 있으며, 탭을 닫으면 사라집니다.",
       groups: {
         replies: { title: "응답" },
         thinkingTools: { title: "생각과 도구" },

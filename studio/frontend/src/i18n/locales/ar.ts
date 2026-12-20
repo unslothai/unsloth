@@ -3753,6 +3753,7 @@ export const ar = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "لم تُحفظ رسالتك في الوقت المناسب، لذا يتم إنشاء هذا الرد في وضع البث ولن يبقى بعد إغلاق علامة التبويب.",
       groups: {
         replies: { title: "الردود" },
         thinkingTools: { title: "التفكير والأدوات" },

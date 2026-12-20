@@ -3770,6 +3770,7 @@ export const ru = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Ваше сообщение не сохранилось вовремя, поэтому этот ответ генерируется в режиме потоковой передачи и не сохранится при закрытии вкладки.",
       groups: {
         replies: { title: "Ответы" },
         thinkingTools: { title: "Размышления и инструменты" },

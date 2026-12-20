@@ -3982,6 +3982,7 @@ export const tr = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Mesajınız zamanında kaydedilemedi, bu nedenle bu yanıt akış modunda çalışıyor ve sekmeyi kapatırsanız kaybolacak.",
       groups: {
         replies: { title: "Yanıtlar" },
         thinkingTools: { title: "Düşünme ve araçlar" },

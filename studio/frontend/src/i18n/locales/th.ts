@@ -3851,6 +3851,7 @@ export const th = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "ข้อความของคุณบันทึกไม่ทัน ดังนั้นข้อความตอบกลับนี้จึงถูกสร้างในโหมดสตรีมมิ่งและจะสูญหายหากคุณปิดแท็บ",
       groups: {
         replies: { title: "คำตอบ" },
         thinkingTools: { title: "การคิดและเครื่องมือ" },

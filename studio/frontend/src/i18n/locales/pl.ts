@@ -4022,6 +4022,7 @@ export const pl = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Twoja wiadomość nie została zapisana na czas, więc ta odpowiedź działa w trybie strumieniowania i nie przetrwa zamknięcia karty.",
       groups: {
         replies: { title: "Odpowiedzi" },
         thinkingTools: { title: "Myślenie i narzędzia" },
