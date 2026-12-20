@@ -455,7 +455,6 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
           {t("browser.title")}
           {newTabShortcut ? <ContextMenuShortcut className="text-ui-11">{newTabShortcut}</ContextMenuShortcut> : null}
         </ContextMenuItem>
-        <SurfaceContextItem id="plan" />
         <SurfaceContextItem id="activity" />
         <SurfaceContextItem id="files" />
       </ContextMenuContent>

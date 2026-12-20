@@ -255,7 +255,6 @@ export const pl = {
       switchToTab: "Przejdź do karty",
       customize: "Dostosuj",
       done: "Gotowe",
-      resetTiles: "Przywróć domyślne",
       pin: "Przypnij do Otwórz",
       unpin: "Odepnij od Otwórz",
       plan: "Plan",
@@ -1095,6 +1094,10 @@ export const pl = {
   },
   chatFiles: {
     summary: {
+      activity: "Aktywność",
+      plan: "Plan",
+      planProgress: "Ukończono {done} z {total}",
+      running: "W toku",
       memoryFailed: "Nie udało się zmienić pamięci",
       back: "Wróć do podsumowania",
       title: "Podsumowanie",

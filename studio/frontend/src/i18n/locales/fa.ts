@@ -255,7 +255,6 @@ export const fa = {
       switchToTab: "رفتن به زبانه",
       customize: "سفارشی‌سازی",
       done: "انجام شد",
-      resetTiles: "بازنشانی به پیش‌فرض",
       pin: "سنجاق در «باز کردن»",
       unpin: "برداشتن سنجاق از «باز کردن»",
       plan: "برنامه",
@@ -1083,6 +1082,10 @@ export const fa = {
   },
   chatFiles: {
     summary: {
+      activity: "فعالیت",
+      plan: "برنامه",
+      planProgress: "{done} از {total} انجام شد",
+      running: "در حال اجرا",
       memoryFailed: "تغییر حافظه ممکن نشد",
       back: "بازگشت به خلاصه",
       title: "خلاصه",

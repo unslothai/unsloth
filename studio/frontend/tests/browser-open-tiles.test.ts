@@ -32,11 +32,11 @@ test("pinning, moving and resetting", () => {
   assert.deepEqual(useOpenTilesStore.getState(), { ...useOpenTilesStore.getState(), order: null, hidden: [] });
 });
 
-test("the Open menu lists every tile with a pin, then Customize and Reset to default", () => {
+test("the Open menu leads with Customize, then lists every tile with a pin", () => {
   const src = readFileSync(new URL("../src/features/browser/surface-tab.tsx", import.meta.url), "utf8");
   assert.match(src, /\{\(tile\) => <TileMenuRow tile=\{tile\} shown=\{isShown\(tile\.id\)\} \/>\}/);
   assert.match(src, /<DropdownMenuItem onSelect=\{\(\) => setEditing\(true\)\}>/);
-  assert.match(src, /onSelect=\{\(\) => useOpenTilesStore\.getState\(\)\.reset\(\)\}/);
+  assert.doesNotMatch(src, /resetTiles/);
   // Hooks of each view run in their own component, so the registry filling later never reorders hooks.
   assert.match(src, /function ViewTarget\([\s\S]*?const target = view\.useTarget\(\);/);
 });

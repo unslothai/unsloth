@@ -252,7 +252,6 @@ export const th = {
       switchToTab: "สลับไปที่แท็บ",
       customize: "ปรับแต่ง",
       done: "เสร็จสิ้น",
-      resetTiles: "รีเซ็ตเป็นค่าเริ่มต้น",
       pin: "ปักหมุดในเปิด",
       unpin: "เลิกปักหมุดจากเปิด",
       plan: "แผน",
@@ -1039,6 +1038,10 @@ export const th = {
   },
   chatFiles: {
     summary: {
+      activity: "กิจกรรม",
+      plan: "แผน",
+      planProgress: "เสร็จ {done} จาก {total}",
+      running: "กำลังทำงาน",
       memoryFailed: "เปลี่ยนหน่วยความจำไม่ได้",
       back: "กลับไปที่สรุป",
       title: "สรุป",

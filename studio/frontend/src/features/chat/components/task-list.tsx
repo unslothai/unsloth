@@ -166,6 +166,32 @@ function PlanActions({ items }: { items: readonly TaskItem[] }) {
   );
 }
 
+/** The checklist as Activity's first section: progress, the steps, and Copy / Save. */
+export function PlanSection({ items }: { items: readonly TaskItem[] }) {
+  const t = useT();
+  const progress = taskProgress(items);
+  return (
+    <section data-activity-plan="" className="flex flex-col gap-1.5 px-3">
+      <div className="flex items-center gap-2">
+        <h3 className="min-w-0 flex-1 truncate text-ui-12 font-medium text-muted-foreground">
+          {t("browser.surfaces.plan")}
+          <span className="ms-2 tabular-nums">
+            {t("browser.surfaces.tasksProgress", { done: progress.done, total: progress.total })}
+          </span>
+        </h3>
+        <PlanActions items={items} />
+      </div>
+      <div aria-hidden={true} className="h-1.5 overflow-hidden rounded-full bg-muted">
+        <div
+          className="h-full rounded-full bg-primary transition-[width] duration-500"
+          style={{ width: `${(progress.done / progress.total) * 100}%` }}
+        />
+      </div>
+      <TaskSteps items={items} />
+    </section>
+  );
+}
+
 export function TaskListPanel() {
   const t = useT();
   const items = useTaskList();

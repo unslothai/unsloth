@@ -245,7 +245,6 @@ export const sv = {
       switchToTab: "Byt till flik",
       customize: "Anpassa",
       done: "Klar",
-      resetTiles: "Återställ standard",
       pin: "Fäst i Öppna",
       unpin: "Lossa från Öppna",
       plan: "Plan",
@@ -1043,6 +1042,10 @@ export const sv = {
   },
   chatFiles: {
     summary: {
+      activity: "Aktivitet",
+      plan: "Plan",
+      planProgress: "{done} av {total} klara",
+      running: "Körs",
       memoryFailed: "Det gick inte att ändra minnet",
       back: "Tillbaka till sammanfattningen",
       title: "Sammanfattning",

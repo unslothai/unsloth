@@ -247,7 +247,6 @@ export const fr = {
       switchToTab: "Aller à l'onglet",
       customize: "Personnaliser",
       done: "Terminé",
-      resetTiles: "Rétablir les valeurs par défaut",
       pin: "Épingler dans Ouvrir",
       unpin: "Désépingler d'Ouvrir",
       plan: "Plan",
@@ -992,6 +991,10 @@ export const fr = {
   },
   chatFiles: {
     summary: {
+      activity: "Activité",
+      plan: "Plan",
+      planProgress: "{done} sur {total} terminés",
+      running: "En cours",
       memoryFailed: "Impossible de modifier la mémoire",
       back: "Retour au résumé",
       title: "Résumé",

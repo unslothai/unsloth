@@ -251,7 +251,6 @@ export const zhTW = {
       switchToTab: "切換到分頁",
       customize: "自訂",
       done: "完成",
-      resetTiles: "還原預設",
       pin: "釘選到「開啟」",
       unpin: "從「開啟」取消釘選",
       plan: "計畫",
@@ -1034,6 +1033,10 @@ export const zhTW = {
   },
   chatFiles: {
     summary: {
+      activity: "活動",
+      plan: "計畫",
+      planProgress: "已完成 {done}/{total}",
+      running: "執行中",
       memoryFailed: "無法變更記憶",
       back: "返回摘要",
       title: "摘要",

@@ -255,7 +255,6 @@ export const nl = {
       switchToTab: "Naar tabblad gaan",
       customize: "Aanpassen",
       done: "Klaar",
-      resetTiles: "Standaard herstellen",
       pin: "Vastzetten in Openen",
       unpin: "Losmaken uit Openen",
       plan: "Plan",
@@ -1097,6 +1096,10 @@ export const nl = {
   },
   chatFiles: {
     summary: {
+      activity: "Activiteit",
+      plan: "Plan",
+      planProgress: "{done} van {total} klaar",
+      running: "Bezig",
       memoryFailed: "Geheugen kon niet worden gewijzigd",
       back: "Terug naar samenvatting",
       title: "Samenvatting",

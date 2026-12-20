@@ -157,3 +157,15 @@ test("the panel button keeps its place as the panel or run settings open", () =>
   assert.ok(readSrc("features/browser/browser-panel.tsx").includes("pt-[calc(2*var(--studio-chat-header-padding-top,11px)+var(--studio-chat-control-height,33px)-var(--studio-chat-header-height,48px))]"));
   assert.ok(readSrc("features/chat/chat-settings-sheet.tsx").includes(`pr-[calc(${inset})]`));
 });
+
+test("Plan lives in Activity, Research opens from its run, and empty views stay off the grid", () => {
+  assert.match(readSrc("features/browser/surfaces.ts"), /export const SURFACE_ORDER: readonly SurfaceId\[\] = \["activity", "files", "side"\];/);
+  const activity = readSrc("features/chat/components/activity.tsx");
+  assert.match(activity, /\{plan \? <PlanSection items=\{plan\} \/> : null\}/);
+  const surfaces = readSrc("features/chat/workspace-surfaces.tsx");
+  assert.match(surfaces, /return tools \|\| plan \|\| research \? ACTIVITY : null;/);
+  assert.match(surfaces, /useShortcut\("openSidePanelPlan", openView\(ACTIVITY\), viewShortcut\(plan\)\);/);
+  assert.match(readSrc("features/browser/surface-tab.tsx"), /\{\(tile\) => \(tile\.open \? <Tile tile=\{tile\} \/> : null\)\}/);
+  const summary = readSrc("features/chat/components/chat-summary.tsx");
+  assert.match(summary, /<SourcesSection onJump=\{onJump\} onClose=\{onClose\} \/>\s*<ActivitySection onClose=\{onClose\} \/>/);
+});

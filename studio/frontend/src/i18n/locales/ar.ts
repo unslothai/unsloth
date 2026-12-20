@@ -247,7 +247,6 @@ export const ar = {
       switchToTab: "الانتقال إلى علامة التبويب",
       customize: "تخصيص",
       done: "تم",
-      resetTiles: "إعادة التعيين إلى الافتراضي",
       pin: "تثبيت في «فتح»",
       unpin: "إلغاء التثبيت من «فتح»",
       plan: "الخطة",
@@ -990,6 +989,10 @@ export const ar = {
   },
   chatFiles: {
     summary: {
+      activity: "النشاط",
+      plan: "الخطة",
+      planProgress: "تم {done} من {total}",
+      running: "قيد التشغيل",
       memoryFailed: "تعذّر تغيير الذاكرة",
       back: "العودة إلى الملخص",
       title: "الملخص",

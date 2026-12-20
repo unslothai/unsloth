@@ -34,6 +34,7 @@ import {
   useResearchRunStore,
 } from "../stores/research-run-store";
 import { useSideChatRunning } from "./side-chat";
+import { PlanSection, useTaskList } from "./task-list";
 
 type Item = {
   id: string;
@@ -55,6 +56,16 @@ const NONE: ReadonlySet<string> = new Set();
 export function useToolsRunning(): boolean {
   return useToolActivityStore((state) =>
     state.items.some((item) => item.state === "running"),
+  );
+}
+
+/** The tool running now, as Activity names it, for the header Summary; null when none is. */
+export function useRunningToolLabel(): string | null {
+  return useToolActivityStore(
+    (state) => {
+      const item = state.items.find((entry) => entry.state === "running");
+      return item ? toolLabel(item.tool) : null;
+    },
   );
 }
 
@@ -204,7 +215,9 @@ export function ActivityPanel() {
   const [showFinished, setShowFinished] = useState(false);
   const { running, finished } = arrangeActivity(items, cleared);
   const failedLabel = t("browser.surfaces.activityFailed");
-  if (running.length === 0 && finished.length === 0) {
+  // The model's checklist leads: what it means to do, then what it ran.
+  const plan = useTaskList();
+  if (!plan && running.length === 0 && finished.length === 0) {
     return (
       <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
         {t("browser.surfaces.activityEmpty")}
@@ -219,6 +232,7 @@ export function ActivityPanel() {
         subtitle={t("browser.surfaces.activityDescription")}
       />
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-2 py-3">
+        {plan ? <PlanSection items={plan} /> : null}
         {running.length > 0 ? (
           <Section title={t("browser.surfaces.activityRunning")}>
             <ul className="flex flex-col">

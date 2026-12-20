@@ -248,7 +248,6 @@ export const ja = {
       switchToTab: "タブに切り替え",
       customize: "カスタマイズ",
       done: "完了",
-      resetTiles: "デフォルトに戻す",
       pin: "「開く」にピン留め",
       unpin: "「開く」からピン留めを外す",
       plan: "計画",
@@ -990,6 +989,10 @@ export const ja = {
   },
   chatFiles: {
     summary: {
+      activity: "アクティビティ",
+      plan: "プラン",
+      planProgress: "{total} 件中 {done} 件完了",
+      running: "実行中",
       memoryFailed: "メモリを変更できませんでした",
       back: "概要に戻る",
       title: "概要",

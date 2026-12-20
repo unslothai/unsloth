@@ -120,11 +120,12 @@ registerSurface("activity", {
   shortcut: "openSidePanelActivity",
   useTarget: () => {
     const tools = useHasToolActivity();
+    const plan = Boolean(useTaskList());
     const threadId = useChatRuntimeStore((state) => state.activeThreadId);
     const research = useResearchRunStore((state) =>
       Boolean(threadId && state.latestRunByThreadId[threadId]),
     );
-    return tools || research ? ACTIVITY : null;
+    return tools || plan || research ? ACTIVITY : null;
   },
   component: ActivityPanel,
 });
@@ -142,12 +143,10 @@ function WorkspaceShortcuts() {
   const research = useResearchRunStore((state) =>
     Boolean(threadId && state.latestRunByThreadId[threadId]),
   );
-  const activity = useHasToolActivity() || research;
-  useShortcut(
-    "openSidePanelPlan",
-    openView(PLAN),
-    viewShortcut(Boolean(useTaskList())),
-  );
+  const plan = Boolean(useTaskList());
+  const activity = useHasToolActivity() || plan || research;
+  // The plan is Activity's first section now; its chord opens Activity there.
+  useShortcut("openSidePanelPlan", openView(ACTIVITY), viewShortcut(plan));
   useShortcut(
     "openSidePanelActivity",
     openView(ACTIVITY),

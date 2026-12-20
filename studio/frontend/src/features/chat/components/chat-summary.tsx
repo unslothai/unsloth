@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
+import { useBrowserStore } from "@/features/browser";
 import { triggerShortcut } from "@/features/settings";
 import { type LearnedMemory, requestLearnedMemory } from "@/features/settings/api/learned-memory";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -19,7 +20,9 @@ import { openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
+  Activity01Icon,
   Attachment01Icon,
+  CheckListIcon,
   Brain03Icon,
   InternetIcon,
   McpServerIcon,
@@ -39,7 +42,10 @@ import { compareModelDisplayName } from "../lib/external-model-label";
 import { type SummarySource, linkDomain, threadSources } from "../lib/chat-summary";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatActive } from "../runtime-provider";
+import { taskProgress } from "../lib/task-list";
 import { codeToolsOn, useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useRunningToolLabel } from "./activity";
+import { useTaskList } from "./task-list";
 import {
   useEnabledMcpServersStore,
   useMcpServersDialogStore,
@@ -376,6 +382,38 @@ function MemoryRow() {
   );
 }
 
+/** The plan's progress and what is running, each opening Activity, where both are in full. */
+function ActivitySection({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const plan = useTaskList();
+  const running = useRunningToolLabel();
+  if (!plan && !running) return null;
+  const progress = plan ? taskProgress(plan) : null;
+  const open = () => afterClose(onClose, () => useBrowserStore.getState().openSurface({ surface: "activity" }));
+  return (
+    <SummarySection id="activity" label={t("chatFiles.summary.activity")}>
+      {progress ? (
+        <SummaryRow
+          data="plan"
+          icon={summaryGlyph(CheckListIcon)}
+          label={t("chatFiles.summary.plan")}
+          meta={t("chatFiles.summary.planProgress", { done: progress.done, total: progress.total })}
+          onClick={open}
+        />
+      ) : null}
+      {running ? (
+        <SummaryRow
+          data="running"
+          icon={summaryGlyph(Activity01Icon)}
+          label={t("chatFiles.summary.running")}
+          meta={running}
+          onClick={open}
+        />
+      ) : null}
+    </SummarySection>
+  );
+}
+
 type Tool = "search" | "code" | "mcp" | "research";
 
 function EnvironmentSection({ onClose }: { onClose: () => void }) {
@@ -475,6 +513,7 @@ export function ChatSummaryPage({
         {outputs}
       </SummarySection>
       <SourcesSection onJump={onJump} onClose={onClose} />
+      <ActivitySection onClose={onClose} />
       <EnvironmentSection onClose={onClose} />
       <ConnectorsSection onClose={onClose} />
     </div>

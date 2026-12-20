@@ -256,7 +256,6 @@ export const es419 = {
       switchToTab: "Ir a la pestaña",
       customize: "Personalizar",
       done: "Listo",
-      resetTiles: "Restablecer valores predeterminados",
       pin: "Fijar en Abrir",
       unpin: "Quitar de Abrir",
       plan: "Plan",
@@ -1094,6 +1093,10 @@ export const es419 = {
   },
   chatFiles: {
     summary: {
+      activity: "Actividad",
+      plan: "Plan",
+      planProgress: "{done} de {total} hechos",
+      running: "En curso",
       memoryFailed: "No se pudo cambiar la memoria",
       back: "Volver al resumen",
       title: "Resumen",

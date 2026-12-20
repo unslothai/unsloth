@@ -248,7 +248,6 @@ export const he = {
       switchToTab: "מעבר לכרטיסייה",
       customize: "התאמה אישית",
       done: "סיום",
-      resetTiles: "איפוס לברירת המחדל",
       pin: "הצמדה ל״פתיחה״",
       unpin: "ביטול הצמדה מ״פתיחה״",
       plan: "תוכנית",
@@ -1026,6 +1025,10 @@ export const he = {
   },
   chatFiles: {
     summary: {
+      activity: "פעילות",
+      plan: "תוכנית",
+      planProgress: "{done} מתוך {total} הושלמו",
+      running: "פועל",
       memoryFailed: "לא ניתן לשנות את הזיכרון",
       back: "חזרה לסיכום",
       title: "סיכום",

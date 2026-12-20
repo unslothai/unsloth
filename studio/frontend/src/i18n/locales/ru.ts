@@ -247,7 +247,6 @@ export const ru = {
       switchToTab: "Перейти на вкладку",
       customize: "Настроить",
       done: "Готово",
-      resetTiles: "Сбросить по умолчанию",
       pin: "Закрепить в «Открыть»",
       unpin: "Открепить из «Открыть»",
       plan: "План",
@@ -991,6 +990,10 @@ export const ru = {
   },
   chatFiles: {
     summary: {
+      activity: "Активность",
+      plan: "План",
+      planProgress: "Готово {done} из {total}",
+      running: "Выполняется",
       memoryFailed: "Не удалось изменить память",
       back: "Назад к сводке",
       title: "Сводка",

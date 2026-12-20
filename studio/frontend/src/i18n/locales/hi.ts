@@ -247,7 +247,6 @@ export const hi = {
       switchToTab: "टैब पर जाएं",
       customize: "कस्टमाइज़ करें",
       done: "हो गया",
-      resetTiles: "डिफ़ॉल्ट पर रीसेट करें",
       pin: "खोलें में पिन करें",
       unpin: "खोलें से अनपिन करें",
       plan: "योजना",
@@ -990,6 +989,10 @@ export const hi = {
   },
   chatFiles: {
     summary: {
+      activity: "गतिविधि",
+      plan: "योजना",
+      planProgress: "{total} में से {done} पूरे",
+      running: "चल रहा है",
       memoryFailed: "मेमोरी नहीं बदली जा सकी",
       back: "सारांश पर वापस जाएँ",
       title: "सारांश",

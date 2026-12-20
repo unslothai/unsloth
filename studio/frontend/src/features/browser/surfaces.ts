@@ -28,13 +28,8 @@ export type SurfaceView = {
   shortcut?: ShortcutId;
 };
 
-export const SURFACE_ORDER: readonly SurfaceId[] = [
-  "plan",
-  "activity",
-  "files",
-  "side",
-  "research",
-];
+/** Offered in the launchers. Plan shows inside Activity; a research run opens from its own card. */
+export const SURFACE_ORDER: readonly SurfaceId[] = ["activity", "files", "side"];
 
 export const useSurfaceViews = create<{
   views: Partial<Record<SurfaceId, SurfaceView>>;

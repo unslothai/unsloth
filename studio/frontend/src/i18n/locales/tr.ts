@@ -255,7 +255,6 @@ export const tr = {
       switchToTab: "Sekmeye geç",
       customize: "Özelleştir",
       done: "Bitti",
-      resetTiles: "Varsayılana sıfırla",
       pin: "Aç'a sabitle",
       unpin: "Aç'tan kaldır",
       plan: "Plan",
@@ -1081,6 +1080,10 @@ export const tr = {
   },
   chatFiles: {
     summary: {
+      activity: "Etkinlik",
+      plan: "Plan",
+      planProgress: "{total} adımdan {done} tamamlandı",
+      running: "Çalışıyor",
       memoryFailed: "Bellek değiştirilemedi",
       back: "Özete dön",
       title: "Özet",

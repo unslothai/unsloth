@@ -244,7 +244,6 @@ export const it = {
       switchToTab: "Passa alla scheda",
       customize: "Personalizza",
       done: "Fine",
-      resetTiles: "Ripristina predefiniti",
       pin: "Fissa in Apri",
       unpin: "Rimuovi da Apri",
       plan: "Piano",
@@ -4659,6 +4658,10 @@ export const it = {
   },
   chatFiles: {
     summary: {
+      activity: "Attività",
+      plan: "Piano",
+      planProgress: "{done} di {total} completati",
+      running: "In corso",
       memoryFailed: "Impossibile modificare la memoria",
       back: "Torna al riepilogo",
       title: "Riepilogo",

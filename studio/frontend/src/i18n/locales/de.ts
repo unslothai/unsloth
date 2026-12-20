@@ -247,7 +247,6 @@ export const de = {
       switchToTab: "Zum Tab wechseln",
       customize: "Anpassen",
       done: "Fertig",
-      resetTiles: "Auf Standard zurücksetzen",
       pin: "An „Öffnen“ anheften",
       unpin: "Von „Öffnen“ lösen",
       plan: "Plan",
@@ -992,6 +991,10 @@ export const de = {
   },
   chatFiles: {
     summary: {
+      activity: "Aktivität",
+      plan: "Plan",
+      planProgress: "{done} von {total} erledigt",
+      running: "Läuft",
       memoryFailed: "Gedächtnis konnte nicht geändert werden",
       back: "Zurück zur Zusammenfassung",
       title: "Zusammenfassung",

@@ -255,7 +255,6 @@ export const uk = {
       switchToTab: "Перейти на вкладку",
       customize: "Налаштувати",
       done: "Готово",
-      resetTiles: "Скинути до типових",
       pin: "Закріпити у «Відкрити»",
       unpin: "Відкріпити з «Відкрити»",
       plan: "План",
@@ -1093,6 +1092,10 @@ export const uk = {
   },
   chatFiles: {
     summary: {
+      activity: "Активність",
+      plan: "План",
+      planProgress: "Виконано {done} з {total}",
+      running: "Виконується",
       memoryFailed: "Не вдалося змінити пам'ять",
       back: "Назад до підсумку",
       title: "Підсумок",

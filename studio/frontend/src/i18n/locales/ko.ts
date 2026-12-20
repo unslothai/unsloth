@@ -247,7 +247,6 @@ export const ko = {
       switchToTab: "탭으로 전환",
       customize: "사용자 지정",
       done: "완료",
-      resetTiles: "기본값으로 재설정",
       pin: "열기에 고정",
       unpin: "열기에서 고정 해제",
       plan: "계획",
@@ -989,6 +988,10 @@ export const ko = {
   },
   chatFiles: {
     summary: {
+      activity: "활동",
+      plan: "계획",
+      planProgress: "{total}개 중 {done}개 완료",
+      running: "실행 중",
       memoryFailed: "메모리를 변경할 수 없습니다",
       back: "요약으로 돌아가기",
       title: "요약",

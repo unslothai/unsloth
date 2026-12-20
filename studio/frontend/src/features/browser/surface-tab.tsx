@@ -266,13 +266,6 @@ export function SurfaceLaunchers({
                 <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-icon" />
                 {t("browser.surfaces.customize")}
               </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={order === null && hidden.length === 0}
-                onSelect={() => useOpenTilesStore.getState().reset()}
-                className="text-muted-foreground"
-              >
-                <span className="ps-[calc(var(--icon-size)+0.5rem)]">{t("browser.surfaces.resetTiles")}</span>
-              </DropdownMenuItem>
               <DropdownMenuSeparator />
               {arranged.map((base) => (
                 <Resolved key={base.id} base={base} tabId={tabId}>
@@ -317,7 +310,8 @@ export function SurfaceLaunchers({
         <div className="grid grid-cols-2 gap-2 @md/browser:grid-cols-3">
           {visible.map((base) => (
             <Resolved key={base.id} base={base} tabId={tabId}>
-              {(tile) => <Tile tile={tile} />}
+              {/* A view with nothing for this chat stays out of the grid (still in the "..." menu). */}
+              {(tile) => (tile.open ? <Tile tile={tile} /> : null)}
             </Resolved>
           ))}
         </div>

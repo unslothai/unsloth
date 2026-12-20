@@ -255,7 +255,6 @@ export const cs = {
       switchToTab: "Přepnout na kartu",
       customize: "Přizpůsobit",
       done: "Hotovo",
-      resetTiles: "Obnovit výchozí",
       pin: "Připnout do Otevřít",
       unpin: "Odepnout z Otevřít",
       plan: "Plán",
@@ -1088,6 +1087,10 @@ export const cs = {
   },
   chatFiles: {
     summary: {
+      activity: "Aktivita",
+      plan: "Plán",
+      planProgress: "Hotovo {done} z {total}",
+      running: "Probíhá",
       memoryFailed: "Paměť se nepodařilo změnit",
       back: "Zpět na shrnutí",
       title: "Shrnutí",

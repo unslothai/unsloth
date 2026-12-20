@@ -247,7 +247,6 @@ export const ptBR = {
       switchToTab: "Ir para a aba",
       customize: "Personalizar",
       done: "Concluído",
-      resetTiles: "Redefinir para o padrão",
       pin: "Fixar em Abrir",
       unpin: "Desafixar de Abrir",
       plan: "Plano",
@@ -991,6 +990,10 @@ export const ptBR = {
   },
   chatFiles: {
     summary: {
+      activity: "Atividade",
+      plan: "Plano",
+      planProgress: "{done} de {total} concluídos",
+      running: "Em execução",
       memoryFailed: "Não foi possível alterar a memória",
       back: "Voltar ao resumo",
       title: "Resumo",

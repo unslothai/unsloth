@@ -255,7 +255,6 @@ export const vi = {
       switchToTab: "Chuyển sang thẻ",
       customize: "Tùy chỉnh",
       done: "Xong",
-      resetTiles: "Đặt lại mặc định",
       pin: "Ghim vào Mở",
       unpin: "Bỏ ghim khỏi Mở",
       plan: "Kế hoạch",
@@ -1087,6 +1086,10 @@ export const vi = {
   },
   chatFiles: {
     summary: {
+      activity: "Hoạt động",
+      plan: "Kế hoạch",
+      planProgress: "Xong {done}/{total}",
+      running: "Đang chạy",
       memoryFailed: "Không thể thay đổi bộ nhớ",
       back: "Quay lại tóm tắt",
       title: "Tóm tắt",

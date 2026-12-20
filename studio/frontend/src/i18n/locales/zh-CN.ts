@@ -247,7 +247,6 @@ export const zhCN = {
       switchToTab: "切换到标签页",
       customize: "自定义",
       done: "完成",
-      resetTiles: "恢复默认",
       pin: "固定到“打开”",
       unpin: "从“打开”取消固定",
       plan: "计划",
@@ -989,6 +988,10 @@ export const zhCN = {
   },
   chatFiles: {
     summary: {
+      activity: "活动",
+      plan: "计划",
+      planProgress: "已完成 {done}/{total}",
+      running: "运行中",
       memoryFailed: "无法更改记忆",
       back: "返回摘要",
       title: "摘要",

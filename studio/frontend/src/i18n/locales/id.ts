@@ -255,7 +255,6 @@ export const id = {
       switchToTab: "Beralih ke tab",
       customize: "Sesuaikan",
       done: "Selesai",
-      resetTiles: "Setel ulang ke default",
       pin: "Sematkan ke Buka",
       unpin: "Lepas sematan dari Buka",
       plan: "Rencana",
@@ -1087,6 +1086,10 @@ export const id = {
   },
   chatFiles: {
     summary: {
+      activity: "Aktivitas",
+      plan: "Rencana",
+      planProgress: "{done} dari {total} selesai",
+      running: "Berjalan",
       memoryFailed: "Tidak dapat mengubah memori",
       back: "Kembali ke ringkasan",
       title: "Ringkasan",
