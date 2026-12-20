@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling-2-Mini on the b13171 Vulkan build: the chunked path's scheduler copies scale with the micro-batch.
-
-AMD CI gfx1151 (Radeon 8060S, ~100 GB pool), 4 slots, unified f16 cache, flash attention: 1M cells reserve
-12542 MiB of compute at ub 512 and ask 49608 MiB at ub 1024 (``failed to allocate Vulkan0 buffer of size
-52018217072``); the ROCm build at ub 1024 needs 6595 MiB.
-"""
+"""Inkling-2-Mini chunked-path copy pricing against the b13171 Vulkan readings (4 slots, unified f16, FA on)."""
 
 from __future__ import annotations
 
@@ -30,7 +25,6 @@ from test_inkling2_banded_quant_kv import _inkling2_mini  # noqa: E402
 MIB = 1 << 20
 VULKAN_B13171 = _Inkling2BandedSupport("vulkan", False, False, True, True, True)
 
-# (n_ctx, ub, slots) -> Vulkan0 compute buffer MiB read from b13171 Vulkan logs (4 slots unified, f16, FA on).
 MEASURED = {
     (1048576, 512, 4): 12542.33,
     (1048576, 1024, 4): 52018217072 / MIB,
@@ -38,7 +32,7 @@ MEASURED = {
     (131072, 1024, 4): 3342.34,
     (251392, 512, 4): 3076.36,
 }
-# RX 7900 XTX (RADV NAVI31), same build and shape: priced above, not tightly (the chunk and block terms lead).
+# RX 7900 XTX (RADV) readings are a floor only; the price is not tuned tightly to them.
 COVERED = {
     (65536, 512, 4): 913.33,
     (65536, 1024, 4): 1782.46,
@@ -89,11 +83,9 @@ def test_price_covers_the_discrete_radv_readings(key):
 
 
 def test_a_chunked_sliding_cache_adds_its_copies():
-    # ub 8192 over 4 slots: the 1024-cell window spans 12288 cells, past one 64-row tile per 2^29 elements.
     b = _inkling2_mini(VULKAN_B13171)
     copy = b._inkling2_vulkan_chunk_copy_bytes(65536, 8192, 24, n_parallel = 4, kv_unified = True)
     assert copy == (2 * 8 + 8) * 8192 * 65536 + (2 * 40 + 8) * 8192 * 12288
-    # ub 1024 keeps the 5120-cell sliding cache in one call per layer.
     assert (
         b._inkling2_vulkan_chunk_copy_bytes(65536, 1024, 24, n_parallel = 4, kv_unified = True)
         == (2 * 8 + 8) * 1024 * 65536
@@ -108,7 +100,6 @@ def test_the_old_price_missed_the_ub_1024_readings(monkeypatch):
 
 
 def test_the_tensor_cap_doubles_the_copies():
-    # The i32 distances [n_kv, ub] pass 0xFFFFFFFC bytes at 1M cells and ub 1024, not one 256-cell step below.
     b = _inkling2_mini(VULKAN_B13171)
     below, at = 1048576 - 256, 1048576
     assert 4 * below * 1024 <= _VK_MAX_TENSOR_BYTES < 4 * at * 1024

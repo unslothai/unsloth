@@ -7470,7 +7470,6 @@ _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E
 _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exceed")
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 _INKLING2_VULKAN_CHUNKED_FIT_ENV = "UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT"
-# =off drops the per-chunk scheduler copies from that price (_inkling2_vulkan_chunk_copy_bytes).
 _INKLING2_VULKAN_CHUNK_COPIES_ENV = "UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES"
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
@@ -29717,13 +29716,8 @@ class LlamaCppBackend:
         )
         return int(max(chunked, copies) + fixed)
 
-    # b13171 Vulkan scheduler copies on the chunked path (Inkling-2-Mini, 4 slots, unified, f16, FA on). Flash
-    # attention reads the bias through its indices, but each query-row chunk of an attention layer gets its own
-    # copy of its f16 mask rows (2 B per cell, ub token and layer), and the cache's i32 distances [n_kv, ub] are
-    # copied in and made contiguous once (8 B). Past the Vulkan tensor cap that contiguous copy runs on the CPU
-    # and each chunk's distance rows are copied back too (4 B per layer instead of the 8 B). gfx1151 at 1M cells:
-    # ub 512 reserves 12542 MiB, ub 1024 asks 49608 MiB; RX 7900 XTX at 64K cells: 913 / 1782 MiB at ub 512 /
-    # 1024, and 21982 MiB at ub 8192, where the sliding layers' 12K-cell cache is chunked too.
+    # Vulkan scheduler copies on the chunked path: flash attention reads the bias via indices, so only the f16
+    # mask rows per query-row chunk and the i32 distances are copied, once or per layer past _VK_MAX_TENSOR_BYTES.
     _INKLING2_VK_CHUNK_MASK_BYTES = 2
     _INKLING2_VK_REL_POS_BYTES = 4
 
@@ -29746,7 +29740,6 @@ class LlamaCppBackend:
         kv_unified: Optional[bool] = None,
         swa_full: bool = False,
     ) -> int:
-        """Mask and distance copies of the chunked caches; 0 for a cache whose layers run one call each."""
         if _moe_switch(_INKLING2_VULKAN_CHUNK_COPIES_ENV) == "off":
             return 0
         full, swa = self._inkling2_attention_slots()
