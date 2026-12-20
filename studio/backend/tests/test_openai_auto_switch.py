@@ -8039,6 +8039,23 @@ def test_chat_count_tokens_places_a_late_system_turn_like_generation(monkeypatch
         assert "Runtime rules." in contents[0] and "Summarize now." in contents[0]
 
 
+def test_chat_count_tokens_refuses_a_pending_rag_turn_behind_a_late_system_turn(monkeypatch):
+    _count_tokens_backend(monkeypatch, count = 13)
+    inference_route.get_llama_cpp_backend().renders_late_system_turns = lambda: True
+    payload = _count_request(
+        [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "what do my files say?"},
+            {"role": "system", "content": "Answer briefly."},
+        ],
+        rag_scope = {"thread_id": "t1"},
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inference_route.chat_count_tokens(payload, "tester"))
+    assert exc.value.status_code == 503
+
+
 @pytest.mark.parametrize(
     ("reasoning_style", "fields", "expected"),
     [

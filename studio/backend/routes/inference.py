@@ -50762,11 +50762,8 @@ async def chat_count_tokens(
     openai_messages = _place_system_prompt(openai_messages, _system_prompt, _keep_late_system)
 
     # A pending turn (unanswered user or tool result) lets the loop splice in RAG this cannot see.
-    if (
-        payload.rag_scope
-        and openai_messages
-        and openai_messages[-1].get("role") in ("user", "tool")
-    ):
+    _last_turn = next((m for m in reversed(openai_messages) if not _is_system_turn(m)), None)
+    if payload.rag_scope and _last_turn is not None and _last_turn.get("role") in ("user", "tool"):
         raise HTTPException(
             status_code = 503,
             detail = "Cannot count tokens for a pending turn that would retrieve documents.",
