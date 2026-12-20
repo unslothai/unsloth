@@ -36,6 +36,10 @@ import {
 
 const INHERIT = "inherit";
 
+// Claude-style: plain text at rest, a soft fill only on hover, focus or while open.
+const GHOST_TRIGGER =
+  "h-7 data-[size=sm]:h-7 w-auto gap-1 rounded-lg border-transparent bg-transparent px-2 py-0 shadow-none dark:bg-transparent hover:bg-accent dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:bg-accent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] data-[state=open]:bg-accent dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
+
 /** "Auto-compact at": a preset menu and a slider over the same percent; unset follows `inherited`. */
 export const AutoCompactControl: FC<{
   id: string;
@@ -90,22 +94,25 @@ export const AutoCompactControl: FC<{
     >
       <div
         className={cn(
-          "flex items-start gap-3",
-          showLabel ? "justify-between" : "justify-end",
+          "flex gap-3",
+          showLabel
+            ? "items-center justify-between"
+            : "items-start justify-end",
         )}
       >
         {showLabel ? (
-          // The description lives in a hover tooltip; the dotted underline says there is one.
+          // The description lives in a hover tooltip on the label.
           <Tooltip>
             <TooltipTrigger asChild={true}>
-              <label
-                htmlFor={id}
-                className="cursor-default text-sm underline decoration-muted-foreground/60 decoration-dotted underline-offset-4"
-              >
+              <label htmlFor={id} className="cursor-default text-sm">
                 {t("context.autoCompact.title")}
               </label>
             </TooltipTrigger>
-            <TooltipContent side="top" align="start" className="max-w-56 text-balance">
+            <TooltipContent
+              side="top"
+              align="start"
+              className="max-w-56 text-balance"
+            >
               {t("context.autoCompact.help")}
             </TooltipContent>
           </Tooltip>
@@ -119,7 +126,9 @@ export const AutoCompactControl: FC<{
           <SelectTrigger
             id={id}
             size="sm"
-            className="w-auto min-w-28"
+            className={
+              showLabel ? cn(GHOST_TRIGGER, "-me-2") : "w-auto min-w-28"
+            }
             aria-label={t("context.autoCompact.title")}
           >
             <SelectValue />
@@ -238,7 +247,7 @@ export const ChatAutoCompact: FC<{
           >
             <SelectTrigger
               size="sm"
-              className="h-7 w-auto gap-1 px-2 text-xs"
+              className={cn(GHOST_TRIGGER, "-me-2 text-xs")}
               aria-label={t("context.autoCompact.appliesTo")}
             >
               <SelectValue />
