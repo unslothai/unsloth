@@ -7980,7 +7980,7 @@ class _StreamingDisplayStrip:
                 return True
         if self._param_skips is None and text.find("</param", start) >= 0:
             self._param_skips = 0
-        # The name gate reads the named expression; UNSLOTH_STUDIO_STREAM_NAMED_CALL=0 keeps the legacy one.
+        # Name gate on the named regex; UNSLOTH_STUDIO_STREAM_NAMED_CALL=0 keeps the legacy one.
         if (
             _stream_call_filter.STREAM_CALL_NAME
             and _DISPLAY_GEMMA_STREAM_RE is _DISPLAY_GEMMA_NAMED_RE

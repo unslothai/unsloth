@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The stream call-name gate (on by default, UNSLOTH_STUDIO_STREAM_CALL_NAME=0 to disable) skips per-token full display rescans on unpromotable/unblocked
-``call: NAME {`` structs and backticked tag mentions mixed with non-call prose, while preserving
-exact prefix-for-prefix parity with the full strip on every call and blocked-execution form."""
-
 import os
 import random
 import subprocess
@@ -21,7 +17,6 @@ from routes.inference import _StreamingDisplayStrip, _strip_tool_xml_for_display
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _NAMES = {"web_search", "read_file"}
 
-# The engagement tests measure the fast paths, which these kill switches turn off; parity tests still run.
 _needs_named_call = pytest.mark.skipif(
     not parser._STREAM_SCAN_FAST
     or inference._DISPLAY_GEMMA_STREAM_RE is not inference._DISPLAY_GEMMA_NAMED_RE,
@@ -199,7 +194,6 @@ def test_every_prefix_matches_full_strip_across_call_and_blocked_chains(
     ],
 )
 def test_call_split_one_char_per_token_matches_disabled_gate(monkeypatch, names, call):
-    """Every one-character prefix of a call after struct-literal and mention prose matches the gate off."""
     transcript = _RUST_PROSE + _MENTION_DOC_PROSE + call + " after"
     cuts = range(len(_RUST_PROSE) + len(_MENTION_DOC_PROSE) - 40, len(transcript) + 1)
     outputs = {}
@@ -243,7 +237,6 @@ def test_mention_refresh_reads_only_unsettled_lines(monkeypatch):
     assert got == expected
     assert gen._mentions.local.usable
     assert gen._mentions.local.floor > len(text) - 200
-    # Every refresh reads a couple of lines; longer reads are the full strips of a half-typed tag.
     assert gen._mentions.checks > 50
     assert sum(1 for n in seen if n < 300) >= gen._mentions.checks
 
@@ -259,7 +252,6 @@ def test_mention_refresh_reads_only_unsettled_lines(monkeypatch):
 )
 @pytest.mark.parametrize("names", [None, _NAMES])
 def test_open_call_in_a_settled_line_falls_back_to_whole_buffer(monkeypatch, opener, names):
-    """A call opened on an earlier line can swallow a later mention, so the bounded refresh must not run."""
     transcript = (
         _mention_lines(3) + opener + "inside `<tool_call>` arg\n" + _mention_lines(2) + '"}'
     )

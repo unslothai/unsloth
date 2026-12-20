@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Name-gated ``call:`` checks for the incremental stream strips.
-
-``_strip_gemma_wrapperless_calls`` keeps an unpromotable, unblocked ``call: NAME {`` as prose, so such a
-struct literal (or ordinary prose after a backticked tag mention) must not force a full strip per token.
-``UNSLOTH_STUDIO_STREAM_CALL_NAME=0``, or any kill switch whose narrowing this reuses, restores the old checks.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -32,7 +25,7 @@ _MENTION_WORD_ARGS_RE = re.compile(r"(?<=[\w-])\[ARGS\]")
 _SETTLED_OPENER_RE = re.compile(
     r"<tool_call[>|]|<\|tool_call|<function=|\[/?TOOL_CALLS\]|[\w-]\[ARGS\]|<minimax:tool_call>"
 )
-# A character any trigger or ``call`` check in ``mention_clean_fast`` needs in the scanned slice.
+# Each ``mention_clean_fast`` check needs one of these substrings in the slice; add one here for a new check.
 _MENTION_TRIGGER_CHARS = ("<", "[", "\ue000", "call")
 
 _MENTION_EXACT_LITERALS = (
@@ -89,7 +82,6 @@ def _scan_calls(pattern, text: str, pos: int, enabled_tool_names) -> tuple[bool,
 
 
 def display_gemma_call_hit(text: str, gemma_from: int, enabled_tool_names) -> tuple[bool, int]:
-    """Return ``(matched_real_or_blocked_call, next_gemma_from)`` for ``_StreamingDisplayStrip``."""
     hit, pending, pos = _scan_calls(_GEMMA_NAMED_CALL_RE, text, gemma_from, enabled_tool_names)
     if hit:
         return True, pos
@@ -99,9 +91,8 @@ def display_gemma_call_hit(text: str, gemma_from: int, enabled_tool_names) -> tu
 def mention_clean_fast(
     text: str, start: int, enabled_tool_names, *, overlap: int, function_pos
 ) -> tuple[bool, int]:
-    """Return ``(is_clean, next_resume)`` for ``_StreamTagMentions._clean``."""
     if start >= 0 and len(text) - start <= 4 * overlap:
-        # Bounded slice with no trigger character: clean, and any trailing partial ``call`` lies inside the overlap.
+        # Bounded tail with no trigger char: clean, and a partial trailing ``call`` stays inside the overlap.
         tail = text[start:]
         if not any(c in tail for c in _MENTION_TRIGGER_CHARS):
             return True, max(start, len(text) - overlap)
@@ -111,8 +102,7 @@ def mention_clean_fast(
         return False, -1
     if function_pos(text, start) >= 0:
         return False, -1
-    # Any NAME[ARGS], promotable or not: the full strip reads every rehearsal as a call span, so a mention
-    # inside its arguments is call data there and is stripped.
+    # Any NAME[ARGS] counts, promotable or not: the full strip reads it as a call span and strips mentions inside.
     if _MENTION_WORD_ARGS_RE.search(text, start) is not None:
         return False, -1
 
@@ -126,13 +116,7 @@ def mention_clean_fast(
 
 
 class MentionFloor:
-    """Whole lines ``_StreamTagMentions`` already proved clean, so a span refresh only reads what follows.
-
-    ``floor`` is a line start: every mention before it is closed and recorded in ``settled_spans``, and the
-    text there with those mentions blanked holds no call opener, so no span ``tag_mention_spans`` finds on
-    the whole buffer starts before it or changes after it. Any opener in a settled line turns the refresh
-    back to the whole buffer for the rest of the stream.
-    """
+    """Lines before ``floor`` are settled (no call opener once mentions are blanked), so later spans stay put; an opener sets ``usable`` False."""
 
     __slots__ = ("floor", "usable", "spans", "settled_spans", "settled_end")
 

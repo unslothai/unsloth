@@ -1716,7 +1716,6 @@ class _StreamTagMentions:
         self.seen = self.checks = self.misses = self.hits = 0
         self.resume = -1
         self.names = None
-        # Settled-prefix state for the bounded span refresh, or None for the whole-buffer one.
         self.local = (
             _stream_call_filter.MentionFloor() if _stream_call_filter.STREAM_CALL_NAME else None
         )
@@ -1735,7 +1734,7 @@ class _StreamTagMentions:
         else:
             if any(text.find(s, start) >= 0 for s in _MENTION_TRIGGERS):
                 return False
-            # A Gemma colon can follow arbitrarily much whitespace. Keep a pending word in range.
+            # A Gemma colon can follow any amount of whitespace, so keep a pending ``call`` in range.
             call = _MENTION_CALL.search(text, start)
             if call is not None and call.end() < len(text):
                 return False
@@ -1755,7 +1754,7 @@ class _StreamTagMentions:
             return True
         local = self.local
         if local is not None and self.resume >= 0:
-            # Everything before the last clean resume was clean: settle whole lines up to it.
+            # Everything before ``resume`` is clean, so its whole lines can settle.
             local.advance(text, self.resume)
         self.resume = -1
         # 16 misses in a row (real markup) stop all checks; a new mention needs a new backtick.
@@ -1782,11 +1781,6 @@ class _StreamTagMentions:
         return True
 
     def _unchanged_from_floor(self, text: str, local) -> bool:
-        """The whole-buffer refresh restricted to the lines after ``local.floor``.
-
-        Mentions are line-local and the settled lines hold no call opener once their mentions are blanked
-        (``MentionFloor.advance`` checks), so no call span from them reaches a later mention.
-        """
         floor = local.floor
         sub = text[floor:]
         spans = [(lo + floor, hi + floor) for lo, hi in _tool_healing.tag_mention_spans(sub)]
