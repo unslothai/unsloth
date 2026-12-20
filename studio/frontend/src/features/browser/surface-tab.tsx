@@ -15,7 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { DragDropVerticalIcon, MoreHorizontalIcon, PinIcon, PinOffIcon } from "@hugeicons/core-free-icons";
+import { DragDropVerticalIcon, MoreHorizontalIcon, PinIcon, PinOffIcon, ThreeDViewIcon } from "@hugeicons/core-free-icons";
 import { useShortcutLabel } from "@/features/settings/hooks/use-shortcut";
 import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { useT } from "@/i18n";
@@ -76,6 +76,14 @@ function useTileBases(): TileBase[] {
     const view = views[id];
     if (view) tiles.push({ id, icon: view.icon, label: t(view.title), view, shortcut: view.shortcut });
   }
+  tiles.push({
+    id: "editorPreview",
+    icon: ThreeDViewIcon,
+    label: t("browser.editorPreview"),
+    hint: t("browser.editorPreviewDescription"),
+    run: () => useBrowserStore.getState().openInternal("editor"),
+    shortcut: "toggleEditorPreview",
+  });
   return tiles;
 }
 
@@ -254,12 +262,6 @@ export function SurfaceLaunchers({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" sideOffset={6} className="browser-menu library-actions-menu w-60">
-              {arranged.map((base) => (
-                <Resolved key={base.id} base={base} tabId={tabId}>
-                  {(tile) => <TileMenuRow tile={tile} shown={isShown(tile.id)} />}
-                </Resolved>
-              ))}
-              <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => setEditing(true)}>
                 <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-icon" />
                 {t("browser.surfaces.customize")}
@@ -271,6 +273,12 @@ export function SurfaceLaunchers({
               >
                 <span className="ps-[calc(var(--icon-size)+0.5rem)]">{t("browser.surfaces.resetTiles")}</span>
               </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {arranged.map((base) => (
+                <Resolved key={base.id} base={base} tabId={tabId}>
+                  {(tile) => <TileMenuRow tile={tile} shown={isShown(tile.id)} />}
+                </Resolved>
+              ))}
               {menuItems ? (
                 <>
                   <DropdownMenuSeparator />

@@ -5,11 +5,12 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { SURFACE_ORDER, type SurfaceId } from "./surfaces";
 
-export type OpenTileId = "runSettings" | SurfaceId;
+export type OpenTileId = "runSettings" | SurfaceId | "editorPreview";
 
 export const DEFAULT_TILE_ORDER: readonly OpenTileId[] = [
   "runSettings",
   ...SURFACE_ORDER,
+  "editorPreview",
 ];
 
 type OpenTilesState = {

@@ -3,7 +3,7 @@
 
 import { displayDay, useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
 import { ChevronDownStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
-import { DropdownMenuItem, DropdownMenuShortcut } from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -13,14 +13,12 @@ import {
   StarIcon,
   Download01Icon,
   Telescope02Icon,
-  ThreeDViewIcon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 import { Switch } from "@/components/ui/switch";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
-import { useShortcutLabel } from "@/features/settings/hooks/use-shortcut";
 import { hostOf } from "./address";
 import { useBrowserAgentStore } from "./agent/agent-store";
 import { useBrowserAgentDisabled } from "./agent/composer-toggle";
@@ -261,7 +259,6 @@ function OpenResearchToggle() {
 
 function MoreMenuItems() {
   const t = useT();
-  const shortcut = useShortcutLabel("toggleEditorPreview");
   const { openInternal } = useBrowserStore.getState();
   return (
     <>
@@ -276,11 +273,6 @@ function MoreMenuItems() {
       <DropdownMenuItem onSelect={() => openInternal("downloads")}>
         <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-icon" />
         {t("browser.pages.downloads")}
-      </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => openInternal("editor")}>
-        <HugeiconsIcon icon={ThreeDViewIcon} strokeWidth={1.75} className="size-icon" />
-        {t("browser.editorPreview")}
-        {shortcut ? <DropdownMenuShortcut className="text-ui-11">{shortcut}</DropdownMenuShortcut> : null}
       </DropdownMenuItem>
     </>
   );
