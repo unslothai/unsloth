@@ -179,3 +179,10 @@ test("duplicated Side chat tabs each report running, so one going idle or closin
   assert.match(side, /Object\.values\(state\.running\)\.some\(\(entry\) => entry\.chat === chat && entry\.running\)/);
   assert.match(side, /<SideChatLink tabId=\{tabId\} chat=\{chat\} \/>/);
 });
+
+test("a desktop file dropped on a side chat attaches to the side chat, not the main chat's draft", () => {
+  const panel = readFileSync(new URL("../src/features/chat/components/side-chat.tsx", import.meta.url), "utf8");
+  // Tauri drops are window-wide; only a registered target keeps the chat-wide handler off it.
+  assert.match(panel, /const \{ ref: nativeDrop \} = useNativeFileDrop\(\{\s*onFiles: async \(files\) => \{\s*await Promise\.all\(files\.map\(\(file\) => aui\.composer\(\)\.addAttachment\(file\)\)\);/);
+  assert.match(panel, /nativeDrop\(element\);/);
+});

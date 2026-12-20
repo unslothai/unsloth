@@ -3,6 +3,7 @@
 
 import { Thread } from "@/components/assistant-ui/thread";
 import { SurfaceTabIdContext, useBrowserStore } from "@/features/browser";
+import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
 import { currentEntry } from "@/features/browser/store";
 import { useT } from "@/i18n";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -124,11 +125,29 @@ export function SideChatPanel() {
 }
 
 function SideChatView({ active }: { active: boolean }) {
+  const aui = useAui();
+  // Desktop drops are window-wide: without its own target, a file dropped here joins the main chat's draft.
+  const { ref: nativeDrop } = useNativeFileDrop({
+    onFiles: async (files) => {
+      await Promise.all(files.map((file) => aui.composer().addAttachment(file)));
+    },
+  });
+  const attach = useCallback(
+    (element: HTMLDivElement | null) => {
+      nativeDrop(element);
+      const stop = trackThreadScroll(element);
+      return () => {
+        stop?.();
+        nativeDrop(null);
+      };
+    },
+    [nativeDrop],
+  );
   return (
     // Active with the Chat page; window chords still go to the main chat (useChatShortcutsActive).
     <ChatActiveContext.Provider value={active}>
       <div
-        ref={trackThreadScroll}
+        ref={attach}
         data-thread-scroll-host=""
         data-side-chat=""
         className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background [&_.aui-thread-viewport]:px-4"
