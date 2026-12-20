@@ -14165,11 +14165,8 @@ def _spill_mtp_cache_win_cuda_enabled(env: Optional[Mapping[str, str]] = None) -
     return _moe_switch(_SPILL_MTP_CACHE_WIN_CUDA_ENV, env) != "off"
 
 
-# The all_moe drafter/cache trade (_SPILL_MTP_CACHE_ALL_ENV) on Windows CUDA for its measured arch, on by default in the
-# same 16 GB scope, link gate and #24633 host-RAM pin guard as the Linux rule; 0 here or UNSLOTH_SPILL_MTP_CACHE_CROSS_OS=0
-# keeps the drafter. NemoChonk-Nano-95B-A7B UD-Q4_K_XL, Windows RTX 5090 ballasted to 16 GB free, r14.2: MTP n2 at
-# 285,696 context and no cache decoded 34.0 / 34.1 / 39.3 tok/s (d0 / 16K / chat), 653 tok/s 8K prefill; the cache plan
-# at the default ubatch (see below) 85.6 / 87.2 / 85.6 tok/s, 713 tok/s at 342,528 context.
+# The all_moe drafter/cache trade on Windows CUDA (same scope, link gate and #24633 pin guard as Linux); 0 here or
+# UNSLOTH_SPILL_MTP_CACHE_CROSS_OS=0 keeps the drafter. Measurements: #24724.
 _SPILL_MTP_CACHE_WIN_ALL_ENV = "UNSLOTH_SPILL_MTP_CACHE_WIN_ALL"
 
 
@@ -14184,9 +14181,8 @@ def _spill_mtp_cache_win_all_enabled(
     )
 
 
-# After that Windows drop the spill ubatch raise (_MOE_SPILL_UBATCH_ENV) stays off on Auto: at 2048 the same load got
-# 97.7 tok/s decode and 1657 tok/s 8K prefill but only 82,944 context (-71% vs the MTP plan); the default ubatch keeps
-# 88% of that decode and 20% more context than the MTP plan. 1 runs the Auto raise again (prefill over context).
+# After that drop the Auto spill ubatch raise stays off: at 2048 it cut context 71% below the MTP plan, while the
+# default ubatch keeps more context than MTP. 1 runs the raise again.
 _SPILL_MTP_CACHE_WIN_UBATCH_ENV = "UNSLOTH_SPILL_MTP_CACHE_WIN_UBATCH"
 
 
@@ -44390,8 +44386,6 @@ class LlamaCppBackend:
                         and _spill_n_ubatch != n_ubatch
                         and _moe_switch(_SPILL_MTP_CACHE_WIN_UBATCH_ENV) != "on"
                     ):
-                        # The Windows all_moe drop keeps the default ubatch and its context (see
-                        # _SPILL_MTP_CACHE_WIN_UBATCH_ENV).
                         logger.info(
                             "MoE experts are offloaded to system RAM; keeping --ubatch-size for the "
                             "context after dropping the MTP drafter for --moe-cache-mib (%s=1 raises it).",
