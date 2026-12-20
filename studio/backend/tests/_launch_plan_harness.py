@@ -457,6 +457,9 @@ def cells(full = None):
             for vram in (12, 16, 24):
                 for avail in range(13, 31):
                     add(group, model, vram, 4, avail + 5, avail = avail)
+    # Issue 24637: a 48 GB Windows ROCm host with a 16 GB card around the pinned expert cache boundary.
+    for avail in (33, 34, 36, 37, 40):
+        add("rocm-win", "qwen4_35b_a3b_q4kxl", 16, 4, 48, avail = avail)
     # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
