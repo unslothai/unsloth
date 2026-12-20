@@ -949,6 +949,19 @@ export const he = {
     availableBeforeCompaction: "פנוי לפני דחיסה",
     deferredMcp: "כלי MCP שנדחו",
     connectors: "חיבורי MCP",
+    autoCompact: {
+      title: "דחיסה אוטומטית ב-",
+      auto: "אוטומטי",
+      inherited: "ברירת מחדל · {value}",
+      help: "ערך נמוך יותר שומר על צ'אטים קלים יותר. הודעות ישנות נדחסות מוקדם יותר.",
+      untilCompact: "{tokens} עד לדחיסה אוטומטית",
+      compactsNext: "יידחס בהודעה הבאה",
+      compact: "כווץ",
+      wouldCompactNow: "יידחס עכשיו",
+      appliesTo: "חל על",
+      thisChat: "הצ'אט הזה בלבד",
+      useForNewChats: "תמיד עבור מודל זה",
+    },
     memoryTitle: "זיכרון בשיחה זו",
     memoryLabel: "שימוש בזיכרון",
     memoryThreadDisabled: "הזיכרון כבוי.",
@@ -3015,6 +3028,7 @@ export const he = {
       avatarShape: "צורת תמונת פרופיל",
       avatarShapeCircle: "עיגול",
       avatarShapeRounded: "פינות מעוגלות",
+      avatarShapeNone: "ללא",
       greetingSloth: "ברכה",
       greetingSlothDescription: "הצגת הברכה בצ'אטים חדשים.",
       greetingDefault: "ברירת מחדל",
@@ -3806,6 +3820,14 @@ export const he = {
         description:
           "ארגומנטים לאחר דגלי Unsloth מועברים ישירות אל הסוכן עצמו, כך שפקודות מקוריות כמו resume ממשיכות לעבוד:",
       },
+      claudeDesktop: {
+        description:
+          "השתמשו במודל הטעון באפליקציית Claude Desktop. החיבור מפעיל מחדש את Claude.",
+        disconnect: "התנתקות",
+        quitBody:
+          "צריך לסגור אותו כדי להחליף. כל מה שלא שלחת יאבד.",
+        quitTitle: "Claude Desktop פתוח",
+      },
       dryRun: {
         title: "תצוגה מקדימה ללא הפעלה",
         description:
@@ -3854,6 +3876,17 @@ export const he = {
       pastedTextOffDescription: "טקסט מודבק נשאר תמיד בתיבת ההודעה.",
       title: "צ'אט",
       description: "התאם אישית את התנהגות הצ'אט במכשיר זה.",
+      modelPickerSize: {
+        title: "בורר המודלים",
+        reset: "איפוס",
+        auto: "אוטומטי",
+        width: "רוחב",
+        widthDescription: "כמה רחב בורר המודלים נפתח. אוטומטי מותאם לחלון.",
+        height: "גובה",
+        heightDescription: "כמה גבוהים רשימת המודלים והגדרות ההרצה נפתחים. אוטומטי מותאם לחלון.",
+        scale: "גודל רכיבים",
+        scaleDescription: "טקסט, סמלים ומרווחים בתוך בורר המודלים.",
+      },
       modelSelection: {
         title: "בחירת מודל",
         expandQuantizations: "הרחב קוונטיזציות",
@@ -3973,6 +4006,9 @@ export const he = {
         "סבבים ישנים יותר עוברים לארכיון הניתן לחיפוש כאשר צ'אט ממלא את ההקשר שלו.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search כיווץ קיצוץ הקשר חלון ארכיון אחזור חיפוש",
+      autoCompactAt: "דחיסה אוטומטית ב-",
+      autoCompactAtDescription:
+        "עבור מודלים וצ'אטים ללא הגדרה משלהם. ערך נמוך יותר שומר על צ'אטים קלים יותר.",
       keepRunningWhenTabClosed: "להמשיך לרוץ אחרי סגירת הכרטיסייה",
       keepRunningWhenTabClosedDescription:
         "תשובות, חיפוש באינטרנט ו-Deep Research ממשיכים לרוץ בשרת אחרי שהכרטיסייה נסגרת. כבו כדי לעצור אותם במקום זאת.",

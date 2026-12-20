@@ -1009,6 +1009,19 @@ export const vi = {
     availableBeforeCompaction: "Còn trống trước khi nén",
     deferredMcp: "Công cụ MCP tải sau",
     connectors: "Kết nối MCP",
+    autoCompact: {
+      title: "Tự động thu gọn tại",
+      auto: "Tự động",
+      inherited: "Mặc định · {value}",
+      help: "Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn. Tin nhắn cũ được thu gọn sớm hơn.",
+      untilCompact: "Còn {tokens} đến khi tự động thu gọn",
+      compactsNext: "Sẽ thu gọn ở tin nhắn tiếp theo",
+      compact: "Thu gọn",
+      wouldCompactNow: "Sẽ thu gọn ngay",
+      appliesTo: "Áp dụng cho",
+      thisChat: "Chỉ cuộc trò chuyện này",
+      useForNewChats: "Luôn dùng cho mô hình này",
+    },
     memoryTitle: "Bộ nhớ trong cuộc trò chuyện này",
     memoryLabel: "Dùng bộ nhớ",
     memoryThreadDisabled: "Bộ nhớ đang tắt.",
@@ -3160,6 +3173,7 @@ export const vi = {
       avatarShape: "Hình dạng ảnh đại diện",
       avatarShapeCircle: "Hình tròn",
       avatarShapeRounded: "Bo góc",
+      avatarShapeNone: "Không",
       greetingSloth: "Lời chào",
       greetingSlothDescription: "Hiển thị lời chào trong cuộc trò chuyện mới.",
       greetingDefault: "Mặc định",
@@ -3972,6 +3986,14 @@ export const vi = {
         description:
           "Các đối số sau cờ của Unsloth được chuyển tiếp đến chính tác tử, nên các lệnh gốc như resume vẫn hoạt động:",
       },
+      claudeDesktop: {
+        description:
+          "Dùng mô hình đã tải trong ứng dụng Claude Desktop. Kết nối sẽ khởi động lại Claude.",
+        disconnect: "Ngắt kết nối",
+        quitBody:
+          "Ứng dụng phải thoát để chuyển. Mọi thứ bạn chưa gửi sẽ bị mất.",
+        quitTitle: "Claude Desktop đang mở",
+      },
       dryRun: {
         title: "Xem trước mà không khởi chạy",
         description:
@@ -4023,6 +4045,17 @@ export const vi = {
       title: "Trò chuyện",
       description:
         "Tùy chỉnh cách hoạt động của tính năng trò chuyện trên thiết bị này.",
+      modelPickerSize: {
+        title: "Bộ chọn mô hình",
+        reset: "Đặt lại",
+        auto: "Tự động",
+        width: "Chiều rộng",
+        widthDescription: "Độ rộng khi mở bộ chọn mô hình. Tự động sẽ theo cửa sổ.",
+        height: "Chiều cao",
+        heightDescription: "Độ cao khi mở danh sách mô hình và cài đặt chạy. Tự động sẽ theo cửa sổ.",
+        scale: "Kích thước phần tử",
+        scaleDescription: "Chữ, biểu tượng và khoảng cách trong bộ chọn mô hình.",
+      },
       modelSelection: {
         title: "Chọn mô hình",
         expandQuantizations: "Mở rộng các mức lượng tử hóa",
@@ -4145,6 +4178,9 @@ export const vi = {
         "Các lượt cũ hơn được chuyển vào kho lưu trữ có thể tìm kiếm khi cuộc trò chuyện lấp đầy ngữ cảnh.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search thu gọn ngữ cảnh cửa sổ cắt bớt lưu trữ truy xuất tìm kiếm",
+      autoCompactAt: "Tự động thu gọn tại",
+      autoCompactAtDescription:
+        "Cho các mô hình và cuộc trò chuyện không có cài đặt riêng. Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn.",
       keepRunningWhenTabClosed: "Tiếp tục chạy sau khi đóng thẻ",
       keepRunningWhenTabClosedDescription:
         "Câu trả lời, tìm kiếm trên web và Nghiên cứu chuyên sâu tiếp tục chạy trên máy chủ sau khi đóng thẻ. Tắt để dừng chúng thay vào đó.",

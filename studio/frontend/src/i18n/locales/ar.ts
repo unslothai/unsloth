@@ -912,6 +912,19 @@ export const ar = {
     availableBeforeCompaction: "متاح قبل الضغط",
     deferredMcp: "أدوات MCP المؤجّلة",
     connectors: "اتصالات MCP",
+    autoCompact: {
+      title: "الضغط التلقائي عند",
+      auto: "تلقائي",
+      inherited: "الافتراضي · {value}",
+      help: "القيمة الأقل تبقي المحادثات أخف. تُضغط الرسائل الأقدم أسرع.",
+      untilCompact: "{tokens} حتى الضغط التلقائي",
+      compactsNext: "يُضغط مع الرسالة التالية",
+      compact: "ضغط",
+      wouldCompactNow: "سيُضغط الآن",
+      appliesTo: "ينطبق على",
+      thisChat: "هذه المحادثة فقط",
+      useForNewChats: "في كل مرة لهذا النموذج",
+    },
     memoryTitle: "الذاكرة في هذه المحادثة",
     memoryLabel: "استخدام الذاكرة",
     memoryThreadDisabled: "الذاكرة متوقفة.",
@@ -2964,6 +2977,7 @@ export const ar = {
       avatarShape: "شكل صورة الملف الشخصي",
       avatarShapeCircle: "دائري",
       avatarShapeRounded: "مستدير الحواف",
+      avatarShapeNone: "بلا",
       chooseSloth: "أو اختر كسلانًا",
       nameSaved: "تم حفظ اسم الملف الشخصي",
       namePersistErrorTitle: "تعذّر حفظ اسم الملف الشخصي",
@@ -3744,6 +3758,14 @@ export const ar = {
         description:
           "الوسائط التي تأتي بعد رايات Unsloth تُمرَّر إلى الوكيل نفسه، لذا تظل أوامره الأصلية مثل resume تعمل:",
       },
+      claudeDesktop: {
+        description:
+          "استخدم النموذج المحمّل في تطبيق Claude Desktop. يؤدي الاتصال إلى إعادة تشغيل Claude.",
+        disconnect: "قطع الاتصال",
+        quitBody:
+          "يجب إغلاقه للتبديل. ستفقد أي شيء لم ترسله.",
+        quitTitle: "Claude Desktop مفتوح",
+      },
       dryRun: {
         title: "المعاينة دون تشغيل",
         description:
@@ -3782,6 +3804,17 @@ export const ar = {
         "يبقى كل النص الملصق في مربع الرسالة، مهما كان طوله.",
       title: "المحادثة",
       description: "خصّص طريقة عمل المحادثة على هذا الجهاز.",
+      modelPickerSize: {
+        title: "منتقي النماذج",
+        reset: "إعادة تعيين",
+        auto: "تلقائي",
+        width: "العرض",
+        widthDescription: "مدى عرض منتقي النماذج عند فتحه. التلقائي يتبع النافذة.",
+        height: "الارتفاع",
+        heightDescription: "مدى ارتفاع قائمة النماذج وإعدادات التشغيل عند فتحها. التلقائي يتبع النافذة.",
+        scale: "حجم العناصر",
+        scaleDescription: "النصوص والأيقونات والمسافات داخل منتقي النماذج.",
+      },
       modelSelection: {
         title: "إعدادات اختيار النموذج",
         expandQuantizations: "توسيع خيارات التكميم",
@@ -3901,6 +3934,9 @@ export const ar = {
         "تنتقل الأدوار الأقدم إلى أرشيف قابل للبحث عندما تمتلئ نافذة سياق المحادثة.",
       autoCompactKeywords:
         "ضغط تلقائي سياق نافذة اقتطاع منزلقة نقطة تحقق هامش أرشيف استرجاع بحث compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "الضغط التلقائي عند",
+      autoCompactAtDescription:
+        "للنماذج والمحادثات التي ليس لها إعداد خاص. القيمة الأقل تبقي المحادثات أخف.",
       keepRunningWhenTabClosed: "مواصلة التشغيل بعد إغلاق علامة التبويب",
       keepRunningWhenTabClosedDescription:
         "تستمر الردود والبحث على الويب وDeep Research على الخادم بعد إغلاق علامة التبويب. أوقف هذا الخيار لإيقافها بدلًا من ذلك.",

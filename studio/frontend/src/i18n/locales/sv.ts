@@ -966,6 +966,19 @@ export const sv = {
     availableBeforeCompaction: "Ledigt före komprimering",
     deferredMcp: "Senarelagda MCP-verktyg",
     connectors: "MCP-anslutningar",
+    autoCompact: {
+      title: "Komprimeras automatiskt vid",
+      auto: "Auto",
+      inherited: "Standard · {value}",
+      help: "Lägre håller chattar lättare. Äldre meddelanden komprimeras tidigare.",
+      untilCompact: "{tokens} kvar till automatisk komprimering",
+      compactsNext: "Komprimeras vid nästa meddelande",
+      compact: "Komprimera",
+      wouldCompactNow: "Skulle komprimera nu",
+      appliesTo: "Gäller för",
+      thisChat: "Bara den här chatten",
+      useForNewChats: "Alltid för den här modellen",
+    },
     memoryTitle: "Minne i den här chatten",
     memoryLabel: "Använd minnet",
     memoryThreadDisabled: "Minnet är avstängt.",
@@ -3094,6 +3107,7 @@ export const sv = {
       avatarShape: "Avatarform",
       avatarShapeCircle: "Cirkel",
       avatarShapeRounded: "Avrundad",
+      avatarShapeNone: "Ingen",
       greetingSloth: "Hälsning",
       greetingSlothDescription: "Visa hälsningen i nya chattar.",
       greetingDefault: "Standard",
@@ -3893,6 +3907,14 @@ export const sv = {
         description:
           "Argument efter Unsloth-flaggorna vidarebefordras till själva agenten, så inbyggda kommandon som resume fungerar fortfarande:",
       },
+      claudeDesktop: {
+        description:
+          "Använd din inlästa modell i Claude Desktop-appen. Claude startas om vid anslutning.",
+        disconnect: "Koppla från",
+        quitBody:
+          "Det måste avslutas för att växla. Allt du inte har skickat går förlorat.",
+        quitTitle: "Claude Desktop är öppet",
+      },
       dryRun: {
         title: "Förhandsgranska utan att starta",
         description:
@@ -3943,6 +3965,17 @@ export const sv = {
         "Inklistrad text stannar alltid i meddelanderutan.",
       title: "Chatt",
       description: "Anpassa hur chatten fungerar på den här enheten.",
+      modelPickerSize: {
+        title: "Modellväljare",
+        reset: "Återställ",
+        auto: "Auto",
+        width: "Bredd",
+        widthDescription: "Hur bred modellväljaren öppnas. Auto följer fönstret.",
+        height: "Höjd",
+        heightDescription: "Hur hög modellistan och körinställningarna öppnas. Auto följer fönstret.",
+        scale: "Elementstorlek",
+        scaleDescription: "Text, ikoner och avstånd i modellväljaren.",
+      },
       modelSelection: {
         title: "Modellval",
         expandQuantizations: "Expandera kvantiseringar",
@@ -4063,6 +4096,9 @@ export const sv = {
         "Äldre turer flyttas till ett sökbart arkiv när en chatt fyller sin kontext.",
       autoCompactKeywords:
         "komprimering komprimera autokomprimering kontextfönster trunkera rullande kontrollpunkt marginal arkiv hämtning återkallning rag sök compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall search",
+      autoCompactAt: "Komprimeras automatiskt vid",
+      autoCompactAtDescription:
+        "För modeller och chattar utan egen inställning. Lägre håller chattar lättare.",
       keepRunningWhenTabClosed: "Fortsätt när fliken stängs",
       keepRunningWhenTabClosedDescription:
         "Svar, webbsökning och Deep Research fortsätter på servern när fliken stängs. Stäng av för att stoppa dem i stället.",

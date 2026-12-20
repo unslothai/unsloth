@@ -957,6 +957,19 @@ export const zhTW = {
     availableBeforeCompaction: "壓縮前的可用空間",
     deferredMcp: "延後載入的 MCP 工具",
     connectors: "MCP 連線",
+    autoCompact: {
+      title: "自動壓縮門檻",
+      auto: "自動",
+      inherited: "預設 · {value}",
+      help: "數值越低，聊天越輕量。較舊的訊息會更早壓縮。",
+      untilCompact: "距自動壓縮還剩 {tokens}",
+      compactsNext: "將在下一則訊息時壓縮",
+      compact: "壓縮",
+      wouldCompactNow: "將立即壓縮",
+      appliesTo: "套用範圍",
+      thisChat: "僅此聊天",
+      useForNewChats: "此模型一律使用",
+    },
     memoryTitle: "此聊天的記憶",
     memoryLabel: "使用記憶",
     memoryThreadDisabled: "記憶已關閉。",
@@ -3026,6 +3039,7 @@ export const zhTW = {
       avatarShape: "頭像形狀",
       avatarShapeCircle: "圓形",
       avatarShapeRounded: "圓角",
+      avatarShapeNone: "無",
       greetingSloth: "問候語",
       greetingSlothDescription: "在新聊天中顯示問候語。",
       greetingDefault: "預設",
@@ -3811,6 +3825,14 @@ export const zhTW = {
         description:
           "Unsloth 旗標之後的參數會轉送給代理程式本身，因此 resume 等原生指令仍可正常使用：",
       },
+      claudeDesktop: {
+        description:
+          "在 Claude Desktop 應用程式中使用已載入的模型。連線時會重新啟動 Claude。",
+        disconnect: "中斷連線",
+        quitBody:
+          "切換前需要結束它。尚未傳送的內容將會遺失。",
+        quitTitle: "Claude Desktop 已開啟",
+      },
       dryRun: {
         title: "預覽而不啟動",
         description:
@@ -3858,6 +3880,17 @@ export const zhTW = {
       pastedTextOffDescription: "貼上的文字一律保留在訊息輸入框中。",
       title: "聊天",
       description: "自訂聊天在此裝置上的運作方式。",
+      modelPickerSize: {
+        title: "模型選擇器",
+        reset: "重設",
+        auto: "自動",
+        width: "寬度",
+        widthDescription: "模型選擇器開啟時的寬度。自動會跟隨視窗。",
+        height: "高度",
+        heightDescription: "模型清單和執行設定開啟時的高度。自動會跟隨視窗。",
+        scale: "元素大小",
+        scaleDescription: "模型選擇器內文字、圖示和間距的大小。",
+      },
       modelSelection: {
         title: "模型選擇",
         expandQuantizations: "展開量化版本",
@@ -3977,6 +4010,9 @@ export const zhTW = {
         "當聊天占滿上下文時，較舊的回合會移至可搜尋的封存中。",
       autoCompactKeywords:
         "壓縮 自動壓縮 上下文視窗 截斷 滾動 檢查點 餘裕 封存 擷取 回想 搜尋 compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "自動壓縮門檻",
+      autoCompactAtDescription:
+        "適用於沒有個別設定的模型和聊天。數值越低，聊天越輕量。",
       keepRunningWhenTabClosed: "關閉分頁後繼續執行",
       keepRunningWhenTabClosedDescription:
         "關閉分頁後，回覆、網頁搜尋和深度研究會在伺服器上繼續進行。關閉此選項則會改為停止它們。",

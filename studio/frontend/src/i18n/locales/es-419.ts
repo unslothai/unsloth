@@ -1016,6 +1016,19 @@ export const es419 = {
     availableBeforeCompaction: "Disponible antes de la compactación",
     deferredMcp: "Herramientas MCP diferidas",
     connectors: "Conexiones MCP",
+    autoCompact: {
+      title: "Compactación automática a los",
+      auto: "Automático",
+      inherited: "Predeterminado · {value}",
+      help: "Un valor más bajo mantiene los chats más livianos. Los mensajes antiguos se compactan antes.",
+      untilCompact: "{tokens} hasta la compactación automática",
+      compactsNext: "Se compacta con el próximo mensaje",
+      compact: "Compactar",
+      wouldCompactNow: "Se compactaría ahora",
+      appliesTo: "Se aplica a",
+      thisChat: "Solo este chat",
+      useForNewChats: "Siempre para este modelo",
+    },
     memoryTitle: "Memoria en este chat",
     memoryLabel: "Usar memoria",
     memoryThreadDisabled: "La memoria está desactivada.",
@@ -3194,6 +3207,7 @@ export const es419 = {
       avatarShape: "Forma del avatar",
       avatarShapeCircle: "Círculo",
       avatarShapeRounded: "Redondeada",
+      avatarShapeNone: "Ninguna",
       greetingSloth: "Saludo",
       greetingSlothDescription: "Mostrar el saludo en los chats nuevos.",
       greetingDefault: "Predeterminado",
@@ -4022,6 +4036,14 @@ export const es419 = {
         description:
           "Los argumentos que van después de las opciones de Unsloth se reenvían al propio agente, así que los comandos nativos como resume siguen funcionando:",
       },
+      claudeDesktop: {
+        description:
+          "Usa tu modelo cargado en la app Claude Desktop. Al conectar, Claude se reinicia.",
+        disconnect: "Desconectar",
+        quitBody:
+          "Tiene que cerrarse para cambiar. Se perderá todo lo que no hayas enviado.",
+        quitTitle: "Claude Desktop está abierto",
+      },
       dryRun: {
         title: "Vista previa sin iniciar",
         description:
@@ -4072,6 +4094,17 @@ export const es419 = {
         "El texto pegado siempre se queda en el cuadro de mensaje.",
       title: "Chat",
       description: "Personaliza cómo funciona el chat en este dispositivo.",
+      modelPickerSize: {
+        title: "Selector de modelos",
+        reset: "Restablecer",
+        auto: "Automático",
+        width: "Ancho",
+        widthDescription: "Qué tan ancho se abre el selector de modelos. Automático sigue a la ventana.",
+        height: "Alto",
+        heightDescription: "Qué tan alto se abren la lista de modelos y la configuración de ejecución. Automático sigue a la ventana.",
+        scale: "Tamaño de los elementos",
+        scaleDescription: "Texto, íconos y espaciado dentro del selector de modelos.",
+      },
       modelSelection: {
         title: "Selección del modelo",
         expandQuantizations: "Expandir las cuantizaciones",
@@ -4194,6 +4227,9 @@ export const es419 = {
         "Los turnos antiguos pasan a un archivo consultable cuando un chat llena su contexto.",
       autoCompactKeywords:
         "compactación compactar automáticamente contexto ventana truncar deslizante checkpoint margen archivo recuperación búsqueda compaction compact auto-compact context window truncate rolling headroom archive retrieval recall rag search",
+      autoCompactAt: "Compactación automática a los",
+      autoCompactAtDescription:
+        "Para modelos y chats sin configuración propia. Un valor más bajo mantiene los chats más livianos.",
       keepRunningWhenTabClosed: "Seguir ejecutándose al cerrar la pestaña",
       keepRunningWhenTabClosedDescription:
         "Las respuestas, la búsqueda web y Deep Research siguen en el servidor después de cerrar la pestaña. Desactívalo para detenerlas.",

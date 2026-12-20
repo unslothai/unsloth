@@ -962,6 +962,19 @@ export const th = {
     availableBeforeCompaction: "พื้นที่ว่างก่อนย่อบริบท",
     deferredMcp: "เครื่องมือ MCP ที่โหลดภายหลัง",
     connectors: "การเชื่อมต่อ MCP",
+    autoCompact: {
+      title: "ย่ออัตโนมัติที่",
+      auto: "อัตโนมัติ",
+      inherited: "ค่าเริ่มต้น · {value}",
+      help: "ค่าที่ต่ำลงทำให้แชทเบาลง ข้อความเก่าจะถูกย่อเร็วขึ้น",
+      untilCompact: "อีก {tokens} ก่อนย่ออัตโนมัติ",
+      compactsNext: "จะย่อเมื่อส่งข้อความถัดไป",
+      compact: "ย่อ",
+      wouldCompactNow: "จะย่อทันที",
+      appliesTo: "ใช้กับ",
+      thisChat: "แชทนี้เท่านั้น",
+      useForNewChats: "ทุกครั้งสำหรับโมเดลนี้",
+    },
     memoryTitle: "หน่วยความจำในแชตนี้",
     memoryLabel: "ใช้หน่วยความจำ",
     memoryThreadDisabled: "ปิดหน่วยความจำอยู่",
@@ -3048,6 +3061,7 @@ export const th = {
       avatarShape: "รูปร่างอวาตาร์",
       avatarShapeCircle: "วงกลม",
       avatarShapeRounded: "มุมมน",
+      avatarShapeNone: "ไม่มี",
       greetingSloth: "คำทักทาย",
       greetingSlothDescription: "แสดงคำทักทายในแชทใหม่",
       greetingDefault: "ค่าเริ่มต้น",
@@ -3842,6 +3856,14 @@ export const th = {
         description:
           "อาร์กิวเมนต์ที่อยู่หลังแฟล็กของ Unsloth จะส่งต่อไปยังเอเจนต์เอง คำสั่งดั้งเดิมอย่าง resume จึงยังใช้งานได้:",
       },
+      claudeDesktop: {
+        description:
+          "ใช้โมเดลที่โหลดไว้ในแอป Claude Desktop การเชื่อมต่อจะรีสตาร์ท Claude",
+        disconnect: "ยกเลิกการเชื่อมต่อ",
+        quitBody:
+          "ต้องปิดแอปเพื่อสลับ สิ่งที่คุณยังไม่ได้ส่งจะหายไป",
+        quitTitle: "Claude Desktop เปิดอยู่",
+      },
       dryRun: {
         title: "ดูตัวอย่างโดยไม่เปิด",
         description:
@@ -3889,6 +3911,17 @@ export const th = {
       pastedTextOffDescription: "ข้อความที่วางจะอยู่ในช่องข้อความเสมอ",
       title: "แชท",
       description: "ปรับแต่งการทำงานของแชทบนอุปกรณ์นี้",
+      modelPickerSize: {
+        title: "ตัวเลือกโมเดล",
+        reset: "รีเซ็ต",
+        auto: "อัตโนมัติ",
+        width: "ความกว้าง",
+        widthDescription: "ความกว้างของตัวเลือกโมเดลเมื่อเปิด โหมดอัตโนมัติจะปรับตามหน้าต่าง",
+        height: "ความสูง",
+        heightDescription: "ความสูงของรายการโมเดลและการตั้งค่าการรันเมื่อเปิด โหมดอัตโนมัติจะปรับตามหน้าต่าง",
+        scale: "ขนาดองค์ประกอบ",
+        scaleDescription: "ข้อความ ไอคอน และระยะห่างภายในตัวเลือกโมเดล",
+      },
       modelSelection: {
         title: "การเลือกโมเดล",
         expandQuantizations: "ขยายควอนต์",
@@ -4006,6 +4039,9 @@ export const th = {
         "เทิร์นที่เก่ากว่าจะย้ายไปยังที่เก็บถาวรที่ค้นหาได้เมื่อแชทใช้บริบทจนเต็ม",
       autoCompactKeywords:
         "ย่อ ย่ออัตโนมัติ บริบท หน้าต่างบริบท ตัดทอน เช็กพอยต์ เก็บถาวร ดึงข้อมูล ค้นหา compaction compact auto-compact context window truncate checkpoint archive retrieval recall rag search",
+      autoCompactAt: "ย่ออัตโนมัติที่",
+      autoCompactAtDescription:
+        "สำหรับโมเดลและแชทที่ไม่มีการตั้งค่าของตัวเอง ค่าที่ต่ำลงทำให้แชทเบาลง",
       keepRunningWhenTabClosed: "ทำงานต่อหลังปิดแท็บ",
       keepRunningWhenTabClosedDescription:
         "การตอบกลับ การค้นหาเว็บ และการค้นคว้าเชิงลึกจะทำงานต่อบนเซิร์ฟเวอร์หลังจากปิดแท็บ ปิดตัวเลือกนี้เพื่อให้หยุดแทน",

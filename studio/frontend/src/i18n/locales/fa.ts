@@ -1005,6 +1005,19 @@ export const fa = {
     availableBeforeCompaction: "فضای آزاد پیش از فشرده‌سازی",
     deferredMcp: "ابزارهای به‌تعویق‌افتادهٔ MCP",
     connectors: "اتصال‌های MCP",
+    autoCompact: {
+      title: "فشرده‌سازی خودکار در",
+      auto: "خودکار",
+      inherited: "پیش‌فرض · {value}",
+      help: "مقدار کمتر گفت‌وگوها را سبک‌تر نگه می‌دارد. پیام‌های قدیمی‌تر زودتر فشرده می‌شوند.",
+      untilCompact: "{tokens} تا فشرده‌سازی خودکار",
+      compactsNext: "با پیام بعدی فشرده می‌شود",
+      compact: "فشرده‌سازی",
+      wouldCompactNow: "اکنون فشرده می‌شود",
+      appliesTo: "اعمال روی",
+      thisChat: "فقط این گفت‌وگو",
+      useForNewChats: "همیشه برای این مدل",
+    },
     memoryTitle: "حافظه در این گفت‌وگو",
     memoryLabel: "استفاده از حافظه",
     memoryThreadDisabled: "حافظه خاموش است.",
@@ -3143,6 +3156,7 @@ export const fa = {
       avatarShape: "شکل آواتار",
       avatarShapeCircle: "دایره",
       avatarShapeRounded: "گوشه‌گرد",
+      avatarShapeNone: "هیچ",
       greetingSloth: "خوشامدگویی",
       greetingSlothDescription: "نمایش خوشامدگویی در گفتگوهای جدید.",
       greetingDefault: "پیش‌فرض",
@@ -3959,6 +3973,14 @@ export const fa = {
         description:
           "آرگومان‌هایی که پس از پرچم‌های Unsloth می‌آیند به خود عامل ارسال می‌شوند، بنابراین دستورهای بومی مانند resume همچنان کار می‌کنند:",
       },
+      claudeDesktop: {
+        description:
+          "از مدل بارگذاری‌شده در برنامه Claude Desktop استفاده کنید. اتصال باعث راه‌اندازی مجدد Claude می‌شود.",
+        disconnect: "قطع اتصال",
+        quitBody:
+          "برای جابه‌جایی باید بسته شود. هر چیزی که نفرستاده‌اید از بین می‌رود.",
+        quitTitle: "Claude Desktop باز است",
+      },
       dryRun: {
         title: "پیش‌نمایش بدون راه‌اندازی",
         description:
@@ -4010,6 +4032,17 @@ export const fa = {
         "متن جای‌گذاری‌شده همیشه در کادر پیام باقی می‌ماند.",
       title: "گفتگو",
       description: "رفتار گفتگو را در این دستگاه سفارشی کنید.",
+      modelPickerSize: {
+        title: "انتخابگر مدل",
+        reset: "بازنشانی",
+        auto: "خودکار",
+        width: "عرض",
+        widthDescription: "عرض انتخابگر مدل هنگام باز شدن. حالت خودکار از پنجره پیروی می‌کند.",
+        height: "ارتفاع",
+        heightDescription: "ارتفاع فهرست مدل‌ها و تنظیمات اجرا هنگام باز شدن. حالت خودکار از پنجره پیروی می‌کند.",
+        scale: "اندازه عناصر",
+        scaleDescription: "متن، نمادها و فاصله‌ها درون انتخابگر مدل.",
+      },
       modelSelection: {
         title: "انتخاب مدل",
         expandQuantizations: "باز کردن کوانتیزه‌سازی‌ها",
@@ -4132,6 +4165,9 @@ export const fa = {
         "وقتی زمینهٔ یک گفتگو پر می‌شود، نوبت‌های قدیمی‌تر به بایگانی قابل جستجو منتقل می‌شوند.",
       autoCompactKeywords:
         "فشرده‌سازی خودکار پنجرهٔ زمینه کوتاه کردن چرخشی چک‌پوینت فضای خالی بایگانی بازیابی یادآوری جستجو compaction rag",
+      autoCompactAt: "فشرده‌سازی خودکار در",
+      autoCompactAtDescription:
+        "برای مدل‌ها و گفت‌وگوهایی که تنظیم خودشان را ندارند. مقدار کمتر گفت‌وگوها را سبک‌تر نگه می‌دارد.",
       keepRunningWhenTabClosed: "ادامهٔ اجرا پس از بستن زبانه",
       keepRunningWhenTabClosedDescription:
         "پاسخ‌ها، جستجوی وب و پژوهش عمیق پس از بستن زبانه روی سرور ادامه می‌یابند. برای متوقف کردن آن‌ها، این گزینه را خاموش کنید.",

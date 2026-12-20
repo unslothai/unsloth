@@ -1017,6 +1017,19 @@ export const pl = {
     availableBeforeCompaction: "Wolne przed kompresją",
     deferredMcp: "Odroczone narzędzia MCP",
     connectors: "Połączenia MCP",
+    autoCompact: {
+      title: "Automatyczna kompresja przy",
+      auto: "Automatycznie",
+      inherited: "Domyślnie · {value}",
+      help: "Niższa wartość sprawia, że czaty są lżejsze. Starsze wiadomości są kompaktowane wcześniej.",
+      untilCompact: "{tokens} do automatycznej kompresji",
+      compactsNext: "Kompresja przy następnej wiadomości",
+      compact: "Kompaktuj",
+      wouldCompactNow: "Kompresja od razu",
+      appliesTo: "Dotyczy",
+      thisChat: "Tylko tego czatu",
+      useForNewChats: "Zawsze dla tego modelu",
+    },
     memoryTitle: "Pamięć w tym czacie",
     memoryLabel: "Używaj pamięci",
     memoryThreadDisabled: "Pamięć jest wyłączona.",
@@ -3190,6 +3203,7 @@ export const pl = {
       avatarShape: "Kształt awatara",
       avatarShapeCircle: "Koło",
       avatarShapeRounded: "Zaokrąglony",
+      avatarShapeNone: "Brak",
       greetingSloth: "Powitanie",
       greetingSlothDescription: "Pokazuj powitanie w nowych czatach.",
       greetingDefault: "Domyślne",
@@ -4013,6 +4027,14 @@ export const pl = {
         description:
           "Argumenty po flagach Unsloth są przekazywane do samego agenta, więc natywne polecenia, takie jak resume, nadal działają:",
       },
+      claudeDesktop: {
+        description:
+          "Używaj załadowanego modelu w aplikacji Claude Desktop. Połączenie uruchamia Claude ponownie.",
+        disconnect: "Rozłącz",
+        quitBody:
+          "Aby przełączyć, musi zostać zamknięty. Wszystko, czego nie wysłano, zostanie utracone.",
+        quitTitle: "Claude Desktop jest otwarty",
+      },
       dryRun: {
         title: "Podgląd bez uruchamiania",
         description:
@@ -4063,6 +4085,17 @@ export const pl = {
         "Wklejony tekst zawsze pozostaje w polu wiadomości.",
       title: "Czat",
       description: "Dostosuj działanie czatu na tym urządzeniu.",
+      modelPickerSize: {
+        title: "Wybór modelu",
+        reset: "Resetuj",
+        auto: "Automatycznie",
+        width: "Szerokość",
+        widthDescription: "Jak szeroko otwiera się wybór modelu. Automatycznie dopasowuje się do okna.",
+        height: "Wysokość",
+        heightDescription: "Jak wysoko otwierają się lista modeli i ustawienia uruchamiania. Automatycznie dopasowuje się do okna.",
+        scale: "Rozmiar elementów",
+        scaleDescription: "Tekst, ikony i odstępy w wyborze modelu.",
+      },
       modelSelection: {
         title: "Wybór modelu",
         expandQuantizations: "Rozwijaj kwantyzacje",
@@ -4185,6 +4218,9 @@ export const pl = {
         "Starsze tury trafiają do przeszukiwalnego archiwum, gdy czat zapełni swój kontekst.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search kompaktowanie kontekst okno przycinanie archiwum wyszukiwanie",
+      autoCompactAt: "Automatyczna kompresja przy",
+      autoCompactAtDescription:
+        "Dla modeli i czatów bez własnego ustawienia. Niższa wartość sprawia, że czaty są lżejsze.",
       keepRunningWhenTabClosed: "Kontynuuj po zamknięciu karty",
       keepRunningWhenTabClosedDescription:
         "Odpowiedzi, wyszukiwanie w sieci i Dogłębne badanie są kontynuowane na serwerze po zamknięciu karty. Wyłącz, aby je zamiast tego zatrzymywać.",

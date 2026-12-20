@@ -1019,6 +1019,19 @@ export const nl = {
     availableBeforeCompaction: "Vrij vóór inkorting",
     deferredMcp: "Uitgestelde MCP-tools",
     connectors: "MCP-verbindingen",
+    autoCompact: {
+      title: "Automatisch comprimeren bij",
+      auto: "Automatisch",
+      inherited: "Standaard · {value}",
+      help: "Lager houdt chats lichter. Oudere berichten worden eerder gecomprimeerd.",
+      untilCompact: "{tokens} tot automatisch comprimeren",
+      compactsNext: "Wordt bij het volgende bericht gecomprimeerd",
+      compact: "Comprimeren",
+      wouldCompactNow: "Zou nu comprimeren",
+      appliesTo: "Geldt voor",
+      thisChat: "Alleen deze chat",
+      useForNewChats: "Altijd voor dit model",
+    },
     memoryTitle: "Geheugen in deze chat",
     memoryLabel: "Geheugen gebruiken",
     memoryThreadDisabled: "Het geheugen staat uit.",
@@ -3193,6 +3206,7 @@ export const nl = {
       avatarShape: "Avatarvorm",
       avatarShapeCircle: "Cirkel",
       avatarShapeRounded: "Afgerond",
+      avatarShapeNone: "Geen",
       greetingSloth: "Begroeting",
       greetingSlothDescription: "De begroeting tonen bij nieuwe chats.",
       greetingDefault: "Standaard",
@@ -4015,6 +4029,14 @@ export const nl = {
         description:
           "Argumenten na de Unsloth-flags worden doorgestuurd naar de agent zelf, zodat eigen opdrachten zoals resume blijven werken:",
       },
+      claudeDesktop: {
+        description:
+          "Gebruik je geladen model in de Claude Desktop-app. Bij verbinden wordt Claude opnieuw gestart.",
+        disconnect: "Verbinding verbreken",
+        quitBody:
+          "Het moet afsluiten om te wisselen. Alles wat je niet hebt verzonden gaat verloren.",
+        quitTitle: "Claude Desktop is geopend",
+      },
       dryRun: {
         title: "Voorbeeld zonder starten",
         description:
@@ -4065,6 +4087,17 @@ export const nl = {
         "Geplakte tekst blijft altijd in het berichtvak.",
       title: "Chat",
       description: "Pas aan hoe chat zich op dit apparaat gedraagt.",
+      modelPickerSize: {
+        title: "Modelkiezer",
+        reset: "Opnieuw instellen",
+        auto: "Automatisch",
+        width: "Breedte",
+        widthDescription: "Hoe breed de modelkiezer opent. Automatisch volgt het venster.",
+        height: "Hoogte",
+        heightDescription: "Hoe hoog de modellijst en de run-instellingen openen. Automatisch volgt het venster.",
+        scale: "Elementgrootte",
+        scaleDescription: "Tekst, pictogrammen en witruimte in de modelkiezer.",
+      },
       modelSelection: {
         title: "Modelselectie",
         expandQuantizations: "Kwantisaties uitvouwen",
@@ -4187,6 +4220,9 @@ export const nl = {
         "Oudere beurten worden naar een doorzoekbaar archief verplaatst wanneer een chat zijn context vult.",
       autoCompactKeywords:
         "comprimeren compressie automatisch comprimeren contextvenster afkappen doorlopend checkpoint ruimte archief ophalen terughalen rag zoeken compaction compact auto-compact context window truncate archive retrieval recall search",
+      autoCompactAt: "Automatisch comprimeren bij",
+      autoCompactAtDescription:
+        "Voor modellen en chats zonder eigen instelling. Lager houdt chats lichter.",
       keepRunningWhenTabClosed: "Doorgaan nadat het tabblad is gesloten",
       keepRunningWhenTabClosedDescription:
         "Antwoorden, zoeken op het web en Diepgaand onderzoek gaan door op de server nadat het tabblad is gesloten. Schakel dit uit om ze in plaats daarvan te stoppen.",

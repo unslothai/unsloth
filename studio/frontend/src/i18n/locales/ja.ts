@@ -912,6 +912,19 @@ export const ja = {
     availableBeforeCompaction: "圧縮前の空き",
     deferredMcp: "後から読み込む MCP ツール",
     connectors: "MCP 接続",
+    autoCompact: {
+      title: "自動圧縮のしきい値",
+      auto: "自動",
+      inherited: "デフォルト · {value}",
+      help: "低いほどチャットが軽くなります。古いメッセージが早く圧縮されます。",
+      untilCompact: "自動圧縮まで {tokens}",
+      compactsNext: "次のメッセージで圧縮されます",
+      compact: "圧縮",
+      wouldCompactNow: "今すぐ圧縮されます",
+      appliesTo: "適用範囲",
+      thisChat: "このチャットのみ",
+      useForNewChats: "このモデルで常に",
+    },
     memoryTitle: "このチャットのメモリ",
     memoryLabel: "メモリを使用",
     memoryThreadDisabled: "メモリはオフです。",
@@ -2935,6 +2948,7 @@ export const ja = {
       avatarShape: "プロフィール写真の形状",
       avatarShapeCircle: "円形",
       avatarShapeRounded: "角丸",
+      avatarShapeNone: "なし",
       greetingSloth: "あいさつ",
       greetingSlothDescription: "新しいチャットにあいさつを表示します。",
       greetingDefault: "デフォルト",
@@ -3716,6 +3730,14 @@ export const ja = {
         description:
           "Unsloth のフラグより後ろの引数はエージェント自身へ転送されるため、resume のようなネイティブコマンドもそのまま使えます:",
       },
+      claudeDesktop: {
+        description:
+          "読み込んだモデルを Claude Desktop アプリで使用します。接続すると Claude が再起動します。",
+        disconnect: "接続解除",
+        quitBody:
+          "切り替えるには終了する必要があります。未送信の内容は失われます。",
+        quitTitle: "Claude Desktop が開いています",
+      },
       dryRun: {
         title: "起動せずに内容を確認する",
         description:
@@ -3752,6 +3774,17 @@ export const ja = {
         "長さに関係なく、貼り付けたテキストはすべて入力欄に残ります。",
       title: "チャット",
       description: "このデバイスでのチャットの動作をカスタマイズします。",
+      modelPickerSize: {
+        title: "モデル選択",
+        reset: "リセット",
+        auto: "自動",
+        width: "幅",
+        widthDescription: "モデル選択を開いたときの幅。自動ではウィンドウに合わせます。",
+        height: "高さ",
+        heightDescription: "モデル一覧と実行設定を開いたときの高さ。自動ではウィンドウに合わせます。",
+        scale: "要素のサイズ",
+        scaleDescription: "モデル選択内の文字、アイコン、余白の大きさ。",
+      },
       modelSelection: {
         title: "モデル選択の設定",
         expandQuantizations: "量子化オプションを展開",
@@ -3871,6 +3904,9 @@ export const ja = {
         "チャットの文脈が満杯になると、古いターンは検索可能なアーカイブに移ります。",
       autoCompactKeywords:
         "圧縮 自動圧縮 コンテキスト ウィンドウ 切り詰め スライディング チェックポイント 余裕 アーカイブ 検索 取得 compaction rolling headroom archive retrieval rag",
+      autoCompactAt: "自動圧縮のしきい値",
+      autoCompactAtDescription:
+        "独自の設定がないモデルとチャットに適用。低いほどチャットが軽くなります。",
       keepRunningWhenTabClosed: "タブを閉じた後も実行を続ける",
       keepRunningWhenTabClosedDescription:
         "タブを閉じた後も、応答、ウェブ検索、Deep Research はサーバーで続行されます。オフにすると代わりに停止します。",

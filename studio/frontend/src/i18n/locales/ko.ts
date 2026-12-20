@@ -911,6 +911,19 @@ export const ko = {
     availableBeforeCompaction: "압축 전 여유 공간",
     deferredMcp: "나중에 불러올 MCP 도구",
     connectors: "MCP 연결",
+    autoCompact: {
+      title: "자동 압축 시점",
+      auto: "자동",
+      inherited: "기본값 · {value}",
+      help: "낮을수록 채팅이 가벼워집니다. 오래된 메시지가 더 빨리 압축됩니다.",
+      untilCompact: "자동 압축까지 {tokens}",
+      compactsNext: "다음 메시지에서 압축됩니다",
+      compact: "압축",
+      wouldCompactNow: "지금 압축됩니다",
+      appliesTo: "적용 대상",
+      thisChat: "이 채팅만",
+      useForNewChats: "이 모델에 항상",
+    },
     memoryTitle: "이 채팅의 메모리",
     memoryLabel: "메모리 사용",
     memoryThreadDisabled: "메모리가 꺼져 있습니다.",
@@ -2945,6 +2958,7 @@ export const ko = {
       avatarShape: "프로필 사진 모양",
       avatarShapeCircle: "원형",
       avatarShapeRounded: "둥근 모서리",
+      avatarShapeNone: "없음",
       chooseSloth: "또는 나무늘보를 선택하세요",
       nameSaved: "프로필 이름이 저장되었습니다",
       namePersistErrorTitle: "프로필 이름을 저장할 수 없습니다",
@@ -3724,6 +3738,14 @@ export const ko = {
         description:
           "Unsloth 플래그 뒤의 인자는 에이전트 자체로 전달되므로 resume 같은 기본 명령도 그대로 동작합니다:",
       },
+      claudeDesktop: {
+        description:
+          "로드한 모델을 Claude Desktop 앱에서 사용합니다. 연결하면 Claude가 다시 시작됩니다.",
+        disconnect: "연결 해제",
+        quitBody:
+          "전환하려면 종료해야 합니다. 보내지 않은 내용은 사라집니다.",
+        quitTitle: "Claude Desktop이 열려 있습니다",
+      },
       dryRun: {
         title: "실행하지 않고 미리 보기",
         description:
@@ -3760,6 +3782,17 @@ export const ko = {
         "길이와 관계없이 붙여넣은 모든 텍스트가 입력창에 남습니다.",
       title: "채팅",
       description: "이 기기에서 채팅이 작동하는 방식을 사용자 지정합니다.",
+      modelPickerSize: {
+        title: "모델 선택기",
+        reset: "재설정",
+        auto: "자동",
+        width: "너비",
+        widthDescription: "모델 선택기가 열리는 너비입니다. 자동은 창 크기를 따릅니다.",
+        height: "높이",
+        heightDescription: "모델 목록과 실행 설정이 열리는 높이입니다. 자동은 창 크기를 따릅니다.",
+        scale: "요소 크기",
+        scaleDescription: "모델 선택기 안의 텍스트, 아이콘, 간격 크기입니다.",
+      },
       modelSelection: {
         title: "모델 선택 설정",
         expandQuantizations: "양자화 펼치기",
@@ -3879,6 +3912,9 @@ export const ko = {
         "채팅이 컨텍스트를 모두 채우면 오래된 턴은 검색 가능한 보관소로 옮겨집니다.",
       autoCompactKeywords:
         "압축 자동 컨텍스트 윈도우 자르기 슬라이딩 체크포인트 여유 보관 검색 회수 compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "자동 압축 시점",
+      autoCompactAtDescription:
+        "자체 설정이 없는 모델과 채팅에 적용됩니다. 낮을수록 채팅이 가벼워집니다.",
       keepRunningWhenTabClosed: "탭을 닫은 후에도 계속 실행",
       keepRunningWhenTabClosedDescription:
         "탭을 닫은 후에도 응답, 웹 검색, Deep Research가 서버에서 계속됩니다. 끄면 대신 중지됩니다.",

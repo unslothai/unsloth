@@ -249,10 +249,10 @@ def test_recall_reserve_is_zero_when_the_archive_is_disabled(monkeypatch):
 
 
 def test_build_rag_autoinject_still_emits_its_original_shape(monkeypatch):
-    """Guards the extraction that gave recall and document auto-inject a shared builder."""
     from core.rag import tool as rag_tool
+    from storage import rag_db
 
-    # Patched on core.rag.tool: build_rag_autoinject imports it lazily inside the function.
+    monkeypatch.setattr(rag_db, "rag_available", lambda: True)
     monkeypatch.setattr(
         rag_tool,
         "search_for_autoinject",
@@ -884,7 +884,81 @@ def test_conversation_search_top_k_is_clamped_by_the_live_budget(archived, monke
         {"thread_id": THREAD, "budget_tokens": 10},
     )
     assert "no room" in answer.lower()
-    assert not seen
+    assert seen == {"top_k": 1}
+
+
+def test_short_recall_fits_below_one_chunk(archived):
+    args = {"query": "pelicans"}
+    scope = {"thread_id": THREAD, "token_counter": len}
+    text = tools_mod._search_conversation(args, scope).split(tools_mod.RAG_SOURCES_SENTINEL)[0]
+    cost = len(text) + tools_mod._TOOL_MESSAGE_FRAMING_TOKENS
+    assert "bird" in text and cost < 500
+    assert tools_mod._search_conversation(args, dict(scope, budget_tokens = cost)).startswith(text)
+    assert "no room" in tools_mod._search_conversation(args, dict(scope, budget_tokens = cost - 1))
+
+
+def test_literal_search_pages_only_the_supplied_branch(archived):
+    branch = [
+        {"role": "system", "content": "BUG-1 hidden"},
+        {"role": "user", "content": "BUG-1 old"},
+        {"role": "assistant", "content": "BUG-1 old"},
+        {"role": "user", "content": "BUG-1 new"},
+        {
+            "role": "assistant",
+            "tool_calls": [{"id": "cmd1", "function": {"name": "terminal", "arguments": "check"}}],
+        },
+        {"role": "tool", "tool_call_id": "cmd1", "content": "x" * 5000 + "BUG-1 first BUG-1 last"},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    args = {"query": "BUG-1", "exact": True, "role": "tool", "turn": 3, "top_k": 1, "context": 6}
+    assert "BUG-1 old" in tools_mod._search_conversation({"query": ""}, scope)
+    page = tools_mod._search_conversation(args, scope)
+    assert "[3.2.5000 tool cmd1] …xxxxxxBUG-1 first…" in page
+    cursor = page.split("cursor=")[1]
+    last = tools_mod._search_conversation(dict(args, cursor = cursor), scope)
+    assert f"[{cursor} tool cmd1]" in last and "BUG-1 last" in last and "cursor=" not in last
+    assert "matched" in tools_mod._search_conversation(dict(args, query = "bug-1"), scope)
+    assert "matched" in tools_mod._search_conversation({"query": "pelicans", "exact": True}, scope)
+    assert "nothing to search" in tools_mod._search_conversation(
+        args, dict(scope, thread_id = "other")
+    )
+    assert "bird" in tools_mod._search_conversation({"query": "", "turn": 1}, {"thread_id": THREAD})
+    assert "matched" in tools_mod._search_conversation({"query": "hidden", "exact": True}, scope)
+    assert "3.1.9 assistant cmd1" in tools_mod.execute_tool(
+        "search_conversation",
+        {"query": "check", "role": "assistant"},
+        thread_id = THREAD,
+        conversation_branch = branch,
+        timeout = None,
+    )
+
+
+def test_transcript_range_paging_fits_including_cursor(archived):
+    page = tools_mod.execute_tool(
+        "search_conversation",
+        {"query": "", "exact": True},
+        thread_id = THREAD,
+        conversation_branch = [{"role": "user", "content": "beta" * 1000}],
+        conversation_budget_tokens = 400,
+        result_budget_tokens = 369,
+        context_tokens = 4096,
+        conversation_token_counter = lambda text: len(text) // 4,
+        timeout = 5,
+    )
+    assert "beta" in page and "cursor=" in page
+    branch = [{"role": "user", "content": text} for text in ("skip", "あ" * 190, "tail", "skip")]
+    scope = dict(thread_id = THREAD, branch_messages = branch, token_counter = len, budget_tokens = 85)
+    args = {"query": "", "turn": 2, "end_turn": 3}
+    pages = []
+    for _ in range(12):
+        page = tools_mod._search_conversation(args, scope)
+        assert len(page) + tools_mod._TOOL_MESSAGE_FRAMING_TOKENS <= 85
+        assert "skip" not in page and "no room" not in page
+        pages.append(page)
+        if "cursor=" not in page:
+            break
+        args["cursor"] = page.split("cursor=")[1]
+    assert "tail" in pages[-1] and "".join(pages).count("あ") == 190
 
 
 def test_an_omitted_top_k_still_means_the_configured_default(archived, monkeypatch):

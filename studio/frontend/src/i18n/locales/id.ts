@@ -1009,6 +1009,19 @@ export const id = {
     availableBeforeCompaction: "Tersedia sebelum pemadatan",
     deferredMcp: "Alat MCP yang ditangguhkan",
     connectors: "Koneksi MCP",
+    autoCompact: {
+      title: "Dipadatkan otomatis pada",
+      auto: "Otomatis",
+      inherited: "Default · {value}",
+      help: "Nilai lebih rendah membuat chat lebih ringan. Pesan lama dipadatkan lebih cepat.",
+      untilCompact: "{tokens} lagi hingga dipadatkan otomatis",
+      compactsNext: "Dipadatkan pada pesan berikutnya",
+      compact: "Padatkan",
+      wouldCompactNow: "Akan dipadatkan sekarang",
+      appliesTo: "Berlaku untuk",
+      thisChat: "Hanya chat ini",
+      useForNewChats: "Selalu untuk model ini",
+    },
     memoryTitle: "Memori dalam chat ini",
     memoryLabel: "Gunakan memori",
     memoryThreadDisabled: "Memori nonaktif.",
@@ -3155,6 +3168,7 @@ export const id = {
       avatarShape: "Bentuk avatar",
       avatarShapeCircle: "Lingkaran",
       avatarShapeRounded: "Membulat",
+      avatarShapeNone: "Tidak ada",
       greetingSloth: "Sapaan",
       greetingSlothDescription: "Tampilkan sapaan di chat baru.",
       greetingDefault: "Bawaan",
@@ -3975,6 +3989,14 @@ export const id = {
         description:
           "Argumen setelah flag Unsloth diteruskan ke agen itu sendiri, sehingga perintah bawaan seperti resume tetap berfungsi:",
       },
+      claudeDesktop: {
+        description:
+          "Gunakan model yang dimuat di aplikasi Claude Desktop. Menghubungkan akan memulai ulang Claude.",
+        disconnect: "Putuskan",
+        quitBody:
+          "Aplikasi harus ditutup untuk beralih. Apa pun yang belum Anda kirim akan hilang.",
+        quitTitle: "Claude Desktop sedang terbuka",
+      },
       dryRun: {
         title: "Pratinjau tanpa meluncurkan",
         description:
@@ -4025,6 +4047,17 @@ export const id = {
         "Teks yang ditempel selalu tetap di kotak pesan.",
       title: "Chat",
       description: "Sesuaikan perilaku chat di perangkat ini.",
+      modelPickerSize: {
+        title: "Pemilih model",
+        reset: "Atur ulang",
+        auto: "Otomatis",
+        width: "Lebar",
+        widthDescription: "Seberapa lebar pemilih model terbuka. Otomatis mengikuti jendela.",
+        height: "Tinggi",
+        heightDescription: "Seberapa tinggi daftar model dan pengaturan jalankan terbuka. Otomatis mengikuti jendela.",
+        scale: "Ukuran elemen",
+        scaleDescription: "Teks, ikon, dan jarak di dalam pemilih model.",
+      },
       modelSelection: {
         title: "Pemilihan model",
         expandQuantizations: "Luaskan kuantisasi",
@@ -4147,6 +4180,9 @@ export const id = {
         "Giliran lama dipindahkan ke arsip yang dapat dicari saat chat memenuhi konteksnya.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search pemadatan padatkan konteks arsip cari",
+      autoCompactAt: "Dipadatkan otomatis pada",
+      autoCompactAtDescription:
+        "Untuk model dan chat tanpa pengaturan sendiri. Nilai lebih rendah membuat chat lebih ringan.",
       keepRunningWhenTabClosed: "Tetap berjalan setelah tab ditutup",
       keepRunningWhenTabClosedDescription:
         "Balasan, pencarian web, dan Riset Mendalam terus berjalan di server setelah tab ditutup. Nonaktifkan untuk menghentikannya.",

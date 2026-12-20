@@ -916,6 +916,19 @@ export const en = {
     availableBeforeCompaction: "Free before compaction",
     deferredMcp: "Deferred MCP tools",
     connectors: "MCP connections",
+    autoCompact: {
+      title: "Auto-compact at",
+      auto: "Auto",
+      inherited: "Default · {value}",
+      help: "Lower keeps chats lighter. Older messages compact sooner.",
+      untilCompact: "{tokens} until auto-compact",
+      compactsNext: "Compacts on the next message",
+      compact: "Compact",
+      wouldCompactNow: "Would compact now",
+      appliesTo: "Applies to",
+      thisChat: "This chat only",
+      useForNewChats: "Every time for this model",
+    },
     memoryTitle: "Memory in this chat",
     memoryLabel: "Use memory",
     memoryThreadDisabled: "Memory is off.",
@@ -2985,6 +2998,7 @@ export const en = {
       avatarShape: "Avatar shape",
       avatarShapeCircle: "Circle",
       avatarShapeRounded: "Rounded",
+      avatarShapeNone: "None",
       greetingSloth: "Greeting",
       greetingSlothDescription: "Show the greeting on new chats.",
       greetingDefault: "Default",
@@ -3763,6 +3777,14 @@ export const en = {
         description:
           "Arguments after the Unsloth flags are forwarded to the agent itself, so native commands like resume still work:",
       },
+      claudeDesktop: {
+        description:
+          "Use your loaded model in the Claude Desktop app. Connecting restarts Claude.",
+        disconnect: "Disconnect",
+        quitBody:
+          "It has to quit to switch. Anything you haven't sent will be lost.",
+        quitTitle: "Claude Desktop is open",
+      },
       dryRun: {
         title: "Preview without launching",
         description:
@@ -3799,6 +3821,17 @@ export const en = {
       pastedTextOffDescription: "Pasted text always stays in the message box.",
       title: "Chat",
       description: "Customize how chat behaves on this device.",
+      modelPickerSize: {
+        title: "Model picker",
+        reset: "Reset",
+        auto: "Auto",
+        width: "Width",
+        widthDescription: "How wide the model picker opens. Auto follows the window.",
+        height: "Height",
+        heightDescription: "How tall the model list and Run settings open. Auto follows the window.",
+        scale: "Element size",
+        scaleDescription: "Text, icons and spacing inside the model picker.",
+      },
       modelSelection: {
         title: "Model selection",
         expandQuantizations: "Expand quantizations",
@@ -3920,6 +3953,9 @@ export const en = {
         "Older turns move to a searchable archive when a chat fills its context.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "Auto-compact at",
+      autoCompactAtDescription:
+        "For models and chats without their own. Lower keeps chats lighter.",
       keepRunningWhenTabClosed: "Keep running after the tab closes",
       keepRunningWhenTabClosedDescription:
         "Replies, web search, and Deep Research keep going on the server after the tab closes. Turn off to stop them instead.",

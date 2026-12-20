@@ -913,6 +913,19 @@ export const ru = {
     availableBeforeCompaction: "Свободно до сжатия",
     deferredMcp: "Отложенные инструменты MCP",
     connectors: "Подключения MCP",
+    autoCompact: {
+      title: "Автосжатие при",
+      auto: "Авто",
+      inherited: "По умолчанию · {value}",
+      help: "Чем ниже, тем легче чаты. Старые сообщения сжимаются раньше.",
+      untilCompact: "{tokens} до автосжатия",
+      compactsNext: "Сжатие при следующем сообщении",
+      compact: "Сжать",
+      wouldCompactNow: "Сожмётся сразу",
+      appliesTo: "Применять к",
+      thisChat: "Только этот чат",
+      useForNewChats: "Всегда для этой модели",
+    },
     memoryTitle: "Память в этом чате",
     memoryLabel: "Использовать память",
     memoryThreadDisabled: "Память отключена.",
@@ -2975,6 +2988,7 @@ export const ru = {
       avatarShape: "Форма фото профиля",
       avatarShapeCircle: "Круг",
       avatarShapeRounded: "Скруглённый",
+      avatarShapeNone: "Без формы",
       chooseSloth: "Или выберите ленивца",
       nameSaved: "Имя профиля сохранено",
       namePersistErrorTitle: "Не удалось сохранить имя профиля",
@@ -3761,6 +3775,14 @@ export const ru = {
         description:
           "Аргументы после флагов Unsloth передаются самому агенту, поэтому его собственные команды вроде resume продолжают работать:",
       },
+      claudeDesktop: {
+        description:
+          "Используйте загруженную модель в приложении Claude Desktop. При подключении Claude перезапускается.",
+        disconnect: "Отключить",
+        quitBody:
+          "Для переключения его нужно закрыть. Всё, что вы не отправили, будет потеряно.",
+        quitTitle: "Claude Desktop открыт",
+      },
       dryRun: {
         title: "Предпросмотр без запуска",
         description:
@@ -3797,6 +3819,17 @@ export const ru = {
         "Весь вставленный текст остаётся в поле сообщения независимо от длины.",
       title: "Чат",
       description: "Настройка поведения чата на этом устройстве.",
+      modelPickerSize: {
+        title: "Выбор модели",
+        reset: "Сбросить",
+        auto: "Авто",
+        width: "Ширина",
+        widthDescription: "Ширина выбора модели при открытии. «Авто» подстраивается под окно.",
+        height: "Высота",
+        heightDescription: "Высота списка моделей и настроек запуска при открытии. «Авто» подстраивается под окно.",
+        scale: "Размер элементов",
+        scaleDescription: "Текст, значки и отступы в выборе модели.",
+      },
       modelSelection: {
         title: "Настройки выбора модели",
         expandQuantizations: "Раскрывать квантизации",
@@ -3915,6 +3948,9 @@ export const ru = {
         "Старые ходы уходят в доступный для поиска архив, когда чат заполняет контекст.",
       autoCompactKeywords:
         "сжатие автоматически контекст окно обрезка скользящее контрольная точка запас архив поиск извлечение compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "Автосжатие при",
+      autoCompactAtDescription:
+        "Для моделей и чатов без собственной настройки. Чем ниже, тем легче чаты.",
       keepRunningWhenTabClosed: "Продолжать после закрытия вкладки",
       keepRunningWhenTabClosedDescription:
         "Ответы, веб-поиск и Deep Research продолжаются на сервере после закрытия вкладки. Выключите, чтобы вместо этого останавливать их.",

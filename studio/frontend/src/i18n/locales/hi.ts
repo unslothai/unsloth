@@ -912,6 +912,19 @@ export const hi = {
     availableBeforeCompaction: "संक्षेपण से पहले उपलब्ध",
     deferredMcp: "स्थगित MCP टूल",
     connectors: "MCP कनेक्शन",
+    autoCompact: {
+      title: "अपने आप कॉम्पैक्ट करने की सीमा",
+      auto: "ऑटो",
+      inherited: "डिफ़ॉल्ट · {value}",
+      help: "कम मान चैट को हल्का रखता है। पुराने संदेश जल्दी कॉम्पैक्ट होते हैं।",
+      untilCompact: "अपने आप कॉम्पैक्ट होने में {tokens} बाकी",
+      compactsNext: "अगले संदेश पर कॉम्पैक्ट होगा",
+      compact: "कॉम्पैक्ट करें",
+      wouldCompactNow: "अभी कॉम्पैक्ट होगा",
+      appliesTo: "इस पर लागू",
+      thisChat: "केवल यह चैट",
+      useForNewChats: "इस मॉडल के लिए हर बार",
+    },
     memoryTitle: "इस चैट की मेमोरी",
     memoryLabel: "मेमोरी का उपयोग करें",
     memoryThreadDisabled: "मेमोरी बंद है।",
@@ -2969,6 +2982,7 @@ export const hi = {
       avatarShape: "प्रोफ़ाइल चित्र की आकृति",
       avatarShapeCircle: "वृत्त",
       avatarShapeRounded: "गोल किनारे",
+      avatarShapeNone: "कोई नहीं",
       chooseSloth: "या एक स्लॉथ चुनें",
       nameSaved: "प्रोफ़ाइल नाम सहेजा गया",
       namePersistErrorTitle: "प्रोफ़ाइल नाम सहेजा नहीं जा सका",
@@ -3752,6 +3766,14 @@ export const hi = {
         description:
           "Unsloth के फ़्लैग के बाद दिए गए आर्ग्युमेंट सीधे एजेंट को भेजे जाते हैं, इसलिए resume जैसे एजेंट के अपने कमांड काम करते रहते हैं:",
       },
+      claudeDesktop: {
+        description:
+          "Claude Desktop ऐप में अपना लोड किया गया मॉडल इस्तेमाल करें। कनेक्ट करने पर Claude फिर से शुरू होता है।",
+        disconnect: "डिस्कनेक्ट करें",
+        quitBody:
+          "बदलने के लिए इसे बंद करना होगा। जो कुछ आपने नहीं भेजा है वह खो जाएगा।",
+        quitTitle: "Claude Desktop खुला है",
+      },
       dryRun: {
         title: "चलाए बिना देखें",
         description:
@@ -3790,6 +3812,17 @@ export const hi = {
         "पेस्ट किया गया सारा टेक्स्ट संदेश बॉक्स में रहता है, चाहे उसकी लंबाई कितनी भी हो।",
       title: "चैट",
       description: "इस डिवाइस पर चैट के व्यवहार को अपनी पसंद के अनुसार बदलें।",
+      modelPickerSize: {
+        title: "मॉडल पिकर",
+        reset: "रीसेट करें",
+        auto: "स्वचालित",
+        width: "चौड़ाई",
+        widthDescription: "मॉडल पिकर कितना चौड़ा खुलता है। स्वचालित विंडो के अनुसार चलता है।",
+        height: "ऊँचाई",
+        heightDescription: "मॉडल सूची और रन सेटिंग्स कितनी ऊँची खुलती हैं। स्वचालित विंडो के अनुसार चलता है।",
+        scale: "तत्वों का आकार",
+        scaleDescription: "मॉडल पिकर के अंदर टेक्स्ट, आइकन और रिक्ति।",
+      },
       modelSelection: {
         title: "मॉडल चुनने की सेटिंग्स",
         expandQuantizations: "क्वांटाइज़ेशन विस्तृत रूप में दिखाएँ",
@@ -3909,6 +3942,9 @@ export const hi = {
         "चैट का कॉन्टेक्स्ट भरने पर पुराने टर्न खोजे जा सकने वाले आर्काइव में चले जाते हैं।",
       autoCompactKeywords:
         "कॉम्पैक्शन कॉम्पैक्ट कॉन्टेक्स्ट विंडो ट्रंकेट स्लाइडिंग चेकपॉइंट हेडरूम आर्काइव पुनर्प्राप्ति खोज compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "अपने आप कॉम्पैक्ट करने की सीमा",
+      autoCompactAtDescription:
+        "उन मॉडल और चैट के लिए जिनकी अपनी सेटिंग नहीं है। कम मान चैट को हल्का रखता है।",
       keepRunningWhenTabClosed: "टैब बंद होने के बाद भी चलते रहें",
       keepRunningWhenTabClosedDescription:
         "टैब बंद होने के बाद भी जवाब, वेब खोज और Deep Research सर्वर पर चलते रहते हैं। इसके बजाय उन्हें रोकने के लिए बंद करें।",

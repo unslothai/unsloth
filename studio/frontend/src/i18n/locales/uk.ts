@@ -1015,6 +1015,19 @@ export const uk = {
     availableBeforeCompaction: "Вільно до стиснення",
     deferredMcp: "Відкладені інструменти MCP",
     connectors: "Підключення MCP",
+    autoCompact: {
+      title: "Автостиснення при",
+      auto: "Авто",
+      inherited: "Типово · {value}",
+      help: "Нижче значення робить чати легшими. Старіші повідомлення стискаються раніше.",
+      untilCompact: "{tokens} до автостиснення",
+      compactsNext: "Стиснення під час наступного повідомлення",
+      compact: "Стиснути",
+      wouldCompactNow: "Стиснеться одразу",
+      appliesTo: "Застосовувати до",
+      thisChat: "Лише цей чат",
+      useForNewChats: "Завжди для цієї моделі",
+    },
     memoryTitle: "Пам’ять у цьому чаті",
     memoryLabel: "Використовувати пам’ять",
     memoryThreadDisabled: "Пам’ять вимкнено.",
@@ -3181,6 +3194,7 @@ export const uk = {
       avatarShape: "Форма аватара",
       avatarShapeCircle: "Коло",
       avatarShapeRounded: "Заокруглена",
+      avatarShapeNone: "Без форми",
       greetingSloth: "Привітання",
       greetingSlothDescription: "Показувати привітання в нових чатах.",
       greetingDefault: "За замовчуванням",
@@ -4000,6 +4014,14 @@ export const uk = {
         description:
           "Аргументи після прапорців Unsloth передаються самому агентові, тож власні команди, як-от resume, і далі працюють:",
       },
+      claudeDesktop: {
+        description:
+          "Використовуйте завантажену модель у застосунку Claude Desktop. Під час підключення Claude перезапускається.",
+        disconnect: "Відключити",
+        quitBody:
+          "Для перемикання його потрібно закрити. Усе, що ви не надіслали, буде втрачено.",
+        quitTitle: "Claude Desktop відкрито",
+      },
       dryRun: {
         title: "Попередній перегляд без запуску",
         description:
@@ -4051,6 +4073,17 @@ export const uk = {
         "Вставлений текст завжди залишається в полі повідомлення.",
       title: "Чат",
       description: "Налаштуйте поведінку чату на цьому пристрої.",
+      modelPickerSize: {
+        title: "Вибір моделі",
+        reset: "Скинути",
+        auto: "Авто",
+        width: "Ширина",
+        widthDescription: "Ширина вибору моделі під час відкриття. «Авто» підлаштовується під вікно.",
+        height: "Висота",
+        heightDescription: "Висота списку моделей і налаштувань запуску під час відкриття. «Авто» підлаштовується під вікно.",
+        scale: "Розмір елементів",
+        scaleDescription: "Текст, значки та відступи у виборі моделі.",
+      },
       modelSelection: {
         title: "Вибір моделі",
         expandQuantizations: "Розгортати квантування",
@@ -4173,6 +4206,9 @@ export const uk = {
         "Коли чат заповнює контекст, старіші репліки переміщуються до архіву з можливістю пошуку.",
       autoCompactKeywords:
         "стискання стиснути автостискання контекстне вікно обрізання ковзне контрольна точка запас архів отримання пригадування rag пошук compaction",
+      autoCompactAt: "Автостиснення при",
+      autoCompactAtDescription:
+        "Для моделей і чатів без власного налаштування. Нижче значення робить чати легшими.",
       keepRunningWhenTabClosed: "Продовжувати роботу після закриття вкладки",
       keepRunningWhenTabClosedDescription:
         "Відповіді, пошук в інтернеті та глибоке дослідження тривають на сервері після закриття вкладки. Вимкніть, щоб натомість зупиняти їх.",

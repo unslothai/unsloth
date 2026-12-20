@@ -914,6 +914,19 @@ export const fr = {
     availableBeforeCompaction: "Disponible avant la compaction",
     deferredMcp: "Outils MCP différés",
     connectors: "Connexions MCP",
+    autoCompact: {
+      title: "Compactage auto à",
+      auto: "Auto",
+      inherited: "Par défaut · {value}",
+      help: "Plus bas allège les discussions. Les anciens messages sont compactés plus tôt.",
+      untilCompact: "{tokens} avant le compactage auto",
+      compactsNext: "Compactage au prochain message",
+      compact: "Compacter",
+      wouldCompactNow: "Compacterait maintenant",
+      appliesTo: "S'applique à",
+      thisChat: "Cette discussion uniquement",
+      useForNewChats: "Toujours pour ce modèle",
+    },
     memoryTitle: "Mémoire dans cette conversation",
     memoryLabel: "Utiliser la mémoire",
     memoryThreadDisabled: "La mémoire est désactivée.",
@@ -2997,6 +3010,7 @@ export const fr = {
       avatarShape: "Forme de l'avatar",
       avatarShapeCircle: "Cercle",
       avatarShapeRounded: "Arrondi",
+      avatarShapeNone: "Aucune",
       chooseSloth: "Ou choisissez un paresseux",
       nameSaved: "Nom de profil enregistré",
       namePersistErrorTitle: "Impossible d'enregistrer le nom de profil",
@@ -3787,6 +3801,14 @@ export const fr = {
         description:
           "Les arguments placés après les options Unsloth sont transmis à l'agent lui-même, donc les commandes natives comme resume fonctionnent toujours :",
       },
+      claudeDesktop: {
+        description:
+          "Utilisez votre modèle chargé dans l'application Claude Desktop. La connexion redémarre Claude.",
+        disconnect: "Déconnecter",
+        quitBody:
+          "Il doit se fermer pour basculer. Tout ce que vous n'avez pas envoyé sera perdu.",
+        quitTitle: "Claude Desktop est ouvert",
+      },
       dryRun: {
         title: "Prévisualiser sans lancer",
         description:
@@ -3825,6 +3847,17 @@ export const fr = {
         "Tout le texte collé reste dans le champ de message, quelle que soit sa longueur.",
       title: "Discussion",
       description: "Personnalisez le fonctionnement du chat sur cet appareil.",
+      modelPickerSize: {
+        title: "Sélecteur de modèle",
+        reset: "Réinitialiser",
+        auto: "Auto",
+        width: "Largeur",
+        widthDescription: "Largeur du sélecteur de modèle à l'ouverture. Auto suit la fenêtre.",
+        height: "Hauteur",
+        heightDescription: "Hauteur de la liste des modèles et des paramètres d'exécution à l'ouverture. Auto suit la fenêtre.",
+        scale: "Taille des éléments",
+        scaleDescription: "Texte, icônes et espacement dans le sélecteur de modèle.",
+      },
       modelSelection: {
         title: "Paramètres de sélection du modèle",
         expandQuantizations: "Développer les quantifications",
@@ -3944,6 +3977,9 @@ export const fr = {
         "Les anciens échanges vont dans une archive consultable quand un chat sature son contexte.",
       autoCompactKeywords:
         "compaction automatique contexte fenêtre tronquer glissante point de contrôle marge archive récupération recherche rolling checkpoint headroom retrieval rag",
+      autoCompactAt: "Compactage auto à",
+      autoCompactAtDescription:
+        "Pour les modèles et discussions sans réglage propre. Plus bas allège les discussions.",
       keepRunningWhenTabClosed: "Continuer après la fermeture de l’onglet",
       keepRunningWhenTabClosedDescription:
         "Les réponses, la recherche web et Deep Research continuent sur le serveur après la fermeture de l’onglet. Désactivez pour les arrêter à la place.",

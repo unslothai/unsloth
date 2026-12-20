@@ -7,6 +7,12 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { isCustomProviderType } from "./external-providers";
 import { providerLogoPath } from "./provider-logo-path";
+import {
+  CUSTOM_ICON_SHAPE_CLASS,
+  type ProviderIconShape,
+  useProviderIcon,
+  useProviderIconShape,
+} from "./stores/provider-icons-store";
 
 export function apiProviderLogoSrc(
   providerType: string | undefined | null,
@@ -21,6 +27,11 @@ interface ApiProviderLogoProps {
   title?: string;
   /** The connection's name: a type with no logo shows its first letter on a colour from it. */
   name?: string;
+  /** Its uploaded icon replaces the type's logo. */
+  providerId?: string | null;
+  /** Unsaved form choice; null = the type's logo. */
+  customSrc?: string | null;
+  shape?: ProviderIconShape;
 }
 
 export function letterTileColor(name: string): string {
@@ -174,7 +185,33 @@ function LetterTile({
   );
 }
 
-export function ApiProviderLogo({ providerType, className, title, name }: ApiProviderLogoProps) {
+export function ApiProviderLogo({
+  providerType,
+  className,
+  title,
+  name,
+  providerId,
+  customSrc,
+  shape,
+}: ApiProviderLogoProps) {
+  const stored = useProviderIcon(providerId);
+  const storedShape = useProviderIconShape(providerId);
+  const custom = customSrc === undefined ? stored : customSrc;
+  if (custom) {
+    return (
+      <img
+        src={custom}
+        alt=""
+        title={title}
+        aria-hidden
+        className={cn(
+          "shrink-0",
+          CUSTOM_ICON_SHAPE_CLASS[shape ?? storedShape],
+          className,
+        )}
+      />
+    );
+  }
   if (providerType === "github_copilot") {
     return (
       <span title={title} aria-hidden className="inline-flex shrink-0">

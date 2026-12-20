@@ -25,6 +25,7 @@ const SIZE: Record<"sm" | "md" | "lg", string> = {
 const SHAPE: Record<AvatarShape, string> = {
   circle: "rounded-full",
   rounded: "rounded-[22%]",
+  none: "rounded-none",
 };
 
 export function UserAvatar({
@@ -36,7 +37,9 @@ export function UserAvatar({
 }: UserAvatarProps) {
   const label = initialsFromName(name);
   const storedShape = useUserProfileStore((s) => s.avatarShape);
-  const shapeClass = SHAPE[shape ?? storedShape];
+  const resolved = shape ?? storedShape;
+  // Initials have nothing to uncrop.
+  const shapeClass = SHAPE[imageUrl || resolved !== "none" ? resolved : "circle"];
 
   if (imageUrl) {
     return (
@@ -48,7 +51,11 @@ export function UserAvatar({
           className,
         )}
       >
-        <img src={imageUrl} alt="" className="size-full object-cover" />
+        <img
+          src={imageUrl}
+          alt=""
+          className={cn("size-full", resolved === "none" ? "object-contain" : "object-cover")}
+        />
       </span>
     );
   }

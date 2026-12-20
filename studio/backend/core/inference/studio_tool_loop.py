@@ -666,6 +666,8 @@ class _Turn:
     healed: list[dict[str, Any]] = field(default_factory = list)
     text: list[str] = field(default_factory = list)
     reasoning: list[str] = field(default_factory = list)
+    # Kept even when not replayed: a turn that only thought is nudged.
+    thought: list[str] = field(default_factory = list)
     reasoning_extra: dict[str, Any] | None = None
     finish_reason: str | None = None
     # Provider-run tool results keyed by call id, so a repeated end event cannot record one twice.
@@ -1675,6 +1677,7 @@ async def _stream_with_studio_tools(
     reprompts = 0
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
+    thought_nudged = False
     provider_turns = 0
     used_call_ids: set[str] = _replayed_call_ids(conversation)
     # The client keeps one card list across rounds, so numbering carries over.
@@ -1801,8 +1804,10 @@ async def _stream_with_studio_tools(
                     reasoning = delta.get("reasoning")
                 if healer is not None and isinstance(reasoning, str):
                     healer.separate_reasoning_seen()
-                if getattr(transport, "preserves_reasoning", False) and isinstance(reasoning, str):
-                    turn.reasoning.append(reasoning)
+                if isinstance(reasoning, str):
+                    turn.thought.append(reasoning)
+                    if getattr(transport, "preserves_reasoning", False):
+                        turn.reasoning.append(reasoning)
                 content = delta.get("content")
                 raw_calls = delta.get("tool_calls")
                 extra = delta.get("extra_content")
@@ -1908,6 +1913,11 @@ async def _stream_with_studio_tools(
                 except (RuntimeError, GeneratorExit):
                     pass
 
+        anchor = getattr(transport, "prompt_usage", None)
+        if anchor is not None:
+            anchor.record(
+                transport.sent_messages, turn.usage if provider_error_line is None else None
+            )
         if turn.usage is not None:
             parts = _usage_int(turn.usage, "prompt_tokens") + _usage_int(
                 turn.usage, "completion_tokens"
@@ -2019,6 +2029,9 @@ async def _stream_with_studio_tools(
                 break
             # A model that only announced a tool gets one nudge, as in the local loops.
             visible_answer = "".join(turn.text)
+            # A turn that only thought leaves a blank reply (#23890): nudged once.
+            thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
+            intent_text = "".join(turn.thought) if thought_only else visible_answer
             # A turn cut off at the output limit is not nudged: the next round's stop would hide the length stop.
             if (
                 tools_available
@@ -2026,11 +2039,16 @@ async def _stream_with_studio_tools(
                 and nudge_enabled(policy.nudge_tool_calls)
                 and not controller.force_final_answer
                 and reprompts < max_reprompts
-                and is_short_intent_without_action(visible_answer)
-                and not is_reprompt_repeat(visible_answer, last_reprompt_text)
+                and (
+                    not thought_nudged
+                    if thought_only
+                    else is_short_intent_without_action(visible_answer)
+                )
+                and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
                 reprompts += 1
-                last_reprompt_text = visible_answer
+                thought_nudged = thought_nudged or thought_only
+                last_reprompt_text = intent_text
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted:
                     # A hosted tool ran with no local call after it; this path skips the replay the reprompt relies on.

@@ -2793,6 +2793,7 @@ export const it = {
       avatarShape: "Forma dell'avatar",
       avatarShapeCircle: "Circolare",
       avatarShapeRounded: "Arrotondata",
+      avatarShapeNone: "Nessuna",
       greetingSloth: "Saluto",
       greetingSlothDescription: "Mostra il saluto nelle nuove chat.",
       greetingDefault: "Predefinito",
@@ -3579,6 +3580,14 @@ export const it = {
         description:
           "Gli argomenti che seguono i flag di Unsloth vengono inoltrati all'agente, così i comandi nativi come resume continuano a funzionare:",
       },
+      claudeDesktop: {
+        description:
+          "Usa il modello caricato nell'app Claude Desktop. La connessione riavvia Claude.",
+        disconnect: "Disconnetti",
+        quitBody:
+          "Deve chiudersi per cambiare. Tutto ciò che non hai inviato andrà perso.",
+        quitTitle: "Claude Desktop è aperto",
+      },
       dryRun: {
         title: "Anteprima senza avviare",
         description:
@@ -3617,6 +3626,17 @@ export const it = {
       title: "Chat",
       description:
         "Personalizza il comportamento della chat su questo dispositivo.",
+      modelPickerSize: {
+        title: "Selettore di modelli",
+        reset: "Reimposta",
+        auto: "Automatico",
+        width: "Larghezza",
+        widthDescription: "Quanto si apre largo il selettore di modelli. Automatico segue la finestra.",
+        height: "Altezza",
+        heightDescription: "Quanto si aprono alti l'elenco dei modelli e le impostazioni di esecuzione. Automatico segue la finestra.",
+        scale: "Dimensione degli elementi",
+        scaleDescription: "Testo, icone e spaziature nel selettore di modelli.",
+      },
       modelSelection: {
         title: "Impostazioni di selezione del modello",
         expandQuantizations: "Espandi le quantizzazioni",
@@ -3735,6 +3755,9 @@ export const it = {
         "I turni più vecchi passano in un archivio consultabile quando una chat riempie il contesto.",
       autoCompactKeywords:
         "compattazione automatica contesto finestra troncare scorrevole checkpoint margine archivio recupero ricerca compaction rolling headroom archive retrieval rag",
+      autoCompactAt: "Compattazione automatica a",
+      autoCompactAtDescription:
+        "Per i modelli e le chat senza impostazione propria. Un valore più basso mantiene le chat più leggere.",
       keepRunningWhenTabClosed: "Continua dopo la chiusura della scheda",
       keepRunningWhenTabClosedDescription:
         "Risposte, ricerca web e Deep Research continuano sul server dopo la chiusura della scheda. Disattiva per fermarle invece.",
@@ -4565,6 +4588,19 @@ export const it = {
     availableBeforeCompaction: "Disponibile prima della compattazione",
     deferredMcp: "Strumenti MCP differiti",
     connectors: "Connessioni MCP",
+    autoCompact: {
+      title: "Compattazione automatica a",
+      auto: "Auto",
+      inherited: "Predefinito · {value}",
+      help: "Un valore più basso mantiene le chat più leggere. I messaggi più vecchi vengono compattati prima.",
+      untilCompact: "{tokens} alla compattazione automatica",
+      compactsNext: "Compattazione al prossimo messaggio",
+      compact: "Compatta",
+      wouldCompactNow: "Compatterebbe subito",
+      appliesTo: "Si applica a",
+      thisChat: "Solo questa chat",
+      useForNewChats: "Sempre per questo modello",
+    },
     memoryTitle: "Memoria in questa chat",
     memoryLabel: "Usa la memoria",
     memoryThreadDisabled: "La memoria è disattivata.",
