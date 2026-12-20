@@ -367,6 +367,18 @@ def test_the_final_pass_continues_a_reasoning_only_stop(monkeypatch):
     assert "Here is the answer." in "".join(_texts(events, "content"))
 
 
+def test_prompt_refusal_on_retry_is_not_a_reasoning_cut(monkeypatch):
+    import pytest
+    from core.inference.stream_errors import LlamaStreamError
+
+    error = (
+        'data: {"error":{"code":"context_length_exceeded","message":"context window exceeded"}}\n'
+    )
+    backend = _make_backend(monkeypatch, _truncated_thought_then([error]), [])
+    with pytest.raises(LlamaStreamError):
+        _run_no_tools(backend)
+
+
 def test_the_final_pass_says_so_when_thinking_never_converges(monkeypatch):
     """Giving up silently is the original defect. The user needs something to act on."""
 
@@ -374,7 +386,7 @@ def test_the_final_pass_says_so_when_thinking_never_converges(monkeypatch):
     backend = _make_backend(
         monkeypatch,
         [
-            [_sse({"reasoning_content": _LONG_THOUGHT}), _finish("length"), _done()]
+            [_sse({"reasoning_content": "Check the roster."}), _finish("length"), _done()]
             for _ in range(_MAX_LENGTH_CONTINUATIONS + 2)
         ],
         payloads,

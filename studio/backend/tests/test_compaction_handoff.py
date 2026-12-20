@@ -7,11 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from core.inference.prompt_usage import PromptUsage
-from core.inference.warm_handoff import handoff
-
 
 def test_followup_fit_uses_provider_usage(monkeypatch):
+    from core.inference.prompt_usage import PromptUsage
+
     monkeypatch.syspath_prepend(str(Path(__file__).parent))
     import test_external_tool_loop_compaction as loop
 
@@ -107,6 +106,8 @@ def test_local_checkpoint_handoff_is_opt_in(monkeypatch, enabled):
 
 
 def test_usage_only_prices_the_previous_wire_prefix():
+    from core.inference.prompt_usage import PromptUsage
+
     class Peer:
         template = "a"
 
@@ -143,6 +144,9 @@ def test_usage_only_prices_the_previous_wire_prefix():
                 "none" if change == "choice" else "auto",
             )
         assert price(prompt) == 999
+    for extra in ({"compaction_input_tokens": 500}, {"total_tokens": 1100, "context_tokens": 400}):
+        anchor.record(prompt, {"prompt_tokens": 1000, **extra})
+        assert price(prompt) == 999
     for value in (0, None, 4097, True, "10", -5):
         anchor.record(prompt, {"prompt_tokens": value})
         assert price(prompt) == 999
@@ -175,6 +179,8 @@ class Backend:
 
 @pytest.mark.parametrize("case", ["ok", "length", "cold", "full", "small", "cancel", "refit"])
 def test_only_complete_warm_handoffs_fit(case):
+    from core.inference.warm_handoff import handoff
+
     backend = Backend()
     cancel = threading.Event()
     fitted = [{"role": "user", "content": "continue"}]

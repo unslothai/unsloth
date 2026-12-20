@@ -13604,10 +13604,11 @@ def _edit_file_create(
     name: str,
     newline: str,
     workdir: "str | None" = None,
+    require_absent: bool = False,
 ) -> str:
     """Creates with O_EXCL, not a lexists check, so two chats cannot drop each other's file; never clobbers, and a zero-byte target stays writable on purpose."""
     payload = (new.replace("\n", newline)).encode("utf-8")
-    if not os.path.lexists(target):
+    if require_absent or not os.path.lexists(target):
         try:
             dir_fd, leaf = _edit_file_parent(target, workdir, create_dirs = True)
         except OSError as exc:
@@ -13872,6 +13873,7 @@ def _edit_file_apply(
             name,
             "\n",
             workdir = None if disable_sandbox else _get_workdir(session_id),
+            require_absent = edit_version is not None,
         )
         if result.startswith("Created "):
             created.append(target)
@@ -16120,7 +16122,7 @@ def execute_tool(
             name,
         )
     if name == "search_conversation":
-        # Thread id alone scopes it: the archive is this chat's evicted turns, with or without rag_scope.
+        room = contextvars.copy_context()
         return _fit_result_to_room(
             _search_knowledge_base_with_budget(
                 arguments,
@@ -16129,6 +16131,7 @@ def execute_tool(
                     "branch_messages": conversation_branch,
                     "budget_tokens": conversation_budget_tokens,
                     "token_counter": conversation_token_counter,
+                    "page_fits": lambda text: room.run(_fit_result_to_room, text, name) == text,
                 },
                 effective_timeout,
                 cancel_event,
@@ -16499,8 +16502,10 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     thread_id = scope.get("thread_id")
     arguments = arguments or {}
     query = arguments.get("query")
-    transcript = arguments.get("exact") is True or any(
-        key in arguments for key in ("role", "turn", "end_turn", "context", "cursor")
+    transcript = (
+        query == ""
+        or arguments.get("exact") is True
+        or any(key in arguments for key in ("role", "turn", "end_turn", "context", "cursor"))
     )
     if not isinstance(query, str) or (not transcript and not query.strip()):
         return "Error: query is empty."
@@ -16527,13 +16532,17 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     # Also against the room left: the fixed cap bounds the ask, not what fits.
     budget = scope.get("budget_tokens")
     if transcript:
+        page_fits = scope.get("page_fits")
         return conversation_archive.transcript_page(
             str(thread_id),
             scope.get("branch_messages"),
             arguments,
             top_k = top_k,
-            fits = lambda text: budget is None
-            or _conversation_search_cost(text, scope.get("token_counter")) <= int(budget),
+            fits = lambda text: (not page_fits or page_fits(text))
+            and (
+                budget is None
+                or _conversation_search_cost(text, scope.get("token_counter")) <= int(budget)
+            ),
         )
     if budget is not None:
         default_k = 1

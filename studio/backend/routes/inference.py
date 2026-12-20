@@ -50620,6 +50620,7 @@ def _count_chat_context_tokens(
                     (tool.get("function") or {}).get("name") == "search_conversation"
                     for tool in tools or []
                 ),
+                retain_tool_receipts = bool(tools),
                 replay_only = True,
                 **_compaction_fit_kwargs(policy, ratio),
             )

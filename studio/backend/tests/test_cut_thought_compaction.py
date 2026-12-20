@@ -199,14 +199,26 @@ def test_a_tool_turn_the_window_cut_is_held_for_the_threads_next_request(monkeyp
     assert [e["finish_reason"] for e in events if e.get("type") == "metadata"] == ["length"]
 
 
-def test_archivable_tool_chat_defers_to_reset_immediately(monkeypatch, persisted):
+@pytest.mark.parametrize(
+    "policy,degraded", [("checkpoint", False), ("rolling", False), ("checkpoint", True)]
+)
+def test_archivable_tool_chat_defers_to_reset_immediately(monkeypatch, persisted, policy, degraded):
     payloads = []
     backend = _with_server_helpers(
-        _make_backend(monkeypatch, [_thought_cut(3996)], payloads), monkeypatch
+        _make_backend(
+            monkeypatch,
+            [_thought_cut(3996), [_sse({"content": "Resumed."}), _finish("stop"), _done()]],
+            payloads,
+        ),
+        monkeypatch,
     )
     monkeypatch.setattr("core.inference.llama_cpp._can_reset_epoch", lambda *a, **kw: True)
+    monkeypatch.setattr("core.inference.llama_cpp._archive_is_degraded", lambda: degraded)
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *a, **kw: 100)
-    events = _with_tools(backend, context_overflow = "truncate_oldest")
+    events = _with_tools(backend, context_overflow = "truncate_oldest", context_policy = policy)
+    if degraded or policy == "rolling":
+        assert len(payloads) == 2 and "Resumed." in _content(events)
+        return
     assert len(payloads) == 1
     assert events[-1]["finish_reason"] == "length"
     assert cut_thought.take(THREAD).close_marker == _TEMPLATE_CLOSE

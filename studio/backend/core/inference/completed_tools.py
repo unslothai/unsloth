@@ -5,12 +5,13 @@ from core.inference.context_window import compact_completed_tool_arguments
 
 
 def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
-    if tokens >= limit:
+    if limit - tokens < 32:
         return fitted, tokens
     kinds = ("edit_file", "web_search", "search_conversation", "terminal", "python")
     latest = {}
     user = None
-    for i, message in enumerate(messages[:-1]):
+    for i in range(len(messages) - 1):
+        message = messages[i]
         if message.get("role") == "user":
             user = i
         calls = message.get("tool_calls")
@@ -39,10 +40,19 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
     if insert is None:
         return fitted, tokens
     # Never move a receipt ahead of a retained question that originally preceded it.
-    edge = next((i for i, m in enumerate(messages) if m == fitted[insert]), 0)
+    edge = next((i for i, m in enumerate(messages) if m is fitted[insert]), None)
+    if edge is None:
+        # The checkpoint can restate several identical user turns as copies.
+        remaining = fitted.count(fitted[insert])
+        edge = 0
+        for i in reversed(range(len(messages))):
+            if messages[i] == fitted[insert]:
+                remaining -= 1
+                if not remaining:
+                    edge = i
+                    break
     ceiling = min(limit, tokens + 256)
-    rows = {}
-    best = fitted
+    groups = []
     for kind in kinds:
         if kind not in latest:
             continue
@@ -66,18 +76,23 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
             spill = body.rfind(".unsloth_tool_output/")
             tail = body[spill : spill + 160] if 192 <= spill < len(body) - 160 else body[-160:]
             body = body[:192] + "\n[excerpt omitted]\n" + tail
-        proposed = {
-            **rows,
-            u: dict(question),
-            i: {"role": "assistant", "content": "", "tool_calls": pair[0]["tool_calls"]},
-            i + 1: {**reply, "content": body},
-        }
+        groups.append(
+            {
+                u: {"role": "user", "content": question["content"]},
+                i: {"role": "assistant", "content": "", "tool_calls": pair[0]["tool_calls"]},
+                i + 1: {"role": "tool", "name": kind, "tool_call_id": cid, "content": body},
+            }
+        )
+        seen.add(cid)
+        if len(groups) == 3:
+            break
+    pairs = [groups[0] | other for other in groups[1:]]
+    for proposed in pairs + groups[:2]:
         trial = fitted[:insert] + [proposed[k] for k in sorted(proposed)] + fitted[insert:]
         try:
             cost = count_tokens(trial)
         except (RuntimeError, ValueError):
             continue
         if 0 < cost <= ceiling:
-            seen.add(cid)
-            rows, best, tokens = proposed, trial, cost
-    return best, tokens
+            return trial, cost
+    return fitted, tokens

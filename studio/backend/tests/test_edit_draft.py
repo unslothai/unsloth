@@ -43,7 +43,10 @@ def _run(
     monkeypatch.setattr(
         backend,
         "count_chat_tokens",
-        lambda messages, system = None, tools = None, **_: len(json.dumps([messages, tools])) // 4,
+        kwargs.pop(
+            "counter",
+            lambda messages, system = None, tools = None, **_: len(json.dumps([messages, tools])) // 4,
+        ),
     )
     return backend.generate_chat_completion_with_tools(
         messages = [dict(role = "user", content = "Write the numbered rows in demo.txt.")],
@@ -55,6 +58,47 @@ def _run(
 
 
 _ANSWER = [_sse(dict(content = "Finished.")), _finish("stop"), _done()]
+
+
+def test_retry_keeps_cursor_after_an_earlier_tool(monkeypatch, tmp_path):
+    streams = [
+        _stream(
+            "edit_file",
+            json.dumps(dict(path = "first.txt", edits = [dict(old_string = "", new_string = "first")])),
+            "tool_calls",
+        ),
+        _stream("edit_file", _cut("saved\npar"), "length"),
+        _ANSWER,
+    ]
+    payloads = []
+
+    def count(messages, *args, **kwargs):
+        return (
+            900
+            + 300 * any(m.get("role") == "tool" for m in messages)
+            + 400 * any("replacement line" in (m.get("content") or "") for m in messages)
+        )
+
+    list(_run(monkeypatch, tmp_path, streams, payloads, window = 2048, counter = count))
+    assert "replacement line 2" in str(payloads[2]["messages"])
+
+
+def test_resumed_create_requires_absent_target(monkeypatch, tmp_path):
+    create = tools._edit_file_create
+    path = tmp_path / "demo.txt"
+
+    def race(*args, **kwargs):
+        path.touch()
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(tools, "_edit_file_create", race)
+    streams = [
+        _stream("edit_file", _cut("saved\npar"), "length"),
+        _stream("submit_lines", '{"lines":["last"]}', "tool_calls"),
+        _ANSWER,
+    ]
+    list(_run(monkeypatch, tmp_path, streams, []))
+    assert path.read_bytes() == b""
 
 
 def test_interrupted_batch_is_only_a_reminder(monkeypatch, tmp_path):

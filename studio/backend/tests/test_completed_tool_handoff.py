@@ -8,7 +8,6 @@ import pytest
 
 from .test_no_progress_tool_results import _call, _done, _make_backend, _sse, _WEB_SEARCH_TOOL
 from core.inference import checkpoint, tools
-from core.inference.completed_tools import with_tool_receipts
 
 
 @pytest.mark.parametrize("mode", ["checkpoint", "rolling_fallback", "threadless", "page"])
@@ -97,12 +96,15 @@ def _pair(name, cid, result):
 
 
 def test_older_receipts_stay_paired_bounded_and_idempotent():
+    from core.inference import llama_cpp
+    from core.inference.completed_tools import with_tool_receipts
+
     history = [
         {"role": "user", "content": "Correct the credits."},
         *_pair("edit_file", "e1", "Changed song.md. R17."),
         *_pair("terminal", "t1", "FAIL: one artist missing"),
         {"role": "assistant", "content": "note " * 4000},
-        {"role": "user", "content": "Check again."},
+        {"role": "user", "content": "Correct the credits."},
         {"role": "assistant", "content": "Checking."},
         {"role": "user", "content": "Which edit?"},
     ]
@@ -130,6 +132,19 @@ def test_older_receipts_stay_paired_bounded_and_idempotent():
     assert fitted == with_tool_receipts(history, fitted, count(fitted), 3072, count)[0]
     assert history == original
     assert fitted[-1] == history[-1]
+    for replay in (False, True):
+        resumed, _ = llama_cpp._fit_context(
+            history,
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = count,
+            can_reset = False,
+            sticky_dropped = 4,
+            context_policy = "checkpoint",
+            retain_tool_receipts = True,
+            replay_only = replay,
+        )
+        assert [m["tool_call_id"] for m in resumed if m["role"] == "tool"] == ["e1", "t1"]
     history.extend(
         [
             {"role": "assistant", "content": "audit " * 3000},

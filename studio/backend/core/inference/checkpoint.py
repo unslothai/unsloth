@@ -870,6 +870,11 @@ def fit_checkpoint_context(
                 projected, block, current_tokens, turns, retained = bare
 
     if replay_only:
+        if retain_tool_receipts and dropped and not sticky_manual:
+            from core.inference.completed_tools import with_tool_receipts
+            projected, current_tokens = with_tool_receipts(
+                messages, projected, current_tokens, prompt_target, count_tokens
+            )
         return projected, {
             "dropped_messages": dropped,
             "prompt_tokens_before": initial_tokens,

@@ -366,6 +366,7 @@ def _fit_context(messages, **kwargs):
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
+                retain_tool_receipts = retain_tool_receipts,
                 replay_only = True,
                 **kwargs,
             )
@@ -388,6 +389,7 @@ def _fit_context(messages, **kwargs):
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
+                retain_tool_receipts = retain_tool_receipts,
                 **kwargs,
             )
             if truncation is not None and truncation.get("fits"):
@@ -59131,10 +59133,11 @@ class LlamaCppBackend:
         # and is refused, losing a needed tool result.
         _live_branch: list[dict] = list(conversation)
         _live_branch_ids: set[int] = {id(message) for message in conversation}
+        _projected = {}
 
         def _extend_live_branch(current: list[dict]) -> list[dict]:
             for message in current:
-                if id(message) not in _live_branch_ids:
+                if id(message) not in _live_branch_ids and id(message) not in _projected:
                     _live_branch_ids.add(id(message))
                     _live_branch.append(message)
             return _live_branch
@@ -59649,6 +59652,7 @@ class LlamaCppBackend:
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES, pending_call_note
 
         _edit_draft = None
+        _retry_pins = ()
         iteration = -1
         # Cap is across the whole conversation, seeded with already promoted images.
         loop_mcp_image_parts: list = list(replayed_image_parts)
@@ -59801,6 +59805,10 @@ class LlamaCppBackend:
             )
             _preflight_context_length = None
             _preflight_succeeded = False
+            _round_anchors = _rolling_anchor_ids
+            if _retry_pins:
+                _round_anchors = _round_anchors.union(map(id, _retry_pins))
+                _retry_pins = ()
             if context_overflow == "truncate_oldest" and self._effective_context_length:
                 _preflight_context_length = self._effective_context_length
                 try:
@@ -59837,7 +59845,7 @@ class LlamaCppBackend:
                             fitted, safe_tools, _reasoning_kw
                         ),
                         estimate_message = self._estimate_countable_message,
-                        anchor_ids = _rolling_anchor_ids,
+                        anchor_ids = _round_anchors,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -59949,10 +59957,15 @@ class LlamaCppBackend:
                             truncation.get("prompt_tokens_after") or 0
                         ) - sum(self._estimate_countable_message(m) for m in conversation)
                     if truncation:
+                        _extend_live_branch(_before_fit)
+                        # Copies inserted by the fitter are not new transcript events.
+                        _projected = {
+                            id(m): m for m in conversation if id(m) not in _live_branch_ids
+                        }
                         _recalled = _archive_and_recall(
                             conversation,
                             _before_fit,
-                            branch_messages = _extend_live_branch(_before_fit),
+                            branch_messages = _live_branch,
                             query_messages = _request_branch,
                             thread_id = thread_id,
                             # Forge a tool exchange only when search_conversation is advertised.
@@ -60158,7 +60171,7 @@ class LlamaCppBackend:
                             should_abort = lambda: bool(cancel_event and cancel_event.is_set()),
                         ),
                         estimate_message = self._estimate_countable_message,
-                        anchor_ids = _rolling_anchor_ids,
+                        anchor_ids = _round_anchors,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -61125,7 +61138,9 @@ class LlamaCppBackend:
                                 and _iteration_can_reset
                                 and record_cut_thought
                                 and thread_id
-                                and not max_tokens
+                                and _loop_budget_left(0) is None
+                                and _request_uses_checkpoint(context_policy)
+                                and not _archive_is_degraded()
                             )
                         ):
                             _length_continuations += 1
@@ -61523,6 +61538,7 @@ class LlamaCppBackend:
                                 ):
                                     retry = None
                             if retry and note in retry and (not task or task in retry):
+                                _retry_pins = (task, note)
                                 _edit_draft = draft
                                 conversation[:] = retry
                                 continue_final_message = False
@@ -63178,6 +63194,7 @@ class LlamaCppBackend:
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
                     checkpoint_source = _request_branch,
+                    retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset_epoch(
                         thread_id,
@@ -63338,6 +63355,7 @@ class LlamaCppBackend:
         # Per-attempt mark: emitted state is cumulative across continuations.
         _attempt_started_at = ""
         while True:
+            _thought_start = len(reasoning_text)
             try:
                 with self._open_chat_stream_with_respawn_retry(
                     stream_payload,
@@ -63426,7 +63444,7 @@ class LlamaCppBackend:
                                 _stream_error = stream_error_from_chunk(chunk_data)
                                 if _stream_error is not None:
                                     if (
-                                        reasoning_text.strip()
+                                        reasoning_text[_thought_start:].strip()
                                         and not has_content_tokens
                                         and not _metadata_finish_reason
                                         and is_generation_limit(chunk_data, _stream_error)
@@ -63627,19 +63645,19 @@ class LlamaCppBackend:
                     elif (
                         _metadata_finish_reason == "length"
                         and not _shown_this_attempt.strip()
-                        and reasoning_text.strip()
+                        and reasoning_text[_thought_start:].strip()
                     ):
-                        # Reasoning-only stop after the loop broke; would render empty otherwise.
+                        progress = _unfinished_thought_progress(reasoning_text[_thought_start:])
                         if (
                             _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
-                            and _last_progress != _unfinished_thought_progress(reasoning_text)
+                            and _last_progress != progress
                         ):
                             from core.inference.chat_template_helpers import (  # noqa: PLC0415
                                 append_assistant_turn as _append_assistant_turn,
                             )
 
                             _final_length_continuations += 1
-                            _last_progress = _unfinished_thought_progress(reasoning_text)
+                            _last_progress = progress
                             # Build the candidate first; commit only if it will run, else payload and usage are double-counted.
                             _candidate_r = list(stream_payload["messages"])
                             _merged_r = (

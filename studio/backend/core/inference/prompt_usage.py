@@ -10,6 +10,9 @@ class PromptUsage:
         self.scope = None
 
     def prepare(self, client, model, tools, choice):
+        if tools and len(tools) > 256:
+            self.prefix = self.scope = None
+            return
         identity = getattr(client, "prompt_template_identity", None)
         peer = (client, getattr(client, "base_url", None))
         scope = (peer, model, identity(model) if identity else None, tools, choice)
@@ -20,14 +23,28 @@ class PromptUsage:
     def record(self, messages, usage):
         self.prefix = None
         count = (usage or {}).get("prompt_tokens")
+        # Billed iterations do not describe the prefix that will be sent again.
+        if usage and (
+            usage.get("compaction_input_tokens")
+            or usage.get("compaction_output_tokens")
+            or ("context_tokens" in usage and usage["context_tokens"] != usage.get("total_tokens"))
+        ):
+            return
         if (
             type(count) is int
             and 0 < count <= self.window
+            and self.scope is not None
             and messages
+            and len(messages) <= 2048
             and all(isinstance(m.get("content") or "", str) for m in messages)
         ):
             # The loop can shorten results in place between requests.
-            self.prefix = copy.deepcopy(messages)
+            self.prefix = [
+                dict(m)
+                if all(type(v) in (str, int, bool, type(None)) for v in m.values())
+                else copy.deepcopy(m)
+                for m in messages
+            ]
             self.tokens = count
 
     def estimate(self, messages, tools, fallback):

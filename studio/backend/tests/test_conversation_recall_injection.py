@@ -249,10 +249,10 @@ def test_recall_reserve_is_zero_when_the_archive_is_disabled(monkeypatch):
 
 
 def test_build_rag_autoinject_still_emits_its_original_shape(monkeypatch):
-    """Guards the extraction that gave recall and document auto-inject a shared builder."""
     from core.rag import tool as rag_tool
+    from storage import rag_db
 
-    # Patched on core.rag.tool: build_rag_autoinject imports it lazily inside the function.
+    monkeypatch.setattr(rag_db, "rag_available", lambda: True)
     monkeypatch.setattr(
         rag_tool,
         "search_for_autoinject",
@@ -911,6 +911,7 @@ def test_literal_search_pages_only_the_supplied_branch(archived):
     ]
     scope = {"thread_id": THREAD, "branch_messages": branch}
     args = {"query": "BUG-1", "exact": True, "role": "tool", "turn": 3, "top_k": 1, "context": 6}
+    assert "BUG-1 old" in tools_mod._search_conversation({"query": ""}, scope)
     page = tools_mod._search_conversation(args, scope)
     assert "[3.2.5000 tool cmd1] …xxxxxxBUG-1 first…" in page
     cursor = page.split("cursor=")[1]
@@ -933,6 +934,18 @@ def test_literal_search_pages_only_the_supplied_branch(archived):
 
 
 def test_transcript_range_paging_fits_including_cursor(archived):
+    page = tools_mod.execute_tool(
+        "search_conversation",
+        {"query": "", "exact": True},
+        thread_id = THREAD,
+        conversation_branch = [{"role": "user", "content": "beta" * 1000}],
+        conversation_budget_tokens = 400,
+        result_budget_tokens = 369,
+        context_tokens = 4096,
+        conversation_token_counter = lambda text: len(text) // 4,
+        timeout = 5,
+    )
+    assert "beta" in page and "cursor=" in page
     branch = [{"role": "user", "content": text} for text in ("skip", "あ" * 190, "tail", "skip")]
     scope = dict(thread_id = THREAD, branch_messages = branch, token_counter = len, budget_tokens = 85)
     args = {"query": "", "turn": 2, "end_turn": 3}
