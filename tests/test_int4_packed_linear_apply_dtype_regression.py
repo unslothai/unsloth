@@ -21,11 +21,11 @@ def test_int4_packed_linear_device_move_preserves_fp16_and_fp32_dtype():
     mod = _load_int4_mod()
     for init_dtype in (torch.float16, torch.float32):
         layer = mod.make_int4_packed_linear(
-            nn.Linear(32, 16, bias=False),
-            SimpleNamespace(weights=SimpleNamespace(num_bits=4, group_size=32)),
+            nn.Linear(32, 16, bias = False),
+            SimpleNamespace(weights = SimpleNamespace(num_bits = 4, group_size = 32)),
             {"weight_packed": ((16, 4), torch.int32), "weight_scale": ((16, 1), init_dtype)},
-            dtype=init_dtype,
-            device="cpu",
+            dtype = init_dtype,
+            device = "cpu",
         )
         assert layer._int4_dtype == init_dtype
         layer.to(torch.device("cpu"))
