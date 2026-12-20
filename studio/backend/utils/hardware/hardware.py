@@ -4648,6 +4648,11 @@ def _windows_amd_adapter_records_or_none(
                             has_dedicated_memory = True
                         except (OSError, TypeError, ValueError):
                             pass
+                    try:
+                        shared_memory, _ = winreg.QueryValueEx(adapter_key, "SharedSystemMemory")
+                        shared_memory = int(shared_memory)
+                    except (OSError, TypeError, ValueError):
+                        shared_memory = None
                 name = str(description).strip()
                 if not name:
                     return None
@@ -4657,6 +4662,8 @@ def _windows_amd_adapter_records_or_none(
                     record["gfx"] = gfx
                 if has_dedicated_memory:
                     record["dedicated_memory_bytes"] = dedicated_memory_bytes
+                if shared_memory is not None and shared_memory > 0:
+                    record["shared_memory_bytes"] = shared_memory
                 driver = _parse_windows_driver_version(driver_version)
                 if driver is not None:
                     record["driver_version"] = _format_driver_version(driver)

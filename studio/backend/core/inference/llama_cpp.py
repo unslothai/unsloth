@@ -14400,6 +14400,35 @@ def _report_live_llama_timings(callback, chunk) -> None:
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
+# Windows HIP on an AMD APU: WDDM refuses the first submission (PAL result -5, then a sticky
+# hipErrorLaunchFailure) once the adapter's Shared Usage would pass about two thirds of the DirectX
+# SharedSystemMemory, while hipMalloc still succeeds and free reads as total. Measured on a gfx1151
+# Strix Halo (Windows 11, 512 MiB BIOS carve-out, SharedSystemMemory 104159 MiB): every launch peaking
+# at <= 67819 MiB Shared Usage ran, every one reaching 69262 MiB failed, whichever process held it.
+# Vulkan is not affected. UNSLOTH_WINDOWS_HIP_SHARED_CAP: "off" disables, a share in (0, 1] replaces 0.64.
+_WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
+_WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
+
+
+def _windows_hip_shared_cap_share(env: Optional[Mapping[str, str]] = None) -> Optional[float]:
+    """Share of SharedSystemMemory a Windows HIP APU may keep resident; None when switched off."""
+    raw = (
+        ((os.environ if env is None else env).get(_WINDOWS_HIP_SHARED_CAP_ENV) or "")
+        .strip()
+        .lower()
+    )
+    if raw in {"0", "off", "false", "no", "disabled"}:
+        return None
+    if raw:
+        try:
+            share = float(raw)
+        except ValueError:
+            share = 0.0
+        if 0.0 < share <= 1.0:
+            return share
+    return _WINDOWS_HIP_SHARED_CAP_SHARE
+
+
 _HOST_RAM_HEADROOM_MIB = 2048
 # The host keeps the larger of a GB floor or a RAM share, else the desktop becomes unusable.
 _CARVEOUT_ADVICE_MIN_HOST_GB = 8
@@ -20966,6 +20995,53 @@ class LlamaCppBackend:
         LlamaCppBackend._WINDOWS_APU_CARVE_OUT_FREE = (time.monotonic(), generation, answer)
         return answer
 
+    # (monotonic time, residency generation, MiB): same ~4 s counter read as the carve-out.
+    _WINDOWS_HIP_SHARED_CAP_FREE: Optional[tuple[float, int, Optional[int]]] = None
+
+    @staticmethod
+    def _windows_hip_apu_shared_cap_free_mib() -> Optional[int]:
+        """MiB a HIP launch on the only AMD APU on Windows can still make resident: registry dedicated
+        plus share x SharedSystemMemory, less the adapter's dedicated + shared usage (every process
+        counts). None off Windows, when switched off, or when a reading is missing or ambiguous."""
+        if sys.platform != "win32":
+            return None
+        share = _windows_hip_shared_cap_share()
+        if share is None:
+            return None
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        now = time.monotonic()
+        generation = gpu_memory_events.generation()
+        cached = LlamaCppBackend._WINDOWS_HIP_SHARED_CAP_FREE
+        if (
+            gpu_query.enabled()
+            and not gpu_query.fresh_reads_active()
+            and cached is not None
+            and cached[1] == generation
+            and now - cached[0] < _WINDOWS_APU_CARVE_OUT_TTL_S
+        ):
+            return cached[2]
+        answer = None
+        try:
+            from utils.hardware.hardware import _windows_amd_adapter_records_by_luid
+            records = _windows_amd_adapter_records_by_luid(distinguish_failure = True)
+            # One AMD adapter only: two would need a LUID join to say whose pool this is.
+            if records and len(records) == 1:
+                record = next(iter(records.values()))
+                shared_bytes = int(record.get("shared_memory_bytes") or 0)
+                if shared_bytes > 0:
+                    used = LlamaCppBackend._windows_apu_gpu_used_bytes()
+                    if used is not None:
+                        ceiling = int(record.get("dedicated_memory_bytes") or 0) + int(
+                            shared_bytes * share
+                        )
+                        answer = max(0, ceiling - int(used)) // (1024 * 1024)
+        except Exception:
+            answer = None
+        LlamaCppBackend._WINDOWS_HIP_SHARED_CAP_FREE = (time.monotonic(), generation, answer)
+        return answer
+
     # PHYSICAL integrated ids, keyed per visibility mask; integratedness cannot change under a fixed mask.
     _INTEGRATED_CUDA_IDS: dict[tuple, set[int]] = {}
 
@@ -23669,6 +23745,15 @@ class LlamaCppBackend:
                             or LlamaCppBackend._linux_apu_carve_out_free_mib()
                         )
                         raw_mib = min(raw_mib, avail + (carve_out_mib or 0))
+                    # WDDM residency ceiling for HIP, below both readings above on a large APU.
+                    shared_cap_mib = LlamaCppBackend._windows_hip_apu_shared_cap_free_mib()
+                    if shared_cap_mib is not None and raw_mib > shared_cap_mib:
+                        logger.info(
+                            f"ROCm device {idx}: Windows keeps at most {shared_cap_mib}MiB more of this "
+                            f"APU's shared memory resident for HIP (free read {raw_mib}MiB); "
+                            f"planning to that. {_WINDOWS_HIP_SHARED_CAP_ENV}=off restores the old reading."
+                        )
+                        raw_mib = shared_cap_mib
                 elif integrated:
                     commit = _windows_integrated_cuda_commit_mib(raw_mib, total_mib)
                     LlamaCppBackend._note_commit_fit_headroom(
