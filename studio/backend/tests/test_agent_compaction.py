@@ -85,10 +85,15 @@ def test_compact_route_is_explicit_bounded_and_references_client_history(monkeyp
     messages = history(2)
     with TestClient(app) as client:
 
-        def compact(rows):
+        def compact(rows, preserve = ()):
             return client.post(
                 "/v1/chat/compact",
-                json = {"messages": rows, "context_length": 32768, "max_tokens": 512},
+                json = {
+                    "messages": rows,
+                    "context_length": 32768,
+                    "max_tokens": 512,
+                    "preserve_indices": preserve,
+                },
             )
 
         result = compact(messages)
@@ -104,6 +109,31 @@ def test_compact_route_is_explicit_bounded_and_references_client_history(monkeyp
         )
         assert compact(data["messages"]).json()["messages"] == data["messages"]
         assert compact([{"role": "user", "content": "large " * 10000}]).status_code == 422
+        calls = [
+            {"id": key, "type": "function", "function": {"name": "search", "arguments": "{}"}}
+            for key in ("a", "b")
+        ]
+        exchange = [
+            {
+                "role": "assistant",
+                "tool_calls": calls,
+                "reasoning_content": "Check the final announcement.",
+            },
+            {"role": "tool", "tool_call_id": "a", "content": "Preliminary winner North Street."},
+            {
+                "role": "tool",
+                "tool_call_id": "b",
+                "content": "Best Duo correction: Mira and Sol. Source ID 9.",
+            },
+        ]
+        rows = messages[:2] + exchange + messages[2:]
+        pinned = compact(rows, [4]).json()
+        first = pinned["source_indices"].index(2)
+        assert pinned["messages"][first : first + 3] == exchange
+        assert "Mira and Sol" not in pinned["messages"][0]["content"]
+        assert compact(rows, [-1]).status_code == 422
+        rows[4]["content"] *= 2000
+        assert compact(rows, [4]).status_code == 422
 
 
 def test_shortened_tool_result_keeps_error_in_tool_role_and_points_to_original():

@@ -1026,13 +1026,21 @@ def fit_checkpoint_context(
     }
 
 
-def compact_client_history(messages: list[dict], window: int, max_tokens: int) -> dict:
+def compact_client_history(
+    messages: list[dict],
+    window: int,
+    max_tokens: int,
+    preserve_indices = (),
+) -> dict:
     """Stateless projection. Client keeps the complete source branch, including shortened tool results."""
     if any(_has_non_text_part(message) for message in messages):
         raise ValueError("Only text and tool messages can be estimated for client compaction.")
     target = window - max_tokens
     # Track source positions through recap copies, even for byte-identical messages.
     indexed = [dict(row, _source_index = i) for i, row in enumerate(messages)]
+    if any(i < 0 or i >= len(indexed) for i in preserve_indices):
+        raise ValueError("preserve_indices must reference messages in this request.")
+    required = {id(indexed[i]) for i in preserve_indices}
 
     def count(rows):
         return estimate_messages_tokens_conservative(
@@ -1044,6 +1052,7 @@ def compact_client_history(messages: list[dict], window: int, max_tokens: int) -
         context_length = context_length_for_prompt_budget(target, max_tokens),
         max_tokens = max_tokens,
         count_tokens = count,
+        protected_message_ids = required,
         estimate_message = lambda row: count([row]),
         can_reset = True,
         searchable = False,
@@ -1053,6 +1062,9 @@ def compact_client_history(messages: list[dict], window: int, max_tokens: int) -
     if after > target or (report and not report["fits"]):
         raise ValueError("The retained messages exceed the prompt budget.")
     indices = [row.pop("_source_index", None) for row in fitted]
+    retained = dict(zip(indices, fitted))
+    if any(retained.get(i) != messages[i] for i in preserve_indices):
+        raise ValueError("The selected messages cannot be retained exactly within the budget.")
     return {
         "messages": fitted,
         "context_length": window,

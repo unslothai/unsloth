@@ -37591,6 +37591,7 @@ class CompactChatRequest(BaseModel):
     messages: list[ChatMessage]
     context_length: int
     max_tokens: int
+    preserve_indices: list[int] = []
 
 
 @router.post("/chat/compact")
@@ -37603,7 +37604,9 @@ def compact_chat(payload: CompactChatRequest, current_subject: str = Depends(get
         raise HTTPException(422, "Supply messages and a positive reply budget below the window.")
     messages = [message.model_dump(exclude_unset = True) for message in payload.messages]
     try:
-        return compact_client_history(messages, window, payload.max_tokens)
+        return compact_client_history(
+            messages, window, payload.max_tokens, payload.preserve_indices
+        )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
