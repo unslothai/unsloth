@@ -313,3 +313,31 @@ def test_desktop_gate_and_installers_agree_on_the_pin_marker():
     assert 'rm -f "$_UNSLOTH_VERSION_PIN_MARKER"\n    _relax_unsloth_floors_to_index' in sh
     assert ps1.count('(Join-Path $VenvDir "unsloth_version_pin.json")') == 2
     assert "@{ version = $PinVersion } | ConvertTo-Json -Compress" in ps1
+
+
+@needs_sh
+@pytest.mark.parametrize("pin, expected", [("2026.12.8", "unsloth==2026.12.8"), ("", "unsloth")])
+def test_apple_silicon_overrides_come_from_the_pinned_release(tmp_path, pin, expected):
+    """The bootstrap copies the installed wheel's overrides into UV_OVERRIDE before the pin runs;
+    taken from the newest release they would impose its dependency pins on the older one."""
+    source = INSTALL_SH.read_text(encoding = "utf-8")
+    match = re.search(r"(?ms)^_bootstrap_packaged_mlx_override\(\) \{.*?^\}", source)
+    assert match is not None
+    args_file = tmp_path / "args.txt"
+    script = tmp_path / "bootstrap.sh"
+    script.write_text(
+        "set -e\n"
+        + match.group(0)
+        + "\nOS=macos\n_ARCH=arm64\nSKIP_TORCH=false\nPACKAGE_NAME=unsloth\n"
+        + f"_PIN_VERSION={shlex.quote(pin)}\n_VENV_PY={shlex.quote(Path(sys.executable).as_posix())}\n"
+        + "unset UV_OVERRIDE _OVERRIDES_FILE\nC_WARN=\n"
+        + "substep() { :; }\n"
+        + f'run_install_cmd_retry() {{ shift; printf "%s\\n" "$@" > {shlex.quote(args_file.as_posix())}; }}\n'
+        + "_bootstrap_packaged_mlx_override\n",
+        encoding = "utf-8",
+    )
+    result = subprocess.run(["sh", str(script)], capture_output = True, text = True, timeout = 60)
+
+    assert result.returncode == 0, result.stderr
+    args = args_file.read_text(encoding = "utf-8").split()
+    assert args[args.index("--") + 1 :] == [expected]

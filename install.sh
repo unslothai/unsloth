@@ -7899,9 +7899,12 @@ _bootstrap_packaged_mlx_override() {
     [ -n "${UV_OVERRIDE:-}" ] && return 0
 
     substep "preparing Apple Silicon model support..."
+    # --version: the overrides must be the pinned release's, not the newest one's (#24367).
+    _bmo_pkg="$PACKAGE_NAME"
+    [ -n "${_PIN_VERSION:-}" ] && _bmo_pkg="unsloth==$_PIN_VERSION"
     run_install_cmd_retry "prepare Apple Silicon dependencies" \
         uv pip install --python "$_VENV_PY" --no-deps \
-        --upgrade-package "$PACKAGE_NAME" -- "$PACKAGE_NAME"
+        --upgrade-package "$PACKAGE_NAME" -- "$_bmo_pkg"
 
     _PACKAGED_MLX_OVERRIDES=$("$_VENV_PY" -I -c "
 import importlib.resources
