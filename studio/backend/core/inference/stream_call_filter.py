@@ -3,17 +3,9 @@
 
 """Name-gated ``call:`` checks for the incremental stream strips.
 
-On by default; ``UNSLOTH_STUDIO_STREAM_CALL_NAME=0`` restores the previous checks. It is also off when any
-kill switch whose narrowing it reuses is off (``UNSLOTH_STUDIO_STREAM_SCAN_FAST``, ``..._XML_PREFIX``,
-``..._NONCALL_MARKERS``, ``..._FUNCTION_CLOSE``).
-
-1. ``_StreamingDisplayStrip._has_sentinel_fast`` only marks a turn on ``call: NAME {`` when ``NAME`` is
-   promotable or blocked-execution under ``enabled_tool_names``. ``_strip_gemma_wrapperless_calls`` keeps any
-   other name as prose, so a Rust or TS ``call: Foo {`` no longer forces a full strip on every later token.
-   A match still ending at the buffer end stays pending, so a name split across tokens is still seen.
-2. ``_StreamTagMentions._clean`` applies the same narrow non-call filters the sentinel scans already use
-   (``<function`` + word, ``</functions>``, ``<thinking>``, ``<｜end``, unpromotable ``[ARGS]`` and ``call:``),
-   so ordinary prose after a backticked tag mention no longer exhausts the 16-miss budget.
+``_strip_gemma_wrapperless_calls`` keeps an unpromotable, unblocked ``call: NAME {`` as prose, so such a
+struct literal (or ordinary prose after a backticked tag mention) must not force a full strip per token.
+``UNSLOTH_STUDIO_STREAM_CALL_NAME=0``, or any kill switch whose narrowing this reuses, restores the old checks.
 """
 
 from __future__ import annotations
@@ -80,21 +72,28 @@ def _name_can_affect_gemma_strip(name: str, enabled_tool_names) -> bool:
     )
 
 
-def display_gemma_call_hit(text: str, gemma_from: int, enabled_tool_names) -> tuple[bool, int]:
-    """Return ``(matched_real_or_blocked_call, next_gemma_from)`` for ``_StreamingDisplayStrip``."""
-    pos = gemma_from
-    m = _GEMMA_NAMED_CALL_RE.search(text, pos)
+def _scan_calls(pattern, text: str, pos: int, enabled_tool_names) -> tuple[bool, int, int]:
+    """``(hit, pending_start or -1, pos)``; a match ending at the buffer end may still grow a name."""
+    m = pattern.search(text, pos)
     while m is not None:
         if m.end() == len(text):
-            return False, m.start()
+            return False, m.start(), pos
         name = m.group(1)
         if name and _name_can_affect_gemma_strip(name, enabled_tool_names):
-            return True, pos
+            return True, -1, pos
         _log_engaged_once()
         pos = m.end()
-        m = _GEMMA_NAMED_CALL_RE.search(text, pos)
+        m = pattern.search(text, pos)
     tail = _GEMMA_TAIL_RE.search(text, max(pos, len(text.rstrip()) - 4))
-    return False, (tail.start() if tail is not None else len(text))
+    return False, (tail.start() if tail is not None else -1), pos
+
+
+def display_gemma_call_hit(text: str, gemma_from: int, enabled_tool_names) -> tuple[bool, int]:
+    """Return ``(matched_real_or_blocked_call, next_gemma_from)`` for ``_StreamingDisplayStrip``."""
+    hit, pending, pos = _scan_calls(_GEMMA_NAMED_CALL_RE, text, gemma_from, enabled_tool_names)
+    if hit:
+        return True, pos
+    return False, (pending if pending >= 0 else len(text))
 
 
 def mention_clean_fast(
@@ -117,25 +116,9 @@ def mention_clean_fast(
     if _MENTION_WORD_ARGS_RE.search(text, start) is not None:
         return False, -1
 
-    pos = start
-    pending_call = -1
-    m = _MENTION_CALL_RE.search(text, pos)
-    while m is not None:
-        if m.end() == len(text):
-            pending_call = m.start()
-            break
-        name = m.group(1)
-        if name and _name_can_affect_gemma_strip(name, enabled_tool_names):
-            return False, -1
-        _log_engaged_once()
-        pos = m.end()
-        m = _MENTION_CALL_RE.search(text, pos)
-
-    if pending_call < 0:
-        tail = _GEMMA_TAIL_RE.search(text, max(pos, len(text.rstrip()) - 4))
-        if tail is not None:
-            pending_call = tail.start()
-
+    hit, pending_call, _ = _scan_calls(_MENTION_CALL_RE, text, start, enabled_tool_names)
+    if hit:
+        return False, -1
     next_resume = max(start, len(text) - overlap)
     if pending_call >= 0:
         next_resume = min(next_resume, pending_call)

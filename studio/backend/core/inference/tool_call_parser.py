@@ -1723,7 +1723,7 @@ class _StreamTagMentions:
 
     def _clean(self, text: str, start: int) -> bool:
         if _stream_call_filter.STREAM_CALL_NAME:
-            ok, next_resume = _stream_call_filter.mention_clean_fast(
+            ok, resume = _stream_call_filter.mention_clean_fast(
                 text,
                 start,
                 self.names,
@@ -1732,21 +1732,17 @@ class _StreamTagMentions:
             )
             if not ok:
                 return False
-            self.resume = next_resume
-            self.hits += 1
-            if self.hits == 1:
-                import logging
-                logging.getLogger(__name__).debug("Studio stream tag mentions: incremental hits=1")
-            return True
-        if any(text.find(s, start) >= 0 for s in _MENTION_TRIGGERS):
-            return False
-        # A Gemma colon can follow arbitrarily much whitespace. Keep a pending word in range.
-        call = _MENTION_CALL.search(text, start)
-        if call is not None and call.end() < len(text):
-            return False
-        self.resume = max(start, len(text) - _PLAIN_ARGS_OVERLAP)
-        if call is not None:
-            self.resume = min(self.resume, call.start())
+        else:
+            if any(text.find(s, start) >= 0 for s in _MENTION_TRIGGERS):
+                return False
+            # A Gemma colon can follow arbitrarily much whitespace. Keep a pending word in range.
+            call = _MENTION_CALL.search(text, start)
+            if call is not None and call.end() < len(text):
+                return False
+            resume = max(start, len(text) - _PLAIN_ARGS_OVERLAP)
+            if call is not None:
+                resume = min(resume, call.start())
+        self.resume = resume
         self.hits += 1
         if self.hits == 1:
             import logging
