@@ -37,6 +37,7 @@ test("composer behavior searches route to Chat, composer layout to Appearance", 
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
     "chatBackground.outline",
+    "settings.chat.modelPickerSize.title",
     "settings.chat.modelSelection.pickerMonochromeIcons",
   ];
   for (const desktop of [false, true]) {

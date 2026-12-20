@@ -7508,6 +7508,13 @@ from core.inference.tool_call_parser import (
     _stream_plain_args_until,
 )
 
+# Only the exact </function> edits display text, so </functions> or </function_results> in a long answer
+# no longer marks the turn for a full strip per token. UNSLOTH_STUDIO_STREAM_FUNCTION_CLOSE=0 restores it.
+_STREAM_FUNCTION_CLOSE = (
+    _STREAM_XML_PREFIX
+    and os.environ.get("UNSLOTH_STUDIO_STREAM_FUNCTION_CLOSE", "1").strip() != "0"
+)
+
 _TOOL_XML_RE = _re.compile(
     # Closed <function=...> arm first so a literal </function> in a value does not leak.
     # DeepSeek/Kimi arms use a call-shaped lookahead so prose mentions survive.
@@ -7957,6 +7964,11 @@ class _StreamingDisplayStrip:
                     return True
             elif sentinel == "</tool_call" and _STREAM_XML_PREFIX:
                 if text.find("</tool_call>", start) >= 0:
+                    return True
+            elif sentinel == "</function" and _STREAM_FUNCTION_CLOSE:
+                # Both orphan arms require the exact tag. The overlap covers a split final
+                # '>', so </functions> and </function_results> need no full display strip.
+                if text.find("</function>", start) >= 0:
                     return True
             elif sentinel == "<｜" and _STREAM_NONCALL_MARKERS:
                 if text.find(_DEEPSEEK_TOOL_PREFIX, start) >= 0:

@@ -215,7 +215,11 @@ export function ProfilePersonalizationPanel() {
             aria-label={t("settings.profile.changePicture")}
             className={cn(
               "group relative grid overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              avatarShape === "rounded" ? "rounded-[22%]" : "rounded-full",
+              avatarShape === "rounded"
+                ? "rounded-[22%]"
+                : avatarShape === "none" && shownAvatar
+                  ? "rounded-none"
+                  : "rounded-full",
             )}
           >
             <UserAvatar
@@ -251,14 +255,14 @@ export function ProfilePersonalizationPanel() {
             <PopoverContent
               align="start"
               sideOffset={10}
-              className="w-[calc(320px*var(--ui-space-scale,1))] gap-4 p-4"
+              className="w-[calc(360px*var(--ui-space-scale,1))] gap-4 p-4"
             >
               <div className="flex items-center justify-between gap-3">
-                <span className="text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
+                <span className="whitespace-nowrap text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
                   {t("settings.profile.avatarShape")}
                 </span>
                 <div className="hub-tab-toggle flex h-8 shrink-0 items-center rounded-full">
-                  {(["circle", "rounded"] as const).map((shape) => (
+                  {(["circle", "rounded", "none"] as const).map((shape) => (
                     <button
                       key={shape}
                       type="button"
@@ -276,7 +280,9 @@ export function ProfilePersonalizationPanel() {
                       )}
                       {shape === "circle"
                         ? t("settings.profile.avatarShapeCircle")
-                        : t("settings.profile.avatarShapeRounded")}
+                        : shape === "rounded"
+                          ? t("settings.profile.avatarShapeRounded")
+                          : t("settings.profile.avatarShapeNone")}
                     </button>
                   ))}
                 </div>
