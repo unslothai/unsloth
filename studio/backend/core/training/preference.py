@@ -205,9 +205,16 @@ def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]
     return messages[-1:]
 
 
+def _prompt_cell(example: dict, cols: dict) -> Any:
+    value, context = example[cols["prompt"]], example.get(cols.get("context"))
+    if isinstance(context, str) and context.strip() and isinstance(value, (str, type(None))):
+        return f"{value or ''}\n\n{context}".strip()
+    return value
+
+
 def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
     if cols.get("prompt") is not None:
-        raw = example[cols["prompt"]]
+        raw = _prompt_cell(example, cols)
         prompt_turns = _prompt_messages(raw, None)
         return {
             "prompt": _prompt_messages(raw, system_prompt),
@@ -271,6 +278,11 @@ def build_preference_dataset(
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
     cols = resolve_columns(method, columns, settings)
+    if not settings.get("prompt_column") and str(cols["prompt"]).lower() == "instruction":
+        # Alpaca rows keep the text an instruction refers to in `input`; SFT and GRPO join them too.
+        context = next((c for c in columns if c.lower() == "input"), None)
+        if context is not None and context not in cols.values():
+            cols["context"] = context
     system_prompt = (settings.get("system_prompt") or "").strip() or None
     desc = f"Building {method_label(method)} pairs"
 
@@ -290,7 +302,7 @@ def build_preference_dataset(
 
         def _kto_row(example):
             if cols.get("prompt") is not None:
-                raw = example[cols["prompt"]]
+                raw = _prompt_cell(example, cols)
                 return {
                     "prompt": _prompt_messages(raw, _system(example)),
                     "completion": _completion_after_prompt(

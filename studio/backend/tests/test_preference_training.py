@@ -131,6 +131,31 @@ def test_prompt_chosen_rejected_text_columns_become_chat_pairs():
     assert row["rejected"] == [{"role": "assistant", "content": "5"}]
 
 
+def test_preference_prompt_keeps_the_alpaca_input():
+    build = _pref().build_preference_dataset
+    pairs = _dataset(
+        [
+            {"instruction": "Translate.", "input": "Good day", "chosen": "Salut", "rejected": "No"},
+            {"instruction": "Say hi.", "input": "", "chosen": "Hi", "rejected": "No"},
+            {"instruction": "Say bye.", "input": None, "chosen": "Bye", "rejected": "No"},
+        ]
+    )
+    labelled = _dataset(
+        [{"instruction": "Translate.", "input": "Good day", "output": "Salut", "label": True}]
+    )
+    joined = [{"role": "user", "content": "Translate.\n\nGood day"}]
+    for method in ("dpo", "orpo", "kto"):
+        mapped, cols = build(pairs, method)
+        prompts = list(mapped["prompt"])[:: 2 if method == "kto" else 1]
+        assert prompts[0] == joined
+        assert [p[0]["content"] for p in prompts[1:]] == ["Say hi.", "Say bye."]
+        assert cols["context"] == "input"  # named in the run's "Dataset ready" message
+    assert build(labelled, "kto")[0]["prompt"][0] == joined
+    # A prompt column the user names is used as it is.
+    chosen = build(pairs, "dpo", {"prompt_column": "instruction"})[0]
+    assert chosen["prompt"][0] == [{"role": "user", "content": "Translate."}]
+
+
 def test_preference_uses_the_row_system_message():
     build = _pref().build_preference_dataset
     rows = [
