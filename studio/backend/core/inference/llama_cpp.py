@@ -464,10 +464,20 @@ def _fit_with_instruction_pins(
     if on_compacting is not None:
         kwargs["on_evict"] = _once(on_compacting)
     percent = kwargs.pop("compaction_percent", None)
-    if percent and kwargs.get("context_length"):
-        kwargs["context_length"], kwargs["max_tokens"] = local_fit_limits(
-            kwargs["context_length"], kwargs.get("max_tokens"), percent
-        )
+    if not percent or not kwargs.get("context_length"):
+        return _fit_pinned(messages, anchor_ids, kwargs)
+    limited = dict(kwargs)
+    limited["context_length"], limited["max_tokens"] = local_fit_limits(
+        kwargs["context_length"], kwargs.get("max_tokens"), percent
+    )
+    fitted, truncation = _fit_pinned(messages, anchor_ids, limited)
+    # A trigger below the window must not refuse what the window serves: refit against the window.
+    if truncation and not truncation.get("fits") and not kwargs.get("replay_only"):
+        return _fit_pinned(messages, anchor_ids, kwargs)
+    return fitted, truncation
+
+
+def _fit_pinned(messages, anchor_ids, kwargs):
     anchors = set(anchor_ids or ())
     try:
         from core.inference import instruction_pin

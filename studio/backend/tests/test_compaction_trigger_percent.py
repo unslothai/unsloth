@@ -69,3 +69,28 @@ def test_the_remote_default_compacts_at_three_quarters_not_near_half():
     )
     assert prompt_budget(ri._fit_length_for_trigger(payload), None) == 196_608
     assert prompt_budget(196_608, None) == 147_456
+
+
+def test_a_low_percent_never_refuses_a_turn_the_window_serves():
+    import core.inference.llama_cpp as lc
+
+    def size(message):
+        return len(message["content"])
+
+    history = [
+        {"role": role, "content": "x" * 2_000}
+        for _ in range(5)
+        for role in ("user", "assistant")
+    ]
+    messages = [{"role": "system", "content": "s"}, *history, {"role": "user", "content": "y" * 7_000}]
+    fitted, truncation = lc._fit_with_instruction_pins(
+        messages,
+        context_length = 10_000,
+        max_tokens = 10_000,
+        count_tokens = lambda fit: sum(size(m) for m in fit),
+        estimate_message = size,
+        **lc._compaction_fit_kwargs("rolling", None, 50),
+    )
+    assert truncation["fits"]
+    assert fitted[-1]["content"] == "y" * 7_000
+    assert sum(size(m) for m in fitted) < 10_000
