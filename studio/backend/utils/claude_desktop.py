@@ -261,8 +261,7 @@ def _open_windows_app(settings: dict) -> None:
     command = _windows_app()
     if not command:
         raise OSError("Claude Desktop wasn't found.")
-    # Win32_Process.Create runs outside Tauri's kill-on-close job. Shell activation
-    # of an MSIX app would lose the per-session environment.
+    # Win32_Process escapes Tauri's kill-on-close job; shell activation would drop the session env.
     script = """
         $ErrorActionPreference = 'Stop'
         $command = $env:UNSLOTH_DESKTOP_COMMAND
