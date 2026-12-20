@@ -228,14 +228,12 @@ def test_muse_dflash2_gets_mmq_few_multi(tmp_path):
     binary = _build(tmp_path)
     done, env = _run(binary, DFLASH, arch = "muse-glimmer")
     assert done == ["GGML_CUDA_MMQ_FEW_MULTI"] and env == {"GGML_CUDA_MMQ_FEW_MULTI": "1"}
-    # The spec type may also come from the env.
     done, _ = _run(binary, [], env = {"LLAMA_ARG_SPEC_TYPE": "draft-dflash"}, arch = "muse-glimmer")
     assert done == ["GGML_CUDA_MMQ_FEW_MULTI"]
 
 
 def test_mmq_few_multi_only_where_measured(tmp_path):
     binary = _build(tmp_path)
-    # No drafter, another drafter, another model, another backend, two GPUs.
     for args, arch, backend, n_gpus in (
         ([], "muse-glimmer", "cuda", 1),
         (MTP, "muse-glimmer", "cuda", 1),
@@ -246,7 +244,6 @@ def test_mmq_few_multi_only_where_measured(tmp_path):
     ):
         done, _ = _run(binary, args, arch = arch, backend = backend, n_gpus = n_gpus)
         assert "GGML_CUDA_MMQ_FEW_MULTI" not in done, (args, arch, backend, n_gpus)
-    # A CUDA library that never reads the switch (an older prebuilt).
     old = tmp_path / "old"
     old.mkdir()
     done, env = _run(

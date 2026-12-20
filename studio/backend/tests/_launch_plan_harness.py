@@ -80,7 +80,6 @@ PROFILES = {
             "UNSLOTH_GEMMA_FA_SERIAL_KV": "off",
         },
     },
-    # The few-row MMQ multi row (Muse Glimmer + DFlash2 on one CUDA GPU): kill switch and no drafter.
     "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
     "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
