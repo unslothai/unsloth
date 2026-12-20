@@ -163,7 +163,6 @@ import {
   PinOffIcon,
   PencilEdit02Icon,
   Telescope02Icon,
-  ThreeDViewIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderAttachmentIcon, FolderExportIcon } from "@/lib/folder-icons";
 import { useAui } from "@assistant-ui/react";
@@ -5668,24 +5667,6 @@ export function ChatPage({
             {view.mode === "single" ||
             (view.mode === "project" && projectChatShownId != null) ? (
               <ChatFilesMenu />
-            ) : null}
-            {view.mode === "single" && isMobile ? (
-              <Tooltip>
-                <TooltipPrimitive.Trigger asChild={true}>
-                  <button
-                    type="button"
-                    aria-label={t("chatPage.editorPreview")}
-                    aria-pressed={editorPreviewOpen}
-                    className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground dark:hover:text-white"
-                    onClick={() => setEditorPreviewOpen((open) => !open)}
-                  >
-                    <HugeiconsIcon icon={ThreeDViewIcon} strokeWidth={1.75} className="size-icon" />
-                  </button>
-                </TooltipPrimitive.Trigger>
-                <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
-                  {t("chatPage.editorPreview")}
-                </TooltipContent>
-              </Tooltip>
             ) : null}
             {view.mode === "single" ? <ChatViewMenu threadId={activeThreadId} /> : null}
             {view.mode === "single" && (
