@@ -265,8 +265,7 @@ def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
 
 _SIZED_MMAP_SWITCH = "UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP"
 
-# The measured plan: RTX 4090, 32 GB RAM host profile with 21 GB available, Qwen4-35B-A3B UD-Q4_K_XL + DFlash2, mmap
-# Auto expert cache (no --load-mode none). +-b 3072: pp8k +11..16%, pp32k +25..28%, decode flat, text identical.
+# The measured mmap Auto plan (RTX 4090, 21 GB available RAM, Qwen4 UD-Q4_K_XL + DFlash, no --load-mode none).
 _CMD_4090_Q4_DFLASH_MMAP = [
     "--parallel",
     "2",

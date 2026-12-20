@@ -12991,13 +12991,8 @@ _QWEN4_PROMPT_GROUPS_ENV = "UNSLOTH_QWEN4_PROMPT_GROUPS"
 # UD-Q4_K_XL MTP / DFlash Linux plans; UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 widens it, =0 keeps 2048.
 _MOE_PROMPT_GROUP_DRAFTS = frozenset({"draft-mtp", "draft-dflash"})
 _MOE_PROMPT_GROUP_BATCH_ENV = "UNSLOTH_MOE_PROMPT_GROUP_BATCH"
-# llama.cpp groups prompt ubatches layer-major for any expert cache (common_fit_apply_lm_batch needs only
-# moe_cache_size > 0), so mmap (#24604) and sized (--moe-cache-mib <N>, #24567) launches gain from 3072 too.
-# Default on only for the measured mmap Auto plan: Qwen4 UD-Q4_K_XL DFlash, RTX 4090, 21 GB available RAM profile,
-# pp8k +11..16%, pp32k +25..28%, decode flat, greedy text identical. That plan only comes up on low-RAM hosts, and the
-# larger batch cut the batched expert passes per prompt ubatch (117 -> 67), so it reads mapped pages less often.
-# UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP=1 opens sized and mmap plans to the rule above, =0 keeps them at 2048;
-# UNSLOTH_MOE_PROMPT_GROUP_BATCH=0 still turns every case off.
+# llama.cpp groups prompt ubatches for any expert cache (common_fit_apply_lm_batch needs only moe_cache_size > 0).
+# Default on only for the measured mmap Auto plan (#24687); =1 opens sized / other mmap caches, =0 keeps 2048.
 _MOE_PROMPT_GROUP_SIZED_MMAP_ENV = "UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP"
 _QWEN4_PROMPT_GROUP_UBATCH = 1536
 _QWEN4_PROMPT_GROUP_BATCH = 3072
