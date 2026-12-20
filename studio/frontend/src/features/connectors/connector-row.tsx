@@ -55,7 +55,7 @@ export function ConnectorRow({
         aria-label={`${t("shell.search.footer.open")} ${server.display_name}`}
         className="flex min-w-0 flex-1 items-center gap-4 rounded-xl py-[calc(15px*var(--ui-space-scale,1))] ps-1.5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
-        <AppIcon connectorId={connectorId} name={server.display_name} />
+        <AppIcon connectorId={connectorId} name={server.display_name} serverId={server.id} />
         <div className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
           <span className="truncate text-ui-15 leading-ui-20 font-medium" title={server.display_name}>
             {server.display_name}
