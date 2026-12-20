@@ -1871,7 +1871,10 @@ def run_safetensors_tool_loop(
                     if context_length and _accepts_kwarg(execute_tool, "result_budget_tokens"):
                         if _accepts_kwarg(execute_tool, "result_reader"):
                             kwargs["result_reader"] = result_reader_for(
-                                _enabled_tool_names, client_tool_names
+                                _active_tool_names(tool_controller.active_tools())
+                                if _forced_turn
+                                else _enabled_tool_names,
+                                client_tool_names,
                             )
                         from core.inference.context_window import (
                             estimate_messages_tokens_conservative as _spent_tokens,

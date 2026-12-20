@@ -106,7 +106,7 @@ def test_a_cut_thought_is_labelled_with_its_closing_marker(sandbox, monkeypatch)
 def test_cut_location_survives_refit(sandbox, monkeypatch):
     monkeypatch.setattr(cut_thought, "_persisted", lambda _: True)
     prefix = "Total:\n" + "猫" * 2500
-    raw = prefix + " 12345"
+    raw = "   " + prefix + " 12345  "
     assert cut_thought.mark(THREAD, prefix, "\n</think>", original = raw)
     assert cut_thought.take(THREAD).thought == prefix
     path = sandbox / f"transcript-{THREAD}.md"
@@ -116,6 +116,7 @@ def test_cut_location_survives_refit(sandbox, monkeypatch):
         text = path.read_text(encoding = "utf-8")
         assert text.count(prefix) == 1
         assert "\n".join(text.splitlines()[4:6]) == raw
+    assert cut_thought.mark(THREAD, prefix, original = prefix + " 67890", continuing = True)
     monkeypatch.setattr(
         compaction_transcript, "path_for", lambda _: str(sandbox / "missing" / "a.md")
     )

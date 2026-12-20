@@ -321,7 +321,7 @@ def _request_uses_checkpoint(requested_policy: Optional[str] = None) -> bool:
 def _fit_context(messages, **kwargs):
     """Requests that may not reset silently keep rolling; UNSLOTH_CONTEXT_POLICY=rolling is the escape."""
     can_reset = bool(kwargs.pop("can_reset", False))
-    # Whether sticky_dropped is a checkpoint RESET depth; defaults True for callers with no thread state.
+    archive_health = kwargs.pop("archive_health", None)
     sticky_is_checkpoint = bool(kwargs.pop("sticky_is_checkpoint", True))
     # Naming a tool the request lacks makes the model print the call as text.
     recall_offered = bool(kwargs.pop("recall_offered", True))
@@ -398,12 +398,12 @@ def _fit_context(messages, **kwargs):
             kwargs.pop("sticky_dropped", None)
         if can_reset and use_checkpoint:
             # A degraded archive downgrades reset to replay and refuses only new epochs; searchable must be cleared so unindexed turns are not claimed.
-            _degraded: dict = {}
+            health = archive_health if archive_health is not None else {}
 
             def _is_degraded() -> bool:
-                if "value" not in _degraded:
-                    _degraded["value"] = _archive_is_degraded()
-                return bool(_degraded["value"])
+                if "degraded" not in health:
+                    health["degraded"] = _archive_is_degraded()
+                return health["degraded"]
 
             fitted, truncation = checkpoint.fit_checkpoint_context(
                 messages,
@@ -59043,6 +59043,7 @@ class LlamaCppBackend:
         record_cut_thought: bool = True,
         stream_answer: bool = False,
         recovering_thought: bool = False,
+        _retry_can_reset: bool = False,
     ) -> Generator[Union[str, dict], None, None]:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
@@ -59131,6 +59132,7 @@ class LlamaCppBackend:
                     tools_withheld = tools_withheld,
                 )
                 _recap = {}
+                _archive_health = {}
                 _sticky, _sticky_is_checkpoint, _sticky_manual = _sticky_compaction_details(
                     thread_id,
                     _before_fit,
@@ -59164,6 +59166,7 @@ class LlamaCppBackend:
                     force_reset = compact_context,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
+                    archive_health = _archive_health,
                     recall_offered = False,
                     **_compaction_fit_kwargs(
                         context_policy, compaction_headroom_ratio, compaction_percent
@@ -59220,7 +59223,7 @@ class LlamaCppBackend:
                 retry_max_tokens = payload["max_tokens"]
                 retry_context_overflow = None
                 retry_preflight_context_length = self._effective_context_length
-                # Re-cost here, not at the breaks: results and nudges appended after the last re-cost left the pool unaware of this final pass, the largest request.
+                _can_reset = _can_reset and not _archive_health.get("degraded")
                 if truncation:
                     yield {"type": "context_truncated", **truncation}
             except Exception as exc:
@@ -59236,9 +59239,8 @@ class LlamaCppBackend:
             cancel_event,
             recoverable = (
                 record_cut_thought
-                and retry_preflight_context_length is not None
-                and _can_reset
                 and _request_uses_checkpoint(context_policy)
+                and (_can_reset if retry_preflight_context_length is not None else _retry_can_reset)
             ),
         )
         if _budget is not None:
@@ -59310,6 +59312,9 @@ class LlamaCppBackend:
                 stream_answer = stream_answer,
                 record_cut_thought = record_cut_thought,
                 recovering_thought = recovering_thought,
+                _retry_can_reset = retry_preflight_context_length is not None
+                and _can_reset
+                and context_overflow_ is None,
                 _allow_respawn_retry = False,
             )
 
@@ -59491,6 +59496,7 @@ class LlamaCppBackend:
                     _metadata_usage = _with_reasoning_tokens(
                         _metadata_usage, self.reasoning_tokens(reasoning_text, _spent)
                     )
+                    checkpoint = None
                     if (
                         record_cut_thought
                         and _metadata_finish_reason == "length"
@@ -59499,11 +59505,14 @@ class LlamaCppBackend:
                         and not (cancel_event is not None and cancel_event.is_set())
                         and (max_tokens is None or _spent < max_tokens)
                     ):
-                        self._mark_cut_thought(
+                        saved = self._mark_cut_thought(
                             thread_id, resumed_reasoning + reasoning_text, recovering_thought
                         )
+                        if saved or recovering_thought:
+                            checkpoint = saved
                     yield {
                         "type": "metadata",
+                        **({"reasoning_checkpoint": checkpoint} if checkpoint is not None else {}),
                         # Never None: consumers call usage.get(...).
                         "usage": _metadata_usage or {},
                         "timings": _metadata_timings,
@@ -59578,8 +59587,12 @@ class LlamaCppBackend:
         prompt_tokens: Optional[int] = None,
         recoverable: bool = False,
     ) -> Optional[int]:
-        if recoverable and not continue_final_message and not _archive_write_failed():
-            # The next request can compact a cut thought. Leave explicit server and request limits alone.
+        if (
+            recoverable
+            and not continue_final_message
+            and (max_tokens is None or max_tokens >= (self._effective_context_length or 0))
+            and not _archive_write_failed()
+        ):
             return requested
         budget = self._room_thinking_budget(
             messages,
@@ -60576,6 +60589,7 @@ class LlamaCppBackend:
                     )
                     # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
+                    _archive_health = {}
                     _recap = {}
                     _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
                         (0, True, False)
@@ -60613,6 +60627,7 @@ class LlamaCppBackend:
                         sticky_manual = _iteration_sticky_manual,
                         **_recap,
                         force_reset = _iteration_force_reset,
+                        archive_health = _archive_health,
                         **_compaction_fit_kwargs(
                             context_policy, compaction_headroom_ratio, compaction_percent
                         ),
@@ -60816,6 +60831,7 @@ class LlamaCppBackend:
                     if truncation:
                         yield {"type": "context_truncated", **truncation}
                     _preflight_succeeded = True
+
                 except Exception as exc:
                     logger.warning("Could not preflight the rolling context window: %s", exc)
 
@@ -61101,6 +61117,7 @@ class LlamaCppBackend:
                     recoverable = (
                         record_cut_thought
                         and _preflight_succeeded
+                        and not _archive_health.get("degraded")
                         and _iteration_can_reset
                         and not _edit_draft
                         and _request_uses_checkpoint(context_policy)
@@ -62003,7 +62020,7 @@ class LlamaCppBackend:
                             )
                             _cap_spent_g = _reasoning_cap_spent or _loop_budget_left(_spent_g) == 0
                             yield {"type": "status", "text": ""}
-                            if not (
+                            saved = (
                                 record_cut_thought
                                 and _edit_draft is None
                                 and not _cap_spent_g
@@ -62015,7 +62032,8 @@ class LlamaCppBackend:
                                     ),
                                     recovering_thought,
                                 )
-                            ):
+                            )
+                            if not saved:
                                 yield {
                                     "type": "content",
                                     "text": (
@@ -62030,6 +62048,8 @@ class LlamaCppBackend:
                                 _iter_usage, _iter_timings, _iter_finish_reason
                             )
                             if _meta is not None:
+                                if saved or recovering_thought:
+                                    _meta["reasoning_checkpoint"] = saved
                                 yield _meta
                             return
 
@@ -63155,7 +63175,13 @@ class LlamaCppBackend:
                                 if accepts_kwarg(execute_tool, "result_budget_tokens"):
                                     if accepts_kwarg(execute_tool, "result_reader"):
                                         kwargs["result_reader"] = result_reader_for(
-                                            _enabled_tool_names, client_tool_names
+                                            {
+                                                (tool.get("function") or {}).get("name")
+                                                for tool in active_tools
+                                            }
+                                            if forced_name
+                                            else _enabled_tool_names,
+                                            client_tool_names,
                                         )
                                     _pending = list(tool_calls or [])[_call_index + 1 :]
                                     _pending_msgs = [
@@ -64062,6 +64088,19 @@ class LlamaCppBackend:
                             )
                         )
                     _final_respawn_truncations.append(truncation)
+                stream_payload.pop("thinking_budget_tokens", None)
+                budget = self._window_thinking_budget(
+                    stream_payload["messages"],
+                    _final_tools,
+                    stream_payload["max_tokens"],
+                    thinking_budget_tokens,
+                    enable_thinking,
+                    _reasoning_kw,
+                    bool(stream_payload.get("continue_final_message")),
+                    cancel_event,
+                )
+                if budget is not None:
+                    stream_payload["thinking_budget_tokens"] = budget
             except Exception as exc:
                 logger.warning("Could not refit rolling context after respawn: %s", exc)
                 raise

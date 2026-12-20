@@ -50,8 +50,8 @@ def write(
         lines = [f"# Chat transcript ({thread_id})", ""]
         # Keep the range stable when a later fit rewrites a different subset of the branch.
         if cut is not None:
-            original = cut.emitted
-            emitted = original.replace("\r\n", "\n").replace("\r", "\n")
+            emitted = cut.emitted.replace("\r\n", "\n").replace("\r", "\n")
+            original = emitted.strip()
             lines += ["## assistant (thinking, stopped by the context window)", ""]
             first = sum(line.count("\n") + 1 for line in lines) + 1
             lines += [emitted + cut.close_marker, ""]

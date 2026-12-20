@@ -598,12 +598,13 @@ def test_two_cuts_resume_without_repeating_the_same_work(
         streams = [[_sse({"reasoning_content": text}), _finish("length"), _usage(3996), _done()]]
         backend = _with_server_helpers(_make_backend(monkeypatch, streams, []), monkeypatch)
         monkeypatch.setattr(backend, "count_chat_tokens", lambda *a, **kw: 100)
-        run(
+        events = run(
             backend,
             context_overflow = "truncate_oldest",
             context_policy = "checkpoint",
             recovering_thought = index > 0,
         )
+        assert events[-1]["reasoning_checkpoint"] is (index < 2)
         payload = _continuation()
         recovery = route._recover_cut_thought(payload)
         if index == 2:
@@ -613,6 +614,60 @@ def test_two_cuts_resume_without_repeating_the_same_work(
             transcript = (tmp_path / f"transcript-{THREAD}.md").read_text()
             assert text.strip() in transcript
             assert archived[-1][1] != text.strip()
+
+
+@pytest.mark.parametrize("run", [_plain, _with_tools])
+def test_failed_checkpoint_keeps_answer_room(monkeypatch, persisted, run):
+    from core.inference import llama_cpp
+
+    sent = []
+    backend = _make_backend(
+        monkeypatch, [[_sse({"content": "Done"}), _finish("stop"), _done()]], sent
+    )
+    monkeypatch.setattr(backend, "count_chat_tokens", lambda *a, **kw: 100)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
+    monkeypatch.setattr(llama_cpp, "_archive_write_failed", lambda: False)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: True)
+
+    run(
+        backend,
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        compact_context = True,
+    )
+    assert sent[0]["thinking_budget_tokens"] == 2972
+
+
+@pytest.mark.parametrize("limit", [None, 125])
+def test_same_size_respawn_preserves_checkpoint_budget(monkeypatch, persisted, limit):
+    import httpx
+    from core.inference import llama_cpp
+
+    sent = []
+    backend = _make_backend(
+        monkeypatch, [[], [_sse({"content": "Done"}), _finish("stop"), _done()]], sent
+    )
+    stream = backend._stream_with_retry
+
+    def disconnect(*args, **kwargs):
+        if not sent:
+            with stream(*args, **kwargs):
+                raise httpx.ConnectError("server restarted")
+        return stream(*args, **kwargs)
+
+    monkeypatch.setattr(backend, "_stream_with_retry", disconnect)
+    monkeypatch.setattr(backend, "_maybe_recover_from_mtp_crash", lambda _: False)
+    monkeypatch.setattr(backend, "_respawn_if_dead", lambda: True)
+    monkeypatch.setattr(backend, "count_chat_tokens", lambda *a, **kw: 100)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    _plain(
+        backend,
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        thinking_budget_tokens = limit,
+    )
+    assert [p.get("thinking_budget_tokens") for p in sent] == [limit, limit]
 
 
 def test_a_thinking_request_asks_llama_server_to_close_the_thought_in_time(monkeypatch):

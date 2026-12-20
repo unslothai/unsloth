@@ -63,11 +63,11 @@ def mark(
         return False
     key = _key(thread_id)
     thought = thought.strip()
-    emitted = original.strip() if original else thought
+    emitted = original or thought
     # Detokenizing a prefix can split a Unicode character or normalize whitespace.
     exact = emitted.startswith(thought)
     suffix = emitted[len(thought) :] if exact else ""
-    tail = " ".join(thought[-512:].split())
+    tail = " ".join(emitted[-1024:].split())[-512:]
     signature = hashlib.blake2s(tail.encode(), digest_size = 16).digest()
     with _lock:
         _prune()

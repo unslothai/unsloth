@@ -23,6 +23,7 @@ def test_smaller_respawn_keeps_completed_search(monkeypatch, rounds, tokens):
             [loop._sse({"content": "Luther"}), loop._done()],
         ],
     )
+    backend._supports_reasoning = True
     calls = loop._record_tool_calls(monkeypatch, "Luther won Record of the Year.")
 
     def count(messages, system, tools, **kwargs):
@@ -42,9 +43,12 @@ def test_smaller_respawn_keeps_completed_search(monkeypatch, rounds, tokens):
         [{"role": "user", "content": "Which recording won?"}],
         [loop._web_search_tool()],
         max_tool_iterations = rounds,
+        enable_thinking = True,
         context_overflow = "truncate_oldest",
     )
     assert len(calls) == 1 and len(sent) == 3
     assert sent[1]["tools"]
+    if tokens >= 2048:
+        assert sent[2]["thinking_budget_tokens"] == 564
     assert ("tools" in sent[2]) == ("tool_choice" in sent[2]) == (tokens < 2048)
     assert any(m["role"] == "tool" and "Luther" in m["content"] for m in sent[2]["messages"])
