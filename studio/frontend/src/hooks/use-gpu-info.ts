@@ -331,10 +331,7 @@ function toGpuDevices(
           d.index_kind === "physical"
             ? (d.index as number)
             : -1 - (d.index as number),
-        indexKind:
-          d.index_kind === "physical"
-            ? ("physical" as const)
-            : ("vulkan" as const),
+        indexKind: d.index_kind === "physical" ? ("physical" as const) : null,
         name: d.name ?? `GPU ${d.index}`,
         memoryTotalGb: d.memory_total_gb ?? 0,
         ...deviceFreeMemory(d),

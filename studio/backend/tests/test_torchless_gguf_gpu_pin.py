@@ -305,6 +305,16 @@ def test_a_failed_listing_keeps_the_last_torchless_answer(monkeypatch):
     assert hw.torchless_cuda_gpu_ids() is None
 
 
+def test_a_failed_listing_cannot_size_a_pre_r570_mig_card(monkeypatch):
+    import utils.hardware.mig as mig
+
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    _mig_listing(monkeypatch, {0}, {0}, old_driver = True)
+    assert mig.smi_ids_name_cuda_cards() is True
+    _mig_listing(monkeypatch, None, {0}, old_driver = True)
+    assert mig.smi_ids_name_cuda_cards() is False
+
+
 def test_pre_r570_mig_cards_stay_pickable_at_their_slice_size(monkeypatch):
     import utils.hardware.hardware as hw
     from core.inference.llama_cpp import LlamaCppBackend
@@ -322,6 +332,22 @@ def test_pre_r570_mig_cards_stay_pickable_at_their_slice_size(monkeypatch):
     assert [(d["memory_total_gb"], d["vram_free_gb"]) for d in inference_gpu["devices"]] == [
         (8.0, 7.0),
         (16.0, 15.0),
+    ]
+
+
+def test_a_mig_card_without_a_slice_reading_is_not_pickable(monkeypatch):
+    import utils.hardware.hardware as hw
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    _mig_listing(monkeypatch, {0}, {0}, old_driver = True)
+    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory_nvml", staticmethod(lambda: []))
+
+    assert hw.torchless_cuda_gpu_ids() == [1]
+    _, inference_gpu = _system()
+    assert [(d["index_kind"], d["vram_free_gb"]) for d in inference_gpu["devices"]] == [
+        ("unresolved", None),
+        ("physical", 15.0),
     ]
 
 

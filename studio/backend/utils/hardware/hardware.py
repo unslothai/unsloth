@@ -8456,19 +8456,21 @@ def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict
         )
     usage = nvidia.get_visible_gpu_utilization([row["index"] for row in rows])
     usage_by_index = {d.get("index"): d for d in usage.get("devices") or []}
-    slices: Dict[int, tuple[int, int]] = {}
-    if launcher_orders_pci and (mig_cards := nvidia.get_mig_gpu_indices_or_none()):
-        # A pick of a pre-R570 MIG card gets one slice, not the card nvidia-smi sizes.
-        slices = {
-            i: (free, total)
-            for i, free, total in LlamaCppBackend._get_gpu_memory_nvml()
-            if i in mig_cards
-        }
+    # A pick of a pre-R570 MIG card gets one slice, not the card nvidia-smi sizes.
+    mig_cards = (nvidia.get_mig_gpu_indices_or_none() or set()) if launcher_orders_pci else set()
+    slices = (
+        {i: (free, total) for i, free, total in LlamaCppBackend._get_gpu_memory_nvml()}
+        if mig_cards
+        else {}
+    )
     devices = []
     for ordinal, row in enumerate(rows):
         util = usage_by_index.get(row["index"], {})
         total_gb = row.get("memory_total_gb") or util.get("vram_total_gb")
-        if row["index"] in slices:
+        unsized = row["index"] in mig_cards and row["index"] not in slices
+        if unsized:
+            util = {k: v for k, v in util.items() if k not in ("vram_used_gb", "vram_free_bytes")}
+        elif row["index"] in mig_cards:
             free_mib, total_mib = slices[row["index"]]
             total_gb = round(total_mib / 1024, 2)
             util = {
@@ -8480,6 +8482,8 @@ def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict
             row["index"], ordinal, row.get("name"), total_gb, util.get("vram_used_gb")
         )
         device.update({k: util[k] for k in LIVE_GPU_TELEMETRY_KEYS if k in util})
+        if unsized:
+            device["index_kind"] = "unresolved"  # not offered as a pick
         devices.append(device)
     return devices
 
@@ -8513,7 +8517,7 @@ def torchless_cuda_gpu_ids() -> Optional[list[int]]:
     except Exception as e:
         logger.debug("CUDA inference GPU query failed: %s", e)
         return None
-    return [d["index"] for d in devices] or None
+    return [d["index"] for d in devices if d["index_kind"] == "physical"] or None
 
 
 def resolve_torchless_cuda_gpu_ids(gpu_ids: list[int], available: list[int]) -> list[int]:
