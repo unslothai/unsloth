@@ -3252,6 +3252,11 @@ class ChatCompletionRequest(BaseModel):
     expected_native_load_id: Optional[str] = Field(
         None, exclude = True, description = "Require this native GGUF to still be loaded at admission."
     )
+    unsloth_background: bool = Field(
+        False,
+        exclude = True,
+        description = "[x-unsloth] Let up to three newer interactive requests pass this queued GGUF request.",
+    )
     model: str = Field(
         "default",
         description = "Model identifier (informational; the active model is used)",

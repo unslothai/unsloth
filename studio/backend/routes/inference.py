@@ -2668,6 +2668,7 @@ def _openai_llama_admission_reserve(
         config = config,
         budget = budget,
         tokens = tokens,
+        background = getattr(payload, "unsloth_background", False) is True,
     )
     return reservation, config
 

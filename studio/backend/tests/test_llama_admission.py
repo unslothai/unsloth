@@ -114,6 +114,27 @@ def test_admission_config_positive_queue_timeout_env(monkeypatch):
     assert config.queue_timeout_s == 600.0
 
 
+def test_background_cancel_preserves_interactive_order_and_queue_limit():
+    async def run():
+        queue = get_llama_admission_queue("http://llama.test")
+        config = LlamaAdmissionConfig(max_queue = 3)
+        held = queue.reserve(capacity = 1, config = config, background = True).lease_nowait()
+        title = queue.reserve(capacity = 1, config = config, background = True)
+        first = queue.reserve(capacity = 1, config = config)
+        second = queue.reserve(capacity = 1, config = config)
+        with pytest.raises(LlamaAdmissionQueueFull):
+            queue.reserve(capacity = 1, config = config)
+        title.cancel()
+        held.release()
+        for request in (first, second):
+            lease = await request.wait(0.2)
+            assert lease.slot == held.slot
+            lease.release()
+        assert queue.snapshot().queued == queue.snapshot().active == 0
+
+    asyncio.run(run())
+
+
 def test_fifo_capacity_one_grants_next_waiter_on_release():
     async def _run():
         queue = get_llama_admission_queue("http://llama.test")
