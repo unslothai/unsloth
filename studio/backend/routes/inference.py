@@ -2219,7 +2219,6 @@ def _openai_llama_admission_can_yield(llama_backend) -> bool:
 
 
 def _openai_llama_admission_server_parks(llama_backend) -> bool:
-    """This backend's running llama-server confirmed parking in /props.preempt (per process, env switch, model gate)."""
     try:
         return _llama_server_preempt.server_confirms_parking(llama_backend)
     except Exception:
@@ -2227,7 +2226,6 @@ def _openai_llama_admission_server_parks(llama_backend) -> bool:
 
 
 def _llama_admission_config_for(llama_backend) -> LlamaAdmissionConfig:
-    """Env config; a parking server admits by slots, since every slot may use the whole context."""
     config = llama_admission_config_from_env()
     if config.kv_budget and _openai_llama_admission_server_parks(llama_backend):
         return replace(config, kv_budget = False)
@@ -2564,8 +2562,7 @@ def _openai_llama_admission_tokens(
     messages_override = None,
     server_parks: bool = False,
 ) -> Optional[int]:
-    """Dense estimator (plain one undercounts CJK ~2x); equal cache share when there are no messages.
-    None (a slot only, no C/N share) where llama-server parks."""
+    """Dense estimator (plain one undercounts CJK ~2x); None where llama-server parks (a slot only, no C/N share)."""
     if not budget or server_parks:
         return None
     # Use translated messages: raw Anthropic blocks bypass envelope handling and misprice.
@@ -2946,7 +2943,6 @@ def _openai_llama_admission_recost(
     """Re-cost each round; growth that does not fit waits; yield gated on _openai_llama_admission_can_yield."""
     if reservation is None or (cancel_event is not None and cancel_event.is_set()):
         return
-    # Tool rounds 2+ follow round 1's policy: a parking server re-costs nothing.
     config = _llama_admission_config_for(llama_backend)
     if not (config.enabled and config.kv_budget):
         return

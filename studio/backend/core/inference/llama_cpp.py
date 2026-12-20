@@ -7591,7 +7591,6 @@ _LLAMA_CORE_LIB_NAMES = (
 
 
 def _libllama_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) -> bool:
-    """Probe libllama next to the chosen server (or the server itself for a static build); fails closed."""
     if not bin_path:
         return False
     candidates = [Path(bin_path)]
@@ -7618,9 +7617,7 @@ def _libllama_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) ->
 
 
 def _server_preempt_markers(bin_path: Optional[str]) -> tuple[bool, bool, bool]:
-    """(KV preemption, DeepSeek-V4 row pool preemption, resident-window pins) compiled into the bundled
-    build. Preemption and --kv-resident-seqs live with common/ (the server or libllama-common), the row
-    pool and the resident-window cache code in libllama: the pins count only when both halves carry them."""
+    """(KV preemption, DeepSeek-V4 row pool, resident pins) in the bundled build; the pins need both common/ and libllama."""
     has_preempt = _fitter_has_marker(bin_path, _preempt.PREEMPT_RAM_MARKERS)
     has_pool = has_preempt and _libllama_has_marker(bin_path, _preempt.DSV4_PREEMPT_POOL_MARKERS)
     has_resident = (
@@ -26960,9 +26957,8 @@ class LlamaCppBackend:
     _last_fit_spill_bytes: Optional[int] = None
     # (server instance key, ServerPreempt) from the running llama-server's /props.preempt.
     _server_preempt: Optional[tuple] = None
-    # The last launch planned DeepSeek-V4 parking (libllama row pool marker found, kill switch unset).
     _preempt_dsv4_pool: bool = False
-    # The launch's --kv-resident-seqs (Studio's 1 or the user's): sliding windows priced for these only; 0 = one per slot.
+    # --kv-resident-seqs this launch planned: windows priced for these only; 0 = one per slot.
     _kv_resident_seqs_planned: int = 0
 
     def _host_peak_bytes(self, fit_kwargs: Mapping[str, Any], growth_bytes: int) -> Optional[int]:
@@ -29353,10 +29349,7 @@ class LlamaCppBackend:
         prompt_cache_bytes: Optional[int] = 0,
         min_one_slot: bool = False,
     ) -> int:
-        """``--preempt-ram`` MiB: the target + draft pool per slot, bounded by host RAM left after what this
-        load keeps there: offloaded experts (MoE cache / fit spill) and the prompt cache (--cache-ram, None =
-        unbounded, priced at one full-context state). The MoE-cache peak already holds the prompt cache.
-        An unpriceable pool gets the host bound."""
+        """--preempt-ram MiB: target + draft pool per slot, bounded by the host RAM left after offloaded experts and the prompt cache."""
         target = draft = 0
         if n_ctx and n_ctx > 0:
             try:
@@ -29378,8 +29371,7 @@ class LlamaCppBackend:
                     )
                 except Exception as e:
                     logger.debug(f"preempt-ram: draft pool unpriced ({e})")
-        # Host RAM the server holds beside parked KV: the MoE-cache peak (experts + prompt cache growth),
-        # else the fit spill plus the prompt cache at its configured --cache-ram capacity.
+        # The MoE-cache peak already includes the prompt cache: not added twice.
         expert_host = self._host_peak_estimate_bytes
         if not expert_host:
             prompt_cache = target if prompt_cache_bytes is None else max(0, int(prompt_cache_bytes))
@@ -30297,8 +30289,6 @@ class LlamaCppBackend:
         return max(priced, rows * n_vocab * 4 * self._NGRAM_WIDE_ROW_COPIES)
 
     def _swa_window_slots(self, n_parallel) -> int:
-        """Sliding windows the server's unified pool keeps: one per slot, or the launch's
-        ``--kv-resident-seqs`` R when llama-server parks the others (SWA cells = R windows + ubatch)."""
         slots = max(1, int(n_parallel or 1))
         resident = int(getattr(self, "_kv_resident_seqs_planned", 0) or 0)
         return min(slots, resident) if resident > 0 else slots
@@ -38190,7 +38180,6 @@ class LlamaCppBackend:
                 raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
 
             server_caps = _launch_caps(binary)
-            # The child will park (its build carries the preemption marker and nothing opts out): keep the slot count, each slot gets all of -c.
             _has_preempt, _has_dsv4_pool, _has_resident = _server_preempt_markers(binary)
             _parking_planned = _preempt.parking_planned(
                 caps = server_caps,
@@ -38202,7 +38191,6 @@ class LlamaCppBackend:
             ) and _preempt.host_can_park(
                 self._available_system_memory_mib(), self._host_memory_capacity_mib()
             )
-            # Sliding windows priced for the resident sequences only (the server parks the rest).
             self._kv_resident_seqs_planned = _preempt.kv_resident_seqs_planned(
                 parking = _parking_planned,
                 has_resident_marker = _has_resident,
@@ -42333,7 +42321,6 @@ class LlamaCppBackend:
                                                     if intent.n_parallel_from_default
                                                     and _extra_args_n_parallel(extra_args, env = {})
                                                     is None
-                                                    # A parking server keeps every slot: no C/N floor.
                                                     and not _parking_planned
                                                     else n_parallel
                                                 )
@@ -48572,7 +48559,6 @@ class LlamaCppBackend:
                 # Before the extras, so a hand-typed --preempt-ram wins; parking needs 2+ slots on one pool.
                 if _parking_planned and n_parallel > 1:
                     _resident_planned = self._kv_resident_seqs_planned > 0
-                    # parking_planned refuses a typed 0, so a typed budget parks.
                     _preempt_mib = _preempt.extra_args_preempt_ram(extra_args)
                     _studio_budget = _preempt_mib is None
                     if _studio_budget:
@@ -48581,13 +48567,11 @@ class LlamaCppBackend:
                             cache_type_kv = cache_type_kv,
                             n_parallel = n_parallel,
                             drafter_path = mtp_draft_path,
-                            # The --cache-ram this launch emitted (else env / default), extras winning.
                             prompt_cache_bytes = _prompt_cache_host_bytes(
                                 _last_flag_value(cmd, _CACHE_RAM_FLAGS),
                                 extra_args,
                                 supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                             ),
-                            # The plan priced the resident windows only: the server needs a budget to cap them.
                             min_one_slot = _resident_planned,
                         )
                         if _preempt_mib > 0:
@@ -48602,8 +48586,6 @@ class LlamaCppBackend:
                             self._kv_resident_seqs_planned,
                         )
                     if _studio_budget and _preempt_mib > 0:
-                        # Swap parks only: a recompute park re-prefills a generating sequence and is not
-                        # token-exact on GPU, so Studio never asks for it (argv here, env at spawn).
                         if extra_args and any(
                             a.split("=", 1)[0] == "--preempt-recompute" for a in extra_args
                         ):
@@ -49461,7 +49443,7 @@ class LlamaCppBackend:
                 # Library paths so llama-server finds its shared libs and CUDA DLLs.
                 env = self._llama_server_env_for_binary(binary)
                 if "--preempt-ram" in cmd:
-                    # Swap parks only (see --preempt-ram above): never inherit a recompute opt-in.
+                    # Swap parks only: never inherit a recompute opt-in.
                     env.pop("LLAMA_ARG_PREEMPT_RECOMPUTE", None)
                 # A tensor-spill plan can replace the fitter's placement and omit the cache.
                 if self._moe_cache_flags and _moe_cache_on_mmap_rocm:
@@ -58117,7 +58099,7 @@ class LlamaCppBackend:
         last_chunk_at: Optional[float] = None
         last_prefill_progress: Optional[float] = None
         prefill_sse_buffer = ""
-        # Parked by llama-server: both timers stop (each park up to 1800 s); notices are never output.
+        # Parked by llama-server: both timers stop (each park up to 1800 s); notices never count as output.
         park = _preempt.ParkGrace()
         paused_at_chunk = 0.0
         paused_at_deadline = 0.0
@@ -58138,7 +58120,7 @@ class LlamaCppBackend:
                     LlamaCppBackend._set_stream_read_timeout(response, socket_timeout(remaining_s))
                 chunk = next(text_iter)
                 if park.observe(chunk):
-                    # Keepalives arrive every 2 s, so the socket never times out: the capped clocks run here.
+                    # Keepalives keep the socket alive, so the capped clocks are checked here.
                     now = time.monotonic()
                     if last_chunk_at is None:
                         if now >= first_token_deadline + park.paused_s(now) - paused_at_deadline:
@@ -65438,8 +65420,7 @@ _binary_scan.register(
     ),
 )
 _binary_scan.register(("libggml-base.so*",), _env_marker("GGML_ALLOC_CHECK_CHUNKS"))
-# KV parking: preemption and --kv-resident-seqs in common/ (server or libllama-common), the row pool and
-# the resident-window cache in libllama (a static server carries both), so one read answers each file.
+# KV parking markers: common/ (server or libllama-common) and libllama; a static server carries both.
 _binary_scan.register(
     (*_LLAMA_COMMON_LIB_NAMES, "llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
     *_preempt.PREEMPT_RAM_MARKERS,

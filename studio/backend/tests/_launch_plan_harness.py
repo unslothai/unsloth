@@ -115,8 +115,7 @@ PROFILES = {
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
     "lmr": {"lm_reserve_lib": True},
-    # KV parking builds: r14.2 parks (--preempt-ram) without the resident-window pins; r15 adds
-    # --kv-resident-seqs (#739) and the unified-KV parity pins in libllama (#743-#748).
+    # r14.2 parks without the resident-window pins; r15 adds --kv-resident-seqs and the libllama pins.
     "kvpre_r142": {"preempt_lib": True},
     "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
     "kvpre_r15": {"preempt_lib": True, "kvres_lib": True},
