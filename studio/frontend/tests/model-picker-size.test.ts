@@ -8,7 +8,9 @@ import {
   DEFAULT_MODEL_PICKER_SIZE,
   isDefaultModelPickerSize,
   normalizeModelPickerSize,
+  MODEL_PICKER_SIZE_KEY,
 } from "../src/features/settings/stores/model-picker-size-store.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 test("stored picker sizes are clamped and snapped, and anything else reads as Auto", () => {
   assert.deepEqual(normalizeModelPickerSize(null), DEFAULT_MODEL_PICKER_SIZE);
@@ -22,5 +24,13 @@ test("stored picker sizes are clamped and snapped, and anything else reads as Au
   );
   assert.ok(
     !isDefaultModelPickerSize({ width: null, height: null, scale: 90 }),
+  );
+});
+
+test("Reset all local preferences clears the picker size", () => {
+  assert.ok(
+    readSrc("features/settings/tabs/general-tab.tsx").includes(
+      `"${MODEL_PICKER_SIZE_KEY}"`,
+    ),
   );
 });
