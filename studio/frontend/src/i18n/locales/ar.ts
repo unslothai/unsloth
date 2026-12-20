@@ -917,6 +917,8 @@ export const ar = {
       auto: "تلقائي",
       inherited: "الافتراضي · {value}",
       help: "القيمة الأقل تبقي المحادثات أخف. تُضغط الرسائل الأقدم أسرع.",
+      untilCompact: "{tokens} حتى الضغط التلقائي",
+      compactsNext: "يُضغط مع الرسالة التالية",
       appliesTo: "ينطبق على",
       thisChat: "هذه المحادثة فقط",
       useForNewChats: "في كل مرة لهذا النموذج",

@@ -967,6 +967,8 @@ export const th = {
       auto: "อัตโนมัติ",
       inherited: "ค่าเริ่มต้น · {value}",
       help: "ค่าที่ต่ำลงทำให้แชทเบาลง ข้อความเก่าจะถูกย่อเร็วขึ้น",
+      untilCompact: "อีก {tokens} ก่อนย่ออัตโนมัติ",
+      compactsNext: "จะย่อเมื่อส่งข้อความถัดไป",
       appliesTo: "ใช้กับ",
       thisChat: "แชทนี้เท่านั้น",
       useForNewChats: "ทุกครั้งสำหรับโมเดลนี้",

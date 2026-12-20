@@ -916,6 +916,8 @@ export const zhCN = {
       auto: "自动",
       inherited: "默认 · {value}",
       help: "数值越低，聊天越轻量。较旧的消息会更早压缩。",
+      untilCompact: "距自动压缩还剩 {tokens}",
+      compactsNext: "将在下一条消息时压缩",
       appliesTo: "应用范围",
       thisChat: "仅此聊天",
       useForNewChats: "此模型始终使用",

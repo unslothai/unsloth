@@ -916,6 +916,8 @@ export const ko = {
       auto: "자동",
       inherited: "기본값 · {value}",
       help: "낮을수록 채팅이 가벼워집니다. 오래된 메시지가 더 빨리 압축됩니다.",
+      untilCompact: "자동 압축까지 {tokens}",
+      compactsNext: "다음 메시지에서 압축됩니다",
       appliesTo: "적용 대상",
       thisChat: "이 채팅만",
       useForNewChats: "이 모델에 항상",

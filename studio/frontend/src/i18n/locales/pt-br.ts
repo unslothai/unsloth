@@ -918,6 +918,8 @@ export const ptBR = {
       auto: "Automático",
       inherited: "Padrão · {value}",
       help: "Valores menores deixam os chats mais leves. Mensagens antigas são compactadas mais cedo.",
+      untilCompact: "{tokens} até a compactação automática",
+      compactsNext: "Compacta na próxima mensagem",
       appliesTo: "Aplica-se a",
       thisChat: "Somente este chat",
       useForNewChats: "Sempre para este modelo",

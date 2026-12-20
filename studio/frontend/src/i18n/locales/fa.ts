@@ -1010,6 +1010,8 @@ export const fa = {
       auto: "خودکار",
       inherited: "پیش‌فرض · {value}",
       help: "مقدار کمتر گفت‌وگوها را سبک‌تر نگه می‌دارد. پیام‌های قدیمی‌تر زودتر فشرده می‌شوند.",
+      untilCompact: "{tokens} تا فشرده‌سازی خودکار",
+      compactsNext: "با پیام بعدی فشرده می‌شود",
       appliesTo: "اعمال روی",
       thisChat: "فقط این گفت‌وگو",
       useForNewChats: "همیشه برای این مدل",

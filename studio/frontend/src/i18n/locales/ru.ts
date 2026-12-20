@@ -918,6 +918,8 @@ export const ru = {
       auto: "Авто",
       inherited: "По умолчанию · {value}",
       help: "Чем ниже, тем легче чаты. Старые сообщения сжимаются раньше.",
+      untilCompact: "{tokens} до автосжатия",
+      compactsNext: "Сжатие при следующем сообщении",
       appliesTo: "Применять к",
       thisChat: "Только этот чат",
       useForNewChats: "Всегда для этой модели",

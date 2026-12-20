@@ -14,11 +14,21 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useT } from "@/i18n";
+import "@/i18n/en/surfaces";
+import { resumesThought } from "@/features/model-picker";
+import { isNpuModelId } from "@/features/npu";
+import { translate, useT } from "@/i18n";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { useAuiState } from "@assistant-ui/react";
 import { type FC, type ReactNode, useState } from "react";
+import { isExternalModelId } from "../external-providers";
 import { formatTokenCount } from "../lib/context-usage-bar-state";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import {
+  requestThreadCompaction,
+  useCompactRequestStore,
+} from "../stores/compact-request-store";
 import {
   AUTO_COMPACT_PERCENT_DEFAULT,
   AUTO_COMPACT_PERCENT_MIN,
@@ -29,6 +39,7 @@ import {
   normalizeAutoCompactPercent,
   promptTriggerTokens,
 } from "../utils/auto-compaction";
+import { isThreadIncognito } from "../utils/chat-history-storage";
 import {
   chatAutoCompactPercent,
   modelAutoCompactPercent,
@@ -36,9 +47,36 @@ import {
 
 const INHERIT = "inherit";
 
+/** The chat menu's Compact checks; the next message then compacts first, as /compact does. */
+function requestCompactionNow(threadId: string): void {
+  const runtime = useChatRuntimeStore.getState();
+  if (runtime.incognito || isThreadIncognito(threadId)) {
+    toast.info(translate("chatComposer.toast.temporaryNotCompacted"));
+    return;
+  }
+  // A cloud connection summarizes, which needs neither tools nor a resumable local model.
+  if (
+    !isExternalModelId(runtime.params.checkpoint) &&
+    (!runtime.supportsTools ||
+      !(
+        resumesThought({
+          loadedIsGguf: runtime.loadedIsGguf,
+          loadedIsMlx: runtime.loadedIsMlx,
+          activeGgufVariant: runtime.activeGgufVariant,
+          activeNativePathToken: runtime.activeNativePathToken,
+          checkpoint: runtime.params.checkpoint,
+        }) || isNpuModelId(runtime.params.checkpoint)
+      ))
+  ) {
+    toast.info(translate("chatMenu.compactUnsupported"));
+    return;
+  }
+  requestThreadCompaction(threadId);
+}
+
 // Claude-style: plain text at rest, a soft fill only on hover, focus or while open.
 const GHOST_TRIGGER =
-  "h-7 data-[size=sm]:h-7 w-auto gap-1 rounded-lg border-transparent bg-transparent px-2 py-0 shadow-none dark:bg-transparent hover:bg-accent dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:bg-accent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] data-[state=open]:bg-accent dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
+  "h-7 data-[size=sm]:h-7 w-auto gap-1 rounded-lg border-transparent bg-transparent ps-3 pe-2 py-0 shadow-none dark:bg-transparent hover:bg-accent dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:bg-accent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] data-[state=open]:bg-accent dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
 
 /** "Auto-compact at": a preset menu and a slider over the same percent; unset follows `inherited`. */
 export const AutoCompactControl: FC<{
@@ -55,8 +93,8 @@ export const AutoCompactControl: FC<{
   className?: string;
   /** Off where the surrounding row already names and describes the setting. */
   showLabel?: boolean;
-  /** Where the chat compacts now, named under the slider. */
-  compactAt?: number | null;
+  /** Under the slider: the chat popover's room-left line and Compact button. */
+  status?: ReactNode;
 }> = ({
   id,
   value,
@@ -67,7 +105,7 @@ export const AutoCompactControl: FC<{
   footer,
   className,
   showLabel = true,
-  compactAt,
+  status,
 }) => {
   const t = useT();
   // The dragged value, until release: a caller that saves only final values still moves the thumb.
@@ -163,11 +201,7 @@ export const AutoCompactControl: FC<{
             : label(percent)
         }
       />
-      {typeof compactAt === "number" && compactAt > 0 ? (
-        <p className="text-xs leading-snug text-muted-foreground">
-          {t("context.compactsAt", { tokens: formatTokenCount(compactAt) })}
-        </p>
-      ) : null}
+      {status}
       {footer}
     </div>
   );
@@ -182,8 +216,14 @@ export const ChatAutoCompact: FC<{
   /** A cloud connection's own percent, under the model's default. */
   connectionPercent?: number;
   compactAt?: number | null;
-}> = ({ window, connectionPercent, compactAt }) => {
+  used?: number | null;
+}> = ({ window, connectionPercent, compactAt, used }) => {
   const t = useT();
+  const threadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
+  const compactPending = useCompactRequestStore((s) =>
+    threadId === null ? false : s.requested[threadId] === true,
+  );
   const own = useChatRuntimeStore((s) =>
     normalizeAutoCompactPercent(chatAutoCompactPercent(s, s.activeThreadId)),
   );
@@ -210,7 +250,29 @@ export const ChatAutoCompact: FC<{
     <AutoCompactControl
       id="chat-auto-compact-at"
       className="border-t border-border/60 pt-2.5"
-      compactAt={compactAt}
+      status={
+        typeof compactAt === "number" && compactAt > 0 ? (
+          <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+            <span>
+              {typeof used === "number" && compactAt - used > 0
+                ? t("context.autoCompact.untilCompact", {
+                    tokens: formatTokenCount(compactAt - used),
+                  })
+                : t("context.autoCompact.compactsNext")}
+            </span>
+            <button
+              type="button"
+              disabled={compactPending || !threadId || !hasMessages}
+              onClick={() => {
+                if (threadId) requestCompactionNow(threadId);
+              }}
+              className="shrink-0 cursor-pointer rounded-lg bg-[rgb(0_0_0_/_0.05)] px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50 disabled:hover:bg-[rgb(0_0_0_/_0.05)] disabled:hover:text-muted-foreground dark:bg-[rgb(255_255_255_/_0.06)] dark:disabled:hover:bg-[rgb(255_255_255_/_0.06)]"
+            >
+              {t("chatMenu.compact")}
+            </button>
+          </div>
+        ) : null
+      }
       value={scope === "model" ? modelPercent : own}
       inherited={inherited}
       inheritedLabel={

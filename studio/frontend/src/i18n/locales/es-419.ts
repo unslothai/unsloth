@@ -1021,6 +1021,8 @@ export const es419 = {
       auto: "Automático",
       inherited: "Predeterminado · {value}",
       help: "Un valor más bajo mantiene los chats más livianos. Los mensajes antiguos se compactan antes.",
+      untilCompact: "{tokens} hasta la compactación automática",
+      compactsNext: "Se compacta con el próximo mensaje",
       appliesTo: "Se aplica a",
       thisChat: "Solo este chat",
       useForNewChats: "Siempre para este modelo",

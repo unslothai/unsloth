@@ -129,6 +129,44 @@ function useClickPin(enabled: boolean) {
 }
 
 export type RenderContextUsage = (includeTotals?: boolean) => ReactNode;
+
+const BOTTOM_FADE = "[mask-image:linear-gradient(to_bottom,#000_calc(100%-48px),transparent)]";
+
+/** Scrolls without a visible scrollbar; the bottom fades while more content sits below. */
+const FadingScroll: FC<{ children: ReactNode }> = ({ children }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () => setMore(box.scrollTop + box.clientHeight < box.scrollHeight - 1);
+    measure();
+    // Opening Technical details or the prompt grows the content without a scroll event.
+    const resizes = new ResizeObserver(measure);
+    resizes.observe(box);
+    for (const child of box.children) resizes.observe(child);
+    const mutations = new MutationObserver(measure);
+    mutations.observe(box, { childList: true, subtree: true, attributes: true });
+    box.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      resizes.disconnect();
+      mutations.disconnect();
+      box.removeEventListener("scroll", measure);
+    };
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className={cn(
+        // Important: a global rule sets scrollbar-width: thin, which Chromium prefers over ::-webkit-scrollbar.
+        "flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain p-4 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden",
+        more && BOTTOM_FADE,
+      )}
+    >
+      {children}
+    </div>
+  );
+};
 type RenderPanel = (renderUsage: RenderContextUsage) => ReactNode;
 
 function ContextBreakdownPreview({ breakdown }: { breakdown: ContextView }) {
@@ -498,9 +536,7 @@ export const ContextUsageBar: FC<
           restoreTriggerFocus.current = false;
         }}
       >
-        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain p-4">
-          {renderPanel(renderUsage)}
-        </div>
+        <FadingScroll>{renderPanel(renderUsage)}</FadingScroll>
       </PopoverContent>
     </Popover>
   );

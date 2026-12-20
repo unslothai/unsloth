@@ -1022,6 +1022,8 @@ export const pl = {
       auto: "Automatycznie",
       inherited: "Domyślnie · {value}",
       help: "Niższa wartość sprawia, że czaty są lżejsze. Starsze wiadomości są kompaktowane wcześniej.",
+      untilCompact: "{tokens} do automatycznej kompresji",
+      compactsNext: "Kompresja przy następnej wiadomości",
       appliesTo: "Dotyczy",
       thisChat: "Tylko tego czatu",
       useForNewChats: "Zawsze dla tego modelu",

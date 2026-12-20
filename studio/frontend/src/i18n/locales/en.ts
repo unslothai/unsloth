@@ -921,6 +921,8 @@ export const en = {
       auto: "Auto",
       inherited: "Default · {value}",
       help: "Lower keeps chats lighter. Older messages compact sooner.",
+      untilCompact: "{tokens} until auto-compact",
+      compactsNext: "Compacts on the next message",
       appliesTo: "Applies to",
       thisChat: "This chat only",
       useForNewChats: "Every time for this model",

@@ -917,6 +917,8 @@ export const hi = {
       auto: "ऑटो",
       inherited: "डिफ़ॉल्ट · {value}",
       help: "कम मान चैट को हल्का रखता है। पुराने संदेश जल्दी कॉम्पैक्ट होते हैं।",
+      untilCompact: "अपने आप कॉम्पैक्ट होने में {tokens} बाकी",
+      compactsNext: "अगले संदेश पर कॉम्पैक्ट होगा",
       appliesTo: "इस पर लागू",
       thisChat: "केवल यह चैट",
       useForNewChats: "इस मॉडल के लिए हर बार",

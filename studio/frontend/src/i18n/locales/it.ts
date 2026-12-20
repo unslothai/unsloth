@@ -4585,6 +4585,8 @@ export const it = {
       auto: "Auto",
       inherited: "Predefinito · {value}",
       help: "Un valore più basso mantiene le chat più leggere. I messaggi più vecchi vengono compattati prima.",
+      untilCompact: "{tokens} alla compattazione automatica",
+      compactsNext: "Compattazione al prossimo messaggio",
       appliesTo: "Si applica a",
       thisChat: "Solo questa chat",
       useForNewChats: "Sempre per questo modello",

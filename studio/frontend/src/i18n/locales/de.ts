@@ -919,6 +919,8 @@ export const de = {
       auto: "Automatisch",
       inherited: "Standard · {value}",
       help: "Niedriger hält Chats schlanker. Ältere Nachrichten werden früher komprimiert.",
+      untilCompact: "{tokens} bis zur automatischen Komprimierung",
+      compactsNext: "Wird bei der nächsten Nachricht komprimiert",
       appliesTo: "Gilt für",
       thisChat: "Nur diesen Chat",
       useForNewChats: "Immer für dieses Modell",
