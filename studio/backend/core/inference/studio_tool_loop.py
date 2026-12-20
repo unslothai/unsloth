@@ -1913,6 +1913,11 @@ async def _stream_with_studio_tools(
                 except (RuntimeError, GeneratorExit):
                     pass
 
+        anchor = getattr(transport, "prompt_usage", None)
+        if anchor is not None:
+            anchor.record(
+                transport.sent_messages, turn.usage if provider_error_line is None else None
+            )
         if turn.usage is not None:
             parts = _usage_int(turn.usage, "prompt_tokens") + _usage_int(
                 turn.usage, "completion_tokens"
