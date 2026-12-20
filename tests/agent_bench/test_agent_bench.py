@@ -42,14 +42,14 @@ def test_reject_false_success(tmp_path):
     started = time.monotonic()
     output, stats = bench.scripted(tmp_path, 2048, "JUNE-372")
 
-    def score(answer=output, **updates):
+    def score(answer = output, **updates):
         return bench.score(tmp_path, "JUNE-372", 0, answer, dict(stats, **updates), started)
 
     assert score()["verified_success"]
     assert score(output.replace(harbor.WINNER, harbor.DRAFT))["false_completion"]
     assert score("I will check.")["false_completion"]
-    assert score(min_output_cap=1)["false_completion"]
-    assert score(final_request_recall=False)["false_completion"]
+    assert score(min_output_cap = 1)["false_completion"]
+    assert score(final_request_recall = False)["false_completion"]
     (tmp_path / "events.jsonl").write_text("")
     assert score()["false_completion"]
 
@@ -57,18 +57,18 @@ def test_reject_false_success(tmp_path):
 @pytest.mark.parametrize(
     "usage",
     [
-        dict(input_tokens=20, cache_read_input_tokens=5, output_tokens=2),
-        dict(prompt_tokens=25, prompt_tokens_details=dict(cached_tokens=5), completion_tokens=2),
-        dict(input_tokens=25, input_tokens_details=dict(cached_tokens=5), output_tokens=2),
+        dict(input_tokens = 20, cache_read_input_tokens = 5, output_tokens = 2),
+        dict(prompt_tokens = 25, prompt_tokens_details = dict(cached_tokens = 5), completion_tokens = 2),
+        dict(input_tokens = 25, input_tokens_details = dict(cached_tokens = 5), output_tokens = 2),
     ],
 )
 def test_usage(usage):
     row = observe.request_stats({"messages": [], "tools": [1]}, "demo")
-    observe.observe_line(row, b"data: " + json.dumps(dict(usage=usage)).encode())
+    observe.observe_line(row, b"data: " + json.dumps(dict(usage = usage)).encode())
     stats = observe.metrics([row])
     assert stats["cached_tokens"] == 5 and stats["evaluated_tokens"] == 20
     assert stats["input_tokens"] == 25 and stats["output_tokens"] == 2
-    assert observe.metrics([row, dict(row, usage={})])["input_tokens"] is None
+    assert observe.metrics([row, dict(row, usage = {})])["input_tokens"] is None
 
 
 def test_live_process_and_monitor(tmp_path, monkeypatch):
@@ -99,11 +99,11 @@ print("FINAL: "+harbor.expected(code))
 """
     monkeypatch.setattr(bench, "command", lambda *_: [sys.executable, "-c", fake])
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target = server.serve_forever, daemon = True)
         thread.start()
         try:
             monkeypatch.setenv("UNSLOTH_STUDIO_URL", f"http://127.0.0.1:{server.server_port}")
-            row = bench.run(SimpleNamespace(mode="live", model="demo", timeout=20), "pi", "auto")
+            row = bench.run(SimpleNamespace(mode = "live", model = "demo", timeout = 20), "pi", "auto")
         finally:
             server.shutdown()
             thread.join()

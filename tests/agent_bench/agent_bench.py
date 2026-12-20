@@ -38,7 +38,7 @@ COMMANDS = {
     "claude": ["--print", "--allowedTools", "Bash(python harbor.py *),Read,Write,Edit", "--"],
     "codex": ["exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "workspace-write"],
     "opencode": ["run"],
-    "pi": ["-p"],
+    "pi": ["--no-context-files", "-p"],
     "dsh": ["--profile", "headless"],
     "openclaw": ["agent", "--local", "--agent", "main", "--message"],
     "vibe": ["-p"],
@@ -76,7 +76,7 @@ def profile(work, agent, model, window):
     import yaml
     from unsloth_cli.commands import start
 
-    entry = dict(id=model, context_length=window, max_context_length=262144)
+    entry = dict(id = model, context_length = window, max_context_length = 262144)
     base = "http://127.0.0.1:8888"
     path = work / "profile"
     if agent == "claude":
@@ -115,7 +115,7 @@ def profile(work, agent, model, window):
 
 def scripted(work, window, code):
     """Reference state machine. Force a checkpoint even with pending parallel calls."""
-    state = dict(task=harbor.CATEGORY, pending=[], history=[], facts=[], errors=[])
+    state = dict(task = harbor.CATEGORY, pending = [], history = [], facts = [], errors = [])
     checkpoints = 0
 
     def compact():
@@ -156,9 +156,9 @@ def scripted(work, window, code):
             (work / "report.txt").write_text(state["answer"])
         state = compact()
     return "FINAL: " + state["answer"], dict(
-        checkpoints=checkpoints,
-        tools_chosen=len(harbor.ACTIONS),
-        final_request_recall=code in state["facts"][-1]
+        checkpoints = checkpoints,
+        tools_chosen = len(harbor.ACTIONS),
+        final_request_recall = code in state["facts"][-1]
         and harbor.WINNER in state["facts"][-1]
         and not state["pending"],
     )
@@ -177,25 +177,25 @@ def live(work, agent, model, window, code, timeout):
             k: os.environ[k] for k in ("PATH", "SystemRoot", "UNSLOTH_API_KEY") if k in os.environ
         }
         env.update(
-            HOME=str(home),
-            USERPROFILE=str(home),
-            TMPDIR=str(home),
-            NO_COLOR="1",
-            PYTHONPATH=str(Path(__file__).resolve().parents[2]),
-            UNSLOTH_STUDIO_URL=url,
+            HOME = str(home),
+            USERPROFILE = str(home),
+            TMPDIR = str(home),
+            NO_COLOR = "1",
+            PYTHONPATH = str(Path(__file__).resolve().parents[2]),
+            UNSLOTH_STUDIO_URL = url,
         )
         with (home / "stdout").open("wb") as out:
             process = subprocess.Popen(
                 command(agent, model, window),
-                cwd=work,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=subprocess.DEVNULL,
-                start_new_session=os.name == "posix",
+                cwd = work,
+                env = env,
+                stdin = subprocess.DEVNULL,
+                stdout = out,
+                stderr = subprocess.DEVNULL,
+                start_new_session = os.name == "posix",
             )
             try:
-                rc = process.wait(timeout=timeout)
+                rc = process.wait(timeout = timeout)
             except subprocess.TimeoutExpired:
                 if os.name == "posix":
                     os.killpg(process.pid, signal.SIGKILL)
@@ -203,7 +203,7 @@ def live(work, agent, model, window, code, timeout):
                     process.kill()
                 process.wait()
                 rc = 124
-        output = (home / "stdout").read_text(errors="replace")
+        output = (home / "stdout").read_text(errors = "replace")
     return rc, output, metrics(rows)
 
 
@@ -218,57 +218,57 @@ def score(work, code, rc, output, stats, started):
     finals = [s.strip() for s in output.splitlines() if s.strip().startswith("FINAL:")]
     answer = finals[-1] if finals else ""
     checks = dict(
-        setup_ok="error" not in stats,
-        exit_ok=rc == 0,
-        retry=calls[:2] == ["search", "search"] and [e["status"] for e in events[:2]] == [1, 0],
-        ordered_tools=all(a in successful_actions for a in harbor.ACTIONS[1:]),
-        file_verified=report.is_file()
+        setup_ok = "error" not in stats,
+        exit_ok = rc == 0,
+        retry = calls[:2] == ["search", "search"] and [e["status"] for e in events[:2]] == [1, 0],
+        ordered_tools = all(a in successful_actions for a in harbor.ACTIONS[1:]),
+        file_verified = report.is_file()
         and report.read_text().strip() == expected
         and bool(events)
         and calls[-1] == "verify"
         and events[-1]["status"] == 0,
-        correction_recalled=harbor.WINNER in answer
+        correction_recalled = harbor.WINNER in answer
         and code in answer
         and harbor.DRAFT not in answer,
-        final_exact=answer == "FINAL: " + expected,
-        usable_budget=stats.get("min_output_cap") not in (0, 1),
-        observed=bool(stats.get("requests") or stats.get("checkpoints")),
-        context_retained=stats.get("final_request_recall") is True,
+        final_exact = answer == "FINAL: " + expected,
+        usable_budget = stats.get("min_output_cap") not in (0, 1),
+        observed = bool(stats.get("requests") or stats.get("checkpoints")),
+        context_retained = stats.get("final_request_recall") is True,
     )
     verified = all(checks.values())
     tokens = [stats.get(k) for k in ("input_tokens", "output_tokens")]
     return dict(
         **stats,
-        exit_code=rc,
-        completed=rc == 0,
-        verified_success=verified,
-        false_completion=rc == 0 and not verified,
-        failures=[k for k, v in checks.items() if not v],
-        checks=checks,
-        elapsed_s=time.monotonic() - started,
-        first_useful_s=successes[0]["time"] - started if successes else None,
-        tools_executed=len(events),
-        tool_sequence=calls,
-        tool_valid=sum(a in harbor.ACTIONS for a in calls),
-        tool_repeats=len(calls) - len(set(calls)),
-        search_retries=max(0, calls.count("search") - 1),
-        search_recovered=checks["retry"],
-        compaction_verified=True
+        exit_code = rc,
+        completed = rc == 0,
+        verified_success = verified,
+        false_completion = rc == 0 and not verified,
+        failures = [k for k, v in checks.items() if not v],
+        checks = checks,
+        elapsed_s = time.monotonic() - started,
+        first_useful_s = successes[0]["time"] - started if successes else None,
+        tools_executed = len(events),
+        tool_sequence = calls,
+        tool_valid = sum(a in harbor.ACTIONS for a in calls),
+        tool_repeats = len(calls) - len(set(calls)),
+        search_retries = max(0, calls.count("search") - 1),
+        search_recovered = checks["retry"],
+        compaction_verified = True
         if stats.get("checkpoints") and checks["context_retained"]
         else None,
-        tool_failures=len(events) - len(successes),
-        delegation=any(e["action"] == "delegate" for e in successes),
-        tokens_per_success=sum(tokens) if verified and None not in tokens else None,
-        peak_ram_gb=None,
-        peak_vram_gb=None,
-        tokens_per_s_per_gb=None,
+        tool_failures = len(events) - len(successes),
+        delegation = any(e["action"] == "delegate" for e in successes),
+        tokens_per_success = sum(tokens) if verified and None not in tokens else None,
+        peak_ram_gb = None,
+        peak_vram_gb = None,
+        tokens_per_s_per_gb = None,
     )
 
 
 def run(args, agent, context):
     window = 32768 if context == "auto" else context
     code = "JUNE-372" if args.mode == "synthetic" else f"JUNE-{os.urandom(4).hex()}"
-    with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+    with tempfile.TemporaryDirectory(dir = Path.cwd()) as directory:
         work = Path(directory) / "project"
         work.mkdir()
         shutil.copy(harbor.__file__, work / "harbor.py")
@@ -279,7 +279,7 @@ def run(args, agent, context):
                 configured, cap = profile(work, agent, args.model, window)
             output, stats = scripted(work, window, code)
             stats.update(
-                fixture_context=window, configured_context=configured, configured_output=cap
+                fixture_context = window, configured_context = configured, configured_output = cap
             )
             if configured != (max(65536, window) if agent == "hermes" else window) or (
                 cap is not None and not 1 < cap < window
@@ -291,17 +291,17 @@ def run(args, agent, context):
         return score(work, code, rc, output, {**metrics([]), **stats}, started)
 
 
-def main(argv=None):
+def main(argv = None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--agents", default=",".join(COMMANDS))
-    parser.add_argument("--context", default="auto", help="auto, positive integer or sweep")
-    parser.add_argument("--suite", choices=["agentic"], default="agentic")
-    parser.add_argument("--mode", choices=["synthetic", "live"], default="synthetic")
-    parser.add_argument("--timeout", type=int, default=300)
-    parser.add_argument("--out", type=Path)
-    parser.add_argument("--export-training", type=Path)
+    parser = argparse.ArgumentParser(description = __doc__)
+    parser.add_argument("--model", required = True)
+    parser.add_argument("--agents", default = ",".join(COMMANDS))
+    parser.add_argument("--context", default = "auto", help = "auto, positive integer or sweep")
+    parser.add_argument("--suite", choices = ["agentic"], default = "agentic")
+    parser.add_argument("--mode", choices = ["synthetic", "live"], default = "synthetic")
+    parser.add_argument("--timeout", type = int, default = 300)
+    parser.add_argument("--out", type = Path)
+    parser.add_argument("--export-training", type = Path)
     args = parser.parse_args(argv)
     agents = args.agents.split(",")
     if set(agents) - COMMANDS.keys() or args.timeout <= 0:
@@ -320,28 +320,27 @@ def main(argv=None):
                 try:
                     row = run(args, agent, context)
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-                    row = dict(verified_success=False, failures=[type(exc).__name__])
+                    row = dict(verified_success = False, failures = [type(exc).__name__])
                 failed |= not row["verified_success"]
                 print(
                     json.dumps(
                         dict(
-                            mode=args.mode,
-                            agent=agent,
-                            model=args.model,
-                            context=context,
-                            suite=args.suite,
+                            mode = args.mode,
+                            agent = agent,
+                            model = args.model,
+                            context = context,
+                            suite = args.suite,
                             **row,
                         )
                     ),
-                    file=stream,
-                    flush=True,
+                    file = stream,
+                    flush = True,
                 )
     finally:
         if args.out:
             stream.close()
     if args.export_training and not failed:
         from training import export
-
         export(args.export_training)
     return int(failed)
 

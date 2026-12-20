@@ -63,28 +63,28 @@ def examples():
         ),
     ]
     for topic, prompt, tool, args in cases:
-        response = json.dumps(dict(name=tool, arguments=args), ensure_ascii=False)
+        response = json.dumps(dict(name = tool, arguments = args), ensure_ascii = False)
         yield dict(
-            topic=topic,
-            messages=[
+            topic = topic,
+            messages = [
                 dict(
-                    role="system",
-                    content="Reply with one JSON tool selection containing name and arguments.",
+                    role = "system",
+                    content = "Reply with one JSON tool selection containing name and arguments.",
                 ),
-                dict(role="user", content=prompt),
-                dict(role="assistant", content=response),
+                dict(role = "user", content = prompt),
+                dict(role = "assistant", content = response),
             ],
         )
     yield dict(
-        topic="summary",
-        messages=[
+        topic = "summary",
+        messages = [
             dict(
-                role="user",
-                content="Summarize for handoff. Harbor Best Duo draft Red Pier superseded by Bay Lights in correction:9. report.txt updated, verification pending.",
+                role = "user",
+                content = "Summarize for handoff. Harbor Best Duo draft Red Pier superseded by Bay Lights in correction:9. report.txt updated, verification pending.",
             ),
             dict(
-                role="assistant",
-                content="Harbor Best Duo is Bay Lights per correction:9. report.txt updated. Verify before reporting success.",
+                role = "assistant",
+                content = "Harbor Best Duo is Bay Lights per correction:9. report.txt updated. Verify before reporting success.",
             ),
         ],
     )
@@ -114,6 +114,6 @@ def export(path):
             call["arguments"].values()
         ):
             raise ValueError("invalid tool selection")
-    with path.open("x", encoding="utf-8") as out:
+    with path.open("x", encoding = "utf-8") as out:
         for row in rows:
-            print(json.dumps(row), file=out)
+            print(json.dumps(row), file = out)

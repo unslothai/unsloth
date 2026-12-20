@@ -38,10 +38,10 @@ def run(work, action, count, window, code):
     if action == "delegate":
         result = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), "correction"],
-            cwd=work,
-            capture_output=True,
-            text=True,
-            timeout=10,
+            cwd = work,
+            capture_output = True,
+            text = True,
+            timeout = 10,
         )
         return result.returncode, result.stdout.strip()
     if action == "search_conversation":
@@ -69,10 +69,10 @@ def execute(work, action, window, code):
     count = len(log.read_text().splitlines()) if log.exists() else 0
     status, text = run(work, action, count, window, code)
     with log.open("a") as out:
-        record = dict(action=action, status=status, time=time.monotonic(), chars=len(text))
+        record = dict(action = action, status = status, time = time.monotonic(), chars = len(text))
         if action == "delegate" and not status:
             record["source"] = text.split()[0]
-        print(json.dumps(record), file=out)
+        print(json.dumps(record), file = out)
     return status, text
 
 

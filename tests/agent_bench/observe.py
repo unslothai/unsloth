@@ -14,13 +14,13 @@ from harbor import WINNER
 def request_stats(body, code):
     history = json.dumps(body.get("messages", body.get("input", [])))
     return dict(
-        chars=len(history),
-        cap=body.get(
+        chars = len(history),
+        cap = body.get(
             "max_tokens", body.get("max_completion_tokens", body.get("max_output_tokens"))
         ),
-        recall=all(s in history for s in (WINNER, code, "Best Duo")),
-        tools=bool(body.get("tools")),
-        usage={},
+        recall = all(s in history for s in (WINNER, code, "Best Duo")),
+        tools = bool(body.get("tools")),
+        usage = {},
     )
 
 
@@ -67,15 +67,15 @@ def metrics(rows):
 
     count, hits = total(inputs), total(cached)
     return dict(
-        requests=len(rows),
-        min_output_cap=min(caps, default=None),
-        history_shrinks=sum(b["chars"] < a["chars"] for a, b in zip(primary, primary[1:])),
-        final_request_recall=primary[-1]["recall"] if primary else None,
-        tools_chosen=sum(r.get("chosen", 0) for r in rows) or None,
-        input_tokens=count,
-        output_tokens=total(outputs),
-        cached_tokens=hits,
-        evaluated_tokens=count - hits if count is not None and hits is not None else None,
+        requests = len(rows),
+        min_output_cap = min(caps, default = None),
+        history_shrinks = sum(b["chars"] < a["chars"] for a, b in zip(primary, primary[1:])),
+        final_request_recall = primary[-1]["recall"] if primary else None,
+        tools_chosen = sum(r.get("chosen", 0) for r in rows) or None,
+        input_tokens = count,
+        output_tokens = total(outputs),
+        cached_tokens = hits,
+        evaluated_tokens = count - hits if count is not None and hits is not None else None,
     )
 
 
@@ -110,7 +110,7 @@ def monitor(url, rows, code, timeout):
                 if k.lower() not in ("host", "connection", "accept-encoding")
             }
             with contextlib.closing(
-                http.client.HTTPConnection(target.hostname, target.port, timeout=timeout)
+                http.client.HTTPConnection(target.hostname, target.port, timeout = timeout)
             ) as conn:
                 conn.request(self.command, self.path, data, headers)
                 response = conn.getresponse()
@@ -127,7 +127,7 @@ def monitor(url, rows, code, timeout):
         do_POST = do_GET
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target = server.serve_forever, daemon = True)
         thread.start()
         try:
             yield f"http://127.0.0.1:{server.server_port}"
