@@ -13478,10 +13478,8 @@ def _skip_rocm_mapped_experts_copy(cmd: Sequence[str], env: dict, planned: bool)
     return True
 
 
-# unslothai/llama.cpp#777 (in r14.2): NemoChonk routes each MoE layer from the stream read before the token mixer,
-# so with this set the expert cache lookup is built first and the fills of missed experts overlap the mixer. Only
-# the graph order changes: same tensors, same cache, same compute buffers, same greedy text. RTX 5090 Studio argv:
-# MTP n2 d0 +9.3%, chat +9.8%, d16k +9.0%, no MTP +6..+9%, prompts unchanged (small-batch graphs only).
+# unslothai/llama.cpp#777 (in r14.2): builds the MoE cache lookup before the token mixer so expert fills overlap it;
+# only the graph order changes, greedy output is identical.
 _NEMOCHONK_MOE_PREFETCH_ENV = "LLAMA_NEMOCHONK_MOE_PREFETCH"
 _NEMOCHONK_MOE_PREFETCH_SWITCH = "UNSLOTH_NEMOCHONK_MOE_PREFETCH"
 
