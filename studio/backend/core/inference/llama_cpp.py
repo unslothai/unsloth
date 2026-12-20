@@ -14401,6 +14401,67 @@ def _report_live_llama_timings(callback, chunk) -> None:
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
+# WDDM fails HIP past ~2/3 of an APU's SharedSystemMemory (gfx1151: 67819 MiB ran, 69262 failed).
+_WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
+_WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
+
+
+# Pinned buffers sit outside the share cap, so Auto needs its own ceiling (262144 ran, 1048576 failed).
+_WINDOWS_HIP_APU_AUTO_CTX_ENV = "UNSLOTH_WINDOWS_HIP_APU_AUTO_CTX"
+_WINDOWS_HIP_APU_AUTO_CTX = 262144
+
+
+def _windows_hip_apu_auto_ctx_cap(
+    binary: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+    gpu_ids: Optional[list[int]] = None,
+) -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    raw = (
+        ((os.environ if env is None else env).get(_WINDOWS_HIP_APU_AUTO_CTX_ENV) or "")
+        .strip()
+        .lower()
+    )
+    if raw in {"0", "off", "false", "no", "disabled"}:
+        return None
+    cap = _WINDOWS_HIP_APU_AUTO_CTX
+    if raw:
+        try:
+            cap = int(raw) if int(raw) > 0 else cap
+        except ValueError:
+            pass
+    try:
+        if LlamaCppBackend._is_vulkan_backend(binary):
+            return None
+        if "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
+            return None
+        unified = set(LlamaCppBackend._rocm_unified_memory_gpu_ids() or ())
+        if not unified or (gpu_ids and unified.isdisjoint(gpu_ids)):
+            return None
+    except Exception:
+        return None
+    return cap
+
+
+def _windows_hip_shared_cap_share(env: Optional[Mapping[str, str]] = None) -> Optional[float]:
+    raw = (
+        ((os.environ if env is None else env).get(_WINDOWS_HIP_SHARED_CAP_ENV) or "")
+        .strip()
+        .lower()
+    )
+    if raw in {"0", "off", "false", "no", "disabled"}:
+        return None
+    if raw:
+        try:
+            share = float(raw)
+        except ValueError:
+            share = 0.0
+        if 0.0 < share <= 1.0:
+            return share
+    return _WINDOWS_HIP_SHARED_CAP_SHARE
+
+
 _HOST_RAM_HEADROOM_MIB = 2048
 # The host keeps the larger of a GB floor or a RAM share, else the desktop becomes unusable.
 _CARVEOUT_ADVICE_MIN_HOST_GB = 8
@@ -20967,6 +21028,50 @@ class LlamaCppBackend:
         LlamaCppBackend._WINDOWS_APU_CARVE_OUT_FREE = (time.monotonic(), generation, answer)
         return answer
 
+    _WINDOWS_HIP_SHARED_CAP_FREE: Optional[tuple[float, int, Optional[int]]] = None
+
+    @staticmethod
+    def _windows_hip_apu_shared_cap_free_mib() -> Optional[int]:
+        """Free MiB under the HIP shared cap (dedicated + share x shared), less usage by all processes."""
+        if sys.platform != "win32":
+            return None
+        share = _windows_hip_shared_cap_share()
+        if share is None:
+            return None
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        now = time.monotonic()
+        generation = gpu_memory_events.generation()
+        cached = LlamaCppBackend._WINDOWS_HIP_SHARED_CAP_FREE
+        if (
+            gpu_query.enabled()
+            and not gpu_query.fresh_reads_active()
+            and cached is not None
+            and cached[1] == generation
+            and now - cached[0] < _WINDOWS_APU_CARVE_OUT_TTL_S
+        ):
+            return cached[2]
+        answer = None
+        try:
+            from utils.hardware.hardware import _windows_amd_adapter_records_by_luid
+            records = _windows_amd_adapter_records_by_luid(distinguish_failure = True)
+            # One AMD adapter only: two would need a LUID join to say whose pool this is.
+            if records and len(records) == 1:
+                record = next(iter(records.values()))
+                shared_bytes = int(record.get("shared_memory_bytes") or 0)
+                if shared_bytes > 0:
+                    used = LlamaCppBackend._windows_apu_gpu_used_bytes()
+                    if used is not None:
+                        ceiling = int(record.get("dedicated_memory_bytes") or 0) + int(
+                            shared_bytes * share
+                        )
+                        answer = max(0, ceiling - int(used)) // (1024 * 1024)
+        except Exception:
+            answer = None
+        LlamaCppBackend._WINDOWS_HIP_SHARED_CAP_FREE = (time.monotonic(), generation, answer)
+        return answer
+
     # PHYSICAL integrated ids, keyed per visibility mask; integratedness cannot change under a fixed mask.
     _INTEGRATED_CUDA_IDS: dict[tuple, set[int]] = {}
 
@@ -23670,6 +23775,14 @@ class LlamaCppBackend:
                             or LlamaCppBackend._linux_apu_carve_out_free_mib()
                         )
                         raw_mib = min(raw_mib, avail + (carve_out_mib or 0))
+                    shared_cap_mib = LlamaCppBackend._windows_hip_apu_shared_cap_free_mib()
+                    if shared_cap_mib is not None and raw_mib > shared_cap_mib:
+                        logger.info(
+                            f"ROCm device {idx}: Windows keeps at most {shared_cap_mib}MiB more of this "
+                            f"APU's shared memory resident for HIP (free read {raw_mib}MiB); "
+                            f"planning to that. {_WINDOWS_HIP_SHARED_CAP_ENV}=off restores the old reading."
+                        )
+                        raw_mib = shared_cap_mib
                 elif integrated:
                     commit = _windows_integrated_cuda_commit_mib(raw_mib, total_mib)
                     LlamaCppBackend._note_commit_fit_headroom(
@@ -38377,6 +38490,21 @@ class LlamaCppBackend:
                         effective_ctx = 0
                     # An OOM recovery never plans a bigger Auto context than the load that crashed.
                     _oom_ctx_cap = self._gpu_oom_ctx_cap(intent) if requested_ctx <= 0 else None
+                    _apu_ctx_cap = (
+                        _windows_hip_apu_auto_ctx_cap(binary, gpu_ids = [idx for idx, _free in gpus])
+                        if requested_ctx <= 0
+                        else None
+                    )
+                    if _apu_ctx_cap and (effective_ctx <= 0 or effective_ctx > _apu_ctx_cap):
+                        logger.info(
+                            f"Auto: Windows HIP on a unified-memory APU caps the context at "
+                            f"{_apu_ctx_cap} (native {effective_ctx or 'unknown'}): longer contexts "
+                            f"pass the memory Windows keeps resident for HIP. Set the context length "
+                            f"to go higher, or {_WINDOWS_HIP_APU_AUTO_CTX_ENV}=off."
+                        )
+                        _oom_ctx_cap = (
+                            min(_oom_ctx_cap, _apu_ctx_cap) if _oom_ctx_cap else _apu_ctx_cap
+                        )
                     if _oom_ctx_cap:
                         effective_ctx = (
                             min(effective_ctx, _oom_ctx_cap) if effective_ctx > 0 else _oom_ctx_cap
