@@ -1136,6 +1136,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     caught = {}
     base_env = dict(os.environ)
+    # LAUNCH_PLAN_TEXTONLY_RETRY=1: the first launch fails as an unknown projector, so load_model takes the
+    # text-only retry (_start_llama_process), whose argv and env are caught as retry_*.
+    retry_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
+    in_start = []
 
     class _PlanOnly(sp.Popen):
         def __init__(self, args, *pa, **kw):
@@ -1145,15 +1149,53 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 and str(args[0]).endswith("llama-server")
                 and ("-m" in args or "--model" in args)
             ):
-                caught["argv"] = [str(x) for x in args]
                 env = kw.get("env") or {}
-                caught["env_added"] = {k: v for k, v in env.items() if base_env.get(k) != v}
-                caught["env_removed"] = sorted(k for k in base_env if k not in env)
+                pre = "retry_" if retry_mode and "argv" in caught else ""
+                caught[pre + "argv"] = [str(x) for x in args]
+                caught[pre + "env_added"] = {k: v for k, v in env.items() if base_env.get(k) != v}
+                caught[pre + "env_removed"] = sorted(k for k in base_env if k not in env)
+                if pre:
+                    caught["retry_via_start"] = bool(in_start)
+                elif retry_mode and "--mmproj" in args:
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    super().__init__(
+                        [
+                            sys.executable,
+                            "-c",
+                            "print('clip: unknown projector type'); raise SystemExit(1)",
+                        ],
+                        *pa,
+                        **kw,
+                    )
+                    return
                 raise SystemExit(0)
             super().__init__(args, *pa, **kw)
 
     sp.Popen = _PlanOnly
     L.subprocess.Popen = _PlanOnly
+    if retry_mode:
+        _start = B._start_llama_process
+
+        def _start_flagged(self, *pa, **kw):
+            in_start.append(1)
+            try:
+                return _start(self, *pa, **kw)
+            finally:
+                in_start.pop()
+
+        def _first_launch_fails(self, *x, **k):
+            if "retry_argv" in caught:
+                return True
+            p = getattr(self, "_process", None)
+            if p is not None:
+                p.wait(10)
+            t = getattr(self, "_stdout_thread", None)
+            if t is not None:
+                t.join(5)
+            return False
+
+        B._start_llama_process = _start_flagged
+        B._wait_for_health = _first_launch_fails
 
     manifest = load_manifest()
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
@@ -1326,6 +1368,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
         env_removed = caught.get("env_removed"),
+        retry_argv = caught.get("retry_argv"),
+        retry_env_added = caught.get("retry_env_added"),
+        retry_via_start = caught.get("retry_via_start"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
         requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
