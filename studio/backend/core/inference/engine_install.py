@@ -1381,6 +1381,27 @@ def driver_library_path(env: dict[str, str]) -> str | None:
     return os.pathsep.join(entries) or None
 
 
+def rocm_library_path(env: dict[str, str]) -> str | None:
+    """ROCm and its DXG bridge go to the loader together: the HSA runtime finds AMD GPUs only
+    through the librocdxg bridge, so an engine that needs one needs the other. Directories that
+    hold libhsa-runtime64.so.1 are kept in the order they were inherited, and the ROCm wheels
+    Studio's environment installed (found by walking sys.path, core first) are appended so their
+    HSA runtime shadows an older one an engine bundle carries."""
+    kept = [
+        entry
+        for entry in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+        if entry and os.path.isabs(entry) and (Path(entry) / "libhsa-runtime64.so.1").exists()
+    ]
+    for entry in sys.path:
+        if not entry:
+            continue
+        for package in ("_rocm_sdk_core", "_rocm_sdk_devel"):
+            candidate = os.path.join(entry, package, "lib")
+            if os.path.isdir(candidate) and candidate not in kept:
+                kept.append(candidate)
+    return os.pathsep.join(kept) or None
+
+
 def install_environment() -> dict[str, str]:
     # Do not inherit Studio's resolver overrides, Python overlays or credentials.
     env = {
