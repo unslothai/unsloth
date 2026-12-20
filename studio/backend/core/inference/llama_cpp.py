@@ -12283,6 +12283,70 @@ def _gemma_hip_auto_launch(
     return trial, {**env, **_GEMMA_HIP_AUTO_ENV}
 
 
+# NemoChonk sidecar MTP on one 32 GB CUDA card: the drafter (1..2 tokens) shares the target's compute buffers at
+# ubatch 256, so --moe-cache-mib auto gets ~1.5 GB more. Not on 24 GB cards: shared buffers cut pp8k 41% there.
+_NEMOCHONK_MTP_SLIM_SWITCH = "UNSLOTH_NEMOCHONK_MTP_SLIM"
+_NEMOCHONK_MTP_SLIM_VRAM_MIB = (30 * 1024, 40 * 1024)
+_NEMOCHONK_MTP_SLIM_DRAFT_UBATCH = 256
+_SHARE_COMPUTE_BUFFERS_ENV = "LLAMA_SHARE_COMPUTE_BUFFERS"
+
+
+def _nemochonk_mtp_slim_launch(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    binary: str,
+    *,
+    total_mib: Optional[float],
+    supports_spec_draft_n_ubatch: bool,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[tuple[list[str], dict]]:
+    """Shared-compute, small-ubatch drafter (argv, env) for a NemoChonk MTP Auto plan, or None; the caller gates the plan shape."""
+    if (
+        _moe_switch(_NEMOCHONK_MTP_SLIM_SWITCH, switch_env) == "off"
+        or not _NEMOCHONK_MTP_SLIM_VRAM_MIB[0] <= (total_mib or 0) < _NEMOCHONK_MTP_SLIM_VRAM_MIB[1]
+        or not supports_spec_draft_n_ubatch
+        or env.get("GGML_BACKEND_PATH")
+        or env.get("LD_PRELOAD")
+        or _SHARE_COMPUTE_BUFFERS_ENV in env
+        or "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" in env
+        or _extra_args_set_any_flag(cmd, {"--spec-draft-n-ubatch"})
+    ):
+        return None
+
+    def value(flag: str) -> Optional[str]:
+        # Only a flag named once, spaced or --flag=value: a user repeat may override Studio's.
+        hits = [i for i, a in enumerate(cmd) if _flag_name(str(a)) == flag]
+        if len(hits) != 1:
+            return None
+        _, eq, inline = str(cmd[hits[0]]).partition("=")
+        if eq:
+            return inline
+        return cmd[hits[0] + 1] if hits[0] + 1 < len(cmd) else None
+
+    ub = value("--ubatch-size") or ""
+    if (
+        value("--spec-type") != "draft-mtp"
+        or not value("--model-draft")
+        or value("--fit") != "on"
+        or value("--moe-cache-mib") != "auto"
+        or not ub.isdigit()
+        or int(ub) <= _NEMOCHONK_MTP_SLIM_DRAFT_UBATCH
+    ):
+        return None
+    try:
+        libs = _llama_lib_dir(binary)
+    except (OSError, RuntimeError):
+        return None
+    # The fitter must price the shared buffers, or the freed VRAM is never given to the cache.
+    if not (
+        _lib_reads_env(libs, _LLAMA_LIB_GLOBS, _SHARE_COMPUTE_BUFFERS_ENV)
+        and _fitter_has_marker(binary, (b"draft shares compute buffers with target",))
+    ):
+        return None
+    trial = [*cmd, "--spec-draft-n-ubatch", str(_NEMOCHONK_MTP_SLIM_DRAFT_UBATCH)]
+    return trial, {**env, _SHARE_COMPUTE_BUFFERS_ENV: "1"}
+
+
 def _moe_layer_major_batch_env(
     env: Mapping[str, str],
     cmd: Sequence[str],
@@ -50883,6 +50947,36 @@ class LlamaCppBackend:
                                 _nc_backend = self._mtp_draft_gpu_backend(binary)
                             except Exception:  # noqa: BLE001 -- unknown backend: the gate stays closed
                                 _nc_backend = "unknown"
+                            if (
+                                sys.platform in ("linux", "win32")
+                                and not label
+                                and not _spawn_attempt
+                                and not _spawn_cpu_only
+                                and _placed_by_fitter
+                                and _fit_devices == 1
+                                and len(_detected_gpus or ()) == 1
+                                and len(_pin_gpu_ids) == 1
+                                and _nc_backend == "cuda"
+                                and (
+                                    _nc_slim := _nemochonk_mtp_slim_launch(
+                                        _spawn_argv,
+                                        _attempt_env,
+                                        binary,
+                                        total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                        supports_spec_draft_n_ubatch = bool(
+                                            server_caps.get("supports_spec_draft_n_ubatch")
+                                        ),
+                                    )
+                                )
+                                is not None
+                            ):
+                                _spawn_argv, _attempt_env = _nc_slim
+                                logger.info(
+                                    "NemoChonk CUDA MTP: drafter shares compute buffers, draft ubatch %d "
+                                    "(set %s=0 to keep the stock launch).",
+                                    _NEMOCHONK_MTP_SLIM_DRAFT_UBATCH,
+                                    _NEMOCHONK_MTP_SLIM_SWITCH,
+                                )
                             _nc_env = dict(_attempt_env)
                             if _nemochonk_moe_prefetch(
                                 _spawn_argv,
