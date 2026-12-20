@@ -10276,6 +10276,36 @@ def test_tool_profile(fake_studio, launched, agent, flags, window, expected):
     assert not any(flag in command for flag in ("--allowedTools", "--dangerously-skip-permissions"))
 
 
+def test_measured_profile(monkeypatch, tmp_path):
+    import click.testing
+
+    path = tmp_path / "profiles.json"
+    monkeypatch.setenv("UNSLOTH_AGENT_PROFILES", str(path))
+    seen = []
+
+    def capture(**params):
+        seen.append(params)
+
+    command = typer.main.get_command(start.start_app).commands["pi"]
+    command.callback = capture
+    runner = click.testing.CliRunner()
+    match = {"agent": "pi", "model": "unsloth/gemma-*", "quant": "UD-Q4_K_XL"}
+    rule = {"match": match, "options": {"top_k": 9, "temperature": 0.1}}
+    args = ["--model", "unsloth/gemma-4-E2B-it-GGUF:ud-q4_k_xl", "--top-k", "24"]
+    path.write_text(json.dumps({"version": 1, "profiles": [rule]}))
+    result = runner.invoke(command, args)
+    assert result.exit_code == 0, result.output
+    assert seen[-1]["top_k"] == 24 and seen[-1]["temperature"] == 0.1
+    assert seen[-1]["max_seq_length"] == 0
+    assert runner.invoke(command, [*args, "--gguf-variant", "Q8_0"]).exit_code == 0
+    assert seen[-1]["temperature"] is None
+    for invalid in ({"yolo": True}, {"top_p": 3}, {"max_seq_length": 9}):
+        rule["options"] = invalid
+        path.write_text(json.dumps({"version": 1, "profiles": [rule]}))
+        assert runner.invoke(command, args).exit_code != 0
+    assert len(seen) == 2
+
+
 def test_tool_profile_continue(fake_studio, launched):
     runner = CliRunner()
     for args in (["claude", "--tools", "minimal"], ["--continue"]):

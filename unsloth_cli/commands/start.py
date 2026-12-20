@@ -304,6 +304,8 @@ class _PassthroughCommand(TyperCommand):
         global _agent_ctx
         _agent_ctx = ctx
         ctx.meta["tool_profile"] = _take_tool_profile(ctx)
+        if profiles := os.getenv("UNSLOTH_AGENT_PROFILES"):
+            _apply_agent_profile(ctx, Path(profiles))
         ctx.meta["unsloth_raw_args"] = list(ctx.args)
         return super().invoke(ctx)
 
@@ -1062,6 +1064,73 @@ _SAMPLING_FIELDS = (
 _REASONING_FIELDS = frozenset({"reasoning", "reasoning_effort"})
 _ALL_REQUEST_FIELDS = frozenset(_SAMPLING_FIELDS) | _REASONING_FIELDS
 _REQUEST_BODY_KEYS = (*_SAMPLING_FIELDS, "enable_thinking", "reasoning_effort")
+
+
+def _apply_agent_profile(ctx, path):
+    from fnmatch import fnmatchcase
+
+    model, _ = _consume_positional_model(ctx.params.get("model"), ctx.args)
+    if not model or model.startswith(_CONNECTION_MODEL_PREFIX):
+        return
+    repo, quant = _split_repo_variant(model)
+    selectors = dict(
+        agent = ctx.info_name,
+        model = repo,
+        quant = ctx.params.get("gguf_variant") or quant,
+        engine = ctx.params.get("engine"),
+        hardware = os.getenv("UNSLOTH_AGENT_HARDWARE"),
+        task = os.getenv("UNSLOTH_AGENT_TASK"),
+    )
+    config = _read_json_object(path)
+    if not config or config.get("version") != 1 or not isinstance(config.get("profiles"), list):
+        _fail("UNSLOTH_AGENT_PROFILES must point to a version 1 JSON file with a profiles list.")
+    allowed = _ALL_REQUEST_FIELDS | {
+        "max_tokens",
+        "parallel",
+        "speculative_type",
+        "spec_draft_n_max",
+        "tool_call_healing",
+        "tool_call_nudging",
+    }
+    params = {p.name: p for p in ctx.command.params if p.name in allowed}
+    for i, rule in enumerate(config["profiles"], 1):
+        match = rule.get("match") if isinstance(rule, dict) else None
+        if (
+            not isinstance(match, dict)
+            or not match.get("model")
+            or not all(key in selectors and isinstance(value, str) for key, value in match.items())
+        ):
+            _fail(f"Invalid agent profile match at rule {i}.")
+        if not all(
+            selectors[k] and fnmatchcase(selectors[k].casefold(), v.casefold())
+            for k, v in match.items()
+        ):
+            continue
+        options = rule.get("options")
+        if not isinstance(options, dict) or not options or options.keys() - params.keys():
+            _fail(f"Invalid or unsupported options for {ctx.info_name} at agent profile {i}.")
+        applied = []
+        for name, value in options.items():
+            if ctx.get_parameter_source(name).name != "DEFAULT":
+                continue
+            if (
+                type(value) not in (float, int, str, bool)
+                or isinstance(value, float)
+                and not math.isfinite(value)
+            ):
+                _fail(f"Invalid value for {name} in agent profile {i}.")
+            converted = params[name].process_value(ctx, value)
+            if isinstance(converted, float) and not math.isfinite(converted):
+                _fail(f"Invalid value for {name} in agent profile {i}.")
+            ctx.params[name] = converted
+            applied.append(name)
+        if applied:
+            typer.echo(
+                f"Using agent profile {i} for {ctx.info_name} ({', '.join(applied)}).", err = True
+            )
+        return
+
+
 _STUDIO_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "max", "xhigh")
 _CODEX_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 
