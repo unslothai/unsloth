@@ -8161,6 +8161,7 @@ export function HubModelPicker({
                             icon={
                               <ApiProviderLogo
                                 providerType={group.providerType}
+                                providerId={group.providerId}
                                 className="size-3.5"
                                 title={group.providerName}
                               />
