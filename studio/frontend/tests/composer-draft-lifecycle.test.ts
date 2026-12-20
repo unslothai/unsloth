@@ -25,6 +25,7 @@ const code = ts.transpileModule(
   const composerText = props.text;
   const composerAttachmentSignature = props.attachments.map(a => a.id).join(',');
   const useChatRuntimeStore = select => select({incognito: props.incognito});
+  const useInDetachedChat = () => props.sideChat === true;
   const useChatPreferencesStore = select => select({shareComposerDraft: props.share});
   const NewChatDraftIdContext = null;
   const NewChatNonceContext = null;

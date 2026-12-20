@@ -105,3 +105,15 @@ test("a side chat's browser actions open in the panel of the chat it sits beside
   const adapter = read("../src/features/chat/api/chat-adapter.ts");
   assert.match(adapter, /: options\.side\s*\? options\.side\.chat\(\)/);
 });
+
+test("a side chat beside a saved chat is temporary for drafts and files too", () => {
+  const thread = read("../src/components/assistant-ui/thread.tsx");
+  // Drafts: never written to storage or shared with the main composer.
+  assert.match(thread, /const incognito = useChatRuntimeStore\(\(s\) => s\.incognito\) \|\| useInDetachedChat\(\);/);
+  const provider = read("../src/features/chat/runtime-provider.tsx");
+  // Files: originals are not uploaded to keep, and tool-only files are refused as in a temporary chat.
+  assert.match(provider, /const incognito = this\.alwaysTemporary \|\| useChatRuntimeStore\.getState\(\)\.incognito;/);
+  assert.match(provider, /new ToolOnlyAttachmentAdapter\(detached\)/);
+  assert.match(provider, /useChatRuntimeStore\.getState\(\)\.activeThreadId,\s*\);\s*\},\s*detached,\s*\),/);
+  assert.match(provider, /newThreadSwitchStateRef,\s*detached,\s*\);\s*const persistedChatAdapter/);
+});

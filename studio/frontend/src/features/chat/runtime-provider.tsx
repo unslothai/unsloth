@@ -355,12 +355,17 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   private readonly delegate: AttachmentAdapter;
   private readonly getThreadIds: () => Array<string | null | undefined>;
 
+  private readonly alwaysTemporary: boolean;
+
   constructor(
     delegate: AttachmentAdapter,
     getThreadIds: () => Array<string | null | undefined>,
+    // A side chat beside a saved chat: its files are a temporary chat's, never uploaded to keep.
+    alwaysTemporary = false,
   ) {
     this.delegate = delegate;
     this.getThreadIds = getThreadIds;
+    this.alwaysTemporary = alwaysTemporary;
   }
 
   // "*": the runtime's own check refuses silently, so add() toasts instead.
@@ -410,7 +415,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const threadIds = this.getThreadIds();
     const reservationToken = findPreStreamRunReservation(threadIds);
-    const { incognito } = useChatRuntimeStore.getState();
+    const incognito = this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
     const epoch = getAuthSessionEpoch();
     try {
       return await withAttachmentOriginal(
@@ -1317,6 +1322,10 @@ function pdfAttachmentError(name: string, text: string | null): string | null {
 
 class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;
+  private readonly alwaysTemporary: boolean;
+  constructor(alwaysTemporary = false) {
+    this.alwaysTemporary = alwaysTemporary;
+  }
   private readonly uploads = new Map<
     string,
     Promise<ChatAttachmentOriginal | null>
@@ -1334,7 +1343,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   }): AsyncGenerator<PendingAttachment, void> {
     const refusal = !pythonToolRunsInStudio()
       ? `Turn on Tools with a model that runs the python tool to attach ${file.name}.`
-      : useChatRuntimeStore.getState().incognito
+      : this.alwaysTemporary || useChatRuntimeStore.getState().incognito
         ? `Temporary chats save no files, so the python tool cannot open ${file.name}.`
         : file.size > MAX_TOOL_ONLY_ATTACHMENT_BYTES
           ? `File is too large: ${file.name}`
@@ -2732,6 +2741,7 @@ function useStudioRuntimeAdapters(
   // A ref so the memoized runtime hook identity never changes.
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
+  detached = false,
 ): StudioRuntimeAdapters {
   const signalReady = useAppShellReadySignal();
   const aui = useAui();
@@ -3434,7 +3444,7 @@ function useStudioRuntimeAdapters(
           largeFallback(new OfficeAttachmentAdapter()),
           largeFallback(new OpenDocumentAttachmentAdapter()),
           new RtfAttachmentAdapter(),
-          new ToolOnlyAttachmentAdapter(),
+          new ToolOnlyAttachmentAdapter(detached),
         ]),
         () => {
           const state = aui.threadListItem().getState();
@@ -3443,6 +3453,7 @@ function useStudioRuntimeAdapters(
             useChatRuntimeStore.getState().activeThreadId,
           );
         },
+        detached,
       ),
       () => {
         const { id, remoteId } = aui.threadListItem().getState();
@@ -3468,7 +3479,7 @@ function useStudioRuntimeAdapters(
         };
       },
     );
-  }, [aui, newThreadSwitchStateRef]);
+  }, [aui, newThreadSwitchStateRef, detached]);
   const adapters = useMemo(
     () => ({ history, dictation, speech, attachments }),
     [history, dictation, speech, attachments],
@@ -3494,6 +3505,7 @@ function useRuntimeHook(
     onInitialHistoryReady,
     backgroundedRef,
     newThreadSwitchStateRef,
+    detached,
   );
   const persistedChatAdapter = useMemo(
     () =>

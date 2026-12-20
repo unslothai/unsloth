@@ -4469,7 +4469,8 @@ const Composer: FC<{
   const canQueueAttachmentPrompt =
     hasAttachments && !attachmentsAreQueueableText && composerAcceptsQueueing;
 
-  const incognito = useChatRuntimeStore((s) => s.incognito);
+  // A side chat drafts like a temporary chat: nothing stored, nothing shared with the main composer.
+  const incognito = useChatRuntimeStore((s) => s.incognito) || useInDetachedChat();
   // A `?q=` chat keeps its own slot until saved, so the link never overwrites another unsent draft.
   const newChatNonce = useContext(NewChatNonceContext);
   const draftQueryId =
