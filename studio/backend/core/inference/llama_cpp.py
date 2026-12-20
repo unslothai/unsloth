@@ -12283,10 +12283,8 @@ def _gemma_hip_auto_launch(
     return trial, {**env, **_GEMMA_HIP_AUTO_ENV}
 
 
-# NemoChonk sidecar MTP on one 32 GB CUDA card (RTX 5090, Studio Auto argv, r14.2): the drafter shares the target's
-# compute buffers and runs at ubatch 256 (it only drafts 1..2 tokens), so --moe-cache-mib auto gets ~1.5 GB more.
-# Measured on top of LLAMA_NEMOCHONK_MOE_PREFETCH=1: d0 +4.5%, chat +7.1%, d16k +6.4%, pp8k +6.7%, greedy output identical.
-# 24 GB cards are left alone: there the shared buffers collapse pp8k (-41%). =0 keeps the stock launch.
+# NemoChonk sidecar MTP on one 32 GB CUDA card: the drafter (1..2 tokens) shares the target's compute buffers at
+# ubatch 256, so --moe-cache-mib auto gets ~1.5 GB more. Not on 24 GB cards: shared buffers cut pp8k 41% there.
 _NEMOCHONK_MTP_SLIM_SWITCH = "UNSLOTH_NEMOCHONK_MTP_SLIM"
 _NEMOCHONK_MTP_SLIM_VRAM_MIB = (30 * 1024, 40 * 1024)
 _NEMOCHONK_MTP_SLIM_DRAFT_UBATCH = 256
@@ -12311,16 +12309,19 @@ def _nemochonk_mtp_slim_launch(
         or env.get("LD_PRELOAD")
         or _SHARE_COMPUTE_BUFFERS_ENV in env
         or "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" in env
-        or "--spec-draft-n-ubatch" in cmd
+        or _extra_args_set_any_flag(cmd, {"--spec-draft-n-ubatch"})
     ):
         return None
 
     def value(flag: str) -> Optional[str]:
-        if cmd.count(flag) == 1:
-            i = cmd.index(flag) + 1
-            if i < len(cmd):
-                return cmd[i]
-        return None
+        # Only a flag named once, spaced or --flag=value: a user repeat may override Studio's.
+        hits = [i for i, a in enumerate(cmd) if _flag_name(str(a)) == flag]
+        if len(hits) != 1:
+            return None
+        _, eq, inline = str(cmd[hits[0]]).partition("=")
+        if eq:
+            return inline
+        return cmd[hits[0] + 1] if hits[0] + 1 < len(cmd) else None
 
     ub = value("--ubatch-size") or ""
     if (
@@ -50941,42 +50942,41 @@ class LlamaCppBackend:
                                 _hip_auto[1][_LM_BATCH_ENV],
                                 _GEMMA_HIP_AUTO_SWITCH,
                             )
-                        if (
-                            sys.platform in ("linux", "win32")
-                            and not label
-                            and not _spawn_attempt
-                            and not _spawn_cpu_only
-                            and _placed_by_fitter
-                            and _fit_devices == 1
-                            and len(_detected_gpus or ()) == 1
-                            and len(_pin_gpu_ids) == 1
-                            and self._architecture == "nemochonk"
-                            and self._mtp_draft_gpu_backend(binary) == "cuda"
-                            and (
-                                _nc_slim := _nemochonk_mtp_slim_launch(
-                                    _spawn_argv,
-                                    _attempt_env,
-                                    binary,
-                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
-                                    supports_spec_draft_n_ubatch = bool(
-                                        server_caps.get("supports_spec_draft_n_ubatch")
-                                    ),
-                                )
-                            )
-                            is not None
-                        ):
-                            _spawn_argv, _attempt_env = _nc_slim
-                            logger.info(
-                                "NemoChonk CUDA MTP: drafter shares compute buffers, draft ubatch %d "
-                                "(set %s=0 to keep the stock launch).",
-                                _NEMOCHONK_MTP_SLIM_DRAFT_UBATCH,
-                                _NEMOCHONK_MTP_SLIM_SWITCH,
-                            )
                         if self._architecture == "nemochonk":
                             try:
                                 _nc_backend = self._mtp_draft_gpu_backend(binary)
                             except Exception:  # noqa: BLE001 -- unknown backend: the gate stays closed
                                 _nc_backend = "unknown"
+                            if (
+                                sys.platform in ("linux", "win32")
+                                and not label
+                                and not _spawn_attempt
+                                and not _spawn_cpu_only
+                                and _placed_by_fitter
+                                and _fit_devices == 1
+                                and len(_detected_gpus or ()) == 1
+                                and len(_pin_gpu_ids) == 1
+                                and _nc_backend == "cuda"
+                                and (
+                                    _nc_slim := _nemochonk_mtp_slim_launch(
+                                        _spawn_argv,
+                                        _attempt_env,
+                                        binary,
+                                        total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                        supports_spec_draft_n_ubatch = bool(
+                                            server_caps.get("supports_spec_draft_n_ubatch")
+                                        ),
+                                    )
+                                )
+                                is not None
+                            ):
+                                _spawn_argv, _attempt_env = _nc_slim
+                                logger.info(
+                                    "NemoChonk CUDA MTP: drafter shares compute buffers, draft ubatch %d "
+                                    "(set %s=0 to keep the stock launch).",
+                                    _NEMOCHONK_MTP_SLIM_DRAFT_UBATCH,
+                                    _NEMOCHONK_MTP_SLIM_SWITCH,
+                                )
                             _nc_env = dict(_attempt_env)
                             if _nemochonk_moe_prefetch(
                                 _spawn_argv,
