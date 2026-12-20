@@ -7607,7 +7607,7 @@ def _pi_compaction_budget(window: int) -> dict:
             "replies may be limited to one token. Use at least --context-length 8192.",
             err = True,
         )
-    # Pi subtracts 4096 from reply space and defaults to 16384 reserved, 20000 retained.
+    # Pi's default reserve is 16384. At or above it, write no override.
     reserve = 4096 + min(window // 4, (window - 4096) // 2)
     if window <= 4096 or reserve >= 16_384:
         return {}
@@ -7631,7 +7631,6 @@ def _pi_compaction(agent_dir: Path, model: dict) -> None:
     overrides = compaction.get("modelOverrides", {})
     if not isinstance(overrides, dict):
         return
-    # A persisted session may have changed models, window sizes or individual settings.
     for name, fields in previous.items():
         current = overrides.get(name)
         if isinstance(current, dict) and isinstance(fields, dict):
