@@ -111,7 +111,6 @@ def test_other_gemma_launches_keep_the_sidecar(plans, cell):
 
 
 def test_windows_cuda_takes_the_same_trade(plans):
-    # Windows CUDA drops the drafter too when the host pin fits (test_spill_mtp_cache_win_cuda.py).
     argv = plans["win"]["argv"]
     assert H.flag(argv, "--moe-cache-mib") == "auto"
     assert _spec(argv) in (None, "none")

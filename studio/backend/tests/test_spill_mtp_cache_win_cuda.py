@@ -86,7 +86,6 @@ def _run(tmp_path: Path, cids: list[str], extra_env: dict[str, str]) -> dict:
         assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
         loaded = json.loads((cdir / "results.json").read_text(encoding = "utf-8"))
         for cid, row in loaded.items():
-            # Per-run tool paths (PATH, LD_LIBRARY_PATH) differ by run directory only.
             row["env_added"] = {
                 k: str(v).replace(str(cdir), "<RUN>")
                 for k, v in (row.get("env_added") or {}).items()
@@ -116,7 +115,6 @@ def test_windows_cuda_gemma_drops_drafter_for_cache(tmp_path):
     assert "--spec-type" not in argv and "--model-draft" not in argv
     assert H.flag(argv, "--moe-cache-mib") == "auto"
 
-    # Kill switch: the drafter stays and no expert cache is planned.
     row0, summ0, argv0 = off[GEMMA_WIN_10]
     assert "spec=mtp:2+md" in summ0 and "moe=-" in summ0, summ0
     assert not row0.get("spec_mtp_dropped_for_cache")

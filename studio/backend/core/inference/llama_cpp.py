@@ -13797,11 +13797,7 @@ def _spill_mtp_cache_all_wanted(
     return _spill_mtp_cache_default_scope(architecture, detected_gpus, total_by_idx)
 
 
-# The gemma-4 rule above on Windows CUDA, where the cache pin must also clear the #24633 host-RAM guard
-# (_WIN_MOE_PIN_FREE_MIB / _WIN_MOE_PIN_FREE_FRAC / _WIN_MOE_PIN_MIN_TOTAL_MIB). RTX 5090 ballasted to 11.4 GB,
-# Windows 11, gemma-4-26B-A4B UD-Q4_K_XL: dropping the drafter for --moe-cache-mib auto decodes 1.72x / 1.70x /
-# 1.65x (d0 / 16K / chat) and prefills 8K 1.69x (A/A within 2%). Windows ROCm, Linux ROCm and the all_moe archs
-# (NemoChonk) are unmeasured there and keep the drafter. Set to 0 to keep the drafter on Windows CUDA too.
+# The gemma-4 rule on Windows CUDA, behind the #24633 host-RAM pin guard; ROCm and all_moe archs are unmeasured.
 _SPILL_MTP_CACHE_WIN_CUDA_ENV = "UNSLOTH_SPILL_MTP_CACHE_CROSS_OS"
 
 
@@ -43658,7 +43654,6 @@ class LlamaCppBackend:
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                         and (
                             sys.platform.startswith("linux")
-                            # Windows: gemma-4 only; the host pin guard is checked after the share test.
                             or (
                                 sys.platform == "win32"
                                 and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
@@ -43950,7 +43945,6 @@ class LlamaCppBackend:
                         )
 
                         def _win_drop_keeps_cache(share: Optional[float]) -> bool:
-                            # Windows CUDA dropped the drafter for the cache: a raise must not undo that trade.
                             return not _gemma_mtp_dropped_win_cuda or _moe_cache_share_admits(
                                 share,
                                 drafter = _mtp_will_engage,
