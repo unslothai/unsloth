@@ -4,7 +4,14 @@
 """#22638: llama.cpp splits every --lora-scaled / --control-vector-scaled item on each ':'
 (common/arg.cpp), so a Windows drive letter is refused with "lora-scaled format: FNAME:SCALE"."""
 
+import sys
+from pathlib import Path
+
 import pytest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from core.inference.llama_cpp import LlamaCppBackend
 from core.inference.llama_server_args import drive_free_scaled_adapter_argv
@@ -223,3 +230,54 @@ def test_drive_advice_follows_the_rejected_flag_only(monkeypatch):
     )
 
     assert "drive letter" not in text
+
+
+def test_a_refused_load_is_judged_on_its_own_arguments(tmp_path, monkeypatch):
+    """A refused start commits no extras, so the ones on the backend belong to an earlier load."""
+    import subprocess
+
+    from test_llama_cpp_placement import _REAL_POPEN, GgufLoadIntent, _backend
+
+    backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000)])
+
+    class Refused:
+        pid, returncode, stdout = 2**31 - 1, 1, ()
+        poll = terminate = kill = lambda self: 1
+        wait = lambda self, timeout = None: 1
+
+    def popen(cmd, **kwargs):
+        if not cmd or str(cmd[0]) != "/fake/llama-server":
+            return _REAL_POPEN(cmd, **kwargs)
+        return Refused()
+
+    def health(*args, **kwargs):
+        backend._stdout_lines = [
+            'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE'
+        ]
+        return False
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(backend, "_wait_for_health", health)
+
+    def refusal(extra_args, **intent):
+        with pytest.raises(RuntimeError) as error:
+            backend.load_model(
+                GgufLoadIntent(
+                    gguf_path = str(gguf),
+                    model_identifier = "test",
+                    n_ctx = 4096,
+                    extra_args = extra_args,
+                    **intent,
+                )
+            )
+        return str(error.value)
+
+    # Q: is never the drive these tests run from.
+    other_drive = ["--lora-scaled", r"Q:\loras\a.gguf:0.5"]
+    assert "Windows drive letter" in refusal(other_drive)
+
+    backend._extra_args = other_drive
+    text = refusal(["--lora-scaled", "a.gguf:bad"])
+    assert "Fix it in the extra arguments for this model." in text
+    assert "drive letter" not in text
+    assert "Check it in this model's extra arguments" in refusal(None)
