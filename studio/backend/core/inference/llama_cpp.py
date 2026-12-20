@@ -7470,6 +7470,8 @@ _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E
 _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exceed")
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 _INKLING2_VULKAN_CHUNKED_FIT_ENV = "UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT"
+# =off drops the per-chunk scheduler copies from that price (_inkling2_vulkan_chunk_copy_bytes).
+_INKLING2_VULKAN_CHUNK_COPIES_ENV = "UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES"
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
 # r12 r75 expert-first: DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB CUDA card (RTX 5090). Auto DSpark
@@ -29701,12 +29703,80 @@ class LlamaCppBackend:
                 n_swa = n_ctx if swa_full else min(n_ctx, window * slots + ub)
                 elems = max(elems, self._inkling2_chunk_elems(n_swa, ub, n_head, n_stream))
         n_kv = _pad_kv_cells(n_ctx)
-        return int(
-            self._INKLING2_REL_BIAS_BYTES_PER_HEAD * elems
-            + (self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra) * n_kv
+        fixed = (
+            split_extra * n_kv
             + self._INKLING2_DENSE_BLOCK_BYTES * n_head * ub * ub
             + self._INKLING2_RESERVED_RUNTIME_BYTES_PER_UB * ub
         )
+        chunked = (
+            self._INKLING2_REL_BIAS_BYTES_PER_HEAD * elems
+            + self._INKLING2_BANDED_POS_MASK_BYTES * ub * n_kv
+        )
+        copies = self._inkling2_vulkan_chunk_copy_bytes(
+            n_ctx, ub, n_head, n_parallel = slots, kv_unified = kv_unified, swa_full = swa_full
+        )
+        return int(max(chunked, copies) + fixed)
+
+    # b13171 Vulkan scheduler copies on the chunked path (Inkling-2-Mini, 4 slots, unified, f16, FA on). Flash
+    # attention reads the bias through its indices, but each query-row chunk of an attention layer gets its own
+    # copy of its f16 mask rows (2 B per cell, ub token and layer), and the cache's i32 distances [n_kv, ub] are
+    # copied in and made contiguous once (8 B). Past the Vulkan tensor cap that contiguous copy runs on the CPU
+    # and each chunk's distance rows are copied back too (4 B per layer instead of the 8 B). gfx1151 at 1M cells:
+    # ub 512 reserves 12542 MiB, ub 1024 asks 49608 MiB; RX 7900 XTX at 64K cells: 913 / 1782 MiB at ub 512 /
+    # 1024, and 21982 MiB at ub 8192, where the sliding layers' 12K-cell cache is chunked too.
+    _INKLING2_VK_CHUNK_MASK_BYTES = 2
+    _INKLING2_VK_REL_POS_BYTES = 4
+
+    def _inkling2_attention_slots(self) -> tuple[int, int]:
+        """(full-attention, sliding) cache slots, loop slots expanded; (0, 0) when the pattern is unknown."""
+        pattern = getattr(self, "_sliding_window_pattern", None) or []
+        n_layers = int(getattr(self, "_n_layers", None) or 0)
+        if not pattern or n_layers <= 0:
+            return 0, 0
+        swa = sum(1 for i in range(n_layers) if i < len(pattern) and pattern[i])
+        return n_layers - swa, swa
+
+    def _inkling2_vulkan_chunk_copy_bytes(
+        self,
+        n_ctx: int,
+        ub: int,
+        n_head: int,
+        *,
+        n_parallel: int = 1,
+        kv_unified: Optional[bool] = None,
+        swa_full: bool = False,
+    ) -> int:
+        """Mask and distance copies of the chunked caches; 0 for a cache whose layers run one call each."""
+        if _moe_switch(_INKLING2_VULKAN_CHUNK_COPIES_ENV) == "off":
+            return 0
+        full, swa = self._inkling2_attention_slots()
+        if full + swa <= 0:
+            return 0
+        slots = max(1, int(n_parallel))
+        streams = {1, slots} if kv_unified is None else {1 if kv_unified or slots == 1 else slots}
+        window = self._effective_sliding_window()
+        caches = [(n_ctx, full)]
+        if window > 0 and swa:
+            caches.append((n_ctx if swa_full else min(n_ctx, window * slots + ub), swa))
+        mask, rel = self._INKLING2_VK_CHUNK_MASK_BYTES, self._INKLING2_VK_REL_POS_BYTES
+        best = 0
+        for n_stream in streams:
+            total = 0
+            for cells, layers in caches:
+                n_kv = _pad_kv_cells(math.ceil(max(1, int(cells)) / n_stream))
+                rows = max(1, ub // n_stream) * n_stream
+                if (
+                    layers <= 0
+                    or self._inkling2_chunk_elems(cells, ub, n_head, n_stream)
+                    >= n_kv * rows * n_head
+                ):
+                    continue
+                if rel * n_kv * ub > _VK_MAX_TENSOR_BYTES:
+                    total += (mask + rel) * layers * ub * n_kv
+                else:
+                    total += (mask * layers + 2 * rel) * ub * n_kv
+            best = max(best, total)
+        return best
 
     def _inkling2_banded_pos_reserve_bytes(
         self,
