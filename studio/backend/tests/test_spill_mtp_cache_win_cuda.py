@@ -98,6 +98,7 @@ def _run(tmp_path: Path, cids: list[str], extra_env: dict[str, str]) -> dict:
     return out
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_windows_cuda_gemma_drops_drafter_for_cache(tmp_path):
     cids = [
         GEMMA_WIN_10,

@@ -55,6 +55,8 @@ CELLS = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
     root = tmp_path_factory.mktemp("gemma_mtp_cache")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
