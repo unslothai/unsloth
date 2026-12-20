@@ -53,9 +53,9 @@ test("the checklist tool rides along only with multi-step tools, in every reques
   assert.equal(adapter.match(/\.\.\.taskListTools\(/g)?.length, 3);
 });
 
-test("the composer strip reads the checklist of its own thread, so a side chat or compare pane shows its own", () => {
-  const ui = readFileSync(new URL("../src/features/chat/components/task-list.tsx", import.meta.url), "utf8");
-  const strip = ui.slice(ui.indexOf("export function TaskListStrip"));
-  assert.match(strip, /useAuiState\(\(\{ thread \}\) => \{[\s\S]*?latestTaskList\(thread\.messages, live\)/);
-  assert.doesNotMatch(strip.slice(0, strip.indexOf("return (")), /useTaskList\(\)/);
+
+test("the checklist shows inline in the trace and in the Plan tab, with no composer strip to open the wrong chat's plan", () => {
+  const thread = readFileSync(new URL("../src/components/assistant-ui/thread.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(thread, /TaskListStrip/);
+  assert.match(thread, /update_todos: withToolConfirmation\(TaskListToolUI\)/);
 });

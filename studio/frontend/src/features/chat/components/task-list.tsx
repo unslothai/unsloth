@@ -7,13 +7,7 @@ import {
   ToolFallbackTrigger,
 } from "@/components/assistant-ui/tool-fallback";
 import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
-import { browserPanelAvailable, useBrowserStore } from "@/features/browser";
 import { useT } from "@/i18n";
-import {
-  ChevronDownStandardIcon,
-  ChevronUpStandardIcon,
-} from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import {
   type ToolCallMessagePartComponent,
@@ -23,11 +17,9 @@ import {
   CheckListIcon,
   CheckmarkCircle02Icon,
   CircleIcon,
-  SidebarRightIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect } from "react";
 import { create } from "zustand";
 import { useChatActive } from "../runtime-provider";
 import {
@@ -45,7 +37,7 @@ export function useTaskList(): TaskItem[] | null {
   return useTaskListStore((state) => state.items);
 }
 
-/** Publishes the chat's latest checklist for the composer strip and the side panel. */
+/** Publishes the chat's latest checklist for the side panel's Plan tab. */
 export function TaskListBridge() {
   // A string, so a streamed token that leaves the list alone does not re-render.
   const serialized = useAuiState(({ thread }) => {
@@ -104,101 +96,6 @@ function TaskSteps({
         </li>
       ))}
     </ol>
-  );
-}
-
-function OpenPlanButton() {
-  const t = useT();
-  if (!browserPanelAvailable()) return null;
-  const label = t("browser.surfaces.openInPanel");
-  return (
-    <Tooltip>
-      <TooltipPrimitive.Trigger asChild={true}>
-        <button
-          type="button"
-          aria-label={label}
-          onClick={() =>
-            useBrowserStore.getState().openSurface({ surface: "plan" })
-          }
-          className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <HugeiconsIcon
-            icon={SidebarRightIcon}
-            strokeWidth={1.75}
-            className="size-4"
-          />
-        </button>
-      </TooltipPrimitive.Trigger>
-      <TooltipContent side="top" sideOffset={6} className="tooltip-compact">
-        {label}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/** Pinned above the composer while the checklist has steps left. */
-export function TaskListStrip() {
-  const t = useT();
-  // From the thread this composer belongs to, not the main chat's published list: a side chat or a
-  // compare pane shows its own checklist.
-  const serialized = useAuiState(({ thread }) => {
-    const live = thread.isRunning ? thread.messages.at(-1) : undefined;
-    return JSON.stringify(latestTaskList(thread.messages, live));
-  });
-  const items = useMemo(
-    () => JSON.parse(serialized) as TaskItem[] | null,
-    [serialized],
-  );
-  const [open, setOpen] = useState(false);
-  const progress = useMemo(() => (items ? taskProgress(items) : null), [items]);
-  if (!items || !progress || progress.finished) return null;
-  const toggle = t(
-    open ? "browser.surfaces.tasksHide" : "browser.surfaces.tasksShow",
-  );
-  return (
-    <div
-      data-task-list-strip=""
-      className="relative z-0 mx-(--prompt-queue-margin,0.75rem) mb-[calc(-8px*var(--ui-space-scale,1))] overflow-hidden rounded-t-xl border border-border/60 bg-background pb-2 dark:bg-[color-mix(in_srgb,var(--card)_50%,var(--background))]"
-    >
-      <div className="flex min-h-9 items-center gap-2 ps-3 pe-1.5 pt-1">
-        <HugeiconsIcon
-          icon={CheckListIcon}
-          strokeWidth={1.75}
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-label={toggle}
-          onClick={() => setOpen(!open)}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-start text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <span className="shrink-0 tabular-nums text-muted-foreground">
-            {t("browser.surfaces.tasksProgress", {
-              done: progress.done,
-              total: progress.total,
-            })}
-          </span>
-          {progress.current ? (
-            <span dir="auto" className="min-w-0 truncate text-foreground">
-              {progress.current.step}
-            </span>
-          ) : null}
-          <HugeiconsIcon
-            icon={open ? ChevronDownStandardIcon : ChevronUpStandardIcon}
-            strokeWidth={2}
-            className="ms-auto size-4 shrink-0 text-muted-foreground"
-          />
-        </button>
-        <OpenPlanButton />
-      </div>
-      {open ? (
-        <TaskSteps
-          items={items}
-          className="max-h-[28dvh] overflow-y-auto px-3"
-        />
-      ) : null}
-    </div>
   );
 }
 
