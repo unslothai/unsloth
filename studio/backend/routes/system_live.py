@@ -219,6 +219,7 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
 @functools.cache
 def _mapping_api():
     import ctypes as c
+
     dll = c.WinDLL("kernel32", use_last_error = True)
     for name, result, args in (
         ("OpenFileMappingW", c.c_void_p, [c.c_uint32, c.c_int, c.c_wchar_p]),
@@ -233,6 +234,7 @@ def _mapping_api():
 
 def _read_cpu_map(version: int, size: int) -> Optional[bytes]:
     import ctypes
+
     api = _mapping_api()
     read = 4  # FILE_MAP_READ. Never create a mapping in the consumer.
     handle = api.OpenFileMappingW(read, False, rf"Local\UnslothLhmCpuV{version}")
@@ -274,7 +276,8 @@ def _lhm_sample():
             round(watts, 1) if 0 <= watts < 10000 * count else None,
             round(ppt, 1) if 1 <= ppt < 10000 * count else None,
             round(rating, 1) if kind in (1, 2) and 1 <= rating < 10000 * count else None,
-            kind, count,
+            kind,
+            count,
         )
     except (OSError, ValueError, struct.error):
         return None
@@ -309,7 +312,9 @@ def cpu_telemetry() -> dict:
     if rating is None and watts is not None and count == 1:
         rating, label = _cpu_rating(cpu_name())
     return {
-        "temperature_c": temp, "power_draw_w": watts, "ppt_w": ppt,
+        "temperature_c": temp,
+        "power_draw_w": watts,
+        "ppt_w": ppt,
         "tdp_w": rating if label == "TDP" else None,
         "pbp_w": rating if label == "PBP" else None,
     }
