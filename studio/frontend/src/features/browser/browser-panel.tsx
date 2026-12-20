@@ -2785,7 +2785,6 @@ export const BrowserPanel = memo(function BrowserPanel({
     }
   };
   const fileTab = activeEntry?.kind === "file";
-  // Studio's own views bring their own header; the address bar is for pages.
   const surfaceShown = activeEntry?.kind === "surface" || activeEntry?.kind === "newtab";
   const floatingFileControls = activeEntry?.kind === "file" && !usesBrowserChrome(activeEntry);
   const documentShown = fileTab || Boolean(activeTab?.documentType);

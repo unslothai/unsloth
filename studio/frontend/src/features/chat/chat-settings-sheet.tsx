@@ -179,7 +179,6 @@ function rememberPopoverWidth(width: number): void {
   try {
     window.localStorage.setItem(CHAT_SETTINGS_POPOVER_KEY, String(width));
   } catch {
-    // Only the width is lost.
   }
 }
 
@@ -574,7 +573,6 @@ export function ChatSettingsPanel({
   const activeNativePathToken = useChatRuntimeStore(
     (s) => s.activeNativePathToken,
   );
-  // Width of the popover's scrollbar, for the even side padding (0 with overlay scrollbars).
   useEffect(() => {
     const aside = asideRef.current;
     const scroller = aside?.querySelector<HTMLElement>(".run-settings-scroll");

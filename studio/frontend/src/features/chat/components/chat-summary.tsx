@@ -134,7 +134,6 @@ export function SummarySection({
     try {
       window.localStorage.setItem(SECTION_STATE_KEY, JSON.stringify({ ...loadCollapsed(), [id]: next }));
     } catch {
-      // Only the remembered state is lost.
     }
   };
   return (
@@ -234,7 +233,6 @@ export function SummaryViewAll({ label, onClick }: { label: string; onClick: () 
   );
 }
 
-/** Closes the menu, then runs a composer action once the menu no longer covers the composer. */
 function afterClose(close: () => void, run: () => void) {
   close();
   window.setTimeout(run, 120);

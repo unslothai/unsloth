@@ -21,7 +21,6 @@ type MessageLike = { role: string; content: readonly unknown[] };
 
 let mainThreadMessages: () => readonly MessageLike[] = () => [];
 
-/** Lets a side chat read the main chat, which lives in the page's runtime, not the panel's. */
 export function MainThreadBridge() {
   const aui = useAui();
   // Compare keeps this runtime mounted behind it: a side chat there must not read the hidden chat.
@@ -54,7 +53,6 @@ export function useSideChatRunning(chat: string): boolean {
   );
 }
 
-/** Reports when the side chat is answering. */
 function SideChatLink({ tabId, chat }: { tabId: string; chat: string }) {
   const running = useAuiState(({ thread }) => thread.isRunning);
   useEffect(() => {
@@ -101,7 +99,6 @@ const useSideChatSlots = create<{ slots: Record<string, HTMLElement> }>(() => ({
   slots: {},
 }));
 
-/** The Side chat tab: where the chat's side chat draws while the tab is on screen. */
 export function SideChatPanel() {
   const tabId = useContext(SurfaceTabIdContext);
   const attach = useCallback(
@@ -158,8 +155,6 @@ function SideChatView({ active }: { active: boolean }) {
   );
 }
 
-/** One chat's side chat: a second, temporary chat that is never saved and sends the main chat as
- *  context it does not show. Lives while its tab is open, even with the panel closed. */
 function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string; active: boolean }) {
   const slot = useSideChatSlots((state) => state.slots[tabId]);
   // A new chat's key changes when it is first saved; the runtime must not rebuild for that.
@@ -206,7 +201,6 @@ const sideChatTabs = (state: ReturnType<typeof useBrowserStore.getState>) =>
     })
     .join("\u0000");
 
-/** Mounted beside the main chat's runtime: a side chat for every chat with a Side chat tab open. */
 export function SideChatHost({ active }: { active: boolean }) {
   const tabs = useBrowserStore(sideChatTabs);
   return (

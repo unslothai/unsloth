@@ -106,7 +106,6 @@ registerSurface("side", {
   description: "browser.surfaces.sideDescription",
   empty: "browser.surfaces.sideDescription",
   shortcut: "openSidePanelSideChat",
-  // The side chat brings its own composer, which picks and loads models like the main one.
   useTarget: () => SIDE,
   component: SideChatPanel,
 });
@@ -181,7 +180,6 @@ function PanelRunningBridge() {
   return null;
 }
 
-/** Feeds the side panel's views from the chat's runtime; mounted beside the thread. */
 export function WorkspaceBridges() {
   return (
     <>

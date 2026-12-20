@@ -732,8 +732,6 @@ type OpenAIStreamAdapterOptions = {
   pairId?: string;
   /** Overrides the pane scope tool output is filed under; must match the cards' ToolPaneScopeContext. */
   toolScope?: string;
-  /** A side chat: its main chat so far, sent ahead of its own turns and never shown in it, and that
-   *  chat's browser key, so browser actions land in the panel it is shown in. */
   side?: {
     context: () => { role: "user" | "assistant"; content: string }[];
     chat: () => string;

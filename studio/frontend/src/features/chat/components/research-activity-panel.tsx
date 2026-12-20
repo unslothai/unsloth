@@ -874,7 +874,6 @@ export function ResearchActivityPanel({
   variant = "panel",
 }: {
   runId: string;
-  /** Omitted in a side panel tab, which closes from its tab strip. */
   onClose?: () => void;
   variant?: "panel" | "sheet" | "tab";
 }): ReactElement {

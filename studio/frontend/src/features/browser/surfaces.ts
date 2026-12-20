@@ -7,7 +7,6 @@ import type { IconSvgElement } from "@hugeicons/react";
 import type { ComponentType } from "react";
 import { create } from "zustand";
 
-/** Studio views that open as panel tabs beside web pages and files. */
 export type SurfaceTarget =
   | { surface: "files" }
   | { surface: "plan" }
@@ -23,9 +22,7 @@ export type SurfaceView = {
   icon: IconSvgElement;
   title: TranslationKey;
   description: TranslationKey;
-  /** Shown in place of the description while the chat has nothing for this view. */
   empty: TranslationKey;
-  /** What the launcher opens for the chat on screen, or null while there is nothing to show. */
   useTarget: () => SurfaceTarget | null;
   component: ComponentType<{ entry: SurfaceEntry; active: boolean }>;
   shortcut?: ShortcutId;
@@ -39,7 +36,6 @@ export const SURFACE_ORDER: readonly SurfaceId[] = [
   "research",
 ];
 
-// Registered by the chat feature, which owns their data; the browser only lays them out.
 export const useSurfaceViews = create<{
   views: Partial<Record<SurfaceId, SurfaceView>>;
 }>(() => ({ views: {} }));
@@ -50,14 +46,12 @@ export function registerSurface(id: SurfaceId, view: SurfaceView): void {
   }));
 }
 
-/** One tab per view; research is one per run. */
 export function surfaceOpenKey(target: SurfaceTarget): string {
   return target.surface === "research"
     ? `surface:research:${target.runId}`
     : `surface:${target.surface}`;
 }
 
-/** Work running in the chat's views, so the closed panel's toggle can say so. Set by the chat feature. */
 export const usePanelRunning = create<{ running: boolean }>(() => ({
   running: false,
 }));

@@ -415,7 +415,6 @@ type BrowserState = {
   focusAddress: () => void;
   bookmarkPage: () => void;
   openInternal: (page: InternalPage) => void;
-  /** Focuses the view's tab or opens one; `inTabId`, a blank tab, becomes it instead. */
   openSurface: (target: SurfaceTarget, inTabId?: string) => void;
   setZoom: (tabId: string, zoom: number) => void;
   setDevice: (device: DeviceMode) => void;

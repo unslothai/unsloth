@@ -899,7 +899,6 @@ const SingleContent = memo(function SingleContent({
     };
   }, [showContextPanel]);
 
-  // A research run opens as a side panel tab beside the chat's pages; phones keep the sheet below.
   useEffect(() => {
     if (!researchMatchesThread || !openResearchRunId || isMobile || browserOverlaid || !chatActive) return;
     useBrowserStore.getState().openSurface({ surface: "research", runId: openResearchRunId });

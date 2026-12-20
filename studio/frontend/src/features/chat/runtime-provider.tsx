@@ -4816,10 +4816,8 @@ export function useInComparePane(): boolean {
   return useContext(ComparePaneContext);
 }
 
-// A side chat: a second, never-saved chat beside the one on screen, which stays the active chat.
 const DetachedChatContext = createContext(false);
 
-/** A side chat's ties to the chat it sits beside: that chat's turns as context, and its key for browser actions. */
 type SideChatBinding = {
   context: () => { role: "user" | "assistant"; content: string }[];
   chat: () => string;
@@ -4858,9 +4856,7 @@ export function ChatRuntimeProvider({
   syncActiveThreadId?: boolean;
   listThreads?: boolean;
   backgrounded?: boolean;
-  /** Leaves the active chat, its settings and context usage to the chat on screen. */
   detached?: boolean;
-  /** A detached chat's ties to the chat it sits beside; stable per side chat. */
   side?: SideChatBinding;
   onInitialHistoryReady?: () => void;
   onCompactionCountChange?: (threadId: string, count: number) => void;

@@ -2300,7 +2300,6 @@ function useNewChatComposerDocked(): boolean {
   );
 }
 
-/** The chat this view shows: a side chat's own thread, else the active chat. */
 function useShownThreadId(): string | null {
   const detached = useInDetachedChat();
   const own = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? threadListItem.id);
@@ -3368,7 +3367,6 @@ const Composer: FC<{
     threadHasResearchMessage(thread.messages, liveResearchRunId),
   );
   const researchUsed = researchThreadClaimed || hasResearchMessage;
-  // A side chat is never saved, and a research run needs a saved thread.
   const inSideChat = useInDetachedChat();
   const researchOff = researchUsed || inSideChat;
   const effectiveDeepResearchEnabled = deepResearchEnabled && !researchOff;
@@ -4474,7 +4472,6 @@ const Composer: FC<{
   const canQueueAttachmentPrompt =
     hasAttachments && !attachmentsAreQueueableText && composerAcceptsQueueing;
 
-  // A side chat drafts like a temporary chat: nothing stored, nothing shared with the main composer.
   const detached = useInDetachedChat();
   const incognito = useChatRuntimeStore((s) => s.incognito) || detached;
   // A `?q=` chat keeps its own slot until saved, so the link never overwrites another unsent draft.

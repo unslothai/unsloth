@@ -4,7 +4,6 @@
 /** studio/backend/core/inference/task_list.py: the model resends the whole list on every call. */
 export const TASK_LIST_TOOL = "update_todos";
 
-/** Offered alongside multi-step tools (code, browser use), where a checklist helps follow the work. */
 export function taskListTools(multiStep: boolean): string[] {
   return multiStep ? [TASK_LIST_TOOL] : [];
 }
@@ -65,7 +64,6 @@ function messageTaskList(message: MessageLike): TaskItem[] | null {
   return null;
 }
 
-/** The list of the chat's latest accepted call; `live` is the message still streaming, read afresh. */
 export function latestTaskList(
   messages: readonly MessageLike[],
   live?: MessageLike,

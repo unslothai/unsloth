@@ -18,7 +18,6 @@ function messageText(message: MessageLike): string {
     .trim();
 }
 
-/** Text only: tool calls, images and files stay in the main chat. */
 export function sideChatHistory(
   messages: readonly MessageLike[],
   budget = SIDE_CHAT_HISTORY_CHARS,

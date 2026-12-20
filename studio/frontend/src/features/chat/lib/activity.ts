@@ -81,7 +81,6 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
   return items;
 }
 
-/** Every tool call of the chat, oldest first; `live` is the message still streaming. */
 export function chatToolActivity(
   messages: readonly MessageLike[],
   live?: MessageLike,
@@ -110,7 +109,6 @@ export function arrangeActivity<T extends { id: string; state: ActivityState }>(
   };
 }
 
-// The names the chat's tool cards use; product terms, like those cards, so not translated.
 const TOOL_LABELS: Record<string, string> = {
   web_search: "Search",
   web_fetch: "Fetch",

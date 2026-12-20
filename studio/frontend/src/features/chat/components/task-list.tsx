@@ -48,7 +48,6 @@ export function useTaskList(): TaskItem[] | null {
   return useTaskListStore((state) => state.items);
 }
 
-/** Publishes the chat's latest checklist for the side panel's Plan tab. */
 export function TaskListBridge() {
   // A string, so a streamed token that leaves the list alone does not re-render.
   const serialized = useAuiState(({ thread }) => {
@@ -210,7 +209,6 @@ function TaskListGlyph(props: { className?: string }) {
   return <HugeiconsIcon icon={CheckListIcon} strokeWidth={1.75} {...props} />;
 }
 
-/** The call in the transcript: progress in the label, the list it sent inside. */
 export const TaskListToolUI: ToolCallMessagePartComponent<{
   todos?: unknown;
 }> = ({ args, status }) => {

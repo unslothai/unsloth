@@ -62,7 +62,6 @@ export function useHasToolActivity(): boolean {
   return useToolActivityStore((state) => state.items.length > 0);
 }
 
-/** Publishes the chat's tool calls for the side panel's Activity tab. */
 export function ActivityBridge() {
   // A string, so streamed text that adds no call does not re-render.
   const serialized = useAuiState(({ thread }) => {
