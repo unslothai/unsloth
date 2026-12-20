@@ -446,11 +446,24 @@ def test_cli_guard_refuses_system_directories(cwd: str):
     assert message is not None
 
 
-@pytest.mark.parametrize("cwd", [r"C:\Users\me", r"C:\Windows2\System32x", r"D:\work"])
+@pytest.mark.parametrize(
+    "cwd",
+    [r"C:\Users\me", r"C:\Windows2\System32x", r"C:\Windows.old\Users", r"C:\WindowsApps", r"D:\work"],
+)
 def test_cli_guard_allows_normal_directories(cwd: str):
     message, code = _run_cli_guard(cwd)
     assert code is None, f"{cwd} must not be refused"
     assert message is None
+
+
+def test_cli_guard_handles_system_root_at_drive_root():
+    message, colour, _ = _guard_outcome(
+        r"D:\WinSxS",
+        environ_extra = {"SystemRoot": "D:\\"},
+        windows_dirs = ("D:\\",),
+    )
+    assert colour == "red"
+    assert message is not None
 
 
 def test_cli_guard_message_names_the_folder_and_the_fix():
