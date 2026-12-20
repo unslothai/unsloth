@@ -934,8 +934,51 @@ class TestTheEnableSwitch:
 
     def test_without_the_switch_the_priced_gate_decides(self, monkeypatch):
         self._strix_halo(monkeypatch)
+        monkeypatch.setattr(sys, "platform", "win32")
         assert LlamaCppBackend._unified_memory_for_launch([0], 100 * _GIB) is True
         assert LlamaCppBackend._unified_memory_for_launch([0], None) is False
+
+
+class TestLinuxApusDoNotTakeManagedMemoryByDefault:
+    def _apu(
+        self,
+        monkeypatch,
+        *,
+        arch = "gfx1151",
+        carve_out = 512 * 1024**2,
+        ram_mib = 120_000,
+    ):
+        monkeypatch.setitem(sys.modules, "torch", _fake_torch_sized([(arch, carve_out)]))
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: ram_mib)
+        )
+        monkeypatch.setattr(sys, "platform", "linux")
+
+    @pytest.mark.parametrize("carve_out_gib", [0.5, 2, 4, 32])
+    def test_weights_over_a_small_carve_out_do_not_get_it(self, monkeypatch, carve_out_gib):
+        self._apu(monkeypatch, carve_out = int(carve_out_gib * _GIB))
+        # The pricing alone would still take it: only the Linux default declines.
+        assert LlamaCppBackend._unified_memory_would_help([0], need_bytes = 36 * _GIB) is True
+        assert LlamaCppBackend._unified_memory_for_launch([0], 36 * _GIB) is False
+
+    @pytest.mark.parametrize("arch", ["gfx1150", "gfx1152"])
+    def test_other_linux_apus_decline_too(self, monkeypatch, arch):
+        self._apu(monkeypatch, arch = arch)
+        assert LlamaCppBackend._unified_memory_for_launch([0], 20 * _GIB) is False
+
+    def test_the_opt_in_still_takes_it(self, monkeypatch):
+        self._apu(monkeypatch)
+        assert LlamaCppBackend._unified_memory_for_launch([0], 36 * _GIB, opted_in = True) is True
+        assert LlamaCppBackend._unified_memory_for_launch([0], 1 * _GIB, opted_in = True) is True
+
+    def test_the_opt_in_still_never_reaches_a_discrete_card(self, monkeypatch):
+        self._apu(monkeypatch, arch = "gfx1100", carve_out = 16 * _GIB)
+        assert LlamaCppBackend._unified_memory_for_launch([0], 36 * _GIB, opted_in = True) is False
+
+    def test_windows_is_unchanged(self, monkeypatch):
+        self._apu(monkeypatch)
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert LlamaCppBackend._unified_memory_for_launch([0], 36 * _GIB) is True
 
 
 class TestTheDirectIoGateNeedsEveryDeviceRead:
