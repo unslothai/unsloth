@@ -9385,7 +9385,7 @@ _CTX_HALVE_MAX = 8
 
 
 _FIT_REFUSED_AT_CTX_MARKER = "the model does not fit at this context size"
-_FIT_REFUSED_LOAD_MARKER = "common_fit_refuses_load: not loading the model:"
+_COMMON_FIT_REFUSED_LOAD_MARKER = "common_fit_refuses_load: not loading the model:"
 _FIT_REFUSAL_HALVES_CTX_ENV = "UNSLOTH_FIT_REFUSAL_HALVES_CTX"
 _MOE_PIN_AVAIL_EXPERTS_ENV = "UNSLOTH_MOE_PIN_AVAIL_EXPERTS"
 
@@ -9399,7 +9399,7 @@ def _fit_refused_system_memory(output: str, env: Optional[Mapping[str, str]] = N
         return False
     text = output or ""
     return "system memory:" in text and (
-        _FIT_REFUSED_AT_CTX_MARKER in text or _FIT_REFUSED_LOAD_MARKER in text
+        _FIT_REFUSED_AT_CTX_MARKER in text or _COMMON_FIT_REFUSED_LOAD_MARKER in text
     )
 
 

@@ -176,6 +176,14 @@ def test_fit_refused_system_memory_detector():
     assert lc._fit_refused_system_memory("\n".join(VRAM_ONLY_REFUSAL), {}) is False
     assert (
         lc._fit_refused_system_memory(
+            "common_fit_refuses_load: not loading the model: system memory: 1 MiB", {}
+        )
+        is True
+    )
+    assert lc._fit_refused_system_memory("not loading the model: system memory: 1 MiB", {}) is False
+    assert lc._fit_refused_load(["not loading the model: 1 MiB"]) is True
+    assert (
+        lc._fit_refused_system_memory(
             "\n".join(R142_SYSMEM_REFUSAL), {lc._MOE_PIN_AVAIL_EXPERTS_ENV: "0"}
         )
         is False
