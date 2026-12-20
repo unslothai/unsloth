@@ -15,7 +15,7 @@ pub const PROBE_FLAG: &str = "--unsloth-webkit-probe";
 pub const MODE_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_MODE";
 /// Why AppRun picked [`MODE_ENV`]. Its stderr line says the same, but a launcher drops stderr.
 pub const REASON_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_REASON";
-static REASONS: [(&str, &str, bool); 11] = [
+static REASONS: [(&str, &str, bool); 10] = [
     ("auto", "", false),
     ("override", "UNSLOTH_APPIMAGE_WEBKIT=bundled is set", false),
     (
@@ -27,12 +27,6 @@ static REASONS: [(&str, &str, bool); 11] = [
         "no-timeout",
         "the host stack was not probed because `timeout` (coreutils) is missing; install it, \
          or start with UNSLOTH_APPIMAGE_WEBKIT=host",
-        true,
-    ),
-    (
-        "no-tray-library",
-        "the host has no tray library; install libayatana-appindicator \
-         (libayatana-appindicator3-1 on Debian/Ubuntu)",
         true,
     ),
     (
@@ -65,9 +59,6 @@ static REASONS: [(&str, &str, bool); 11] = [
     ("unknown", "the launcher gave no reason", false),
 ];
 const APPIMAGE: &str = "APPIMAGE";
-/// No tray library: setup_tray would panic (libappindicator-sys dlopens one at startup).
-#[cfg(target_os = "linux")]
-const EXIT_NO_APPINDICATOR: i32 = 3;
 /// libappindicator-sys's own order.
 #[cfg(target_os = "linux")]
 const APPINDICATOR_LIBRARIES: [&[u8]; 2] = [
@@ -138,12 +129,6 @@ pub fn run_probe() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(PROBE_FLAG.as_ref()) || args.next().is_some() {
         return None;
-    }
-    if !APPINDICATOR_LIBRARIES
-        .iter()
-        .any(|name| library_loads(name))
-    {
-        return Some(EXIT_NO_APPINDICATOR);
     }
     if !plugin_present(
         gstreamer_library_dir().as_deref(),
@@ -256,6 +241,23 @@ fn gstreamer_library_dir() -> Option<PathBuf> {
         library
     }?;
     Some(library.canonicalize().ok()?.parent()?.to_path_buf())
+}
+
+/// libappindicator-sys panics if neither library loads. Check in the running
+/// desktop so the optional tray never decides which WebKitGTK AppRun picks.
+#[cfg(target_os = "linux")]
+pub fn tray_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        APPINDICATOR_LIBRARIES
+            .iter()
+            .any(|name| library_loads(name))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn tray_available() -> bool {
+    true
 }
 
 #[cfg(target_os = "linux")]
@@ -430,7 +432,7 @@ mod tests {
     #[test]
     fn the_reason_label_never_echoes_the_variable() {
         assert_eq!(reason_label(env(&[(REASON_ENV, "override")])), "none");
-        for value in ["", "<script>", "no-tray-library\nx", "NO-TRAY-LIBRARY"] {
+        for value in ["", "<script>", "no-audio-sink\nx", "NO-AUDIO-SINK"] {
             assert_eq!(
                 reason_label(env(&[(APPIMAGE, "/a"), (REASON_ENV, value)])),
                 "unknown",
@@ -442,10 +444,7 @@ mod tests {
 
     #[test]
     fn only_a_bundled_appimage_explains_its_runtime() {
-        assert_eq!(
-            bundled_reason(env(&[(REASON_ENV, "no-tray-library")])),
-            None
-        );
+        assert_eq!(bundled_reason(env(&[(REASON_ENV, "no-audio-sink")])), None);
         assert_eq!(
             bundled_reason(env(&[
                 (APPIMAGE, "/a"),
@@ -462,11 +461,6 @@ mod tests {
             ]))
             .unwrap()
         };
-        let (text, actionable) = bundled("no-tray-library");
-        assert!(
-            actionable && text.contains("libayatana-appindicator"),
-            "{text}"
-        );
         let (text, actionable) = bundled("no-audio-sink");
         assert!(actionable && text.contains("gst-plugins-good"), "{text}");
         assert!(!bundled("override").1);
