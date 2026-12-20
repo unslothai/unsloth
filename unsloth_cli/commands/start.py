@@ -1127,7 +1127,6 @@ def _subagent_model_id(
     requested_model: Optional[str],
     requested_variant: Optional[str],
 ) -> str:
-    """Pin the active quant so a subagent reload uses the same weights."""
     if entry.get("connection"):
         return entry["id"]
     model_id = str(entry["id"])
@@ -7223,7 +7222,6 @@ def write_opencode_config(
         session_permission["external_directory"] = {"*": "allow"}
         config["permission"] = dict(session_permission)
     else:
-        # Undo only explicit grants from --yolo.
         session_permission: dict = {}
         permission = config.get("permission")
         if isinstance(permission, dict):
@@ -7285,7 +7283,6 @@ def _set_hermes_provider(
     legacy = providers.get(_HERMES_LEGACY_PROVIDER)
     if isinstance(legacy, dict) and legacy.get("key_env") == _HERMES_ENV_KEY:
         del providers[_HERMES_LEGACY_PROVIDER]
-    # Keep fields Hermes froze when creating resumable sessions.
     provider = _subdict(providers, _HERMES_PROVIDER)
     provider.update(base_url = f"{base}/v1", api_mode = "openai", key_env = _HERMES_ENV_KEY)
     if request_body:
@@ -9428,7 +9425,6 @@ def claude(
     _preflight_agent_gguf(
         _CLAUDE_GGUF_AGENT, model, serve = serve, launch = launch, gguf_variant = gguf_variant
     )
-    # Only interactive launches have a known prompt and can hide warnings.
     simple = os.environ.get("CLAUDE_CODE_SIMPLE", "").strip().lower() not in (
         "",
         "0",
@@ -9685,7 +9681,6 @@ def codex(
         connections = True,
         gguf_only = True,
     )
-    # _run does not own the server until preflight succeeds.
     try:
         if not entry.get("connection"):
             _require_gguf_for_agent(_CODEX_GGUF_AGENT, base, key, entry["id"])
@@ -10058,7 +10053,7 @@ def opencode(
             )
         return
     opencode_model = f"{_OPENCODE_PROVIDER}/{entry['id']}"
-    # OpenCode misparses --model before subcommands. Pin the model inline.
+    # OpenCode misparses --model before subcommands.
     native_auto = False
     route_native_auto = yolo and (opencode_v2 or _opencode_supports_native_auto(command_name))
     if ctx.args:
@@ -10078,7 +10073,6 @@ def opencode(
         )
         command = [command_name, *opencode_args]
     else:
-        # A later run subcommand after --auto would parse as a TUI project.
         opencode_args = _opencode_v2_standalone_args([]) if opencode_v2 else []
         command = [command_name, *opencode_args]
     with _session_config("opencode", launch, persist = persist) as cfg:
