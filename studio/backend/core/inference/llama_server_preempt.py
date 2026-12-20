@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Server-side KV parking (llama-server ``--preempt-ram``): capability from the build's markers, never by spawning it; confirmed by ``/props.preempt``."""
+"""Server-side KV parking (llama-server ``--preempt-ram``): gating, notices, park grace, RAM sizing.
+
+Where the server parks a sequence in host RAM when the shared ``--kv-unified`` pool fills, every slot
+may use the whole context, so Studio keeps the slot count and admits by slots. Capability comes from
+markers in the bundled build's files (never by spawning it) and is confirmed by ``/props.preempt``.
+"""
 
 from __future__ import annotations
 
@@ -51,7 +56,8 @@ _GATED_OFF_ARCHITECTURES = frozenset(
 
 
 def preempt_switch_on(env: Optional[Mapping[str, str]] = None) -> bool:
-    """False only for 0/false/no/off; unset (auto) and 1 are on, the build's markers deciding the rest."""
+    """False only when ``UNSLOTH_LLAMA_SERVER_PREEMPT`` is 0/false/no/off; unset (auto) and 1 are on,
+    the build's markers deciding the rest."""
     value = (os.environ if env is None else env).get(PREEMPT_ENV)
     return value is None or value.strip().lower() not in _OFF_VALUES
 
@@ -76,6 +82,7 @@ def is_dsv4_architecture(architecture: Optional[str]) -> bool:
 
 
 def dsv4_pool_killed(env: Optional[Mapping[str, str]] = None) -> bool:
+    """``LLAMA_DSV4_PREEMPT_POOL=0`` in the environment the server inherits disables libllama's row pool."""
     value = (os.environ if env is None else env).get(DSV4_POOL_ENV)
     return value is not None and value.strip() == "0"
 
@@ -86,6 +93,8 @@ def dsv4_can_park(has_pool_marker: bool, env: Optional[Mapping[str, str]] = None
 
 @dataclass(frozen = True)
 class ServerPreempt:
+    """``/props.preempt`` of one llama-server process."""
+
     enabled: bool
     ram_mib: int
     notices: int
@@ -99,6 +108,7 @@ class ServerPreempt:
 
 
 def parse_props_preempt(props: Optional[Mapping]) -> Optional[ServerPreempt]:
+    """None for a server without ``/props.preempt`` (stock or older builds)."""
     if not isinstance(props, Mapping):
         return None
     raw = props.get("preempt")
@@ -127,6 +137,7 @@ def parse_props_preempt(props: Optional[Mapping]) -> Optional[ServerPreempt]:
 
 
 def server_instance_key(backend) -> Optional[tuple]:
+    """Identity of the llama-server process a backend talks to now: a relaunch or a model swap changes it."""
     process = getattr(backend, "_process", None)
     if process is None:
         return None
@@ -141,6 +152,7 @@ def record_server_preempt(backend, props: Optional[Mapping]) -> Optional[ServerP
 
 
 def server_confirms_parking(backend, env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether THIS backend's running llama-server parks: env switch, model gate, then its own /props."""
     if backend is None or not preempt_switch_on(env):
         return False
     architecture = getattr(backend, "_architecture", None)
@@ -171,8 +183,11 @@ def parking_planned(
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Pre-launch gate: the preemption marker (DeepSeek-V4 also the row pool one), nothing opting out.
-    An unset switch also needs the resident-window pins: parking alone frees no VRAM."""
+    """Before launch: the build carries the preemption marker (and, for DeepSeek-V4, the row pool one)
+    and nothing opts out, so Studio names a budget. /props confirms it after launch; admission keeps
+    the fair share until it does. Unset switch: only builds with the resident-window pins, since
+    parking alone frees no VRAM (every slot still holds its own sliding window); =1 parks on any
+    build with the preemption marker."""
     if not preempt_switch_on(env) or not has_preempt_marker:
         return False
     if not has_resident_marker and not preempt_switch_forced(env):
@@ -211,6 +226,7 @@ def _last_int_arg(extra_args, flag: str) -> Optional[int]:
 
 
 def user_kv_resident_seqs(extra_args, env: Optional[Mapping[str, str]] = None) -> Optional[int]:
+    """The ``--kv-resident-seqs`` a user chose: extra args, else ``LLAMA_ARG_KV_RESIDENT_SEQS``."""
     named = _last_int_arg(extra_args, "--kv-resident-seqs")
     if named is not None:
         return named
@@ -231,7 +247,9 @@ def kv_resident_seqs_planned(
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> int:
-    """DeepSeek-V4 stays 0: its per-sequence row streams can't be capped (libllama refuses)."""
+    """Sliding windows the launch prices: the user's ``--kv-resident-seqs``, else Studio's 1 on a
+    build with the pins; 0 (a window per slot) without parking, the pins or with the kill switch.
+    DeepSeek-V4 keeps per-sequence row streams (no shared cells), which libllama refuses to cap."""
     if not parking or not has_resident_marker or kv_resident_killed(env):
         return 0
     if is_dsv4_architecture(architecture):
@@ -243,6 +261,7 @@ def kv_resident_seqs_planned(
 
 
 def extra_args_preempt_ram(extra_args) -> Optional[int]:
+    """The last ``--preempt-ram`` a user typed (``--preempt-ram N`` or ``--preempt-ram=N``)."""
     value: Optional[int] = None
     args = [str(a) for a in (extra_args or ())]
     for i, raw in enumerate(args):
@@ -271,7 +290,10 @@ def preempt_ram_mib(
     unsized_mib: int = 8192,
     min_one_slot: bool = False,
 ) -> int:
-    """--preempt-ram MiB (#10301): pool + draft + 64 MiB per slot, bounded by a share of the host RAM left after offloaded experts."""
+    """``--preempt-ram`` from host RAM (#10301): need = (target + draft pool + 64 MiB) x slots, each slot may
+    park the whole pool; bound = min(25% avail, avail - max(4 GiB, 15% total)) after the experts the load keeps
+    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``. ``min_one_slot``: up to one
+    parked pool of the RAM left, so a plan priced for resident windows keeps the cap (it needs a nonzero budget)."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0
@@ -294,6 +316,7 @@ def preempt_ram_mib(
 
 
 def host_can_park(available_mib: Optional[int], total_mib: Optional[int]) -> bool:
+    """Whether the host bound leaves any RAM to park into; unreadable RAM is sized later (fixed budget)."""
     return (
         preempt_ram_mib(
             target_pool_bytes = 0,
@@ -312,6 +335,7 @@ _LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
 
 
 def parse_notice(line: Union[str, bytes]) -> Optional[tuple[str, Optional[int]]]:
+    """(kind, completion index) of one SSE comment line, or None when it is not a park notice."""
     if isinstance(line, (bytes, bytearray)):
         line = bytes(line).decode("utf-8", "replace")
     match = _NOTICE_RE.match(line.strip("\r\n"))
@@ -322,7 +346,13 @@ def parse_notice(line: Union[str, bytes]) -> Optional[tuple[str, Optional[int]]]
 
 
 class ParkGrace:
-    """Stops the stream's timers while llama-server has it parked: readers add ``paused_s``, each park capped at ``cap_s``."""
+    """Stops a stream's first-token and stall timers while llama-server has it parked.
+
+    Fed every chunk (text or bytes, any split) the reader gets. ``paused_s`` is the time spent parked,
+    each park counted up to ``cap_s``; readers add it to their deadlines. ``observe`` says whether a
+    chunk carried nothing but notices, so keepalives never count as output. Disabled when the switch is off;
+    a server that does not park never sends a notice, so it changes nothing there.
+    """
 
     __slots__ = (
         "cap_s",
@@ -369,7 +399,7 @@ class ParkGrace:
             self.recomputes += 1
 
     def observe(self, chunk: Union[str, bytes, None]) -> bool:
-        """Feed one chunk; True when it is park traffic only: notices, or blank keep-alives while parked."""
+        """Feed one chunk; True when it held park notices and nothing but blank lines besides."""
         if not self.enabled or not chunk:
             return False
         if isinstance(chunk, (bytes, bytearray)):
@@ -398,6 +428,7 @@ class ParkGrace:
         return (saw_notice or fragment) and only_notices
 
     def observe_line(self, line: Union[str, bytes, None]) -> bool:
+        """Like ``observe`` for one SSE line without its terminator (``aiter_sse_lines``)."""
         if not self.enabled or line is None:
             return False
         if isinstance(line, (bytes, bytearray)) or "\n" in line or "\r" in line:
@@ -411,6 +442,7 @@ class ParkGrace:
         return True
 
     def paused_s(self, now: Optional[float] = None) -> float:
+        """Parked seconds so far, each park capped at ``cap_s``."""
         if not self.enabled:
             return 0.0
         paused = self._paused

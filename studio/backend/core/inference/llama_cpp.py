@@ -7591,6 +7591,7 @@ _LLAMA_CORE_LIB_NAMES = (
 
 
 def _libllama_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) -> bool:
+    """Probe libllama next to the chosen server (or the server itself for a static build); fails closed."""
     if not bin_path:
         return False
     candidates = [Path(bin_path)]
@@ -7617,7 +7618,9 @@ def _libllama_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) ->
 
 
 def _server_preempt_markers(bin_path: Optional[str]) -> tuple[bool, bool, bool]:
-    """(KV preemption, DeepSeek-V4 row pool, resident pins) in the bundled build; the pins need both common/ and libllama."""
+    """(KV preemption, DeepSeek-V4 row pool preemption, resident-window pins) compiled into the bundled
+    build. Preemption and --kv-resident-seqs live with common/ (the server or libllama-common), the row
+    pool and the resident-window cache code in libllama: the pins count only when both halves carry them."""
     has_preempt = _fitter_has_marker(bin_path, _preempt.PREEMPT_RAM_MARKERS)
     has_pool = has_preempt and _libllama_has_marker(bin_path, _preempt.DSV4_PREEMPT_POOL_MARKERS)
     has_resident = (
@@ -29349,7 +29352,10 @@ class LlamaCppBackend:
         prompt_cache_bytes: Optional[int] = 0,
         min_one_slot: bool = False,
     ) -> int:
-        """--preempt-ram MiB: target + draft pool per slot, bounded by the host RAM left after offloaded experts and the prompt cache."""
+        """``--preempt-ram`` MiB: the target + draft pool per slot, bounded by host RAM left after what this
+        load keeps there: offloaded experts (MoE cache / fit spill) and the prompt cache (--cache-ram, None =
+        unbounded, priced at one full-context state). The MoE-cache peak already holds the prompt cache.
+        An unpriceable pool gets the host bound."""
         target = draft = 0
         if n_ctx and n_ctx > 0:
             try:
@@ -30289,6 +30295,8 @@ class LlamaCppBackend:
         return max(priced, rows * n_vocab * 4 * self._NGRAM_WIDE_ROW_COPIES)
 
     def _swa_window_slots(self, n_parallel) -> int:
+        """Sliding windows the server's unified pool keeps: one per slot, or the launch's
+        ``--kv-resident-seqs`` R when llama-server parks the others (SWA cells = R windows + ubatch)."""
         slots = max(1, int(n_parallel or 1))
         resident = int(getattr(self, "_kv_resident_seqs_planned", 0) or 0)
         return min(slots, resident) if resident > 0 else slots

@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""--kv-resident-seqs: with the unified-KV parity pins a multi-slot pool holds the sliding windows of the
+resident sequences only (the server parks the rest), so Studio keeps the slots and prices one window.
+A build that parks without the pins frees no VRAM, so Studio leaves parking off there unless forced."""
+
 from __future__ import annotations
 
 import json
@@ -23,6 +27,9 @@ import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference import llama_server_preempt as preempt  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+
+
+# ------------------------------------------------------------------ policy
 
 
 def test_resident_needs_parking_the_pins_and_no_kill_switch():
@@ -110,7 +117,9 @@ _LIB = b"LLAMA_KVU_RESIDENT\0LLAMA_KVU_FAST_PARKLAYOUT\0"
     "common,core,static,want",
     [
         (_PRE + _RES, _LIB, b"", (True, False, True)),
+        # r14.2: parking, no resident-window pins.
         (_PRE, b"", b"", (True, False, False)),
+        # Half a stack: the option without the cache code, or the reverse, or no parking at all.
         (_PRE + _RES, b"LLAMA_KVU_RESIDENT\0", b"", (True, False, False)),
         (_PRE, _LIB, b"", (True, False, False)),
         (_RES, _LIB, b"", (False, False, False)),
@@ -121,6 +130,7 @@ _LIB = b"LLAMA_KVU_RESIDENT\0LLAMA_KVU_FAST_PARKLAYOUT\0"
             b"",
             (True, False, False),
         ),
+        # A static server carries libllama's code itself.
         (b"", b"", _PRE + _RES + _LIB, (True, False, True)),
     ],
 )
@@ -132,6 +142,9 @@ def test_resident_markers_need_both_halves(tmp_path, common, core, static, want)
 def test_resident_markers_fail_closed(tmp_path):
     assert lc._server_preempt_markers(None) == (False, False, False)
     assert lc._server_preempt_markers(str(tmp_path / "missing")) == (False, False, False)
+
+
+# ------------------------------------------------------------------ pricing
 
 
 def _swa_probe(resident: int) -> LlamaCppBackend:
@@ -158,10 +171,14 @@ def test_sliding_windows_priced_for_the_resident_sequences():
     assert kv(1, 4) == kv(0, 1) == kv(1, 1)
     assert kv(0, 4) > kv(1, 4)
     assert kv(2, 4) == kv(0, 2)
+    # A cap at or above the slots changes nothing.
     assert kv(4, 4) == kv(8, 4) == kv(0, 4)
     assert _swa_probe(1)._swa_window_slots(4) == 1
     assert _swa_probe(0)._swa_window_slots(4) == 4
     assert _swa_probe(3)._swa_window_slots(2) == 2
+
+
+# ------------------------------------------------------------------ launch plans
 
 
 MODELS = ("gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl")
