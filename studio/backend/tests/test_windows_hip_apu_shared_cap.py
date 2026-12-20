@@ -234,7 +234,6 @@ def _auto_ctx(
     return int(cmd[cmd.index("-c") + 1])
 
 
-# The cap is None on this Linux test host; patch it to exercise the load-path wiring.
 def _cap_to(monkeypatch, cap):
     seen = []
 

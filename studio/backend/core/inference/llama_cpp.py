@@ -14400,14 +14400,12 @@ def _report_live_llama_timings(callback, chunk) -> None:
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
-# WDDM fails HIP launches once a Windows APU's Shared Usage passes ~2/3 of SharedSystemMemory
-# (gfx1151: 67819 MiB ran, 69262 MiB failed). Vulkan is unaffected.
+# WDDM fails HIP past ~2/3 of an APU's SharedSystemMemory (gfx1151: 67819 MiB ran, 69262 failed).
 _WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
 _WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
 
 
-# Pinned ROCm_Host and drafter/projector buffers sit outside the share cap, so a plan inside it
-# can still fail: Auto stops at 262144 (Qwen4-35B-A3B ran there, failed at 1048576).
+# Pinned buffers sit outside the share cap, so Auto needs its own ceiling (262144 ran, 1048576 failed).
 _WINDOWS_HIP_APU_AUTO_CTX_ENV = "UNSLOTH_WINDOWS_HIP_APU_AUTO_CTX"
 _WINDOWS_HIP_APU_AUTO_CTX = 262144
 
@@ -21033,7 +21031,6 @@ class LlamaCppBackend:
 
     @staticmethod
     def _windows_hip_apu_shared_cap_free_mib() -> Optional[int]:
-        """Free MiB under the HIP shared cap (dedicated + share x shared), less usage by all processes."""
         if sys.platform != "win32":
             return None
         share = _windows_hip_shared_cap_share()
