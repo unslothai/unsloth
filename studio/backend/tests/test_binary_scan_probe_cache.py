@@ -422,26 +422,30 @@ def test_failed_audio_and_whisper_probes_are_never_cached(tmp_path, monkeypatch)
     assert len(help_runs) == 2
 
 
-def test_audio_list_devices_stays_live(tmp_path, monkeypatch):
+def test_audio_list_devices_cached_per_binary_but_failures_retried(tmp_path, monkeypatch):
     from core.inference import audio_cpp_server as srv
 
     exe = tmp_path / "audio-server"
     exe.write_bytes(b"x")
-    rows = [
-        'Vulkan:0 "AMD Radeon" [DISCRETE]\n',
-        'Vulkan:0 "AMD Radeon" [DISCRETE]\nVulkan:1 "NVIDIA RTX" [DISCRETE]\n',
-    ]
+    row = 'Vulkan:0 "AMD Radeon" [DISCRETE]\n'
     runs = []
 
     def fake_run(cmd, **kw):
         runs.append(cmd)
-        return types.SimpleNamespace(stdout = rows[len(runs) - 1], stderr = "", returncode = 0)
+        if len(runs) == 1:
+            return types.SimpleNamespace(stdout = "", stderr = "loader error", returncode = 127)
+        return types.SimpleNamespace(stdout = row, stderr = "", returncode = 0)
 
     monkeypatch.setattr(srv.subprocess, "run", fake_run)
     monkeypatch.setattr(srv, "child_env", lambda b: {})
+    srv._vulkan_rows_cache.clear()
+    assert srv._vulkan_device_rows(str(exe)) == []
     assert len(srv._vulkan_device_rows(str(exe))) == 1
-    # A card hot-plugged with the binary unchanged is seen on the next ask.
-    assert len(srv._vulkan_device_rows(str(exe))) == 2
+    assert len(srv._vulkan_device_rows(str(exe))) == 1
+    assert len(runs) == 2
+    _bump_mtime(exe)
+    srv._vulkan_device_rows(str(exe))
+    assert len(runs) == 3
 
 
 def test_unreadable_scan_and_derived_failures_are_never_cached(tmp_path, monkeypatch):

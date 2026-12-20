@@ -368,13 +368,19 @@ _AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
 _NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b", re.IGNORECASE)
 
 
+_vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
+
+
 def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
-    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say. Not cached:
-    device masks, drivers and hot-plug change the answer without the binary changing."""
-    if binary_scan.file_identity(binary) is None:
+    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say. Read once per
+    binary version; a failed listing is not kept, so the next launch asks again."""
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return []
+    if key in _vulkan_rows_cache:
+        return _vulkan_rows_cache[key]
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             [binary, "--list-devices"],
             capture_output = True,
             text = True,
@@ -383,10 +389,16 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
             timeout = 30,
             env = child_env(binary),
             check = False,
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError):
         return []
-    return [(int(i), name, kind.upper()) for i, name, kind in _VULKAN_DEVICE_ROW.findall(out or "")]
+    rows = [
+        (int(i), name, kind.upper())
+        for i, name, kind in _VULKAN_DEVICE_ROW.findall(proc.stdout or "")
+    ]
+    if proc.returncode == 0:
+        _vulkan_rows_cache[key] = rows
+    return rows
 
 
 def vulkan_amd_device(binary: str) -> Optional[int]:
