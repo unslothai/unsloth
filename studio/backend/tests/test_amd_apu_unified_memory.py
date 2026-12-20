@@ -933,7 +933,6 @@ class TestTheEnableSwitch:
         assert LlamaCppBackend._unified_memory_for_launch([0], 45 * _GIB, opted_in = True) is True
 
     def test_without_the_switch_the_priced_gate_decides(self, monkeypatch):
-        """Off Linux (Windows ROCm) the priced gate still sets it by default."""
         self._strix_halo(monkeypatch)
         monkeypatch.setattr(sys, "platform", "win32")
         assert LlamaCppBackend._unified_memory_for_launch([0], 100 * _GIB) is True
@@ -941,10 +940,6 @@ class TestTheEnableSwitch:
 
 
 class TestLinuxApusDoNotTakeManagedMemoryByDefault:
-    """On Linux ROCm gfx1151, GGML_CUDA_ENABLE_UNIFIED_MEMORY turned greedy Qwen4-35B-A3B output
-    at 16k context into repetition loops, so the default launch never sets it there; the
-    explicit UNSLOTH_ENABLE_UNIFIED_MEMORY=1 opt-in still does."""
-
     def _apu(
         self,
         monkeypatch,

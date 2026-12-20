@@ -156,8 +156,7 @@ def _apply_os(
 
 @pytest.fixture(autouse = True)
 def _price_managed_memory_as_before(monkeypatch):
-    """These cells test the priced managed-memory gate and its retries, which Windows ROCm still
-    uses; the Linux default that declines it is covered in TestTheCarveOutDecidesTheUnifiedMemoryEnv."""
+    """Turn off the Linux decline: these cells test the priced gate, which Windows ROCm still uses."""
     monkeypatch.setattr(
         LlamaCppBackend, "_linux_declines_default_managed_memory", staticmethod(lambda: False)
     )
@@ -2910,7 +2909,6 @@ class TestTheCarveOutDecidesTheUnifiedMemoryEnv:
         assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
 
     def test_linux_does_not_get_it_by_default(self, tmp_path, monkeypatch, probe_env):
-        """The same small carve-out on Linux: the default declines managed memory."""
         torch = self._apu(monkeypatch, 16 * GIB, 117_000)
         monkeypatch.setattr(
             LlamaCppBackend,

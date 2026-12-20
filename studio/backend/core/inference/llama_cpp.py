@@ -21196,9 +21196,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _linux_declines_default_managed_memory() -> bool:
-        """Linux ROCm APUs never get GGML_CUDA_ENABLE_UNIFIED_MEMORY by default: on gfx1151 managed
-        buffers turned greedy Qwen4-35B-A3B output at 16k context into repetition loops while the
-        same launch without it stayed coherent. UNSLOTH_ENABLE_UNIFIED_MEMORY=1 still opts in."""
+        """Linux skips managed memory: on gfx1151, greedy Qwen4-35B-A3B output looped at 16k context."""
         return sys.platform.startswith("linux")
 
     @staticmethod
