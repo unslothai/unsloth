@@ -692,6 +692,51 @@ class TestParkGraceReaders:
         assert 1922.0 <= fake_clock[0] <= 2000.0
 
 
+_PROGRESS = 'data: {"choices": [], "prompt_progress": {"processed": 512}}\n\n'
+_PARK_THEN_PROGRESS = [(1.0, ": preempted\n\n")]
+_PARK_THEN_PROGRESS += [(float(t), ": preempt-keepalive\n\n") for t in range(20, 101, 20)]
+_PARK_THEN_PROGRESS += [(101.0, ": resumed\n\n"), (102.0, _PROGRESS)]
+
+
+@pytest.fixture
+def renewing_clock(fake_clock, monkeypatch):
+    renew = lambda *a, **k: fake_clock[0] + 10.0  # noqa: E731
+    monkeypatch.setattr(lc, "start_first_token_wait", renew)
+    monkeypatch.setattr(inference_mod, "start_first_token_wait", renew)
+    return fake_clock
+
+
+def test_a_renewed_first_token_deadline_drops_earlier_park_credit_sync(renewing_clock):
+    class _Stalls(_FakeResponse):
+        def iter_text(self):
+            yield from super().iter_text()
+            self._clock[0] = 150.0
+            raise httpx.ReadTimeout("idle")
+
+    resp = _Stalls(renewing_clock, _PARK_THEN_PROGRESS)
+    # Past the renewed deadline the reader re-raises the read timeout; within it, it would read on.
+    with pytest.raises(httpx.ReadTimeout):
+        "".join(LlamaCppBackend._iter_text_cancellable(resp, first_token_deadline = 11.0))
+
+
+def test_a_renewed_first_token_deadline_drops_earlier_park_credit_async(renewing_clock):
+    chunks = _PARK_THEN_PROGRESS + [(150.0, 'data: {"choices": []}\n\n')]
+
+    async def gen():
+        for at, text in chunks:
+            renewing_clock[0] = at
+            yield text
+
+    async def run():
+        async for _ in inference_mod._aiter_llama_stream_items(
+            gen(), first_token_deadline = 11.0, track_prefill_progress = True
+        ):
+            pass
+
+    with pytest.raises(httpx.ReadTimeout, match = "first token"):
+        asyncio.run(run())
+
+
 def _split_keepalives(end):
     chunks = [(1.0, _data("a")), (2.0, ": preempted\n\n")]
     for t in range(100, end, 100):

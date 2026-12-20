@@ -58120,13 +58120,19 @@ class LlamaCppBackend:
         # Parked by llama-server: both timers stop (each park up to 1800 s); notices are never output.
         park = _preempt.ParkGrace()
         paused_at_chunk = 0.0
+        paused_at_deadline = 0.0
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 response.close()
                 return
             try:
                 if last_chunk_at is None:
-                    remaining_s = first_token_deadline + park.paused_s() - time.monotonic()
+                    remaining_s = (
+                        first_token_deadline
+                        + park.paused_s()
+                        - paused_at_deadline
+                        - time.monotonic()
+                    )
                     if remaining_s <= 0:
                         raise httpx.ReadTimeout("The model did not produce a first token in time.")
                     LlamaCppBackend._set_stream_read_timeout(response, socket_timeout(remaining_s))
@@ -58135,7 +58141,7 @@ class LlamaCppBackend:
                     # Keepalives arrive every 2 s, so the socket never times out: the capped clocks run here.
                     now = time.monotonic()
                     if last_chunk_at is None:
-                        if now >= first_token_deadline + park.paused_s(now):
+                        if now >= first_token_deadline + park.paused_s(now) - paused_at_deadline:
                             raise httpx.ReadTimeout(
                                 "The model did not produce a first token in time."
                             )
@@ -58163,6 +58169,8 @@ class LlamaCppBackend:
                         ):
                             last_prefill_progress = processed
                             first_token_deadline = start_first_token_wait()
+                            # The renewed deadline starts after any earlier park: credit only later ones.
+                            paused_at_deadline = park.paused_s()
                 if chunk and starts_output:
                     finish_first_token_wait()
                     if last_chunk_at is None and post_first_chunk_read_timeout_s is not None:
@@ -58178,7 +58186,7 @@ class LlamaCppBackend:
             except httpx.ReadTimeout:
                 now = time.monotonic()
                 if last_chunk_at is None:
-                    if now >= first_token_deadline + park.paused_s(now):
+                    if now >= first_token_deadline + park.paused_s(now) - paused_at_deadline:
                         raise
                 elif (
                     now - last_chunk_at - (park.paused_s(now) - paused_at_chunk) >= stall_timeout_s

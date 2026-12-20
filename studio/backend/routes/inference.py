@@ -3737,6 +3737,7 @@ async def _aiter_llama_stream_items(
     # Parked by llama-server: both timers stop (each park up to 1800 s); notices never count as output.
     park = _llama_server_preempt.ParkGrace()
     paused_at_item = 0.0
+    paused_at_deadline = 0.0
 
     def _post_first_timeout_s() -> Optional[float]:
         if callable(post_first_item_read_timeout_s):
@@ -3745,7 +3746,7 @@ async def _aiter_llama_stream_items(
 
     def _hard_deadline(waiting_first: bool) -> Optional[float]:
         if waiting_first:
-            return first_token_deadline + park.paused_s()
+            return first_token_deadline + park.paused_s() - paused_at_deadline
         stall_s = _post_first_timeout_s()
         if stall_s is None:
             return None
@@ -3853,8 +3854,13 @@ async def _aiter_llama_stream_items(
                     ):
                         last_prefill_progress = processed
                         first_token_deadline = start_first_token_wait(_first_token_timeout_s())
+                        # The renewed deadline starts after any earlier park: credit only later ones.
+                        paused_at_deadline = park.paused_s()
                 if not starts_output:
-                    if time.monotonic() >= first_token_deadline + park.paused_s():
+                    if (
+                        time.monotonic()
+                        >= first_token_deadline + park.paused_s() - paused_at_deadline
+                    ):
                         raise httpx.ReadTimeout("The model did not produce a first token in time.")
                     yield item
                     continue
