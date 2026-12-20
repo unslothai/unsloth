@@ -615,7 +615,9 @@ def _recover_cut_thought(payload) -> Optional[tuple[str, bool, bool]]:
     )
     note = cut_thought.note(searchable, transcript)
     if resuming:
-        # The first user turn after the reset: the turns before it are compacted away.
+        task = next((m.content for m in reversed(messages) if m.role == "user"), None)
+        if isinstance(task, str) and 0 < len(task) <= 512:
+            note += f"\nOriginal request: {task}"
         messages.append(ChatMessage(role = "user", content = note))
     payload.messages = messages
     return note, searchable, resuming
@@ -33294,7 +33296,11 @@ def _extend_checkpoint_fit(state: dict, messages: list[dict]) -> Optional[list[d
     return fitted[:-1] + [last] + messages[n:]
 
 
-def _external_token_counter(payload, tools: Optional[list[dict]]):
+def _external_token_counter(
+    payload,
+    tools: Optional[list[dict]],
+    anchor = None,
+):
     from core.inference.context_window import (
         estimate_messages_tokens_conservative,
         messages_without_unpriced_media,
@@ -33317,6 +33323,8 @@ def _external_token_counter(payload, tools: Optional[list[dict]]):
             + tool_tokens
         )
 
+    if anchor is not None:
+        return lambda fitted: anchor.estimate(fitted, tools, _count)
     return _count
 
 
@@ -33770,6 +33778,7 @@ class _ExternalCompactionPlan:
     when the same connection has to be asked for a summary first."""
 
     __slots__ = (
+        "count",
         "messages",
         "body",
         "current",
@@ -33801,6 +33810,7 @@ def _plan_external_compaction(
     summarise: bool = True,
     branch: Optional[list[dict]] = None,
     written: tuple[dict, ...] = (),
+    anchor = None,
 ) -> _ExternalCompactionPlan:
     """``auto`` fits to the request's compaction_threshold; without it only a saved summary is
     replayed. ``force`` summarises everything before the newest user turn whether or not the
@@ -33821,7 +33831,7 @@ def _plan_external_compaction(
     plan.record = None
     plan.to_summarise = []
     plan.body = cloud_compaction.body_messages(messages)
-    count = _external_token_counter(payload, tools)
+    plan.count = count = _external_token_counter(payload, tools, anchor)
     plan.prompt_tokens = count(messages)
     if plan.auto:
         plan.context_length, plan.max_tokens = _external_fit_limits(payload, plan.prompt_tokens)
@@ -33904,7 +33914,7 @@ async def _finish_external_compaction(
     from core.inference.llama_cpp import _archive_and_recall
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
-    count = _external_token_counter(payload, tools)
+    count = plan.count
     current = plan.current
     summary_failed = plan.summary_failed
     summarised_now = False
@@ -34020,6 +34030,7 @@ async def _finish_external_compaction(
             branch = branch,
             tool_loop = tool_loop,
             keep_ids = cloud_compaction.summary_turn_ids(current) | turn_ids,
+            count_tokens = count,
             unsummarised = plan.messages,
             summary_covered = summary_covered,
         )
@@ -35117,6 +35128,10 @@ async def _proxy_to_external_provider(
         served = await client.served_context_window(model)
         return min(served, payload.context_window or served) if served else None
 
+    _usage_anchor = None
+    if run_studio_tool_loop and managed is None and payload.context_window:
+        from core.inference.prompt_usage import PromptUsage
+        _usage_anchor = PromptUsage(payload.context_window)
     _reply_room = None
     if (
         managed is None
@@ -35149,7 +35164,7 @@ async def _proxy_to_external_provider(
                 # Fitted prompts are counted as sent: an irreducible turn can stay above the threshold.
                 return _window_room_max_tokens(
                     _reply_window,
-                    _external_token_counter(_room_payload, tools)(messages),
+                    _external_token_counter(_room_payload, tools, _usage_anchor)(messages),
                     threshold,
                 )
 
@@ -35265,6 +35280,7 @@ async def _proxy_to_external_provider(
                 first_pass = first_pass,
                 replays_manual = not _rolling_only,
                 refits = _recall_refits,
+                count_tokens = _external_token_counter(fit_payload, tools, _usage_anchor),
             )
 
         refit = not later
@@ -35356,6 +35372,7 @@ async def _proxy_to_external_provider(
                     force = force,
                     branch = _request_branch,
                     written = tuple(_written_summaries),
+                    anchor = _usage_anchor,
                 )
             if plan.to_summarise and not _non_stream_custom_responses:
                 yield cloud_compaction.COMPACTING_SSE_LINE
@@ -35552,6 +35569,7 @@ async def _proxy_to_external_provider(
                     model = model,
                     continue_final_message = _continue_final_message(payload),
                     message_fitter = _external_fit_steps if _fit_active else None,
+                    prompt_usage = _usage_anchor,
                     overflow_refitter = _external_overflow_refit if _overflow_recovery else None,
                     tools_refused_refitter = _recall_refused_refit if _recall_only_loop else None,
                     reply_limit = _reply_room,
@@ -50614,6 +50632,7 @@ def _count_chat_context_tokens(
                     (tool.get("function") or {}).get("name") == "search_conversation"
                     for tool in tools or []
                 ),
+                retain_tool_receipts = bool(tools),
                 replay_only = True,
                 **_compaction_fit_kwargs(policy, ratio),
             )

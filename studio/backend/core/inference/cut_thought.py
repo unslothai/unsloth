@@ -16,6 +16,7 @@ One-shot, held in memory: a restart in between leaves today's behavior.
 from __future__ import annotations
 
 import dataclasses
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -28,6 +29,8 @@ BACKTRACK_TOKENS = 8
 
 # Long enough for the automatic continuation or a reply typed straight after; a later turn is a new topic.
 _TTL_S = 3600.0
+_CACHE_BYTES = 32 << 20
+_CACHE_ENTRIES = 256
 _REASONING_PROBE = "\u2063R\u2063"
 _ANSWER_PROBE = "\u2063A\u2063"
 
@@ -58,10 +61,26 @@ def mark(
     """Records the cut thought; only for Studio-persisted threads, as recovery reads them back."""
     if not thread_id or not thought.strip() or not _persisted(thread_id):
         return False
+    key = _key(thread_id)
+    cut = Cut(thought.strip(), close_marker)
     with _lock:
         _prune()
-        _pending[_key(thread_id)] = (time.monotonic(), Cut(thought.strip(), close_marker))
+        _pending.pop(key, None)
+        size = _size(key, cut)
+        if size > _CACHE_BYTES:
+            return False
+        for cache in (_taken, _pending):
+            size += sum(_size(k, entry) for k, (_, entry) in cache.items())
+        for cache in (_taken, _pending):
+            while cache and (size > _CACHE_BYTES or len(_taken) + len(_pending) >= _CACHE_ENTRIES):
+                oldest = next(iter(cache))
+                size -= _size(oldest, cache.pop(oldest)[1])
+        _pending[key] = (time.monotonic(), cut)
     return True
+
+
+def _size(key, cut):
+    return sum(map(sys.getsizeof, (*key, cut.thought, cut.close_marker)))
 
 
 def _prune() -> None:
@@ -82,6 +101,7 @@ def take(thread_id: Optional[str]) -> Optional[Cut]:
         if entry is None or time.monotonic() - entry[0] > _TTL_S:
             return None
         _prune()
+        _taken.pop(key, None)
         _taken[key] = (time.monotonic(), entry[1])
     return entry[1]
 

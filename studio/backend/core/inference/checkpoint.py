@@ -687,6 +687,7 @@ def fit_checkpoint_context(
     sticky_exchanges: Optional[int] = None,
     # The request as the client sent it, when ``messages`` is a tool loop's conversation.
     checkpoint_source: Optional[list[dict]] = None,
+    retain_tool_receipts: bool = False,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
@@ -869,6 +870,11 @@ def fit_checkpoint_context(
                 projected, block, current_tokens, turns, retained = bare
 
     if replay_only:
+        if retain_tool_receipts and dropped and not sticky_manual:
+            from core.inference.completed_tools import with_tool_receipts
+            projected, current_tokens = with_tool_receipts(
+                messages, projected, current_tokens, prompt_target, count_tokens
+            )
         return projected, {
             "dropped_messages": dropped,
             "prompt_tokens_before": initial_tokens,
@@ -962,6 +968,17 @@ def fit_checkpoint_context(
             "prompt_target": prompt_target,
         }
 
+    if retain_tool_receipts and dropped and not (force_reset or sticky_manual):
+        from core.inference.completed_tools import with_tool_receipts
+
+        receipt_limit = prompt_target
+        if is_new_epoch:
+            receipt_limit = (
+                hold_target if ratio is not None else prompt_target - prompt_target // 16
+            )
+        projected, current_tokens = with_tool_receipts(
+            messages, projected, current_tokens, receipt_limit, count_tokens
+        )
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,
