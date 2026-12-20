@@ -56,16 +56,17 @@ export function packageReading(
   draw: number,
   pptW?: number | null,
   tdpW?: number | null,
+  pbpW?: number | null,
 ) {
   const ppt = finite(pptW);
-  const tdp = finite(tdpW);
+  const tdp = finite(tdpW ?? pbpW);
   const hasPpt = ppt !== null && ppt > 0;
   const hasTdp = tdp !== null && tdp > 0;
   // The fallback gives boost headroom. It is not a measured power limit.
   const scale = hasPpt ? ppt : hasTdp ? tdp * 1.5 : null;
   const parts = [formatPower(draw, null)];
   if (hasPpt) parts.push(`PPT ${watts(ppt)} W`);
-  if (hasTdp) parts.push(`TDP ${watts(tdp)} W`);
+  if (hasTdp) parts.push(`${tdpW == null ? "PBP" : "TDP"} ${watts(tdp)} W`);
   return {
     text: parts.join(" / "),
     scale,

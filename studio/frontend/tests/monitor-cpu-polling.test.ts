@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+
+test("polling drops late results and never bridges failures or hidden time", async (t) => {
+  let cleanup: () => void;
+  let tick: () => void;
+  let now = 1000;
+  let fail = false;
+  let countersFail = false;
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const fixtures = {
+    useEffect(effect: () => () => void) { cleanup = effect(); },
+    async fetchSystemInfo() {
+      if (fail) throw Error("offline");
+      return { cpu: { temperature_c: 41, power_draw_w: 100 } };
+    },
+    async authFetch() {
+      if (fail || countersFail) throw Error("offline");
+      return { ok: true, json: () => ({ cpu: { temperature_c: 39 } }) };
+    },
+    async getApiMonitor() { return null; },
+  };
+  Object.assign(globalThis, {
+    document: doc, fixtures,
+    window: {
+      setTimeout(fn: () => void, ms: number) { if (ms === 1000) tick = fn; return 1; },
+      clearTimeout() {},
+    },
+  });
+  t.mock.method(Date, "now", () => now);
+  const stubs = new Set(["@/features/auth", "@/features/chat/api/chat-api",
+    "@/hooks/use-system", "./window-store", "react"]);
+  const source = `
+    export const { useEffect, fetchSystemInfo, authFetch, getApiMonitor } = globalThis.fixtures;
+    export const useCallback = null, useState = null, retainWindowMs = () => 60000;
+    export const useMonitorWindowStore = { getState: () => ({}) };
+  `;
+  const resolver = `
+    export function resolve(id, context, next) {
+      if (context.parentURL?.endsWith("/use-live-monitor.ts")) {
+        if (${JSON.stringify([...stubs])}.includes(id)) {
+          return { shortCircuit: true, url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(source))} };
+        }
+        if (id === "./live-history") return next(id + ".ts", context);
+      }
+      return next(id, context);
+    }
+  `;
+  register("data:text/javascript," + encodeURIComponent(resolver), import.meta.url);
+  t.after(() => {
+    cleanup?.();
+    for (const key of ["window", "document", "fixtures"]) Reflect.deleteProperty(globalThis, key);
+  });
+  const { useLiveMonitorPolling, useLiveMonitorStore } = await import("../src/features/monitor/use-live-monitor.ts");
+  const state = useLiveMonitorStore.getState;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  useLiveMonitorPolling(1000, false);
+  await flush();
+  assert.equal(state().samples.at(-1)?.cpuTempC, 41);
+  now += 5000;
+  fail = true;
+  tick!();
+  await flush();
+  assert.equal(state().failures, 1);
+  assert.equal(state().counters, null);
+  assert.equal(state().samples.at(-1)?.cpuPowerW, null);
+  now += 5000;
+  fail = false;
+  countersFail = true;
+  tick!();
+  await flush();
+  assert.equal(state().cpuWh, null);
+  assert.equal(state().samples.at(-1)?.cpuTempC, 41);
+  now += 3600;
+  tick!();
+  await flush();
+  assert.equal(state().cpuWh, 0.1);
+  tick!();
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  await flush();
+  assert.equal(state().samples.length, 4);
+  now += 3600;
+  tick!();
+  await flush();
+  assert.equal(state().cpuWh, 0.1);
+  tick!();
+  cleanup!();
+  await flush();
+  assert.equal(state().samples.length, 5);
+});

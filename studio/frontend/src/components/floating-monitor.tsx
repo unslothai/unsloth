@@ -475,7 +475,7 @@ function FloatingMonitorPanel({
     detailMetrics,
   );
   const packageInfo = packageW === null ? null : packageReading(
-    packageW, systemInfo.cpu?.ppt_w, systemInfo.cpu?.tdp_w,
+    packageW, systemInfo.cpu?.ppt_w, systemInfo.cpu?.tdp_w, systemInfo.cpu?.pbp_w,
   );
   const cpuTemp = cpuTemperature(
     systemInfo.cpu?.temperature_c,
@@ -792,7 +792,7 @@ function FloatingMonitorPanel({
                 testId="floating-monitor-cpu-power"
                 label={t("settings.resources.liveMonitor.power")}
                 hint={packageInfo.scale === null ? "CPU Package" :
-                  `CPU Package · 0–${packageInfo.scale} W (${packageInfo.ppt ? "PPT" : "150% TDP"})`}
+                  `CPU Package · 0–${packageInfo.scale} W (${packageInfo.ppt ? "PPT" : systemInfo.cpu?.pbp_w ? "150% PBP" : "150% TDP"})`}
                 readout={packageInfo.text}
                 compact={true}
                 percent={packageInfo.percent ?? undefined}

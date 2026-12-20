@@ -109,26 +109,26 @@ function settled<T>(result: PromiseSettledResult<T | null>): T | null {
   return result.status === "fulfilled" ? result.value : null;
 }
 
-async function poll(intervalMs: number): Promise<void> {
+async function poll(intervalMs: number, active: () => boolean, continuous: boolean): Promise<void> {
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
     fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }),
     fetchCounters(),
     withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS),
   ]);
+  if (!active()) return;
   const system = settled(systemResult);
   const counters = settled(countersResult);
   const api = settled(apiResult);
   useLiveMonitorStore.setState((state) => {
-    if (!(system || counters || api)) {
-      return { failures: state.failures + 1 };
-    }
+    const previous = continuous ? state.samples.at(-1) : undefined;
     const rates = throughputAt(api, state.api);
     const memory = system?.memory;
     const sample: MonitorSample = {
       t: Date.now(),
       cpu: system ? finite(system.cpu?.usage_percent) : null,
       cpuPowerW: finite(system?.cpu?.power_draw_w),
-      cpuTempC: finite(counters?.cpu.temperature_c),
+      cpuTempC: finite(system?.cpu?.temperature_c === undefined
+        ? counters?.cpu.temperature_c : system.cpu.temperature_c),
       ramUsedGb:
         memory && memory.total_gb > 0
           ? Math.max(0, memory.total_gb - memory.available_gb)
@@ -147,12 +147,12 @@ async function poll(intervalMs: number): Promise<void> {
         sample,
         retainWindowMs(useMonitorWindowStore.getState().customMinutes),
       ),
-      cpuWh: cpuEnergyWh(state.cpuWh, state.samples.at(-1), sample),
-      energyWh: accumulateEnergy(state.energyWh, state.samples.at(-1), sample),
-      system: system ?? state.system,
-      counters: counters ?? state.counters,
+      cpuWh: cpuEnergyWh(state.cpuWh, previous, sample),
+      energyWh: accumulateEnergy(state.energyWh, previous, sample),
+      system,
+      counters,
       api: api ?? state.api,
-      failures: 0,
+      failures: system || counters || api ? 0 : state.failures + 1,
     };
   });
 }
@@ -167,6 +167,8 @@ export function useLiveMonitorPolling(
     }
     let cancelled = false;
     let timer: number | null = null;
+    let continuous = false;
+    let generation = 0;
     let inFlight = false;
 
     const tick = () => {
@@ -175,7 +177,10 @@ export function useLiveMonitorPolling(
         return;
       }
       inFlight = true;
-      void poll(intervalMs).finally(() => {
+      const token = generation;
+      const active = () => !cancelled && !document.hidden && token === generation;
+      void poll(intervalMs, active, continuous).finally(() => {
+        continuous = active();
         inFlight = false;
         if (!(cancelled || document.hidden)) {
           timer = window.setTimeout(tick, intervalMs);
@@ -184,7 +189,12 @@ export function useLiveMonitorPolling(
     };
 
     const onVisibility = () => {
-      if (document.hidden || inFlight || cancelled) {
+      if (document.hidden) {
+        generation++;
+        continuous = false;
+        return;
+      }
+      if (inFlight || cancelled) {
         return;
       }
       if (timer !== null) {

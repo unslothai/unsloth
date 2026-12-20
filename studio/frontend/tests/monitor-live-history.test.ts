@@ -467,3 +467,13 @@ test("chartGapMs flags a pause but not ordinary polling jitter", () => {
   assert.ok(gap > 1100 && gap < 60_000);
   assert.equal(chartGapMs([0, 60_000]), Number.POSITIVE_INFINITY);
 });
+
+test("failed polls break CPU integration even within the time threshold", () => {
+  const a = { ...sample(0, 0), cpuPowerW: 100 };
+  const failed = { ...a, t: 5000, cpuPowerW: null };
+  const b = { ...a, t: 10000 };
+  const total = cpuEnergyWh(1, a, failed);
+  assert.equal(cpuEnergyWh(total, failed, b), 1);
+  assert.equal(cpuEnergyWh(total, undefined, b), 1);
+  assert.equal(cpuEnergyWh(total, b, { ...b, t: 13600 }), 1.1);
+});

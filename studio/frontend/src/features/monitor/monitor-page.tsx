@@ -491,6 +491,7 @@ function CpuCard({
   windowMs: number;
 }): ReactElement {
   const temperatureUnit = useTemperatureUnit();
+  const temperature = samples.at(-1)?.cpuTempC;
   const usage = system?.cpu?.usage_percent ?? null;
   const cores = counters?.cpu.per_core_percent ?? null;
   const load = counters?.cpu.load_average;
@@ -515,8 +516,8 @@ function CpuCard({
       title="CPU"
       badge={
         [
-          counters?.cpu.temperature_c != null
-            ? formatTemperature(counters.cpu.temperature_c, temperatureUnit)
+          temperature != null
+            ? formatTemperature(temperature, temperatureUnit)
             : null,
           load ? `load ${load[0].toFixed(2)}` : null,
         ]
@@ -1425,6 +1426,7 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 }
 
 export function MonitorPage(): ReactElement {
+  const t = useT();
   useTimeFormat();
   const temperatureUnit = useTemperatureUnit();
   const [paused, setPaused] = useState(false);
@@ -1588,7 +1590,10 @@ export function MonitorPage(): ReactElement {
         energy: energyTotals,
         cpuWh,
         ppt: system?.cpu?.ppt_w ?? null,
-        tdp: system?.cpu?.tdp_w ?? null,
+        tdp: system?.cpu?.tdp_w ?? system?.cpu?.pbp_w ?? null,
+        ratingLabel: system?.cpu?.pbp_w ? "PBP" : "TDP",
+        powerLabel: "CPU " + t("settings.resources.liveMonitor.power"),
+        temperatureLabel: "CPU " + t("settings.resources.liveMonitor.temperature"),
         devices,
         unified,
         counters,

@@ -216,44 +216,109 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
     return None
 
 
-def _lhm_sample() -> tuple[Optional[float], Optional[float], Optional[float]]:
-    """Read an optional Windows CPU reader sample, in Celsius and package watts."""
-    import mmap
-    import struct
-
-    try:
-        with mmap.mmap(-1, 32, tagname = r"Local\UnslothLhmCpuV3", access = mmap.ACCESS_READ) as shared:
-            stamp, temp, watts, ppt = struct.unpack("<qddd", shared[:])
-            if shared[:8] == struct.pack("<q", stamp) and 0 <= time.time() - stamp <= 8:
-                return (
-                    round(temp, 1) if 0 < temp < 130 else None,
-                    round(watts, 1) if 0 <= watts < 10000 else None,
-                    round(ppt, 1) if 1 <= ppt < 10000 else None,
-                )
-    except (OSError, ValueError, struct.error):
-        pass
-    return None, None, None
-
-
-def default_tdp_w(name: Optional[str]) -> Optional[int]:
-    # https://www.amd.com/en/products/processors/desktops/ryzen/5000-series/amd-ryzen-9-5900x.html
-    if re.fullmatch(
-        r"AMD Ryzen 9 5900X(?: 12-Core Processor)?", " ".join((name or "").split()), re.I
+@functools.cache
+def _mapping_api():
+    import ctypes as c
+    dll = c.WinDLL("kernel32", use_last_error = True)
+    for name, result, args in (
+        ("OpenFileMappingW", c.c_void_p, [c.c_uint32, c.c_int, c.c_wchar_p]),
+        ("MapViewOfFile", c.c_void_p, [c.c_void_p, c.c_uint32, c.c_uint32, c.c_uint32, c.c_size_t]),
+        ("UnmapViewOfFile", c.c_int, [c.c_void_p]),
+        ("CloseHandle", c.c_int, [c.c_void_p]),
     ):
-        return 105
-    return None
+        fn = getattr(dll, name)
+        fn.restype, fn.argtypes = result, args
+    return dll
 
 
-def cpu_telemetry() -> tuple[Optional[float], Optional[float], Optional[float]]:
-    """One coherent sample of temperature, package draw and reported PPT."""
-    if sys.platform == "win32":
-        return _lhm_sample()
-    return _cached_cpu_temperature(), None, None
+def _read_cpu_map(version: int, size: int) -> Optional[bytes]:
+    import ctypes
+    api = _mapping_api()
+    read = 4  # FILE_MAP_READ. Never create a mapping in the consumer.
+    handle = api.OpenFileMappingW(read, False, rf"Local\UnslothLhmCpuV{version}")
+    if not handle:
+        return None
+    try:
+        addr = api.MapViewOfFile(handle, read, 0, 0, size)
+        if not addr:
+            raise OSError("Unreadable CPU mapping")
+        try:
+            stamp = ctypes.string_at(addr, 8)
+            data = ctypes.string_at(addr, size)
+            if stamp == data[:8] == ctypes.string_at(addr, 8):
+                return data
+            raise OSError("CPU update in progress")
+        finally:
+            api.UnmapViewOfFile(addr)
+    finally:
+        api.CloseHandle(handle)
+
+
+def _lhm_sample():
+    import struct
+    try:
+        data = _read_cpu_map(4, 48)
+        if data is not None:
+            ms, temp, watts, ppt, rating, count, kind = struct.unpack("<qddddii", data)
+            stamp = ms / 1000
+        else:
+            data = _read_cpu_map(3, 32)
+            if data is None:
+                return None
+            stamp, temp, watts, ppt = struct.unpack("<qddd", data)
+            count, kind, rating = 1, 0, 0
+        if not (0 <= time.time() - stamp <= 8 and 1 <= count <= 256):
+            return None
+        return (
+            round(temp, 1) if 0 < temp < 130 else None,
+            round(watts, 1) if 0 <= watts < 10000 * count else None,
+            round(ppt, 1) if 1 <= ppt < 10000 * count else None,
+            round(rating, 1) if kind in (1, 2) and 1 <= rating < 10000 * count else None,
+            kind, count,
+        )
+    except (OSError, ValueError, struct.error):
+        return None
+
+
+@functools.lru_cache(maxsize = 32)
+def _cpu_rating(name: Optional[str]):
+    # Exact SKU matches only. See tools/live-cpu/README.md for manufacturer sources.
+    model = " ".join((name or "").upper().replace("(R)", "").replace("(TM)", "").split())
+    if re.fullmatch(r"AMD RYZEN 9 5900X(?: 12-CORE PROCESSOR)?", model):
+        return 105, "TDP"
+    match = re.fullmatch(
+        r"(?:\d{2}TH GEN )?INTEL CORE (I[3579]-\d{4,5}[A-Z]*)(?: CPU)?(?: @ \d+(?:\.\d+)?GHZ)?",
+        model,
+    )
+    if match:
+        return {
+            "I7-10700": (65, "TDP"),
+            "I5-12400": (65, "PBP"),
+            "I7-13700K": (125, "PBP"),
+            "I9-14900K": (125, "PBP"),
+        }.get(match[1], (None, None))
+    return None, None
+
+
+def cpu_telemetry() -> dict:
+    sample = _lhm_sample() if sys.platform == "win32" else None
+    temp, watts, ppt, rating, kind, count = sample or (None, None, None, None, 0, 0)
+    if sys.platform != "win32":
+        temp = _cached_cpu_temperature()
+    label = "PBP" if kind == 2 else "TDP"
+    if rating is None and watts is not None and count == 1:
+        rating, label = _cpu_rating(cpu_name())
+    return {
+        "temperature_c": temp, "power_draw_w": watts, "ppt_w": ppt,
+        "tdp_w": rating if label == "TDP" else None,
+        "pbp_w": rating if label == "PBP" else None,
+    }
 
 
 def cpu_temperature_c() -> Optional[float]:
     if sys.platform == "win32":
-        return _lhm_sample()[0]
+        sample = _lhm_sample()
+        return sample[0] if sample else None
     try:
         if sys.platform == "darwin":
             from utils.hardware import apple
@@ -271,6 +336,8 @@ _temperature: Optional[tuple[float, Optional[float]]] = None
 
 def _cached_cpu_temperature() -> Optional[float]:
     global _temperature
+    if sys.platform == "win32":
+        return cpu_temperature_c()
     now = time.monotonic()
     if _temperature is None or now - _temperature[0] >= TEMPERATURE_TTL_S:
         _temperature = (now, cpu_temperature_c())

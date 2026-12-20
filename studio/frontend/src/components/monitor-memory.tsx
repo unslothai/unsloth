@@ -54,13 +54,14 @@ export function MeterRow({
 }) {
   const row = (
     <div className={compact ? "space-y-1" : "space-y-1.5"} data-testid={testId}>
-      <div className="flex items-baseline justify-between gap-3 text-ui-12 leading-4">
+      <div className={cn("flex items-baseline justify-between gap-x-3 gap-y-1 text-ui-12 leading-4", marker !== undefined && "flex-wrap")}>
         <span className="min-w-0 truncate font-medium text-foreground" title={title}>
           {label}
         </span>
         <span
           className={cn(
-            "shrink-0 tabular-nums",
+            "tabular-nums",
+            marker !== undefined ? "min-w-0 ml-auto text-right [overflow-wrap:anywhere]" : "shrink-0",
             LEVEL_TEXT[typeof percent === "number" ? level : "ok"],
           )}
         >

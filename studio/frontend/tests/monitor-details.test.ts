@@ -226,3 +226,11 @@ test("a used / total readout carries the unit once and never invents a zero", ()
   assert.equal(formatGiBUsage(3.2, 24), "3.20 / 24.0 GiB");
   assert.equal(formatGiBUsage(null, 12), "-- / 12.0 GiB");
 });
+
+test("base power is distinct from a measured limit", () => {
+  const reading = packageReading(92, null, null, 65);
+  assert.equal(reading.text, "92 W / PBP 65 W");
+  assert.equal(reading.scale, 97.5);
+  assert.equal(reading.ppt, null);
+  assert.equal(packageReading(92, 130, null, 65).marker, 50);
+});
