@@ -198,10 +198,8 @@ _CODEX_SUBAGENT_TOOL_DESCRIPTION = (
     "requests. Other subagent requests may use the built-in tools normally."
 )
 _CODEX_SUBAGENT_ROUTING_INSTRUCTIONS = (
-    "When the user asks to spawn an Unsloth agent or local agent, you must call the "
-    "spawn_local_agent MCP tool once with the complete task. Do not answer, simulate the "
-    "result, call wait, or use a built-in subagent before calling the tool. Use built-in "
-    "subagents for other delegation requests."
+    "When asked for an Unsloth or local agent, call spawn_local_agent once with the complete "
+    "task. Wait for the call to finish before answering. Use built-in subagents for other delegation."
 )
 _CODEX_AUTO_ROUTE_TOOL_DESCRIPTION = (
     _AUTO_ROUTE_DESCRIPTION.format(blocked = "your own shell is disabled") + _AUTO_ROUTE_CHECK
@@ -6419,7 +6417,7 @@ def _remember_start(base: str, entry: dict) -> None:
         "kept": bool(
             ctx.params.get("persist")
             or agent in _OWN_HOME_AGENTS
-            or (agent == "pi" and subagent)
+            or (agent in ("pi", "dsh", "openclaw") and subagent)
             or (agent == "codex" and subagent and (_codex_source_home() / "sessions").is_dir())
         ),
         "server": base,
@@ -7553,11 +7551,29 @@ def write_hermes_config(
         typer.echo(f"Updated {path}")
 
 
+def _vibe_parent_filter() -> list:
+    path = Path(os.getenv("VIBE_HOME") or "~/.vibe").expanduser() / "config.toml"
+    try:
+        if raw := os.getenv("VIBE_ALLOWED_MODELS"):
+            allowed = json.loads(raw)
+        elif path.is_file():
+            config = _load_app_config(path, path.read_text(encoding = "utf-8"))
+            allowed = (config or {}).get("allowed_models", [])
+        else:
+            return []
+    except (OSError, ValueError):
+        _fail("Cannot read Vibe's allowed_models. Check VIBE_ALLOWED_MODELS and config.toml.")
+    if not isinstance(allowed, list) or not all(isinstance(item, str) for item in allowed):
+        _fail("Vibe's allowed_models must be a list of model name patterns.")
+    return allowed
+
+
 def _vibe_env(
     base: str,
     model: dict,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    agent_dir: Optional[Path] = None,
 ) -> dict:
     """VIBE_* env vars outrank config.toml, so the user's Vibe config is never written."""
     entry = {"name": model["id"], "provider": _VIBE_PROVIDER, "alias": _VIBE_MODEL_ALIAS}
@@ -7580,17 +7596,31 @@ def _vibe_env(
         "api_style": "openai",
         "backend": "generic",
     }
-    return {
+    if agent_dir is not None:
+        entry["alias"] = "unsloth-local"
+        _write_private_text(
+            agent_dir / "unsloth.toml",
+            'agent_type = "subagent"\n'
+            'active_model = "unsloth-local"\n'
+            'description = "Read-only local agent for codebase research via Unsloth Studio."\n'
+            'enabled_tools = ["read_file", "grep"]\n',
+        )
+    env = {
         "VIBE_PROVIDERS": json.dumps([provider]),
         "VIBE_MODELS": json.dumps([entry]),
-        "VIBE_ACTIVE_MODEL": _VIBE_MODEL_ALIAS,
-        # An inherited allowlist or resumed cloud session would select a hosted model.
-        "VIBE_ALLOWED_MODELS": json.dumps(["re:" + re.escape(model["id"])]),
         "VIBE_ENABLE_TELEMETRY": "false",
         "VIBE_ENABLE_UPDATE_CHECKS": "false",
         "VIBE_ENABLE_AUTO_UPDATE": "false",
         "VIBE_ENABLE_NOTIFICATIONS": "false",
     }
+    allowed = [] if agent_dir is None else _vibe_parent_filter()
+    if agent_dir is None or allowed:
+        env["VIBE_ALLOWED_MODELS"] = json.dumps([*allowed, "re:" + re.escape(model["id"])])
+    if agent_dir is None:
+        env["VIBE_ACTIVE_MODEL"] = _VIBE_MODEL_ALIAS
+    else:
+        env["VIBE_AGENT_PATHS"] = json.dumps([_agent_config_path(agent_dir, ["vibe"])])
+    return env
 
 
 def _pi_compaction_budget(window: int) -> dict:
@@ -8090,15 +8120,77 @@ def write_pi_subagent_config(
     )
 
 
+def _dsh_compaction(executable: str, profile: str, home: Optional[Path], policy: dict) -> str:
+    import yaml
+
+    # dsh replaces a preset whole, so !!js nodes must survive: compose and serialize, don't load.
+    env = _probe_env(DSH_TELEMETRY_DISABLED = "1")
+    if home is not None:
+        env["DSH_HOME"] = _agent_config_path(home, [executable])
+    try:
+        source = subprocess.check_output(
+            [executable, profile, "--dump-config"],
+            env = env,
+            timeout = 10,
+            stderr = subprocess.DEVNULL,
+        )
+        document = yaml.compose(source, Loader = yaml.SafeLoader)
+    except (OSError, subprocess.SubprocessError, yaml.YAMLError):
+        typer.echo("Warning: could not read DeepSeek Harness compaction presets.", err = True)
+        return ""
+
+    def fields(node):
+        if not isinstance(node, yaml.MappingNode):
+            return {}
+        return {key.value: value for key, value in node.value}
+
+    def child(node, key, default):
+        current = fields(node).get(key)
+        if current is None:
+            current = yaml.compose(default)
+            node.value.append((yaml.compose(key), current))
+        return current
+
+    def patch(node):
+        if isinstance(node, yaml.SequenceNode):
+            return sum(patch(item) for item in node.value)
+        row = fields(node)
+        if "name" not in row or row["name"].value != "@deepseek-ai/dsh-compaction-basic":
+            return sum(patch(row[key]) for key in ("config", "plugins") if key in row)
+        config = child(node, "config", "{}")
+        if not isinstance(config, yaml.MappingNode):
+            return 0
+        policies = child(config, "modelPolicies", "[]")
+        if not isinstance(policies, yaml.SequenceNode):
+            return 0
+        for current in policies.value:
+            pair = fields(current)
+            if all(k in pair and pair[k].value == policy[k] for k in ("provider", "model")):
+                return 0
+        policies.value.append(yaml.compose(yaml.safe_dump(policy)))
+        return 1
+
+    if not isinstance(document, yaml.SequenceNode):
+        return ""
+    names = ("@deepseek-ai/dsh-agent-preset", "@deepseek-ai/dsh-compaction-basic")
+    document.value = [
+        row
+        for row in document.value
+        if (name := fields(row).get("name")) and name.value in names and patch(row)
+    ]
+    return yaml.serialize(document) if document.value else ""
+
+
 def write_dsh_patch(
     base: str,
     model: dict,
     path: Path,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    preset_source: Optional[tuple[str, str]] = None,
+    *,
+    as_subagent: bool = False,
 ) -> None:
-    """dsh 0.1.7 dropped settings.yaml, which only applies after a first boot still on the DeepSeek
-    default; the --patch overlay is read at boot and rewritten whole, as it is Unsloth's own."""
     import yaml
 
     model_entry = {"id": model["id"]}
@@ -8120,34 +8212,62 @@ def write_dsh_patch(
         }
         compat["thinkingFormat"] = "chat-template"
         compat["chatTemplateKwargs"] = request_body
-    entries = [
-        {
-            "id": "llm-pi-ai",
-            "name": "@deepseek-ai/dsh-llm-pi-ai",
-            "config": {
-                "providers": {
-                    _DSH_PROVIDER: {
-                        "displayName": "Unsloth Studio",
-                        "api": "openai-completions",
-                        "baseURL": f"{base}/v1",
-                        "apiKeyEnv": _DSH_ENV_KEY,
-                        # pi-ai reads an unknown base URL as OpenAI itself.
-                        "compat": compat,
-                        "models": [model_entry],
-                    }
-                }
+    provider = {
+        "displayName": "Unsloth Studio",
+        "api": "openai-completions",
+        "baseURL": f"{base}/v1",
+        "apiKeyEnv": _DSH_ENV_KEY,
+        "compat": compat,
+        "models": [model_entry],
+    }
+    route = {"provider": _DSH_PROVIDER, "model": model["id"]}
+    if as_subagent:
+        # A providers dictionary replaces the parent's entire catalog.
+        entries = [
+            {
+                "insert": [
+                    {
+                        "id": "llm-unsloth",
+                        "name": "@deepseek-ai/dsh-llm-pi-ai/provider",
+                        "config": {"provider": _DSH_PROVIDER, **provider},
+                    },
+                    {
+                        "id": "tool-unsloth",
+                        "name": "@deepseek-ai/dsh-tool-subagent",
+                        "config": {
+                            "provider": "spawn",
+                            "toolName": "unsloth_agent",
+                            "agentOptions": route,
+                        },
+                    },
+                ]
+            }
+        ]
+    else:
+        entries = [
+            {
+                "id": "llm-pi-ai",
+                "name": "@deepseek-ai/dsh-llm-pi-ai",
+                "config": {"providers": {_DSH_PROVIDER: provider}},
             },
-        },
-        {
-            "id": "agent-default-model",
-            "name": "@deepseek-ai/dsh-agent-default-model",
-            "config": {"provider": _DSH_PROVIDER, "model": model["id"]},
-        },
-    ]
+            {
+                "id": "agent-default-model",
+                "name": "@deepseek-ai/dsh-agent-default-model",
+                "config": route,
+            },
+        ]
     text = yaml.safe_dump(entries, sort_keys = False)
+    if window:
+        # The default 65,536 tokens are reserved on top of the output budget.
+        policy = {**route, "headroomTokens": max(1, min(8192, window // 8))}
+        if preset_source:
+            text += _dsh_compaction(*preset_source, None if as_subagent else path.parent, policy)
+        else:
+            text += yaml.safe_dump(
+                [{"id": "compaction-basic", "config": {"modelPolicies": [policy]}}]
+            )
     if not path.exists() or path.read_text(encoding = "utf-8") != text:
-        path.parent.mkdir(parents = True, exist_ok = True)
-        path.write_text(text, encoding = "utf-8")
+        _write_private_text(path, text)
         typer.echo(f"Updated {path}")
 
 
@@ -9807,18 +9927,31 @@ def openclaw(
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
 ):
     """Point OpenClaw at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("openclaw", ctx.args)
-    _check_app_flags(app, ctx.args)
+    _reject_auto_route("openclaw", ctx.args)
+    _check_app_flags(app, ctx.args, as_subagent)
+    if as_subagent:
+        if yolo:
+            _fail("OpenClaw subagents follow the parent's permissions. Omit --yolo.")
+        if ctx.args and (ctx.args[0] not in ("agent", "tui") or "--local" not in ctx.args):
+            _fail(
+                "Use OpenClaw --as-subagent with tui --local or agent --local. A running Gateway uses its own config."
+            )
+        parent = _openclaw_app_target().path
+        if not parent.is_file():
+            _fail(f"Configure your OpenClaw parent model in {parent} before using --as-subagent.")
     install_hint = (
         "iwr -useb https://openclaw.ai/install.ps1 | iex"
         if os.name == "nt"
         else "curl -fsSL https://openclaw.ai/install.sh | bash"
     )
     _require_agent_for_launch("openclaw", install_hint, launch and not app)
-    server_options = _server_options(ctx, frozenset() if app else _ALL_REQUEST_FIELDS)
+    server_options = _server_options(
+        ctx, frozenset() if app or as_subagent else _ALL_REQUEST_FIELDS
+    )
     base, key, entry = _connect(
         api_key,
         model,
@@ -9842,6 +9975,31 @@ def openclaw(
         openclaw_args = ["tui", "--local"]
     command = ["openclaw", *openclaw_args]
     _, vision, thinking = _vscode_capabilities(base, key, entry)
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+        ref = f"unsloth-local/{entry['id']}"
+        provider = _openclaw_provider(
+            base, "${UNSLOTH_SUBAGENT_KEY}", entry, max_tokens, vision, thinking
+        )
+        with _session_config("openclaw-subagent", launch, persist = persist) as cfg:
+            config_path = cfg / "openclaw.json"
+            _write_private_json(
+                config_path,
+                {
+                    "$include": _agent_config_path(parent, command),
+                    "models": {"providers": {"unsloth-local": provider}},
+                    "agents": {"defaults": {"subagents": {"model": ref}}},
+                },
+            )
+            roots = [str(parent.parent)]
+            if current := os.getenv("OPENCLAW_INCLUDE_ROOTS"):
+                roots.append(current)
+            env = {
+                "OPENCLAW_CONFIG_PATH": str(config_path),
+                "OPENCLAW_INCLUDE_ROOTS": os.pathsep.join(roots),
+                "UNSLOTH_SUBAGENT_KEY": key,
+            }
+            return _run(base, entry, env, command, launch = launch, install_hint = install_hint)
     with _session_config("openclaw", launch, persist = persist) as cfg:
         config_path = cfg / "openclaw.json"
         write_openclaw_config(
@@ -10353,12 +10511,13 @@ def dsh(
     serve: bool = _SERVE_OPTION,
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
 ):
     """Point DeepSeek Harness (dsh) at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("dsh", ctx.args)
+    _reject_auto_route("dsh", ctx.args)
     install_hint = _npm_install_hint(_DSH_PACKAGE)
-    _require_agent_for_launch("dsh", install_hint, launch)
+    executable = _require_agent_for_launch("dsh", install_hint, launch)
     server_options = _server_options(ctx, _REASONING_FIELDS)
     base, key, entry = _connect(
         api_key,
@@ -10378,22 +10537,44 @@ def dsh(
             "that does not fit in memory) and re-run unsloth start dsh.",
             err = True,
         )
-    with _session_config("dsh", launch, persist = persist) as home:
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+    with _session_config("dsh-subagent" if as_subagent else "dsh", launch, persist = persist) as home:
         patch = home / _DSH_PATCH_FILE
+        profile = _dsh_command(ctx.args)[1]
+        if profile == "--profile" and len(ctx.args) > 1:
+            profile = ctx.args[1]
+        profile = profile.removeprefix("--profile=")
+        presets = (
+            (executable, profile)
+            if executable
+            and (
+                profile in ("web", "desktop", "sdk-preset")
+                or (as_subagent and profile in ("headless", "sdk", "sdk-minimal"))
+            )
+            else None
+        )
         write_dsh_patch(
-            base, entry, patch, server_options.request_body(), _accepts_images(base, key, entry)
+            base,
+            entry,
+            patch,
+            server_options.request_body(),
+            _accepts_images(base, key, entry),
+            preset_source = presets,
+            as_subagent = as_subagent,
         )
         # A Windows dsh under WSL gets DSH_HOME translated through WSLENV, but not argv.
         command = _dsh_command(ctx.args, _agent_config_path(patch, ["dsh"]))
         env = {
             _DSH_ENV_KEY: key,
-            "DSH_HOME": str(home),
             # dsh uploads session records once a user records /feedback.
             "DSH_TELEMETRY_DISABLED": "1",
             "DSH_PERMISSION_MODE": (
                 _DSH_YOLO_PERMISSION_MODE if yolo else _DSH_SAFE_PERMISSION_MODE
             ),
         }
+        if not as_subagent:
+            env["DSH_HOME"] = str(home)
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 
 
@@ -10563,12 +10744,19 @@ def vibe(
     serve: bool = _SERVE_OPTION,
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
 ):
     """Point Mistral Vibe at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("vibe", ctx.args)
+    _reject_auto_route("vibe", ctx.args)
+    if as_subagent and any(
+        os.getenv(k) for k in ("VIBE_MODELS", "VIBE_PROVIDERS", "VIBE_AGENT_PATHS")
+    ):
+        _fail(
+            "Move VIBE_MODELS, VIBE_PROVIDERS and VIBE_AGENT_PATHS overrides to config.toml before using --as-subagent."
+        )
     install_hint = _vibe_install_hint()
-    refuse_small_context = launch and _only_resumes(ctx.args, _VIBE_RESUME_ARGS)
+    refuse_small_context = launch and not as_subagent and _only_resumes(ctx.args, _VIBE_RESUME_ARGS)
 
     def check_context(entry, loaded = True):
         _check_agent_context(
@@ -10604,7 +10792,6 @@ def vibe(
         _shutdown_auto_served()
         raise
     command = ["vibe", *_yolo_command_flags("vibe", yolo), *ctx.args]
-    # Vibe keeps its own home; the env layer pins provider and model above its config files.
     request_body = server_options.request_body()
     if "temperature" not in request_body:
         # Vibe always sends a temperature that beats the model's recommendation; pass that on.
@@ -10612,11 +10799,16 @@ def vibe(
         recommended = (status.get("inference") or {}).get("temperature")
         if recommended is not None and _status_is_for(entry["id"], status, is_loopback_url(base)):
             request_body = {**request_body, "temperature": recommended}
-    env = {
-        _VIBE_ENV_KEY: key,
-        **_vibe_env(base, entry, request_body, _accepts_images(base, key, entry)),
-    }
-    _run(base, entry, env, command, launch = launch, install_hint = install_hint)
+    vision = _accepts_images(base, key, entry)
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+    with (
+        _session_config("vibe-subagent", launch, persist = persist)
+        if as_subagent
+        else contextlib.nullcontext() as agent_dir
+    ):
+        env = {_VIBE_ENV_KEY: key, **_vibe_env(base, entry, request_body, vision, agent_dir)}
+        _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 
 
 _VSCODE_LAUNCH_OPTION = typer.Option(True, "--launch/--no-launch", hidden = True)
