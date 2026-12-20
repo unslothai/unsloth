@@ -225,8 +225,13 @@ import {
   AUTO_COMPACT_PERCENT_DEFAULT,
   autoCompactPercentForModel,
   cloudCompactionTrigger,
-  normalizeAutoCompactPercent,
+  effectiveAutoCompactPercent,
+  localCompactionTrigger,
 } from "./utils/auto-compaction";
+import {
+  chatAutoCompactPercent,
+  modelAutoCompactPercent,
+} from "./utils/local-request-fields";
 import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
@@ -3439,6 +3444,14 @@ export function ChatPage({
   const activeExternalProviderType =
     activeExternalProvider?.providerType ?? null;
   const autoCompactEnabled = useChatRuntimeStore((s) => s.autoCompactEnabled);
+  const ownAutoCompactPercent = useChatRuntimeStore((s) =>
+    chatAutoCompactPercent(s, s.activeThreadId),
+  );
+  const defaultAutoCompactPercent = useChatRuntimeStore((s) => s.autoCompactPercent);
+  const modelDefaultAutoCompactPercent = useChatRuntimeStore((s) =>
+    modelAutoCompactPercent(s, s.params.checkpoint),
+  );
+  const chatMaxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
   );
@@ -3451,26 +3464,39 @@ export function ChatPage({
         ?.contextLength ?? null)
     );
   }, [activeExternalProviderType, inferenceCheckpoint, reportedExternalWindow]);
+  const connectionAutoCompactPercent = isExternalModel
+    ? autoCompactPercentForModel(
+        activeExternalProvider,
+        parseExternalModelId(inferenceCheckpoint)?.modelId,
+      )
+    : undefined;
+  const chatAutoCompactPercentInEffect = effectiveAutoCompactPercent(
+    ownAutoCompactPercent,
+    modelDefaultAutoCompactPercent,
+    connectionAutoCompactPercent,
+    defaultAutoCompactPercent,
+  );
+  const cloudTriggerWindow = reportedExternalWindow?.displayOnly ? null : cloudContextWindow;
   const cloudCompactionThreshold =
     isExternalModel && autoCompactEnabled
       ? cloudCompactionTrigger({
-          contextLength: reportedExternalWindow?.displayOnly ? null : cloudContextWindow,
+          contextLength: cloudTriggerWindow,
           autoCompactTokens: activeExternalProvider?.autoCompactTokens,
-          autoCompactPercent: autoCompactPercentForModel(
-            activeExternalProvider,
-            parseExternalModelId(inferenceCheckpoint)?.modelId,
-          ),
+          autoCompactPercent: chatAutoCompactPercentInEffect,
         })
       : null;
   const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
+  const localCompactAt =
+    !isExternalModel && autoCompactEnabled && loadedIsGguf
+      ? localCompactionTrigger({
+          contextLength: loadedContextLength,
+          maxTokens: chatMaxTokens,
+          percent: chatAutoCompactPercentInEffect,
+        })
+      : null;
   const memoryCompactionPercent =
     isExternalModel && autoCompactEnabled
-      ? (normalizeAutoCompactPercent(
-          autoCompactPercentForModel(
-            activeExternalProvider,
-            parseExternalModelId(inferenceCheckpoint)?.modelId,
-          ),
-        ) ?? AUTO_COMPACT_PERCENT_DEFAULT)
+      ? (chatAutoCompactPercentInEffect ?? AUTO_COMPACT_PERCENT_DEFAULT)
       : null;
   const memoryConnection = useMemo(() => {
     const modelId = parseExternalModelId(inferenceCheckpoint)?.modelId ?? null;
@@ -5802,6 +5828,23 @@ export function ChatPage({
                                 renderUsage={renderUsage}
                                 memoryContextLength={isExternalModel ? cloudCompactionThreshold : (loadedContextLength ?? 4096)}
                                 memoryConnection={isExternalModel ? memoryConnection : null}
+                                compactAt={isExternalModel ? cloudCompactAt : localCompactAt}
+                                autoCompact={
+                                  isExternalModel
+                                    ? cloudCompactAt !== null
+                                      ? {
+                                          window: cloudTriggerWindow,
+                                          connectionPercent: connectionAutoCompactPercent,
+                                          used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
+                                        }
+                                      : null
+                                    : localCompactAt !== null
+                                      ? {
+                                          window: loadedContextLength ?? null,
+                                          used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
+                                        }
+                                      : null
+                                }
                               />
                             </Suspense>
                           )}
@@ -5809,7 +5852,7 @@ export function ChatPage({
                           used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
                           total={isExternalModel ? cloudContextWindow : loadedContextLength}
                           cloud={isExternalModel}
-                          compactAt={cloudCompactAt}
+                          compactAt={isExternalModel ? cloudCompactAt : localCompactAt}
                           cached={usageRows.cached}
                           cacheWrites={usageRows.cacheWrites}
                           promptTokens={usageRows.promptTokens}

@@ -1017,6 +1017,19 @@ export const pl = {
     availableBeforeCompaction: "Wolne przed kompresją",
     deferredMcp: "Odroczone narzędzia MCP",
     connectors: "Połączenia MCP",
+    autoCompact: {
+      title: "Automatyczna kompresja przy",
+      auto: "Automatycznie",
+      inherited: "Domyślnie · {value}",
+      help: "Niższa wartość sprawia, że czaty są lżejsze. Starsze wiadomości są kompaktowane wcześniej.",
+      untilCompact: "{tokens} do automatycznej kompresji",
+      compactsNext: "Kompresja przy następnej wiadomości",
+      compact: "Kompaktuj",
+      wouldCompactNow: "Kompresja od razu",
+      appliesTo: "Dotyczy",
+      thisChat: "Tylko tego czatu",
+      useForNewChats: "Zawsze dla tego modelu",
+    },
     memoryTitle: "Pamięć w tym czacie",
     memoryLabel: "Używaj pamięci",
     memoryThreadDisabled: "Pamięć jest wyłączona.",
@@ -4197,6 +4210,9 @@ export const pl = {
         "Starsze tury trafiają do przeszukiwalnego archiwum, gdy czat zapełni swój kontekst.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search kompaktowanie kontekst okno przycinanie archiwum wyszukiwanie",
+      autoCompactAt: "Automatyczna kompresja przy",
+      autoCompactAtDescription:
+        "Dla modeli i czatów bez własnego ustawienia. Niższa wartość sprawia, że czaty są lżejsze.",
       keepRunningWhenTabClosed: "Kontynuuj po zamknięciu karty",
       keepRunningWhenTabClosedDescription:
         "Odpowiedzi, wyszukiwanie w sieci i Dogłębne badanie są kontynuowane na serwerze po zamknięciu karty. Wyłącz, aby je zamiast tego zatrzymywać.",

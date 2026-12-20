@@ -914,6 +914,19 @@ export const de = {
     availableBeforeCompaction: "Frei vor der Komprimierung",
     deferredMcp: "Zurückgestellte MCP-Tools",
     connectors: "MCP-Verbindungen",
+    autoCompact: {
+      title: "Automatische Komprimierung bei",
+      auto: "Automatisch",
+      inherited: "Standard · {value}",
+      help: "Niedriger hält Chats schlanker. Ältere Nachrichten werden früher komprimiert.",
+      untilCompact: "{tokens} bis zur automatischen Komprimierung",
+      compactsNext: "Wird bei der nächsten Nachricht komprimiert",
+      compact: "Komprimieren",
+      wouldCompactNow: "Würde sofort komprimieren",
+      appliesTo: "Gilt für",
+      thisChat: "Nur diesen Chat",
+      useForNewChats: "Immer für dieses Modell",
+    },
     memoryTitle: "Erinnerungen in diesem Chat",
     memoryLabel: "Erinnerungen verwenden",
     memoryThreadDisabled: "Erinnerungen sind deaktiviert.",
@@ -3959,6 +3972,9 @@ export const de = {
         "Ältere Runden wandern in ein durchsuchbares Archiv, wenn ein Chat voll läuft.",
       autoCompactKeywords:
         "Komprimierung automatisch Kontext Fenster kürzen gleitend Prüfpunkt Reserve Archiv Abruf Suche compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "Automatische Komprimierung bei",
+      autoCompactAtDescription:
+        "Für Modelle und Chats ohne eigene Einstellung. Niedriger hält Chats schlanker.",
       keepRunningWhenTabClosed: "Nach dem Schließen des Tabs weiterlaufen",
       keepRunningWhenTabClosedDescription:
         "Antworten, Websuche und Deep Research laufen auf dem Server weiter, wenn der Tab geschlossen wird. Ausschalten, um sie stattdessen zu stoppen.",

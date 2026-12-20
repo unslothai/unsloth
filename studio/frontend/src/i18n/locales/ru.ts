@@ -913,6 +913,19 @@ export const ru = {
     availableBeforeCompaction: "Свободно до сжатия",
     deferredMcp: "Отложенные инструменты MCP",
     connectors: "Подключения MCP",
+    autoCompact: {
+      title: "Автосжатие при",
+      auto: "Авто",
+      inherited: "По умолчанию · {value}",
+      help: "Чем ниже, тем легче чаты. Старые сообщения сжимаются раньше.",
+      untilCompact: "{tokens} до автосжатия",
+      compactsNext: "Сжатие при следующем сообщении",
+      compact: "Сжать",
+      wouldCompactNow: "Сожмётся сразу",
+      appliesTo: "Применять к",
+      thisChat: "Только этот чат",
+      useForNewChats: "Всегда для этой модели",
+    },
     memoryTitle: "Память в этом чате",
     memoryLabel: "Использовать память",
     memoryThreadDisabled: "Память отключена.",
@@ -3927,6 +3940,9 @@ export const ru = {
         "Старые ходы уходят в доступный для поиска архив, когда чат заполняет контекст.",
       autoCompactKeywords:
         "сжатие автоматически контекст окно обрезка скользящее контрольная точка запас архив поиск извлечение compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "Автосжатие при",
+      autoCompactAtDescription:
+        "Для моделей и чатов без собственной настройки. Чем ниже, тем легче чаты.",
       keepRunningWhenTabClosed: "Продолжать после закрытия вкладки",
       keepRunningWhenTabClosedDescription:
         "Ответы, веб-поиск и Deep Research продолжаются на сервере после закрытия вкладки. Выключите, чтобы вместо этого останавливать их.",

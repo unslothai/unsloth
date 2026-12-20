@@ -1142,6 +1142,11 @@ def _request_compaction_headroom_ratio(payload) -> Optional[float]:
     return clamp_compaction_headroom_ratio(getattr(payload, "compaction_headroom_ratio", None))
 
 
+def _request_compaction_percent(payload) -> Optional[int]:
+    percent = getattr(payload, "compaction_percent", None)
+    return percent if isinstance(percent, int) and 10 <= percent <= 100 else None
+
+
 def _overflow_truncation_requested(payload) -> bool:
     """True when the request (or the UNSLOTH_CONTEXT_OVERFLOW server default,
     for clients that cannot send custom fields) opted into truncation."""
@@ -33345,6 +33350,15 @@ def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int
     return context_length, max_tokens
 
 
+def _fit_length_for_trigger(payload) -> int:
+    from core.inference.context_window import context_length_for_prompt_budget, prompt_trigger
+
+    trigger = min(payload.compaction_threshold, _EXTERNAL_COMPACTION_THRESHOLD_MAX)
+    if payload.context_window:
+        trigger = min(trigger, prompt_trigger(payload.context_window, 100))
+    return context_length_for_prompt_budget(trigger, _effective_max_tokens(payload))
+
+
 def _overflow_retry_thresholds(
     refused_tokens: int,
     max_tokens: Optional[int],
@@ -35151,6 +35165,11 @@ async def _proxy_to_external_provider(
             update = {
                 "compaction_threshold": min(payload.compaction_threshold, payload.context_window)
             }
+        )
+    if payload.context_overflow == "truncate_oldest" and payload.compaction_threshold:
+        # The setting names where the PROMPT compacts; the fit reserves the reply on top (#24626).
+        payload = payload.model_copy(
+            update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
     _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
@@ -39208,6 +39227,7 @@ async def produce_openai_chat_completions(
                     context_overflow = _rolling_context_policy(payload),
                     context_policy = _request_context_policy(payload),
                     compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
+                    compaction_percent = _request_compaction_percent(payload),
                     compact_context = getattr(payload, "compact_context", None) is True,
                     record_cut_thought = _cut_recovery is None and _cut_thought_recoverable(payload),
                 )
@@ -40152,6 +40172,7 @@ async def produce_openai_chat_completions(
                 context_overflow = _rolling_context_policy(payload),
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
+                compaction_percent = _request_compaction_percent(payload),
                 compact_context = getattr(payload, "compact_context", None) is True,
                 thread_id = payload.thread_id,
                 # Tell the epoch gate tools are withheld; it cannot see that from process policy.
@@ -41468,6 +41489,7 @@ async def produce_openai_chat_completions(
                 context_overflow = _sf_fit_overflow,
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
+                compaction_percent = _request_compaction_percent(payload),
                 compact_context = getattr(payload, "compact_context", None) is True,
                 **_sf_website_policy_kwargs,
                 **_sf_tool_progress_kwargs,
@@ -42259,6 +42281,7 @@ async def produce_openai_chat_completions(
                 context_overflow = _sf_fit_overflow,
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
+                compaction_percent = _request_compaction_percent(payload),
                 force_reset = getattr(payload, "compact_context", None) is True,
                 max_tokens = effective_max_tokens,
                 thread_id = payload.thread_id,
@@ -50472,11 +50495,15 @@ def _count_response(
 ):
     content = {"input_tokens": int(total), "model": model}
     if parts is not None:
-        from core.inference.context_window import prompt_budget
+        from core.inference.context_window import local_fit_limits, prompt_budget
         content.update(
             breakdown = parts,
             context_length = context_length,
-            compaction_budget = prompt_budget(context_length, payload.max_tokens)
+            compaction_budget = prompt_budget(
+                *local_fit_limits(
+                    context_length, payload.max_tokens, _request_compaction_percent(payload)
+                )
+            )
             if context_length and not passthrough and _rolling_context_policy(payload) is not None
             else None,
             prompt = prompt,

@@ -75,6 +75,7 @@ from core.inference.chat_template_helpers import build_dac_tts_prompt
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     clamp_compaction_headroom_ratio,
+    local_fit_limits,
     prompt_budget,
     compact_completed_tool_arguments,
     compact_executed_call_arguments,
@@ -290,7 +291,9 @@ def _archive_write_failed() -> bool:
 
 
 def _compaction_fit_kwargs(
-    context_policy: Optional[str] = None, compaction_headroom_ratio: Optional[float] = None
+    context_policy: Optional[str] = None,
+    compaction_headroom_ratio: Optional[float] = None,
+    compaction_percent: Optional[int] = None,
 ) -> dict:
     """Unset fields fall back to UNSLOTH_CONTEXT_POLICY and ROLLING_COMPACTION_HEADROOM_RATIO, so older clients see no change."""
     extra: dict = {}
@@ -298,6 +301,8 @@ def _compaction_fit_kwargs(
         extra["context_policy"] = context_policy
     if compaction_headroom_ratio is not None:
         extra["headroom_ratio"] = compaction_headroom_ratio
+    if compaction_percent:
+        extra["compaction_percent"] = compaction_percent
     return extra
 
 
@@ -327,14 +332,18 @@ def _fit_context(messages, **kwargs):
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
+    attachment_window = kwargs.pop("attachment_window", None) or (
+        kwargs.get("context_length"),
+        kwargs.get("max_tokens"),
+    )
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
         try:
             messages = fit_oversized_attachments(
                 messages,
-                context_length = kwargs.get("context_length") or 0,
-                max_tokens = kwargs.get("max_tokens"),
+                context_length = attachment_window[0] or 0,
+                max_tokens = attachment_window[1],
                 count_tokens = kwargs["count_tokens"],
             )
         except Exception:  # noqa: BLE001 -- the fit below still refuses what cannot fit
@@ -458,6 +467,21 @@ def _fit_with_instruction_pins(
     """Pins are recomputed each fit (inline recall swaps the user dict), dropped if they block a fit, and must never mutate the anchor set the caller passed."""
     if on_compacting is not None:
         kwargs["on_evict"] = _once(on_compacting)
+    percent = kwargs.pop("compaction_percent", None)
+    if not percent or not kwargs.get("context_length"):
+        return _fit_pinned(messages, anchor_ids, kwargs)
+    limited = {**kwargs, "attachment_window": (kwargs["context_length"], kwargs.get("max_tokens"))}
+    limited["context_length"], limited["max_tokens"] = local_fit_limits(
+        kwargs["context_length"], kwargs.get("max_tokens"), percent
+    )
+    fitted, truncation = _fit_pinned(messages, anchor_ids, limited)
+    # A trigger below the window must not refuse what the window serves: refit against the window.
+    if truncation and not truncation.get("fits") and not kwargs.get("replay_only"):
+        return _fit_pinned(messages, anchor_ids, kwargs)
+    return fitted, truncation
+
+
+def _fit_pinned(messages, anchor_ids, kwargs):
     anchors = set(anchor_ids or ())
     try:
         from core.inference import instruction_pin
@@ -58242,6 +58266,7 @@ class LlamaCppBackend:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         thread_id: Optional[str] = None,
         tools_withheld: bool = False,
         thinking_budget_tokens: Optional[int] = None,
@@ -58369,7 +58394,9 @@ class LlamaCppBackend:
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 if truncation:
                     # Inline: no tools array here, and strict templates reject a lone tool role.
@@ -58495,6 +58522,7 @@ class LlamaCppBackend:
                 context_overflow = context_overflow_,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
+                compaction_percent = compaction_percent,
                 # Retry can evict more turns, so pass the same thread_id to archive them.
                 thread_id = thread_id,
                 # The retry refits, so it needs the same tools_withheld as the first attempt.
@@ -58934,6 +58962,7 @@ class LlamaCppBackend:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         tool_choice: Any = None,
         # Append new params only: no bare *, so inserting rebinds positional args. MAY BLOCK for KV room; called at each round top so admission sees actual occupancy.
         on_conversation_grew: Optional[Callable[[list], None]] = None,
@@ -59761,7 +59790,9 @@ class LlamaCppBackend:
                         sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
                         sticky_manual = _iteration_sticky_manual,
                         force_reset = _iteration_force_reset,
-                        **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                        **_compaction_fit_kwargs(
+                            context_policy, compaction_headroom_ratio, compaction_percent
+                        ),
                     )
                     # Accounted for in this request now, whatever the fit decided.
                     _sticky_boundary_applied = True
@@ -60043,7 +60074,9 @@ class LlamaCppBackend:
                             tools_withheld = _memory_tool_withheld(thread_id, tools),
                         ),
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
-                        **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                        **_compaction_fit_kwargs(
+                            context_policy, compaction_headroom_ratio, compaction_percent
+                        ),
                     )
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
                     # Record here: the reopened stream raises before forwarding sees the refusal.
@@ -62724,7 +62757,9 @@ class LlamaCppBackend:
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 _sticky_boundary_applied = True
                 if truncation:
@@ -62899,7 +62934,9 @@ class LlamaCppBackend:
                         # The final pass again, so again tool_choice is "none".
                         tools_withheld = True,
                     ),
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 if truncation:
                     # Archive only; see the iteration respawn refit above.

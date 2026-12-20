@@ -1009,6 +1009,19 @@ export const id = {
     availableBeforeCompaction: "Tersedia sebelum pemadatan",
     deferredMcp: "Alat MCP yang ditangguhkan",
     connectors: "Koneksi MCP",
+    autoCompact: {
+      title: "Dipadatkan otomatis pada",
+      auto: "Otomatis",
+      inherited: "Default · {value}",
+      help: "Nilai lebih rendah membuat chat lebih ringan. Pesan lama dipadatkan lebih cepat.",
+      untilCompact: "{tokens} lagi hingga dipadatkan otomatis",
+      compactsNext: "Dipadatkan pada pesan berikutnya",
+      compact: "Padatkan",
+      wouldCompactNow: "Akan dipadatkan sekarang",
+      appliesTo: "Berlaku untuk",
+      thisChat: "Hanya chat ini",
+      useForNewChats: "Selalu untuk model ini",
+    },
     memoryTitle: "Memori dalam chat ini",
     memoryLabel: "Gunakan memori",
     memoryThreadDisabled: "Memori nonaktif.",
@@ -4159,6 +4172,9 @@ export const id = {
         "Giliran lama dipindahkan ke arsip yang dapat dicari saat chat memenuhi konteksnya.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search pemadatan padatkan konteks arsip cari",
+      autoCompactAt: "Dipadatkan otomatis pada",
+      autoCompactAtDescription:
+        "Untuk model dan chat tanpa pengaturan sendiri. Nilai lebih rendah membuat chat lebih ringan.",
       keepRunningWhenTabClosed: "Tetap berjalan setelah tab ditutup",
       keepRunningWhenTabClosedDescription:
         "Balasan, pencarian web, dan Riset Mendalam terus berjalan di server setelah tab ditutup. Nonaktifkan untuk menghentikannya.",

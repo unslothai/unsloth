@@ -966,6 +966,19 @@ export const sv = {
     availableBeforeCompaction: "Ledigt före komprimering",
     deferredMcp: "Senarelagda MCP-verktyg",
     connectors: "MCP-anslutningar",
+    autoCompact: {
+      title: "Komprimeras automatiskt vid",
+      auto: "Auto",
+      inherited: "Standard · {value}",
+      help: "Lägre håller chattar lättare. Äldre meddelanden komprimeras tidigare.",
+      untilCompact: "{tokens} kvar till automatisk komprimering",
+      compactsNext: "Komprimeras vid nästa meddelande",
+      compact: "Komprimera",
+      wouldCompactNow: "Skulle komprimera nu",
+      appliesTo: "Gäller för",
+      thisChat: "Bara den här chatten",
+      useForNewChats: "Alltid för den här modellen",
+    },
     memoryTitle: "Minne i den här chatten",
     memoryLabel: "Använd minnet",
     memoryThreadDisabled: "Minnet är avstängt.",
@@ -4075,6 +4088,9 @@ export const sv = {
         "Äldre turer flyttas till ett sökbart arkiv när en chatt fyller sin kontext.",
       autoCompactKeywords:
         "komprimering komprimera autokomprimering kontextfönster trunkera rullande kontrollpunkt marginal arkiv hämtning återkallning rag sök compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall search",
+      autoCompactAt: "Komprimeras automatiskt vid",
+      autoCompactAtDescription:
+        "För modeller och chattar utan egen inställning. Lägre håller chattar lättare.",
       keepRunningWhenTabClosed: "Fortsätt när fliken stängs",
       keepRunningWhenTabClosedDescription:
         "Svar, webbsökning och Deep Research fortsätter på servern när fliken stängs. Stäng av för att stoppa dem i stället.",

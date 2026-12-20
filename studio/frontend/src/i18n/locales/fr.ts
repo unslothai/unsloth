@@ -914,6 +914,19 @@ export const fr = {
     availableBeforeCompaction: "Disponible avant la compaction",
     deferredMcp: "Outils MCP différés",
     connectors: "Connexions MCP",
+    autoCompact: {
+      title: "Compactage auto à",
+      auto: "Auto",
+      inherited: "Par défaut · {value}",
+      help: "Plus bas allège les discussions. Les anciens messages sont compactés plus tôt.",
+      untilCompact: "{tokens} avant le compactage auto",
+      compactsNext: "Compactage au prochain message",
+      compact: "Compacter",
+      wouldCompactNow: "Compacterait maintenant",
+      appliesTo: "S'applique à",
+      thisChat: "Cette discussion uniquement",
+      useForNewChats: "Toujours pour ce modèle",
+    },
     memoryTitle: "Mémoire dans cette conversation",
     memoryLabel: "Utiliser la mémoire",
     memoryThreadDisabled: "La mémoire est désactivée.",
@@ -3956,6 +3969,9 @@ export const fr = {
         "Les anciens échanges vont dans une archive consultable quand un chat sature son contexte.",
       autoCompactKeywords:
         "compaction automatique contexte fenêtre tronquer glissante point de contrôle marge archive récupération recherche rolling checkpoint headroom retrieval rag",
+      autoCompactAt: "Compactage auto à",
+      autoCompactAtDescription:
+        "Pour les modèles et discussions sans réglage propre. Plus bas allège les discussions.",
       keepRunningWhenTabClosed: "Continuer après la fermeture de l’onglet",
       keepRunningWhenTabClosedDescription:
         "Les réponses, la recherche web et Deep Research continuent sur le serveur après la fermeture de l’onglet. Désactivez pour les arrêter à la place.",

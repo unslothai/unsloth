@@ -1003,6 +1003,19 @@ export const tr = {
     availableBeforeCompaction: "Sıkıştırma öncesi boş alan",
     deferredMcp: "Ertelenen MCP araçları",
     connectors: "MCP bağlantıları",
+    autoCompact: {
+      title: "Otomatik sıkıştırma eşiği",
+      auto: "Otomatik",
+      inherited: "Varsayılan · {value}",
+      help: "Daha düşük değer sohbetleri daha hafif tutar. Eski mesajlar daha erken sıkıştırılır.",
+      untilCompact: "Otomatik sıkıştırmaya {tokens}",
+      compactsNext: "Sonraki mesajda sıkıştırılır",
+      compact: "Sıkıştır",
+      wouldCompactNow: "Hemen sıkıştırılır",
+      appliesTo: "Uygulanacağı yer",
+      thisChat: "Yalnızca bu sohbet",
+      useForNewChats: "Bu model için her zaman",
+    },
     memoryTitle: "Bu sohbetteki bellek",
     memoryLabel: "Belleği kullan",
     memoryThreadDisabled: "Bellek kapalı.",
@@ -4158,6 +4171,9 @@ export const tr = {
         "Bir sohbet bağlamını doldurduğunda eski turlar aranabilir bir arşive taşınır.",
       autoCompactKeywords:
         "sıkıştırma sıkıştır otomatik sıkıştır bağlam penceresi kırp kayan kontrol noktası pay arşiv getirme hatırlama rag ara compaction context",
+      autoCompactAt: "Otomatik sıkıştırma eşiği",
+      autoCompactAtDescription:
+        "Kendi ayarı olmayan modeller ve sohbetler için. Daha düşük değer sohbetleri daha hafif tutar.",
       keepRunningWhenTabClosed: "Sekme kapandıktan sonra çalışmaya devam et",
       keepRunningWhenTabClosedDescription:
         "Yanıtlar, web araması ve Derin Araştırma, sekme kapandıktan sonra sunucuda devam eder. Bunun yerine durdurmak için kapatın.",

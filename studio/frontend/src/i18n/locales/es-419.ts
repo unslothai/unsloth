@@ -1016,6 +1016,19 @@ export const es419 = {
     availableBeforeCompaction: "Disponible antes de la compactación",
     deferredMcp: "Herramientas MCP diferidas",
     connectors: "Conexiones MCP",
+    autoCompact: {
+      title: "Compactación automática a los",
+      auto: "Automático",
+      inherited: "Predeterminado · {value}",
+      help: "Un valor más bajo mantiene los chats más livianos. Los mensajes antiguos se compactan antes.",
+      untilCompact: "{tokens} hasta la compactación automática",
+      compactsNext: "Se compacta con el próximo mensaje",
+      compact: "Compactar",
+      wouldCompactNow: "Se compactaría ahora",
+      appliesTo: "Se aplica a",
+      thisChat: "Solo este chat",
+      useForNewChats: "Siempre para este modelo",
+    },
     memoryTitle: "Memoria en este chat",
     memoryLabel: "Usar memoria",
     memoryThreadDisabled: "La memoria está desactivada.",
@@ -4206,6 +4219,9 @@ export const es419 = {
         "Los turnos antiguos pasan a un archivo consultable cuando un chat llena su contexto.",
       autoCompactKeywords:
         "compactación compactar automáticamente contexto ventana truncar deslizante checkpoint margen archivo recuperación búsqueda compaction compact auto-compact context window truncate rolling headroom archive retrieval recall rag search",
+      autoCompactAt: "Compactación automática a los",
+      autoCompactAtDescription:
+        "Para modelos y chats sin configuración propia. Un valor más bajo mantiene los chats más livianos.",
       keepRunningWhenTabClosed: "Seguir ejecutándose al cerrar la pestaña",
       keepRunningWhenTabClosedDescription:
         "Las respuestas, la búsqueda web y Deep Research siguen en el servidor después de cerrar la pestaña. Desactívalo para detenerlas.",

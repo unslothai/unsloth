@@ -957,6 +957,19 @@ export const zhTW = {
     availableBeforeCompaction: "壓縮前的可用空間",
     deferredMcp: "延後載入的 MCP 工具",
     connectors: "MCP 連線",
+    autoCompact: {
+      title: "自動壓縮門檻",
+      auto: "自動",
+      inherited: "預設 · {value}",
+      help: "數值越低，聊天越輕量。較舊的訊息會更早壓縮。",
+      untilCompact: "距自動壓縮還剩 {tokens}",
+      compactsNext: "將在下一則訊息時壓縮",
+      compact: "壓縮",
+      wouldCompactNow: "將立即壓縮",
+      appliesTo: "套用範圍",
+      thisChat: "僅此聊天",
+      useForNewChats: "此模型一律使用",
+    },
     memoryTitle: "此聊天的記憶",
     memoryLabel: "使用記憶",
     memoryThreadDisabled: "記憶已關閉。",
@@ -3989,6 +4002,9 @@ export const zhTW = {
         "當聊天占滿上下文時，較舊的回合會移至可搜尋的封存中。",
       autoCompactKeywords:
         "壓縮 自動壓縮 上下文視窗 截斷 滾動 檢查點 餘裕 封存 擷取 回想 搜尋 compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "自動壓縮門檻",
+      autoCompactAtDescription:
+        "適用於沒有個別設定的模型和聊天。數值越低，聊天越輕量。",
       keepRunningWhenTabClosed: "關閉分頁後繼續執行",
       keepRunningWhenTabClosedDescription:
         "關閉分頁後，回覆、網頁搜尋和深度研究會在伺服器上繼續進行。關閉此選項則會改為停止它們。",

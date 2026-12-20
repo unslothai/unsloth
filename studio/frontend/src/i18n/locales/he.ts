@@ -949,6 +949,19 @@ export const he = {
     availableBeforeCompaction: "פנוי לפני דחיסה",
     deferredMcp: "כלי MCP שנדחו",
     connectors: "חיבורי MCP",
+    autoCompact: {
+      title: "דחיסה אוטומטית ב-",
+      auto: "אוטומטי",
+      inherited: "ברירת מחדל · {value}",
+      help: "ערך נמוך יותר שומר על צ'אטים קלים יותר. הודעות ישנות נדחסות מוקדם יותר.",
+      untilCompact: "{tokens} עד לדחיסה אוטומטית",
+      compactsNext: "יידחס בהודעה הבאה",
+      compact: "כווץ",
+      wouldCompactNow: "יידחס עכשיו",
+      appliesTo: "חל על",
+      thisChat: "הצ'אט הזה בלבד",
+      useForNewChats: "תמיד עבור מודל זה",
+    },
     memoryTitle: "זיכרון בשיחה זו",
     memoryLabel: "שימוש בזיכרון",
     memoryThreadDisabled: "הזיכרון כבוי.",
@@ -3985,6 +3998,9 @@ export const he = {
         "סבבים ישנים יותר עוברים לארכיון הניתן לחיפוש כאשר צ'אט ממלא את ההקשר שלו.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search כיווץ קיצוץ הקשר חלון ארכיון אחזור חיפוש",
+      autoCompactAt: "דחיסה אוטומטית ב-",
+      autoCompactAtDescription:
+        "עבור מודלים וצ'אטים ללא הגדרה משלהם. ערך נמוך יותר שומר על צ'אטים קלים יותר.",
       keepRunningWhenTabClosed: "להמשיך לרוץ אחרי סגירת הכרטיסייה",
       keepRunningWhenTabClosedDescription:
         "תשובות, חיפוש באינטרנט ו-Deep Research ממשיכים לרוץ בשרת אחרי שהכרטיסייה נסגרת. כבו כדי לעצור אותם במקום זאת.",

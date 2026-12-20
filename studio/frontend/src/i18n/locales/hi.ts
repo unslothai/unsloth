@@ -912,6 +912,19 @@ export const hi = {
     availableBeforeCompaction: "संक्षेपण से पहले उपलब्ध",
     deferredMcp: "स्थगित MCP टूल",
     connectors: "MCP कनेक्शन",
+    autoCompact: {
+      title: "अपने आप कॉम्पैक्ट करने की सीमा",
+      auto: "ऑटो",
+      inherited: "डिफ़ॉल्ट · {value}",
+      help: "कम मान चैट को हल्का रखता है। पुराने संदेश जल्दी कॉम्पैक्ट होते हैं।",
+      untilCompact: "अपने आप कॉम्पैक्ट होने में {tokens} बाकी",
+      compactsNext: "अगले संदेश पर कॉम्पैक्ट होगा",
+      compact: "कॉम्पैक्ट करें",
+      wouldCompactNow: "अभी कॉम्पैक्ट होगा",
+      appliesTo: "इस पर लागू",
+      thisChat: "केवल यह चैट",
+      useForNewChats: "इस मॉडल के लिए हर बार",
+    },
     memoryTitle: "इस चैट की मेमोरी",
     memoryLabel: "मेमोरी का उपयोग करें",
     memoryThreadDisabled: "मेमोरी बंद है।",
@@ -3921,6 +3934,9 @@ export const hi = {
         "चैट का कॉन्टेक्स्ट भरने पर पुराने टर्न खोजे जा सकने वाले आर्काइव में चले जाते हैं।",
       autoCompactKeywords:
         "कॉम्पैक्शन कॉम्पैक्ट कॉन्टेक्स्ट विंडो ट्रंकेट स्लाइडिंग चेकपॉइंट हेडरूम आर्काइव पुनर्प्राप्ति खोज compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "अपने आप कॉम्पैक्ट करने की सीमा",
+      autoCompactAtDescription:
+        "उन मॉडल और चैट के लिए जिनकी अपनी सेटिंग नहीं है। कम मान चैट को हल्का रखता है।",
       keepRunningWhenTabClosed: "टैब बंद होने के बाद भी चलते रहें",
       keepRunningWhenTabClosedDescription:
         "टैब बंद होने के बाद भी जवाब, वेब खोज और Deep Research सर्वर पर चलते रहते हैं। इसके बजाय उन्हें रोकने के लिए बंद करें।",

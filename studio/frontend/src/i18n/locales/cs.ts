@@ -1010,6 +1010,19 @@ export const cs = {
     availableBeforeCompaction: "Volné před zhuštěním",
     deferredMcp: "Odložené nástroje MCP",
     connectors: "Připojení MCP",
+    autoCompact: {
+      title: "Automaticky zhušťovat při",
+      auto: "Automaticky",
+      inherited: "Výchozí · {value}",
+      help: "Nižší hodnota udrží chaty lehčí. Starší zprávy se zhustí dříve.",
+      untilCompact: "{tokens} do automatického zhuštění",
+      compactsNext: "Zhustí se při další zprávě",
+      compact: "Zkomprimovat",
+      wouldCompactNow: "Zhustí se hned",
+      appliesTo: "Platí pro",
+      thisChat: "Jen tento chat",
+      useForNewChats: "Vždy pro tento model",
+    },
     memoryTitle: "Paměť v tomto chatu",
     memoryLabel: "Používat paměť",
     memoryThreadDisabled: "Paměť je vypnutá.",
@@ -4175,6 +4188,9 @@ export const cs = {
         "Když chat zaplní svůj kontext, starší výměny se přesunou do prohledávatelného archivu.",
       autoCompactKeywords:
         "komprimace komprimovat zhuštění kontextové okno zkrátit archiv vyhledávání compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "Automaticky zhušťovat při",
+      autoCompactAtDescription:
+        "Pro modely a chaty bez vlastního nastavení. Nižší hodnota udrží chaty lehčí.",
       keepRunningWhenTabClosed: "Pokračovat i po zavření karty",
       keepRunningWhenTabClosedDescription:
         "Odpovědi, vyhledávání na webu a Hloubkový výzkum pokračují po zavření karty na serveru. Vypnutím je místo toho zastavíte.",

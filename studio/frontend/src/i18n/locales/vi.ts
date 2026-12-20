@@ -1009,6 +1009,19 @@ export const vi = {
     availableBeforeCompaction: "Còn trống trước khi nén",
     deferredMcp: "Công cụ MCP tải sau",
     connectors: "Kết nối MCP",
+    autoCompact: {
+      title: "Tự động thu gọn tại",
+      auto: "Tự động",
+      inherited: "Mặc định · {value}",
+      help: "Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn. Tin nhắn cũ được thu gọn sớm hơn.",
+      untilCompact: "Còn {tokens} đến khi tự động thu gọn",
+      compactsNext: "Sẽ thu gọn ở tin nhắn tiếp theo",
+      compact: "Thu gọn",
+      wouldCompactNow: "Sẽ thu gọn ngay",
+      appliesTo: "Áp dụng cho",
+      thisChat: "Chỉ cuộc trò chuyện này",
+      useForNewChats: "Luôn dùng cho mô hình này",
+    },
     memoryTitle: "Bộ nhớ trong cuộc trò chuyện này",
     memoryLabel: "Dùng bộ nhớ",
     memoryThreadDisabled: "Bộ nhớ đang tắt.",
@@ -4157,6 +4170,9 @@ export const vi = {
         "Các lượt cũ hơn được chuyển vào kho lưu trữ có thể tìm kiếm khi cuộc trò chuyện lấp đầy ngữ cảnh.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search thu gọn ngữ cảnh cửa sổ cắt bớt lưu trữ truy xuất tìm kiếm",
+      autoCompactAt: "Tự động thu gọn tại",
+      autoCompactAtDescription:
+        "Cho các mô hình và cuộc trò chuyện không có cài đặt riêng. Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn.",
       keepRunningWhenTabClosed: "Tiếp tục chạy sau khi đóng thẻ",
       keepRunningWhenTabClosedDescription:
         "Câu trả lời, tìm kiếm trên web và Nghiên cứu chuyên sâu tiếp tục chạy trên máy chủ sau khi đóng thẻ. Tắt để dừng chúng thay vào đó.",

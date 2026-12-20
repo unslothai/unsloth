@@ -913,6 +913,19 @@ export const ptBR = {
     availableBeforeCompaction: "Disponível antes da compactação",
     deferredMcp: "Ferramentas MCP adiadas",
     connectors: "Conexões MCP",
+    autoCompact: {
+      title: "Compacta automaticamente em",
+      auto: "Automático",
+      inherited: "Padrão · {value}",
+      help: "Valores menores deixam os chats mais leves. Mensagens antigas são compactadas mais cedo.",
+      untilCompact: "{tokens} até a compactação automática",
+      compactsNext: "Compacta na próxima mensagem",
+      compact: "Compactar",
+      wouldCompactNow: "Compactaria agora",
+      appliesTo: "Aplica-se a",
+      thisChat: "Somente este chat",
+      useForNewChats: "Sempre para este modelo",
+    },
     memoryTitle: "Memória neste chat",
     memoryLabel: "Usar memória",
     memoryThreadDisabled: "A memória está desativada.",
@@ -3928,6 +3941,9 @@ export const ptBR = {
         "Os turnos antigos vão para um arquivo pesquisável quando um chat enche o contexto.",
       autoCompactKeywords:
         "compactação compactar automaticamente contexto janela truncar deslizante checkpoint margem arquivo recuperação busca compaction rolling headroom archive retrieval rag",
+      autoCompactAt: "Compacta automaticamente em",
+      autoCompactAtDescription:
+        "Para modelos e chats sem configuração própria. Valores menores deixam os chats mais leves.",
       keepRunningWhenTabClosed: "Continuar após fechar a aba",
       keepRunningWhenTabClosedDescription:
         "Respostas, pesquisa na web e Deep Research continuam no servidor depois que a aba é fechada. Desative para pará-las.",

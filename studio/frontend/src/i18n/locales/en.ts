@@ -916,6 +916,19 @@ export const en = {
     availableBeforeCompaction: "Free before compaction",
     deferredMcp: "Deferred MCP tools",
     connectors: "MCP connections",
+    autoCompact: {
+      title: "Auto-compact at",
+      auto: "Auto",
+      inherited: "Default · {value}",
+      help: "Lower keeps chats lighter. Older messages compact sooner.",
+      untilCompact: "{tokens} until auto-compact",
+      compactsNext: "Compacts on the next message",
+      compact: "Compact",
+      wouldCompactNow: "Would compact now",
+      appliesTo: "Applies to",
+      thisChat: "This chat only",
+      useForNewChats: "Every time for this model",
+    },
     memoryTitle: "Memory in this chat",
     memoryLabel: "Use memory",
     memoryThreadDisabled: "Memory is off.",
@@ -3932,6 +3945,9 @@ export const en = {
         "Older turns move to a searchable archive when a chat fills its context.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "Auto-compact at",
+      autoCompactAtDescription:
+        "For models and chats without their own. Lower keeps chats lighter.",
       keepRunningWhenTabClosed: "Keep running after the tab closes",
       keepRunningWhenTabClosedDescription:
         "Replies, web search, and Deep Research keep going on the server after the tab closes. Turn off to stop them instead.",

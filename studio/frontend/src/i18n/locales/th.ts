@@ -962,6 +962,19 @@ export const th = {
     availableBeforeCompaction: "พื้นที่ว่างก่อนย่อบริบท",
     deferredMcp: "เครื่องมือ MCP ที่โหลดภายหลัง",
     connectors: "การเชื่อมต่อ MCP",
+    autoCompact: {
+      title: "ย่ออัตโนมัติที่",
+      auto: "อัตโนมัติ",
+      inherited: "ค่าเริ่มต้น · {value}",
+      help: "ค่าที่ต่ำลงทำให้แชทเบาลง ข้อความเก่าจะถูกย่อเร็วขึ้น",
+      untilCompact: "อีก {tokens} ก่อนย่ออัตโนมัติ",
+      compactsNext: "จะย่อเมื่อส่งข้อความถัดไป",
+      compact: "ย่อ",
+      wouldCompactNow: "จะย่อทันที",
+      appliesTo: "ใช้กับ",
+      thisChat: "แชทนี้เท่านั้น",
+      useForNewChats: "ทุกครั้งสำหรับโมเดลนี้",
+    },
     memoryTitle: "หน่วยความจำในแชตนี้",
     memoryLabel: "ใช้หน่วยความจำ",
     memoryThreadDisabled: "ปิดหน่วยความจำอยู่",
@@ -4018,6 +4031,9 @@ export const th = {
         "เทิร์นที่เก่ากว่าจะย้ายไปยังที่เก็บถาวรที่ค้นหาได้เมื่อแชทใช้บริบทจนเต็ม",
       autoCompactKeywords:
         "ย่อ ย่ออัตโนมัติ บริบท หน้าต่างบริบท ตัดทอน เช็กพอยต์ เก็บถาวร ดึงข้อมูล ค้นหา compaction compact auto-compact context window truncate checkpoint archive retrieval recall rag search",
+      autoCompactAt: "ย่ออัตโนมัติที่",
+      autoCompactAtDescription:
+        "สำหรับโมเดลและแชทที่ไม่มีการตั้งค่าของตัวเอง ค่าที่ต่ำลงทำให้แชทเบาลง",
       keepRunningWhenTabClosed: "ทำงานต่อหลังปิดแท็บ",
       keepRunningWhenTabClosedDescription:
         "การตอบกลับ การค้นหาเว็บ และการค้นคว้าเชิงลึกจะทำงานต่อบนเซิร์ฟเวอร์หลังจากปิดแท็บ ปิดตัวเลือกนี้เพื่อให้หยุดแทน",

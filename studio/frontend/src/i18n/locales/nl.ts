@@ -1019,6 +1019,19 @@ export const nl = {
     availableBeforeCompaction: "Vrij vóór inkorting",
     deferredMcp: "Uitgestelde MCP-tools",
     connectors: "MCP-verbindingen",
+    autoCompact: {
+      title: "Automatisch comprimeren bij",
+      auto: "Automatisch",
+      inherited: "Standaard · {value}",
+      help: "Lager houdt chats lichter. Oudere berichten worden eerder gecomprimeerd.",
+      untilCompact: "{tokens} tot automatisch comprimeren",
+      compactsNext: "Wordt bij het volgende bericht gecomprimeerd",
+      compact: "Comprimeren",
+      wouldCompactNow: "Zou nu comprimeren",
+      appliesTo: "Geldt voor",
+      thisChat: "Alleen deze chat",
+      useForNewChats: "Altijd voor dit model",
+    },
     memoryTitle: "Geheugen in deze chat",
     memoryLabel: "Geheugen gebruiken",
     memoryThreadDisabled: "Het geheugen staat uit.",
@@ -4199,6 +4212,9 @@ export const nl = {
         "Oudere beurten worden naar een doorzoekbaar archief verplaatst wanneer een chat zijn context vult.",
       autoCompactKeywords:
         "comprimeren compressie automatisch comprimeren contextvenster afkappen doorlopend checkpoint ruimte archief ophalen terughalen rag zoeken compaction compact auto-compact context window truncate archive retrieval recall search",
+      autoCompactAt: "Automatisch comprimeren bij",
+      autoCompactAtDescription:
+        "Voor modellen en chats zonder eigen instelling. Lager houdt chats lichter.",
       keepRunningWhenTabClosed: "Doorgaan nadat het tabblad is gesloten",
       keepRunningWhenTabClosedDescription:
         "Antwoorden, zoeken op het web en Diepgaand onderzoek gaan door op de server nadat het tabblad is gesloten. Schakel dit uit om ze in plaats daarvan te stoppen.",

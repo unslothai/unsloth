@@ -911,6 +911,19 @@ export const zhCN = {
     availableBeforeCompaction: "压缩前的可用空间",
     deferredMcp: "延后加载的 MCP 工具",
     connectors: "MCP 连接",
+    autoCompact: {
+      title: "自动压缩阈值",
+      auto: "自动",
+      inherited: "默认 · {value}",
+      help: "数值越低，聊天越轻量。较旧的消息会更早压缩。",
+      untilCompact: "距自动压缩还剩 {tokens}",
+      compactsNext: "将在下一条消息时压缩",
+      compact: "压缩",
+      wouldCompactNow: "将立即压缩",
+      appliesTo: "应用范围",
+      thisChat: "仅此聊天",
+      useForNewChats: "此模型始终使用",
+    },
     memoryTitle: "此聊天的记忆",
     memoryLabel: "使用记忆",
     memoryThreadDisabled: "记忆已关闭。",
@@ -3854,6 +3867,9 @@ export const zhCN = {
         "聊天填满上下文时，较早的轮次会转入可检索的归档。",
       autoCompactKeywords:
         "压缩 自动压缩 上下文 窗口 截断 滑动 检查点 余量 归档 检索 搜索 compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "自动压缩阈值",
+      autoCompactAtDescription:
+        "适用于没有单独设置的模型和聊天。数值越低，聊天越轻量。",
       keepRunningWhenTabClosed: "关闭标签页后继续运行",
       keepRunningWhenTabClosedDescription:
         "关闭标签页后，回复、网页搜索和 Deep Research 会继续在服务器上运行。关闭此项则改为停止它们。",

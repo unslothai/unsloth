@@ -3263,6 +3263,7 @@ class InferenceOrchestrator:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         max_tokens: Optional[int] = None,
         thread_id: Optional[str] = None,
         cancel_event = None,
@@ -3421,7 +3422,9 @@ class InferenceOrchestrator:
                 sticky_manual = sticky_manual,
                 checkpoint_source = request_branch,
                 force_reset = force_reset,
-                **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                **_compaction_fit_kwargs(
+                    context_policy, compaction_headroom_ratio, compaction_percent
+                ),
             )
             fitted, truncation = _fit_with_instruction_pins(
                 conversation,
@@ -3859,6 +3862,7 @@ class InferenceOrchestrator:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         compact_context: bool = False,
         tool_choice = None,
         disable_parallel_tool_use: bool = False,
@@ -4013,6 +4017,7 @@ class InferenceOrchestrator:
                 context_overflow = context_overflow,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
+                compaction_percent = compaction_percent,
                 max_tokens = max_new_tokens,
                 thread_id = thread_id,
                 cancel_event = cancel_event,
