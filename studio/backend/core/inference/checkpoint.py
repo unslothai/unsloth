@@ -684,6 +684,7 @@ def fit_checkpoint_context(
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
     sticky_manual: bool = False,
+    sticky_exchanges: Optional[int] = None,
     # The request as the client sent it, when ``messages`` is a tool loop's conversation.
     checkpoint_source: Optional[list[dict]] = None,
     replay_only: bool = False,
@@ -763,7 +764,8 @@ def fit_checkpoint_context(
         *,
         restate: bool,
         with_block: bool = True,
-    ) -> tuple[list[dict], str, int, int]:
+        exchanges: Optional[int] = None,
+    ) -> tuple[list[dict], str, int, int, int]:
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
@@ -782,11 +784,16 @@ def fit_checkpoint_context(
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break
-        if chosen and chosen[0] == spans[0]:
+        retained = 0
+        if chosen and chosen[0] == spans[0] and exchanges != 0:
             span = chosen[0]
             starts = _older_exchanges(messages, span)
-            limit = min(line, settled[2] + prompt_target // 6)
-            low, high = 0, len(starts)
+            if exchanges is None:
+                low, high = 0, len(starts)
+                limit = min(line, settled[2] + prompt_target // 6)
+            else:
+                low, high = exchanges - 1, min(exchanges, len(starts))
+                limit = line
             while low < high:
                 mid = (low + high) // 2
                 grown = (span[0], *range(starts[mid], span[-1] + 1))
@@ -797,10 +804,11 @@ def fit_checkpoint_context(
                     break
                 if 0 < cost <= limit:
                     settled = candidate, text, cost, len(chosen)
+                    retained = mid + 1
                     low = mid + 1
                 else:
                     high = mid
-        return settled
+        return *settled, retained
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         """Whether X with the epoch's opening (pins included) overflows, as when the epoch began
@@ -842,9 +850,11 @@ def fit_checkpoint_context(
         replay_only or (proof is not None and (force_reset or _resolved(can_reset)))
     ) and not dropped
     if skip_settle:
-        projected, block, current_tokens, turns = messages, "", initial_tokens, 0
+        projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
-        projected, block, current_tokens, turns = _settle(fitted, prompt_target, restate = restate)
+        projected, block, current_tokens, turns, retained = _settle(
+            fitted, prompt_target, restate = restate, exchanges = sticky_exchanges
+        )
         if (
             dropped
             and block
@@ -852,9 +862,11 @@ def fit_checkpoint_context(
             and _opening_overflows(fitted, block)
         ):
             # Else X outranks the epoch in force: a new one starts below and carries it.
-            bare = _settle(fitted, prompt_target, restate = restate, with_block = False)
+            bare = _settle(
+                fitted, prompt_target, restate = restate, with_block = False, exchanges = sticky_exchanges
+            )
             if bare[2] <= prompt_target:
-                projected, block, current_tokens, turns = bare
+                projected, block, current_tokens, turns, retained = bare
 
     if replay_only:
         return projected, {
@@ -875,7 +887,8 @@ def fit_checkpoint_context(
     # Full epoch: start anew; keep_ratio 0.0 evicts every evictable group, protecting system,
     # developer, final and newest user groups; live turn goes oldest first until headroom is free.
     # Newest first: the turn in progress outranks the recap turns, which take the room left.
-    if (current_tokens > prompt_target or force_reset) and _resolved(can_reset):
+    lost_tail = dropped and sticky_exchanges and not retained
+    if (current_tokens > prompt_target or force_reset or lost_tail) and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         restate = not force_reset
@@ -894,7 +907,9 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = reset_dropped
             is_new_epoch = True
-            projected, block, current_tokens, turns = _settle(fitted, hold_target, restate = restate)
+            projected, block, current_tokens, turns, retained = _settle(
+                fitted, hold_target, restate = restate
+            )
             measured = projected
             if current_tokens <= hold_target:
                 if restate and not turns and released < len(live) and fallback is None:
@@ -907,7 +922,7 @@ def fit_checkpoint_context(
                 break
         if fallback:
             fitted, dropped, projected, block, current_tokens = fallback
-            measured, turns = projected, 0
+            measured, turns, retained = projected, 0, 0
 
     if dropped == 0 and skip_settle and proof is not None:
         initial_tokens = current_tokens = count_tokens(list(messages))
@@ -923,10 +938,11 @@ def fit_checkpoint_context(
     if current_tokens > prompt_target and block:
         # One turn plus X still does not fit: drop X and re-measure before giving up, since X is a convenience and the
         # user's actual message is not. A recap turn may fit where X did not.
-        projected, block, current_tokens, turns = _settle(
+        projected, block, current_tokens, turns, retained = _settle(
             fitted,
             hold_target if is_new_epoch else prompt_target,
             restate = restate,
+            exchanges = None if is_new_epoch else sticky_exchanges,
             with_block = False,
         )
         measured = projected
@@ -956,6 +972,7 @@ def fit_checkpoint_context(
         "checkpoint": True,
         "checkpoint_started": is_new_epoch,
         "kept_turns": turns,
+        "boundary_exchanges": retained,
         "carried_forward_chars": len(block),
         # Explicit on a new epoch: the client merges a reply's fits, and a stale True would outlive it.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),

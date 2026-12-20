@@ -3398,10 +3398,12 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
+            recap = {}
             sticky, sticky_is_checkpoint, sticky_manual = (
                 _sticky_compaction_details(
                     thread_id,
                     request_branch,
+                    recap = recap,
                     context_policy = context_policy,
                     can_reset = can_reset,
                     compaction_headroom_ratio = compaction_headroom_ratio,
@@ -3420,6 +3422,7 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
+                **recap,
                 checkpoint_source = request_branch,
                 force_reset = force_reset,
                 **_compaction_fit_kwargs(

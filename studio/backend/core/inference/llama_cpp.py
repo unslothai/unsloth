@@ -330,6 +330,7 @@ def _fit_context(messages, **kwargs):
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
+    sticky_exchanges = kwargs.pop("sticky_exchanges", None)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
     attachment_window = kwargs.pop("attachment_window", None) or (
@@ -361,6 +362,7 @@ def _fit_context(messages, **kwargs):
                 if can_reset
                 else False,
                 sticky_manual = sticky_manual,
+                sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
                 replay_only = True,
                 **kwargs,
@@ -382,6 +384,7 @@ def _fit_context(messages, **kwargs):
                 can_reset = False,
                 searchable = False,
                 sticky_manual = sticky_manual,
+                sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
                 **kwargs,
             )
@@ -404,6 +407,7 @@ def _fit_context(messages, **kwargs):
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
                 sticky_manual = sticky_manual,
+                sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
                 **kwargs,
             )
@@ -2439,6 +2443,7 @@ def _sticky_compaction_details(
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
     allow_summary_boundary: bool = False,
+    recap: Optional[dict] = None,
 ) -> tuple[int, bool, bool]:
     """How many leading messages this thread last compacted away, who compacted them, and
     whether the user asked for it (/compact), which replays even while the prompt fits.
@@ -2477,6 +2482,7 @@ def _sticky_compaction_details(
         boundaries = []
         origins = []
         manual = []
+        exchanges = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
             truncation = state.truncation
@@ -2549,8 +2555,12 @@ def _sticky_compaction_details(
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
+            count = truncation.get("boundary_exchanges")
+            exchanges.append(count if type(count) is int and count > 0 else 0)
         if not boundaries:
             return 0, False, False
+        if recap is not None and all(origins):
+            recap["sticky_exchanges"] = min(exchanges)
         return min(boundaries), all(origins), all(manual)
     except Exception:
         return 0, False, False
@@ -58362,9 +58372,11 @@ class LlamaCppBackend:
                     _backend_supports_tools(self),
                     tools_withheld = tools_withheld,
                 )
+                _recap = {}
                 _sticky, _sticky_is_checkpoint, _sticky_manual = _sticky_compaction_details(
                     thread_id,
                     _before_fit,
+                    recap = _recap,
                     context_policy = context_policy,
                     can_reset = _can_reset,
                     compaction_headroom_ratio = compaction_headroom_ratio,
@@ -58390,6 +58402,7 @@ class LlamaCppBackend:
                     sticky_dropped = _sticky,
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
+                    **_recap,
                     force_reset = compact_context,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
@@ -59757,6 +59770,7 @@ class LlamaCppBackend:
                     )
                     # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
+                    _recap = {}
                     _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
                         (0, True, False)
                         if _sticky_boundary_applied
@@ -59765,6 +59779,7 @@ class LlamaCppBackend:
                             _request_branch,
                             context_policy = context_policy,
                             can_reset = _iteration_can_reset,
+                            recap = _recap,
                             compaction_headroom_ratio = compaction_headroom_ratio,
                         )
                     )
@@ -59789,6 +59804,7 @@ class LlamaCppBackend:
                         sticky_dropped = _iteration_sticky,
                         sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
                         sticky_manual = _iteration_sticky_manual,
+                        **_recap,
                         force_reset = _iteration_force_reset,
                         **_compaction_fit_kwargs(
                             context_policy, compaction_headroom_ratio, compaction_percent
@@ -62723,6 +62739,7 @@ class LlamaCppBackend:
                 _final_can_reset = _can_reset_epoch(
                     thread_id, _backend_supports_tools(self), tools_withheld = True
                 )
+                _recap = {}
                 _final_sticky, _final_sticky_is_checkpoint, _ = (
                     (0, True, False)
                     if _sticky_boundary_applied
@@ -62731,6 +62748,7 @@ class LlamaCppBackend:
                         _request_branch,
                         context_policy = context_policy,
                         can_reset = _final_can_reset,
+                        recap = _recap,
                         compaction_headroom_ratio = compaction_headroom_ratio,
                     )
                 )
@@ -62756,6 +62774,7 @@ class LlamaCppBackend:
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _final_sticky,
+                    **_recap,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
                     **_compaction_fit_kwargs(
                         context_policy, compaction_headroom_ratio, compaction_percent
