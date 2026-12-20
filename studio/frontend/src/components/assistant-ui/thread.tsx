@@ -8517,6 +8517,9 @@ const GeneratingStatus: FC = () => {
   const compacting = useChatRuntimeStore(
     (s) => s.liveGenerationByThreadId[threadKey]?.compacting === true,
   );
+  const starting = useChatRuntimeStore(
+    (s) => s.liveGenerationByThreadId[threadKey]?.starting === true,
+  );
   const showDetails = useChatPreferencesStore((s) => s.showGenerationDetails);
   const locale = useLocale();
   const t = useT();
@@ -8527,6 +8530,16 @@ const GeneratingStatus: FC = () => {
         className="generating-glint text-sm text-muted-foreground"
       >
         {t("generationStats.compactingContext")}
+      </span>
+    );
+  }
+  if (starting && prefill === null && !decoding) {
+    return (
+      <span
+        data-slot="starting-claude"
+        className="generating-glint text-sm text-muted-foreground"
+      >
+        {t("generationStats.startingClaude")}
       </span>
     );
   }
@@ -8736,6 +8749,8 @@ function useContinuation() {
     completed: status?.type === "complete",
     canResume,
     resumedChars: partial.length + carriedReasoning.length,
+    reasoningCheckpoint: (metadata as { custom?: { reasoningCheckpoint?: boolean } } | undefined)
+      ?.custom?.reasoningCheckpoint,
     startContinuation,
   };
 }
@@ -8752,7 +8767,7 @@ const ContinueMessageBar: FC = () => {
 const ContinueMessageBarForLastMessage: FC = () => {
   const t = useT();
   const aui = useAui();
-  const { messageId, reason, canResume, resumedChars, startContinuation } =
+  const { messageId, reason, canResume, resumedChars, reasoningCheckpoint, startContinuation } =
     useContinuation();
 
   const resumable = Boolean(reason) && canResume;
@@ -8783,6 +8798,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     !claimHeldElsewhere &&
     resumable &&
     shouldAutoContinueMessage(messageId, reason, parentId, {
+      reasoningCheckpoint,
       fits: truncation?.fits,
       // Same chars/4 estimator as the backend fit, enough to spot a partial that ate the budget.
       partialTokens: Math.ceil(resumedChars / 4),

@@ -70,6 +70,16 @@ PROFILES = {
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
     "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
     "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
+    # Measured pin opt-ins (_PIN_OPT_INS) on a build whose libraries read them, on an AMD x86 host.
+    "pin_oi_lib": {"pin_oi_lib": True},
+    "pin_oi_lib_ot": {"pin_oi_lib": True, "extra_args": ["-ot", "exps=CPU"]},
+    "pin_oi_lib_off": {
+        "pin_oi_lib": True,
+        "env": {
+            "UNSLOTH_GRAMMAR_INDEX": "off",
+            "UNSLOTH_GEMMA_FA_SERIAL_KV": "off",
+        },
+    },
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
     "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
@@ -241,7 +251,13 @@ PROFILES = {
     "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
     "mmfloor_q8": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "q8"}},
     "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
-    "mmfloor_noq8": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",)},
+    # No smaller projector quant in the folder (neither Q8_0 nor Q4_K_M).
+    "mmfloor_noq8": {
+        "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
+    },
+    # UNSLOTH_MMPROJ_SMALL_SIBLING (smaller projector quant before the CPU projector), off-matrix cells.
+    "mmsib_off": {"env": {"UNSLOTH_MMPROJ_SMALL_SIBLING": "0"}},
+    "mmsib_noq4": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",)},
     "mmfloor_user": {"extra_args": ("--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf")},
     "x4_used512_mmoff": {
         "width": 4,
@@ -281,6 +297,20 @@ PROFILES["gfx1151_vk_off"] = {
     **PROFILES["gfx1151_vk"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES": "off"},
 }
+# Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on a Windows chat-only HIP install (no ROCm torch, #22093):
+# --list-devices as the AMD CI runner prints it, so Auto plans blind (65536, not the 1M native window).
+# "hc_lib": a build that reads GGML_HIP_HC_PROMPT_FUSE (#24667); "rocm_torch" stubs a ROCm torch's arch.
+PROFILES["gfx1151_hip"] = {
+    "card": "AMD Radeon(TM) 8060S Graphics",
+    "total_mib": 100575,
+    "free_mib": 100418,
+    "ram_mib": 130000,
+    "avail_mib": 115836,
+    "hc_lib": True,
+}
+PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
+PROFILES["r9700_hip"] = {"hc_lib": True}
+PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -361,6 +391,16 @@ def cells(full = None):
         for gen in (3, 4):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
+    for vram, profile in (
+        (12, "pin_oi_lib"),
+        (12, "pin_oi_lib_ot"),
+        (12, "pin_oi_lib_off"),
+        (24, "pin_oi_lib"),
+    ):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
     for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
     for group in ("cuda-win", "rocm-linux", "rocm-win"):
@@ -504,6 +544,12 @@ def cells(full = None):
             add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, profile)
         for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl", "muse_glimmer_q4kxl"):
             add(group, model, 100, 4, 64, "gfx1151_vk")
+    for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
+        for profile in ("gfx1151_hip", "gfx1151_hip_off"):
+            add("rocm-win", model, 100, 4, 128, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for profile in ("r9700_hip", "r9700_hip_torch"):
+            add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -1253,6 +1299,13 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
         L._llama_lib_has_banded_pos = lambda *a, **k: True
+    if prof.get("pin_oi_lib"):
+        _oi_reads = L._lib_reads_env
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
+            d, g, name, *a, **k
+        )
+        L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -1292,6 +1345,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._fitter_has_marker = lambda b, m: m == (
             b"draft shares compute buffers with target",
         ) or _ha_marker(b, m)
+    if prof.get("hc_lib"):
+        _hc_reads = L._lib_reads_env
+        L._lib_reads_env = (
+            lambda d, g, name, *a, **k: name == "GGML_HIP_HC_PROMPT_FUSE"
+            or _hc_reads(d, g, name, *a, **k)
+        )
+    if prof.get("rocm_torch"):
+        B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):

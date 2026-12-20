@@ -7,7 +7,14 @@ from core.inference.context_window import compact_completed_tool_arguments
 def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
     if limit - tokens < 32:
         return fitted, tokens
-    kinds = ("edit_file", "web_search", "search_conversation", "terminal", "python")
+    kinds = (
+        "edit_file",
+        "web_search",
+        "search_conversation",
+        "background_task",
+        "terminal",
+        "python",
+    )
     latest = {}
     user = None
     for i in range(len(messages) - 1):

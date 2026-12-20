@@ -299,6 +299,26 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
         assert any("mtp" in t for t in kept), (vram, profile, kept)
 
 
+def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
+    """#24667's Qwen4 fusion reaches a chat-only HIP install (#22093) as it does a ROCm torch one; a Strix
+    Halo there plans blind, inside the Windows HIP APU ceiling (262144)."""
+    res = plan["results"]
+    want = {
+        "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
+        "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip_off": None,
+        "rocm-win|nemochonk_95b_a7b_q4kxl|v100|g4|r128|gfx1151_hip": None,
+    }
+    got = {cid: (res[cid].get("env_added") or {}).get("GGML_HIP_HC_PROMPT_FUSE") for cid in want}
+    assert got == want
+    for cid in res:
+        if "gfx1151_hip" in cid:
+            assert 0 < _int(_flag(res[cid]["argv"], "-c", "--ctx-size"), 0) <= 262144, cid
+
+
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
