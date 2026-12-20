@@ -110,12 +110,10 @@ def test_mtp_controls(plans, name):
 
 @pytest.mark.parametrize("name, off", [("typed", "typed_off"), ("256k", "256k_off")])
 def test_typed_context_matches_spec_off(plans, name, off):
-    # The opt-in gives Auto speculation the plan the user gets by turning speculation off at the same length.
     on, ref = _norm(plans[name]["argv"]), _norm(plans[off]["argv"])
     assert on == ref, (on, ref)
 
 
 def test_auto_context_is_unchanged(plans):
-    # Auto context already drops the drafter on main and launches the spec-off plan; the switch adds nothing.
     assert _norm(plans["auto"]["argv"]) == _norm(plans["auto_unset"]["argv"])
     assert "--model-draft" not in plans["auto"]["argv"]

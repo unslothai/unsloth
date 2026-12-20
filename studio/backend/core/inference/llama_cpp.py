@@ -42901,8 +42901,7 @@ class LlamaCppBackend:
                         and (
                             not explicit_ctx
                             or (
-                                # Opt in only to changing Auto speculation. The typed -c and
-                                # --fit-ctx stay fixed, even if Auto would pick the same size.
+                                # Opt-in: Auto speculation may drop the drafter; typed -c / --fit-ctx stay fixed.
                                 os.environ.get("UNSLOTH_NEMOCHONK_FIXED_CACHE") == "1"
                                 and self._architecture == "nemochonk"
                                 and _spill_mtp_cache_default_scope(
@@ -42917,9 +42916,7 @@ class LlamaCppBackend:
                                 and not _user_named_batch
                                 and spec_draft_n_max is None
                                 and server_caps.get("supports_fit_ctx")
-                                # Avoid trading a saved prompt for pinned experts (705 MiB
-                                # of prompt cache on a 96 GiB host). Conservatively price
-                                # the main GGUF and default cache against available RAM.
+                                # Pinned experts must not squeeze the default prompt cache.
                                 and gguf_size > 0
                                 and (self._available_system_memory_mib() or 0)
                                 * _PINNED_HOST_SAFE_FRAC
