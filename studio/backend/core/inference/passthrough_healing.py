@@ -1183,7 +1183,6 @@ def discourage_tool_loop(messages, tools, auto_heal, response_format):
 
 
 def repeated_tool_result(messages):
-    """Only consecutive completed single-call turns count. A user turn or an edit resets it."""
     if len(messages) < 4:
         return False
     previous = None
@@ -1229,7 +1228,6 @@ def nudge_should_retry(
     *,
     messages = None,
 ) -> bool:
-    """Allow one retry for failed markup or an unfulfilled, explicitly requested action."""
     if not allowed_tools:
         return False
     message = _first_choice_message(data)
