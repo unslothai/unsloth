@@ -1154,9 +1154,14 @@ def test_a_percent_applies_to_the_window_a_self_hosted_server_reports(monkeypatc
     assert seen["budget"] == 20_000
 
 
-def test_the_default_compacts_a_256k_window_at_three_quarters_of_the_prompt(monkeypatch):
+@pytest.mark.parametrize(
+    "window, percent, expected", [(262_144, None, 196_608), (2_000_000, 90, 1_800_000)]
+)
+def test_compaction_reserves_reply_space_above_the_prompt_trigger(
+    monkeypatch, window, percent, expected
+):
     async def served(self, model):
-        return 262_144
+        return window
 
     monkeypatch.setattr(ep_mod.ExternalProviderClient, "served_context_window", served)
     seen = {}
@@ -1168,8 +1173,14 @@ def test_the_default_compacts_a_256k_window_at_three_quarters_of_the_prompt(monk
 
     monkeypatch.setattr(ri, "_fit_external_context", spy)
     chat = [{"role": "user", "content": "hello"}]
-    _proxy("vllm", chat, context_overflow = "truncate_oldest", max_tokens = None)
-    assert seen["budget"] == 196_608
+    _proxy(
+        "vllm",
+        chat,
+        context_overflow = "truncate_oldest",
+        max_tokens = None,
+        compaction_percent = percent,
+    )
+    assert seen["budget"] == expected
 
 
 def test_a_prompt_squeezed_by_fixed_overhead_summarises_up_to_the_newest_turn():

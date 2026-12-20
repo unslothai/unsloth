@@ -33353,13 +33353,10 @@ def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int
 def _fit_length_for_trigger(payload) -> int:
     from core.inference.context_window import context_length_for_prompt_budget, prompt_trigger
 
-    trigger = payload.compaction_threshold
+    trigger = min(payload.compaction_threshold, _EXTERNAL_COMPACTION_THRESHOLD_MAX)
     if payload.context_window:
         trigger = min(trigger, prompt_trigger(payload.context_window, 100))
-    return min(
-        _EXTERNAL_COMPACTION_THRESHOLD_MAX,
-        context_length_for_prompt_budget(trigger, _effective_max_tokens(payload)),
-    )
+    return context_length_for_prompt_budget(trigger, _effective_max_tokens(payload))
 
 
 def _overflow_retry_thresholds(
