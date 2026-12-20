@@ -25,7 +25,23 @@ export function blinkOffscreen(
   return hasTransfer && hasOffscreen2D && BLINK_UA.test(userAgent);
 }
 
+// A canvas transfers once; a later engine on the same element (an effect re-run, StrictMode's double mount) must
+// reuse that surface, since the transferred element itself can no longer give a context.
+const surfaces = new WeakMap<HTMLCanvasElement, Surface2D>();
+
 export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
+  const known = surfaces.get(canvas);
+  if (known) {
+    return known;
+  }
+  const surface = createSurface2D(canvas);
+  if (surface) {
+    surfaces.set(canvas, surface);
+  }
+  return surface;
+}
+
+function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
   const offscreen = blinkOffscreen(
     typeof navigator === "undefined" ? "" : navigator.userAgent,
     typeof canvas.transferControlToOffscreen === "function",
@@ -42,6 +58,11 @@ export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
       // A canvas that already has a context cannot be transferred: draw on it directly.
     }
   }
-  const ctx = canvas.getContext("2d");
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext("2d");
+  } catch {
+    // Transferred elsewhere: no 2D context on this element.
+  }
   return ctx ? { ctx, buffer: canvas, offscreen: false } : null;
 }

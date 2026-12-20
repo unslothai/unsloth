@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { blinkOffscreen } from "../src/features/holiday/canvas-2d.ts";
+import { blinkOffscreen, surface2D } from "../src/features/holiday/canvas-2d.ts";
 
 const CHROME =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -32,4 +32,23 @@ test("the snow and ember canvases size and draw through surface2D, not the <canv
     assert.doesNotMatch(src, /canvas\.getContext\("2d"\)/, `${file} draws on the <canvas> again`);
     assert.doesNotMatch(src, /canvas\.(width|height) = /, `${file} sizes the <canvas> instead of its buffer`);
   }
+});
+
+test("a second engine on the same canvas reuses its surface instead of asking a transferred element again", () => {
+  let asked = 0;
+  const ctx = {};
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => {
+      asked += 1;
+      if (asked > 1) throw new Error("InvalidStateError: control was transferred");
+      return ctx;
+    },
+  } as unknown as HTMLCanvasElement;
+  const first = surface2D(canvas);
+  const second = surface2D(canvas);
+  assert.ok(first && second);
+  assert.equal(second, first);
+  assert.equal(asked, 1);
 });
