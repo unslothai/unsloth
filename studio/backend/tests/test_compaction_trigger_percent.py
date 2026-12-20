@@ -78,11 +78,13 @@ def test_a_low_percent_never_refuses_a_turn_the_window_serves():
         return len(message["content"])
 
     history = [
-        {"role": role, "content": "x" * 2_000}
-        for _ in range(5)
-        for role in ("user", "assistant")
+        {"role": role, "content": "x" * 2_000} for _ in range(5) for role in ("user", "assistant")
     ]
-    messages = [{"role": "system", "content": "s"}, *history, {"role": "user", "content": "y" * 7_000}]
+    messages = [
+        {"role": "system", "content": "s"},
+        *history,
+        {"role": "user", "content": "y" * 7_000},
+    ]
     fitted, truncation = lc._fit_with_instruction_pins(
         messages,
         context_length = 10_000,
