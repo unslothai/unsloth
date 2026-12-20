@@ -13164,6 +13164,41 @@ def _hip_pin_env(
 _HIP_HC_PROMPT_FUSE_SWITCH = "UNSLOTH_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ENV = "GGML_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ARCHS = frozenset({"gfx1151", "gfx1201"})
+# A chat-only install has no ROCm torch to read the arch from (#22093), so the one device --list-devices
+# shows names it; Strix Halo (gfx1151) is planned blind there, as its listed total is a carve-out.
+_HIP_LISTED_ARCH_SWITCH = "UNSLOTH_HIP_LISTED_ARCH"
+_HIP_LISTED_ARCH_BY_NAME = {
+    "AMD Radeon AI PRO R9700": "gfx1201",
+    "AMD Radeon RX 9070 XT": "gfx1201",
+    "AMD Radeon RX 9070": "gfx1201",
+    "AMD Radeon RX 9070 GRE": "gfx1201",
+}
+_HIP_LISTED_GFX1151_RE = re.compile(r"(?<![\w-])radeon(?:\(tm\))?\s+80[456]0s(?!\w)", re.IGNORECASE)
+
+
+def _hip_listed_arch(listed) -> Optional[str]:
+    """gfx arch of the single ``ROCm0`` a HIP build lists, by name; None for any other listing."""
+    if not listed or len(listed) != 1 or listed[0][0] != "ROCm0":
+        return None
+    match = _LISTED_DEVICE_MEMORY_RE.match(listed[0][1])
+    if not match:
+        return None
+    name = match.group(1).strip()
+    if _HIP_LISTED_GFX1151_RE.search(name):
+        return "gfx1151"
+    return _HIP_LISTED_ARCH_BY_NAME.get(name)
+
+
+def _hip_listed_arch_for_load(binary: Optional[str], env: Mapping[str, str]) -> Optional[str]:
+    """The arch this load's --list-devices run named (no extra spawn), unless an arch override or the
+    switch says otherwise. Only filled when no ROCm torch and no visibility mask (hip_device_inventory)."""
+    if (
+        not binary
+        or _moe_switch(_HIP_LISTED_ARCH_SWITCH, env) == "off"
+        or any(k.startswith("HSA_OVERRIDE_GFX_VERSION") for k in env)
+    ):
+        return None
+    return (getattr(_LOAD_PROBE_STATE, "hip_listed_arch", None) or {}).get(binary)
 
 
 def _hip_hc_prompt_fuse_env(
@@ -15046,12 +15081,14 @@ def _load_probe_memo_scope():
         getattr(_LOAD_PROBE_STATE, "logged", None),
         getattr(_LOAD_PROBE_STATE, "companion_listings", None),
         getattr(_LOAD_PROBE_STATE, "hip_pin_cards", None),
+        getattr(_LOAD_PROBE_STATE, "hip_listed_arch", None),
     )
     _LOAD_PROBE_STATE.metal_transient = {}
     _LOAD_PROBE_STATE.logged = set()
     _LOAD_PROBE_STATE.companion_listings = {}
     # HIP placement can precede _arm_load_probe_memo. Keep only eligibility, never a VRAM snapshot.
     _LOAD_PROBE_STATE.hip_pin_cards = {}
+    _LOAD_PROBE_STATE.hip_listed_arch = {}
     try:
         yield
     finally:
@@ -15062,6 +15099,7 @@ def _load_probe_memo_scope():
             _LOAD_PROBE_STATE.logged,
             _LOAD_PROBE_STATE.companion_listings,
             _LOAD_PROBE_STATE.hip_pin_cards,
+            _LOAD_PROBE_STATE.hip_listed_arch,
         ) = prev
 
 
@@ -24420,6 +24458,9 @@ class LlamaCppBackend:
         pins = getattr(_LOAD_PROBE_STATE, "hip_pin_cards", None)
         if pins is not None and not display:
             pins[binary] = _hip_listed_pin_card(listed, rows)
+        archs = getattr(_LOAD_PROBE_STATE, "hip_listed_arch", None)
+        if archs is not None and not display:
+            archs[binary] = _hip_listed_arch(listed)
         # A failed probe is never cached; an APU-only listing is, else each poll respawns it.
         with _hip_inventory_lock:
             if listed is not None:
@@ -50830,16 +50871,25 @@ class LlamaCppBackend:
                             _hip_added = sorted(set(_hip_env) - set(_attempt_env))
                             _attempt_env = _hip_env
                             _log_hip_pins_once(_hip_added)
+                        # No ROCm torch: the listed ROCm0's arch, also for a blind (APU) plan, which pins no GPU.
+                        _hc_listed_arch = _hip_listed_arch_for_load(binary, _attempt_env)
                         _hc_env = (
                             None
-                            if _spawn_cpu_only or not _detected_gpus or len(_pin_gpu_ids) != 1
+                            if _spawn_cpu_only
+                            or (
+                                (not _detected_gpus or len(_pin_gpu_ids) != 1)
+                                and not (
+                                    _hc_listed_arch and not _detected_gpus and not _pin_gpu_ids
+                                )
+                            )
                             else _hip_hc_prompt_fuse_env(
                                 _attempt_env,
                                 gpu_backend = self._mtp_draft_gpu_backend(binary),
                                 single_gpu = _fit_devices == 1,
-                                arch = lambda _i = _pin_gpu_ids[
-                                    0
-                                ]: self._rocm_arch_by_physical_id().get(_i),
+                                arch = lambda _i = (_pin_gpu_ids or [0])[0]: (
+                                    self._rocm_arch_by_physical_id().get(_i)
+                                    or (_hc_listed_arch if _i == 0 else None)
+                                ),
                                 qwen4 = self._is_qwen4_model(model_path),
                                 lib_dir = _llama_lib_dir(binary) if binary else None,
                             )
