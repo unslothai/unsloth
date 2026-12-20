@@ -211,7 +211,7 @@ export function ElectricitySettings() {
     }
   }
   return (
-    <div className="space-y-3 py-3 text-sm">
+    <div className="@container space-y-3 py-3 text-sm [&_input:not([type=checkbox])]:h-8 [&_select]:h-8 [&_button]:h-8 [&_button]:py-0">
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
@@ -225,11 +225,11 @@ export function ElectricitySettings() {
         profile. Generation estimates require API monitor logging. Only totals
         are stored. Choose GPU if CPU power is unavailable.
       </p>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <label className="grid gap-1">
+      <div className="grid grid-cols-2 items-end gap-3 @xl:grid-cols-4">
+        <label className="grid min-w-0 gap-1">
           Meter
           <select
-            className={field}
+            className={field + " w-full"}
             value={p.mode}
             onChange={(e) => patch({ mode: e.target.value as Plan["mode"] })}
           >
@@ -238,10 +238,10 @@ export function ElectricitySettings() {
             <option value="cpu">CPU</option>
           </select>
         </label>
-        <label className="grid gap-1">
+        <label className="grid min-w-0 gap-1">
           Currency
           <input
-            className={field}
+            className={field + " w-full"}
             value={p.currency}
             maxLength={3}
             list="currency-options"
@@ -253,23 +253,23 @@ export function ElectricitySettings() {
             ))}
           </datalist>
         </label>
-        <label className="grid gap-1">
+        <label className="grid min-w-0 gap-1">
           Other watts
           <input
             type="number"
             min="0"
-            className={field}
+            className={field + " w-full"}
             value={Number.isFinite(p.extra) ? p.extra : ""}
             onChange={(e) => patch({ extra: e.target.valueAsNumber })}
           />
         </label>
-        <label className="grid gap-1">
+        <label className="grid min-w-0 gap-1">
           PSU efficiency %
           <input
             type="number"
             min="1"
             max="100"
-            className={field}
+            className={field + " w-full"}
             value={Number.isFinite(p.efficiency) ? p.efficiency : ""}
             onChange={(e) => patch({ efficiency: e.target.valueAsNumber })}
           />
@@ -312,11 +312,13 @@ export function ElectricitySettings() {
         Presets replace the schedule. Prices per kWh may be blank (unpriced).
         Use 0 for free electricity.
       </p>
-      <div className="grid gap-2 sm:grid-cols-2">
+      <div className="grid gap-x-3 gap-y-2 @lg:grid-cols-2">
         {p.rates.map((r, i) => (
           <div key={i} className="flex items-center gap-2">
             <label className="flex min-w-0 flex-1 items-center gap-2">
-              <span className="shrink-0">Zone {i + 1}</span>
+              <span className="w-[9ch] shrink-0 whitespace-nowrap tabular-nums">
+                Zone {i + 1}
+              </span>
               <input
                 className={field + " w-full"}
                 inputMode="decimal"
@@ -335,7 +337,7 @@ export function ElectricitySettings() {
               <button
                 type="button"
                 aria-label={"Remove zone " + (i + 1)}
-                className={button}
+                className={button + " w-8 shrink-0"}
                 onClick={() => patch(removeZone(p, i))}
               >
                 ×
@@ -349,85 +351,97 @@ export function ElectricitySettings() {
         Each interval ends at the next start. Split an interval to reuse a zone.
         Times must increase and cover the full day.
       </p>
-      {p.slots.map((slot, i) => (
-        <div key={i} className="flex flex-wrap items-center gap-2">
-          <input
-            aria-label={"Start " + (i + 1)}
-            type="text"
-            maxLength={5}
-            placeholder="HH:MM"
-            className={field + " w-20 tabular-nums"}
-            disabled={!i}
-            value={slot.start}
-            onChange={(e) =>
-              patch({
-                slots: p.slots.map((s, j) =>
-                  j === i ? { ...s, start: e.target.value } : s,
-                ),
-              })
-            }
-          />
-          <span>– {p.slots[i + 1]?.start ?? "24:00"}</span>
-          {p.rates.length > 32 ? (
-            <label>
-              Zone{" "}
+      <div className="overflow-x-auto">
+        <div className="grid min-w-[21rem] grid-cols-[1fr_0.8fr_1.5fr_3.5rem_2rem] items-center gap-x-2 gap-y-1.5 tabular-nums">
+          <div className="col-span-full grid grid-cols-subgrid text-xs text-muted-foreground">
+            <span>From</span>
+            <span>Until</span>
+            <span>Tariff zone</span>
+          </div>
+          {p.slots.map((slot, i) => (
+            <div
+              key={i}
+              className="col-span-full grid grid-cols-subgrid items-center"
+            >
               <input
-                type="number"
-                min={1}
-                max={p.rates.length}
-                className={field + " w-24"}
-                value={slot.zone >= 0 ? slot.zone + 1 : ""}
+                aria-label={"Start " + (i + 1)}
+                type="text"
+                maxLength={5}
+                placeholder="HH:MM"
+                className={field + " w-full"}
+                disabled={!i}
+                value={slot.start}
                 onChange={(e) =>
                   patch({
                     slots: p.slots.map((s, j) =>
-                      j === i ? { ...s, zone: Number(e.target.value) - 1 } : s,
+                      j === i ? { ...s, start: e.target.value } : s,
                     ),
                   })
                 }
               />
-            </label>
-          ) : (
-            <select
-              aria-label={"Interval " + (i + 1)}
-              className={field}
-              value={slot.zone}
-              onChange={(e) =>
-                patch({
-                  slots: p.slots.map((s, j) =>
-                    j === i ? { ...s, zone: Number(e.target.value) } : s,
-                  ),
-                })
-              }
-            >
-              {p.rates.map((_, j) => (
-                <option key={j} value={j}>
-                  Zone {j + 1}
-                </option>
-              ))}
-            </select>
-          )}
-          <button
-            type="button"
-            className={button}
-            disabled={splitSlot(p, i, slot.zone) === p.slots}
-            onClick={() => patch({ slots: splitSlot(p, i, slot.zone) })}
-          >
-            Split
-          </button>
-          {i > 0 && (
-            <button
-              type="button"
-              className={button}
-              aria-label={"Remove interval " + (i + 1)}
-              onClick={() =>
-                patch({ slots: p.slots.filter((_, j) => i !== j) })
-              }
-            >
-              ×
-            </button>
-          )}
+              <span>{p.slots[i + 1]?.start ?? "24:00"}</span>
+              {p.rates.length > 32 ? (
+                <input
+                  aria-label={"Zone for interval " + (i + 1)}
+                  type="number"
+                  min={1}
+                  max={p.rates.length}
+                  className={field + " w-full"}
+                  value={slot.zone >= 0 ? slot.zone + 1 : ""}
+                  onChange={(e) =>
+                    patch({
+                      slots: p.slots.map((s, j) =>
+                        j === i
+                          ? { ...s, zone: Number(e.target.value) - 1 }
+                          : s,
+                      ),
+                    })
+                  }
+                />
+              ) : (
+                <select
+                  aria-label={"Interval " + (i + 1)}
+                  className={field + " w-full"}
+                  value={slot.zone}
+                  onChange={(e) =>
+                    patch({
+                      slots: p.slots.map((s, j) =>
+                        j === i ? { ...s, zone: Number(e.target.value) } : s,
+                      ),
+                    })
+                  }
+                >
+                  {p.rates.map((_, j) => (
+                    <option key={j} value={j}>
+                      Zone {j + 1}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                className={button}
+                disabled={splitSlot(p, i, slot.zone) === p.slots}
+                onClick={() => patch({ slots: splitSlot(p, i, slot.zone) })}
+              >
+                Split
+              </button>
+              {i > 0 && (
+                <button
+                  type="button"
+                  className={button}
+                  aria-label={"Remove interval " + (i + 1)}
+                  onClick={() =>
+                    patch({ slots: p.slots.filter((_, j) => i !== j) })
+                  }
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          ))}
         </div>
-      ))}
+      </div>
       {!ok && (
         <p role="alert">
           Use increasing times, assign every zone, enter valid prices, a
