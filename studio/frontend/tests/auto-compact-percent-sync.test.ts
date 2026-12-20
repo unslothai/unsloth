@@ -15,9 +15,7 @@ const STORE = new URL(
   "../src/features/chat/stores/chat-runtime-store.ts",
   import.meta.url,
 ).href;
-type Runtime = typeof import(
-  "../src/features/chat/stores/chat-runtime-store.ts",
-);
+type Runtime = typeof import("../src/features/chat/stores/chat-runtime-store.ts");
 
 test("a read sent before a saved pick cannot revert it; a remote read still can", async () => {
   const { settingsHttp } = await import(
