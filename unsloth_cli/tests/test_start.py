@@ -7212,16 +7212,19 @@ def test_connect_explicit_api_key_skips_mint(fake_studio):
     assert not any(c[1].endswith("/api/auth/api-keys") for c in fake_studio)
 
 
-def test_openclaw_subagent_overlays_parent_without_switching_it(fake_studio, tmp_path, monkeypatch):
+@pytest.mark.parametrize("args", [[], ["gateway", "run"]])
+def test_openclaw_subagent_overlays_parent_without_switching_it(
+    fake_studio, tmp_path, monkeypatch, args
+):
     parent = tmp_path / "cloud.json"
     original = '{"agents":{"defaults":{"model":{"primary":"cloud/main"}}}}'
     parent.write_text(original)
     monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(parent))
     monkeypatch.setenv("OPENAI_API_KEY", "parent-only")
     monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/openclaw")
-    captured = _capture_launch(monkeypatch, ["openclaw", "--as-subagent", "--persist"])
+    captured = _capture_launch(monkeypatch, ["openclaw", "--as-subagent", "--persist", *args])
     env = captured["env"]
-    assert captured["command"][-2:] == ["tui", "--local"]
+    assert captured["command"][-2:] == (args or ["tui", "--local"])
     assert env["OPENAI_API_KEY"] == "parent-only" and parent.read_text() == original
     overlay = json.loads(Path(env["OPENCLAW_CONFIG_PATH"]).read_text())
     assert overlay["$include"] == str(parent)

@@ -9936,9 +9936,13 @@ def openclaw(
     if as_subagent:
         if yolo:
             _fail("OpenClaw subagents follow the parent's permissions. Omit --yolo.")
-        if ctx.args and (ctx.args[0] not in ("agent", "tui") or "--local" not in ctx.args):
+        if (
+            ctx.args
+            and ctx.args[:2] != ["gateway", "run"]
+            and (ctx.args[0] not in ("agent", "tui") or "--local" not in ctx.args)
+        ):
             _fail(
-                "Use OpenClaw --as-subagent with tui --local or agent --local. A running Gateway uses its own config."
+                "Use OpenClaw --as-subagent with tui --local, agent --local or gateway run. A running Gateway uses its own config."
             )
         parent = _openclaw_app_target().path
         if not parent.is_file():
