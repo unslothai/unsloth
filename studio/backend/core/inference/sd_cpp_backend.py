@@ -557,7 +557,7 @@ def _server_binary_runnable(binary: str) -> bool:
             binary_scan.env_key(runtime_env(binary)),
             (bindir.st_ino, bindir.st_mtime_ns, getattr(bindir, "st_ctime_ns", 0)),
         )
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - no cache key: probe live, as before
         return _probe_server_binary_runnable(binary)[0]
     return binary_scan.probe(
         binary,
