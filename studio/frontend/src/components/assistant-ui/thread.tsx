@@ -3366,7 +3366,10 @@ const Composer: FC<{
     threadHasResearchMessage(thread.messages, liveResearchRunId),
   );
   const researchUsed = researchThreadClaimed || hasResearchMessage;
-  const effectiveDeepResearchEnabled = deepResearchEnabled && !researchUsed;
+  // A side chat is never saved, and a research run needs a saved thread.
+  const inSideChat = useInDetachedChat();
+  const researchOff = researchUsed || inSideChat;
+  const effectiveDeepResearchEnabled = deepResearchEnabled && !researchOff;
   const [researchWebsiteAccessOpen, setResearchWebsiteAccessOpen] =
     useState(false);
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
@@ -4470,7 +4473,8 @@ const Composer: FC<{
     hasAttachments && !attachmentsAreQueueableText && composerAcceptsQueueing;
 
   // A side chat drafts like a temporary chat: nothing stored, nothing shared with the main composer.
-  const incognito = useChatRuntimeStore((s) => s.incognito) || useInDetachedChat();
+  const detached = useInDetachedChat();
+  const incognito = useChatRuntimeStore((s) => s.incognito) || detached;
   // A `?q=` chat keeps its own slot until saved, so the link never overwrites another unsent draft.
   const newChatNonce = useContext(NewChatNonceContext);
   const draftQueryId =
@@ -4549,7 +4553,8 @@ const Composer: FC<{
       writePasteDraft(previousPasteKey, []);
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
-      composer.setText(temporaryQueryDraft(draftKey));
+      // A side chat's composer outlives its view, so remounting the view keeps the text it holds.
+      if (!detached) composer.setText(temporaryQueryDraft(draftKey));
       return;
     }
     remoteDraftRef.current = null;
@@ -4579,6 +4584,7 @@ const Composer: FC<{
     draftThreadId,
     threadListItemId,
     incognito,
+    detached,
     aui,
   ]);
   // Compare's composer, so whichever is on screen shows the latest draft.
@@ -6518,11 +6524,11 @@ const Composer: FC<{
       <ComposerToolsMenu
         inputRef={inputRef}
         side={effectiveMenuSide}
-        researchAvailable={!researchUsed}
+        researchAvailable={!researchOff}
         audioUploadBusy={audioUpload.busy}
       />
     ),
-    [effectiveMenuSide, researchUsed, audioUpload.busy],
+    [effectiveMenuSide, researchOff, audioUpload.busy],
   );
   const pills = useMemo(
     () => (

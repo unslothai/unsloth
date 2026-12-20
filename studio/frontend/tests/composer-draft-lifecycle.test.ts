@@ -9,7 +9,7 @@ import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 
 const source = readSrc("components/assistant-ui/thread.tsx");
 const start = source.lastIndexOf(
-  "  const incognito =",
+  "  const detached = useInDetachedChat();",
   source.indexOf("  const draftThreadId ="),
 );
 const end = source.indexOf("  // react-textarea-autosize re-measures", start);
@@ -45,6 +45,7 @@ type Props = {
   remoteId: string | undefined;
   nonce: string | undefined;
   incognito: boolean;
+  sideChat?: boolean;
   share: boolean;
   text: string;
   attachments: Attachment[];
@@ -569,4 +570,13 @@ test("with sharing on, sending a query chat leaves the unrelated shared draft al
   assert.equal(h.props.text, "unsent shared work");
   assert.equal(h.drafts.readComposerDraft("chat-draft:latest"), "unsent shared work");
   assert.deepEqual(h.drafts.latestPasteDraft(), ["shared paste"]);
+});
+
+test("a side chat's view remounting over its live composer keeps the unsent text", async (t) => {
+  const h = await harness({ sideChat: true, text: "half typed" });
+  t.after(h.close);
+  assert.equal(h.props.text, "half typed");
+  h.flush();
+  assert.equal(h.session.size, 0);
+  assert.equal(h.temporary.size, 0);
 });
