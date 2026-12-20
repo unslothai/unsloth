@@ -220,6 +220,20 @@ PROFILES = {
     "r14": {"prebuilt": True, "release_tag": "b13171-mix-8dc11a8"},
     # A later b13171 fork prebuilt (r14.1) carrying unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
     "r141": {"prebuilt": True, "release_tag": "b13171-mix-38eddb3"},
+    # r14.2: on one 16 GB card Auto drops the NemoChonk drafter and must match "r142_off".
+    "r142": {"prebuilt": True, "release_tag": "b13171-mix-036ab38", "nemochonk_rollback_lib": True},
+    "r142_off": {
+        "prebuilt": True,
+        "release_tag": "b13171-mix-036ab38",
+        "nemochonk_rollback_lib": True,
+        "spec": "off",
+    },
+    "r142_keep": {
+        "prebuilt": True,
+        "release_tag": "b13171-mix-036ab38",
+        "nemochonk_rollback_lib": True,
+        "env": {"UNSLOTH_SPILL_MTP_CACHE_ALL": "0"},
+    },
     # UNSLOTH_MMPROJ_DRAFTER_FLOOR: the projector priced at the Auto drafter's context floor (Muse Glimmer
     # default: the Q8_0 projector on the GPU); "0" is the stock plan, no Q8_0 file or a user --mmproj too.
     "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
@@ -417,6 +431,8 @@ def cells(full = None):
     for vram in (12, 16, 24):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r14")
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, "r141")
+        for profile in ("r142", "r142_off", "r142_keep"):
+            add("cuda-linux", "nemochonk_95b_a7b_q4kxl", vram, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for vram in (24, 32):
             for profile in ("mmfloor", "mmfloor_q8", "mmfloor_off", "mmfloor_noq8", "mmfloor_user"):

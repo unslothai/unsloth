@@ -38786,7 +38786,8 @@ class LlamaCppBackend:
                             if not ((_named & _NGRAM_SPEC_TYPES) or _default):
                                 return 0
                             return _wide_rows_n_max(_named, _default)
-                        if _spec_canon in ("off", "eagle3"):
+                        # A drafter dropped for the expert cache launches with no speculation.
+                        if _spec_canon in ("off", "eagle3") or _gemma_mtp_dropped_for_cache:
                             return 0
                         # Studio's own ngram flags precede the extras, so a depth in the extras wins (last-wins).
                         if _spec_canon == "ngram-simple":
@@ -42965,6 +42966,12 @@ class LlamaCppBackend:
                                 _gm_link,
                                 _SPILL_MTP_CACHE_ALL_ENV,
                             )
+                            # The Auto context was sized beside the drafter's reserve: resize it as spec off does.
+                            if not explicit_ctx and _spilled_moe_ctx_at is not None:
+                                _gm_ctx = _spilled_moe_ctx_at()
+                                if _gm_ctx > effective_ctx:
+                                    effective_ctx = _gm_ctx
+                                    max_available_ctx = max(max_available_ctx or 0, effective_ctx)
                         elif _gm_blocks:
                             _gemma_mtp_dropped_for_cache = True
                             _mtp_reserves_gpu = False

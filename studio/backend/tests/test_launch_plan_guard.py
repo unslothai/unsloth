@@ -283,6 +283,22 @@ def test_launch_sanity(plan):
     _report(bad, "with a contradictory or out-of-range launch")
 
 
+def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
+    """Auto dropping the NemoChonk drafter for the expert cache (one 16 GB card) launches the spec-off plan."""
+    res = plan["results"]
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v{:02d}|g4|r64|{}"
+    auto, off = res[cell.format(16, "r142")], res[cell.format(16, "r142_off")]
+    assert H.normalize(auto["argv"], plan["models_dir"]) == H.normalize(
+        off["argv"], plan["models_dir"]
+    )
+    assert auto.get("env_added") == off.get("env_added")
+    assert not _spec_types(auto["argv"]) and auto.get("spec_mtp_dropped_for_cache")
+    assert auto.get("requested_spec_mode") == "auto"
+    for vram, profile in ((16, "r142_keep"), (12, "r142"), (24, "r142")):
+        kept = _spec_types(res[cell.format(vram, profile)]["argv"])
+        assert any("mtp" in t for t in kept), (vram, profile, kept)
+
+
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
