@@ -12628,10 +12628,7 @@ def _qwen4_cpu_mmid_local_env(
 # decode +14.1% / +13.0%, chat +13.6% / +15.0%, same greedy text and draft acceptance.
 _GEMMA_Q8_SPLIT_D_ENV = "UNSLOTH_GEMMA_Q8_SPLIT_D"
 _CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_RESERVE")
-# unslothai/llama.cpp#708 opens the Gemma Q8_0 D=512 MMA decode-attention window; same plans as the split-D pair,
-# decided on its own. Gemma-4 26B-A4B UD-Q4_K_XL + MTP2, Q8_0 K/V, Studio's L4 argv with split-D on, r14.2
-# prebuilt b13171-mix-036ab38, Colab L4: decode d8k +2.9%, d16k +7.9%; d0 / chat / copy / d64k within 0.4%
-# (split-D owns >= 16K cells); A/A <= 0.26%; same greedy text 24/24.
+# unslothai/llama.cpp#708: Gemma Q8_0 D=512 MMA decode window; same plans as split-D, switched on its own.
 _GEMMA_FA_Q8_INLINE_ENV = "UNSLOTH_GEMMA_FA_Q8_INLINE"
 _CUDA_FA_Q8_INLINE_ENV = "GGML_CUDA_FA_Q8_INLINE"
 # #658 copies the down bank of missed experts on a side stream while gate/up run (Qwen4 bank shapes, one
