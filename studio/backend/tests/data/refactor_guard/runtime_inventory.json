@@ -260,6 +260,7 @@
       "_skip_mistral_call_id",
       "_slot_gemma_values",
       "_stream_args_until",
+      "_stream_call_filter",
       "_stream_function_pos",
       "_stream_plain_args_until",
       "_strictly_inside",

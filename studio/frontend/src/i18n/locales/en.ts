@@ -916,6 +916,19 @@ export const en = {
     availableBeforeCompaction: "Free before compaction",
     deferredMcp: "Deferred MCP tools",
     connectors: "MCP connections",
+    autoCompact: {
+      title: "Auto-compact at",
+      auto: "Auto",
+      inherited: "Default · {value}",
+      help: "Lower keeps chats lighter. Older messages compact sooner.",
+      untilCompact: "{tokens} until auto-compact",
+      compactsNext: "Compacts on the next message",
+      compact: "Compact",
+      wouldCompactNow: "Would compact now",
+      appliesTo: "Applies to",
+      thisChat: "This chat only",
+      useForNewChats: "Every time for this model",
+    },
     memoryTitle: "Memory in this chat",
     memoryLabel: "Use memory",
     memoryThreadDisabled: "Memory is off.",
@@ -2601,6 +2614,9 @@ export const en = {
         performanceEstimate:
           "Expect minutes per denoising step: a 5-frame 832x480 clip from Wan2.1 1.3B at 3 steps took about 4 minutes on 16 CPU threads, and a full-length clip at default settings can take hours.",
         confirmAction: "Enable anyway",
+        claudeAgent: "Claude Agent (experimental)",
+        claudeAgentForcedOnByEnv: "Turned on by UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "Turned off by UNSLOTH_CLAUDE_AGENT.",
         loadError: "Failed to load Developer mode settings.",
         saveError: "Failed to save Developer mode settings.",
       },
@@ -3764,6 +3780,14 @@ export const en = {
         description:
           "Arguments after the Unsloth flags are forwarded to the agent itself, so native commands like resume still work:",
       },
+      claudeDesktop: {
+        description:
+          "Use your loaded model in the Claude Desktop app. Connecting restarts Claude.",
+        disconnect: "Disconnect",
+        quitBody:
+          "It has to quit to switch. Anything you haven't sent will be lost.",
+        quitTitle: "Claude Desktop is open",
+      },
       dryRun: {
         title: "Preview without launching",
         description:
@@ -3932,6 +3956,9 @@ export const en = {
         "Older turns move to a searchable archive when a chat fills its context.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "Auto-compact at",
+      autoCompactAtDescription:
+        "For models and chats without their own. Lower keeps chats lighter.",
       keepRunningWhenTabClosed: "Keep running after the tab closes",
       keepRunningWhenTabClosedDescription:
         "Replies, web search, and Deep Research keep going on the server after the tab closes. Turn off to stop them instead.",
@@ -7526,8 +7553,48 @@ export const en = {
   },
   // The live prompt and reply figures (Settings > Chat > Display > Generation details), the reply's
   // timing tooltip and the Run settings "Weight placement" row. Keep GPU, CPU, RAM and VRAM.
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "Experimental",
+    intro: "Use Claude Code with an API key or cloud provider.",
+    turnOn: "Turn on",
+    turningOn: "Turning on...",
+    forcedOff: "Turned off by UNSLOTH_CLAUDE_AGENT.",
+    checking: "Checking Claude Code...",
+    ready: "Ready",
+    notReady: "Claude Code isn't ready",
+    stepInstall: "Install Claude Code",
+    stepInstallHelp: "Run in a terminal.",
+    stepInstallNpm: "Or with Node.js:",
+    stepInstallOther: "Other ways to install",
+    stepSignIn: "Configure the provider",
+    stepSignInHelp: "Set credentials before starting Studio.",
+    stepCheck: "Check again",
+    stepCheckHelp: "Rechecks when you come back.",
+    sdkMissing: "The Claude Agent SDK is missing.",
+    sdkManual: "Or install it by hand:",
+    install: "Install",
+    installing: "Installing...",
+    checkFailed: "Could not check Claude Code.",
+    checkAgain: "Check again",
+    models: "Models",
+    modelsSelected: "{count} selected",
+    moreModels: "More models",
+    advanced: "Advanced",
+    extraModels: "Add another model ID",
+    extraModelsHelp: "One per line.",
+    maxTokens: "Max Tokens limit",
+    maxTokensHelp: "Leave blank for each model's limit.",
+    connect: "Connect",
+    save: "Save connection",
+    cancel: "Cancel",
+    pickModel: "Choose at least one model.",
+    copy: "Copy",
+    copied: "Copied",
+  },
   generationStats: {
     working: "Working...",
+    startingClaude: "Starting Claude...",
     processingPrompt: "Processing prompt {percent}%",
     compactingContext: "Compacting context...",
     // {eta}: a short duration such as "12s" or "2m 10s".

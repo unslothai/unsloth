@@ -3769,12 +3769,12 @@ class ChatCompletionRequest(BaseModel):
         ge = 1,
         le = 2_000_000,
         description = (
-            "[x-unsloth] External provider context compaction trigger, in tokens. "
-            "Ignored unless context_overflow "
+            "[x-unsloth] External provider context compaction trigger: the prompt size, "
+            "in tokens, past which the chat compacts. Ignored unless context_overflow "
             "is truncate_oldest, in which case Unsloth asks the same model to "
             "summarise the oldest turns, keeps the recent ones verbatim and "
             "reuses the summary on later turns of a saved thread, so the prompt "
-            "and the reply fit within it before forwarding. If the summary call "
+            "fits under it before forwarding; the reply takes the rest of the window. If the summary call "
             "fails the oldest turns are evicted instead, archived for recall on a saved thread."
         ),
     )
@@ -3790,9 +3790,12 @@ class ChatCompletionRequest(BaseModel):
         ge = 10,
         le = 100,
         description = (
-            "[x-unsloth] The connection's \"Auto-compact at\" share of the model's window, in "
-            "percent. Where Unsloth reads the window from a self-hosted server (no "
-            "compaction_threshold, or Ollama's loaded num_ctx), it replaces the 75% default."
+            '[x-unsloth] "Auto-compact at": the share of the model\'s window, in percent, '
+            "the prompt may fill before the chat compacts (at most 90% is used, so the reply "
+            "keeps room). Where Unsloth reads the window from a self-hosted server (no "
+            "compaction_threshold, or Ollama's loaded num_ctx), it replaces the 75% default. "
+            "Local GGUF engines honour it too with context_overflow=truncate_oldest; unset "
+            "keeps the loaded context minus the reply reserve."
         ),
     )
     compaction_mode: Optional[Literal["summary", "rolling", "checkpoint"]] = Field(
@@ -4045,6 +4048,7 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = None
     context_policy: Optional[Literal["checkpoint", "rolling"]] = None
     compaction_headroom_ratio: Optional[float] = Field(None, ge = 0.0, le = 0.9)
+    compaction_percent: Optional[int] = Field(None, ge = 10, le = 100)
     tools: Optional[list[dict]] = Field(
         None,
         description = "Optional OpenAI tool definitions included in the prompt",

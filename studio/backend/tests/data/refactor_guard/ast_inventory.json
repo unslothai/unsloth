@@ -1865,6 +1865,10 @@
             "decorators": [],
             "signature": "self, text: str, start: int"
           },
+          "_unchanged_from_floor": {
+            "decorators": [],
+            "signature": "self, text: str, local"
+          },
           "unchanged": {
             "decorators": [],
             "signature": "self, text: str"

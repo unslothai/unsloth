@@ -67,6 +67,8 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
+    # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
+    "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
     "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
     "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
@@ -266,6 +268,33 @@ PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
 }
+PROFILES["gfx1151_vk"] = {
+    "igpu": True,
+    "card": "AMD Radeon(TM) 8060S Graphics",
+    "total_mib": 102912,
+    "free_mib": 101656,
+    "ram_mib": 127897,
+    "avail_mib": 120000,
+    "multi_seq_dense_lib": True,
+}
+PROFILES["gfx1151_vk_off"] = {
+    **PROFILES["gfx1151_vk"],
+    "env": {"UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES": "off"},
+}
+# Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on a Windows chat-only HIP install (no ROCm torch, #22093):
+# --list-devices as the AMD CI runner prints it, so Auto plans blind (65536, not the 1M native window).
+# "hc_lib": a build that reads GGML_HIP_HC_PROMPT_FUSE (#24667); "rocm_torch" stubs a ROCm torch's arch.
+PROFILES["gfx1151_hip"] = {
+    "card": "AMD Radeon(TM) 8060S Graphics",
+    "total_mib": 100575,
+    "free_mib": 100418,
+    "ram_mib": 130000,
+    "avail_mib": 115836,
+    "hc_lib": True,
+}
+PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
+PROFILES["r9700_hip"] = {"hc_lib": True}
+PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -457,6 +486,14 @@ def cells(full = None):
             for vram in (12, 16, 24):
                 for avail in range(13, 31):
                     add(group, model, vram, 4, avail + 5, avail = avail)
+    # #24637: Qwen4-35B-A3B on a 16 GB ROCm card in a 48 GB host, around the pinned expert cache's RAM need.
+    for group, avails in (
+        ("rocm-linux", (33, 34, 36, 38, 40)),
+        ("rocm-win", (33, 34, 36, 37, 38, 40)),
+    ):
+        for avail in avails:
+            add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 48, avail = avail)
+    add("rocm-win", "qwen4_35b_a3b_q4kxl", 16, 4, 64, "rocm_win_reserve_off")
     # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
@@ -476,6 +513,17 @@ def cells(full = None):
     add("cuda-win", "nemochonk_95b_a7b_q4kxl", 110, 4, 64, "spark_win_mmap_off")
     for model in ("nemochonk_95b_a7b_q4kxl", "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"):
         add("cuda-linux", model, 110, 4, 128, "gb10_linux")
+    for group in ("vulkan-linux", "vulkan-win"):
+        for profile in ("gfx1151_vk", "gfx1151_vk_off"):
+            add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, profile)
+        for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl", "muse_glimmer_q4kxl"):
+            add(group, model, 100, 4, 64, "gfx1151_vk")
+    for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
+        for profile in ("gfx1151_hip", "gfx1151_hip_off"):
+            add("rocm-win", model, 100, 4, 128, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for profile in ("r9700_hip", "r9700_hip_torch"):
+            add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -1108,6 +1156,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     caught = {}
     base_env = dict(os.environ)
+    # LAUNCH_PLAN_TEXTONLY_RETRY=1: the first launch fails as an unknown projector, so load_model takes the
+    # text-only retry (_start_llama_process), whose argv and env are caught as retry_*.
+    retry_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
+    in_start = []
 
     class _PlanOnly(sp.Popen):
         def __init__(self, args, *pa, **kw):
@@ -1117,15 +1169,53 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 and str(args[0]).endswith("llama-server")
                 and ("-m" in args or "--model" in args)
             ):
-                caught["argv"] = [str(x) for x in args]
                 env = kw.get("env") or {}
-                caught["env_added"] = {k: v for k, v in env.items() if base_env.get(k) != v}
-                caught["env_removed"] = sorted(k for k in base_env if k not in env)
+                pre = "retry_" if retry_mode and "argv" in caught else ""
+                caught[pre + "argv"] = [str(x) for x in args]
+                caught[pre + "env_added"] = {k: v for k, v in env.items() if base_env.get(k) != v}
+                caught[pre + "env_removed"] = sorted(k for k in base_env if k not in env)
+                if pre:
+                    caught["retry_via_start"] = bool(in_start)
+                elif retry_mode and "--mmproj" in args:
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    super().__init__(
+                        [
+                            sys.executable,
+                            "-c",
+                            "print('clip: unknown projector type'); raise SystemExit(1)",
+                        ],
+                        *pa,
+                        **kw,
+                    )
+                    return
                 raise SystemExit(0)
             super().__init__(args, *pa, **kw)
 
     sp.Popen = _PlanOnly
     L.subprocess.Popen = _PlanOnly
+    if retry_mode:
+        _start = B._start_llama_process
+
+        def _start_flagged(self, *pa, **kw):
+            in_start.append(1)
+            try:
+                return _start(self, *pa, **kw)
+            finally:
+                in_start.pop()
+
+        def _first_launch_fails(self, *x, **k):
+            if "retry_argv" in caught:
+                return True
+            p = getattr(self, "_process", None)
+            if p is not None:
+                p.wait(10)
+            t = getattr(self, "_stdout_thread", None)
+            if t is not None:
+                t.join(5)
+            return False
+
+        B._start_llama_process = _start_flagged
+        B._wait_for_health = _first_launch_fails
 
     manifest = load_manifest()
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
@@ -1222,6 +1312,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._fitter_has_marker = lambda b, m: m == (
             b"draft shares compute buffers with target",
         ) or _ha_marker(b, m)
+    if prof.get("hc_lib"):
+        _hc_reads = L._lib_reads_env
+        L._lib_reads_env = (
+            lambda d, g, name, *a, **k: name == "GGML_HIP_HC_PROMPT_FUSE"
+            or _hc_reads(d, g, name, *a, **k)
+        )
+    if prof.get("rocm_torch"):
+        B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
@@ -1298,6 +1396,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
         env_removed = caught.get("env_removed"),
+        retry_argv = caught.get("retry_argv"),
+        retry_env_added = caught.get("retry_env_added"),
+        retry_via_start = caught.get("retry_via_start"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
         requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
