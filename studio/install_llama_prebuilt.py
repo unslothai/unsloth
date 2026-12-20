@@ -129,9 +129,7 @@ WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 # Vulkan beats HIP on these APUs; an allowlist because CDNA ships no Vulkan ICD.
 # gfx1152 / gfx1153 (Krackan Point): no ROCm bundle; a gfx1150 one under HSA_OVERRIDE gave wrong output.
 VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
-# Linux Strix Halo: the r14.2 HIP bundle now beats Vulkan (Qwen4-35B-A3B UD-Q4_K_XL, Studio Auto argv,
-# 3 rounds: pp8k +24%, decode +4-9%), so Linux keeps ROCm there when /dev/kfd is usable. Windows is
-# unchanged. UNSLOTH_LINUX_APU_ROCM=0 restores Vulkan. gfx1150 / gfx1152 / gfx1153 are unmeasured.
+# Linux only: the r14.2 HIP bundle beats Vulkan on Strix Halo (pp8k +24%); gfx1150 / 1152 / 1153 unmeasured.
 LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS = frozenset({"gfx1151"})
 
 # Linux discrete RDNA 4: Vulkan (RADV) decodes faster than ROCm on a 32 GB R9700. The VRAM floor
@@ -10732,7 +10730,7 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
     """True when every AMD GPU here is an integrated part Vulkan serves better.
 
     A preference, not a fallback: unlike _should_auto_vulkan_for_amd_windows these archs
-    have a working HIP prebuilt, just slower. Both platforms, the Linux fault being worse.
+    have a working HIP prebuilt, just slower. Linux gfx1151 keeps it (_linux_apu_keeps_rocm).
     Every guard that fallback applies is applied here for the same reasons, over every
     PHYSICAL gfx so a masked-off discrete card is not moved.
     """
