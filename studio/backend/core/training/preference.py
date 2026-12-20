@@ -167,6 +167,28 @@ def _tool_call_form(render):
     return None
 
 
+def _without_tool_calls(turns: list[dict]) -> list[dict]:
+    return [{k: v for k, v in turn.items() if k != "tool_calls"} for turn in turns]
+
+
+def _differ_only_in_tool_calls(dataset) -> bool:
+    """Whether a chosen and rejected reply are the same once their tool calls are dropped."""
+    previous: dict = {}
+    for row in dataset:
+        if "chosen" in row:
+            pair = row["chosen"], row["rejected"]
+        elif (row["prompt"], row["label"]) == (previous.get("prompt"), not previous.get("label")):
+            # KTO splits a pair into two rows next to each other.
+            pair = previous["completion"], row["completion"]
+        else:
+            pair = None
+        if pair and pair[0] != pair[1]:
+            if _without_tool_calls(pair[0]) == _without_tool_calls(pair[1]):
+                return True
+        previous = row
+    return False
+
+
 @contextmanager
 def tool_call_rendering(tokenizer, dataset):
     """While TRL renders the pairs, give the chat template tool calls in the form it takes and
@@ -179,6 +201,11 @@ def tool_call_rendering(tokenizer, dataset):
     own = vars(tokenizer).get("apply_chat_template")
     render = tokenizer.apply_chat_template
     form = _tool_call_form(render)
+    if form is None and _differ_only_in_tool_calls(dataset):
+        raise PreferenceConfigError(
+            "A chosen and rejected response differ only in their tool calls, which this model's "
+            "chat template does not render."
+        )
 
     def apply_chat_template(conversation, *args, **kwargs):
         turns = _drop_none_values(conversation)
@@ -188,8 +215,7 @@ def tool_call_rendering(tokenizer, dataset):
             raise PreferenceConfigError(
                 "A response is only a tool call, which this model's chat template does not render."
             )
-        turns = [{k: v for k, v in turn.items() if k != "tool_calls"} for turn in turns]
-        return render(turns, *args, **kwargs)
+        return render(_without_tool_calls(turns), *args, **kwargs)
 
     tokenizer.apply_chat_template = apply_chat_template
     try:

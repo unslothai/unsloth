@@ -420,6 +420,35 @@ def test_tool_calls_reach_the_chat_template_in_the_form_it_takes(show, limit, ex
     assert vars(tokenizer) == {}
 
 
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_pairs_that_differ_only_in_calls_the_template_drops_are_refused(method):
+    pref = _pref()
+    tokenizer = SimpleNamespace(
+        apply_chat_template = lambda turns, **kwargs: "|".join(turn["content"] for turn in turns)
+    )
+    own = tokenizer.apply_chat_template
+
+    def build(rejected_text):
+        rows = [
+            {
+                "prompt": [{"role": "user", "content": "find it"}],
+                "chosen": [_reply("Checking.", 1)],
+                "rejected": [_reply(rejected_text, 2)],
+            }
+        ]
+        return pref.build_preference_dataset(_dataset(rows), method)[0]
+
+    def _reply(text, x):
+        return {"role": "assistant", "content": text, "tool_calls": [_call("lookup", {"x": x})]}
+
+    with pytest.raises(pref.PreferenceConfigError, match = "differ only in their tool calls"):
+        with pref.tool_call_rendering(tokenizer, build("Checking.")):
+            pass
+    with pref.tool_call_rendering(tokenizer, build("No.")):
+        pass
+    assert tokenizer.apply_chat_template is own
+
+
 def test_sharegpt_turns_are_normalised():
     pref = _pref()
     ds = _dataset(
