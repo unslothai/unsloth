@@ -12937,6 +12937,11 @@ def _cuda_pin_env(
 # 1536-row and a 512-row pass; a 3072 batch runs two 1536-row passes (and lets a layer-major build group them).
 # Greedy text moves like any other ubatch width (teacher-forced KL in #23418). UNSLOTH_QWEN4_PROMPT_GROUPS=0 keeps 2048.
 _QWEN4_PROMPT_GROUPS_ENV = "UNSLOTH_QWEN4_PROMPT_GROUPS"
+# Other pinned Auto expert-cache launches at -ub 1536 keep n_batch 2048, and 2048 % 1536 != 0 leaves layer-major prompt
+# groups off (common_fit_apply_lm_batch); 3072 turns them on (#24656). Default on only for the measured Qwen4
+# UD-Q4_K_XL MTP / DFlash Linux plans; UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 widens it, =0 keeps 2048.
+_MOE_PROMPT_GROUP_DRAFTS = frozenset({"draft-mtp", "draft-dflash"})
+_MOE_PROMPT_GROUP_BATCH_ENV = "UNSLOTH_MOE_PROMPT_GROUP_BATCH"
 _QWEN4_PROMPT_GROUP_UBATCH = 1536
 _QWEN4_PROMPT_GROUP_BATCH = 3072
 _QWEN4_PROMPT_GROUP_MAX_CTX = 32768
@@ -13040,10 +13045,13 @@ def _qwen4_prompt_group_batch(
     qwen4_iq3: bool,
     gpu_backend: str,
     single_gpu: bool,
+    qwen4_q4: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
-    """``--batch-size 3072`` for the single-slot Linux CUDA Qwen4 UD-IQ3_XXS MTP plan at -ub 1536 with F16 KV, the
-    pinned Auto expert cache and at most 32K context, or []; any named batch or ubatch wins."""
+    """``--batch-size 3072`` for a single-GPU CUDA launch at -ub 1536 with flash attention, the pinned Auto expert
+    cache and at least 3072 context, or []. By default only Qwen4 UD-Q4_K_XL MTP / DFlash plans on Linux (the
+    UD-IQ3_XXS MTP plan keeps its own rule below); any model, plan and OS with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1, and
+    =0 turns it off. Any named batch or ubatch wins."""
     try:
         ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
@@ -13052,22 +13060,34 @@ def _qwen4_prompt_group_batch(
     except ValueError:
         return []
     if (
-        not qwen4_iq3
-        or gpu_backend != "cuda"
+        gpu_backend != "cuda"
         or not single_gpu
-        or not sys.platform.startswith("linux")
-        or _moe_switch(_QWEN4_PROMPT_GROUPS_ENV, switch_env) == "off"
         or ubatch != str(_QWEN4_PROMPT_GROUP_UBATCH)
         or _extra_args_set_any_flag(cmd, _BATCH_FLAGS)
         or any(env.get(name) for name in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
-        or not 0 < ctx <= _QWEN4_PROMPT_GROUP_MAX_CTX
         or str(flash_attn or "").lower() != "on"
+        or not _argv_moe_cache_auto(cmd)
+        or not _argv_loads_pinned(cmd, env)
+    ):
+        return []
+    group_switch = _moe_switch(_MOE_PROMPT_GROUP_BATCH_ENV, switch_env)
+    widened = group_switch == "on" or (
+        group_switch == "auto"
+        and qwen4_q4
+        and spec_type in _MOE_PROMPT_GROUP_DRAFTS
+        and sys.platform.startswith("linux")
+    )
+    if widened and ctx >= _QWEN4_PROMPT_GROUP_BATCH:
+        return ["--batch-size", str(_QWEN4_PROMPT_GROUP_BATCH)]
+    if (
+        not qwen4_iq3
+        or not sys.platform.startswith("linux")
+        or _moe_switch(_QWEN4_PROMPT_GROUPS_ENV, switch_env) == "off"
+        or not 0 < ctx <= _QWEN4_PROMPT_GROUP_MAX_CTX
         or spec_type != "draft-mtp"
         or _extra_args_set_any_flag(cmd, ("-md", "--model-draft"))
         or _extra_args_n_parallel(cmd, env) != 1
         or _effective_main_cache_types(cmd, env) != ("f16", "f16")
-        or not _argv_moe_cache_auto(cmd)
-        or not _argv_loads_pinned(cmd, env)
         # A projector offloaded to the GPU shares the room the larger batch's buffers take.
         or ("--mmproj" in cmd and "--no-mmproj-offload" not in cmd)
     ):
@@ -50154,6 +50174,8 @@ class LlamaCppBackend:
                                 and "ud-iq3_xxs" in os.path.basename(model_path or "").lower(),
                                 gpu_backend = self._mtp_draft_gpu_backend(binary),
                                 single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
+                                qwen4_q4 = self._is_qwen4_model(model_path)
+                                and "ud-q4_k_xl" in os.path.basename(model_path or "").lower(),
                             )
                             if not label
                             and not _spawn_attempt
@@ -50168,11 +50190,14 @@ class LlamaCppBackend:
                             _prompt_group_pair = _prompt_group_now
                             run_cmd = [*run_cmd, *_prompt_group_now]
                             logger.info(
-                                "Qwen4 IQ3 prompt: --batch-size %s, two %s-row passes per batch "
-                                "(set %s=0 to keep the default batch).",
+                                "MoE cache prompt: --batch-size %s, two %s-row passes per batch "
+                                "for layer-major grouping (set %s=0 to keep the default batch).",
                                 _QWEN4_PROMPT_GROUP_BATCH,
                                 _QWEN4_PROMPT_GROUP_UBATCH,
-                                _QWEN4_PROMPT_GROUPS_ENV,
+                                _QWEN4_PROMPT_GROUPS_ENV
+                                if "ud-iq3_xxs" in os.path.basename(model_path or "").lower()
+                                and _moe_switch(_MOE_PROMPT_GROUP_BATCH_ENV) != "on"
+                                else _MOE_PROMPT_GROUP_BATCH_ENV,
                             )
                         if _kv_resident_pair:
                             run_cmd = _without_subsequence(run_cmd, _kv_resident_pair)
