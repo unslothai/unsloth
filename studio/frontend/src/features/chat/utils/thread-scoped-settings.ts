@@ -221,6 +221,10 @@ export function withRunThreadScopedSettings<T extends { params: object }>(
     else next[key] = source[key];
   }
   for (const key of PERMISSION_MIRROR_KEYS) next[key] = source[key];
+  // Kept outside the snapshot keys, so the run carries the sending chat's own Auto-compact explicitly.
+  for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId"]) {
+    if (key in source) next[key] = source[key];
+  }
   return next as T;
 }
 

@@ -6354,21 +6354,25 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (threadId === null && owner === current.activeThreadId) {
         // keep
       } else {
-        // A draft's pick, or one its row has not accepted yet, is held for the thread it becomes.
-        const held =
-          threadId === null || saved !== null
-            ? null
-            : unsavedChatAutoCompact.has(threadId)
-              ? (unsavedChatAutoCompact.get(threadId) ?? null)
-              : owner === null && threadId === current.activeThreadId
-                ? current.chatAutoCompactPercent
-                : null;
+        // A pick its row has not accepted yet (or an explicit clear) wins over a stale read; a draft's carries over.
+        const pending = threadId !== null && unsavedChatAutoCompact.has(threadId);
+        const draft =
+          threadId !== null &&
+          !pending &&
+          saved === null &&
+          owner === null &&
+          threadId === current.activeThreadId
+            ? current.chatAutoCompactPercent
+            : null;
+        const value = pending
+          ? (unsavedChatAutoCompact.get(threadId) ?? null)
+          : (saved ?? draft);
         set({
-          chatAutoCompactPercent: saved ?? held,
+          chatAutoCompactPercent: value,
           chatAutoCompactThreadId: threadId,
         });
-        if (threadId !== null && held !== null) {
-          saveChatAutoCompactPercent(threadId, held);
+        if (threadId !== null && (pending || draft !== null)) {
+          saveChatAutoCompactPercent(threadId, value);
         }
       }
     }

@@ -44,3 +44,14 @@ test("precedence: chat, then model, then the default; 0 is unset", () => {
   assert.equal(localAutoCompactPercent({ ...state, chatAutoCompactPercent: 60 }, "t1"), 60);
   assert.equal(localAutoCompactPercent({ ...state, params: { checkpoint: "other" } }, "t1"), 90);
 });
+
+test("a run started in one chat keeps that chat's own percent after a switch", async () => {
+  const { withRunThreadScopedSettings } = await import(
+    "../src/features/chat/utils/thread-scoped-settings.ts"
+  );
+  const live = { params: {}, chatAutoCompactPercent: null, chatAutoCompactThreadId: "b" };
+  const own = { params: {}, chatAutoCompactPercent: 50, chatAutoCompactThreadId: "a" };
+  const run = withRunThreadScopedSettings(live, own);
+  assert.equal(run.chatAutoCompactPercent, 50);
+  assert.equal(run.chatAutoCompactThreadId, "a");
+});
