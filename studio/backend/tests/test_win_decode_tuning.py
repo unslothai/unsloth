@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows resident CUDA decode tuning: GGML_CUDA_KEEPALIVE for one discrete GPU (and its prompt pause on builds that read
-GGML_CUDA_KEEPALIVE_PROMPT_PAUSE), and the power throttling opt-out of the llama-server child
-(UNSLOTH_WIN_CUDA_KEEPALIVE / UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE / UNSLOTH_WIN_NO_POWER_THROTTLE)."""
 
 import ctypes
 import inspect
@@ -114,14 +111,12 @@ def test_keepalive_prompt_pause_library_names(tmp_path, lib):
 
 
 def test_keepalive_prompt_pause_needs_the_build_to_read_it(tmp_path):
-    # an older prebuilt: keep-alive (#610) without the pause, the env would be ignored, so it is not set at all
     assert pause({}, _cuda_lib(tmp_path / "old", "GGML_CUDA_KEEPALIVE")) is None
     # the name inside a longer string (a log line) is not the getenv literal
     assert (
         pause({}, _cuda_lib(tmp_path / "log", "(GGML_CUDA_KEEPALIVE_PROMPT_PAUSE=0 disables)"))
         is None
     )
-    # the marker must sit in the CUDA library, not another one
     wrong = _cuda_lib(tmp_path / "wrong", L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, lib = "llama.dll")
     assert pause({}, wrong) is None
     assert pause({}, None) is None
@@ -157,7 +152,6 @@ def test_keepalive_prompt_pause_wired_only_with_our_keepalive():
     put = src.index("env[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] = _win_ka_pause", call)
     assert guard < ours < call < put
     assert "lib_dir = _llama_lib_dir(binary) if binary else None" in src[call:put]
-    # set inside the `if _win_keepalive is not None:` block, never on its own
     lines = src[guard:put].splitlines()
     indent = len(lines[0]) - len(lines[0].lstrip())
     assert all(not ln.strip() or len(ln) - len(ln.lstrip()) > indent for ln in lines[1:])

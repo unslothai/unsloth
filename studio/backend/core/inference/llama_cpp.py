@@ -8328,11 +8328,8 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
-# The keep-alive's sleep block also sits on one SM while a prompt runs, and MMQ / FlashAttention grids sized to the SM
-# count then wait on that SM. A llama.cpp build with GGML_CUDA_KEEPALIVE_PROMPT_PAUSE (folded into #610) pauses the
-# keep-alive for graphs of 128+ tokens and keeps it for decode: +16-29% pp8k on a Windows RTX 5090, decode within ~1%.
-# Set only with our keep-alive and only when the CUDA library reads the variable, so older prebuilts see no change.
-# A user GGML_CUDA_KEEPALIVE_PROMPT_PAUSE wins; UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE=0 turns ours off.
+# A llama.cpp build with GGML_CUDA_KEEPALIVE_PROMPT_PAUSE (folded into #610) pauses the keep-alive for 128+ token graphs:
+# +16-29% pp8k on a Windows RTX 5090, decode within ~1%.
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE"
 _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "GGML_CUDA_KEEPALIVE_PROMPT_PAUSE"
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT = True
@@ -8369,8 +8366,6 @@ def _win_cuda_keepalive_value(
 def _win_cuda_keepalive_prompt_pause_value(
     env: Mapping[str, str], *, lib_dir: Optional[Path]
 ) -> Optional[str]:
-    """GGML_CUDA_KEEPALIVE_PROMPT_PAUSE value to give a llama-server that gets our keep-alive, or None to leave its env
-    as it is. Only a CUDA library that reads the variable gets it (see _lib_reads_env)."""
     if _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV in env:
         return None
     if not _env_switch(
@@ -48457,7 +48452,6 @@ class LlamaCppBackend:
                             _win_keepalive,
                             _WIN_CUDA_KEEPALIVE_ENV,
                         )
-                        # Only with our keep-alive: prompt graphs pause it (see _win_cuda_keepalive_prompt_pause_value).
                         _win_ka_pause = _win_cuda_keepalive_prompt_pause_value(
                             env, lib_dir = _llama_lib_dir(binary) if binary else None
                         )
