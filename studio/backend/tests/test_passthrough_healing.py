@@ -47,6 +47,75 @@ XML_BASH = '<tool_call>{"name":"Bash","arguments":{"cmd":"ls"}}</tool_call>'
 XML_UNDECLARED = '<tool_call>{"name":"Nuke","arguments":{}}</tool_call>'
 
 
+@pytest.mark.parametrize("bad", [{}, {"command": False}, {"command": {"nested": 1}}, []])
+def test_invalid_arguments_are_text_in_both_modes(bad):
+    text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": bad}) + "</tool_call>"
+    msg = {"content": text}
+    assert not heal_openai_message(msg, {"Bash"}, [BASH_COMMAND_TOOL])
+    healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+    events = [event for c in text for event in healer.feed(c)] + healer.finalize()
+    assert _events_text(events) == text
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_double_encoded_parallel_calls_every_split(wrapped):
+    args = {"command": "ls"}
+    call = {"name": "Bash", "arguments": json.dumps(json.dumps(args))}
+    if wrapped:
+        call = {"type": "function", "function": call}
+    text = ("<tool_call>" + json.dumps(call) + "</tool_call>") * 2
+    for i in range(len(text)):
+        healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+        events = healer.feed(text[:i]) + healer.feed(text[i:]) + healer.finalize()
+        assert [json.loads(c["function"]["arguments"]) for c in _events_calls(events)] == [args] * 2
+
+
+def test_stream_glued_calls_require_the_outer_close():
+    text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": {"command": "pwd"}}) * 2
+    healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+    assert not healer.feed(text)
+    calls = _events_calls(healer.feed("</tool_call>") + healer.finalize())
+    assert [c["id"] for c in calls] == ["call_0", "call_1"]
+
+
+def test_nudge_requires_execution_request_and_no_prior_result():
+    reply = _upstream_message("I'll run the tests now.")
+    user = {"role": "user", "content": "Run the tests"}
+    assert nudge_should_retry(reply, {"Bash"}, messages = [user])
+    for last in [
+        dict(user, content = "Plan how to run the tests"),
+        {"role": "tool", "content": "ok"},
+    ]:
+        assert not nudge_should_retry(reply, {"Bash"}, messages = [last])
+
+
+def test_repeat_hint_requires_consecutive_identical_results():
+    from core.inference.passthrough_healing import repeated_tool_result
+
+    def pair(i, args, result):
+        call = {"id": i, "function": {"name": "Read", "arguments": args}}
+        return [
+            {"role": "assistant", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": i, "content": result},
+        ]
+
+    first = pair("a", '{"p":"x", "offset":2}', "abc")
+    second = pair("b", '{"offset": 2, "p":"x"}', "abc")
+    assert not repeated_tool_result(first)
+    assert repeated_tool_result(first + second)
+    assert not repeated_tool_result(first + pair("b", '{"p":"y"}', "abc"))
+    assert not repeated_tool_result(first + pair("b", '{"p":"x","offset":2}', "def"))
+    assert not repeated_tool_result(first + [{"role": "user", "content": "Again"}] + second)
+    from routes.inference import _build_passthrough_payload
+
+    for stream in (True, False):
+        for enabled in (True, False):
+            body = _build_passthrough_payload(
+                first + second, TOOLS, 0, 1, 1, 256, stream, auto_heal_tool_calls = enabled
+            )
+            assert len(body["messages"]) == 4 + int(enabled)
+
+
 @pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
 @pytest.mark.parametrize("reasoning", ["", None])
 def test_prefilled_thought_with_separate_reasoning(field, reasoning):
@@ -867,6 +936,21 @@ GARBAGE_SIGNAL = "<tool_call>call lookup somehow???"
 
 
 class TestNudgeRetryOpenai:
+    def test_promise_retries_once_for_explicit_action(self, monkeypatch):
+        request = _payload(
+            messages = [ChatMessage(role = "user", content = "Look up this file")],
+            nudge_tool_calls = True,
+        )
+        client, data = asyncio.run(
+            _drive_non_streaming(
+                monkeypatch,
+                request,
+                [_upstream_message("I'll look up the file."), _upstream_message(LOOKUP_XML)],
+            )
+        )
+        assert len(client.posts) == 2
+        assert data["choices"][0]["finish_reason"] == "tool_calls"
+
     def test_retry_recovers_call(self, monkeypatch):
         async def _run():
             client, data = await _drive_non_streaming(
