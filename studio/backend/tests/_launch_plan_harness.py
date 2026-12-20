@@ -70,6 +70,16 @@ PROFILES = {
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
     "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
     "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
+    # Measured pin opt-ins (_PIN_OPT_INS) on a build whose libraries read them, on an AMD x86 host.
+    "pin_oi_lib": {"pin_oi_lib": True},
+    "pin_oi_lib_ot": {"pin_oi_lib": True, "extra_args": ["-ot", "exps=CPU"]},
+    "pin_oi_lib_off": {
+        "pin_oi_lib": True,
+        "env": {
+            "UNSLOTH_GRAMMAR_INDEX": "off",
+            "UNSLOTH_GEMMA_FA_SERIAL_KV": "off",
+        },
+    },
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
     "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
@@ -375,6 +385,16 @@ def cells(full = None):
         for gen in (3, 4):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
+    for vram, profile in (
+        (12, "pin_oi_lib"),
+        (12, "pin_oi_lib_ot"),
+        (12, "pin_oi_lib_off"),
+        (24, "pin_oi_lib"),
+    ):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
     for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
     for group in ("cuda-win", "rocm-linux", "rocm-win"):
@@ -1273,6 +1293,13 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
         L._llama_lib_has_banded_pos = lambda *a, **k: True
+    if prof.get("pin_oi_lib"):
+        _oi_reads = L._lib_reads_env
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
+            d, g, name, *a, **k
+        )
+        L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
