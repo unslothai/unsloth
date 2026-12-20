@@ -13050,6 +13050,39 @@ def _hip_pin_env(
     return {**env, **added}
 
 
+# Qwen4 prompt hyper-connection fusion on HIP: only gfx1201 / gfx1151 were measured faster (#24667); others stay off.
+_HIP_HC_PROMPT_FUSE_SWITCH = "UNSLOTH_HIP_HC_PROMPT_FUSE"
+_HIP_HC_PROMPT_FUSE_ENV = "GGML_HIP_HC_PROMPT_FUSE"
+_HIP_HC_PROMPT_FUSE_ARCHS = frozenset({"gfx1151", "gfx1201"})
+
+
+def _hip_hc_prompt_fuse_env(
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    single_gpu: bool,
+    arch: Union[Optional[str], Callable[[], Optional[str]]],
+    qwen4: bool,
+    lib_dir: Optional[Path] = None,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus GGML_HIP_HC_PROMPT_FUSE=1 for a Qwen4 launch on one measured RDNA GPU, or None; a callable
+    ``arch`` is only asked once everything else qualifies."""
+    if (
+        not qwen4
+        or gpu_backend not in ("rocm", "unified")
+        or not single_gpu
+        or _moe_switch(_HIP_HC_PROMPT_FUSE_SWITCH, switch_env) == "off"
+        or _HIP_HC_PROMPT_FUSE_ENV in env
+        or not _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _HIP_HC_PROMPT_FUSE_ENV)
+    ):
+        return None
+    gfx = arch() if callable(arch) else arch
+    if str(gfx or "").split(":")[0].strip().lower() not in _HIP_HC_PROMPT_FUSE_ARCHS:
+        return None
+    return {**env, _HIP_HC_PROMPT_FUSE_ENV: "1"}
+
+
 def _qwen4_prompt_group_batch(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -50608,6 +50641,27 @@ class LlamaCppBackend:
                             _hip_added = sorted(set(_hip_env) - set(_attempt_env))
                             _attempt_env = _hip_env
                             _log_hip_pins_once(_hip_added)
+                        _hc_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus or len(_pin_gpu_ids) != 1
+                            else _hip_hc_prompt_fuse_env(
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                single_gpu = _fit_devices == 1,
+                                arch = lambda _i = _pin_gpu_ids[
+                                    0
+                                ]: self._rocm_arch_by_physical_id().get(_i),
+                                qwen4 = self._is_qwen4_model(model_path),
+                                lib_dir = _llama_lib_dir(binary) if binary else None,
+                            )
+                        )
+                        if _hc_env is not None:
+                            _attempt_env = _hc_env
+                            logger.info(
+                                "Qwen4: ROCm prompt hyper-connection fusion on (%s=1; %s=0 keeps the library default).",
+                                _HIP_HC_PROMPT_FUSE_ENV,
+                                _HIP_HC_PROMPT_FUSE_SWITCH,
+                            )
                         _ka_env = (
                             None
                             if _spawn_cpu_only or not _detected_gpus
