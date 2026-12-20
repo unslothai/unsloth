@@ -33372,6 +33372,24 @@ def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int
     return context_length, max_tokens
 
 
+def _with_served_compaction_window(payload, window):
+    threshold = min(_EXTERNAL_COMPACTION_THRESHOLD_MAX, int(window * _compaction_share(payload)))
+    explicit = (
+        payload.compaction_uncapped
+        and not payload.compaction_percent
+        and payload.compaction_threshold
+        and payload.compaction_threshold <= window
+    )
+    return payload.model_copy(
+        update = {
+            "context_window": window,
+            "compaction_threshold": payload.compaction_threshold
+            if explicit
+            else min(payload.compaction_threshold or threshold, threshold),
+        }
+    )
+
+
 def _fit_length_for_trigger(payload) -> int:
     from core.inference.context_window import context_length_for_prompt_budget, prompt_trigger
 
@@ -33785,6 +33803,23 @@ def _fit_external_context(
                 truncation.get("archived_messages", 0) + archived_first
             )
     return fitted, truncation, max_tokens
+
+
+def _fit_external_tool_turn(state, messages, payload, **kwargs):
+    candidate = _extend_checkpoint_fit(state, messages)
+    if candidate is not None:
+        fitted, truncation, limit = _fit_external_context(
+            candidate, payload, first_pass = False, **kwargs
+        )
+        if not truncation or (not truncation.get("dropped_messages") and truncation.get("fits")):
+            state.update(input = list(messages), fitted = fitted)
+            return fitted, truncation, limit
+        # A new boundary must count from the full branch, without repeating /compact.
+        payload = payload.model_copy(update = {"compact_context": None})
+    fitted, truncation, limit = _fit_external_context(messages, payload, **kwargs)
+    if truncation and truncation.get("checkpoint") is True:
+        state.update(input = list(messages), fitted = fitted)
+    return fitted, truncation, limit
 
 
 class _ExternalCompactionPlan:
@@ -34522,6 +34557,17 @@ async def _proxy_to_external_provider(
             mark_subscription_catalog_stale(payload.provider_id)
             if model not in _allowed_codex_models():
                 raise HTTPException(status_code = 400, detail = "Choose a curated Codex model.")
+        _codex_window = (listed_model or {}).get("context_length")
+        if not isinstance(_codex_window, int) or _codex_window <= 0:
+            _codex_window = None
+        _codex_window = min(filter(None, (payload.context_window, _codex_window)), default = None)
+        _codex_auto = payload.context_overflow == "truncate_oldest"
+        if _codex_auto and _codex_window:
+            payload = _with_served_compaction_window(payload, _codex_window)
+        if _codex_auto and payload.compaction_threshold:
+            payload = payload.model_copy(
+                update = {"compaction_threshold": _fit_length_for_trigger(payload)}
+            )
         _codex_promoted_parts: list = []
         chat_messages = await _build_external_messages_async(
             payload.messages,
@@ -34559,6 +34605,10 @@ async def _proxy_to_external_provider(
                 user_folder = await _tools_run_in_user_folder(payload, studio_tool_payloads),
                 full_access_only = True,
             )
+            if payload.tool_choice != "none":
+                _codex_nudge = _apply_compaction_nudge(
+                    _codex_nudge, studio_tool_payloads, payload = payload
+                )
             chat_messages = _append_to_codex_instructions(chat_messages, _codex_nudge)
         _refuse_unused_mcp_image(_mcp_image, _catalog_names(studio_tool_payloads))
         chat_messages = _prepend_current_date_to_messages(
@@ -34597,8 +34647,136 @@ async def _proxy_to_external_provider(
             from core.inference.openai_codex_tool_loop import (
                 CodexRunContext,
                 CodexToolPolicy,
+                CodexTransport,
                 stream_codex_with_studio_tools,
             )
+
+            from core.inference import cloud_compaction
+
+            class _SummaryClient:
+                def stream_chat_completion(self, *, messages, max_tokens, **kwargs):
+                    return client.stream(
+                        provider_id = payload.provider_id,
+                        thread_id = payload.thread_id,
+                        messages = messages,
+                        model = model,
+                        max_tokens = max_tokens,
+                        reasoning_effort = None,
+                        tools = None,
+                        tool_choice = "none",
+                        cancel_event = cancel_event,
+                    )
+
+            manual = bool(payload.compact_context and payload.thread_id)
+            checkpoint = payload.compaction_mode == "checkpoint"
+            replay = False
+            if payload.thread_id and not (manual or _codex_auto):
+                if checkpoint:
+                    from storage import studio_db
+                    replay = await asyncio.to_thread(
+                        studio_db.chat_thread_has_context_truncation, str(payload.thread_id)
+                    )
+                elif payload.compaction_mode != "rolling":
+                    replay = await asyncio.to_thread(
+                        cloud_compaction.thread_has_summaries, str(payload.thread_id)
+                    )
+            written = []
+            refits = {}
+            checkpoint_pass = {}
+            codex_usage = None
+            if studio_tool_payloads and _codex_window:
+                from core.inference.prompt_usage import PromptUsage
+                codex_usage = PromptUsage(_codex_window)
+
+            async def fit_turn(messages, tools, refused):
+                nonlocal manual
+                if refused is not None:
+                    if not _codex_auto:
+                        yield None
+                        return
+                    count = _external_token_counter(payload, tools)
+                    before = count(refused)
+                if payload.compaction_mode in ("rolling", "checkpoint"):
+                    if (
+                        refused is None
+                        and not (_codex_auto and payload.compaction_threshold)
+                        and not (checkpoint and payload.thread_id)
+                    ):
+                        yield messages, _effective_max_tokens(payload)
+                        return
+                    thresholds = (
+                        _overflow_retry_thresholds(before, _effective_max_tokens(payload))
+                        if refused is not None
+                        else [payload.compaction_threshold if _codex_auto else None]
+                    )
+                    for threshold in thresholds:
+                        if refused is not None:
+                            checkpoint_pass.clear()
+                        fit_payload = payload.model_copy(
+                            update = {
+                                "context_policy": payload.compaction_mode,
+                                "compact_context": manual,
+                                "compaction_threshold": threshold
+                                or _codex_window
+                                or _EXTERNAL_COMPACTION_THRESHOLD_MAX,
+                            }
+                        )
+                        fitted, truncation, limit = await asyncio.to_thread(
+                            _fit_external_tool_turn,
+                            checkpoint_pass,
+                            copy.deepcopy(messages) if refused is not None else messages,
+                            fit_payload,
+                            tools = tools,
+                            branch = chat_messages,
+                            tool_loop = bool(policy),
+                            can_reset = checkpoint and payload.tool_choice != "none",
+                            replays_manual = checkpoint,
+                            refits = refits,
+                            count_tokens = _external_token_counter(fit_payload, tools, codex_usage),
+                        )
+                        if refused is None or (
+                            truncation
+                            and truncation.get("fits")
+                            and truncation.get("dropped_messages")
+                        ):
+                            break
+                else:
+                    plan = await asyncio.to_thread(
+                        _plan_external_compaction,
+                        messages,
+                        payload,
+                        tools = tools,
+                        auto = _codex_auto,
+                        force = "overflow" if refused is not None else "manual" if manual else None,
+                        branch = chat_messages,
+                        written = tuple(written),
+                        anchor = codex_usage,
+                    )
+                    if plan.to_summarise:
+                        yield cloud_compaction.COMPACTING_SSE_LINE
+                    fitted, truncation, limit = await _finish_external_compaction(
+                        plan,
+                        payload,
+                        client = _SummaryClient(),
+                        model = model,
+                        tools = tools,
+                        branch = chat_messages,
+                        tool_loop = bool(policy),
+                    )
+                    if plan.record:
+                        written.append(plan.record)
+                    if manual and plan.summary_error:
+                        yield cloud_compaction.compaction_failed_sse_line(plan.summary_error)
+                manual = False
+                fitted = _date_a_fitted_system_turn(fitted, request, bool(policy))
+                if refused is not None and count(fitted) >= before:
+                    yield None
+                    return
+                if truncation and truncation.get("dropped_messages"):
+                    yield _context_truncated_sse_chunk(
+                        f"chatcmpl-{uuid.uuid4().hex}", model, truncation
+                    ).rstrip("\n")
+                yield fitted, limit
 
             run = CodexRunContext(
                 provider_id = payload.provider_id,
@@ -34613,6 +34791,9 @@ async def _proxy_to_external_provider(
                 supports_vision = model_supports_vision,
                 promoted_image_parts = tuple(_codex_promoted_parts),
                 max_tokens = _effective_max_tokens(payload),
+                context_window = _codex_window,
+                prompt_usage = codex_usage,
+                message_fitter = fit_turn if _codex_auto or manual or replay else None,
             )
             policy = (
                 CodexToolPolicy(
@@ -34666,7 +34847,9 @@ async def _proxy_to_external_provider(
                 refresh_access = _refresh_codex_access,
             )
             try:
-                # Closing upstream from the watcher makes cancel immediate even while no SSE line arrives.
+                if _ui_events and _codex_auto:
+                    frame = {"type": "context_usage", "context_window": _codex_window}
+                    yield f"data: {json.dumps(frame)}\n\n"
                 generator = (
                     stream_codex_with_studio_tools(
                         client,
@@ -34676,18 +34859,11 @@ async def _proxy_to_external_provider(
                         mcp_image = _mcp_image,
                     )
                     if policy
-                    else client.stream(
-                        provider_id = run.provider_id,
-                        thread_id = run.thread_id,
+                    else CodexTransport(client, run).stream(
                         messages = run.messages,
-                        model = run.model,
-                        max_tokens = _effective_max_tokens(payload),
-                        reasoning_effort = run.reasoning_effort,
-                        response_format = run.response_format,
                         tools = tool_payloads,
                         tool_choice = payload.tool_choice,
                         cancel_event = cancel_event,
-                        continue_final_message = run.continue_final_message,
                     )
                 )
                 async for line in generator:
@@ -35103,25 +35279,7 @@ async def _proxy_to_external_provider(
             _loaded_window = await client.served_context_window(model)
         _served_window = min(filter(None, (payload.context_window, _loaded_window)), default = None)
         if _served_window and (_loaded_window or not payload.compaction_threshold):
-            _threshold = min(
-                _EXTERNAL_COMPACTION_THRESHOLD_MAX,
-                int(_served_window * _compaction_share(payload)),
-            )
-            # The connection's own "Auto-compact after" count stands while the served window holds it.
-            _explicit = (
-                payload.compaction_uncapped
-                and not payload.compaction_percent
-                and payload.compaction_threshold
-                and payload.compaction_threshold <= _served_window
-            )
-            payload = payload.model_copy(
-                update = {
-                    "context_window": _served_window,
-                    "compaction_threshold": payload.compaction_threshold
-                    if _explicit
-                    else min(payload.compaction_threshold or _threshold, _threshold),
-                }
-            )
+            payload = _with_served_compaction_window(payload, _served_window)
 
     _meter_window, _meter_display_only = None, False
     _meter_frame = (
@@ -35278,51 +35436,22 @@ async def _proxy_to_external_provider(
 
     async def _managed_context_fitter(messages, tools):
         nonlocal _first_payload
-        # After a checkpoint fit, later passes extend its result, as the GGUF loop does.
-        candidate = _extend_checkpoint_fit(_checkpoint_pass, messages)
-        later = candidate is not None
-
-        def fit(conversation, fit_payload, first_pass):
-            return _fit_external_context(
-                conversation,
-                fit_payload,
-                tools = tools,
-                branch = _request_branch,
-                tool_loop = run_studio_tool_loop and not _calls_disabled and not _recall_withdrawn,
-                # The NPU has no compaction of its own, so /compact resets here as on GGUF.
-                can_reset = (not _rolling_only and not _calls_disabled and _model_can_reset),
-                first_pass = first_pass,
-                replays_manual = not _rolling_only,
-                refits = _recall_refits,
-                count_tokens = _external_token_counter(fit_payload, tools, _usage_anchor),
-            )
-
-        refit = not later
-        if later:
-            fitted, truncation, fallback_max_tokens = await asyncio.to_thread(
-                fit, candidate, _evicting_payload, False
-            )
-            refit = bool(
-                truncation and (truncation.get("dropped_messages") or not truncation.get("fits"))
-            )
-            if refit:
-                # Boundaries must count the full branch, so an overflow refits it without /compact.
-                fitted, truncation, fallback_max_tokens = await asyncio.to_thread(
-                    fit,
-                    messages,
-                    _evicting_payload.model_copy(update = {"compact_context": None}),
-                    True,
-                )
-        else:
-            # /compact applies to the loop's first fit only, whether or not it evicted anything.
-            fitted, truncation, fallback_max_tokens = await asyncio.to_thread(
-                fit, messages, _first_payload, True
-            )
+        result = await asyncio.to_thread(
+            _fit_external_tool_turn,
+            _checkpoint_pass,
+            messages,
+            _first_payload,
+            tools = tools,
+            branch = _request_branch,
+            tool_loop = run_studio_tool_loop and not _calls_disabled and not _recall_withdrawn,
+            can_reset = not _rolling_only and not _calls_disabled and _model_can_reset,
+            replays_manual = not _rolling_only,
+            refits = _recall_refits,
+            count_tokens = _external_token_counter(_first_payload, tools, _usage_anchor),
+        )
+        if _first_payload.compact_context:
             _first_payload = _evicting_payload.model_copy(update = {"compact_context": None})
-        # A refit moves the boundary, so the next pass extends this result, not the stale one.
-        if (later and not refit) or (refit and truncation and truncation.get("checkpoint") is True):
-            _checkpoint_pass.update(input = list(messages), fitted = fitted)
-        return fitted, truncation, fallback_max_tokens
+        return result
 
     # The loop passes this turn's catalogue: a withdrawn one (tool_choice "none", spent budget) costs nothing.
     async def _external_fit_steps(

@@ -3485,7 +3485,6 @@ export function ChatPage({
           autoCompactPercent: chatAutoCompactPercentInEffect,
         })
       : null;
-  const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
   const localCompactAt =
     !isExternalModel && autoCompactEnabled && loadedIsGguf
       ? localCompactionTrigger({
@@ -5828,10 +5827,10 @@ export function ChatPage({
                                 renderUsage={renderUsage}
                                 memoryContextLength={isExternalModel ? cloudCompactionThreshold : (loadedContextLength ?? 4096)}
                                 memoryConnection={isExternalModel ? memoryConnection : null}
-                                compactAt={isExternalModel ? cloudCompactAt : localCompactAt}
+                                compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
                                 autoCompact={
                                   isExternalModel
-                                    ? cloudCompactAt !== null
+                                    ? cloudCompactionThreshold !== null
                                       ? {
                                           window: cloudTriggerWindow,
                                           connectionPercent: connectionAutoCompactPercent,
@@ -5852,7 +5851,7 @@ export function ChatPage({
                           used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
                           total={isExternalModel ? cloudContextWindow : loadedContextLength}
                           cloud={isExternalModel}
-                          compactAt={isExternalModel ? cloudCompactAt : localCompactAt}
+                          compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
                           cached={usageRows.cached}
                           cacheWrites={usageRows.cacheWrites}
                           promptTokens={usageRows.promptTokens}
