@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Opt-in compatibility checks for explicitly supplied CLI binaries."""
 
 import argparse
 import json
