@@ -7651,6 +7651,60 @@ def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]
         return False
 
 
+# unslothai/llama.cpp#782: DeepSeek-V4.1-Flash-1214 picks its BOS-sink experts past position 0, corrupting sampled
+# replies; mode 1 of the pin itself also checks general.name for 1214 and 384 experts.
+_DSV41_BOS_SINK_GUARD_ENV = "LLAMA_DSV41_BOS_SINK_GUARD"
+_DSV41_BOS_SINK_GUARD_SWITCH_ENV = "UNSLOTH_DSV41_BOS_SINK_GUARD"
+_DSV41_BOS_SINK_GUARD_RE = re.compile(re.escape(_DSV41_BOS_SINK_GUARD_ENV.encode()) + b"\0")
+_DSV41_BOS_SINK_GUARD_ARCH = "deepseek41"
+_DSV41_BOS_SINK_GUARD_CHECKPOINT = "1214"
+
+
+def _dsv41_bos_sink_guard_target(
+    architecture: Optional[str], general_names: Iterable[Optional[str]] = ()
+) -> bool:
+    return architecture == _DSV41_BOS_SINK_GUARD_ARCH and any(
+        _DSV41_BOS_SINK_GUARD_CHECKPOINT in str(name or "") for name in general_names
+    )
+
+
+def _dsv41_bos_sink_guard(
+    binary: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    if _DSV41_BOS_SINK_GUARD_ENV in (os.environ if env is None else env):
+        return False
+    if _moe_switch(_DSV41_BOS_SINK_GUARD_SWITCH_ENV, switch_env) == "off":
+        return False
+    if not binary:
+        return False
+    try:
+        if _lib_dir_matches(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _DSV41_BOS_SINK_GUARD_RE):
+            return True
+        server = _resolve_llama_binary(binary)
+        st = server.stat()
+        return server.is_file() and _lib_matches(
+            str(server), st.st_mtime_ns, st.st_size, _DSV41_BOS_SINK_GUARD_RE
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _dsv41_bos_sink_guard_env(
+    env: Mapping[str, str],
+    binary: Optional[str],
+    architecture: Optional[str],
+    general_names: Iterable[Optional[str]] = (),
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    if not _dsv41_bos_sink_guard_target(architecture, general_names):
+        return None
+    if not _dsv41_bos_sink_guard(binary, env, switch_env):
+        return None
+    return {**env, _DSV41_BOS_SINK_GUARD_ENV: "1"}
+
+
 def _llama_lib_has_banded_pos(lib_dir: Path) -> bool:
     """Whether libllama beside llama-server has the banded-position fix to the #386 reserve; fails
     closed, so a build without it keeps the dense pricing."""
@@ -50316,6 +50370,23 @@ class LlamaCppBackend:
                                 _INKLING2_CAUSAL_SEQS_ENV,
                                 _INKLING_CAUSAL_SEQS_SWITCH_ENV,
                             )
+                        _dsv41_env = _dsv41_bos_sink_guard_env(
+                            _attempt_env,
+                            binary,
+                            getattr(self, "_architecture", None),
+                            (
+                                getattr(self, "_gguf_general_name", None),
+                                *(getattr(self, "_gguf_general_names", None) or ()),
+                            ),
+                        )
+                        if _dsv41_env is not None:
+                            _attempt_env = _dsv41_env
+                            logger.info(
+                                "DeepSeek-V4.1-Flash-1214: BOS-sink experts routed at position 0 only "
+                                "(%s=1; %s=0 keeps the stock routing).",
+                                _DSV41_BOS_SINK_GUARD_ENV,
+                                _DSV41_BOS_SINK_GUARD_SWITCH_ENV,
+                            )
                         _hip_env = (
                             None
                             if _spawn_cpu_only or not _detected_gpus or len(_pin_gpu_ids) != 1
@@ -63925,6 +63996,7 @@ _binary_scan.register(
     _MOE_CACHE_PROMPT_REUSE_RE,
     _DFLASH2_TAP_FIX_RE,
     _KV_HOST_FALLBACK_RE,
+    _DSV41_BOS_SINK_GUARD_RE,
     *_LM_RESERVE_AUTO_RES,
     *(
         re.compile(re.escape(name.encode()) + b"\0")
