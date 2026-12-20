@@ -8185,12 +8185,15 @@ with tempfile.TemporaryDirectory(prefix="unsloth-pin-") as target:
     for dist in distributions(path=[target]):
         if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
             continue
-        # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the highest.
-        floors = [
-            m.group(1)
-            for req in dist.requires or []
-            if (m := re.match(r"(?i)unsloth[-_.]zoo\s*(?:\[[^\]]*\])?\s*>=\s*([0-9][0-9A-Za-z.+!-]*)\s*(?:[,;]|$)", req))
-        ]
+        # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the
+        # highest. Any clause of the specifier counts: "unsloth-zoo<2027,>=2026.10.6" has its floor second.
+        floors = []
+        for req in dist.requires or []:
+            m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
+            for clause in (m.group(1).split(",") if m else []):
+                c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
+                if c:
+                    floors.append(c.group(1))
         if floors:
             print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
         raise SystemExit(0)

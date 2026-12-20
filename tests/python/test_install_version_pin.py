@@ -55,7 +55,7 @@ def release_index(tmp_path, monkeypatch):
     index = tmp_path / "index"
     index.mkdir()
     _wheel(index, "unsloth", "2026.10.6", ["unsloth_zoo>=2026.10.5", "torch>=999"])
-    _wheel(index, "unsloth", "2026.10.7", ["unsloth-zoo>=2026.10.6,<2027"])
+    _wheel(index, "unsloth", "2026.10.7", ["unsloth-zoo<2027,>=2026.10.6"])  # floor not first
     _wheel(index, "unsloth", "2026.10.8", ["unsloth-zoo; extra == 'zoo'"])
     # This repo's pyproject.toml declares the floor only under extras.
     _wheel(
