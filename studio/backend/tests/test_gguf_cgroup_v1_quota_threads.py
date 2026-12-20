@@ -88,17 +88,12 @@ def _launched_threads(tmp_path, **kwargs):
 @pytest.mark.parametrize(
     "quotas, proc_path, want",
     [
-        # Quota on the process's own cgroup: 8 workers on 2 CPUs of budget is the measured slowdown.
         ({"/kubepods/pod1/ctr": 2 * PERIOD}, "/kubepods/pod1/ctr", "2"),
-        # Near-integer quotas floor (2.02 -> 2); a real fraction keeps one partly funded worker (2.5 -> 3).
         ({"/kubepods/pod1/ctr": 202_000}, "/kubepods/pod1/ctr", "2"),
         ({"/kubepods/pod1/ctr": 250_000}, "/kubepods/pod1/ctr", "3"),
         ({"/kubepods/pod1/ctr": 50_000}, "/kubepods/pod1/ctr", "1"),
-        # Hidden quota: the leaf is unlimited (-1) and the limit sits on a parent cgroup.
         ({"/kubepods/pod1/ctr": -1, "/kubepods/pod1": 2 * PERIOD}, "/kubepods/pod1/ctr", "2"),
-        # Hidden quota: a namespaced container mount, where /proc/self/cgroup names a host path absent from it.
         ({"/": 2 * PERIOD}, "/docker/0123abcd", "2"),
-        # No v1 quota, or one wider than the cpuset: the cpuset count stands.
         ({"/kubepods/pod1/ctr": -1}, "/kubepods/pod1/ctr", "8"),
         ({"/kubepods/pod1/ctr": 12 * PERIOD}, "/kubepods/pod1/ctr", "8"),
     ],
@@ -123,7 +118,6 @@ def test_kill_switch_and_explicit_threads_keep_the_cpuset_count(tmp_path, monkey
     root, proc = _v1_hierarchy(tmp_path, {"/kubepods/pod1/ctr": 2 * PERIOD})
     _restricted_v1_host(monkeypatch, root, proc)
     assert _launched_threads(tmp_path) == "2"
-    # The caller's own count is never second-guessed.
     assert _launched_threads(tmp_path, n_threads = 6) == "6"
     monkeypatch.setenv("UNSLOTH_CPU_THREADS", "5")
     assert _launched_threads(tmp_path) == "5"
