@@ -535,11 +535,10 @@ _FLUX1_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = (
         "t5xxl_shard",
     ),
 )
-# Chroma conditions on T5-XXL alone (no CLIP-L); its own base repo ships the sharded encoder, read by sd.cpp --t5xxl.
-_CHROMA_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = (
-    ("lodestones/Chroma1-HD", "text_encoder/model.safetensors.index.json", "t5xxl"),
-    ("lodestones/Chroma1-HD", "text_encoder/model-00001-of-00002.safetensors", "t5xxl_shard"),
-    ("lodestones/Chroma1-HD", "text_encoder/model-00002-of-00002.safetensors", "t5xxl_shard"),
+# Chroma conditions on T5-XXL alone (no CLIP-L), read by sd.cpp --t5xxl. Chroma1-HD's text_encoder shards are
+# byte-identical to FLUX.1-schnell's text_encoder_2, so it takes FLUX.1's official T5 (through the unsloth mirror).
+_CHROMA_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = tuple(
+    te for te in _FLUX1_SD_CPP_TEXT_ENCODERS if te[2] != "clip_l"
 )
 # FLUX.3 Klein's encoder is Qwen3-VL-4B-Instruct (byte-identical), read by sd.cpp --llm at hidden
 # states 4-32; Q8_0 over Q4_K_M as encoder quant error dominates; VAE refs need no projector.

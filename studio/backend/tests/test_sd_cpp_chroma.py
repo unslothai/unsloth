@@ -22,10 +22,19 @@ from core.inference.sd_cpp_backend import (
 from .test_sd_cpp_backend import _FakeEngine
 
 _VAE = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors")
+# FLUX.1-schnell's T5-XXL: byte-identical to Chroma1-HD's text_encoder, and fetched through the unsloth mirror.
 _TE = (
-    ("lodestones/Chroma1-HD", "text_encoder/model.safetensors.index.json", "t5xxl"),
-    ("lodestones/Chroma1-HD", "text_encoder/model-00001-of-00002.safetensors", "t5xxl_shard"),
-    ("lodestones/Chroma1-HD", "text_encoder/model-00002-of-00002.safetensors", "t5xxl_shard"),
+    ("black-forest-labs/FLUX.1-schnell", "text_encoder_2/model.safetensors.index.json", "t5xxl"),
+    (
+        "black-forest-labs/FLUX.1-schnell",
+        "text_encoder_2/model-00001-of-00002.safetensors",
+        "t5xxl_shard",
+    ),
+    (
+        "black-forest-labs/FLUX.1-schnell",
+        "text_encoder_2/model-00002-of-00002.safetensors",
+        "t5xxl_shard",
+    ),
 )
 _GGUFS = (
     ("silveroxides/Chroma-GGUF", "Chroma1-HD/Chroma1-HD-Q8_0.gguf"),
