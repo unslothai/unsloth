@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isDisplacedChatSelection } from "@/features/chat/lib/displaced-chat-model";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
   engineForModel,
   ggufOnManagedEngine,
+  isGgufEngine,
   loadPathForEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
@@ -795,6 +797,18 @@ export async function syncInferenceStatusToStore(options?: {
       !isSpeechOnlyStatus(statusRes) &&
       !isTranslationHeldSlot(statusRes.active_model, selectedCheckpoint) &&
       !(statusLoading && options?.externalChatSlotLoad);
+    // A character's load displaced the chat's model: keep the pick until it is loaded back.
+    if (
+      isDisplacedChatSelection(selectedCheckpoint, variantNow) &&
+      selectedCheckpoint &&
+      !isExternalSelectionActive &&
+      !selectionChanged &&
+      (resolveInferenceCheckpointId(statusRes) !== selectedCheckpoint ||
+        (statusRes.gguf_variant ?? null) !== (variantNow ?? null))
+    ) {
+      useChatRuntimeStore.setState({ residentCheckpoint: null });
+      return;
+    }
     if (
       chatActiveModel &&
       !isExternalSelectionActive &&
@@ -1670,7 +1684,8 @@ export function useChatModelRuntime() {
             resolveContextLength: (customContextLength) => {
               const live = useChatRuntimeStore.getState();
               const platform = usePlatformStore.getState();
-              const residentIsGguf = status.is_gguf ?? false;
+              const residentIsGguf =
+                (status.is_gguf ?? false) || isGgufEngine(status.engine);
               return resolveLoadMaxSeqLength({
                 modelId,
                 ggufVariant,
@@ -2168,16 +2183,19 @@ export function useChatModelRuntime() {
           );
           // What the outgoing model loaded with, not an unapplied control value.
           const previousPin = rollbackState.loadedCustomContextLength;
-          const rollbackMaxSeqLength = previousIsGguf
-            ? resolveFitMaxSeqLength(
-                previousIsGguf,
-                rollbackState.loadedGpuMemoryMode ?? "auto",
-                rollbackState.loadedGpuLayers ?? GPU_LAYERS_AUTO,
-                rollbackState.loadedCustomContextLength,
-                rollbackState.loadedContextLength ?? 0,
-              )
-            : (previousPin ??
-              unpinnedLoadContext(false, previousIsMlx, previousMaxSeqLength));
+          // Strata's status echoes the request back as a pin, so an Auto load must roll back as 0.
+          const rollbackMaxSeqLength = isGgufEngine(rollbackState.loadedEngine)
+            ? (previousPin ?? 0)
+            : previousIsGguf
+              ? resolveFitMaxSeqLength(
+                  previousIsGguf,
+                  rollbackState.loadedGpuMemoryMode ?? "auto",
+                  rollbackState.loadedGpuLayers ?? GPU_LAYERS_AUTO,
+                  rollbackState.loadedCustomContextLength,
+                  rollbackState.loadedContextLength ?? 0,
+                )
+              : (previousPin ??
+                unpinnedLoadContext(false, previousIsMlx, previousMaxSeqLength));
           // Do not re-read the raw stored token here: it would undo the credential preparation.
           const previousModelRequiresTrustRemoteCode =
             stateBeforeUnload.modelRequiresTrustRemoteCode;
@@ -2434,7 +2452,10 @@ export function useChatModelRuntime() {
             // After explicitCtxPin, so the kept resident context is not recorded as the user's.
             loadCustomContextLength =
               fixedLayerContextPin({
-                isGguf: isGguf && !switchingModelOrVariant,
+                isGguf:
+                  isGguf &&
+                  !switchingModelOrVariant &&
+                  !ggufOnManagedEngine(true, loadEngineFields.engine),
                 gpuMemoryMode: loadGpuMemoryMode,
                 gpuLayers: loadGpuLayers,
                 customContextLength: loadCustomContextLength,
@@ -2835,7 +2856,9 @@ export function useChatModelRuntime() {
                   : clearedServerTuningState();
             // Keep the user's pin so an Auto load stays Auto; MLX pins the same way.
             const keepCustomCtx = resolveExplicitCtxPin(
-              loadResponse.is_gguf || targetIsMlx ? explicitCtxPin : null,
+              loadResponse.is_gguf || targetIsMlx || isGgufEngine(loadResponse.engine)
+                ? explicitCtxPin
+                : null,
             );
             const reasoningAlwaysOn = loadResponse.reasoning_always_on ?? false;
             const reasoningStyle = loadResponse.reasoning_style ?? "enable_thinking";

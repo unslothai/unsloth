@@ -18,7 +18,8 @@ logger = structlog.get_logger(__name__)
 
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 # The combined update status is polled, so an offline host pays the fetch deadline once a minute, not on every poll.
-_release_failed_at: dict[str, float] = {}
+_release_failed_at: dict[str, tuple[float, float]] = {}
+_OWNER = "audio.cpp"
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
 # An offline host with a disk-cached newer tag still asks for its assets: without this every poll pays the fetch deadline.
@@ -47,7 +48,7 @@ def _save_disk_cache(repo: str, latest_tag: Optional[str]) -> None:
 def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
     """Newest published release tag for `repo`, by publish time (see freshness_flow for why this is not GitHub's /releases/latest pointer)."""
     return _flow.fetch_latest_release_tag(
-        repo, timeout, log_message = "audio.cpp freshness fetch failed"
+        repo, timeout, log_message = "audio.cpp freshness fetch failed", owner = _OWNER
     )
 
 
@@ -78,7 +79,7 @@ def cached_latest_release(repo: str) -> Optional[str]:
 def _fetch_latest_release_assets(repo: str, timeout: float = 5.0) -> Optional[dict[str, int]]:
     """Asset name -> size (bytes) for the newest published release of `repo`, selected exactly like _fetch_latest_release_tag. None on any failure."""
     return _flow.fetch_latest_release_assets(
-        repo, timeout, log_message = "audio.cpp freshness asset fetch failed"
+        repo, timeout, log_message = "audio.cpp freshness asset fetch failed", owner = _OWNER
     )
 
 
@@ -145,4 +146,5 @@ def reset_caches(*, drop_disk: bool = False) -> None:
         (_release_memo, _release_failed_at, _assets_memo, _assets_failed_at),
         drop_disk = drop_disk,
         cache_dir = lambda: _cache_dir(),
+        owner = _OWNER,
     )

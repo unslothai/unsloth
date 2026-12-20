@@ -103,6 +103,9 @@ def _last_line(text: str) -> Optional[str]:
 
 
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+# A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
+# A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
+_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -125,7 +128,11 @@ def extract_answer(text: Any, mode: str = "auto") -> str:
         found = _last_line(text)
     elif mode == "last_number":
         found = _last_number_text(text)
-    else:  # auto: the most explicit marker present wins
+    else:  # auto: the most explicit marker in the final response wins
+        # The prompt may open <think>; drafts in the reasoning never override the final response.
+        text = text.rpartition("</think>")[2]
+        if "<think>" in text:
+            return ""
         found = _tagged(text, "answer")
         if found is None:
             found = _boxed(text)
@@ -186,6 +193,10 @@ def parse_number(value: Any) -> Optional[float]:
         number = float(last.group().replace(",", ""))
     except ValueError:
         return None
+    if not last.group().startswith("-"):
+        sign = _MINUS_BEFORE_CURRENCY.search(text[: last.start()])
+        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
+            number = -number
     return number if math.isfinite(number) else None
 
 
@@ -460,13 +471,31 @@ def resolve_columns(
     return prompt, answer
 
 
+def _message_text(message: dict) -> str:
+    # Arrow fills absent fields with null when a dataset mixes the two schemas.
+    content = message.get("content")
+    return _content_text(message.get("value") if content is None else content)
+
+
+def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
+    """Use Studio's text dataset system columns unless the run supplies a fixed prompt."""
+    if configured:
+        return configured
+    for name in ("system", "system_prompt", "system_instruction"):
+        if name not in used_columns:
+            value = example.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
 def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
     if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
         messages = [
             {
-                "role": str(m.get("role") or m.get("from") or "user"),
-                "content": _content_text(m.get("content", m.get("value"))),
+                "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
+                "content": _message_text(m),
             }
             for m in value
         ]
@@ -494,8 +523,10 @@ def _final_assistant(value: Any) -> Optional[str]:
     assistant reply stays prompt history, not the answer."""
     if isinstance(value, (list, tuple)) and value:
         m = value[-1]
-        if isinstance(m, dict) and (m.get("role") or m.get("from")) in ("assistant", "gpt"):
-            return _content_text(m.get("content", m.get("value")))
+        if isinstance(m, dict):
+            role = str(m.get("role") or m.get("from") or "").strip().lower()
+            if role in ("assistant", "gpt"):
+                return _message_text(m)
     return None
 
 
@@ -541,7 +572,8 @@ def build_prompt_dataset(
             instruction = _content_text(example["instruction"]).strip()
             context = _content_text(prompt).strip()
             prompt = f"{instruction}\n\n{context}".strip()
-        out = {"prompt": prompt_messages(prompt, system_prompt)}
+        system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
+        out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
             value = example[answer_col]
             out["answer"] = (
@@ -621,11 +653,12 @@ def total_grpo_steps(
     epochs: float,
     max_steps: int,
 ) -> int:
-    """Each prompt is sampled num_generations times; one optimizer step takes batch_size * grad_accum completions."""
+    """TRL's sampler drops a last batch smaller than one step, so the epoch length rounds down."""
     if max_steps and max_steps > 0:
         return int(max_steps)
     per_step = max(1, int(batch_size) * int(grad_accum))
-    per_epoch = math.ceil(max(0, int(num_prompts)) * max(1, int(num_generations)) / per_step)
+    prompts_per_step = max(1, per_step // max(1, int(num_generations)))
+    per_epoch = max(1, max(0, int(num_prompts)) // prompts_per_step)
     return max(1, math.ceil(per_epoch * float(epochs or 1)))
 
 

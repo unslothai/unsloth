@@ -1838,29 +1838,58 @@ def _flex_attn_impl_for(config, other_attn_implementation):
     return None
 
 
-def _flex_preferred_attn_impl(config, model_class):
-    """flex_attention for a _FLEX_PREFERRED_MODELS decoder; SDPA-capable vision towers (no sliding window) keep SDPA.
-    UNSLOTH_VISION_TOWER_SDPA=0 keeps every tower on flex."""
+def _flex_preferred_attn_impl(
+    config,
+    model_class,
+    decoder_impl = "flex_attention",
+):
+    """decoder_impl for the decoder, SDPA for SDPA-capable towers (UNSLOTH_VISION_TOWER_SDPA=0 turns that off)."""
     if os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "1").strip() == "0":
-        return "flex_attention"
+        return decoder_impl
     if not _transformers_supports_attn_impl_mapping():
-        return "flex_attention"
+        return decoder_impl
     text_config = _text_sub_config(config)
     if text_config is None:
-        return "flex_attention"
-    impl = {"": "flex_attention"}
+        return decoder_impl
+    impl = {"": decoder_impl}
     for field_name, child_class in _sub_config_model_classes(config, model_class):
         child_config = _config_get(config, field_name, None)
         if child_config is None:
             continue
         # Named explicitly: Transformers leaves a sub-config the mapping omits at its current value.
         if _is_same_config(child_config, text_config):
-            impl[field_name] = "flex_attention"
+            impl[field_name] = decoder_impl
         elif getattr(child_class, "_supports_sdpa", False) and not _is_sdpa_excluded(
             _config_get(child_config, "model_type", "")
         ):
             impl[field_name] = "sdpa"
-    return impl if "sdpa" in impl.values() else "flex_attention"
+    return impl if "sdpa" in impl.values() else decoder_impl
+
+
+def _pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers):
+    """Frozen tower without flex goes back to eager for lower peak memory (Gemma 3 4B T4: 8.60 GiB eager vs 9.72 GiB SDPA). Returns whether it changed."""
+    if finetune_vision_layers or os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "").strip() == "1":
+        return False
+    config = getattr(model, "config", None)
+    if (
+        config is None
+        or not _config_prefers_flex_attention(config)
+        or _flex_attention_gpu_is_supported()
+    ):
+        return False
+    text_config = _text_sub_config(config)
+    if text_config is None or _config_get(text_config, "_attn_implementation", None) != "eager":
+        return False
+    changed = False
+    for field_name in getattr(config, "sub_configs", None) or ("vision_config",):
+        child_config = _config_get(config, field_name, None)
+        if child_config is None or _is_same_config(child_config, text_config):
+            continue
+        if _config_get(child_config, "_attn_implementation", None) == "sdpa":
+            # Attention reads config._attn_implementation per call, so this applies to the built model.
+            child_config._attn_implementation = "eager"
+            changed = True
+    return changed
 
 
 def _sibling_model_class_for_config(model_class, child_config):
@@ -3870,6 +3899,10 @@ def resolve_attention_implementation(
         elif supports_flex_attention:
             # Flex is only a fallback for models that do not support SDPA; without it such models would land on eager.
             attn_impl = _set_attn_impl(config, "flex_attention")
+        elif prefers_flex_attention:
+            attn_impl = _set_attn_impl(
+                config, _flex_preferred_attn_impl(config, model_class, "eager")
+            )
         else:
             attn_impl = _set_attn_impl(config, "eager")
 
@@ -5090,6 +5123,11 @@ def _patch_trainer_marks_models(Trainer):
 
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
+
+# Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
+from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
+
+_patch_trainer_short_window_sync(transformers.trainer.Trainer)
 
 
 def patch_mistral_nemo_config(config):
@@ -6344,13 +6382,27 @@ transformers.utils.quantization_config.BitsAndBytesConfig.__init__ = _BitsAndByt
 import pickle
 
 
+def _offload_location(temporary_location, name_or_path):
+    name_or_path = str(name_or_path)
+    # Resolve local paths: os.path.join drops temporary_location for absolute names and ".." can escape it.
+    if os.path.isabs(name_or_path) or name_or_path.startswith(".") or os.path.exists(name_or_path):
+        name_or_path = os.path.abspath(name_or_path)
+    drive, name_or_path = os.path.splitdrive(name_or_path)
+    # Keep the drive as a folder; drop "?" and "." of \\?\ prefixes (invalid folder names).
+    parts = drive.replace(":", "").replace("/", "\\").split("\\")
+    drive = "\\".join(p for p in parts if p not in ("", "?", "."))
+    name_or_path = os.path.join(os.sep, drive, name_or_path.lstrip("\\/"))
+    name_or_path = os.path.normpath(name_or_path).lstrip(os.sep)
+    return os.path.join(temporary_location, name_or_path)
+
+
 def offload_to_disk(
     W,
     model,
     name,
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
-    file_location = os.path.join(temporary_location, model.config._name_or_path)
+    file_location = _offload_location(temporary_location, model.config._name_or_path)
     if not os.path.exists(file_location):
         os.makedirs(file_location)
 
@@ -10387,6 +10439,7 @@ def snapshot_residual_lora_init(model, init_lora_weights):
         return
     # The scale the base rewrite used: LoftQ fits B0 @ A0 to W - Q unscaled, the others subtract s * B0 @ A0.
     unscaled = init_lora_weights == "loftq"
+    seen = False
     for module in model.modules():
         initial = {
             k: (
@@ -10398,6 +10451,10 @@ def snapshot_residual_lora_init(model, init_lora_weights):
         }
         if initial:
             module._unsloth_initial_lora = initial
+            seen = True
+    if seen:
+        from ._initial_lora_reference import mark_snapshot
+        mark_snapshot()
     if init_lora_weights in CONVERT_ON_SAVE_LORA_WEIGHTS:
         save_lora_relative_to_original_base(model)
 

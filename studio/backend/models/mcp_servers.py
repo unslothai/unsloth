@@ -3,7 +3,7 @@
 
 from typing import Annotated, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, Field, StrictStr
+from pydantic import AfterValidator, BaseModel, Field, JsonValue, StrictStr
 
 from core.inference.mcp_client import OAUTH_CALLBACK_HOSTS
 
@@ -42,6 +42,7 @@ SlackPermissions = Annotated[
 
 
 class McpServerCreate(BaseModel):
+    pending_setup: bool = False
     display_name: str
     url: str
     headers: Optional[dict[str, str]] = None
@@ -58,6 +59,8 @@ class McpServerCreate(BaseModel):
 
 
 class McpServerUpdate(BaseModel):
+    disable_tools: DisabledTools = Field(default_factory = list)
+    enable_tools: DisabledTools = Field(default_factory = list)
     display_name: Optional[str] = None
     url: Optional[str] = None
     # Absent in request body = leave as-is; null = drop all headers; dict = set.
@@ -91,6 +94,7 @@ class McpServerResponse(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: list[str] = Field(default_factory = list)
+    all_chat_tools_off: bool = False
     probe_error: Optional[str] = None
     created_at: str
     updated_at: str
@@ -184,6 +188,8 @@ class DiscordApp(BaseModel):
 
 
 class McpServerProbeResult(BaseModel):
+    telegram_webhook: bool = False
+    access_refused: bool = False
     discord_app: Optional[DiscordApp] = None
     sign_in_required: bool = False
     ok: bool
@@ -226,11 +232,34 @@ class McpLocalServer(BaseModel):
     kind: Literal["remote", "command"]
     target: str
     auth: Literal["oauth", "token"]
+    revision: Optional[str] = None
+    replacement: Optional[str] = None
+    provider_name: Optional[str] = None
+    disabled: bool = False
+    project: Optional[str] = None
+    connector_id: Optional[str] = None
+    client_id: Optional[str] = None
+    needs_client: bool = False
+    needs_secret: bool = False
+
+
+class McpLocalScan(BaseModel):
+    servers: list[McpLocalServer]
+    warnings: list[str]
 
 
 class McpLocalImportRequest(BaseModel):
+    revision: Optional[StrictStr] = None
+    revisions: Optional[dict[StrictStr, StrictStr]] = Field(None, max_length = 100)
+    client_id: Optional[StrictStr] = None
+    client_secret: Optional[StrictStr] = Field(None, repr = False)
     source: StrictStr
     names: list[StrictStr] = Field(min_length = 1, max_length = 100)
+
+
+class McpLocalTokenUpdate(McpLocalImportRequest):
+    revision: StrictStr
+    replacement: StrictStr
 
 
 class McpUiResourceResponse(BaseModel):
@@ -254,7 +283,7 @@ class McpUiToolCallRequest(BaseModel):
 
 class McpUiToolCallResult(BaseModel):
     content: list[dict] = Field(default_factory = list)
-    structured_content: Optional[dict] = None
+    structured_content: JsonValue = None
     is_error: bool = False
     meta: Optional[dict] = None
 
@@ -288,6 +317,7 @@ class McpGoogleClientUpdate(BaseModel):
 
 
 class McpOAuthStart(BaseModel):
+    edits: Optional[McpServerUpdate] = None
     callback_url: StrictStr = Field(min_length = 1, max_length = 2048)
     fresh: bool = False
 

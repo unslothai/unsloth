@@ -17,12 +17,15 @@ import {
   completeConnectorUrl,
   discordInstallUrl,
   parseSlackCredentials,
+  connectorClientReady,
   connectorEdits,
+  connectorNeedsSignIn,
   connectorForServer,
   connectorStatus,
   isSafeAuthorizationUrl,
   maskAccount,
   menuConnectors,
+  menuSuggestedConnectors,
   tokenHeaders,
   googleWorkspaceMatches,
   buildConnectorGallery,
@@ -90,7 +93,7 @@ test("the + menu lists remote connectors in order with a short description, or t
   const servers = [
     server({ id: "c", display_name: "Mine", url: "https://mcp.example.com/mcp", use_oauth: false }),
     server({ id: "b", builtin_id: "blender", url: "http://127.0.0.1:9876/mcp" }),
-    server({ id: "l", connector_id: "notion" }),
+    server({ id: "l", connector_id: "notion", display_name: "Work" }),
     server({ id: "t", url: "studio:tools" }),
   ];
   const rows = menuConnectors(servers, catalog);
@@ -98,9 +101,16 @@ test("the + menu lists remote connectors in order with a short description, or t
     ["c", "mcp.example.com"],
     ["l", "Search pages"],
   ]);
+  assert.equal(menuConnectors(servers, catalog, "Notion")[0]?.server.display_name, "Work");
   assert.deepEqual(menuConnectors(servers, catalog, "SEARCH not").map((row) => row.server.id), ["l"]);
   assert.deepEqual(menuConnectors(servers, catalog, "example").map((row) => row.server.id), ["c"]);
   assert.deepEqual(menuConnectors(servers, catalog, "blender"), []);
+});
+
+test("an auth outage has a retry action", () => {
+  const unknown = connectorStatus(t, server(), {});
+  assert.equal(unknown.label, "Unknown");
+  assert.equal(unknown.action, "check");
 });
 
 test("status walks off, sign-in, failure and connected", () => {
@@ -130,6 +140,14 @@ test("status walks off, sign-in, failure and connected", () => {
   assert.deepEqual([ok.tone, ok.detail], ["ok", "2 of 3 on"]);
   const off = server({ is_enabled: false });
   assert.equal(connectorStatus(t, off, { probe: { ok: true, toolCount: 2, error: null, checkedAt: 1 } }).label, "Connected");
+});
+
+test("webhook delivery shows limited capabilities", () => {
+  const limited = connectorStatus(t, server({ use_oauth: false }), {
+    probe: { telegramWebhook: true, ok: true, toolCount: 1, checkedAt: 1, error: null },
+  });
+  assert.equal(limited.tone, "warn");
+  assert.match(limited.detail ?? "", /webhook/);
 });
 
 test("only http(s) sign-in pages are opened", () => {
@@ -346,7 +364,7 @@ test("the MCP submenu always heads its servers apart from Connected apps, and bo
 
 test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, and suggestions until another server is on", async () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "context7", "huggingface", "blender", "unreal"\];/);
+  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "huggingface", "blender", "unreal"\];/);
   assert.match(src, /const MCP_RECENT_EXAMPLES = 3;/);
   assert.match(src, /const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId\[\] = \["godot", "unity", "figma", "roblox", "unreal"\];/);
   assert.match(src, /const MCP_SUGGEST_UNTIL = 1;/);
@@ -388,6 +406,56 @@ test("only an example turned on counts as a use: not the whole enabled set, not 
 
 test("every app page's header tile has the same 10px corners, Google Workspace included", () => {
   for (const file of ["features/connectors/google-workspace.tsx", "features/connectors/connector-connect.tsx", "features/connectors/connector-detail.tsx"]) {
-    assert.match(readSrc(file), /flex size-12 shrink-0 items-center justify-center rounded-\[10px\] border/, file);
+    assert.match(readSrc(file), /flex size-(?:12 shrink-0|full) items-center justify-center rounded-\[10px\] border/, file);
+  }
+});
+
+test("typed searches include apps outside the default suggestions", () => {
+  const catalog = [entry(), entry({ id: "github", name: "GitHub" })];
+  assert.deepEqual(menuSuggestedConnectors([], catalog), []);
+  assert.deepEqual(menuSuggestedConnectors([], catalog, "github").map((row) => row.id), ["github"]);
+});
+
+test("a failed OAuth registration only requires an ID in OAuth mode", () => {
+  const values = { auth: "oauth", clientId: "", clientSecret: "" } as const;
+  assert.equal(connectorClientReady(values, true, null, null), false);
+  for (const auth of ["token", "none"] as const) {
+    assert.equal(connectorClientReady({ ...values, auth }, true, null, null), true);
+  }
+  const client = { ...values, clientId: "public" };
+  assert.equal(connectorClientReady(client, true, null, null), true);
+  assert.equal(connectorClientReady(client, true, entry({ id: "dropbox", needs_client: true }), null), true);
+  const confidential = entry({ id: "hubspot", needs_client: true });
+  assert.equal(connectorClientReady(client, true, confidential, null), false);
+  const saved = server({ oauth_client_id: "public", has_oauth_client_secret: true });
+  assert.equal(connectorClientReady(client, true, confidential, saved), true);
+  assert.equal(connectorClientReady({ ...client, clientId: "new" }, true, confidential, saved), false);
+});
+
+test("a current refusal supersedes a previous successful connector probe", () => {
+  const probe = { ok: true, toolCount: 3, error: null, checkedAt: Date.now() };
+  const row = server({ use_oauth: false, probe_error: "Token refused" });
+  const status = connectorStatus(t, row, { probe });
+  assert.equal(status.tone, "error");
+  assert.equal(status.full, "Token refused");
+  assert.equal(status.action, "check");
+  assert.equal(connectorStatus(t, { ...row, probe_error: null }, { probe }).tone, "ok");
+});
+
+test("a signed-out or expired OAuth app cannot count as active for chat", () => {
+  assert.equal(connectorNeedsSignIn(server(), "signed_out"), true);
+  assert.equal(connectorNeedsSignIn(server(), "expired"), true);
+  assert.equal(connectorNeedsSignIn(server(), "signed_in"), false);
+  assert.equal(connectorNeedsSignIn(server({ use_oauth: false }), "signed_out"), false);
+});
+
+test("a stored refusal keeps the OAuth action needed to restore access", () => {
+  const row = server({ probe_error: "Forbidden" });
+  for (const [authState, action] of [
+    ["expired", "reconnect"], ["signed_out", "sign-in"], ["signed_in", "check"],
+  ] as const) {
+    const status = connectorStatus(t, row, { authState });
+    assert.equal(status.full, "Forbidden");
+    assert.equal(status.action, action);
   }
 });

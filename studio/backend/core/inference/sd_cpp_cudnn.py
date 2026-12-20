@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from loggers import get_logger
+from utils import binary_scan
 
 logger = get_logger(__name__)
 
@@ -31,6 +32,23 @@ CUDNN_MIN_CC = (8, 0)
 
 _CUDNN_BUILD_MARKER = b"GGML_CUDA_CUDNN_LIB"
 _CUDART_MARKERS = {12: b"libcudart.so.12\x00", 13: b"libcudart.so.13\x00"}
+# sd.cpp executables and the shared library beside them: every marker any caller asks of one joins
+# the same cached read (binary_scan matches these names), so a load maps each file at most once.
+SD_CPP_FILE_GLOBS = (
+    "sd",
+    "sd.exe",
+    "sd-cli",
+    "sd-cli.exe",
+    "sd-server",
+    "sd-server.exe",
+    "stable-diffusion.dll",
+    "libstable-diffusion.so*",
+    "libstable-diffusion*.dylib",
+)
+_SCAN_NEEDLES = (_CUDNN_BUILD_MARKER, *_CUDART_MARKERS.values())
+_SCAN_FAMILY = "sd_cpp_cudnn"
+binary_scan.register(SD_CPP_FILE_GLOBS, *_SCAN_NEEDLES)
+binary_scan.register(_SCAN_FAMILY, *_SCAN_NEEDLES)
 
 
 @dataclass(frozen = True)
@@ -74,8 +92,6 @@ _LOCK_TIMEOUT_S = _INSTALL_TIMEOUT_S + _VERIFY_TIMEOUT_S + 120
 _PYPI_PROBE_URL = "https://pypi.org/simple/nvidia-cudnn-cu12/"
 _CANCELLED = "cancelled"
 
-_SCAN_MEMO: dict[tuple[str, int, int], tuple[bool, Optional[int]]] = {}
-_SCAN_LOCK = threading.Lock()
 _INSTALL_LOCK = threading.Lock()
 # Never retry a 0.85 GB download that just failed in this process.
 _FAILED: dict[int, str] = {}
@@ -101,40 +117,29 @@ def install_enabled(environ: Optional[dict] = None) -> bool:
 
 
 def _scan_file(path: Path) -> tuple[bool, Optional[int]]:
-    try:
-        st = path.stat()
-    except OSError:
+    """(cuDNN build marker, CUDA major a libcudart string names); one cached read per file version."""
+    found = binary_scan.contains_each_or_none(path, _SCAN_NEEDLES, family = _SCAN_FAMILY)
+    if found is None:
         return False, None
-    key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
-    with _SCAN_LOCK:
-        if key in _SCAN_MEMO:
-            return _SCAN_MEMO[key]
-    needles = [_CUDNN_BUILD_MARKER, *_CUDART_MARKERS.values()]
-    overlap = max(len(n) for n in needles)
-    found: set[bytes] = set()
-    try:
-        with path.open("rb") as fh:
-            tail = b""
-            while True:
-                chunk = fh.read(8 << 20)
-                if not chunk:
-                    break
-                window = tail + chunk
-                for needle in needles:
-                    if needle not in found and needle in window:
-                        found.add(needle)
-                tail = window[-overlap:]
-    except OSError:
-        return False, None
-    major = next((m for m, n in _CUDART_MARKERS.items() if n in found), None)
-    result = (_CUDNN_BUILD_MARKER in found, major)
-    with _SCAN_LOCK:
-        _SCAN_MEMO[key] = result
-    return result
+    hits = dict(zip(_SCAN_NEEDLES, found))
+    major = next((m for m, n in _CUDART_MARKERS.items() if hits[n]), None)
+    return hits[_CUDNN_BUILD_MARKER], major
 
 
 def _elf_needed(path: Path) -> Optional[list[str]]:
-    """DT_NEEDED names of a 64-bit little-endian ELF (None if not one, or unreadable). Never raises."""
+    """DT_NEEDED names of a 64-bit little-endian ELF (None if not one, or unreadable), parsed once per file version. Never raises."""
+    names = binary_scan.derived(
+        path, "elf_needed", _parse_elf_needed, keep = lambda v: v is not _UNREADABLE
+    )
+    return list(names) if isinstance(names, tuple) else None
+
+
+# A read error is retried on the next call; "not an ELF" is an answer and is kept.
+_UNREADABLE = object()
+
+
+def _parse_elf_needed(path) -> Optional[tuple[str, ...]]:
+    path = Path(path)
     import struct
     try:
         with path.open("rb") as fh:
@@ -168,8 +173,10 @@ def _elf_needed(path: Path) -> Optional[list[str]]:
                         names.append(
                             strtab[val : strtab.index(b"\x00", val)].decode("utf-8", "replace")
                         )
-            return names
-    except (OSError, ValueError, struct.error):
+            return tuple(names)
+    except OSError:
+        return _UNREADABLE
+    except (ValueError, struct.error):
         return None
 
 
@@ -196,7 +203,7 @@ def binary_cudnn_build(binary: Optional[str]) -> tuple[bool, Optional[int]]:
     if carries and linked is not None:
         return carries, major
     try:
-        siblings = sorted(path.resolve().parent.glob("libggml*.so*"))
+        siblings = binary_scan.glob_dir(path.resolve().parent, "libggml*.so*")
     except OSError:
         siblings = []
     for lib in siblings:

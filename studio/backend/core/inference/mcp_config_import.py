@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Mapping, Optional
+from urllib.parse import urlsplit
 
 from core.inference.mcp_client import join_stdio_command
 
@@ -60,6 +61,12 @@ class ParsedMcpEntry:
     is_stdio: bool
     is_enabled: bool = True
     use_oauth: bool = False
+    client_id: Optional[str] = None
+    requires_secret: bool = False
+    scopes: Optional[list[str]] = None
+    oauth_resource: Optional[str] = None
+    allowed_tools: Optional[list[str]] = None
+    disabled_tools: Optional[list[str]] = None
 
 
 def _coerce_str_dict(value: dict) -> dict[str, str]:
@@ -111,6 +118,14 @@ def _parse_entry(
     if error:
         return None, error
 
+    filters = {}
+    for key in ("enabled_tools", "disabled_tools"):
+        names = spec.get(key)
+        if names is not None:
+            if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+                return None, f"{label}: invalid tool filter."
+            filters["allowed_tools" if key == "enabled_tools" else key] = names
+
     has_command = bool(spec.get("command"))
     has_url = bool(spec.get("url"))
     if has_command and has_url:
@@ -145,7 +160,7 @@ def _parse_entry(
             return None, f"{label}: null environment values are not supported by import."
         url = join_stdio_command([command, *(str(a) for a in args)])
         headers = _coerce_str_dict(env) if env else None
-        return ParsedMcpEntry(label, url, headers, True, is_enabled = is_enabled), None
+        return ParsedMcpEntry(label, url, headers, True, is_enabled = is_enabled, **filters), None
 
     url = spec["url"]
     if not isinstance(url, str):
@@ -165,6 +180,42 @@ def _parse_entry(
     oauth_raw = spec.get("oauth")
     if oauth_raw is not None and not isinstance(oauth_raw, dict):
         return None, f"{label}: 'oauth' must be an object."
+    auth = spec.get("auth")
+    registration = oauth_raw or (auth if isinstance(auth, dict) else {})
+    client = next(
+        (
+            registration.get(k)
+            for k in ("clientId", "client_id", "CLIENT_ID")
+            if registration.get(k)
+        ),
+        None,
+    )
+    if client and not isinstance(client, str):
+        return None, f"{label}: invalid OAuth client ID."
+    scopes = registration.get("scopes")
+    if scopes is not None and (
+        not isinstance(scopes, list)
+        or not all(isinstance(scope, str) and scope for scope in scopes)
+    ):
+        return None, f"{label}: invalid OAuth scopes."
+    resource = registration.get("oauth_resource")
+    if resource is not None:
+        try:
+            if not isinstance(resource, str):
+                raise ValueError
+            uri = urlsplit(resource)
+            if (
+                not uri.scheme
+                or not (uri.hostname or uri.path)
+                or uri.username is not None
+                or "#" in resource
+                or (uri.scheme in ("http", "https") and not uri.hostname)
+                or uri.port == 0
+                or any(ch.isspace() or ord(ch) < 32 for ch in resource)
+            ):
+                raise ValueError
+        except ValueError:
+            return None, f"{label}: invalid OAuth resource."
     headers_raw = spec.get("headers")
     if headers_raw is not None and not isinstance(headers_raw, dict):
         return None, f"{label}: 'headers' must be an object."
@@ -177,7 +228,14 @@ def _parse_entry(
         headers,
         False,
         is_enabled = is_enabled,
-        use_oauth = oauth_raw is not None,
+        use_oauth = oauth_raw is not None or bool(client),
+        client_id = client,
+        scopes = scopes,
+        oauth_resource = resource,
+        requires_secret = any(
+            registration.get(k) for k in ("clientSecret", "client_secret", "CLIENT_SECRET")
+        ),
+        **filters,
     ), None
 
 

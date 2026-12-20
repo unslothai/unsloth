@@ -1067,9 +1067,9 @@ class GgufPackedState:
 
 
 # LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
-# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, bases
-# under the fused LoRA kernels only; "1" = any GPU that runs the kernels, every LoRA base (the others through
-# forward); "0" = never.
+# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, models at
+# least kernels.min_hidden wide, bases under the fused LoRA kernels only; "1" = any GPU that runs the kernels, every
+# LoRA base (the others through forward); "0" = never.
 def _gguf_int8_mode(value):
     """(may run int8, automatic); anything unrecognised is off."""
     value = (value or "auto").strip().lower()
@@ -1127,6 +1127,25 @@ def _gguf_int8_auto_class_ok(device, model = None):
         return bool(_is_geforce(index))
     except Exception:
         return False
+
+
+def _gguf_int8_auto_hidden_ok(device, model = None):
+    """Auto converts only models at least kernels.min_hidden(device) wide, as the 16-bit int8 LoRA base does: narrower
+    ones (Qwen3-0.6B, hidden 1024) gained no step time over the packed 16-bit path and add the codes' byte per weight.
+    An unknown width is not refused."""
+    try:
+        from .float8_training import _model_hidden_size
+        hidden = next(
+            (
+                h
+                for h in (_model_hidden_size(r) for r in _gguf_int8_roots(model))
+                if isinstance(h, int)
+            ),
+            None,
+        )
+        return hidden is None or hidden >= _int8_kernels().min_hidden(device)
+    except Exception:
+        return True
 
 
 def _gguf_int8_live_mode():
@@ -1624,7 +1643,8 @@ def prepare_gguf_int8(model):
     if auto:
         measured = []
         for base in bases:
-            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device, model):
+            device = base._parameters["weight_packed"].device
+            if _gguf_int8_auto_class_ok(device, model) and _gguf_int8_auto_hidden_ok(device, model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False

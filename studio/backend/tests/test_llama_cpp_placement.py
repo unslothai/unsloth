@@ -3569,11 +3569,12 @@ def test_the_paging_headroom_never_starves_the_carve_out(
 
     assert _modes(cmd, "--load-mode") == ["mmap"], cmd
     assert any("Overriding the unmapped load mode" in line for line in logged), logged
+    # The spawn passes only the last --fit-target, the one llama.cpp uses (#24472).
     margins = [float(v) for v in _modes(cmd, "--fit-target")]
+    assert len(margins) == 1, cmd
     if not headroom:
-        assert len(margins) == 1, cmd
         return
-    assert len(margins) == 2 and margins[-1] == margins[0] + headroom, cmd
+    assert margins[-1] >= headroom + llama_cpp_module._VRAM_FLOOR_RESERVE_MIB, cmd
     if carve_out_mib == 16 * 1024 and used_mib is not None:
         # llama.cpp fits into its raw free reading minus the last margin: the free carve-out.
         fits = row_free_mib + 1024 - margins[-1]
@@ -8227,7 +8228,7 @@ def test_the_context_ceiling_holds_a_dgpu_tier_to_each_cards_reserve(tmp_path, m
     monkeypatch.setattr(
         LlamaCppBackend,
         "_cap_ctx_to_per_device_reserve",
-        staticmethod(lambda ctx, usable, fn, min_ctx = 8192: min(ctx, 12_288)),
+        staticmethod(lambda ctx, usable, fn, min_ctx = 8192, **_kw: min(ctx, 12_288)),
     )
     result = _launch(backend, gguf, n_ctx = 0)
     assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0,2"

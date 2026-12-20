@@ -85,6 +85,7 @@ NAMES = (
     "_check_async_grpo_adapter_servable",
     "_async_grpo_tensor_save",
     "_async_grpo_tensor_sync_scope",
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
     "record_tree_namespace_patch",

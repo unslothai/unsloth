@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ResearchHandoffSettings } from "../types/research";
 import type { CharacterReplyMeta } from "@/features/characters";
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { authFetch } from "@/features/auth/api";
@@ -27,7 +28,9 @@ export interface ChatGenerationRun {
   userMessageId: string;
   assistantMessageId: string;
   requestHash: string;
-  requestPayload: OpenAIChatCompletionsRequest;
+  requestPayload: OpenAIChatCompletionsRequest & {
+    research_handoff?: ResearchHandoffSettings;
+  };
   status: ChatGenerationStatus;
   cancelRequested: boolean;
   lastEventSeq: number;
@@ -41,6 +44,7 @@ export interface ChatGenerationRun {
 }
 
 export interface CreateChatGenerationRunInput {
+  researchSettings?: ResearchHandoffSettings;
   runId: string;
   threadId: string;
   userMessageId: string;
@@ -131,8 +135,11 @@ export class ChatGenerationStalledError extends Error {
 export class ChatGenerationApiError extends Error {
   readonly status: number;
 
-  constructor(message: string, status: number) {
+  readonly unsupportedResearchSettings: boolean;
+
+  constructor(message: string, status: number, unsupportedResearchSettings = false) {
     super(message);
+    this.unsupportedResearchSettings = unsupportedResearchSettings;
     this.name = "ChatGenerationApiError";
     this.status = status;
   }
@@ -153,6 +160,7 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 ): boolean {
   return (
     isToolEnabledChatGenerationAdmissionError(error) ||
+    (error instanceof ChatGenerationApiError && error.unsupportedResearchSettings) ||
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message === "Credentials cannot be persisted") ||
@@ -180,10 +188,17 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
+    // Older run schemas reject the researchSettings envelope; only that 422 falls back.
+    const issue = Array.isArray(body?.detail) && body.detail.length === 1 ? body.detail[0] : null;
     throw new ChatGenerationApiError(
       formatApiErrorBody(body) ??
         `Chat generation request failed (${response.status})`,
       response.status,
+      response.status === 422 &&
+        issue?.type === "extra_forbidden" &&
+        issue.loc?.length === 2 &&
+        issue.loc[0] === "body" &&
+        issue.loc[1] === "researchSettings",
     );
   }
   return body as T;
@@ -532,7 +547,9 @@ export async function* followChatGenerationRun(
     }
     if (!run || signal.aborted) return;
     let currentRun = run;
-    let cursor = replayFrom ?? run.lastEventSeq;
+    let cursor = replayFrom !== undefined && run.requestPayload?.research_handoff
+      ? 0
+      : replayFrom ?? run.lastEventSeq;
     yield { run, source: "snapshot" };
     if (isTerminalChatGenerationRun(run) && replayFrom === undefined) {
       settled = true;

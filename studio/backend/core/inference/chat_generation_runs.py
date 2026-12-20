@@ -762,6 +762,8 @@ class ChatGenerationSupervisor:
                 from routes.inference import produce_openai_chat_completions
 
                 request_payload = dict(run["requestPayload"])
+                # Recovery-only settings must never enter a model request.
+                request_payload.pop("research_handoff", None)
                 timezone_headers = request_payload.pop(db.TIMEZONE_HEADERS_FIELD, None)
                 via_api_key = request_payload.pop(db.API_MONITOR_ORIGIN_FIELD, None)
                 _attach_embedded_media(request_payload, self._detached_media.pop(run_id, {}))

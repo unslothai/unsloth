@@ -116,6 +116,7 @@ import { getDiffusionStatus } from "@/features/images/api";
 // eslint-disable-next-line no-restricted-imports
 import { getVideoStatus } from "@/features/video/api";
 import {
+  subscribeModelDeleted,
   subscribeModelEjected,
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
@@ -162,7 +163,6 @@ import {
   PinOffIcon,
   PencilEdit02Icon,
   Telescope02Icon,
-  ThreeDViewIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderAttachmentIcon, FolderExportIcon } from "@/lib/folder-icons";
 import { useAui } from "@assistant-ui/react";
@@ -209,6 +209,7 @@ import {
 } from "./artifacts/store";
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
 import { McpServersDialogMount } from "./mcp-composer-button";
+import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
   ResearchActivityPanel,
@@ -225,8 +226,13 @@ import {
   AUTO_COMPACT_PERCENT_DEFAULT,
   autoCompactPercentForModel,
   cloudCompactionTrigger,
-  normalizeAutoCompactPercent,
+  effectiveAutoCompactPercent,
+  localCompactionTrigger,
 } from "./utils/auto-compaction";
+import {
+  chatAutoCompactPercent,
+  modelAutoCompactPercent,
+} from "./utils/local-request-fields";
 import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
@@ -364,6 +370,12 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import {
+  heldPickAfterDelete,
+  hubAutoLoadChatKey,
+  hubAutoLoadStillWanted,
+  stepShownDraft,
+} from "./utils/hub-auto-load-chat";
 import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
@@ -394,7 +406,7 @@ import {
   saveChatItemAsProjectSource,
 } from "./prompt-storage/prompt-storage-dialog";
 import { ExportFormatItems } from "./components/export-format-items";
-import { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
+import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
 
@@ -3023,6 +3035,7 @@ type PendingHubAutoLoad = {
   contextKey: string;
   originCheckpoint: string;
   originGgufVariant: string | null;
+  intent: number;
 };
 
 const ContextPanel = lazy(() =>
@@ -3399,7 +3412,7 @@ export function ChatPage({
   });
   const {
     checkpoint: runtimeCheckpoint,
-    isGguf: runtimeModelIsGguf,
+    isGgufModel: runtimeModelIsGguf,
     config: activeModelConfig,
   } = useActiveModelConfig();
   const activeModelIsGguf =
@@ -3432,6 +3445,14 @@ export function ChatPage({
   const activeExternalProviderType =
     activeExternalProvider?.providerType ?? null;
   const autoCompactEnabled = useChatRuntimeStore((s) => s.autoCompactEnabled);
+  const ownAutoCompactPercent = useChatRuntimeStore((s) =>
+    chatAutoCompactPercent(s, s.activeThreadId),
+  );
+  const defaultAutoCompactPercent = useChatRuntimeStore((s) => s.autoCompactPercent);
+  const modelDefaultAutoCompactPercent = useChatRuntimeStore((s) =>
+    modelAutoCompactPercent(s, s.params.checkpoint),
+  );
+  const chatMaxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
   );
@@ -3444,26 +3465,38 @@ export function ChatPage({
         ?.contextLength ?? null)
     );
   }, [activeExternalProviderType, inferenceCheckpoint, reportedExternalWindow]);
+  const connectionAutoCompactPercent = isExternalModel
+    ? autoCompactPercentForModel(
+        activeExternalProvider,
+        parseExternalModelId(inferenceCheckpoint)?.modelId,
+      )
+    : undefined;
+  const chatAutoCompactPercentInEffect = effectiveAutoCompactPercent(
+    ownAutoCompactPercent,
+    modelDefaultAutoCompactPercent,
+    connectionAutoCompactPercent,
+    defaultAutoCompactPercent,
+  );
+  const cloudTriggerWindow = reportedExternalWindow?.displayOnly ? null : cloudContextWindow;
   const cloudCompactionThreshold =
     isExternalModel && autoCompactEnabled
       ? cloudCompactionTrigger({
-          contextLength: reportedExternalWindow?.displayOnly ? null : cloudContextWindow,
+          contextLength: cloudTriggerWindow,
           autoCompactTokens: activeExternalProvider?.autoCompactTokens,
-          autoCompactPercent: autoCompactPercentForModel(
-            activeExternalProvider,
-            parseExternalModelId(inferenceCheckpoint)?.modelId,
-          ),
+          autoCompactPercent: chatAutoCompactPercentInEffect,
         })
       : null;
-  const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
+  const localCompactAt =
+    !isExternalModel && autoCompactEnabled && loadedIsGguf
+      ? localCompactionTrigger({
+          contextLength: loadedContextLength,
+          maxTokens: chatMaxTokens,
+          percent: chatAutoCompactPercentInEffect,
+        })
+      : null;
   const memoryCompactionPercent =
     isExternalModel && autoCompactEnabled
-      ? (normalizeAutoCompactPercent(
-          autoCompactPercentForModel(
-            activeExternalProvider,
-            parseExternalModelId(inferenceCheckpoint)?.modelId,
-          ),
-        ) ?? AUTO_COMPACT_PERCENT_DEFAULT)
+      ? (chatAutoCompactPercentInEffect ?? AUTO_COMPACT_PERCENT_DEFAULT)
       : null;
   const memoryConnection = useMemo(() => {
     const modelId = parseExternalModelId(inferenceCheckpoint)?.modelId ?? null;
@@ -4061,6 +4094,21 @@ export function ChatPage({
       unsubscribe();
     };
   }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
+  const hubChatKey = hubAutoLoadChatKey(search, {
+    implicitKey: implicitDropTarget.current,
+    projectNonce: projectNewThreadNonce,
+  });
+  const hubPickChatRef = useRef<string | null>(null);
+  const shownDraftRef = useRef<{ key: string; threadId: string | null } | null>(null);
+  useEffect(() => {
+    const next = stepShownDraft(hubPickChatRef.current, shownDraftRef.current, {
+      key: hubChatKey,
+      threadId: unroutedThreadId,
+      active,
+    });
+    hubPickChatRef.current = next.pickKey;
+    shownDraftRef.current = next.shown;
+  }, [active, hubChatKey, unroutedThreadId]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(
@@ -4190,8 +4238,10 @@ export function ChatPage({
         // A different pick falls through: selectModel cancels the pending load and keeps the rollback target.
       }
       if (wantManagerStaging) {
+        const intent = readModelLoadEpochs().intent;
         setPendingHubAutoLoad((current) =>
           current &&
+          current.intent === intent &&
           current.selection.id === selection.id &&
           (current.selection.ggufVariant ?? null) ===
             (selection.ggufVariant ?? null) &&
@@ -4204,6 +4254,7 @@ export function ChatPage({
                 contextKey: chatContextKey,
                 originCheckpoint: store.params.checkpoint,
                 originGgufVariant: store.activeGgufVariant,
+                intent,
               },
         );
         return;
@@ -4222,6 +4273,61 @@ export function ChatPage({
     },
     [selectModel, loadingModel, rememberedConfigFor, chatContextKey, readModelLoadEpochs],
   );
+  const runHubAutoLoad = useCallback(
+    (pending: PendingHubAutoLoad) => {
+      const store = useChatRuntimeStore.getState();
+      if (
+        !hubAutoLoadStillWanted(pending, {
+          checkpoint: store.params.checkpoint,
+          ggufVariant: store.activeGgufVariant,
+          intent: readModelLoadEpochs().intent,
+        })
+      ) {
+        return;
+      }
+      void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
+    },
+    [stageOrLoad, readModelLoadEpochs],
+  );
+  // Finished while Chat was hidden: decided on the next show, and loaded only in the chat that picked it.
+  const heldHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
+  const replayingHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
+  useEffect(
+    () =>
+      subscribeModelDeleted((repoId) => {
+        heldHubAutoLoadRef.current = heldPickAfterDelete(heldHubAutoLoadRef.current, repoId);
+        replayingHubAutoLoadRef.current = heldPickAfterDelete(replayingHubAutoLoadRef.current, repoId);
+      }),
+    [],
+  );
+  const hubShownRef = useRef({ active, key: hubChatKey });
+  useEffect(() => {
+    hubShownRef.current = { active, key: hubChatKey };
+  }, [active, hubChatKey]);
+  // Nothing polls /status, so sync it first: an API client may have replaced the origin model meanwhile.
+  const replayHubAutoLoad = useCallback(
+    async (pending: PendingHubAutoLoad) => {
+      const picks = userPickCountRef.current;
+      replayingHubAutoLoadRef.current = pending;
+      await refresh({ includeLoras: false, preserveIdleUnloaded: true }).catch(() => undefined);
+      if (replayingHubAutoLoadRef.current !== pending || userPickCountRef.current !== picks) return;
+      replayingHubAutoLoadRef.current = null;
+      const shown = hubShownRef.current;
+      if (!shown.active) {
+        heldHubAutoLoadRef.current ??= pending;
+        return;
+      }
+      if (hubPickChatRef.current !== shown.key || useChatRuntimeStore.getState().modelLoading) return;
+      runHubAutoLoad(pending);
+    },
+    [refresh, runHubAutoLoad],
+  );
+  useEffect(() => {
+    const held = heldHubAutoLoadRef.current;
+    if (!active || !held) return;
+    heldHubAutoLoadRef.current = null;
+    if (hubPickChatRef.current === hubChatKey) void replayHubAutoLoad(held);
+  }, [active, hubChatKey, replayHubAutoLoad]);
   useRepoDownload({
     kind: DOWNLOAD_KIND.MODEL,
     repoId: pendingHubAutoLoad?.selection.id ?? "__hub_autoload_idle__",
@@ -4235,17 +4341,11 @@ export function ChatPage({
         return;
       }
       setPendingHubAutoLoad(null);
-      const store = useChatRuntimeStore.getState();
-      if (
-        !active ||
-        pending.contextKey !== chatContextKey ||
-        normalizeModelRef(pending.originCheckpoint) !==
-          normalizeModelRef(store.params.checkpoint) ||
-        pending.originGgufVariant !== store.activeGgufVariant
-      ) {
+      if (!active) {
+        heldHubAutoLoadRef.current = pending;
         return;
       }
-      void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
+      if (hubPickChatRef.current === hubChatKey) void replayHubAutoLoad(pending);
     },
     onError: (variant) => {
       if (
@@ -4448,6 +4548,11 @@ export function ChatPage({
         return;
       }
       setPendingHubAutoLoad(null);
+      // Opening a chat adopts and is not a pick. Recorded before any await, so a save meanwhile moves it.
+      if (!meta?.adoptOnly) {
+        heldHubAutoLoadRef.current = null;
+        hubPickChatRef.current = hubChatKey;
+      }
       const isExternalSelection =
         meta?.source === "external" || isExternalModelId(value);
       const isActiveModelLoad = modelOperationInProgress || loadingModel;
@@ -4738,6 +4843,7 @@ export function ChatPage({
       restoreConfigForExternalReplacement,
 
       isModelSelectionIntentCurrent,
+      hubChatKey,
     ],
   );
 
@@ -5032,6 +5138,7 @@ export function ChatPage({
   const lastOpenRouterChosenModel = useChatRuntimeStore(
     (s) => s.lastOpenRouterChosenModel,
   );
+  const claudeAgentNames = useClaudeAgentModelNames((s) => s.names);
   const modelNamesVersion = useModelDisplayNamesVersion();
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
@@ -5045,7 +5152,11 @@ export function ChatPage({
         .flatMap((provider) =>
           provider.models.map((model) => {
             // OpenRouter free router: show `openrouter:<chosen>` minus `/free` and the org prefix.
-            let displayName = providerModelDisplayName(provider.providerType, model);
+            let displayName = connectionModelLabel(
+              provider.providerType,
+              model,
+              claudeAgentNames,
+            );
             if (
               provider.providerType === "openrouter" &&
               model === "openrouter/free" &&
@@ -5067,7 +5178,12 @@ export function ChatPage({
             };
           }),
         ),
-    [externalProvidersForChat, lastOpenRouterChosenModel, modelNamesVersion],
+    [
+      externalProvidersForChat,
+      lastOpenRouterChosenModel,
+      claudeAgentNames,
+      modelNamesVersion,
+    ],
   );
   // An unticked model looks like a withdrawn one; the connection's cached catalog tells them apart.
   const externalConnections = useMemo<ExternalConnectionRef[]>(
@@ -5589,24 +5705,6 @@ export function ChatPage({
             (view.mode === "project" && projectChatShownId != null) ? (
               <ChatFilesMenu />
             ) : null}
-            {view.mode === "single" && isMobile ? (
-              <Tooltip>
-                <TooltipPrimitive.Trigger asChild={true}>
-                  <button
-                    type="button"
-                    aria-label={t("chatPage.editorPreview")}
-                    aria-pressed={editorPreviewOpen}
-                    className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground dark:hover:text-white"
-                    onClick={() => setEditorPreviewOpen((open) => !open)}
-                  >
-                    <HugeiconsIcon icon={ThreeDViewIcon} strokeWidth={1.75} className="size-icon" />
-                  </button>
-                </TooltipPrimitive.Trigger>
-                <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
-                  {t("chatPage.editorPreview")}
-                </TooltipContent>
-              </Tooltip>
-            ) : null}
             {view.mode === "single" ? <ChatViewMenu threadId={activeThreadId} /> : null}
             {view.mode === "single" && (
               <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
@@ -5741,6 +5839,23 @@ export function ChatPage({
                                 renderUsage={renderUsage}
                                 memoryContextLength={isExternalModel ? cloudCompactionThreshold : (loadedContextLength ?? 4096)}
                                 memoryConnection={isExternalModel ? memoryConnection : null}
+                                compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
+                                autoCompact={
+                                  isExternalModel
+                                    ? cloudCompactionThreshold !== null
+                                      ? {
+                                          window: cloudTriggerWindow,
+                                          connectionPercent: connectionAutoCompactPercent,
+                                          used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
+                                        }
+                                      : null
+                                    : localCompactAt !== null
+                                      ? {
+                                          window: loadedContextLength ?? null,
+                                          used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
+                                        }
+                                      : null
+                                }
                               />
                             </Suspense>
                           )}
@@ -5748,7 +5863,7 @@ export function ChatPage({
                           used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
                           total={isExternalModel ? cloudContextWindow : loadedContextLength}
                           cloud={isExternalModel}
-                          compactAt={cloudCompactAt}
+                          compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
                           cached={usageRows.cached}
                           cacheWrites={usageRows.cacheWrites}
                           promptTokens={usageRows.promptTokens}

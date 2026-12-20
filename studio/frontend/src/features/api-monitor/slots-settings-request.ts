@@ -21,6 +21,8 @@ export type ResidentRunTarget = {
   checkpoint: string;
   ggufVariant: string | null;
   isGguf: boolean;
+  /** False for a GGUF on another engine, which has no llama-server slots. */
+  onLlamaCpp: boolean;
   isLora: boolean;
   isDiffusion: boolean;
   loadId: string | null;
@@ -50,7 +52,7 @@ export function residentHasSlotsSetting(
 ): resident is ResidentRunTarget {
   return (
     residentHasRunSettings(resident, nowMs) &&
-    resident.isGguf &&
+    resident.onLlamaCpp &&
     !resident.isDiffusion
   );
 }

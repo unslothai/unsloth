@@ -101,9 +101,12 @@ from core.inference.mcp_client import (
     TOOL_CACHE_INVALIDATING_FIELDS,
     _drop_forged_ui_sentinels,
     cache_tools,
+    commit_tool_refresh,
     call_tool_sync,
     get_cached_resources,
     get_cached_tools,
+    McpAccessRefused,
+    probe_refusal,
     in_failure_cooloff,
     invalidate_tool_cache,
     is_studio_decisions,
@@ -113,6 +116,7 @@ from core.inference.mcp_client import (
     mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
+    oauth_storage_kwargs,
     parse_server_headers,
     parse_stdio_command,
     probe_timeout,
@@ -122,6 +126,7 @@ from core.inference.mcp_client import (
     tool_ui_resource_uri,
     tool_visible_to,
     tools_stale,
+    allowed_tool_names,
     disabled_tool_names,
     tool_enabled,
     sign_in_required,
@@ -13602,10 +13607,11 @@ def _edit_file_create(
     name: str,
     newline: str,
     workdir: "str | None" = None,
+    require_absent: bool = False,
 ) -> str:
     """Creates with O_EXCL, not a lexists check, so two chats cannot drop each other's file; never clobbers, and a zero-byte target stays writable on purpose."""
     payload = (new.replace("\n", newline)).encode("utf-8")
-    if not os.path.lexists(target):
+    if require_absent or not os.path.lexists(target):
         try:
             dir_fd, leaf = _edit_file_parent(target, workdir, create_dirs = True)
         except OSError as exc:
@@ -13807,13 +13813,17 @@ def _edit_file(
     arguments: dict,
     session_id: "str | None" = None,
     disable_sandbox: bool = False,
+    *,
+    edit_version = None,
 ) -> str:
     """Receipt can echo a model-chosen name, so it is defused before a created file is listed."""
     created: "list[str]" = []
     history: dict = {}
     try:
         text = _defuse_sentinels(
-            _edit_file_apply(arguments, session_id, disable_sandbox, created, history)
+            _edit_file_apply(
+                arguments, session_id, disable_sandbox, created, history, edit_version = edit_version
+            )
         )
     finally:
         _history_end_file(history)
@@ -13828,6 +13838,8 @@ def _edit_file_apply(
     disable_sandbox: bool,
     created: "list[str]",
     history: "dict | None" = None,
+    *,
+    edit_version = None,
 ) -> str:
     # Receipt echoes file text, so an edit is a read; Bypass Permissions lifts containment.
     if _references_studio_credential(str(arguments.get("path") or "")):
@@ -13845,6 +13857,8 @@ def _edit_file_apply(
         os.path.realpath(target)
     ):
         return _STUDIO_CREDENTIAL_BLOCKED
+    if edit_version is not None and (target != edit_version.target or not edit_version.current()):
+        return "Error: draft target changed. Nothing was written."
     if history is not None:
         history.update(_history_begin_file(session_id, target))
     name = os.path.basename(target)
@@ -13862,6 +13876,7 @@ def _edit_file_apply(
             name,
             "\n",
             workdir = None if disable_sandbox else _get_workdir(session_id),
+            require_absent = edit_version is not None,
         )
         if result.startswith("Created "):
             created.append(target)
@@ -13898,6 +13913,8 @@ def _edit_file_apply(
             data = fh.read(_EDIT_FILE_MAX_BYTES + 1)
     except OSError as exc:
         return f"Error: cannot read '{name}': {exc}"
+    if edit_version is not None and not edit_version.current():
+        return "Error: draft target changed. Nothing was written."
     before, newline, bom, error = _edit_file_decode(data, target)
     if error:
         return error
@@ -14432,22 +14449,20 @@ SEARCH_CONVERSATION_TOOL = {
     "function": {
         "name": "search_conversation",
         "description": (
-            "Search earlier turns of THIS conversation that were removed from your "
-            "context when it grew too long. Use it whenever the user refers to something "
-            "discussed earlier that you cannot see, instead of saying you have no record "
-            "of it."
+            "Recall this chat. Exact/filtered matches literal text with context chars. "
+            "Empty reads turns. Resume via cursor."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Natural-language search query.",
-                },
-                "top_k": {
-                    "type": "integer",
-                    "description": "Max earlier turns to return.",
-                },
+                "query": {"type": "string"},
+                "top_k": {"type": "integer"},
+                "exact": {"type": "boolean"},
+                "role": {"type": "string"},
+                "turn": {"type": "integer"},
+                "end_turn": {"type": "integer"},
+                "context": {"type": "integer"},
+                "cursor": {"type": "string"},
             },
             "required": ["query"],
         },
@@ -15103,9 +15118,16 @@ def _listed_tools(server: dict) -> list[dict] | None:
 def _catalog_tools(server: dict) -> list[dict] | None:
     tools = _listed_tools(server)
     disabled = disabled_tool_names(server)
-    if tools is None or not disabled:
+    allowed = allowed_tool_names(server)
+    if tools is None or (not disabled and allowed is None):
         return tools
-    return [tool for tool in tools if not (isinstance(tool, dict) and tool.get("name") in disabled)]
+    return [
+        tool
+        for tool in tools
+        if isinstance(tool, dict)
+        and tool.get("name") not in disabled
+        and (allowed is None or tool.get("name") in allowed)
+    ]
 
 
 def _cached_mcp_catalog() -> list[dict]:
@@ -15396,7 +15418,7 @@ def _mcp_listed_resources(server: dict) -> list[dict]:
     """Readable resources; none when the server ships its own tool by that name."""
     tools = get_cached_tools(server["id"])
     resources = get_cached_resources(server["id"])
-    if tools is None or not resources or MCP_RESOURCE_TOOL in disabled_tool_names(server):
+    if tools is None or not resources or not tool_enabled(server, MCP_RESOURCE_TOOL):
         return []
     if any(
         isinstance(tool, dict)
@@ -15520,6 +15542,15 @@ def _mcp_specs_for_server(server: dict, mcp_tools: list[dict]) -> list[dict]:
         description = tool.get("description") or ""
         if server.get("builtin_id") == "unreal" and raw_name == "call_tool":
             description = description.rstrip() + "\n" + UNREAL_CALL_GUIDE.strip()
+        if server.get("connector_id") == "google-drive" and raw_name in (
+            "list_recent_files",
+            "search_files",
+        ):
+            description += (
+                "\nRequest one page at a time. Omit pageToken on the first call, then wait for "
+                "its result. Copy nextPageToken exactly into pageToken on the next call. "
+                "Never request pages in parallel or use placeholder tokens."
+            )
         if name.split("__", 2)[2] != raw_name:
             _MCP_TOOL_ALIASES[name] = raw_name
             # The alias is the only name the model may emit; the description carries the real name.
@@ -15601,7 +15632,8 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     enabled = [
         server
         for server in servers
-        if (server.get("is_enabled") or _mcp_run_selects(server))
+        if not server.get("pending_setup")
+        and (server.get("is_enabled") or _mcp_run_selects(server))
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]
@@ -15704,17 +15736,10 @@ async def _refresh_mcp_tools(server: dict) -> None:
             server.get("display_name") or server["id"],
             exc,
         )
-        return
-    fresh = await asyncio.to_thread(mcp_servers_db.get_server, server["id"])
-    if (
-        fresh is None
-        or any(fresh.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS)
-        # Signed out or edited while this ran: that eviction wins.
-        or get_cached_tools(server["id"]) is None
-        or not getattr(payload, "complete", True)
-    ):
-        return
-    cache_tools(server["id"], payload)
+        if not isinstance(exc, McpAccessRefused):
+            return
+        payload = exc
+    await asyncio.to_thread(commit_tool_refresh, server, payload)
 
 
 async def get_enabled_mcp_tools(
@@ -16337,9 +16362,11 @@ def execute_tool(
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
     mcp_image = None,
+    mcp_approval: bytes | None = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
+    edit_version = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16469,7 +16496,7 @@ def execute_tool(
             name,
         )
     if name == "search_conversation":
-        # Thread id alone scopes it: the archive is this chat's evicted turns, with or without rag_scope.
+        room = contextvars.copy_context()
         return _fit_result_to_room(
             _search_knowledge_base_with_budget(
                 arguments,
@@ -16478,6 +16505,7 @@ def execute_tool(
                     "branch_messages": conversation_branch,
                     "budget_tokens": conversation_budget_tokens,
                     "token_counter": conversation_token_counter,
+                    "page_fits": lambda text: room.run(_fit_result_to_room, text, name) == text,
                 },
                 effective_timeout,
                 cancel_event,
@@ -16506,6 +16534,10 @@ def execute_tool(
         server = mcp_servers_db.get_server_for_tool(server_id)
         if not server:
             return f"Error: MCP server for tool '{tool_name}' not found"
+        # Allowed calls can queue, so recheck the connection at dispatch.
+        if mcp_approval is not None and mcp_servers_db.approval_identity(server) != mcp_approval:
+            from state.tool_approvals import CONNECTION_CHANGED_MESSAGE
+            return f"Error: {CONNECTION_CHANGED_MESSAGE}"
         server_id = server["id"]
         display = server.get("display_name") or server_id
         allow_disabled = _mcp_run_selects(server)
@@ -16520,6 +16552,8 @@ def execute_tool(
             return f"Error: stdio MCP server '{display}' is disabled on this host"
         if not tool_enabled(server, tool_name):
             return f"Error: the '{tool_name}' tool of MCP server '{display}' is turned off"
+        if in_failure_cooloff(server_id) and (refusal := probe_refusal(server_id)):
+            return f"Error: {refusal}"
         if runtime := hosted_runtime(server):
             result = runtime.call(
                 tool_name,
@@ -16590,6 +16624,7 @@ def execute_tool(
                 and bool(row.get("use_oauth")) == use_oauth
                 and tool_enabled(row, tool_name)
                 and (not use_oauth or oauth_client_kwargs(row) == oauth_client_kwargs(server))
+                and (mcp_approval is None or mcp_servers_db.approval_identity(row) == mcp_approval)
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
             )
@@ -16654,7 +16689,18 @@ def execute_tool(
                     + "\n[Images the tool returned were withheld from the model.]"
                 )
             result = mcp_image.redact(result)
-        return _fit_result_to_room(result, name)
+        fitted = _fit_result_to_room(result, name)
+        if fitted != result and server.get("connector_id") in ("dropbox", "discord"):
+            from .mcp_providers import fit_page
+            return fit_page(
+                tool_name,
+                arguments,
+                result,
+                fitted,
+                lambda page: _fit_result_to_room(page, name),
+                oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
+            )
+        return fitted
     if name == "deep_research":
         if not str(arguments.get("question") or "").strip():
             return "Error: deep_research needs a question to investigate."
@@ -16746,6 +16792,7 @@ def execute_tool(
                     arguments,
                     session_id = session_id,
                     disable_sandbox = disable_sandbox,
+                    edit_version = edit_version,
                 ),
                 name,
             )
@@ -16829,8 +16876,14 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     """Searches this thread's archived turns; rag_scope only supplies the thread id."""
     scope = rag_scope or {}
     thread_id = scope.get("thread_id")
-    query = (arguments or {}).get("query", "")
-    if not query or not str(query).strip():
+    arguments = arguments or {}
+    query = arguments.get("query")
+    transcript = (
+        query == ""
+        or arguments.get("exact") is True
+        or any(key in arguments for key in ("role", "turn", "end_turn", "context", "cursor"))
+    )
+    if not isinstance(query, str) or (not transcript and not query.strip()):
         return "Error: query is empty."
     if not thread_id:
         return "There is no earlier conversation to search."
@@ -16854,15 +16907,28 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     )
     # Also against the room left: the fixed cap bounds the ask, not what fits.
     budget = scope.get("budget_tokens")
+    if transcript:
+        page_fits = scope.get("page_fits")
+        return conversation_archive.transcript_page(
+            str(thread_id),
+            scope.get("branch_messages"),
+            arguments,
+            top_k = top_k,
+            fits = lambda text: (not page_fits or page_fits(text))
+            and (
+                budget is None
+                or _conversation_search_cost(text, scope.get("token_counter")) <= int(budget)
+            ),
+        )
     if budget is not None:
         default_k = 1
         try:
             from core.rag import config as rag_config
-            affordable = max(0, int(budget)) // max(1, int(rag_config.CHUNK_TOKENS))
+            affordable = max(1, int(budget) // max(1, int(rag_config.CHUNK_TOKENS)))
             default_k = max(1, int(rag_config.CONVERSATION_ARCHIVE_TOP_K))
         except Exception:
             affordable = 0
-        if affordable <= 0:
+        if affordable <= 0 or int(budget) <= _TOOL_MESSAGE_FRAMING_TOKENS:
             return "There is no room left in this context to search earlier conversation."
         # Room caps the default; it is not a target.
         top_k = (
@@ -18188,14 +18254,21 @@ def _explicit_proxy_applies(scheme: str, host: str) -> bool:
         return False
 
 
-# Fake-IP 198.18.0.0/15 is allowed only once the resolver probe sees it; literals stay refused.
-_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+# Keep in sync with browser_proxy.rs. An IPv4-only probe must never authorize a private IPv6 range.
+_FAKE_IP_NETWORKS = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("fdfe:dcba:9876::/64"),
+    ipaddress.ip_network("2001:2::/64"),
+)
 _FAKE_IP_PROBE_TTL = 60.0
-_fake_ip_probe: list = [None, False]  # (monotonic time checked, answer)
+_fake_ip_probe: list = [None, frozenset()]
 
 
-def _resolver_is_fake_ip() -> bool:
-    """True if the resolver answers an unknown fake-IP name; else any domain could point there."""
+def _fake_ip_network(ip):
+    return next((network for network in _FAKE_IP_NETWORKS if ip in network), None)
+
+
+def _resolver_fake_ip_networks() -> frozenset:
     import secrets
     import socket
 
@@ -18207,11 +18280,11 @@ def _resolver_is_fake_ip() -> bool:
         infos = socket.getaddrinfo(
             f"unsloth-{secrets.token_hex(12)}.com", 443, type = socket.SOCK_STREAM
         )
-        answer = bool(infos) and all(
-            ipaddress.ip_address(info[4][0]) in _FAKE_IP_NETWORK for info in infos
-        )
+        answer = frozenset(_fake_ip_network(ipaddress.ip_address(info[4][0])) for info in infos)
+        if None in answer:
+            answer = frozenset()
     except (OSError, UnicodeError, ValueError):
-        answer = False
+        answer = frozenset()
     _fake_ip_probe[:] = [now, answer]
     return answer
 
@@ -18241,10 +18314,6 @@ def _validate_and_resolve_host(hostname: str, port: int) -> tuple[bool, str, lis
     resolved = []
     for *_, sockaddr in infos:
         ip = ipaddress.ip_address(sockaddr[0])
-        if ip in _FAKE_IP_NETWORK and _is_public_name(hostname) and _resolver_is_fake_ip():
-            if sockaddr[0] not in resolved:
-                resolved.append(sockaddr[0])
-            continue
         # `not ip.is_global` is the source of truth (also rejects CGNAT and benchmarking/doc ranges); the explicit
         # predicates only label the error.
         if (
@@ -18256,7 +18325,13 @@ def _validate_and_resolve_host(hostname: str, port: int) -> tuple[bool, str, lis
             or ip.is_reserved
             or ip.is_unspecified
         ):
-            return False, f"Blocked: refusing to fetch non-public address {ip}.", []
+            network = _fake_ip_network(ip)
+            if (
+                network is None
+                or not _is_public_name(hostname)
+                or network not in _resolver_fake_ip_networks()
+            ):
+                return False, f"Blocked: refusing to fetch non-public address {ip}.", []
         if sockaddr[0] not in resolved:
             resolved.append(sockaddr[0])
 

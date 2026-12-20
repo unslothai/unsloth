@@ -88,6 +88,7 @@ class CreateResearchRun(BaseModel):
     websitePolicy: dict[str, list[str]] | None = None
     instructions: str | None = Field(default = None, max_length = 32_000)
     question: str | None = Field(default = None, max_length = 2000)
+    recoveredGenerationId: str | None = None
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
     # while (state/unattended_runs.py). Stored in the config, so a retry and a restart keep it.
     stopWhenUnattended: bool = False
@@ -293,7 +294,26 @@ def _contains_sensitive_key(value: object) -> bool:
     return False
 
 
-def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
+def _refuse_claude_agent_via_api_key(http_request: Request | None, provider_type: Any) -> None:
+    if provider_type != "claude_agent" or http_request is None:
+        return
+    from routes.inference import _request_has_api_key
+    if _request_has_api_key(http_request):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Claude Agent is available only to the installation owner in the Studio UI.",
+        )
+
+
+def _run_provider_type(run: dict) -> Any:
+    return ((run.get("config") or {}).get("inferenceRequest") or {}).get("providerType")
+
+
+def _sanitize_inference_request(
+    raw: dict[str, Any],
+    thread: dict,
+    http_request: Request = None,
+) -> dict:
     request = dict(raw)
     if _contains_sensitive_key(request):
         raise HTTPException(status_code = 400, detail = "Inference credentials cannot be persisted")
@@ -360,6 +380,7 @@ def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
                 status_code = 400,
                 detail = "Durable research requires an enabled connection whose provider supports Unsloth tools",
             )
+        _refuse_claude_agent_via_api_key(http_request, saved_provider_type)
         request["providerType"] = saved_provider_type
 
     # "model" is stringified, so a nested dict would evade the sensitive-key scan.
@@ -426,7 +447,7 @@ def _sanitize_config(
     thread: dict,
     http_request: Request = None,
 ) -> dict:
-    request = _sanitize_inference_request(payload.inferenceRequest, thread)
+    request = _sanitize_inference_request(payload.inferenceRequest, thread, http_request)
     model = request["model"]
     rag_scope = payload.ragScope
     if rag_scope is not None:
@@ -533,6 +554,7 @@ def create_research_run(
         if db.has_thread_claim(payload.threadId):
             # A stopped run is re-pointed at this question instead of refusing every later message in the chat.
             run = db.rebind_cancelled(
+                recovered_generation_id = payload.recoveredGenerationId,
                 thread_id = payload.threadId,
                 user_message_id = payload.userMessageId,
                 assistant_message_id = payload.assistantMessageId,
@@ -545,6 +567,7 @@ def create_research_run(
                 )
         else:
             run = db.create_run(
+                recovered_generation_id = payload.recoveredGenerationId,
                 run_id = uuid.uuid4().hex,
                 owner_subject = current_subject,
                 thread_id = payload.threadId,
@@ -607,7 +630,7 @@ def approve_research_plan(
     current_subject: str = Depends(get_current_subject),
 ):
     _require_tools_enabled()
-    _require_run(run_id)
+    _refuse_claude_agent_via_api_key(request, _run_provider_type(_require_run(run_id)))
     try:
         db.approve(run_id, payload.planRevision, payload.planHash)
     except (db.ResearchConflictError, KeyError) as exc:
@@ -621,14 +644,44 @@ def approve_research_plan(
     return run
 
 
+def cancel_bound_research(request: Request, generation: dict) -> None:
+    for run in db.list_active(generation["threadId"]):
+        if (
+            run["assistantMessageId"] != generation["assistantMessageId"]
+            or run["userMessageId"] != generation["userMessageId"]
+        ):
+            continue
+        # A rebind reuses the run ID. Never stop its next attempt.
+        try:
+            status = db.request_cancel(
+                run["id"], expected_attempt = run["retryCount"], original_attempt_only = True
+            )
+        except KeyError:
+            return
+        if status is None:
+            return
+        supervisor = getattr(request.app.state, "research_supervisor", None)
+        if supervisor is not None and status == "cancelling":
+            supervisor.cancel(run["id"])
+        current = db.get_run(run["id"])
+        if current is not None:
+            _sync_assistant(current)
+
+
 @router.post("/{run_id}/cancel")
 def cancel_research_run(
     run_id: str,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expected_attempt: int | None = None,
+    original_attempt_only: bool = False,
 ):
     _require_run(run_id)
-    status = db.request_cancel(run_id)
+    status = db.request_cancel(
+        run_id, expected_attempt = expected_attempt, original_attempt_only = original_attempt_only
+    )
+    if status is None:
+        raise HTTPException(status_code = 409, detail = "Research attempt changed")
     supervisor = getattr(request.app.state, "research_supervisor", None)
     if supervisor is not None and status == "cancelling":
         supervisor.cancel(run_id)
@@ -646,6 +699,7 @@ def retry_research_run(
 ):
     _require_tools_enabled()
     run = _require_run(run_id)
+    _refuse_claude_agent_via_api_key(request, _run_provider_type(run))
     model_timeout = None
     website_policy = None
     inference_request = None
@@ -669,7 +723,7 @@ def retry_research_run(
                 raise HTTPException(status_code = 400, detail = str(exc)) from exc
         if payload.inferenceRequest is not None:
             inference_request = _sanitize_inference_request(
-                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}
+                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}, request
             )
     try:
         db.retry(

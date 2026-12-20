@@ -465,6 +465,13 @@ _LM_STUDIO = {
 _OLLAMA = {"/api/ps": {"models": [{"name": "m:latest", "context_length": 32768}]}}
 _OLLAMA_8K = {"/api/ps": {"models": [{"name": "m:latest", "context_length": 8192}]}}
 _SILENT = {"/v1/models": {"data": [{"id": "m", "owned_by": "someone"}]}}
+_REMOTE_UNSLOTH_8K = {
+    "/v1/models": {
+        "data": [
+            {"id": "m", "loaded": True, "context_length": 8192, "native_context_length": 131072}
+        ]
+    }
+}
 
 
 @pytest.mark.parametrize(
@@ -479,6 +486,7 @@ _SILENT = {"/v1/models": {"data": [{"id": "m", "owned_by": "someone"}]}}
         ("custom", _LM_STUDIO, False, 32768, None, None),
         ("ollama", _OLLAMA, True, 24576, None, None),
         ("ollama", _OLLAMA_8K, True, 6144, 98304, 131072),
+        ("unsloth_studio", _REMOTE_UNSLOTH_8K, True, 6144, 98304, 131072),
         ("llama_cpp", _SILENT, False, 4096, None, None),
         ("custom", _SILENT, False, 4096, None, None),
         ("unsloth_studio", _SILENT, False, 4096, None, None),

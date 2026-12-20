@@ -1794,6 +1794,52 @@ def _cut_misses(index: int, recs: list) -> tuple:
     return ready, missed
 
 
+# index -> True while this load's shapes wait for a lost card's held race (``_lost_defer``): they take the op meanwhile
+_CUT_LOST: dict = {}
+
+
+def _lost_defer(index: Any) -> bool:
+    """An unlisted card (sm_86: RTX 30) whose fused-dequant Triton tile passed its probe and lost only the latency check
+    to cuBLAS (by 0.3-3.7% on an RTX 3060, 13 of 16 loads): its image load holds the CUTLASS race until the load
+    returns (``defer.hold``) instead of racing inside it. Not inside a render (a merged Q/K/V shape planned by the first
+    forward races there, as before); ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_LOST=0`` races at load."""
+    from . import diffusion_int8_cutlass_defer as defer
+    return bool(
+        defer.lost_enabled()
+        and not defer.rendering()
+        and index in _UNLISTED_CARDS
+        and gemm_lost_latency(index)
+    )
+
+
+def _lost_after(index: int, owner: Any, logger: Any, missed: tuple) -> int:
+    """The held race's finalizer: drop its keys (``_defer_after``); a shape no large-row tile won goes back to the
+    stock forward it ran on main (cuBLAS with its epilogue fused by the compiler), not the op's eager epilogue."""
+    won = _defer_after(index, owner)
+    back = 0
+    for module, rec, key in missed:
+        if not _cutlass_fused(index, *key) and key in (_CUT_HUGE_UNSEEN.get(index) or {}):
+            # main raced the 16384-row point at load; the stock forward never asks for it (``_huge_later``)
+            try:
+                won += int(_huge_unit_run(index, key, int(key[0]), int(key[1])) or 0)
+            except Exception:  # noqa: BLE001 - the shape keeps cuBLAS
+                pass
+        if _cutlass_fused(index, *key):
+            continue
+        d = getattr(module, "__dict__", {})
+        cur = d.get(_REC)
+        if cur is not None and cur[4] and cur[3] is rec[3]:
+            d[_REC] = (*cur[:4], False)
+            back += 1
+    if back and logger is not None:
+        logger.info(
+            "diffusion.int8_gemm: %d int8 Linear(s) on cuda:%d keep cuBLAS (no CUTLASS tile won their shape)",
+            back,
+            index,
+        )
+    return won
+
+
 def _plan_or_defer(
     index: int,
     recs: list,
@@ -1812,12 +1858,15 @@ def _plan_or_defer(
 
     ready: list = []
     missed: list = []
+    lost = False
     try:
         import torch
 
+        # an RTX 30 card whose Triton GEMM lost its latency check: cuBLAS serves the shapes until the race ran
+        lost = bool(recs and not triton_gemm and not f16_card and _lost_defer(index))
         image_load = bool(
             recs
-            and triton_gemm
+            and (triton_gemm or lost)
             and not f16_card
             and defer.allowed()
             and cut.mode() == "auto"
@@ -1858,7 +1907,8 @@ def _plan_or_defer(
             "logger": logger,
             "owner": defer.current_owner() or 0,
         }
-        if cut.step_check_enabled():
+        if cut.step_check_enabled() and not lost:
+            # a lost card's race keeps the load-time race's verdicts unchecked, as before (no Triton side to step)
             _CUT_MIX.setdefault(index, {})
     gate = _HUGE_GATE.set(bool(ready or missed))
     try:
@@ -1886,7 +1936,26 @@ def _plan_or_defer(
         if key not in keys:
             keys[key] = owner
             units.append(partial(_defer_unit, index, module, rec, key, logger))
-    if units:
+    if units and lost:
+        _CUT_LOST[index] = True
+        defer.hold(
+            index,
+            units,
+            logger,
+            before = partial(_defer_before, index),
+            after = partial(_lost_after, index, owner, logger, tuple(missed)),
+            owner = owner,
+        )
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: CUTLASS race of %d weight shape(s) on cuda:%d runs right after the load, not "
+                "inside it (the Triton GEMM lost its latency check); until it ends they run cuBLAS, and only a "
+                "render arriving before that waits for it (%s=0 races inside the load)",
+                len(units),
+                index,
+                defer.LOST_ENV,
+            )
+    elif units:
         defer.schedule(
             index,
             units,
@@ -2035,6 +2104,7 @@ def _swap_reset(index: int) -> None:
         # first swap on the card this load: shapes an earlier load vetoed plan from the race cache again (a second
         # denoiser on the card keeps this load's vetoes)
         _CUT_STEP_SESSION.pop(index, None)
+        _CUT_LOST.pop(index, None)
         vetoed = _CUT_VETOED.pop(index, None) or ()
         plan, done = _CUT_PLAN.get(index), _CUT_DONE.get(index)
         for key in vetoed:
@@ -5373,7 +5443,13 @@ def _swap_on(
     _swap_reset(index)
     plan = _plan_or_defer(index, cut_recs, triton_gemm, f16_card, logger) if cut_recs else {}
     cut_fused: dict = {}
-    if plan:
+    # a lost card's held race (``_lost_defer``): its shapes take the op now (cuBLAS until the race, then the winners)
+    waiting = (
+        set((_CUT_DEFER_KEYS.get(index) or {}).keys())
+        if not triton_gemm and not f16_card and _CUT_LOST.get(index)
+        else set()
+    )
+    if plan or waiting:
         import torch as _torch
 
         dev = _torch.device("cuda", index)
@@ -5384,13 +5460,15 @@ def _swap_on(
             k = int(wq.shape[1])
             if (r[0], k) not in xs_seen:
                 xs_seen[(r[0], k)] = _xs_dtype(r[0], r[3], k, dev, act)
-            cut_fused[id(m)] = _cutlass_fused(
-                index,
+            key = (
                 wq.shape[0],
                 k,
                 xs_seen[(r[0], k)],
                 ws_.dtype,
                 getattr(m, "bias", None) is not None,
+            )
+            cut_fused[id(m)] = _cutlass_fused(index, *key) or (
+                bool(waiting) and _cut_key(*key) in waiting
             )
         gemm = gemm or any(cut_fused.values())
     if not triton_gemm:

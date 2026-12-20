@@ -148,6 +148,8 @@ class ImageSlot(ToolOutput):
     dimension_multiple: Optional[int] = None
     # init_image plus reference_images together hold at most this many images.
     max_condition_images: Optional[int] = None
+    # The reference_resolution values generate_image takes; empty when the model has no such control.
+    reference_resolutions: list[StrictInt] = []
     # How the loaded model reads prompts, in one or two sentences.
     prompt_hint: Optional[RouteText] = None
     generating: bool = False

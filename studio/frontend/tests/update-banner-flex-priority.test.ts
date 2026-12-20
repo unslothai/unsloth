@@ -261,7 +261,7 @@ test("the collapsed notes summary scrolls, like the expanded notes", () => {
   assert.match(expanded, /\boverscroll-contain\b/);
 });
 
-const RAIL_ANCHOR = '"pointer-events-none fixed bottom-0 right-0 ';
+const RAIL_ANCHOR = '"pointer-events-none modal-pe-live fixed bottom-0 right-0 ';
 
 function rails(): string[] {
   const parts = PROVIDER.split(RAIL_ANCHOR);

@@ -123,8 +123,8 @@ from state.tool_approvals import (
     abort_tool_decision,
     begin_tool_decision,
     decision_reason,
-    denied_tool_message,
     new_approval_id,
+    bind_mcp_approval,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -667,6 +667,8 @@ class _Turn:
     healed: list[dict[str, Any]] = field(default_factory = list)
     text: list[str] = field(default_factory = list)
     reasoning: list[str] = field(default_factory = list)
+    # Kept even when not replayed: a turn that only thought is nudged.
+    thought: list[str] = field(default_factory = list)
     reasoning_extra: dict[str, Any] | None = None
     finish_reason: str | None = None
     # Provider-run tool results keyed by call id, so a repeated end event cannot record one twice.
@@ -1678,6 +1680,7 @@ async def _stream_with_studio_tools(
     reprompts = 0
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
+    thought_nudged = False
     provider_turns = 0
     used_call_ids: set[str] = _replayed_call_ids(conversation)
     # The client keeps one card list across rounds, so numbering carries over.
@@ -1804,8 +1807,10 @@ async def _stream_with_studio_tools(
                     reasoning = delta.get("reasoning")
                 if healer is not None and isinstance(reasoning, str):
                     healer.separate_reasoning_seen()
-                if getattr(transport, "preserves_reasoning", False) and isinstance(reasoning, str):
-                    turn.reasoning.append(reasoning)
+                if isinstance(reasoning, str):
+                    turn.thought.append(reasoning)
+                    if getattr(transport, "preserves_reasoning", False):
+                        turn.reasoning.append(reasoning)
                 content = delta.get("content")
                 raw_calls = delta.get("tool_calls")
                 extra = delta.get("extra_content")
@@ -1911,6 +1916,11 @@ async def _stream_with_studio_tools(
                 except (RuntimeError, GeneratorExit):
                     pass
 
+        anchor = getattr(transport, "prompt_usage", None)
+        if anchor is not None:
+            anchor.record(
+                transport.sent_messages, turn.usage if provider_error_line is None else None
+            )
         if turn.usage is not None:
             parts = _usage_int(turn.usage, "prompt_tokens") + _usage_int(
                 turn.usage, "completion_tokens"
@@ -2022,6 +2032,9 @@ async def _stream_with_studio_tools(
                 break
             # A model that only announced a tool gets one nudge, as in the local loops.
             visible_answer = "".join(turn.text)
+            # A turn that only thought leaves a blank reply (#23890): nudged once.
+            thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
+            intent_text = "".join(turn.thought) if thought_only else visible_answer
             # A turn cut off at the output limit is not nudged: the next round's stop would hide the length stop.
             if (
                 tools_available
@@ -2029,11 +2042,16 @@ async def _stream_with_studio_tools(
                 and nudge_enabled(policy.nudge_tool_calls)
                 and not controller.force_final_answer
                 and reprompts < max_reprompts
-                and is_short_intent_without_action(visible_answer)
-                and not is_reprompt_repeat(visible_answer, last_reprompt_text)
+                and (
+                    not thought_nudged
+                    if thought_only
+                    else is_short_intent_without_action(visible_answer)
+                )
+                and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
                 reprompts += 1
-                last_reprompt_text = visible_answer
+                thought_nudged = thought_nudged or thought_only
+                last_reprompt_text = intent_text
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted:
                     # A hosted tool ran with no local call after it; this path skips the replay the reprompt relies on.
@@ -2066,6 +2084,7 @@ async def _stream_with_studio_tools(
         started_fetches.clear()
         # Read per batch: Ollama reports a window only once the first turn has loaded the model.
         window = await run.served_window() if run.served_window is not None else None
+        controller.begin_batch()
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
                 break
@@ -2191,6 +2210,7 @@ async def _stream_with_studio_tools(
             if needs_confirmation:
                 note_host_access(approval_id, name, arguments)
 
+            connection = bind_mcp_approval(decision_slot, decision.tool_name)
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
@@ -2249,21 +2269,12 @@ async def _stream_with_studio_tools(
                     abort_tool_decision(decision_slot, approval_id)
 
             if denied:
-                # An unanswered approval is not a user decision; do not say the user declined.
-                denied_text = denied_tool_message(denied_reason)
-                yield _sse(
-                    {
-                        "type": "tool_end",
-                        "tool_name": name,
-                        "tool_call_id": card_id,
-                        "result": denied_text,
-                        "provenance": decision.provenance,
-                    }
-                )
+                denial = decision.tool_denied_event(denied_reason)
+                yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
                     "name": name,
-                    "content": denied_text,
+                    "content": denial["result"],
                 }
                 if call_id:
                     denied_message["tool_call_id"] = call_id
@@ -2278,6 +2289,7 @@ async def _stream_with_studio_tools(
             def _invoke(
                 output_callback: Any,
                 call = decision,
+                approved_connection = connection,
                 approved = host_access_approved,
                 strict = strict_isolation,
                 share = image_share,
@@ -2335,6 +2347,8 @@ async def _stream_with_studio_tools(
                 if accepts_output_callback(execute_tool):
                     kwargs["output_callback"] = output_callback
                 kwargs.update(search_images_kwargs(execute_tool, call.tool_name))
+                if approved_connection is not None:
+                    kwargs["mcp_approval"] = approved_connection
                 if share is not None:
                     kwargs["mcp_image"] = share["image"]
                 if analyses is not None and accepts_kwarg(execute_tool, "python_analyses"):

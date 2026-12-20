@@ -16,7 +16,7 @@ import routes.inference as ri
 from core.inference import remote_unsloth
 from core.inference.browser_agent import BROWSER_TOOL_NAMES
 from core.inference.llama_keepwarm import unattended_activity
-from models.inference import ChatCompletionRequest
+from models.inference import ChatCompletionRequest, ChatMessage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_external_provider_sampling_over_the_wire import _run, _Server  # noqa: E402
@@ -799,3 +799,34 @@ def test_a_probe_forgives_a_peer_that_cannot_answer_but_not_our_own_bug(monkeypa
         _run(go)
 
     assert outcomes == [False, False, False, "escaped"]
+
+
+def test_deferred_learned_memory_reaches_a_relayed_peer(monkeypatch):
+    from core import chat_memory
+
+    def apply_to_request(payload, window):
+        payload.messages.insert(0, ChatMessage(role = "system", content = "personal.fact_x"))
+
+    monkeypatch.setattr(chat_memory, "apply_to_request", apply_to_request)
+    remote_unsloth._probe_cache.clear()
+    with _Server(handler = _remote_handler(HANDSHAKE)) as server:
+        payload = ChatCompletionRequest(
+            provider_type = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE,
+            provider_base_url = server.base_url,
+            messages = [{"role": "user", "content": "hi"}],
+            model = "m",
+            stream = True,
+            enable_tools = True,
+            enabled_tools = ["python"],
+        )
+
+        async def go() -> None:
+            response = await ri._proxy_to_external_provider(
+                payload, ui_request(_CHAT_PATH, True), size_memory = True
+            )
+            await read_sse(response, [], [])
+
+        _run(go)
+        [chat] = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
+    assert chat["_headers"]["x-unsloth-events"] == "1"
+    assert chat["messages"][0]["content"] == "personal.fact_x"
