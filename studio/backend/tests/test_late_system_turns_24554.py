@@ -122,16 +122,3 @@ def test_nudge_appends_to_the_leading_system_turn_only():
         {"role": "system", "content": "nudge"},
         *messages,
     ]
-
-
-@pytest.mark.parametrize(
-    ("lead", "first", "second"),
-    [(2, "A\n\nC", "A\n\nC\n\ntools"), (0, "date", "date\n\ntools")],
-)
-def test_a_second_placement_replaces_the_merged_prefix(lead, first, second):
-    late = [{"role": "system", "content": "B"}, {"role": "user", "content": "q"}]
-    head = [{"role": "system", "content": "A"}, {"role": "system", "content": "C"}][:lead]
-    placed = inference_route._place_system_prompt([*head, *late], first, lead)
-    lead = inference_route._placed_lead(lead, first)
-    placed = inference_route._place_system_prompt(placed, second, lead)
-    assert placed == [{"role": "system", "content": second}, *late]

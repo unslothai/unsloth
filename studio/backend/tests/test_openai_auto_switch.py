@@ -7056,6 +7056,29 @@ def test_chat_count_tokens_forwards_enabled_tools(monkeypatch):
     )
 
 
+def test_chat_count_tokens_hoists_late_system_turns_on_the_studio_tool_loop(monkeypatch):
+    _switched, counted = _count_tokens_backend(monkeypatch, count = 99, supports_tools = True)
+    inference_route.get_llama_cpp_backend().renders_late_system_turns = lambda: True
+
+    async def _select(payload, **_kwargs):
+        return [{"type": "function", "function": {"name": "web_search"}}]
+
+    monkeypatch.setattr(inference_route, "_select_request_tools", _select)
+    payload = _count_request(
+        [
+            {"role": "system", "content": "Runtime rules."},
+            {"role": "user", "content": "hello"},
+            {"role": "system", "content": "Summarize now."},
+        ],
+        enable_tools = True,
+        enabled_tools = ["web_search"],
+    )
+    _counted_body(payload)
+    messages = counted.get("messages") or []
+    assert [m.get("role") for m in messages] == ["system", "user"]
+    assert "Runtime rules." in messages[0]["content"] and "Summarize now." in messages[0]["content"]
+
+
 _LEAKED_TOOL_HISTORY = [
     {"role": "user", "content": "weather?"},
     {
