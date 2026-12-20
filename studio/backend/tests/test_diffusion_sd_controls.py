@@ -398,6 +398,16 @@ def test_slerp_stays_finite_on_degenerate_columns():
     assert torch.allclose(out[0, :, 3], torch.zeros(3))
 
 
+def test_variation_noise_interpolates_zero_columns_linearly():
+    torch = pytest.importorskip("torch")
+    base = torch.tensor([[[[0.0, 2.0, 0.0, 1.0], [0.0, 2.0, 0.0, 0.0]]]])
+    variation = torch.tensor([[[[2.0, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 1.0]]]])
+    mixed = variation_noise(base, variation, 0.25)
+    assert torch.isfinite(mixed).all()
+    assert torch.equal(mixed[..., :3], (0.75 * base + 0.25 * variation)[..., :3])
+    assert mixed[..., 3].norm().item() == pytest.approx(1.0)
+
+
 def test_variation_noise_per_image_and_dtype():
     torch = pytest.importorskip("torch")
     g = torch.Generator().manual_seed(1)
