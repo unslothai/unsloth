@@ -18,10 +18,21 @@ test("only chat exports outside hidden folders are imported", () => {
   assert.equal(isChatImportName("README"), false);
 });
 
+// Desktop Path.extension() is empty without a dot, so a file named "json" is not a chat export.
+test("an extensionless name is not treated as a chat export", () => {
+  for (const name of ["json", "csv", "md", "zip", "JSON", "folder/csv"]) {
+    assert.equal(isChatImportName(name), false, name);
+  }
+  assert.equal(isChatImportName("chat.json"), true);
+  assert.equal(isChatImportName("notes.markdown"), true);
+});
+
 test("a folder imports in path order", () => {
-  const picked = ["b/2.md", "a.csv", "b/1.jsonl", "b/skip.txt"].map((path) => ({
-    path,
-  }));
+  const picked = ["b/2.md", "a.csv", "b/1.jsonl", "b/skip.txt", "json"].map(
+    (path) => ({
+      path,
+    }),
+  );
   assert.deepEqual(
     chatImportOrder(picked).map(({ path }) => path),
     ["a.csv", "b/1.jsonl", "b/2.md"],

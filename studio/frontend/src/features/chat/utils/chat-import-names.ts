@@ -15,7 +15,11 @@ export function isChatImportName(path: string): boolean {
   const parts = path.split(/[\\/]/);
   // Hidden files and folders (.git, .DS_Store) are never chat exports.
   if (parts.some((part) => part.startsWith("."))) return false;
-  const extension = parts.at(-1)?.split(".").at(-1)?.toLowerCase() ?? "";
+  const name = parts.at(-1) ?? "";
+  // Desktop Path.extension() is empty without a dot, so "json" is not a .json export.
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return false;
+  const extension = name.slice(dot + 1).toLowerCase();
   return (CHAT_IMPORT_EXTENSIONS as readonly string[]).includes(extension);
 }
 
