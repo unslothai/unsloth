@@ -3692,7 +3692,7 @@ export const zhCN = {
         launch: "启动智能体，或仅打印命令和环境变量。",
         persist: "在多次运行之间保留由 Unsloth 管理的智能体存储。",
         asSubagent:
-          "让父智能体保持当前模型，并将 Unsloth 注册为本地子智能体（Claude Code、Codex、OpenClaw、DeepSeek Harness、Mistral Vibe、OpenCode 和 Pi）。",
+          "让父智能体保持当前模型，并将 Unsloth 注册为本地子智能体（Claude Code、Codex、OpenClaw、Hermes、DeepSeek Harness、Mistral Vibe、OpenCode 和 Pi）。",
         apiKey: "提供你的 Unsloth API 密钥（或设置 UNSLOTH_API_KEY）。",
         reasoning:
           "是否在对话中使用推理：on、off 或 auto。auto 会遵循模型的对话模板，通常为开启。",

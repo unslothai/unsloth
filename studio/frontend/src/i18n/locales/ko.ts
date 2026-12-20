@@ -3726,7 +3726,7 @@ export const ko = {
         persist:
           "Unsloth가 관리하는 에이전트 저장소를 실행 사이에 유지합니다.",
         asSubagent:
-          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode, Pi).",
+          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, Pi).",
         apiKey:
           "Unsloth API 키를 지정합니다(또는 UNSLOTH_API_KEY 환경 변수를 설정합니다).",
         reasoning:

@@ -3809,7 +3809,7 @@ export const he = {
         launch: "הפעל את הסוכן, או הדפס רק את הפקודה ומשתני הסביבה.",
         persist: "שמור את אחסון הסוכן המנוהל על ידי Unsloth בין הרצות.",
         asSubagent:
-          "השאר את סוכן האב במודל הנוכחי שלו ורשום את Unsloth כתת-סוכן מקומי (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode ו-Pi).",
+          "השאר את סוכן האב במודל הנוכחי שלו ורשום את Unsloth כתת-סוכן מקומי (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode ו-Pi).",
         apiKey: "ספק את מפתח ה-API של Unsloth (או הגדר את UNSLOTH_API_KEY).",
         reasoning:
           "השתמש בחשיבה (Reasoning) בצ'אט: on, off, או auto. המצב auto פועל לפי תבנית הצ'אט של המודל, שלרוב מפעילה חשיבה.",

@@ -3978,7 +3978,7 @@ export const id = {
         persist:
           "Pertahankan penyimpanan agen yang dikelola Unsloth di antara proses.",
         asSubagent:
-          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode, dan Pi).",
+          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, dan Pi).",
         apiKey: "Berikan kunci API Unsloth Anda (atau atur UNSLOTH_API_KEY).",
         reasoning:
           "Gunakan penalaran di chat: on, off, atau auto. Auto mengikuti template chat model, yang biasanya berarti on.",

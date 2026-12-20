@@ -3896,7 +3896,7 @@ export const sv = {
         launch: "Starta agenten eller skriv bara ut kommandot och miljön.",
         persist: "Behåll Unsloth-hanterad agentlagring mellan körningar.",
         asSubagent:
-          "Låt föräldraagenten behålla sin nuvarande modell och registrera Unsloth som en lokal underagent (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode och Pi).",
+          "Låt föräldraagenten behålla sin nuvarande modell och registrera Unsloth som en lokal underagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode och Pi).",
         apiKey: "Ange din Unsloth-API-nyckel (eller ställ in UNSLOTH_API_KEY).",
         reasoning:
           "Använd resonemang i chatten: på, av eller automatiskt. Automatiskt följer modellens chattmall, vilket vanligtvis innebär på.",

@@ -110,6 +110,7 @@ const SEARCH_TOKEN_PATTERN = /\s+/;
 const SUBAGENT_AGENT_IDS = new Set([
   "claude",
   "codex",
+  "hermes",
   "openclaw",
   "opencode",
   "pi",

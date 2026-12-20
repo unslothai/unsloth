@@ -4018,7 +4018,7 @@ export const nl = {
           "De agent starten, of alleen de opdracht en omgeving weergeven.",
         persist: "Door Unsloth beheerde agentopslag bewaren tussen runs.",
         asSubagent:
-          "Houd de bovenliggende agent op zijn huidige model en registreer Unsloth als lokale subagent (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode en Pi).",
+          "Houd de bovenliggende agent op zijn huidige model en registreer Unsloth als lokale subagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode en Pi).",
         apiKey: "Geef je Unsloth-API-sleutel op (of stel UNSLOTH_API_KEY in).",
         reasoning:
           "Redeneren gebruiken in de chat: aan, uit of automatisch. Automatisch volgt het chatsjabloon van het model, wat meestal aan betekent.",

@@ -3814,7 +3814,7 @@ export const zhTW = {
         launch: "啟動代理程式，或只列印指令和環境變數。",
         persist: "在每次執行之間保留由 Unsloth 管理的代理程式儲存資料。",
         asSubagent:
-          "讓上層代理程式繼續使用目前的模型，並將 Unsloth 註冊為本機子代理程式（Claude Code、Codex、OpenClaw、DeepSeek Harness、Mistral Vibe、OpenCode 和 Pi）。",
+          "讓上層代理程式繼續使用目前的模型，並將 Unsloth 註冊為本機子代理程式（Claude Code、Codex、OpenClaw、Hermes、DeepSeek Harness、Mistral Vibe、OpenCode 和 Pi）。",
         apiKey: "提供您的 Unsloth API 金鑰（或設定 UNSLOTH_API_KEY）。",
         reasoning:
           "在聊天中使用推理：on、off 或 auto。auto 會依照模型的聊天範本，通常代表開啟。",

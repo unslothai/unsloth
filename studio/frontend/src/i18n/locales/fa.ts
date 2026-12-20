@@ -3961,7 +3961,7 @@ export const fa = {
         persist:
           "فضای ذخیره‌سازی عامل را که Unsloth مدیریت می‌کند بین اجراها نگه دارید.",
         asSubagent:
-          "والد را روی مدل فعلی‌اش نگه دارید و Unsloth را به‌عنوان زیرعامل محلی ثبت کنید (Claude Code، Codex، OpenClaw، DeepSeek Harness، Mistral Vibe، OpenCode و Pi).",
+          "والد را روی مدل فعلی‌اش نگه دارید و Unsloth را به‌عنوان زیرعامل محلی ثبت کنید (Claude Code، Codex، OpenClaw، Hermes، DeepSeek Harness، Mistral Vibe، OpenCode و Pi).",
         apiKey:
           "کلید API مربوط به Unsloth را وارد کنید (یا UNSLOTH_API_KEY را تنظیم کنید).",
         reasoning:

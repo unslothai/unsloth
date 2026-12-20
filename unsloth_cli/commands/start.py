@@ -611,6 +611,12 @@ _AS_SUBAGENT_OPTION = typer.Option(
     rich_help_panel = _PANEL_SESSION,
     help = "Keep the coding agent's current model and add Unsloth as a local subagent.",
 )
+_OPENCLAW_SUBAGENT_POLICY = typer.Option(
+    None,
+    "--subagent-policy",
+    rich_help_panel = _PANEL_SESSION,
+    help = "Limit OpenClaw worker actions to read and ls, or deny all actions. The parent can still send file contents in messages.",
+)
 _SHARE_PROVIDERS_OPTION = typer.Option(
     False,
     "--share-providers/--no-share-providers",
@@ -9983,11 +9989,7 @@ def openclaw(
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
-    subagent_policy: Optional[Literal["research-only", "no-files"]] = typer.Option(
-        None,
-        "--subagent-policy",
-        help = "Limit OpenClaw worker actions to read and ls, or deny all actions. The parent can still send file contents in messages.",
-    ),
+    subagent_policy: Optional[Literal["research-only", "no-files"]] = _OPENCLAW_SUBAGENT_POLICY,
 ):
     """Point OpenClaw at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)

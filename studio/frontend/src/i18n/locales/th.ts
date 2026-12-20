@@ -3845,7 +3845,7 @@ export const th = {
         launch: "เปิดเอเจนต์ หรือแสดงเฉพาะคำสั่งและสภาพแวดล้อม",
         persist: "เก็บพื้นที่จัดเก็บของเอเจนต์ที่ Unsloth จัดการไว้ระหว่างการรันแต่ละครั้ง",
         asSubagent:
-          "ให้เอเจนต์หลักใช้โมเดลปัจจุบันต่อไป และลงทะเบียน Unsloth เป็นเอเจนต์ย่อยภายในเครื่อง (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode และ Pi)",
+          "ให้เอเจนต์หลักใช้โมเดลปัจจุบันต่อไป และลงทะเบียน Unsloth เป็นเอเจนต์ย่อยภายในเครื่อง (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode และ Pi)",
         apiKey: "ระบุคีย์ API ของ Unsloth (หรือตั้งค่า UNSLOTH_API_KEY)",
         reasoning:
           "ใช้การให้เหตุผลในแชท: on, off หรือ auto โดย auto จะเป็นไปตามเทมเพลตแชทของโมเดล ซึ่งโดยปกติหมายถึง on",

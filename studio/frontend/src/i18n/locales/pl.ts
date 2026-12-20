@@ -4016,7 +4016,7 @@ export const pl = {
         persist:
           "Zachowuj magazyn agenta zarządzany przez Unsloth między uruchomieniami.",
         asSubagent:
-          "Pozostaw agenta nadrzędnego przy bieżącym modelu i zarejestruj Unsloth jako lokalnego podagenta (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode i Pi).",
+          "Pozostaw agenta nadrzędnego przy bieżącym modelu i zarejestruj Unsloth jako lokalnego podagenta (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode i Pi).",
         apiKey: "Podaj klucz API Unsloth (lub ustaw UNSLOTH_API_KEY).",
         reasoning:
           "Używaj rozumowania w czacie: on, off lub auto. Auto stosuje szablon czatu modelu, co zwykle oznacza on.",

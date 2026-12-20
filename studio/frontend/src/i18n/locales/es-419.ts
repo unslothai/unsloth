@@ -4024,7 +4024,7 @@ export const es419 = {
         persist:
           "Conserva entre ejecuciones el almacenamiento de agentes que administra Unsloth.",
         asSubagent:
-          "Mantén el agente principal en su modelo actual y registra Unsloth como subagente local (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode y Pi).",
+          "Mantén el agente principal en su modelo actual y registra Unsloth como subagente local (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode y Pi).",
         apiKey:
           "Proporciona tu clave de API de Unsloth (o define UNSLOTH_API_KEY).",
         reasoning:

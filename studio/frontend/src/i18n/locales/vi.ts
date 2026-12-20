@@ -3975,7 +3975,7 @@ export const vi = {
         launch: "Khởi chạy tác tử, hoặc chỉ in ra lệnh và biến môi trường.",
         persist: "Giữ dữ liệu tác tử do Unsloth quản lý giữa các lần chạy.",
         asSubagent:
-          "Giữ tác tử chính ở mô hình hiện tại và đăng ký Unsloth làm tác tử phụ cục bộ (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode và Pi).",
+          "Giữ tác tử chính ở mô hình hiện tại và đăng ký Unsloth làm tác tử phụ cục bộ (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode và Pi).",
         apiKey: "Cung cấp khóa API Unsloth của bạn (hoặc đặt UNSLOTH_API_KEY).",
         reasoning:
           "Dùng suy luận trong cuộc trò chuyện: on, off hoặc auto. Auto theo mẫu trò chuyện của mô hình, thường có nghĩa là bật.",
