@@ -11607,6 +11607,58 @@ _RESIDENT_MOE_UBATCH = {
     },
     "qwen4exp": (_QWEN4_RESIDENT_N_UBATCH, "Qwen4", _QWEN4_UBATCH_ENV),
 }
+_RESIDENT_MOE_UBATCH_EXT_ENV = "UNSLOTH_RESIDENT_MOE_UBATCH_EXT"
+_NEMOCHONK_UBATCH_ENV = "UNSLOTH_NEMOCHONK_UBATCH"
+_GEMMA4_UBATCH_ENV = "UNSLOTH_GEMMA4_UBATCH"
+_NEMOCHONK_RESIDENT_N_UBATCH = 2048
+_GEMMA4_RESIDENT_N_UBATCH = 2048
+_GEMMA4_RESIDENT_MIN_EXPERTS = 64
+
+
+def _resident_moe_ubatch_ext_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether resident MoE micro-batch raising extends to NemoChonk, Gemma-4 MoE, and integrated CUDA SoCs."""
+    return _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV, env) == "on"
+
+
+def _is_gemma4_resident_moe(architecture: Optional[str], n_experts: Optional[int]) -> bool:
+    return architecture == "gemma4" and (n_experts or 0) >= _GEMMA4_RESIDENT_MIN_EXPERTS
+
+
+def _resident_moe_ubatch_spark_win_default(
+    architecture: Optional[str],
+    n_experts: Optional[int],
+    *,
+    integrated_all_shared: bool,
+    env: Optional[Mapping[str, str]] = None,
+    windows: Optional[bool] = None,
+) -> bool:
+    """Default-on cell with the switch unset: Gemma-4 MoE on an all-shared integrated CUDA SoC under Windows (RTX Spark,
+    measured +7% pp8k / +11% pp32k, decode and text unchanged); =0 turns it off, =1 extends to the other cases."""
+    if _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV, env) != "auto":
+        return False
+    is_windows = sys.platform == "win32" if windows is None else bool(windows)
+    return bool(
+        is_windows and integrated_all_shared and _is_gemma4_resident_moe(architecture, n_experts)
+    )
+
+
+def _resident_moe_ubatch_entry(
+    architecture: Optional[str],
+    *,
+    n_experts: Optional[int] = None,
+    env: Optional[Mapping[str, str]] = None,
+    ext_default: bool = False,
+) -> Optional[tuple[int, str, str]]:
+    """``ext_default``: the caller found the Spark Windows default-on cell (Gemma-4 only)."""
+    entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
+    if entry is not None:
+        return entry
+    ext_on = _resident_moe_ubatch_ext_enabled(env)
+    if architecture == "nemochonk" and ext_on:
+        return (_NEMOCHONK_RESIDENT_N_UBATCH, "NemoChonk", _NEMOCHONK_UBATCH_ENV)
+    if _is_gemma4_resident_moe(architecture, n_experts) and (ext_on or ext_default):
+        return (_GEMMA4_RESIDENT_N_UBATCH, "Gemma 4", _GEMMA4_UBATCH_ENV)
+    return None
 
 
 def _resident_moe_batch_ubatch(
@@ -11616,9 +11668,11 @@ def _resident_moe_batch_ubatch(
     architecture: Optional[str],
     experts_resident: bool,
     user_named_batch: bool,
+    n_experts: Optional[int] = None,
+    ext_default: bool = False,
 ) -> tuple[Optional[int], Optional[int]]:
     """The raised pair for an all-GPU MoE in _RESIDENT_MOE_UBATCH; a user-set batch always wins."""
-    entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
+    entry = _resident_moe_ubatch_entry(architecture, n_experts = n_experts, ext_default = ext_default)
     if user_named_batch or not experts_resident or entry is None:
         return n_batch, n_ubatch
     target = entry[0]
@@ -44021,10 +44075,34 @@ class LlamaCppBackend:
                     # qwen4exp is shared with Qwen3.8-Flash-Next; the 2048 figures are Qwen4's.
                     if _res_arch == "qwen4exp" and not self._is_qwen4_model(model_path):
                         _res_arch = None
-                    _, _res_label, _res_env = _RESIDENT_MOE_UBATCH.get(
-                        _res_arch or "", (None, "MoE", None)
+                    _res_n_experts = getattr(self, "_n_experts", None)
+                    # Switch unset: on by default only for Gemma-4 MoE on an all-shared integrated CUDA SoC under
+                    # Windows (the measured RTX Spark cell); =1 extends, =0 turns it off.
+                    _res_ext_default = bool(
+                        not is_vulkan_backend
+                        and _resident_moe_ubatch_spark_win_default(
+                            _res_arch,
+                            _res_n_experts,
+                            integrated_all_shared = _is_gemma4_resident_moe(_res_arch, _res_n_experts)
+                            and self._integrated_cuda_selection_is_all_shared(gpu_indices),
+                        )
                     )
+                    _, _res_label, _res_env = _resident_moe_ubatch_entry(
+                        _res_arch, n_experts = _res_n_experts, ext_default = _res_ext_default
+                    ) or (None, "MoE", None)
                     _res_ub_switch = _moe_switch(_res_env) if _res_env else "off"
+                    _res_ext_on = _resident_moe_ubatch_ext_enabled() or _res_ext_default
+                    _res_integrated_cuda = bool(
+                        _res_ext_on
+                        and _res_ub_switch != "off"
+                        and not is_vulkan_backend
+                        and self._integrated_cuda_selection_is_all_shared(gpu_indices)
+                    )
+                    _res_ext_arch = bool(
+                        _res_ext_on
+                        and _res_arch not in _RESIDENT_MOE_UBATCH
+                        and _res_ub_switch != "on"
+                    )
                     _res_vk_uma_mode = _resident_ubatch_vk_uma_mode()
                     _res_vk_uma = _res_vk_uma_mode == "on"
                     _res_apu_cache: list = []
@@ -44067,15 +44145,21 @@ class LlamaCppBackend:
                                 gpu_indices, _detected_gpus, _shared_gpu_ids
                             )
                             or _res_apu()
+                            or _res_integrated_cuda
                         )
                     )
                     _res_by_opt_in = bool(
                         _res_resident
-                        and (_res_vk_uma or _res_apu())
                         and (
-                            (is_vulkan_backend and _res_ub_switch != "on")
-                            or not self._discrete_gpu_for_expert_spill(
-                                gpu_indices, _detected_gpus, _shared_gpu_ids
+                            _res_ext_arch
+                            or (
+                                (_res_vk_uma or _res_apu() or _res_integrated_cuda)
+                                and (
+                                    (is_vulkan_backend and _res_ub_switch != "on")
+                                    or not self._discrete_gpu_for_expert_spill(
+                                        gpu_indices, _detected_gpus, _shared_gpu_ids
+                                    )
+                                )
                             )
                         )
                     )
@@ -44085,6 +44169,8 @@ class LlamaCppBackend:
                         architecture = _res_arch,
                         experts_resident = _res_resident,
                         user_named_batch = _user_named_batch,
+                        n_experts = _res_n_experts,
+                        ext_default = _res_ext_default,
                     )
                     if _res_n_ubatch != n_ubatch and _res_ub_switch != "off":
                         _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
@@ -44424,7 +44510,16 @@ class LlamaCppBackend:
                                 _effective_ubatch,
                                 _res_cost_mib,
                             )
-                            if _res_by_opt_in:
+                            if _res_by_opt_in and (_res_ext_arch or _res_integrated_cuda):
+                                logger.info(
+                                    "%s on GPU: the raise is admitted %s.",
+                                    _res_label,
+                                    f"by default on this integrated GPU ({_RESIDENT_MOE_UBATCH_EXT_ENV}=0 "
+                                    "turns it off)"
+                                    if _res_ext_default
+                                    else f"by {_RESIDENT_MOE_UBATCH_EXT_ENV}=1",
+                                )
+                            elif _res_by_opt_in:
                                 logger.info(
                                     "%s on GPU: the raise is admitted %s (%s).",
                                     _res_label,
