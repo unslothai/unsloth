@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Browser use for the claw, through Studio's own browser panel in the open Claw window."""
+"""Browser use for the claw, through Studio's own browser panel in the open Agent window."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ CLAW_BROWSER_TOOLS = (
     "browser_edit_file",
 )
 WINDOW_CLOSED = (
-    "The Claw window is not open right now (it may have been closed, or its tab or the computer "
+    "The Agent window is not open right now (it may have been closed, or its tab or the computer "
     "may be asleep). This is temporary: use web_search for now, or ask the owner to open the Claw "
     "window, and try the browser again later."
 )
@@ -51,7 +51,7 @@ class BrowserHosts:
         self._watch: Optional[asyncio.Task] = None
 
     def register(self, host_id: str) -> dict:
-        """A Claw window registers (and later renews) itself; the newest live one hosts."""
+        """A Agent window registers (and later renews) itself; the newest live one hosts."""
         fresh = host_id not in self._hosts
         self._hosts.pop(host_id, None)
         self._hosts[host_id] = time.monotonic()

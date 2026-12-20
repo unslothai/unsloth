@@ -10,7 +10,7 @@ import {
   TrashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, Suspense, isValidElement, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactElement, type ReactNode, Suspense, isValidElement, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
@@ -24,7 +24,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import { Spinner } from "@/components/ui/spinner";
+import { CLAW_PANEL_WIDTH_MIN, clampClawPanelWidth, useClawPanelWidth } from "@/hooks/use-claw-panel-width";
 import { formatTokenCount, formatTokenCountFull, useChatPreferencesStore } from "@/features/chat";
 import { type TranslationKey, useT } from "@/i18n";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
@@ -80,7 +82,7 @@ export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: 
   const state = clawRunState(status, busy);
   const waiting = (status?.approvals ?? []).filter((approval) => approval.outcome === null).length;
   return (
-    <span className={cn("relative block shrink-0", size === "sm" ? "size-12" : "size-16")}>
+    <span className={cn("relative block shrink-0", size === "sm" ? "size-12" : "size-20")}>
       <ClawAvatarImage />
       {size === "lg" ? null : (
       <span
@@ -228,11 +230,41 @@ export function ClawSidePanel(): ReactElement {
     customize: t("claw.tabs.settings"),
   };
   const [filter, setFilter] = useState<Filter>({ kind: null, hideScheduled: false });
+  const asideRef = useRef<HTMLElement>(null);
+  const { toggle } = useTogglePanel();
+  const { width, max, scale, stored, setWidth, resetWidth } = useClawPanelWidth();
   return (
     <aside
-      className="relative z-[45] flex h-full min-h-0 w-[calc(26rem*var(--ui-space-scale,1))] shrink-0 animate-in fade-in slide-in-from-right-8 flex-col border-l border-border/60 bg-background duration-200 max-md:absolute max-md:inset-0 max-md:z-50 max-md:w-full max-md:border-l-0"
+      ref={asideRef}
+      style={{ "--claw-panel-width": `${width * scale}px` } as CSSProperties}
+      className="relative z-[45] flex h-full min-h-0 w-(--claw-panel-width) shrink-0 animate-in fade-in slide-in-from-right-8 flex-col border-l border-border/60 bg-background duration-200 max-md:absolute max-md:inset-0 max-md:z-50 max-md:w-full max-md:border-l-0"
       data-claw-panel={tab}
     >
+      <PanelResizeHandle
+        edge="left"
+        open
+        width={width}
+        stored={stored}
+        min={CLAW_PANEL_WIDTH_MIN}
+        max={max}
+        scale={scale}
+        clamp={clampClawPanelWidth}
+        setWidth={setWidth}
+        resetWidth={resetWidth}
+        onToggle={toggle}
+        target={() => asideRef.current}
+        cssVar="--claw-panel-width"
+        rootVar="--claw-panel-live-width"
+        rootVarTargets={() => Array.from(document.querySelectorAll<HTMLElement>("[data-claw-header]"))}
+        measure={() => (asideRef.current?.getBoundingClientRect().width ?? 0) / scale}
+        label={t("claw.panel.resize")}
+        toggleLabel={t("claw.panel.show")}
+        collapseHint={t("shell.resize.collapse")}
+        expandHint={t("shell.resize.expand")}
+        dragHint={t("shell.resize.drag")}
+        dataSlot="claw-panel-resize-handle"
+        className="max-md:hidden"
+      />
       <div className="flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start justify-between pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))] pl-[calc(0.75rem*var(--ui-space-scale,1))] [&>*]:flex [&>*]:h-[var(--studio-chat-control-height,34px)] [&>*]:items-center">
         {tab === "activity" ? <ActivityFilter value={filter} onChange={setFilter} /> : <span />}
         <SummaryToggle />
@@ -242,12 +274,12 @@ export function ClawSidePanel(): ReactElement {
         <Tabs
           value={visible}
           onValueChange={(value) => openPanel(value === "customize" ? "settings" : (value as Exclude<VisibleTab, "customize">))}
-          className="mx-5 mt-6 mb-1 shrink-0"
+          className="mx-5 mt-5 mb-3 flex shrink-0 items-center"
         >
           <SegmentedTabsList
             value={visible}
             ariaLabel={t("claw.tabs.label")}
-            className="w-full"
+            className="w-fit [&>button]:flex-none [&>button]:px-4"
             options={
               (["activity", "chats", "jobs", "customize"] as const).map((value) => ({
                 value,
@@ -384,7 +416,7 @@ function ClawIdentity({ showMeter }: { showMeter: boolean }): ReactElement {
     <div className="flex flex-col items-center px-5 text-center" data-claw-status-strip="">
       <span className="relative">
         <ClawAvatar size="lg" badge={false} />
-        <ClawAvatarEditor onEditName={() => setEditingName(true)} />
+        <ClawAvatarEditor name={name} />
       </span>
       {editingName ? (
         <ClawNameField name={name} onDone={() => setEditingName(false)} />

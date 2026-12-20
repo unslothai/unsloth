@@ -22,6 +22,10 @@ import {
   ClawComposerModel,
   ClawMessageFiles,
   ClawReplyButton,
+  CLAW_COMMAND_ICONS,
+  CLAW_COMMANDS,
+  ClawMenuTools,
+  type ClawMention,
   ClawReplyChip,
   ClawSentFiles,
   ClawUserBubble,
@@ -29,6 +33,7 @@ import {
   useClawAnswering,
   useClawComposerPlaceholder,
   useClawComposerSubmit,
+  useClawMentions,
   useClawPromptQueue,
   useClawReplyDue,
   useClawTurnActive,
@@ -569,6 +574,7 @@ import {
   Cancel01Icon,
   MaskTheater02Icon,
   LibrariesIcon,
+  HelpCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import {
@@ -598,6 +604,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
+import { FileGlyph } from "@/lib/file-icon";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 import { ShieldAlertIcon } from "@/lib/shield-alert-icon";
 import { WrenchIcon } from "@/lib/wrench-icon";
@@ -6716,7 +6723,7 @@ const Composer: FC<{
           className="unsloth-composer-left"
           data-pill-compact={pillCompact}
         >
-          {inClawThread ? <ClawAttachButton /> : toolsMenu}
+          {inClawThread ? <ClawComposerMenu inputRef={inputRef} side={effectiveMenuSide} /> : toolsMenu}
           {!isDictating && !inClawThread ? pills : null}
         </div>
         {isDictating ? (
@@ -7379,25 +7386,6 @@ function usePickComposerAttachment(): () => void {
     });
   }, [aui, audioAttachmentsEnabled]);
 }
-
-const ClawAttachButton: FC = () => {
-  const t = useT();
-  const pickAttachment = usePickComposerAttachment();
-  const canAdd = useAuiState(({ composer }) => composer.isEditing);
-  return (
-    <TooltipIconButton
-      tooltip={t("settings.chat.menu.addFiles")}
-      aria-label={t("settings.chat.menu.addFiles")}
-      type="button"
-      variant="ghost"
-      className="size-9 rounded-full text-foreground"
-      disabled={!canAdd}
-      onClick={() => pickAttachment()}
-    >
-      <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} className="size-5" />
-    </TooltipIconButton>
-  );
-};
 
 const ClawComposerActions: FC<{
   disabled: boolean;
@@ -8215,6 +8203,172 @@ const ComposerToolsMenu: FC<{
         startNew={skillsDialogNew}
       />
     </>
+  );
+};
+
+/** The Agent's + panel: the same full-width menu as Chat, with its slash commands and @-mentions. */
+const ClawComposerMenu: FC<{
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  side: "top" | "bottom";
+}> = ({ inputRef, side }) => {
+  const t = useT();
+  const aui = useAui();
+  const pickAttachment = usePickComposerAttachment();
+  const clawSubmit = useClawComposerSubmit();
+  const canAdd = useAuiState(({ composer }) => composer.isEditing);
+  const attachShortcut = useShortcutLabel("attachFiles");
+  const plusWidth = usePlusMenuPrefsStore((s) => s.widthPercent);
+  const plusRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const text = useAuiState(({ composer }) => (open ? composer.text : ""));
+  const setText = (next: string) => flushResourcesSync(() => aui.composer().setText(next));
+  const search = usePlusMenuSearch(
+    open,
+    text,
+    setText,
+    inputRef,
+    () => setOpen(false),
+    () => setOpen(true),
+    "@/",
+  );
+  const setMenuOpen = (next: boolean) => {
+    setOpen(next);
+    if (!next) search.reset();
+  };
+  const placement = usePlusMenuPlacement(plusRef, side, open);
+  const mentions = useClawMentions(open);
+  const { query, trigger } = search;
+  const q = query.toLowerCase();
+  const commandsOnly = trigger === "/";
+  const commands = CLAW_COMMANDS.filter(
+    (item) =>
+      !q ||
+      item.command.slice(1).startsWith(q) ||
+      // After "/" the query is the command name being typed; after "@" it searches descriptions too.
+      (!commandsOnly && t(`claw.commands.${item.key}` as TranslationKey).toLowerCase().includes(q)),
+  );
+  const mentionsFirst = trigger === "@";
+  const mentionRows = commandsOnly ? [] : mentions.filter((item) => !q || item.name.toLowerCase().includes(q));
+  const addFilesLabel = t("settings.chat.menu.addFiles");
+  const showAddFiles = !commandsOnly && (!q || addFilesLabel.toLowerCase().includes(q));
+  const noResults = !!q && commands.length === 0 && mentionRows.length === 0 && !showAddFiles;
+  usePlusCloseOnNoResults(noResults, () => setMenuOpen(false));
+  const focusEnd = (next: string) =>
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(next.length, next.length);
+    });
+  const pickCommand = (item: (typeof CLAW_COMMANDS)[number]) => {
+    const draft = inputRef.current?.value ?? "";
+    if (item.arg) {
+      const next = `${item.command} `;
+      setText(next);
+      focusEnd(next);
+      return;
+    }
+    setText(item.command);
+    clawSubmit?.();
+    if (draft.trim()) setText(draft);
+    focusEnd(draft);
+  };
+  const pickMention = (item: ClawMention) => {
+    const current = inputRef.current?.value ?? "";
+    const next = `${current}${current && !/\s$/.test(current) ? " " : ""}@${item.name} `;
+    setText(next);
+    focusEnd(next);
+  };
+  const mentionGroup =
+    mentionRows.length > 0 ? (
+      <PlusMenuGroup>
+              {query ? null : <PlusMenuSection>{t("claw.menu.mention")}</PlusMenuSection>}
+              {mentionRows.map((item) => (
+                <DropdownMenuItem key={`${item.kind}:${item.name}`} onSelect={() => pickMention(item)}>
+                  {item.kind === "job" ? <HugeiconsIcon icon={Clock01Icon} strokeWidth={2} /> : <FileGlyph />}
+                  <PlusItemText
+                    label={`@${item.name}`}
+                    description={item.kind === "job" ? item.detail || t("claw.menu.job") : t("claw.menu.file")}
+                  />
+                </DropdownMenuItem>
+              ))}
+            </PlusMenuGroup>
+    ) : null;
+  const usage = (item: (typeof CLAW_COMMANDS)[number]) =>
+    !item.arg
+      ? item.command
+      : `${item.command} ${"key" in item.arg ? t(`claw.commands.${item.arg.key}` as TranslationKey) : item.arg.text}`;
+  return (
+    <DropdownMenu open={open} onOpenChange={setMenuOpen} modal={false}>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={t("chatComposer.toolsAndAttachments")}
+          data-tooltip-side="top"
+          data-tooltip-kbd="@"
+          title={open ? undefined : t("chatComposer.addFilesAndMore")}
+          ref={plusRef}
+          className="unsloth-composer-plus"
+          data-claw-plus=""
+        >
+          <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side={placement?.side ?? side}
+        align="start"
+        sideOffset={placement?.sideOffset ?? 0}
+        alignOffset={placement?.alignOffset ?? 0}
+        avoidCollisions={!placement}
+        style={
+          placement
+            ? ({ width: (placement.width * plusWidth) / 100, "--plus-radius": placement.radius } as CSSProperties)
+            : undefined
+        }
+        className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
+        ref={search.contentRef}
+        data-plus-flat={query ? "" : undefined}
+        data-plus-quiet={noResults ? "" : undefined}
+        onKeyDown={search.onKeyDown}
+        {...search.contentProps}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          runAfterPlusPanelCloses();
+        }}
+      >
+        <PlusMenuQueryContext.Provider value={query}>
+          {mentionsFirst ? mentionGroup : null}
+          {showAddFiles ? (
+            <PlusMenuGroup>
+              <DropdownMenuItem disabled={!canAdd} onSelect={() => pickAttachment()}>
+                <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
+                <PlusItemText label={addFilesLabel} />
+                {attachShortcut ? <kbd className="plus-item-kbd">{attachShortcut}</kbd> : null}
+              </DropdownMenuItem>
+            </PlusMenuGroup>
+          ) : null}
+          {commandsOnly ? null : (
+            <PlusMenuGroup>
+              <ClawMenuTools query={query} />
+            </PlusMenuGroup>
+          )}
+          {commands.length > 0 ? (
+            <PlusMenuGroup>
+              {query ? null : <PlusMenuSection>{t("claw.menu.commands")}</PlusMenuSection>}
+              {commands.map((item) => (
+                <DropdownMenuItem key={item.command} onSelect={() => pickCommand(item)}>
+                  <HugeiconsIcon icon={CLAW_COMMAND_ICONS[item.key] ?? HelpCircleIcon} strokeWidth={2} />
+                  <PlusItemText
+                    label={<span className="font-mono">{usage(item)}</span>}
+                    description={t(`claw.commands.${item.key}` as TranslationKey)}
+                  />
+                </DropdownMenuItem>
+              ))}
+            </PlusMenuGroup>
+          ) : null}
+          {mentionsFirst ? null : mentionGroup}
+        </PlusMenuQueryContext.Provider>
+        <PlusMenuFooter />
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 };
 

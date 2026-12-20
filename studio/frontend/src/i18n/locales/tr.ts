@@ -1259,7 +1259,7 @@ export const tr = {
       characters: "Karakterler",
       monitor: "İzleme",
       assistants: "Asistanlar",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Kişisel ajanınız: sohbet, zamanlanmış işler, Telegram",
       clawApprovals: "{count} öğe onayınızı bekliyor",
       imagesDescription: "Görsel üret",
@@ -9563,9 +9563,15 @@ export const tr = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Claw'u yalnızca bu Unsloth Studio'nun sahibi kullanabilir.",
-    unavailable: "Claw yüklenemedi. Sayfayı yeniden yükleyin. Sorun devam ederse Unsloth Studio'yu yeniden başlatın.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Unsloth Agent'u yalnızca bu Unsloth Studio'nun sahibi kullanabilir.",
+    unavailable: "Unsloth Agent yüklenemedi. Sayfayı yeniden yükleyin. Sorun devam ederse Unsloth Studio'yu yeniden başlatın.",
     state: {
       running: "Çalışıyor",
       starting: "Başlatılıyor",
@@ -9592,7 +9598,7 @@ export const tr = {
       browserPanel: "Tarayıcı paneli ({name} burada gezinir)",
     },
     tabs: {
-      label: "Claw bölümleri",
+      label: "Unsloth Agent bölümleri",
       chat: "Sohbet",
       jobs: "İşler",
       memory: "Bellek",
@@ -9636,7 +9642,7 @@ export const tr = {
     composer: {
       reply: "Yanıtla",
       replyClear: "Yanıtı kaldır",
-      placeholder: "{name} için mesaj yazın veya komutlar için / yazın",
+      placeholder: "Bir mesaj gönderin. Bahsetmek için @ veya /.",
       stopTurn: "Bu yanıtı durdur",
       fileTooLarge: "{name}, dosya başına sınır olan 50 MB'ı aşıyor.",
       tooManyFiles: "Mesaj başına en fazla {count} dosya.",
@@ -9690,8 +9696,8 @@ export const tr = {
       example3: "Ana klasörümde en çok disk alanını ne kaplıyor?",
     },
     setup: {
-      title: "Claw'u kurun",
-      intro: "Claw, bu bilgisayarda Studio'daki bir modelle çalışan kişisel bir ajandır. Komut çalıştırabilir, web'de gezinebilir, sizinle ilgili şeyleri hatırlayabilir ve zamanlanmış işler yapabilir.",
+      title: "Unsloth Agent'u kurun",
+      intro: "Unsloth Agent, bu bilgisayarda Studio'daki bir modelle çalışan kişisel bir ajandır. Komut çalıştırabilir, web'de gezinebilir, sizinle ilgili şeyleri hatırlayabilir ve zamanlanmış işler yapabilir.",
       timezone: "Saat dilimi",
       detected: "Bu bilgisayardan",
       telegram: "Telegram",
@@ -9732,6 +9738,7 @@ export const tr = {
       attention: "İlgi gerekiyor",
       completed: "Tamamlandı",
       hideScheduled: "Zamanlanmışları gizle",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "Onayınızı bekliyor",
@@ -9776,7 +9783,7 @@ export const tr = {
       deliveryTitle: "{name} · {job} işi",
       heartbeatTitle: "{name} · kalp atışı kontrolü",
       turnFailedTitle: "{name} yanıt veremedi",
-      turnFailedBody: "Yeniden denemek için Claw'u açın.",
+      turnFailedBody: "Yeniden denemek için Unsloth Agent'u açın.",
     },
     settings: {
       saved: "Kaydedildi",
@@ -9801,7 +9808,7 @@ export const tr = {
         label: "Araçların çalıştığı yer",
         sandbox: "Korumalı alan",
         full: "Bu bilgisayara tam erişim",
-        hint: "Dosya düzenlemeleri Claw'un klasöründe kalır; riskli komutlar yalnızca yalıtılabildiklerinde veya siz onayladığınızda çalışır.",
+        hint: "Dosya düzenlemeleri Unsloth Agent'un klasöründe kalır; riskli komutlar yalnızca yalıtılabildiklerinde veya siz onayladığınızda çalışır.",
         fullDisabled: "Bu Studio için tam erişim kapalı.",
         confirmTitle: "{name} ajanına bu bilgisayara tam erişim verilsin mi?",
         confirmBody: "Bu durumda komutlar, Python ve dosya düzenlemeleri, Studio'nun ayarları ve Telegram bot token'ı dahil hesabınızın erişebildiği her dosyayı okuyup değiştirebilir. Neyin önce sorulacağına yine onay ayarlarınız karar verir.",
@@ -9845,7 +9852,7 @@ export const tr = {
       },
       browser: {
         label: "Tarayıcı",
-        intro: "Claw, Studio'da açıkken {name}, oturum açtığınız sitelerle birlikte tarayıcı panelinde web sayfaları açabilir. “Ne zaman sorulsun” “Hiçbir zaman” olarak ayarlı değilse yeni bir site açmadan, oturum açmadan veya form göndermeden önce sorar.",
+        intro: "Unsloth Agent, Studio'da açıkken {name}, oturum açtığınız sitelerle birlikte tarayıcı panelinde web sayfaları açabilir. “Ne zaman sorulsun” “Hiçbir zaman” olarak ayarlı değilse yeni bir site açmadan, oturum açmadan veya form göndermeden önce sorar.",
         chat: "Sohbette tarayıcıyı kullan",
         jobs: "İşlerde tarayıcıyı kullan",
         jobsHint: "Kalp atışı kontrollerini de kapsar",

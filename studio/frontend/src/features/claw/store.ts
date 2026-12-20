@@ -181,7 +181,7 @@ export async function refreshClawStatus(): Promise<ClawStatus | null> {
 }
 
 function expectWindowThread(status: ClawStatus): void {
-  if (typeof window === "undefined" || window.location.pathname !== "/claw") return;
+  if (typeof window === "undefined" || window.location.pathname !== "/agent") return;
   const conversation = new URLSearchParams(window.location.search).get("conversation");
   const threadId = conversation || status.thread_id;
   if (threadId) expectThreadOpen(threadId);

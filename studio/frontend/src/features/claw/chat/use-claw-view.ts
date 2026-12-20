@@ -24,7 +24,7 @@ export function useClawView(): {
   const setPane = useCallback(
     (next: ClawTab) => {
       void navigate({
-        to: "/claw",
+        to: "/agent",
         search: {
           ...(conversation ? { conversation } : {}),
           ...(next !== "chat" ? { pane: next } : {}),
@@ -43,7 +43,7 @@ export function useClawView(): {
   const openConversation = useCallback(
     (threadId: string | null, next: ClawTab = "chat") => {
       void navigate({
-        to: "/claw",
+        to: "/agent",
         search: {
           ...(threadId ? { conversation: threadId } : {}),
           ...(next !== "chat" ? { pane: next } : {}),

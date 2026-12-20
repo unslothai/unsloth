@@ -43,3 +43,11 @@ export {
   useRunningOutsideClaw,
   useWaitingOutsideClaw,
 } from "./attention";
+export {
+  CLAW_COMMAND_ICONS,
+  CLAW_COMMANDS,
+  type ClawCommand,
+  type ClawMention,
+  useClawMentions,
+} from "./chat/claw-menu-items";
+export { ClawMenuTools } from "./chat/claw-menu-tools";

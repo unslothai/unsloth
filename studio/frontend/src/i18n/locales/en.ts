@@ -1168,7 +1168,7 @@ export const en = {
       characters: "Characters",
       monitor: "Monitor",
       assistants: "Assistants",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Your personal agent: chat, scheduled jobs, Telegram",
       clawApprovals: "{count} waiting for your approval",
       // Hover text while the row spins, before this machine's capability is measured.
@@ -9216,9 +9216,15 @@ export const en = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Only the Studio owner can use Claw.",
-    unavailable: "Couldn't load Claw. Reload, or restart Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Only the Studio owner can use Unsloth Agent.",
+    unavailable: "Couldn't load Unsloth Agent. Reload, or restart Studio.",
     state: {
       running: "Running",
       starting: "Starting",
@@ -9245,7 +9251,7 @@ export const en = {
       browserPanel: "Browser ({name} browses here)",
     },
     tabs: {
-      label: "Claw sections",
+      label: "Unsloth Agent sections",
       chat: "Chat",
       jobs: "Jobs",
       memory: "Memory",
@@ -9289,7 +9295,7 @@ export const en = {
     composer: {
       reply: "Reply",
       replyClear: "Remove reply",
-      placeholder: "Message {name} or type /",
+      placeholder: "Send a message. @ or / to mention.",
       stopTurn: "Stop this reply",
       fileTooLarge: "{name} is over 50 MB, the limit per file.",
       tooManyFiles: "At most {count} files per message.",
@@ -9343,7 +9349,7 @@ export const en = {
       example3: "What's using the most disk space in my home folder?",
     },
     setup: {
-      title: "Set up Claw",
+      title: "Set up Unsloth Agent",
       intro: "A personal agent that runs on this computer.",
       timezone: "Time zone",
       detected: "Detected",
@@ -9385,6 +9391,7 @@ export const en = {
       attention: "Needs attention",
       completed: "Completed",
       hideScheduled: "Hide scheduled",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "To approve",
@@ -9429,7 +9436,7 @@ export const en = {
       deliveryTitle: "{name} · job {job}",
       heartbeatTitle: "{name} · heartbeat check",
       turnFailedTitle: "{name} couldn't reply",
-      turnFailedBody: "Open Claw to try again.",
+      turnFailedBody: "Open Agent to try again.",
     },
     settings: {
       saved: "Saved",

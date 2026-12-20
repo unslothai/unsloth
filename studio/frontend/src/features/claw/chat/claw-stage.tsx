@@ -3,7 +3,8 @@
 
 import "@/i18n/en/surfaces";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { Calendar03Icon, CrabIcon, HardDriveIcon, Note01Icon } from "@hugeicons/core-free-icons";
+import { Calendar03Icon, HardDriveIcon, Note01Icon } from "@hugeicons/core-free-icons";
+import { SlothIcon } from "@/features/claw/sloth-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
@@ -155,7 +156,7 @@ function ClawGreeting({
     <div className="flex w-full flex-col items-center gap-8">
       <div className="flex max-w-xl flex-col items-center gap-2 text-center">
         <span className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-muted text-foreground/70">
-          <HugeiconsIcon icon={CrabIcon} strokeWidth={1.75} className="size-6" />
+          <HugeiconsIcon icon={SlothIcon} strokeWidth={1.75} className="size-6" />
         </span>
         <h2 className="font-heading text-2xl tracking-[-0.02em]">{name}</h2>
         <p className="text-sm text-muted-foreground">{t("claw.setup.intro")}</p>

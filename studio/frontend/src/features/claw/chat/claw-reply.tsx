@@ -64,7 +64,7 @@ export function ClawReplyChip(): ReactElement | null {
   if (!quote || !thread?.current) return null;
   return (
     <div
-      className="mx-3.5 mt-3.5 flex items-center gap-3 rounded-[20px] bg-[rgb(0_0_0_/_0.05)] py-3 pr-2.5 pl-4.5 text-ui-15 leading-normal text-foreground/70 dark:bg-[rgb(255_255_255_/_0.06)]"
+      className="mx-3 mt-1 flex items-center gap-3 rounded-[20px] bg-[rgb(0_0_0_/_0.05)] py-3 pr-2.5 pl-4.5 text-ui-15 leading-normal text-foreground/70 dark:bg-[rgb(255_255_255_/_0.06)]"
       data-claw-reply-chip=""
     >
       <HugeiconsIcon icon={ReplyIcon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />

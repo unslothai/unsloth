@@ -27,7 +27,7 @@ HELP = (
     ("/model [ID]", "show or switch the model"),
     ("/stop", "cancel the current reply"),
     ("/retry", "retry the last message that failed"),
-    ("/new", "start a fresh conversation (the old one stays in the Claw window)"),
+    ("/new", "start a fresh conversation (the old one stays in the Agent window)"),
 )
 
 HELP_TEXT = (
@@ -107,7 +107,7 @@ class CommandRouter:
         elif command == "/new":
             await claw.new_conversation(origin)
             if origin != "studio":
-                await reply("Started a fresh conversation. The old one stays in the Claw window.")
+                await reply("Started a fresh conversation. The old one stays in the Agent window.")
         elif command == "/heartbeat":
             settings = claw.config.setdefault("heartbeat", {})
             if arg.lower() in ("on", "off"):

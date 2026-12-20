@@ -2,23 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { Edit03Icon, PencilEdit02Icon, Upload01Icon, UserCircleIcon } from "@hugeicons/core-free-icons";
+import { Edit03Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { MascotImg, publicAssetUrl } from "@/components/mascot-img";
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { SLOTH_AVATARS } from "@/features/profile/sloth-avatars";
 import { resizeImageFileToDataUrl } from "@/features/profile/utils/resize-image-file";
 import { useT } from "@/i18n";
-import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { getClawFile, saveClawFile } from "../api";
 import { refreshClawStatus } from "../store";
@@ -97,20 +90,25 @@ async function saveName(name: string): Promise<void> {
 }
 
 const SHAPES: ClawAvatarShape[] = ["transparent", "circle", "rounded"];
+const TILE =
+  "relative flex aspect-square items-center justify-center overflow-hidden rounded-[22%] bg-muted transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-/** The pencil on the big sloth: change the mascot, or rename. */
-export function ClawAvatarEditor({ onEditName }: { onEditName: () => void }): ReactElement {
+/** The pencil on the big sloth opens the mascot sheet: preview, name, then a grid of mascots. */
+export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
   const t = useT();
   const image = useClawAvatar((state) => state.image);
   const shape = useClawAvatar((state) => state.shape);
   const set = useClawAvatar((state) => state.set);
-  const [view, setView] = useState<"menu" | "avatar">("menu");
+  const [editingName, setEditingName] = useState(false);
+  const [open, setOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const shapeLabel: Record<ClawAvatarShape, string> = {
     transparent: t("claw.avatar.transparent"),
     circle: t("settings.profile.avatarShapeCircle"),
     rounded: t("settings.profile.avatarShapeRounded"),
   };
+  const sloths = SLOTH_AVATARS.map((path) => publicAssetUrl(path));
+  const uploaded = image !== null && !sloths.includes(image) ? image : null;
   const pickFile = async (file: File | undefined) => {
     if (!file) return;
     try {
@@ -119,19 +117,25 @@ export function ClawAvatarEditor({ onEditName }: { onEditName: () => void }): Re
       toast.error(error instanceof Error ? error.message : String(error));
     }
   };
+  const ring = (selected: boolean) => selected && "ring-2 ring-ring-strong ring-inset";
   return (
-    <DropdownMenu onOpenChange={(open) => (open ? setView("menu") : undefined)}>
-      <input
-        ref={fileInput}
-        type="file"
-        accept="image/jpeg,image/png,image/webp,image/gif"
-        className="sr-only"
-        onChange={(event) => {
-          void pickFile(event.target.files?.[0]);
-          event.target.value = "";
-        }}
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setEditingName(false);
+      }}
+    >
+      {/* The whole mascot opens the sheet too, not only the pencil. */}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden={true}
+        onClick={() => setOpen(true)}
+        className="absolute inset-0 cursor-pointer rounded-full"
+        data-claw-avatar-open=""
       />
-      <DropdownMenuTrigger asChild={true}>
+      <DialogTrigger asChild={true}>
         <button
           type="button"
           aria-label={t("claw.avatar.options")}
@@ -141,34 +145,39 @@ export function ClawAvatarEditor({ onEditName }: { onEditName: () => void }): Re
         >
           <HugeiconsIcon icon={Edit03Icon} strokeWidth={2} className="size-4" />
         </button>
-      </DropdownMenuTrigger>
-      {view === "menu" ? (
-        <DropdownMenuContent align="center" className="menu-soft-surface w-52 rounded-2xl border-0 ring-0">
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault();
-              setView("avatar");
-            }}
-          >
-            <HugeiconsIcon icon={UserCircleIcon} strokeWidth={1.75} className="size-4" />
-            {t("claw.avatar.change")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => window.setTimeout(onEditName, 0)}>
-            <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-4" />
-            {t("claw.avatar.editName")}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      ) : (
-        <DropdownMenuContent
-          align="center"
-          className="menu-soft-surface flex w-[calc(360px*var(--ui-space-scale,1))] flex-col gap-4 rounded-2xl border-0 p-4 ring-0"
-          data-claw-avatar-picker=""
-        >
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
-            {t("settings.profile.avatarShape")}
+      </DialogTrigger>
+      <DialogContent
+        className="max-h-[85vh] w-[calc(460px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto overscroll-contain rounded-[28px] p-7 pt-10 [--scroll-radius:28px] [scrollbar-width:none]! [&::-webkit-scrollbar]:w-0! [&::-webkit-scrollbar]:hidden"
+        data-claw-avatar-picker=""
+      >
+        <DialogTitle className="sr-only">{t("claw.avatar.change")}</DialogTitle>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/gif"
+          className="sr-only"
+          onChange={(event) => {
+            void pickFile(event.target.files?.[0]);
+            event.target.value = "";
+          }}
+        />
+        <div className="flex flex-col items-center">
+          <span className="block size-24">
+            <ClawAvatarImage />
           </span>
-          <div className="hub-tab-toggle flex h-8 shrink-0 items-center rounded-full">
+          {editingName ? (
+            <ClawNameField name={name} onDone={() => setEditingName(false)} large={true} />
+          ) : (
+            <button
+              type="button"
+              onClick={() => setEditingName(true)}
+              title={t("claw.avatar.editName")}
+              className="mt-4 cursor-text rounded-full px-3 font-heading text-ui-30 font-semibold tracking-[-0.02em] transition-colors hover:bg-nav-surface-hover"
+            >
+              {name}
+            </button>
+          )}
+          <div className="hub-tab-toggle mt-4 flex h-8 w-fit items-center rounded-full">
             {SHAPES.map((value) => (
               <button
                 key={value}
@@ -185,56 +194,44 @@ export function ClawAvatarEditor({ onEditName }: { onEditName: () => void }): Re
             ))}
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" onClick={() => fileInput.current?.click()} className="w-fit gap-2 rounded-full text-sm">
-            <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} className="size-4" />
-            {t("settings.profile.uploadPhoto")}
-          </Button>
-          <Button
+        <div className="mt-8 grid grid-cols-5 gap-2.5">
+          <button
             type="button"
-            variant="ghost"
-            onClick={() => set({ image: null, shape: "transparent" })}
-            disabled={image === null && shape === "transparent"}
-            aria-label={t("settings.profile.removePhoto")}
-            title={t("settings.profile.removePhoto")}
-            className="size-9 shrink-0 rounded-full p-0 text-muted-foreground"
+            onClick={() => fileInput.current?.click()}
+            aria-label={t("settings.profile.uploadPhoto")}
+            title={t("settings.profile.uploadPhoto")}
+            className={cn(TILE, "text-muted-foreground")}
           >
-            <HugeiconsIcon icon={TrashIcon} strokeWidth={2} className="size-4" />
-          </Button>
+            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.5} className="size-8" />
+          </button>
+          {uploaded ? (
+            <button type="button" onClick={() => set({ image: uploaded })} aria-pressed={true} className={cn(TILE, ring(true))}>
+              <img src={uploaded} alt="" className="size-[78%] rounded-[18%] object-cover" />
+            </button>
+          ) : null}
+          {SLOTH_AVATARS.map((path, index) => {
+            const url = sloths[index];
+            const selected = path === CLAW_SLOTH ? image === null : image === url;
+            return (
+              <button
+                key={path}
+                type="button"
+                onClick={() => set({ image: path === CLAW_SLOTH ? null : url })}
+                aria-pressed={selected}
+                className={cn(TILE, ring(selected))}
+              >
+                <img src={url} alt="" loading="lazy" className="size-[82%] object-contain" />
+              </button>
+            );
+          })}
         </div>
-        <div className="flex flex-col gap-2">
-          <span className="text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
-            {t("settings.profile.chooseSloth")}
-          </span>
-          <div className="grid grid-cols-7 gap-2">
-            {SLOTH_AVATARS.map((path) => {
-              const url = publicAssetUrl(path);
-              const selected = path === CLAW_SLOTH ? image === null : image === url;
-              return (
-                <button
-                  key={path}
-                  type="button"
-                  onClick={() => set({ image: path === CLAW_SLOTH ? null : url })}
-                  aria-pressed={selected}
-                  className={cn(
-                    "relative aspect-square overflow-hidden rounded-full bg-muted ring-1 ring-border hover:ring-ring focus-visible:outline-none focus-visible:ring-ring",
-                    selected && "ring-2 ring-ring-strong hover:ring-ring-strong",
-                  )}
-                >
-                  <img src={url} alt="" loading="lazy" className="size-full object-cover" />
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        </DropdownMenuContent>
-      )}
-    </DropdownMenu>
+      </DialogContent>
+    </Dialog>
   );
 }
 
 /** The name, editable in place: Enter or leaving the field saves it to IDENTITY.md. */
-export function ClawNameField({ name, onDone }: { name: string; onDone: () => void }): ReactElement {
+export function ClawNameField({ name, onDone, large = false }: { name: string; onDone: () => void; large?: boolean }): ReactElement {
   const t = useT();
   const [draft, setDraft] = useState(name);
   const done = useRef(false);
@@ -264,7 +261,10 @@ export function ClawNameField({ name, onDone }: { name: string; onDone: () => vo
           onDone();
         }
       }}
-      className="mt-3 w-48 rounded-full bg-muted px-3 py-1 text-center font-heading text-ui-20 font-semibold tracking-[-0.02em] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className={cn(
+        "border-0 bg-transparent p-0 text-center font-heading font-semibold tracking-[-0.02em] caret-foreground shadow-none outline-none ring-0 focus:outline-none focus-visible:ring-0",
+        large ? "mt-4 w-full text-ui-30" : "mt-3 w-full text-ui-20",
+      )}
       data-claw-name-input=""
     />
   );

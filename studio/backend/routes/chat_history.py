@@ -1016,7 +1016,7 @@ def get_thread(thread_id: str, current_subject: str = Depends(get_current_subjec
 def _refuse_system_thread(thread_id: str) -> None:
     if thread_system_project(thread_id):
         raise HTTPException(
-            status_code = 409, detail = "The claw writes this conversation; use the Claw window."
+            status_code = 409, detail = "The agent writes this conversation; use the Agent window."
         )
 
 

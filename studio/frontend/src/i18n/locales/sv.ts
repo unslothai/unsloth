@@ -1217,7 +1217,7 @@ export const sv = {
       characters: "Karaktärer",
       monitor: "Övervakning",
       assistants: "Assistenter",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Din personliga agent: chatt, schemalagda uppgifter, Telegram",
       clawApprovals: "{count} väntar på ditt godkännande",
       imagesDescription: "Generera bilder",
@@ -9412,9 +9412,15 @@ export const sv = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Bara ägaren av den här Unsloth Studio kan använda Claw.",
-    unavailable: "Det gick inte att läsa in Claw. Läs in sidan igen. Om det fortsätter, starta om Unsloth Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Bara ägaren av den här Unsloth Studio kan använda Unsloth Agent.",
+    unavailable: "Det gick inte att läsa in Unsloth Agent. Läs in sidan igen. Om det fortsätter, starta om Unsloth Studio.",
     state: {
       running: "Körs",
       starting: "Startar",
@@ -9441,7 +9447,7 @@ export const sv = {
       browserPanel: "Webbläsarpanel ({name} surfar här)",
     },
     tabs: {
-      label: "Claw-avsnitt",
+      label: "Unsloth Agent-avsnitt",
       chat: "Chatt",
       jobs: "Uppgifter",
       memory: "Minne",
@@ -9485,7 +9491,7 @@ export const sv = {
     composer: {
       reply: "Svara",
       replyClear: "Ta bort svar",
-      placeholder: "Skriv till {name}, eller skriv / för kommandon",
+      placeholder: "Skicka ett meddelande. @ eller / för att nämna.",
       stopTurn: "Stoppa det här svaret",
       fileTooLarge: "{name} är större än 50 MB, gränsen per fil.",
       tooManyFiles: "Högst {count} filer per meddelande.",
@@ -9539,8 +9545,8 @@ export const sv = {
       example3: "Vad tar mest diskutrymme i min hemmapp?",
     },
     setup: {
-      title: "Konfigurera Claw",
-      intro: "Claw är en personlig agent som körs på den här datorn med en modell från Studio. Den kan köra kommandon, surfa på webben, komma ihåg saker om dig och utföra schemalagda uppgifter.",
+      title: "Konfigurera Unsloth Agent",
+      intro: "Unsloth Agent är en personlig agent som körs på den här datorn med en modell från Studio. Den kan köra kommandon, surfa på webben, komma ihåg saker om dig och utföra schemalagda uppgifter.",
       timezone: "Tidszon",
       detected: "Från den här datorn",
       telegram: "Telegram",
@@ -9581,6 +9587,7 @@ export const sv = {
       attention: "Kräver uppmärksamhet",
       completed: "Klart",
       hideScheduled: "Dölj schemalagda",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "Väntar på ditt godkännande",
@@ -9625,7 +9632,7 @@ export const sv = {
       deliveryTitle: "{name} · uppgift {job}",
       heartbeatTitle: "{name} · heartbeat-kontroll",
       turnFailedTitle: "{name} kunde inte svara",
-      turnFailedBody: "Öppna Claw för att försöka igen.",
+      turnFailedBody: "Öppna Unsloth Agent för att försöka igen.",
     },
     settings: {
       saved: "Sparat",
@@ -9694,7 +9701,7 @@ export const sv = {
       },
       browser: {
         label: "Webbläsare",
-        intro: "Medan Claw är öppen i Studio kan {name} öppna webbsidor i webbläsarpanelen, med de webbplatser du är inloggad på. Den frågar innan den öppnar en ny webbplats, loggar in eller skickar ett formulär, utom när Fråga före är Ingenting.",
+        intro: "Medan Unsloth Agent är öppen i Studio kan {name} öppna webbsidor i webbläsarpanelen, med de webbplatser du är inloggad på. Den frågar innan den öppnar en ny webbplats, loggar in eller skickar ett formulär, utom när Fråga före är Ingenting.",
         chat: "Använd webbläsaren i chatten",
         jobs: "Använd webbläsaren i uppgifter",
         jobsHint: "Omfattar heartbeat-kontroller",

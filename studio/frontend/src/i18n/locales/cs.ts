@@ -1266,7 +1266,7 @@ export const cs = {
       characters: "Postavy",
       monitor: "Monitor",
       assistants: "Asistenti",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Váš osobní agent: chat, naplánované úlohy, Telegram",
       clawApprovals: "Čeká na vaše schválení: {count}",
       imagesDescription: "Generovat obrázky",
@@ -9585,9 +9585,15 @@ export const cs = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Claw může používat jen vlastník tohoto Unsloth Studio.",
-    unavailable: "Claw se nepodařilo načíst. Obnovte stránku. Pokud se to opakuje, restartujte Unsloth Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Unsloth Agent může používat jen vlastník tohoto Unsloth Studio.",
+    unavailable: "Unsloth Agent se nepodařilo načíst. Obnovte stránku. Pokud se to opakuje, restartujte Unsloth Studio.",
     state: {
       running: "Běží",
       starting: "Spouští se",
@@ -9614,7 +9620,7 @@ export const cs = {
       browserPanel: "Panel prohlížeče ({name} prohlíží web zde)",
     },
     tabs: {
-      label: "Sekce Claw",
+      label: "Sekce Unsloth Agent",
       chat: "Chat",
       jobs: "Úlohy",
       memory: "Paměť",
@@ -9658,7 +9664,7 @@ export const cs = {
     composer: {
       reply: "Odpovědět",
       replyClear: "Odebrat odpověď",
-      placeholder: "Zpráva pro {name}, nebo napište / pro příkazy",
+      placeholder: "Napište zprávu. @ nebo / pro zmínku.",
       stopTurn: "Zastavit tuto odpověď",
       fileTooLarge: "{name} má víc než 50 MB, což je limit na soubor.",
       tooManyFiles: "Nejvýše {count} souborů na zprávu.",
@@ -9712,8 +9718,8 @@ export const cs = {
       example3: "Co v mé domovské složce zabírá nejvíc místa na disku?",
     },
     setup: {
-      title: "Nastavte si Claw",
-      intro: "Claw je osobní agent, který běží na tomto počítači s modelem ze Studia. Umí spouštět příkazy, prohlížet web, pamatovat si věci o vás a plnit naplánované úlohy.",
+      title: "Nastavte si Unsloth Agent",
+      intro: "Unsloth Agent je osobní agent, který běží na tomto počítači s modelem ze Studia. Umí spouštět příkazy, prohlížet web, pamatovat si věci o vás a plnit naplánované úlohy.",
       timezone: "Časové pásmo",
       detected: "Z tohoto počítače",
       telegram: "Telegram",
@@ -9754,6 +9760,7 @@ export const cs = {
       attention: "Vyžaduje pozornost",
       completed: "Dokončeno",
       hideScheduled: "Skrýt naplánované",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "Čeká na vaše schválení",
@@ -9798,7 +9805,7 @@ export const cs = {
       deliveryTitle: "{name} · úloha {job}",
       heartbeatTitle: "{name} · kontrola heartbeat",
       turnFailedTitle: "{name} nemohl odpovědět",
-      turnFailedBody: "Otevřete Claw a zkuste to znovu.",
+      turnFailedBody: "Otevřete Unsloth Agent a zkuste to znovu.",
     },
     settings: {
       saved: "Uloženo",
@@ -9823,7 +9830,7 @@ export const cs = {
         label: "Kde běží nástroje",
         sandbox: "Sandbox",
         full: "Plný přístup k tomuto počítači",
-        hint: "Úpravy souborů zůstávají ve složce Claw a rizikové příkazy se spustí jen tehdy, když je lze izolovat nebo je schválíte.",
+        hint: "Úpravy souborů zůstávají ve složce Unsloth Agent a rizikové příkazy se spustí jen tehdy, když je lze izolovat nebo je schválíte.",
         fullDisabled: "Plný přístup je v tomto Studiu vypnutý.",
         confirmTitle: "Dát {name} plný přístup k tomuto počítači?",
         confirmBody: "Příkazy, Python a úpravy souborů pak mohou číst a měnit jakýkoli soubor, ke kterému má váš účet přístup, včetně nastavení Studia a tokenu bota Telegramu. O tom, co se nejdřív zeptá, dál rozhoduje nastavení schvalování.",
@@ -9867,7 +9874,7 @@ export const cs = {
       },
       browser: {
         label: "Prohlížeč",
-        intro: "Když je Claw otevřený ve Studiu, {name} může otevírat webové stránky v panelu prohlížeče s weby, na kterých jste přihlášeni. Před otevřením nového webu, přihlášením nebo odesláním formuláře se zeptá, pokud Ptát se před není nastaveno na Nic.",
+        intro: "Když je Unsloth Agent otevřený ve Studiu, {name} může otevírat webové stránky v panelu prohlížeče s weby, na kterých jste přihlášeni. Před otevřením nového webu, přihlášením nebo odesláním formuláře se zeptá, pokud Ptát se před není nastaveno na Nic.",
         chat: "Používat prohlížeč v chatu",
         jobs: "Používat prohlížeč v úlohách",
         jobsHint: "Zahrnuje kontroly heartbeat",

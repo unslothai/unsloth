@@ -1208,7 +1208,7 @@ export const zhTW = {
       characters: "角色",
       monitor: "監控",
       assistants: "助理",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "您的個人代理程式：聊天、排程工作、Telegram",
       clawApprovals: "{count} 項等候您的核准",
       imagesDescription: "生成圖片",
@@ -9177,9 +9177,15 @@ export const zhTW = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "只有這個 Unsloth Studio 的擁有者可以使用 Claw。",
-    unavailable: "無法載入 Claw。請重新載入頁面。如果問題持續發生，請重新啟動 Unsloth Studio。",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "只有這個 Unsloth Studio 的擁有者可以使用 Unsloth Agent。",
+    unavailable: "無法載入 Unsloth Agent。請重新載入頁面。如果問題持續發生，請重新啟動 Unsloth Studio。",
     state: {
       running: "執行中",
       starting: "啟動中",
@@ -9206,7 +9212,7 @@ export const zhTW = {
       browserPanel: "瀏覽器面板（{name} 在這裡瀏覽）",
     },
     tabs: {
-      label: "Claw 區段",
+      label: "Unsloth Agent 區段",
       chat: "聊天",
       jobs: "工作",
       memory: "記憶",
@@ -9250,7 +9256,7 @@ export const zhTW = {
     composer: {
       reply: "回覆",
       replyClear: "取消回覆",
-      placeholder: "傳訊息給 {name}，或輸入 / 使用指令",
+      placeholder: "傳送訊息。輸入 @ 或 / 來提及。",
       stopTurn: "停止這次回覆",
       fileTooLarge: "{name} 超過每個檔案 50 MB 的上限。",
       tooManyFiles: "每則訊息最多 {count} 個檔案。",
@@ -9304,8 +9310,8 @@ export const zhTW = {
       example3: "我的主資料夾中什麼佔用最多磁碟空間？",
     },
     setup: {
-      title: "設定 Claw",
-      intro: "Claw 是在這台電腦上執行的個人代理程式，使用 Studio 的模型。它可以執行指令、瀏覽網頁、記住關於您的事，以及執行排程工作。",
+      title: "設定 Unsloth Agent",
+      intro: "Unsloth Agent 是在這台電腦上執行的個人代理程式，使用 Studio 的模型。它可以執行指令、瀏覽網頁、記住關於您的事，以及執行排程工作。",
       timezone: "時區",
       detected: "來自這台電腦",
       telegram: "Telegram",
@@ -9346,6 +9352,7 @@ export const zhTW = {
       attention: "需要處理",
       completed: "已完成",
       hideScheduled: "隱藏排程任務",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "等候您的核准",
@@ -9390,7 +9397,7 @@ export const zhTW = {
       deliveryTitle: "{name} · 工作 {job}",
       heartbeatTitle: "{name} · 心跳檢查",
       turnFailedTitle: "{name} 無法回覆",
-      turnFailedBody: "開啟 Claw 再試一次。",
+      turnFailedBody: "開啟 Unsloth Agent 再試一次。",
     },
     settings: {
       saved: "已儲存",
@@ -9415,7 +9422,7 @@ export const zhTW = {
         label: "工具執行位置",
         sandbox: "沙箱",
         full: "這台電腦的完整存取權",
-        hint: "檔案編輯只會留在 Claw 的資料夾內，有風險的指令只有在可以隔離或經您核准時才會執行。",
+        hint: "檔案編輯只會留在 Unsloth Agent 的資料夾內，有風險的指令只有在可以隔離或經您核准時才會執行。",
         fullDisabled: "這個 Studio 已關閉完整存取權。",
         confirmTitle: "要給 {name} 這台電腦的完整存取權嗎？",
         confirmBody: "之後指令、Python 和檔案編輯就能讀取及變更您帳號可存取的任何檔案，包括 Studio 的設定和 Telegram 機器人權杖。您的核准設定仍會決定哪些動作要先詢問。",
@@ -9459,7 +9466,7 @@ export const zhTW = {
       },
       browser: {
         label: "瀏覽器",
-        intro: "在 Studio 中開啟 Claw 時，{name} 可以在瀏覽器面板中開啟網頁，並使用您已登入的網站。它在開啟新網站、登入或送出表單前會先詢問，除非「何時詢問」設為「不詢問」。",
+        intro: "在 Studio 中開啟 Unsloth Agent 時，{name} 可以在瀏覽器面板中開啟網頁，並使用您已登入的網站。它在開啟新網站、登入或送出表單前會先詢問，除非「何時詢問」設為「不詢問」。",
         chat: "在聊天中使用瀏覽器",
         jobs: "在工作中使用瀏覽器",
         jobsHint: "包含心跳檢查",

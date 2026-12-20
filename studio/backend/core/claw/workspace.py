@@ -17,7 +17,7 @@ from core.claw import store
 from core.claw.config import _write_private, claw_home
 
 PROJECT_STATE_KEY = "project_id"
-PROJECT_NAME = "Claw"
+PROJECT_NAME = "Agent"
 
 PERSONA_FILES: tuple[tuple[str, int], ...] = (
     ("IDENTITY.md", 1024),
@@ -35,7 +35,7 @@ JOB_STATE_CAP = 8192
 TEMPLATES: dict[str, str] = {
     "IDENTITY.md": """# Identity
 
-- Name: Claw
+- Name: Slothy
 - What you are: the owner's personal assistant, running on their own computer through Unsloth.
 """,
     "SOUL.md": """# Soul

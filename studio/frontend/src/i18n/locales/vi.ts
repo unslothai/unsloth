@@ -1264,7 +1264,7 @@ export const vi = {
       characters: "Nhân vật",
       monitor: "Giám sát",
       assistants: "Trợ lý",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Tác tử cá nhân của bạn: trò chuyện, tác vụ theo lịch, Telegram",
       clawApprovals: "{count} đang chờ bạn phê duyệt",
       imagesDescription: "Tạo hình ảnh",
@@ -9567,9 +9567,15 @@ export const vi = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Chỉ chủ sở hữu của Unsloth Studio này mới có thể dùng Claw.",
-    unavailable: "Không thể tải Claw. Hãy tải lại trang. Nếu vẫn xảy ra, hãy khởi động lại Unsloth Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Chỉ chủ sở hữu của Unsloth Studio này mới có thể dùng Unsloth Agent.",
+    unavailable: "Không thể tải Unsloth Agent. Hãy tải lại trang. Nếu vẫn xảy ra, hãy khởi động lại Unsloth Studio.",
     state: {
       running: "Đang chạy",
       starting: "Đang khởi động",
@@ -9596,7 +9602,7 @@ export const vi = {
       browserPanel: "Bảng trình duyệt ({name} duyệt web ở đây)",
     },
     tabs: {
-      label: "Các mục của Claw",
+      label: "Các mục của Unsloth Agent",
       chat: "Trò chuyện",
       jobs: "Tác vụ",
       memory: "Bộ nhớ",
@@ -9640,7 +9646,7 @@ export const vi = {
     composer: {
       reply: "Trả lời",
       replyClear: "Bỏ trả lời",
-      placeholder: "Nhắn cho {name}, hoặc gõ / để dùng lệnh",
+      placeholder: "Gửi tin nhắn. @ hoặc / để nhắc đến.",
       stopTurn: "Dừng câu trả lời này",
       fileTooLarge: "{name} lớn hơn 50 MB, giới hạn cho mỗi tệp.",
       tooManyFiles: "Tối đa {count} tệp mỗi tin nhắn.",
@@ -9694,8 +9700,8 @@ export const vi = {
       example3: "Thứ gì đang chiếm nhiều dung lượng đĩa nhất trong thư mục cá nhân của tôi?",
     },
     setup: {
-      title: "Thiết lập Claw",
-      intro: "Claw là tác tử cá nhân chạy trên máy tính này với một mô hình từ Studio. Nó có thể chạy lệnh, duyệt web, ghi nhớ thông tin về bạn và thực hiện tác vụ theo lịch.",
+      title: "Thiết lập Unsloth Agent",
+      intro: "Unsloth Agent là tác tử cá nhân chạy trên máy tính này với một mô hình từ Studio. Nó có thể chạy lệnh, duyệt web, ghi nhớ thông tin về bạn và thực hiện tác vụ theo lịch.",
       timezone: "Múi giờ",
       detected: "Từ máy tính này",
       telegram: "Telegram",
@@ -9736,6 +9742,7 @@ export const vi = {
       attention: "Cần chú ý",
       completed: "Đã xong",
       hideScheduled: "Ẩn mục đã lên lịch",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "Đang chờ bạn phê duyệt",
@@ -9780,7 +9787,7 @@ export const vi = {
       deliveryTitle: "{name} · tác vụ {job}",
       heartbeatTitle: "{name} · kiểm tra heartbeat",
       turnFailedTitle: "{name} không thể trả lời",
-      turnFailedBody: "Mở Claw để thử lại.",
+      turnFailedBody: "Mở Unsloth Agent để thử lại.",
     },
     settings: {
       saved: "Đã lưu",
@@ -9805,7 +9812,7 @@ export const vi = {
         label: "Nơi công cụ chạy",
         sandbox: "Sandbox",
         full: "Toàn quyền truy cập máy tính này",
-        hint: "Chỉnh sửa tệp chỉ nằm trong thư mục của Claw, và lệnh rủi ro chỉ chạy khi có thể cô lập hoặc khi bạn phê duyệt.",
+        hint: "Chỉnh sửa tệp chỉ nằm trong thư mục của Unsloth Agent, và lệnh rủi ro chỉ chạy khi có thể cô lập hoặc khi bạn phê duyệt.",
         fullDisabled: "Toàn quyền truy cập đã bị tắt cho Studio này.",
         confirmTitle: "Cấp cho {name} toàn quyền truy cập máy tính này?",
         confirmBody: "Khi đó lệnh, Python và chỉnh sửa tệp có thể đọc và thay đổi mọi tệp mà tài khoản của bạn truy cập được, kể cả cài đặt của Studio và token bot Telegram. Cài đặt phê duyệt của bạn vẫn quyết định điều gì cần hỏi trước.",
@@ -9849,7 +9856,7 @@ export const vi = {
       },
       browser: {
         label: "Trình duyệt",
-        intro: "Khi Claw đang mở trong Studio, {name} có thể mở trang web trong bảng trình duyệt, với các trang bạn đã đăng nhập. Nó sẽ hỏi trước khi mở trang mới, đăng nhập hoặc gửi biểu mẫu, trừ khi Khi nào cần hỏi được đặt là Không gì cả.",
+        intro: "Khi Unsloth Agent đang mở trong Studio, {name} có thể mở trang web trong bảng trình duyệt, với các trang bạn đã đăng nhập. Nó sẽ hỏi trước khi mở trang mới, đăng nhập hoặc gửi biểu mẫu, trừ khi Khi nào cần hỏi được đặt là Không gì cả.",
         chat: "Dùng trình duyệt trong trò chuyện",
         jobs: "Dùng trình duyệt trong tác vụ",
         jobsHint: "Bao gồm cả kiểm tra heartbeat",

@@ -12,7 +12,7 @@ import { Route as monitorRoute } from "./routes/monitor";
 import { Route as dataRecipesRoute } from "./routes/data-recipes";
 import { Route as dataRecipeRoute } from "./routes/data-recipes.$recipeId";
 import { Route as chatRoute } from "./routes/chat";
-import { Route as clawRoute } from "./routes/claw";
+import { LegacyRoute as legacyClawRoute, Route as clawRoute } from "./routes/claw";
 import { Route as exportRoute } from "./routes/export";
 import { Route as imagesRoute } from "./routes/images";
 import { Route as videoRoute } from "./routes/video";
@@ -42,6 +42,7 @@ const routeTree = rootRoute.addChildren([
   studioRoute,
   chatRoute,
   clawRoute,
+  legacyClawRoute,
   projectsRoute,
   libraryRoute,
   tasksRoute,

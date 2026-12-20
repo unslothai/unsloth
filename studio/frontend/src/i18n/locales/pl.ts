@@ -1272,7 +1272,7 @@ export const pl = {
       characters: "Postacie",
       monitor: "Monitor",
       assistants: "Asystenci",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Twój osobisty agent: czat, zaplanowane zadania, Telegram",
       clawApprovals: "Czeka na Twoje zatwierdzenie: {count}",
       imagesDescription: "Generuj obrazy",
@@ -9625,9 +9625,15 @@ export const pl = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Z Claw może korzystać tylko właściciel tego Unsloth Studio.",
-    unavailable: "Nie udało się wczytać Claw. Odśwież stronę. Jeśli to się powtarza, uruchom ponownie Unsloth Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Z Unsloth Agent może korzystać tylko właściciel tego Unsloth Studio.",
+    unavailable: "Nie udało się wczytać Unsloth Agent. Odśwież stronę. Jeśli to się powtarza, uruchom ponownie Unsloth Studio.",
     state: {
       running: "Działa",
       starting: "Uruchamianie",
@@ -9654,7 +9660,7 @@ export const pl = {
       browserPanel: "Panel przeglądarki ({name} przegląda tutaj)",
     },
     tabs: {
-      label: "Sekcje Claw",
+      label: "Sekcje Unsloth Agent",
       chat: "Czat",
       jobs: "Zadania",
       memory: "Pamięć",
@@ -9698,7 +9704,7 @@ export const pl = {
     composer: {
       reply: "Odpowiedz",
       replyClear: "Usuń odpowiedź",
-      placeholder: "Napisz do {name} lub wpisz /, aby użyć poleceń",
+      placeholder: "Wyślij wiadomość. @ lub /, aby wspomnieć.",
       stopTurn: "Zatrzymaj tę odpowiedź",
       fileTooLarge: "{name} przekracza 50 MB, limit na plik.",
       tooManyFiles: "Maksymalna liczba plików w wiadomości: {count}.",
@@ -9752,8 +9758,8 @@ export const pl = {
       example3: "Co zajmuje najwięcej miejsca na dysku w moim folderze domowym?",
     },
     setup: {
-      title: "Skonfiguruj Claw",
-      intro: "Claw to osobisty agent działający na tym komputerze z modelem ze Studio. Może uruchamiać polecenia, przeglądać internet, zapamiętywać informacje o Tobie i wykonywać zaplanowane zadania.",
+      title: "Skonfiguruj Unsloth Agent",
+      intro: "Unsloth Agent to osobisty agent działający na tym komputerze z modelem ze Studio. Może uruchamiać polecenia, przeglądać internet, zapamiętywać informacje o Tobie i wykonywać zaplanowane zadania.",
       timezone: "Strefa czasowa",
       detected: "Z tego komputera",
       telegram: "Telegram",
@@ -9794,6 +9800,7 @@ export const pl = {
       attention: "Wymaga uwagi",
       completed: "Ukończone",
       hideScheduled: "Ukryj zaplanowane",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "Czeka na Twoje zatwierdzenie",
@@ -9838,7 +9845,7 @@ export const pl = {
       deliveryTitle: "{name} · zadanie {job}",
       heartbeatTitle: "{name} · sprawdzenie heartbeat",
       turnFailedTitle: "{name} nie mógł odpowiedzieć",
-      turnFailedBody: "Otwórz Claw, aby spróbować ponownie.",
+      turnFailedBody: "Otwórz Unsloth Agent, aby spróbować ponownie.",
     },
     settings: {
       saved: "Zapisano",
@@ -9863,7 +9870,7 @@ export const pl = {
         label: "Gdzie działają narzędzia",
         sandbox: "Piaskownica",
         full: "Pełny dostęp do tego komputera",
-        hint: "Zmiany plików pozostają w folderze Claw, a ryzykowne polecenia działają tylko wtedy, gdy da się je odizolować lub je zatwierdzisz.",
+        hint: "Zmiany plików pozostają w folderze Unsloth Agent, a ryzykowne polecenia działają tylko wtedy, gdy da się je odizolować lub je zatwierdzisz.",
         fullDisabled: "Pełny dostęp jest wyłączony w tym Studio.",
         confirmTitle: "Dać {name} pełny dostęp do tego komputera?",
         confirmBody: "Polecenia, Python i zmiany plików będą wtedy mogły odczytywać i zmieniać każdy plik dostępny dla Twojego konta, w tym ustawienia Studio i token bota Telegram. O tym, o co trzeba najpierw zapytać, nadal decydują ustawienia zatwierdzeń.",
@@ -9907,7 +9914,7 @@ export const pl = {
       },
       browser: {
         label: "Przeglądarka",
-        intro: "Gdy Claw jest otwarty w Studio, {name} może otwierać strony w panelu przeglądarki, z witrynami, na których jesteś zalogowany. Pyta przed otwarciem nowej witryny, zalogowaniem się lub wysłaniem formularza, chyba że w Pytaj o wybrano Nic.",
+        intro: "Gdy Unsloth Agent jest otwarty w Studio, {name} może otwierać strony w panelu przeglądarki, z witrynami, na których jesteś zalogowany. Pyta przed otwarciem nowej witryny, zalogowaniem się lub wysłaniem formularza, chyba że w Pytaj o wybrano Nic.",
         chat: "Używaj przeglądarki w czacie",
         jobs: "Używaj przeglądarki w zadaniach",
         jobsHint: "Obejmuje sprawdzenia heartbeat",

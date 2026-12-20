@@ -1167,7 +1167,7 @@ export const hi = {
       characters: "किरदार",
       monitor: "मॉनिटर",
       assistants: "सहायक",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "आपका निजी एजेंट: चैट, शेड्यूल किए गए टास्क, Telegram",
       clawApprovals: "{count} आपकी मंज़ूरी की प्रतीक्षा में",
       imagesDescription: "इमेज बनाएँ",
@@ -9170,9 +9170,15 @@ export const hi = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "इस Unsloth Studio का मालिक ही Claw का इस्तेमाल कर सकता है।",
-    unavailable: "Claw लोड नहीं हो सका। पेज फिर से लोड करें। अगर ऐसा बार-बार हो, तो Unsloth Studio को फिर से शुरू करें।",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "इस Unsloth Studio का मालिक ही Unsloth Agent का इस्तेमाल कर सकता है।",
+    unavailable: "Unsloth Agent लोड नहीं हो सका। पेज फिर से लोड करें। अगर ऐसा बार-बार हो, तो Unsloth Studio को फिर से शुरू करें।",
     state: {
       running: "चल रहा है",
       starting: "शुरू हो रहा है",
@@ -9199,7 +9205,7 @@ export const hi = {
       browserPanel: "ब्राउज़र पैनल ({name} यहाँ ब्राउज़ करता है)",
     },
     tabs: {
-      label: "Claw के सेक्शन",
+      label: "Unsloth Agent के सेक्शन",
       chat: "चैट",
       jobs: "टास्क",
       memory: "मेमोरी",
@@ -9243,7 +9249,7 @@ export const hi = {
     composer: {
       reply: "जवाब दें",
       replyClear: "जवाब हटाएँ",
-      placeholder: "{name} को संदेश भेजें, या कमांड के लिए / टाइप करें",
+      placeholder: "संदेश भेजें। उल्लेख के लिए @ या /।",
       stopTurn: "यह जवाब रोकें",
       fileTooLarge: "{name} 50 MB से बड़ी है, जो हर फ़ाइल की सीमा है।",
       tooManyFiles: "हर संदेश में ज़्यादा से ज़्यादा {count} फ़ाइलें।",
@@ -9297,8 +9303,8 @@ export const hi = {
       example3: "मेरे होम फ़ोल्डर में सबसे ज़्यादा डिस्क स्पेस किसने लिया है?",
     },
     setup: {
-      title: "Claw सेट अप करें",
-      intro: "Claw एक निजी एजेंट है जो Studio के एक मॉडल के साथ इस कंप्यूटर पर चलता है। यह कमांड चला सकता है, वेब ब्राउज़ कर सकता है, आपके बारे में बातें याद रख सकता है और शेड्यूल किए गए टास्क कर सकता है।",
+      title: "Unsloth Agent सेट अप करें",
+      intro: "Unsloth Agent एक निजी एजेंट है जो Studio के एक मॉडल के साथ इस कंप्यूटर पर चलता है। यह कमांड चला सकता है, वेब ब्राउज़ कर सकता है, आपके बारे में बातें याद रख सकता है और शेड्यूल किए गए टास्क कर सकता है।",
       timezone: "समय क्षेत्र",
       detected: "इस कंप्यूटर से",
       telegram: "Telegram",
@@ -9339,6 +9345,7 @@ export const hi = {
       attention: "ध्यान चाहिए",
       completed: "पूरा हुआ",
       hideScheduled: "निर्धारित छिपाएँ",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "आपकी मंज़ूरी की प्रतीक्षा में",
@@ -9383,7 +9390,7 @@ export const hi = {
       deliveryTitle: "{name} · टास्क {job}",
       heartbeatTitle: "{name} · हार्टबीट जाँच",
       turnFailedTitle: "{name} जवाब नहीं दे सका",
-      turnFailedBody: "फिर से कोशिश करने के लिए Claw खोलें।",
+      turnFailedBody: "फिर से कोशिश करने के लिए Unsloth Agent खोलें।",
     },
     settings: {
       saved: "सहेजा गया",
@@ -9408,7 +9415,7 @@ export const hi = {
         label: "टूल कहाँ चलें",
         sandbox: "सैंडबॉक्स",
         full: "इस कंप्यूटर का पूर्ण एक्सेस",
-        hint: "फ़ाइल बदलाव Claw के फ़ोल्डर में ही रहते हैं, और जोखिम भरी कमांड तभी चलती हैं जब उन्हें अलग किया जा सके या आप उन्हें मंज़ूरी दें।",
+        hint: "फ़ाइल बदलाव Unsloth Agent के फ़ोल्डर में ही रहते हैं, और जोखिम भरी कमांड तभी चलती हैं जब उन्हें अलग किया जा सके या आप उन्हें मंज़ूरी दें।",
         fullDisabled: "इस Studio के लिए पूर्ण एक्सेस बंद है।",
         confirmTitle: "{name} को इस कंप्यूटर का पूर्ण एक्सेस दें?",
         confirmBody: "तब कमांड, Python और फ़ाइल बदलाव ऐसी कोई भी फ़ाइल पढ़ और बदल सकते हैं जिसे आपका अकाउंट बदल सकता है, जिनमें Studio की सेटिंग्स और Telegram बॉट टोकन भी शामिल हैं। पहले क्या पूछा जाए, यह अब भी आपकी मंज़ूरी सेटिंग्स तय करती हैं।",
@@ -9452,7 +9459,7 @@ export const hi = {
       },
       browser: {
         label: "ब्राउज़र",
-        intro: "जब तक Claw Studio में खुला है, {name} ब्राउज़र पैनल में वेब पेज खोल सकता है, उन साइटों के साथ जिनमें आप साइन इन हैं। नई साइट खोलने, साइन इन करने या फ़ॉर्म सबमिट करने से पहले यह पूछता है, जब तक “इससे पहले पूछें” “कुछ नहीं” पर सेट न हो।",
+        intro: "जब तक Unsloth Agent Studio में खुला है, {name} ब्राउज़र पैनल में वेब पेज खोल सकता है, उन साइटों के साथ जिनमें आप साइन इन हैं। नई साइट खोलने, साइन इन करने या फ़ॉर्म सबमिट करने से पहले यह पूछता है, जब तक “इससे पहले पूछें” “कुछ नहीं” पर सेट न हो।",
         chat: "चैट में ब्राउज़र का उपयोग करें",
         jobs: "टास्क में ब्राउज़र का उपयोग करें",
         jobsHint: "हार्टबीट जाँचें भी शामिल हैं",

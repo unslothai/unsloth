@@ -1168,7 +1168,7 @@ export const es = {
       characters: "Personajes",
       monitor: "Monitor",
       assistants: "Asistentes",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Tu agente personal: chat, trabajos programados, Telegram",
       clawApprovals: "{count} esperando tu aprobación",
       imagesDescription: "Generar imágenes",
@@ -9242,9 +9242,15 @@ export const es = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Solo el propietario de este Unsloth Studio puede usar Claw.",
-    unavailable: "No se pudo cargar Claw. Vuelve a cargar la página. Si sigue ocurriendo, reinicia Unsloth Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Solo el propietario de este Unsloth Studio puede usar Unsloth Agent.",
+    unavailable: "No se pudo cargar Unsloth Agent. Vuelve a cargar la página. Si sigue ocurriendo, reinicia Unsloth Studio.",
     state: {
       running: "En ejecución",
       starting: "Iniciando",
@@ -9271,7 +9277,7 @@ export const es = {
       browserPanel: "Panel del navegador ({name} navega aquí)",
     },
     tabs: {
-      label: "Secciones de Claw",
+      label: "Secciones de Unsloth Agent",
       chat: "Chat",
       jobs: "Trabajos",
       memory: "Memoria",
@@ -9315,7 +9321,7 @@ export const es = {
     composer: {
       reply: "Responder",
       replyClear: "Quitar respuesta",
-      placeholder: "Mensaje para {name}, o escribe / para ver los comandos",
+      placeholder: "Envía un mensaje. @ o / para mencionar.",
       stopTurn: "Detener esta respuesta",
       fileTooLarge: "{name} supera los 50 MB, el límite por archivo.",
       tooManyFiles: "Como máximo {count} archivos por mensaje.",
@@ -9369,8 +9375,8 @@ export const es = {
       example3: "¿Qué ocupa más espacio en disco en mi carpeta personal?",
     },
     setup: {
-      title: "Configurar Claw",
-      intro: "Claw es un agente personal que se ejecuta en este ordenador con un modelo de Studio. Puede ejecutar comandos, navegar por la web, recordar cosas sobre ti y hacer trabajos programados.",
+      title: "Configurar Unsloth Agent",
+      intro: "Unsloth Agent es un agente personal que se ejecuta en este ordenador con un modelo de Studio. Puede ejecutar comandos, navegar por la web, recordar cosas sobre ti y hacer trabajos programados.",
       timezone: "Zona horaria",
       detected: "De este ordenador",
       telegram: "Telegram",
@@ -9411,6 +9417,7 @@ export const es = {
       attention: "Requiere atención",
       completed: "Completado",
       hideScheduled: "Ocultar programados",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "Esperando tu aprobación",
@@ -9455,7 +9462,7 @@ export const es = {
       deliveryTitle: "{name} · trabajo {job}",
       heartbeatTitle: "{name} · comprobación de latido",
       turnFailedTitle: "{name} no pudo responder",
-      turnFailedBody: "Abre Claw para volver a intentarlo.",
+      turnFailedBody: "Abre Unsloth Agent para volver a intentarlo.",
     },
     settings: {
       saved: "Guardado",
@@ -9480,7 +9487,7 @@ export const es = {
         label: "Dónde se ejecutan las herramientas",
         sandbox: "Sandbox",
         full: "Acceso completo a este ordenador",
-        hint: "Los cambios en archivos se quedan en la carpeta de Claw, y los comandos arriesgados solo se ejecutan si se pueden aislar o si los apruebas.",
+        hint: "Los cambios en archivos se quedan en la carpeta de Unsloth Agent, y los comandos arriesgados solo se ejecutan si se pueden aislar o si los apruebas.",
         fullDisabled: "El acceso completo está desactivado en este Studio.",
         confirmTitle: "¿Dar a {name} acceso completo a este ordenador?",
         confirmBody: "Los comandos, Python y los cambios en archivos podrán leer y cambiar cualquier archivo al que tenga acceso tu cuenta, incluidos los ajustes de Studio y el token del bot de Telegram. Tus ajustes de aprobación siguen decidiendo qué pregunta antes.",
@@ -9524,7 +9531,7 @@ export const es = {
       },
       browser: {
         label: "Navegador",
-        intro: "Mientras Claw esté abierto en Studio, {name} puede abrir páginas web en el panel del navegador, con los sitios en los que has iniciado sesión. Pregunta antes de abrir un sitio nuevo, iniciar sesión o enviar un formulario, salvo que Preguntar antes de esté en Nada.",
+        intro: "Mientras Unsloth Agent esté abierto en Studio, {name} puede abrir páginas web en el panel del navegador, con los sitios en los que has iniciado sesión. Pregunta antes de abrir un sitio nuevo, iniciar sesión o enviar un formulario, salvo que Preguntar antes de esté en Nada.",
         chat: "Usar el navegador en el chat",
         jobs: "Usar el navegador en los trabajos",
         jobsHint: "Incluye las comprobaciones de latido",

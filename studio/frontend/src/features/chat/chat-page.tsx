@@ -3146,7 +3146,7 @@ export function ChatPage({
       .then((thread) => {
         if (canceled) return;
         if (thread?.systemProject === "claw" && !claw) {
-          navigate({ to: "/claw", search: { conversation: threadId }, replace: true });
+          navigate({ to: "/agent", search: { conversation: threadId }, replace: true });
           return;
         }
         if (thread) return;

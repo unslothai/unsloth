@@ -1198,7 +1198,7 @@ export const he = {
       characters: "דמויות",
       monitor: "ניטור",
       assistants: "עוזרים",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "הסוכן האישי שלך: צ'אט, משימות מתוזמנות, Telegram",
       clawApprovals: "{count} ממתינים לאישור שלך",
       imagesDescription: "יצירת תמונות",
@@ -9237,9 +9237,15 @@ export const he = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "רק הבעלים של Unsloth Studio זה יכול להשתמש ב-Claw.",
-    unavailable: "לא ניתן לטעון את Claw. טען מחדש את הדף. אם זה חוזר על עצמו, הפעל מחדש את Unsloth Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "רק הבעלים של Unsloth Studio זה יכול להשתמש ב-Unsloth Agent.",
+    unavailable: "לא ניתן לטעון את Unsloth Agent. טען מחדש את הדף. אם זה חוזר על עצמו, הפעל מחדש את Unsloth Studio.",
     state: {
       running: "פועל",
       starting: "מופעל",
@@ -9266,7 +9272,7 @@ export const he = {
       browserPanel: "חלונית הדפדפן ({name} גולש כאן)",
     },
     tabs: {
-      label: "אזורי Claw",
+      label: "אזורי Unsloth Agent",
       chat: "צ'אט",
       jobs: "משימות",
       memory: "זיכרון",
@@ -9310,7 +9316,7 @@ export const he = {
     composer: {
       reply: "השב",
       replyClear: "הסר תגובה",
-      placeholder: "הודעה ל-{name}, או הקלד / לפקודות",
+      placeholder: "שלחו הודעה. @ או / לאזכור.",
       stopTurn: "עצירת התשובה הזו",
       fileTooLarge: "{name} גדול מ-50 MB, המגבלה לכל קובץ.",
       tooManyFiles: "עד {count} קבצים בהודעה.",
@@ -9364,8 +9370,8 @@ export const he = {
       example3: "מה תופס הכי הרבה מקום בדיסק בתיקיית הבית שלי?",
     },
     setup: {
-      title: "הגדרת Claw",
-      intro: "Claw הוא סוכן אישי שפועל במחשב הזה עם מודל מ-Studio. הוא יכול להריץ פקודות, לגלוש באינטרנט, לזכור דברים עליך ולבצע משימות מתוזמנות.",
+      title: "הגדרת Unsloth Agent",
+      intro: "Unsloth Agent הוא סוכן אישי שפועל במחשב הזה עם מודל מ-Studio. הוא יכול להריץ פקודות, לגלוש באינטרנט, לזכור דברים עליך ולבצע משימות מתוזמנות.",
       timezone: "אזור זמן",
       detected: "מהמחשב הזה",
       telegram: "Telegram",
@@ -9406,6 +9412,7 @@ export const he = {
       attention: "דורש תשומת לב",
       completed: "הושלם",
       hideScheduled: "הסתר מתוזמנים",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "ממתין לאישור שלך",
@@ -9450,7 +9457,7 @@ export const he = {
       deliveryTitle: "{name} · משימה {job}",
       heartbeatTitle: "{name} · בדיקת דופק",
       turnFailedTitle: "{name} לא הצליח לענות",
-      turnFailedBody: "פתח את Claw כדי לנסות שוב.",
+      turnFailedBody: "פתח את Unsloth Agent כדי לנסות שוב.",
     },
     settings: {
       saved: "נשמר",
@@ -9475,7 +9482,7 @@ export const he = {
         label: "איפה הכלים רצים",
         sandbox: "ארגז חול",
         full: "גישה מלאה למחשב הזה",
-        hint: "עריכות קבצים נשארות בתיקייה של Claw, ופקודות מסוכנות רצות רק כשאפשר לבודד אותן או כשאתה מאשר אותן.",
+        hint: "עריכות קבצים נשארות בתיקייה של Unsloth Agent, ופקודות מסוכנות רצות רק כשאפשר לבודד אותן או כשאתה מאשר אותן.",
         fullDisabled: "גישה מלאה כבויה ב-Studio הזה.",
         confirmTitle: "לתת ל-{name} גישה מלאה למחשב הזה?",
         confirmBody: "פקודות, Python ועריכות קבצים יוכלו אז לקרוא ולשנות כל קובץ שהחשבון שלך יכול, כולל ההגדרות של Studio ואסימון הבוט של Telegram. הגדרות האישור שלך עדיין קובעות מה דורש שאלה קודם.",
@@ -9519,7 +9526,7 @@ export const he = {
       },
       browser: {
         label: "דפדפן",
-        intro: "כל עוד Claw פתוח ב-Studio, {name} יכול לפתוח דפי אינטרנט בחלונית הדפדפן, עם האתרים שאתה מחובר אליהם. הוא שואל לפני פתיחת אתר חדש, התחברות או שליחת טופס, אלא אם „לשאול לפני” מוגדר כ„שום דבר”.",
+        intro: "כל עוד Unsloth Agent פתוח ב-Studio, {name} יכול לפתוח דפי אינטרנט בחלונית הדפדפן, עם האתרים שאתה מחובר אליהם. הוא שואל לפני פתיחת אתר חדש, התחברות או שליחת טופס, אלא אם „לשאול לפני” מוגדר כ„שום דבר”.",
         chat: "שימוש בדפדפן בצ'אט",
         jobs: "שימוש בדפדפן במשימות",
         jobsHint: "כולל בדיקות דופק",

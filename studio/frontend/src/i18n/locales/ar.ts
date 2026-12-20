@@ -1163,7 +1163,7 @@ export const ar = {
       characters: "الشخصيات",
       monitor: "المراقبة",
       assistants: "المساعدون",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "وكيلك الشخصي: المحادثة والمهام المجدولة وTelegram",
       clawApprovals: "بانتظار موافقتك: {count}",
       imagesDescription: "توليد الصور",
@@ -9152,9 +9152,15 @@ export const ar = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "لا يمكن استخدام Claw إلا لمالك Unsloth Studio هذا.",
-    unavailable: "تعذّر تحميل Claw. أعد تحميل الصفحة. إذا تكرّر ذلك، فأعد تشغيل Unsloth Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "لا يمكن استخدام Unsloth Agent إلا لمالك Unsloth Studio هذا.",
+    unavailable: "تعذّر تحميل Unsloth Agent. أعد تحميل الصفحة. إذا تكرّر ذلك، فأعد تشغيل Unsloth Studio.",
     state: {
       running: "قيد التشغيل",
       starting: "جارٍ البدء",
@@ -9181,7 +9187,7 @@ export const ar = {
       browserPanel: "لوحة المتصفح (يتصفح {name} هنا)",
     },
     tabs: {
-      label: "أقسام Claw",
+      label: "أقسام Unsloth Agent",
       chat: "المحادثة",
       jobs: "المهام",
       memory: "الذاكرة",
@@ -9225,7 +9231,7 @@ export const ar = {
     composer: {
       reply: "رد",
       replyClear: "إزالة الرد",
-      placeholder: "راسل {name}، أو اكتب / للأوامر",
+      placeholder: "أرسل رسالة. @ أو / للإشارة.",
       stopTurn: "إيقاف هذا الرد",
       fileTooLarge: "حجم {name} أكبر من 50 MB، وهو الحد الأقصى للملف الواحد.",
       tooManyFiles: "الحد الأقصى للملفات في الرسالة الواحدة: {count}.",
@@ -9279,8 +9285,8 @@ export const ar = {
       example3: "ما الذي يشغل أكبر مساحة على القرص في مجلد المنزل؟",
     },
     setup: {
-      title: "إعداد Claw",
-      intro: "Claw وكيل شخصي يعمل على هذا الكمبيوتر بنموذج من Studio. يمكنه تشغيل الأوامر وتصفح الويب وتذكّر أشياء عنك وتنفيذ المهام المجدولة.",
+      title: "إعداد Unsloth Agent",
+      intro: "Unsloth Agent وكيل شخصي يعمل على هذا الكمبيوتر بنموذج من Studio. يمكنه تشغيل الأوامر وتصفح الويب وتذكّر أشياء عنك وتنفيذ المهام المجدولة.",
       timezone: "المنطقة الزمنية",
       detected: "من هذا الكمبيوتر",
       telegram: "Telegram",
@@ -9321,6 +9327,7 @@ export const ar = {
       attention: "يحتاج إلى انتباه",
       completed: "مكتمل",
       hideScheduled: "إخفاء المجدول",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "بانتظار موافقتك",
@@ -9365,7 +9372,7 @@ export const ar = {
       deliveryTitle: "{name} · المهمة {job}",
       heartbeatTitle: "{name} · فحص النبض",
       turnFailedTitle: "تعذّر على {name} الرد",
-      turnFailedBody: "افتح Claw لإعادة المحاولة.",
+      turnFailedBody: "افتح Unsloth Agent لإعادة المحاولة.",
     },
     settings: {
       saved: "تم الحفظ",
@@ -9390,7 +9397,7 @@ export const ar = {
         label: "مكان تشغيل الأدوات",
         sandbox: "البيئة المعزولة",
         full: "وصول كامل إلى هذا الكمبيوتر",
-        hint: "تبقى تعديلات الملفات داخل مجلد Claw، ولا تعمل الأوامر الخطرة إلا إذا أمكن عزلها أو وافقت عليها.",
+        hint: "تبقى تعديلات الملفات داخل مجلد Unsloth Agent، ولا تعمل الأوامر الخطرة إلا إذا أمكن عزلها أو وافقت عليها.",
         fullDisabled: "الوصول الكامل معطّل في Studio هذا.",
         confirmTitle: "منح {name} وصولًا كاملًا إلى هذا الكمبيوتر؟",
         confirmBody: "عندها يمكن للأوامر وPython وتعديلات الملفات قراءة وتغيير أي ملف يستطيع حسابك الوصول إليه، بما في ذلك إعدادات Studio ورمز بوت Telegram. تبقى إعدادات الموافقة هي التي تحدد ما يتطلب السؤال أولًا.",
@@ -9434,7 +9441,7 @@ export const ar = {
       },
       browser: {
         label: "المتصفح",
-        intro: "ما دام Claw مفتوحًا في Studio، يمكن لـ {name} فتح صفحات الويب في لوحة المتصفح، مع المواقع التي سجّلت الدخول إليها. يسأل قبل فتح موقع جديد أو تسجيل الدخول أو إرسال استمارة، إلا إذا كان «اطلب الموافقة قبل» مضبوطًا على «لا شيء».",
+        intro: "ما دام Unsloth Agent مفتوحًا في Studio، يمكن لـ {name} فتح صفحات الويب في لوحة المتصفح، مع المواقع التي سجّلت الدخول إليها. يسأل قبل فتح موقع جديد أو تسجيل الدخول أو إرسال استمارة، إلا إذا كان «اطلب الموافقة قبل» مضبوطًا على «لا شيء».",
         chat: "استخدام المتصفح في المحادثة",
         jobs: "استخدام المتصفح في المهام",
         jobsHint: "يشمل فحوص النبض",

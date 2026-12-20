@@ -1265,7 +1265,7 @@ export const id = {
       characters: "Karakter",
       monitor: "Monitor",
       assistants: "Asisten",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Agen pribadi Anda: chat, tugas terjadwal, Telegram",
       clawApprovals: "{count} menunggu persetujuan Anda",
       imagesDescription: "Hasilkan gambar",
@@ -9572,9 +9572,15 @@ export const id = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Hanya pemilik Unsloth Studio ini yang dapat menggunakan Claw.",
-    unavailable: "Tidak dapat memuat Claw. Muat ulang halaman. Jika terus terjadi, mulai ulang Unsloth Studio.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Hanya pemilik Unsloth Studio ini yang dapat menggunakan Unsloth Agent.",
+    unavailable: "Tidak dapat memuat Unsloth Agent. Muat ulang halaman. Jika terus terjadi, mulai ulang Unsloth Studio.",
     state: {
       running: "Berjalan",
       starting: "Memulai",
@@ -9601,7 +9607,7 @@ export const id = {
       browserPanel: "Panel browser ({name} menjelajah di sini)",
     },
     tabs: {
-      label: "Bagian Claw",
+      label: "Bagian Unsloth Agent",
       chat: "Chat",
       jobs: "Tugas",
       memory: "Memori",
@@ -9645,7 +9651,7 @@ export const id = {
     composer: {
       reply: "Balas",
       replyClear: "Hapus balasan",
-      placeholder: "Kirim pesan ke {name}, atau ketik / untuk perintah",
+      placeholder: "Kirim pesan. @ atau / untuk menyebut.",
       stopTurn: "Hentikan balasan ini",
       fileTooLarge: "{name} lebih dari 50 MB, batas per file.",
       tooManyFiles: "Maksimal {count} file per pesan.",
@@ -9699,8 +9705,8 @@ export const id = {
       example3: "Apa yang paling banyak memakai ruang disk di folder home saya?",
     },
     setup: {
-      title: "Siapkan Claw",
-      intro: "Claw adalah agen pribadi yang berjalan di komputer ini dengan model dari Studio. Ia dapat menjalankan perintah, menjelajah web, mengingat hal-hal tentang Anda, dan mengerjakan tugas terjadwal.",
+      title: "Siapkan Unsloth Agent",
+      intro: "Unsloth Agent adalah agen pribadi yang berjalan di komputer ini dengan model dari Studio. Ia dapat menjalankan perintah, menjelajah web, mengingat hal-hal tentang Anda, dan mengerjakan tugas terjadwal.",
       timezone: "Zona waktu",
       detected: "Dari komputer ini",
       telegram: "Telegram",
@@ -9741,6 +9747,7 @@ export const id = {
       attention: "Perlu perhatian",
       completed: "Selesai",
       hideScheduled: "Sembunyikan terjadwal",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "Menunggu persetujuan Anda",
@@ -9785,7 +9792,7 @@ export const id = {
       deliveryTitle: "{name} · tugas {job}",
       heartbeatTitle: "{name} · pemeriksaan heartbeat",
       turnFailedTitle: "{name} tidak dapat menjawab",
-      turnFailedBody: "Buka Claw untuk mencoba lagi.",
+      turnFailedBody: "Buka Unsloth Agent untuk mencoba lagi.",
     },
     settings: {
       saved: "Tersimpan",
@@ -9810,7 +9817,7 @@ export const id = {
         label: "Tempat alat berjalan",
         sandbox: "Sandbox",
         full: "Akses penuh ke komputer ini",
-        hint: "Perubahan file tetap berada di folder Claw, dan perintah berisiko hanya berjalan jika dapat diisolasi atau Anda menyetujuinya.",
+        hint: "Perubahan file tetap berada di folder Unsloth Agent, dan perintah berisiko hanya berjalan jika dapat diisolasi atau Anda menyetujuinya.",
         fullDisabled: "Akses penuh dinonaktifkan untuk Studio ini.",
         confirmTitle: "Beri {name} akses penuh ke komputer ini?",
         confirmBody: "Perintah, Python, dan perubahan file kemudian dapat membaca dan mengubah file apa pun yang dapat diakses akun Anda, termasuk pengaturan Studio dan token bot Telegram. Pengaturan persetujuan Anda tetap menentukan apa yang ditanyakan lebih dulu.",
@@ -9854,7 +9861,7 @@ export const id = {
       },
       browser: {
         label: "Browser",
-        intro: "Selama Claw terbuka di Studio, {name} dapat membuka halaman web di panel browser, dengan situs tempat Anda sudah masuk. Ia bertanya sebelum membuka situs baru, masuk, atau mengirim formulir, kecuali Tanya sebelum diatur ke Tidak ada.",
+        intro: "Selama Unsloth Agent terbuka di Studio, {name} dapat membuka halaman web di panel browser, dengan situs tempat Anda sudah masuk. Ia bertanya sebelum membuka situs baru, masuk, atau mengirim formulir, kecuali Tanya sebelum diatur ke Tidak ada.",
         chat: "Gunakan browser di chat",
         jobs: "Gunakan browser di tugas",
         jobsHint: "Termasuk pemeriksaan heartbeat",

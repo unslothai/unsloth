@@ -9,7 +9,7 @@ import json
 import re
 from typing import Any, Optional
 
-_PLACEHOLDER = re.compile(r"Claw \d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+_PLACEHOLDER = re.compile(r"(?:Claw|Agent) \d{4}-\d{2}-\d{2} \d{2}:\d{2}")
 _CHAT_PLACEHOLDER = "New Chat"
 OPENING_CHARS = 1000
 

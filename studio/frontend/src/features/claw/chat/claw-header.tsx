@@ -12,6 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
   cloneElement,
@@ -28,6 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { useClawPanelWidth } from "@/hooks/use-claw-panel-width";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { newClawConversation } from "../api";
@@ -87,13 +89,15 @@ export function ClawHeader({
     }
   };
   const panelLabel = t("claw.panel.summary");
+  const { width: panelWidth, scale: panelScale } = useClawPanelWidth();
 
   return (
     <div
       className={cn(
         "pointer-events-auto grid h-[var(--studio-chat-control-height,34px)] w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 pl-[calc(6px*var(--ui-space-scale,1))]",
-        shown && "md:pr-[calc(26rem*var(--ui-space-scale,1))]",
+        shown && "md:pr-[var(--claw-panel-live-width,var(--claw-panel-width))]",
       )}
+      style={{ "--claw-panel-width": `${panelWidth * panelScale}px` } as CSSProperties}
       data-claw-header=""
     >
       <div className="flex min-w-0 items-center">

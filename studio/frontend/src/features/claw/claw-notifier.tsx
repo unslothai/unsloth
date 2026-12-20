@@ -38,20 +38,20 @@ function notifyDesktop(key: string, title: string, body: string, onClick: () => 
 }
 
 function clawName(): string {
-  return useClawStore.getState().status?.name || "Claw";
+  return useClawStore.getState().status?.name || "Slothy";
 }
 
 /** Toasts approvals and sends desktop notifications while Studio is in the background. */
 export function ClawNotifier(): null {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const onClaw = useRef(pathname === "/claw");
+  const onClaw = useRef(pathname === "/agent");
   useEffect(() => {
-    onClaw.current = pathname === "/claw";
+    onClaw.current = pathname === "/agent";
   }, [pathname]);
 
   useEffect(() => {
-    const open = () => void navigate({ to: "/claw" });
+    const open = () => void navigate({ to: "/agent" });
     return onClawEffect((effect) => {
       const hidden = inBackground();
       if (effect.kind === "approval") {

@@ -1276,7 +1276,7 @@ export const nl = {
       characters: "Personages",
       monitor: "Monitor",
       assistants: "Assistenten",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "Je persoonlijke agent: chat, geplande taken, Telegram",
       clawApprovals: "{count} wachten op je goedkeuring",
       imagesDescription: "Afbeeldingen genereren",
@@ -9639,9 +9639,15 @@ export const nl = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Alleen de eigenaar van deze Unsloth Studio kan Claw gebruiken.",
-    unavailable: "Kan Claw niet laden. Laad de pagina opnieuw. Gebeurt dit vaker, start Unsloth Studio dan opnieuw.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Alleen de eigenaar van deze Unsloth Studio kan Unsloth Agent gebruiken.",
+    unavailable: "Kan Unsloth Agent niet laden. Laad de pagina opnieuw. Gebeurt dit vaker, start Unsloth Studio dan opnieuw.",
     state: {
       running: "Actief",
       starting: "Wordt gestart",
@@ -9668,7 +9674,7 @@ export const nl = {
       browserPanel: "Browserpaneel ({name} browst hier)",
     },
     tabs: {
-      label: "Claw-onderdelen",
+      label: "Unsloth Agent-onderdelen",
       chat: "Chat",
       jobs: "Taken",
       memory: "Geheugen",
@@ -9712,7 +9718,7 @@ export const nl = {
     composer: {
       reply: "Beantwoorden",
       replyClear: "Antwoord verwijderen",
-      placeholder: "Bericht aan {name}, of typ / voor opdrachten",
+      placeholder: "Stuur een bericht. @ of / om te vermelden.",
       stopTurn: "Dit antwoord stoppen",
       fileTooLarge: "{name} is groter dan 50 MB, de limiet per bestand.",
       tooManyFiles: "Maximaal {count} bestanden per bericht.",
@@ -9766,8 +9772,8 @@ export const nl = {
       example3: "Wat neemt de meeste schijfruimte in mijn thuismap in beslag?",
     },
     setup: {
-      title: "Claw instellen",
-      intro: "Claw is een persoonlijke agent die op deze computer draait met een model uit Studio. Het kan opdrachten uitvoeren, op het web browsen, dingen over je onthouden en geplande taken doen.",
+      title: "Unsloth Agent instellen",
+      intro: "Unsloth Agent is een persoonlijke agent die op deze computer draait met een model uit Studio. Het kan opdrachten uitvoeren, op het web browsen, dingen over je onthouden en geplande taken doen.",
       timezone: "Tijdzone",
       detected: "Van deze computer",
       telegram: "Telegram",
@@ -9808,6 +9814,7 @@ export const nl = {
       attention: "Vraagt aandacht",
       completed: "Voltooid",
       hideScheduled: "Geplande verbergen",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "Wacht op je goedkeuring",
@@ -9852,7 +9859,7 @@ export const nl = {
       deliveryTitle: "{name} · taak {job}",
       heartbeatTitle: "{name} · heartbeat-controle",
       turnFailedTitle: "{name} kon niet antwoorden",
-      turnFailedBody: "Open Claw om het opnieuw te proberen.",
+      turnFailedBody: "Open Unsloth Agent om het opnieuw te proberen.",
     },
     settings: {
       saved: "Opgeslagen",
@@ -9921,7 +9928,7 @@ export const nl = {
       },
       browser: {
         label: "Browser",
-        intro: "Zolang Claw open is in Studio, kan {name} webpagina's openen in het browserpaneel, met de sites waarop je bent ingelogd. Het vraagt eerst voordat het een nieuwe site opent, inlogt of een formulier verzendt, tenzij Vragen voor op Niets staat.",
+        intro: "Zolang Unsloth Agent open is in Studio, kan {name} webpagina's openen in het browserpaneel, met de sites waarop je bent ingelogd. Het vraagt eerst voordat het een nieuwe site opent, inlogt of een formulier verzendt, tenzij Vragen voor op Niets staat.",
         chat: "De browser gebruiken in de chat",
         jobs: "De browser gebruiken in taken",
         jobsHint: "Inclusief heartbeat-controles",

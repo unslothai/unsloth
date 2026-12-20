@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's settings as the Claw window edits them: claw.json without secrets, validated."""
+"""The claw's settings as the Agent window edits them: claw.json without secrets, validated."""
 
 from __future__ import annotations
 

@@ -149,8 +149,8 @@ import {
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
-  CrabIcon,
 } from "@hugeicons/core-free-icons";
+import { SlothIcon } from "@/features/claw/sloth-icon";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, PinSolidIcon, Settings01Icon, TestTubeOutlineIcon, TrashIcon, withNoticeDot, AssistantIcon } from "@/lib/hugeicons-derived";
@@ -451,7 +451,7 @@ type NavRowDef = {
 };
 
 const CLOCK_NOTICE_ICON = withNoticeDot(Clock01Icon);
-const CRAB_NOTICE_ICON = withNoticeDot(CrabIcon);
+const SLOTH_NOTICE_ICON = withNoticeDot(SlothIcon);
 
 // row kebab with centred dots: Hugeicons draws them half a unit low.
 const MoreVerticalCenteredIcon = MoreVerticalIcon.map(([tag, attrs]) => [
@@ -1443,7 +1443,7 @@ export function AppSidebar() {
   const routeTourId = getTourId(pathname);
   const scheduledNotice =
     useUnseenScheduledRuns((state) => state.page) && pathname !== "/tasks";
-  const clawAttention = useClawAttention(pathname === "/claw");
+  const clawAttention = useClawAttention(pathname === "/agent");
   const tourAvailable = useTourAvailable(routeTourId);
   const {
     pinned,
@@ -3747,21 +3747,21 @@ export function AppSidebar() {
       },
     },
     claw: {
-      icon: clawAttention.notice ? CRAB_NOTICE_ICON : CrabIcon,
+      icon: clawAttention.notice ? SLOTH_NOTICE_ICON : SlothIcon,
       label: t("shell.navigation.claw"),
       description:
         clawAttention.approvals > 0
           ? t("shell.navigation.clawApprovals", { count: clawAttention.approvals })
           : t("shell.navigation.clawDescription"),
-      active: pathname === "/claw",
+      active: pathname === "/agent",
       dot: clawAttention.notice,
       badge: clawAttention.approvals > 0 ? String(clawAttention.approvals) : undefined,
       onClick: () => {
-        navigateFromRow({ to: "/claw" });
+        navigateFromRow({ to: "/agent" });
         closeMobileIfOpen();
       },
       onIntent: () => {
-        preloadSilently(router.preloadRoute({ to: "/claw" }));
+        preloadSilently(router.preloadRoute({ to: "/agent" }));
       },
     },
     tasks: {
@@ -3906,9 +3906,8 @@ export function AppSidebar() {
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
   // audio and images are temporarily pinned while active without saving the preference.
-  const sidebarNav = isOwner
-    ? sidebarNavPrefs
-    : sidebarNavPrefs.filter((item) => item.id !== "claw");
+  // Agent has a fixed row under New chat.
+  const sidebarNav = sidebarNavPrefs.filter((item) => item.id !== "claw");
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
     navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,
@@ -6653,6 +6652,19 @@ export function AppSidebar() {
                 openNewChat(null);
               }}
             />
+            {isOwner ? (
+              <NavItem
+                icon={navRows.claw.icon}
+                label={navRows.claw.label}
+                badge={navRows.claw.badge}
+                active={navRows.claw.active}
+                tooltip={sidebarRowsLabelled ? navRows.claw.description : undefined}
+                alwaysTooltip={sidebarRowsLabelled}
+                testId="nav-row-claw"
+                onClick={navRows.claw.onClick}
+                onIntent={navRows.claw.onIntent}
+              />
+            ) : null}
             {/* Search sits in the header when the brand row is shown (mac/web).
                 Hide this row there, but keep it in the collapsed rail. On custom
                 titlebars (win/linux) there's no header button, so keep the row. */}

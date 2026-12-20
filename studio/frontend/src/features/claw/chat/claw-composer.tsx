@@ -9,7 +9,6 @@ import {
   InformationCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useAui, useAuiState } from "@assistant-ui/react";
 import { type ReactElement, type ReactNode, useMemo } from "react";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
@@ -18,7 +17,7 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { dismissClawNotice, retryClaw } from "../api";
 import { useClawThread } from "../claw-thread-context";
-import { CLAW_COMMANDS, matchingCommands } from "../commands";
+import { CLAW_COMMANDS } from "../commands";
 import { ClawCommandList } from "./claw-command-list";
 import { elapsedLabel } from "./claw-state";
 import { useNow } from "../use-now";
@@ -80,10 +79,6 @@ export function ClawComposerTop(): ReactElement | null {
   const cards = useClawStore((state) => state.commandCards);
   const dismissCard = useClawStore((state) => state.dismissCard);
   const status = useClawStore((state) => state.status);
-  const aui = useAui();
-  const typed = useAuiState(({ composer }) => composer.text);
-  const slash = typed.startsWith("/") && !/\s/.test(typed);
-  const matches = slash ? matchingCommands(typed) : [];
   const name = status?.name || t("claw.defaultName");
   const now = useNow(openApprovals(status).length > 0 ? 1000 : 60_000);
   const notices = useMemo(() => {
@@ -96,7 +91,7 @@ export function ClawComposerTop(): ReactElement | null {
   );
   const waiting = waitingFor.length > 0;
   const inPanel = waiting && waitingFor.every((approval) => approval.kind === "browser");
-  if (cards.length === 0 && notices.length === 0 && !waiting && !slash) return null;
+  if (cards.length === 0 && notices.length === 0 && !waiting) return null;
   const dismissNotice = (id: string) => {
     useClawStore.setState((store) =>
       store.status
@@ -128,22 +123,6 @@ export function ClawComposerTop(): ReactElement | null {
           ) : null}
         </Card>
       ))}
-      {slash ? (
-        <Card>
-          <p className="mb-1 text-ui-12 font-medium text-muted-foreground">{t("claw.commands.title")}</p>
-          {matches.length > 0 ? (
-            <ClawCommandList
-              commands={matches}
-              onPick={(item) => {
-                aui.composer().setText(item.arg ? `${item.command} ` : item.command);
-                document.querySelector<HTMLTextAreaElement>(".aui-composer-input")?.focus();
-              }}
-            />
-          ) : (
-            <p className="text-ui-13 text-muted-foreground">{t("claw.commands.noMatch", { text: typed })}</p>
-          )}
-        </Card>
-      ) : null}
       {cards.map((card) => (
         <Card key={card.id} onDismiss={() => dismissCard(card.id)}>
           {card.kind === "help" ? (

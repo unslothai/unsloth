@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ClawService: the claw inside the backend. It wires the channels (the Claw window, Telegram)"""
+"""ClawService: the claw inside the backend. It wires the channels (the Agent window, Telegram)"""
 
 from __future__ import annotations
 
@@ -205,7 +205,7 @@ class ClawService:
         self.emit("status", channels = self.channels_view())
 
     async def reload_telegram_config(self) -> None:
-        """The token or pairing changed on disk (the Claw window, or a pairing just done)."""
+        """The token or pairing changed on disk (the Agent window, or a pairing just done)."""
         if self.running:
             try:
                 self.config["telegram"] = claw_config.load_config()["telegram"]
@@ -348,7 +348,7 @@ class ClawService:
             await self.models.preload()
             access = "full access" if self.full_access else "sandboxed"
             via = f" with Telegram @{self.telegram.bot_username}" if self.telegram else ""
-            self.emit("status", f"Claw started ({access}){via}.", running = True)
+            self.emit("status", f"{workspace.identity_name() or 'Slothy'} started ({access}){via}.", running = True)
             return self.status()
 
     def _prepare(self) -> None:
@@ -418,7 +418,7 @@ class ClawService:
             if self._home_lock is not None:
                 self._home_lock.release()
                 self._home_lock = None
-            self.emit("status", f"Claw {reason}.", running = False)
+            self.emit("status", f"{workspace.identity_name() or 'Slothy'} {reason}.", running = False)
             return self.status()
 
     def _supervised(self, name: str, loop: Callable[[], Awaitable[None]]) -> asyncio.Task:
@@ -794,7 +794,7 @@ class ClawService:
             "controller": self.controller,
             "enabled": bool(config.get("enabled")),
             "configured": store.get_state(STARTED_STATE_KEY) is not None,
-            "name": name or "Claw",
+            "name": name or "Slothy",
             "access": "full"
             if (self.full_access if self.running else config.get("access") == "full")
             else "sandbox",

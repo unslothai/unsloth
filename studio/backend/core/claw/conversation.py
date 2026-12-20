@@ -88,7 +88,7 @@ class Conversation:
         studio_db.upsert_chat_thread(
             {
                 "id": thread_id,
-                "title": f"Claw {time.strftime('%Y-%m-%d %H:%M')}",
+                "title": f"Agent {time.strftime('%Y-%m-%d %H:%M')}",
                 "modelType": "base",
                 "modelId": self.claw.config.get("model") or "claw",
                 "createdAt": now,

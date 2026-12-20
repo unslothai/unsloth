@@ -155,7 +155,7 @@ CLAW_STATUS = _fn(
 
 SEARCH_PAST_CONVERSATIONS = _fn(
     "search_past_conversations",
-    "Search and read all your earlier conversations with the owner (from the Claw window and "
+    "Search and read all your earlier conversations with the owner (from the Agent window and "
     "Telegram, with the job reports delivered in them); they are not in your context. Use it "
     "when the owner refers to something from before this conversation: a decision, a name, a "
     'number, a file, "where did we leave X".\n'

@@ -391,7 +391,7 @@ function CredentialBootstrapGate({
 const CHAT_ONLY_ALLOWED = new Set([
   "/",
   "/chat",
-  "/claw",
+  "/agent",
   "/projects",
   "/library",
   "/tasks",
@@ -483,7 +483,7 @@ function RootLayout() {
   const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const videoDisabled =
     videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining) !== undefined;
-  const isClawRoute = pathname === "/claw";
+  const isClawRoute = pathname === "/agent";
   const isChatRoute = pathname === "/chat" || isClawRoute;
   const chatSurface: ChatSurface = isClawRoute ? "claw" : "chat";
   // The in-page titlebar, shared by Windows and Linux; the data-windows-* names predate Linux using it.

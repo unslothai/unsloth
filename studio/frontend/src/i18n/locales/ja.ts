@@ -1164,7 +1164,7 @@ export const ja = {
       characters: "キャラクター",
       monitor: "モニター",
       assistants: "アシスタント",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "パーソナルエージェント: チャット、スケジュールされたタスク、Telegram",
       clawApprovals: "{count} 件が承認待ち",
       imagesDescription: "画像を生成",
@@ -9065,9 +9065,15 @@ export const ja = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "Claw を使えるのは、この Unsloth Studio の所有者だけです。",
-    unavailable: "Claw を読み込めませんでした。ページを再読み込みしてください。問題が続く場合は Unsloth Studio を再起動してください。",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "Unsloth Agent を使えるのは、この Unsloth Studio の所有者だけです。",
+    unavailable: "Unsloth Agent を読み込めませんでした。ページを再読み込みしてください。問題が続く場合は Unsloth Studio を再起動してください。",
     state: {
       running: "実行中",
       starting: "起動中",
@@ -9094,7 +9100,7 @@ export const ja = {
       browserPanel: "ブラウザパネル ({name} はここで閲覧します)",
     },
     tabs: {
-      label: "Claw のセクション",
+      label: "Unsloth Agent のセクション",
       chat: "チャット",
       jobs: "タスク",
       memory: "メモリー",
@@ -9138,7 +9144,7 @@ export const ja = {
     composer: {
       reply: "返信",
       replyClear: "返信を解除",
-      placeholder: "{name} にメッセージを送信、/ でコマンド",
+      placeholder: "メッセージを送信。@ または / でメンション。",
       stopTurn: "この返信を停止",
       fileTooLarge: "{name} は 1 ファイルあたりの上限 50 MB を超えています。",
       tooManyFiles: "1 つのメッセージに添付できるファイルは {count} 個までです。",
@@ -9192,8 +9198,8 @@ export const ja = {
       example3: "ホームフォルダーでディスク容量を一番使っているのは何？",
     },
     setup: {
-      title: "Claw を設定",
-      intro: "Claw は、Studio のモデルを使ってこのコンピューター上で動くパーソナルエージェントです。コマンドの実行、Web の閲覧、あなたに関することの記憶、スケジュールされたタスクの実行ができます。",
+      title: "Unsloth Agent を設定",
+      intro: "Unsloth Agent は、Studio のモデルを使ってこのコンピューター上で動くパーソナルエージェントです。コマンドの実行、Web の閲覧、あなたに関することの記憶、スケジュールされたタスクの実行ができます。",
       timezone: "タイムゾーン",
       detected: "このコンピューターから取得",
       telegram: "Telegram",
@@ -9234,6 +9240,7 @@ export const ja = {
       attention: "要対応",
       completed: "完了",
       hideScheduled: "スケジュール済みを隠す",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "承認待ち",
@@ -9278,7 +9285,7 @@ export const ja = {
       deliveryTitle: "{name} · タスク {job}",
       heartbeatTitle: "{name} · ハートビートチェック",
       turnFailedTitle: "{name} は返信できませんでした",
-      turnFailedBody: "Claw を開いて再試行してください。",
+      turnFailedBody: "Unsloth Agent を開いて再試行してください。",
     },
     settings: {
       saved: "保存しました",
@@ -9303,7 +9310,7 @@ export const ja = {
         label: "ツールの実行場所",
         sandbox: "サンドボックス",
         full: "このコンピューターへのフルアクセス",
-        hint: "ファイルの編集は Claw のフォルダー内に限られます。危険なコマンドは、隔離できる場合か、あなたが承認した場合にのみ実行されます。",
+        hint: "ファイルの編集は Unsloth Agent のフォルダー内に限られます。危険なコマンドは、隔離できる場合か、あなたが承認した場合にのみ実行されます。",
         fullDisabled: "この Studio ではフルアクセスがオフになっています。",
         confirmTitle: "{name} にこのコンピューターへのフルアクセスを与えますか？",
         confirmBody: "コマンド、Python、ファイル編集で、Studio の設定や Telegram ボットトークンを含め、あなたのアカウントがアクセスできるすべてのファイルを読み取り・変更できるようになります。何を事前に確認するかは、引き続き承認の設定で決まります。",
@@ -9347,7 +9354,7 @@ export const ja = {
       },
       browser: {
         label: "ブラウザ",
-        intro: "Studio で Claw を開いている間、{name} はブラウザパネルで Web ページを開けます。あなたがサインインしているサイトもそのまま使えます。新しいサイトを開く、サインインする、フォームを送信する前には確認します。ただし「事前に確認」が「なし」の場合は確認しません。",
+        intro: "Studio で Unsloth Agent を開いている間、{name} はブラウザパネルで Web ページを開けます。あなたがサインインしているサイトもそのまま使えます。新しいサイトを開く、サインインする、フォームを送信する前には確認します。ただし「事前に確認」が「なし」の場合は確認しません。",
         chat: "チャットでブラウザを使う",
         jobs: "タスクでブラウザを使う",
         jobsHint: "ハートビートチェックを含みます",

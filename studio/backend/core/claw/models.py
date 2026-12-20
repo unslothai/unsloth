@@ -181,7 +181,7 @@ class ModelKeeper:
         logger.warning("claw: %s did not load at start: %s", configured, detail)
         from core.claw import workspace
 
-        name = workspace.identity_name() or "Claw"
+        name = workspace.identity_name() or "Slothy"
         reason = (detail or "no reason given").strip().rstrip(".")
         self.start_failure_shown = True
         await claw.studio.notice(
@@ -308,7 +308,7 @@ class ModelKeeper:
             )
             return
         if is_connection(arg):
-            await reply("Connection models are chosen in the Claw window's settings.")
+            await reply("Connection models are chosen in the Agent window's settings.")
             return
         previous = state.get("model")
         await reply(f"Loading {arg}. This can take a few minutes.")
@@ -328,7 +328,7 @@ def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
 
     if waiting == "loading":
         return ""
-    name = workspace.identity_name() or "Claw"
+    name = workspace.identity_name() or "Slothy"
     return (
         f"No model is loaded, so {name} can't reply yet. Load one in Studio, or choose one in "
         f"Settings › Model. Your message waits up to {int(wait_s // 60)} minutes."

@@ -400,7 +400,7 @@ class JobRunner:
         if deliveries:
             await asyncio.to_thread(claw.conversation.queue_deliveries, deliveries)
             claw.lane.wake.set()
-        where = "queued for Telegram" if entries else "in the Claw window" if delivered else ""
+        where = "queued for Telegram" if entries else "in the Agent window" if delivered else ""
         delivery = where or "not delivered"
         said = (message or error or "").replace(chr(10), " ")[:200]
         line = (

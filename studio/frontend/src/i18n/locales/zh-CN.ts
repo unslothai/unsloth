@@ -1160,7 +1160,7 @@ export const zhCN = {
       characters: "角色",
       monitor: "监控",
       assistants: "助手",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "你的个人智能体：聊天、计划任务、Telegram",
       clawApprovals: "{count} 项等待你的批准",
       imagesDescription: "生成图像",
@@ -9001,9 +9001,15 @@ export const zhCN = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "只有此 Unsloth Studio 的所有者才能使用 Claw。",
-    unavailable: "无法加载 Claw。请重新加载页面。如果问题持续出现，请重启 Unsloth Studio。",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "只有此 Unsloth Studio 的所有者才能使用 Unsloth Agent。",
+    unavailable: "无法加载 Unsloth Agent。请重新加载页面。如果问题持续出现，请重启 Unsloth Studio。",
     state: {
       running: "运行中",
       starting: "正在启动",
@@ -9030,7 +9036,7 @@ export const zhCN = {
       browserPanel: "浏览器面板（{name} 在这里浏览）",
     },
     tabs: {
-      label: "Claw 分区",
+      label: "Unsloth Agent 分区",
       chat: "聊天",
       jobs: "任务",
       memory: "记忆",
@@ -9074,7 +9080,7 @@ export const zhCN = {
     composer: {
       reply: "回复",
       replyClear: "取消回复",
-      placeholder: "给 {name} 发消息，或输入 / 使用命令",
+      placeholder: "发送消息。输入 @ 或 / 来提及。",
       stopTurn: "停止此次回复",
       fileTooLarge: "{name} 超过 50 MB，即每个文件的上限。",
       tooManyFiles: "每条消息最多 {count} 个文件。",
@@ -9128,8 +9134,8 @@ export const zhCN = {
       example3: "我的主文件夹里什么占用的磁盘空间最多？",
     },
     setup: {
-      title: "设置 Claw",
-      intro: "Claw 是一个在这台电脑上运行的个人智能体，使用 Studio 中的模型。它可以运行命令、浏览网页、记住关于你的事情，并执行计划任务。",
+      title: "设置 Unsloth Agent",
+      intro: "Unsloth Agent 是一个在这台电脑上运行的个人智能体，使用 Studio 中的模型。它可以运行命令、浏览网页、记住关于你的事情，并执行计划任务。",
       timezone: "时区",
       detected: "来自这台电脑",
       telegram: "Telegram",
@@ -9170,6 +9176,7 @@ export const zhCN = {
       attention: "需要处理",
       completed: "已完成",
       hideScheduled: "隐藏定时任务",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "等待你的批准",
@@ -9214,7 +9221,7 @@ export const zhCN = {
       deliveryTitle: "{name} · 任务 {job}",
       heartbeatTitle: "{name} · 心跳检查",
       turnFailedTitle: "{name} 无法回复",
-      turnFailedBody: "打开 Claw 重试。",
+      turnFailedBody: "打开 Unsloth Agent 重试。",
     },
     settings: {
       saved: "已保存",
@@ -9239,7 +9246,7 @@ export const zhCN = {
         label: "工具运行位置",
         sandbox: "沙盒",
         full: "完全访问这台电脑",
-        hint: "文件修改只限于 Claw 的文件夹，有风险的命令只有在可以隔离或经你批准时才会运行。",
+        hint: "文件修改只限于 Unsloth Agent 的文件夹，有风险的命令只有在可以隔离或经你批准时才会运行。",
         fullDisabled: "此 Studio 已关闭完全访问。",
         confirmTitle: "要授予 {name} 对这台电脑的完全访问权限吗？",
         confirmBody: "之后命令、Python 和文件修改可以读取和更改你的账户能访问的任何文件，包括 Studio 的设置和 Telegram 机器人令牌。你的批准设置仍会决定哪些操作需要先询问。",
@@ -9283,7 +9290,7 @@ export const zhCN = {
       },
       browser: {
         label: "浏览器",
-        intro: "在 Studio 中打开 Claw 时，{name} 可以在浏览器面板中打开网页，并使用你已登录的网站。打开新网站、登录或提交表单前它会先询问，除非“何时询问”设为“从不”。",
+        intro: "在 Studio 中打开 Unsloth Agent 时，{name} 可以在浏览器面板中打开网页，并使用你已登录的网站。打开新网站、登录或提交表单前它会先询问，除非“何时询问”设为“从不”。",
         chat: "在聊天中使用浏览器",
         jobs: "在任务中使用浏览器",
         jobsHint: "包括心跳检查",

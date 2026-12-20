@@ -1257,7 +1257,7 @@ export const fa = {
       characters: "شخصیت‌ها",
       monitor: "پایش",
       assistants: "دستیارها",
-      claw: "Claw",
+      claw: "Agent",
       clawDescription: "عامل شخصی شما: گفتگو، کارهای زمان‌بندی‌شده، Telegram",
       clawApprovals: "{count} مورد در انتظار تأیید شما",
       imagesDescription: "تولید تصویر",
@@ -9535,9 +9535,15 @@ export const fa = {
     },
   },
   claw: {
-    defaultName: "Claw",
-    ownerOnly: "فقط مالک این Unsloth Studio می‌تواند از Claw استفاده کند.",
-    unavailable: "بارگذاری Claw ممکن نشد. صفحه را دوباره بارگذاری کنید. اگر باز هم تکرار شد، Unsloth Studio را دوباره راه‌اندازی کنید.",
+    defaultName: "Slothy",
+    menu: {
+      commands: "Commands",
+      mention: "Mention",
+      job: "Job",
+      file: "Memory file",
+    },
+    ownerOnly: "فقط مالک این Unsloth Studio می‌تواند از Unsloth Agent استفاده کند.",
+    unavailable: "بارگذاری Unsloth Agent ممکن نشد. صفحه را دوباره بارگذاری کنید. اگر باز هم تکرار شد، Unsloth Studio را دوباره راه‌اندازی کنید.",
     state: {
       running: "در حال اجرا",
       starting: "در حال شروع",
@@ -9564,7 +9570,7 @@ export const fa = {
       browserPanel: "پنل مرورگر ({name} اینجا مرور می‌کند)",
     },
     tabs: {
-      label: "بخش‌های Claw",
+      label: "بخش‌های Unsloth Agent",
       chat: "گفتگو",
       jobs: "کارها",
       memory: "حافظه",
@@ -9608,7 +9614,7 @@ export const fa = {
     composer: {
       reply: "پاسخ",
       replyClear: "حذف پاسخ",
-      placeholder: "پیام به {name}، یا برای فرمان‌ها / را تایپ کنید",
+      placeholder: "پیامی بفرستید. @ یا / برای اشاره.",
       stopTurn: "توقف این پاسخ",
       fileTooLarge: "{name} بیش از 50 MB است، که حد مجاز هر فایل است.",
       tooManyFiles: "حداکثر {count} فایل در هر پیام.",
@@ -9662,8 +9668,8 @@ export const fa = {
       example3: "چه چیزی در پوشهٔ خانگی من بیشترین فضای دیسک را اشغال کرده است؟",
     },
     setup: {
-      title: "راه‌اندازی Claw",
-      intro: "Claw یک عامل شخصی است که روی این رایانه با مدلی از Studio اجرا می‌شود. می‌تواند فرمان اجرا کند، وب را مرور کند، چیزهایی را دربارهٔ شما به خاطر بسپارد و کارهای زمان‌بندی‌شده را انجام دهد.",
+      title: "راه‌اندازی Unsloth Agent",
+      intro: "Unsloth Agent یک عامل شخصی است که روی این رایانه با مدلی از Studio اجرا می‌شود. می‌تواند فرمان اجرا کند، وب را مرور کند، چیزهایی را دربارهٔ شما به خاطر بسپارد و کارهای زمان‌بندی‌شده را انجام دهد.",
       timezone: "منطقه زمانی",
       detected: "از این رایانه",
       telegram: "Telegram",
@@ -9704,6 +9710,7 @@ export const fa = {
       attention: "نیازمند توجه",
       completed: "تکمیل‌شده",
       hideScheduled: "پنهان کردن زمان‌بندی‌شده‌ها",
+      resize: "Resize or close the panel",
     },
     approvals: {
       tray: "در انتظار تأیید شما",
@@ -9748,7 +9755,7 @@ export const fa = {
       deliveryTitle: "{name} · کار {job}",
       heartbeatTitle: "{name} · بررسی ضربان",
       turnFailedTitle: "{name} نتوانست پاسخ دهد",
-      turnFailedBody: "برای تلاش دوباره Claw را باز کنید.",
+      turnFailedBody: "برای تلاش دوباره Unsloth Agent را باز کنید.",
     },
     settings: {
       saved: "ذخیره شد",
@@ -9773,7 +9780,7 @@ export const fa = {
         label: "محل اجرای ابزارها",
         sandbox: "سندباکس",
         full: "دسترسی کامل به این رایانه",
-        hint: "ویرایش فایل‌ها درون پوشهٔ Claw می‌ماند و فرمان‌های پرخطر فقط وقتی اجرا می‌شوند که بتوان آن‌ها را ایزوله کرد یا شما تأییدشان کنید.",
+        hint: "ویرایش فایل‌ها درون پوشهٔ Unsloth Agent می‌ماند و فرمان‌های پرخطر فقط وقتی اجرا می‌شوند که بتوان آن‌ها را ایزوله کرد یا شما تأییدشان کنید.",
         fullDisabled: "دسترسی کامل برای این Studio خاموش است.",
         confirmTitle: "دسترسی کامل به این رایانه به {name} داده شود؟",
         confirmBody: "در این صورت فرمان‌ها، Python و ویرایش فایل‌ها می‌توانند هر فایلی را که حساب شما به آن دسترسی دارد بخوانند و تغییر دهند، از جمله تنظیمات Studio و توکن ربات Telegram. تنظیمات تأیید شما همچنان تعیین می‌کند پیش از چه چیزهایی پرسیده شود.",
@@ -9817,7 +9824,7 @@ export const fa = {
       },
       browser: {
         label: "مرورگر",
-        intro: "تا وقتی Claw در Studio باز است، {name} می‌تواند صفحه‌های وب را در پنل مرورگر باز کند، با سایت‌هایی که در آن‌ها وارد شده‌اید. پیش از باز کردن سایت جدید، ورود به حساب یا ارسال فرم می‌پرسد، مگر اینکه «پرسیدن پیش از» روی «هیچ چیز» باشد.",
+        intro: "تا وقتی Unsloth Agent در Studio باز است، {name} می‌تواند صفحه‌های وب را در پنل مرورگر باز کند، با سایت‌هایی که در آن‌ها وارد شده‌اید. پیش از باز کردن سایت جدید، ورود به حساب یا ارسال فرم می‌پرسد، مگر اینکه «پرسیدن پیش از» روی «هیچ چیز» باشد.",
         chat: "استفاده از مرورگر در گفتگو",
         jobs: "استفاده از مرورگر در کارها",
         jobsHint: "شامل بررسی‌های ضربان",
