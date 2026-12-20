@@ -96,3 +96,35 @@ def test_a_low_percent_never_refuses_a_turn_the_window_serves():
     assert truncation["fits"]
     assert fitted[-1]["content"] == "y" * 7_000
     assert sum(size(m) for m in fitted) < 10_000
+
+
+def test_a_low_percent_never_cuts_an_attachment_the_window_holds():
+    import core.inference.llama_cpp as lc
+
+    body = "".join(f"line {i}: the quick brown fox\n" for i in range(800))
+    note = (
+        "[notes.txt: its text is below, so answer from it. For calculations, the python tool has "
+        'the file at path = ".unsloth_attachments/abc123/notes.txt"]\n'
+    )
+    text = f"What does line 700 say?\n{note}<attachment name=notes.txt>\n{body}\n</attachment>"
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": text},
+    ]
+
+    def count(fit):
+        return sum(max(1, len(m["content"]) // 4) for m in fit)
+
+    assert count(messages) < 7_500
+    fitted, _ = lc._fit_with_instruction_pins(
+        messages,
+        context_length = 10_000,
+        max_tokens = None,
+        count_tokens = count,
+        estimate_message = lambda m: max(1, len(m["content"]) // 4),
+        **lc._compaction_fit_kwargs("rolling", None, 10),
+    )
+    assert messages[-1]["content"] == text
+    assert fitted[-1]["content"] == text

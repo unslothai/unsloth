@@ -332,14 +332,19 @@ def _fit_context(messages, **kwargs):
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
+    # Under a compaction trigger, attachments are still cut only for the real window: the cut is in place.
+    attachment_window = kwargs.pop("attachment_window", None) or (
+        kwargs.get("context_length"),
+        kwargs.get("max_tokens"),
+    )
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
         try:
             messages = fit_oversized_attachments(
                 messages,
-                context_length = kwargs.get("context_length") or 0,
-                max_tokens = kwargs.get("max_tokens"),
+                context_length = attachment_window[0] or 0,
+                max_tokens = attachment_window[1],
                 count_tokens = kwargs["count_tokens"],
             )
         except Exception:  # noqa: BLE001 -- the fit below still refuses what cannot fit
@@ -466,7 +471,7 @@ def _fit_with_instruction_pins(
     percent = kwargs.pop("compaction_percent", None)
     if not percent or not kwargs.get("context_length"):
         return _fit_pinned(messages, anchor_ids, kwargs)
-    limited = dict(kwargs)
+    limited = {**kwargs, "attachment_window": (kwargs["context_length"], kwargs.get("max_tokens"))}
     limited["context_length"], limited["max_tokens"] = local_fit_limits(
         kwargs["context_length"], kwargs.get("max_tokens"), percent
     )
