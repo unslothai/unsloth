@@ -209,7 +209,8 @@ _OPTIONAL_SECOND_VALUE_FLAGS: frozenset[str] = frozenset(
 
 _SCALED_ADAPTER_FLAGS: frozenset[str] = frozenset({"--lora-scaled", "--control-vector-scaled"})
 _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
-_SCALE_RE = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$")
+# As std::stof reads it: leading spaces skipped, anything after the number ignored ("0.5f").
+_SCALE_RE = re.compile(r"^\s*[-+]?\.?\d")
 
 
 def _drive_free_adapter_item(item: str, cwd_drive: str) -> tuple[str, Optional[str]]:
@@ -280,8 +281,8 @@ def drive_free_scaled_adapter_argv(
 
 def scaled_adapter_drive_refused(flag: Optional[str], args: Optional[Iterable[str]]) -> bool:
     """Whether a refused scaled flag comes down to a drive letter: a file sits on another drive and
-    no item lacks a numeric scale, which every build refuses."""
-    if flag not in _SCALED_ADAPTER_FLAGS:
+    no item lacks a numeric scale, which every build refuses. Elsewhere "m:x.gguf" is a file name."""
+    if sys.platform != "win32" or flag not in _SCALED_ADAPTER_FLAGS:
         return False
     values = [value for name, value in owner_only_path_args(args) if name == flag]
     items = [item for value in values for item in value.split(",") if item]

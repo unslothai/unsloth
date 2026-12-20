@@ -6,6 +6,7 @@
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,12 @@ from core.inference.llama_server_args import drive_free_scaled_adapter_argv
 
 _CWD = r"C:\Program Files\Unsloth"
 _LORA = r"C:\Users\User\.unsloth\studio\loras\example.gguf"
+
+
+def _on_platform(monkeypatch, platform: str) -> None:
+    """Only llama_server_args sees it, so a real load around the call keeps the host's platform."""
+    import core.inference.llama_server_args as server_args
+    monkeypatch.setattr(server_args, "sys", SimpleNamespace(platform = platform))
 
 
 def _llama_cpp_split(value: str) -> list[list[str]]:
@@ -50,6 +57,8 @@ def _llama_cpp_split(value: str) -> list[list[str]]:
         # Windows collapses doubled separators after a drive, but reads a leading pair as a UNC share.
         (["--lora-scaled", r"C:\\loras\\a.gguf:1"], ["--lora-scaled", r"\loras\\a.gguf:1"]),
         (["--lora-scaled", "C://loras/a.gguf:1"], ["--lora-scaled", "/loras/a.gguf:1"]),
+        # std::stof reads the leading number, so llama.cpp loads this one.
+        (["--lora-scaled", r"C:\a.gguf:0.5f"], ["--lora-scaled", r"\a.gguf:0.5f"]),
     ],
 )
 def test_same_drive_scaled_adapters_drop_the_drive_letter(argv, expected):
@@ -86,6 +95,8 @@ def test_another_drive_is_reported_not_rewritten():
 
     assert fixed == ["--lora-scaled", r"D:\loras\a.gguf:0.25,\loras\b.gguf:0.5"]
     assert elsewhere == [r"D:\loras\a.gguf"]
+    argv = ["--lora-scaled", r"D:\loras\a.gguf:0.5f"]
+    assert drive_free_scaled_adapter_argv(argv, _CWD) == (argv, [r"D:\loras\a.gguf"])
 
 
 def test_drive_letters_compare_case_insensitively():
@@ -123,6 +134,18 @@ def test_backend_hook_warns_about_another_drive(monkeypatch):
     assert "(C:)" in warning
 
 
+def test_a_network_folder_is_not_called_a_drive(monkeypatch):
+    import core.inference.llama_cpp as llama_cpp
+
+    warnings = []
+    monkeypatch.setattr(llama_cpp.logger, "warning", lambda msg, *args: warnings.append(msg % args))
+    argv = ["llama-server", "--lora-scaled", _LORA + ":0.25"]
+
+    assert LlamaCppBackend._drive_free_scaled_adapters(argv, r"\\server\share\studio") == argv
+    (warning,) = warnings
+    assert r"the drive or network share Unsloth runs from (\\server\share)" in warning
+
+
 def test_backend_hook_rewrites_the_reported_command():
     argv = ["llama-server", "-m", r"C:\models\gemma.gguf", "--lora-scaled", _LORA + ":0.25"]
 
@@ -133,10 +156,12 @@ def test_backend_hook_rewrites_the_reported_command():
 
 
 @pytest.mark.parametrize("flag", ["--lora", "--control-vector"])
-def test_rejected_drive_letter_explains_itself(monkeypatch, flag):
+@pytest.mark.parametrize("cwd", [_CWD, r"\\server\share\studio"])
+def test_rejected_drive_letter_explains_itself(monkeypatch, flag, cwd):
     import core.inference.llama_server_args as server_args
 
-    monkeypatch.setattr(server_args.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
+    _on_platform(monkeypatch, "win32")
+    monkeypatch.setattr(server_args.os, "getcwd", lambda: cwd)
     text = LlamaCppBackend._classify_start_failure_text(
         f'error while handling argument "{flag}-scaled": {flag[2:]}-scaled format: FNAME:SCALE\n',
         r"C:\models\gemma.gguf",
@@ -146,7 +171,21 @@ def test_rejected_drive_letter_explains_itself(monkeypatch, flag):
 
     assert f"rejected the value for '{flag}-scaled'" in text
     assert "Windows drive letter" in text
+    assert "the drive or network share Unsloth runs from" in text
     assert f"or use {flag} for a scale of 1.0" in text
+
+
+def test_a_colon_in_a_posix_file_name_is_not_a_drive_letter(monkeypatch):
+    _on_platform(monkeypatch, "linux")
+    text = LlamaCppBackend._classify_start_failure_text(
+        'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE\n',
+        "/models/gemma.gguf",
+        None,
+        extra_args = ["--lora-scaled", "m:adapter.gguf:0.5"],
+    )
+
+    assert "Fix it in the extra arguments for this model." in text
+    assert "drive" not in text
 
 
 def test_other_rejected_scaled_values_keep_the_plain_message():
@@ -161,8 +200,9 @@ def test_other_rejected_scaled_values_keep_the_plain_message():
     assert "drive letter" not in text
 
 
+@pytest.mark.parametrize("scale", ["0.5", "0.5f", " 0.5"])
 @pytest.mark.parametrize("drive", ["C:", "D:"])
-def test_drive_lettered_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_path, drive):
+def test_drive_lettered_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_path, drive, scale):
     """The child loads it (newer builds from any drive), so the memory plan must count its bytes."""
     import core.inference.llama_cpp as llama_cpp
 
@@ -176,7 +216,7 @@ def test_drive_lettered_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_pa
         llama_cpp.os, "stat", lambda p, *a, **k: real_stat(p[2:] if p == win_path else p, *a, **k)
     )
 
-    args = ["--lora-scaled", win_path + ":0.5"]
+    args = ["--lora-scaled", f"{win_path}:{scale}"]
     assert llama_cpp._sidecar_adapter_paths(args) == [win_path]
     assert llama_cpp._sidecar_adapter_bytes(args) == 4096
 
@@ -201,6 +241,7 @@ def test_scale_error_keeps_the_plain_hint(monkeypatch, value):
     """No build reads these without a scale, so the drive is not what llama.cpp refused."""
     import core.inference.llama_server_args as server_args
 
+    _on_platform(monkeypatch, "win32")
     monkeypatch.setattr(server_args.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
     text = LlamaCppBackend._classify_start_failure_text(
         'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE\n',
@@ -216,6 +257,7 @@ def test_scale_error_keeps_the_plain_hint(monkeypatch, value):
 def test_drive_advice_follows_the_rejected_flag_only(monkeypatch):
     import core.inference.llama_server_args as server_args
 
+    _on_platform(monkeypatch, "win32")
     monkeypatch.setattr(server_args.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
     text = LlamaCppBackend._classify_start_failure_text(
         'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE\n',
@@ -238,6 +280,7 @@ def test_a_refused_load_is_judged_on_its_own_arguments(tmp_path, monkeypatch):
 
     from test_llama_cpp_placement import _REAL_POPEN, GgufLoadIntent, _backend
 
+    _on_platform(monkeypatch, "win32")
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000)])
 
     class Refused:

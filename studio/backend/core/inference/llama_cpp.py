@@ -33604,7 +33604,7 @@ class LlamaCppBackend:
                         f"llama-server rejected the value for '{_arg}'{_tail}. Older "
                         f"llama.cpp builds split this value at every ':', so they cannot "
                         f"read a Windows drive letter. Update llama.cpp, move the file to "
-                        f"the drive Unsloth runs from, or use "
+                        f"the drive or network share Unsloth runs from, or use "
                         f"{_failed_flag.removesuffix('-scaled')} for a scale of 1.0."
                     )
                 return (
@@ -55360,9 +55360,9 @@ class LlamaCppBackend:
         if elsewhere:
             logger.warning(
                 "Older llama.cpp builds split --lora-scaled / --control-vector-scaled values at every "
-                "':' and cannot read a drive letter there. These files are not on Unsloth's drive "
-                "(%s): %s. If the load is refused, update llama.cpp, move them to that drive, or drop "
-                "-scaled from the flag (scale 1.0).",
+                "':' and cannot read a drive letter there. These files are not on the drive or network "
+                "share Unsloth runs from (%s): %s. If the load is refused, update llama.cpp, move them "
+                "there, or drop -scaled from the flag (scale 1.0).",
                 ntpath.splitdrive(cwd or os.getcwd())[0] or "unknown",
                 ", ".join(elsewhere),
             )
