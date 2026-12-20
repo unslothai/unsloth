@@ -694,7 +694,7 @@ class TestPreemptRamSizing:
         inst._speculative_type = None
         inst._host_peak_estimate_bytes = None
         inst._last_fit_spill_bytes = 10 * GIB
-        inst._estimate_kv_cache_bytes = lambda n, ct, n_parallel = 1, kv_unified = True: 8 * GIB
+        inst._estimate_kv_cache_bytes = lambda n, ct, n_parallel = 1, kv_unified = True, **k: 8 * GIB
         inst._available_system_memory_mib = lambda: 64 * 1024
         inst._host_memory_capacity_mib = lambda: 128 * 1024
 
@@ -714,7 +714,7 @@ class TestPreemptRamSizing:
 
     def test_launch_argv_prices_the_emitted_cache_ram(self):
         src = (_BACKEND / "core/inference/llama_cpp.py").read_text()
-        at = src.index("_preempt_mib = self._preempt_ram_for_launch(")
+        at = src.index("return self._preempt_ram_for_launch(")
         assert "prompt_cache_bytes = _prompt_cache_host_bytes(" in src[at : at + 800]
 
     def test_one_slot_books_nothing(self):
@@ -792,17 +792,19 @@ def _floor_case(monkeypatch):
     placement._ubatch_sized_compute_buffer(monkeypatch, 1.5)
 
 
-def test_a_parking_build_keeps_the_default_slots(
+def test_a_parking_build_keeps_todays_slot_floor(
     tmp_path, monkeypatch, _moe_cache_host, _floor_case
 ):
-    priced = []
-    backend, result = _spilled_with_caps(tmp_path, monkeypatch, preempt_caps = True, priced = priced)
-    assert placement._launched(result, "--parallel") == "4", result["cmd"]
-    # Planner bug D: the per-slot state (recurrent rows, rollback, checkpoints) is priced at the kept 4 slots.
-    # (Other counts are only what-if probes of the slot walks; the launch prices 4.)
-    assert priced and priced[-1] == 4, priced
+    """Parking never changes today's slot choice (a single user's context and settings ride on it): the
+    floor still cuts 4 slots to 2, and the 2 slots park."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    _, today = _spilled_with_caps(tmp_path / "a", monkeypatch, preempt_caps = False)
+    _, result = _spilled_with_caps(tmp_path / "b", monkeypatch, preempt_caps = True)
+    assert placement._launched(result, "--parallel") == "2", result["cmd"]
     assert int(placement._launched(result, "--preempt-ram")) > 0
     assert "--kv-unified" in result["cmd"]
+    assert placement._launched(result, "-c") == placement._launched(today, "-c")
 
 
 def test_without_parking_the_floor_still_cuts(tmp_path, monkeypatch, _moe_cache_host, _floor_case):

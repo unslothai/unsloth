@@ -290,9 +290,10 @@ class TestQwen4Hybrid:
         if case in ("neither", "parking_no_resident"):
             assert cmd == base
         else:
-            # The pool marker is DeepSeek's alone: a Qwen4 plan is the same with or without it.
+            # The pool marker is DeepSeek's alone: a Qwen4 plan is the same with or without it. No
+            # sliding window to reprice and two slots keep their two recurrent rows: no resident cap.
             assert int(_flag(cmd, "--preempt-ram")) > 0, cmd
-            assert _flag(cmd, "--kv-resident-seqs") == "1", cmd
+            assert "--kv-resident-seqs" not in cmd, cmd
             assert _without_preempt(cmd) == base
 
     @pytest.mark.parametrize("kill", ["0", "false"])
@@ -303,10 +304,11 @@ class TestQwen4Hybrid:
         _, cmd, _ = _qwen4_hybrid(tmp_path / "off", monkeypatch, MARKER_CASES["both"], kill = kill)
         assert cmd == base
 
-    def test_default_slots_keep_every_slot_at_the_whole_context(
+    def test_default_slots_keep_todays_slot_floor(
         self, tmp_path, monkeypatch, _moe_cache_host, _floor_case
     ):
-        """M2 (Auto context): with the marker the reasoning C/N floor no longer cuts the default 4 slots to 2."""
+        """Parking never changes today's slot choice (single-user settings and context ride on it): the
+        reasoning C/N floor still cuts the default 4 slots to 2, and the 2 slots park."""
         _, base, _ = _qwen4_hybrid(
             tmp_path / "base",
             monkeypatch,
@@ -324,8 +326,9 @@ class TestQwen4Hybrid:
             n_ctx = 0,
         )
         assert _flag(base, "--parallel") == "2", base
-        assert _flag(cmd, "--parallel") == "4", cmd
+        assert _flag(cmd, "--parallel") == "2", cmd
         assert int(_flag(cmd, "--preempt-ram")) > 0
+        assert _without_preempt(cmd) == base
 
 
 # ------------------------------------------------------------------ golden argv diff

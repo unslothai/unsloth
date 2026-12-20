@@ -136,6 +136,35 @@ PROFILES = {
         "kvres_lib": True,
         "extra_args": ["--kv-resident-seqs", "2"],
     },
+    # A user's own budget (reviewer defect 1A) and the swap-only policy whoever named it (defect 4).
+    "kvpre_r15_ram": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--preempt-ram", "4096"],
+    },
+    "kvpre_r15_ram_rec": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--preempt-ram=1916", "--preempt_recompute"],
+        "env": {"LLAMA_ARG_PREEMPT_RECOMPUTE": "1"},
+    },
+    # An underscore alias the server reads as --kv-resident-seqs 0 (defect 1C).
+    "kvpre_r15_u0": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv_resident_seqs", "0"],
+    },
+    # Studio's opt-in: one resident window, most context for one user.
+    "kvpre_r15_opt1": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_KV_RESIDENT_SEQS": "1"},
+    },
+    "kvpre_r15_parklayout_off": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"LLAMA_KVU_FAST_PARKLAYOUT": "0"},
+    },
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
@@ -433,8 +462,21 @@ def cells(full = None):
             "kvpre_r15_kill",
             "kvpre_r15_recompute",
             "kvpre_r15_user2",
+            "kvpre_r15_ram",
+            "kvpre_r15_ram_rec",
+            "kvpre_r15_u0",
+            "kvpre_r15_opt1",
+            "kvpre_r15_parklayout_off",
         ):
             add("cuda-linux", model, 16, 4, 64, profile)
+    # Reviewer 1 defect 2: Gemma-4 26B on 24 GB Linux and 16 GB Windows; a hybrid iSWA model (Inkling-2).
+    for group, model, vram in (
+        ("cuda-linux", "gemma4_26b_a4b_q4kxl", 24),
+        ("cuda-win", "gemma4_26b_a4b_q4kxl", 16),
+        ("cuda-linux", "inkling2_mini_q4kxl", 16),
+    ):
+        for profile in ("kvpre_r15", "kvpre_r15_opt1"):
+            add(group, model, vram, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -755,14 +797,46 @@ def make_tools(dest, vendor):
         with open(os.path.join(bindir, lib), "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
-    with open(server, "w") as f:
-        f.write(
-            _FAKE_SERVER.format(
-                python = sys.executable,
-                build = load_manifest().get("build", "13146"),
-                kind = _LIST_KIND[vendor],
+    fake = _FAKE_SERVER.format(
+        python = sys.executable,
+        build = load_manifest().get("build", "13146"),
+        kind = _LIST_KIND[vendor],
+    )
+    real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
+    if real:
+        # A release's own libllama / common / server-impl / ggml files; the fake server then names its
+        # libraries the way the release's llama-server ELF does (its DT_NEEDED strings, NUL-ended),
+        # so Studio scans exactly the library set that server would load.
+        for name in sorted(os.listdir(real)):
+            if name.startswith(("libllama", "libggml", "libmtmd")) and ".so" in name:
+                dst = os.path.join(bindir, name)
+                if os.path.lexists(dst):
+                    os.remove(dst)
+                os.symlink(os.path.join(os.path.realpath(real), name), dst)
+        needed = subprocess.run(
+            ["readelf", "-d", os.path.join(real, "llama-server")],
+            capture_output = True,
+            text = True,
+            check = True,
+        ).stdout
+        names = [
+            line.split("[", 1)[1].split("]", 1)[0]
+            for line in needed.splitlines()
+            if "(NEEDED)" in line
+        ]
+        with open(server + ".py", "w") as f:
+            f.write(fake)
+        with open(server, "wb") as f:
+            f.write(
+                b"#!/bin/sh\n"
+                + f'exec "{sys.executable}" -IS "$(dirname "$0")/llama-server.py" "$@"\n'.encode()
+                + b"# NEEDED \0"
+                + b"\0".join(n.encode() for n in names)
+                + b"\0\n"
             )
-        )
+    else:
+        with open(server, "w") as f:
+            f.write(fake)
     os.chmod(server, 0o755)
     smi = os.path.join(smidir, "nvidia-smi")
     with open(smi, "w") as f:
@@ -1341,15 +1415,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         from core.inference import llama_server_preempt as _kvpre
     except ImportError:  # a Studio without KV parking: the markers have no reader
         _kvpre = None
-    if prof.get("preempt_lib") and _kvpre is not None:
-        _kvpre_common = set(_kvpre.PREEMPT_RAM_MARKERS)
-        _kvpre_lib = set()
-        if prof.get("kvres_lib"):
-            _kvpre_common |= set(_kvpre.KV_RESIDENT_COMMON_MARKERS)
-            _kvpre_lib |= set(_kvpre.KV_RESIDENT_LIB_MARKERS)
-        _kvpre_fm, _kvpre_lm = L._fitter_has_marker, L._libllama_has_marker
-        L._fitter_has_marker = lambda b, m: bool(_kvpre_common & set(m)) or _kvpre_fm(b, m)
-        L._libllama_has_marker = lambda b, m: bool(_kvpre_lib & set(m)) or _kvpre_lm(b, m)
+    # LAUNCH_PLAN_KVRES_STUB=1: every cell's server carries the kvu-r15/final3 resident-window contract.
+    _kvres_stub = prof.get("kvres_lib") or os.environ.get("LAUNCH_PLAN_KVRES_STUB") == "1"
+    if (prof.get("preempt_lib") or _kvres_stub) and _kvpre is not None:
+        _kvpre_stub = set(_kvpre.PREEMPT_RAM_MARKERS)
+        if _kvres_stub:
+            _kvpre_stub |= {
+                *_kvpre.KV_RESIDENT_COMMON_MARKERS,
+                *_kvpre.KV_RESIDENT_SERVER_MARKERS,
+                *_kvpre.KV_RESIDENT_LIB_MARKERS,
+            }
+        _kvpre_all = L._files_have_all
+        L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
     if prof.get("lm_reserve_lib"):
         _lm_reads = L._lib_reads_env
         _lm_names = frozenset(
