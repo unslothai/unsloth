@@ -13776,6 +13776,153 @@ def _nemochonk_prefetch_n_gpus(
     return len(detected_gpus or ()) or None
 
 
+# Opt-in switches shipped in the r14.2 prebuilt (unslothai/llama.cpp pins) that measured as wins but that llama.cpp
+# leaves off. Each row sets one switch for the launches it was measured on, only on a build whose library reads it
+# (capability scan), never over a value the user set (an empty one included), and has its own kill switch:
+# UNSLOTH_<row>=off skips the row, =on lifts the backend and GPU-count gates (never the build check or the model).
+_LLAMA_COMMON_LIB_GLOBS = (
+    "libllama-common.so*",
+    "libllama-common*.dylib",
+    "llama-common.dll",
+    "llama-server",
+)
+_GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
+_GEMMA4_ARCHS = frozenset({"gemma4"})
+_GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
+
+
+@dataclass(frozen = True)
+class _PinOptIn:
+    env: str  # the llama.cpp switch, set to "1"
+    switch: str  # UNSLOTH_* kill switch
+    globs: tuple  # libraries one of which must read ``env``
+    archs: frozenset  # GGUF general.architecture values measured
+    backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
+    single_gpu: bool = True
+    requires: tuple = ()  # switches that must be "1" first (stacked measurements)
+    when: Optional[Callable[[Sequence[str], Mapping[str, str]], bool]] = (
+        None  # argv / env predicate
+    )
+    host: Optional[Callable[[], bool]] = None  # host predicate (CPU vendor), not lifted by =on
+
+
+def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _argv_puts_moe_experts_on_cpu(cmd, env)
+        and not _extra_args_set_any_flag(cmd, ("--moe-cache-mib",))
+        and "LLAMA_ARG_MOE_CACHE_MIB" not in env
+        and "GGML_CPU_TILED_MM_FORCE" not in env
+    )
+
+
+def _linux_amd_x86() -> bool:
+    return _linux_x86_cpu_vendor() == "AuthenticAMD"
+
+
+_PIN_OPT_INS = (
+    # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks. Studio Auto argv, one RTX 5090,
+    # greedy JSON-schema decode: Gemma-4-26B-A4B +4.3%, Qwen4-35B-A3B +1.5% (sampled +4.1% / +6.8%), tool calls flat,
+    # same text and draft acceptance.
+    _PinOptIn(
+        "LLAMA_GRAMMAR_INDEX",
+        "UNSLOTH_GRAMMAR_INDEX",
+        _LLAMA_LIB_GLOBS,
+        _GRAMMAR_ARCHS,
+        backends = frozenset(),  # host-side mask code: the backend does not change it
+        single_gpu = False,
+    ),
+    # #649 (stacked on #643, measured with it): grammar verify scores only the top logit ranges. Same runs, on top of
+    # #643: schema +2.9% / +2.2%, tool calls +2.6% / +2.5% (Gemma / Qwen4), same text.
+    _PinOptIn(
+        "LLAMA_GRAMMAR_TILES",
+        "UNSLOTH_GRAMMAR_TILES",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _GRAMMAR_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        requires = ("LLAMA_GRAMMAR_INDEX",),
+    ),
+    # #661: the Gemma D512 target FA converts its two KV heads one at a time through one F16 buffer, so --fit gives
+    # the MoE cache more room (+251 MiB). Studio Auto argv, Gemma-4-26B-A4B on an RTX 3060 12 GB: decode d0 +3.8%,
+    # chat +3.6%, first 34K prompt prefill +0.5%, same text. A 16 GB plan does not move (no cache gain, no cost).
+    _PinOptIn(
+        "GGML_CUDA_FA_SERIAL_KV",
+        "UNSLOTH_GEMMA_FA_SERIAL_KV",
+        _GGML_CUDA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = lambda cmd, env: _extra_args_set_any_flag(cmd, ("--moe-cache-mib",))
+        or "LLAMA_ARG_MOE_CACHE_MIB" in env,
+    ),
+    # #689 (stacked on #654, which Studio sets for Qwen4 Q4): local MUL_MAT_ID input prep for the shapes #654 skips.
+    # Experts on the CPU (-ot exps=CPU, no MoE cache): Studio argv, Gemma-4-26B-A4B on a Ryzen 9 3950X (Zen 2) +0.6%;
+    # EPYC 7402 tg128 Qwen4 IQ3 +4.6%, Gemma-4 +2.4%, Inkling +2.1%; same text. Only AMD was timed.
+    _PinOptIn(
+        "GGML_CPU_MMID_LOCAL_WIDE",
+        "UNSLOTH_CPU_MMID_LOCAL_WIDE",
+        _GGML_CPU_LIB_GLOBS,
+        frozenset({"qwen4exp"}) | _GEMMA4_ARCHS | _INKLING2_ARCHS,
+        when = _cpu_experts_no_cache,
+        host = _linux_amd_x86,
+    ),
+)
+
+
+def _pin_opt_in_env(
+    cmd: Sequence[str],
+    env: dict,
+    *,
+    architecture: Optional[str],
+    binary: Optional[str] = None,
+    backend: Union[Optional[str], Callable[[], Optional[str]]] = None,
+    n_gpus: Optional[int] = None,
+    rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
+) -> list:
+    """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
+
+    ``backend`` may be a callable: it is probed once, and only for a backend-gated row whose other gates passed."""
+    binary = binary or (cmd[0] if cmd else None)
+    if not architecture or not binary:
+        return []
+    lib_dir = None
+    done = []
+    resolved = []
+
+    def _backend():
+        if not resolved:
+            resolved.append(backend() if callable(backend) else backend)
+        return resolved[0]
+
+    for row in rows:
+        switch = _moe_switch(row.switch)
+        if switch == "off" or architecture not in row.archs or row.env in env:
+            continue
+        if any(env.get(req) != "1" for req in row.requires):
+            continue
+        if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
+            continue
+        try:
+            if row.when is not None and not row.when(cmd, env):
+                continue
+            if row.host is not None and not row.host():
+                continue
+            if switch != "on" and row.backends and _backend() not in row.backends:
+                continue
+            lib_dir = lib_dir or _llama_lib_dir(binary)
+            if not _lib_reads_env(lib_dir, row.globs, row.env):
+                continue
+        except Exception as exc:  # noqa: BLE001 -- unknown build or argv: leave llama.cpp's default
+            logger.debug("pin opt-in %s probe failed: %s", row.env, exc)
+            continue
+        env[row.env] = "1"
+        done.append(row.env)
+    if done:
+        logger.info(
+            "Launching with %s (measured pin opt-ins; UNSLOTH_<name>=off skips one).",
+            ", ".join(f"{name}=1" for name in done),
+        )
+    return done
+
+
 def _argv_locks_pages(cmd: Sequence[str]) -> bool:
     """Whether the launch page-locks the weights (--mlock, or a last-wins --load-mode with mlock)."""
     locked = False
@@ -36692,6 +36839,42 @@ class LlamaCppBackend:
                 out[ki] = "<redacted>"
         return out
 
+    def _pin_opt_in_spawn_env(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        child_gpu_physical_ids: Optional[tuple[int, ...]],
+        *,
+        cpu_only: Optional[bool] = None,
+    ) -> Optional[dict]:
+        """A copy of ``env`` with the measured pin opt-ins for this spawn, or None when no row applies."""
+        _arch = getattr(self, "_architecture", None)
+        if not cmd or not any(_arch in row.archs for row in _PIN_OPT_INS):
+            return None
+        if cpu_only is None:
+            cpu_only = _device_selection_is_cpu(cmd, env) or (
+                child_gpu_physical_ids is not None and not child_gpu_physical_ids
+            )
+
+        def _pin_backend() -> str:
+            if cpu_only:
+                return "cpu"
+            try:
+                return self._mtp_draft_gpu_backend(cmd[0])
+            except Exception:  # noqa: BLE001 -- unknown backend: the backend-gated rows stay closed
+                return "unknown"
+
+        _env = dict(env)
+        if not _pin_opt_in_env(
+            cmd,
+            _env,
+            architecture = _arch,
+            backend = _pin_backend,
+            n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
+        ):
+            return None
+        return _env
+
     def _start_llama_process(
         self,
         cmd: list[str],
@@ -36745,6 +36928,9 @@ class LlamaCppBackend:
                 backend = _nc_backend,
                 n_gpus = _nemochonk_prefetch_n_gpus(child_gpu_physical_ids, detected_gpus),
             )
+        _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids)
+        if _pin_env is not None:
+            env = _pin_env
         self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
@@ -51178,6 +51364,15 @@ class LlamaCppBackend:
                                 ),
                             ):
                                 _attempt_env = _nc_env
+                        # On the final argv, so a fitter or ROCm Auto rewrite is what the rows gate on.
+                        _pin_oi_env = self._pin_opt_in_spawn_env(
+                            _spawn_argv,
+                            _attempt_env,
+                            _child_gpu_physical_ids,
+                            cpu_only = _spawn_cpu_only,
+                        )
+                        if _pin_oi_env is not None:
+                            _attempt_env = _pin_oi_env
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -64987,6 +65182,9 @@ _binary_scan.register(
     ),
 )
 _binary_scan.register(("libggml-base.so*",), _env_marker("GGML_ALLOC_CHECK_CHUNKS"))
+for _row in _PIN_OPT_INS:
+    _binary_scan.register(_row.globs, _env_marker(_row.env))
+del _row
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
