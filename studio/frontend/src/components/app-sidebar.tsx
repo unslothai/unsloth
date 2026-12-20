@@ -4185,7 +4185,8 @@ export function AppSidebar() {
             </P.SubContent>
           </P.Sub>
           <P.Separator />
-          <P.Item onSelect={() => setTaskChat(item)}>
+          {/* Scheduling rejects a comparison's pair id. */}
+          <P.Item disabled={item.type !== "single"} onSelect={() => setTaskChat(item)}>
             <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-icon" />
             <span>{t("chatMenu.addScheduledTask")}</span>
           </P.Item>

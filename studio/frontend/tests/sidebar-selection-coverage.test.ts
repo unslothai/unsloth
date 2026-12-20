@@ -196,6 +196,7 @@ test("the shared menu items are written against the injected family", () => {
   }
   // The folder items default to the dropdown family; the row menu hands them its own.
   assert.match(APP_SIDEBAR, /<OpenChatFolderItem item=\{item\} Item=\{FolderItem\} \/>/);
+  assert.match(APP_SIDEBAR, /<P\.Item disabled=\{item\.type !== "single"\} onSelect=\{\(\) => setTaskChat\(item\)\}>/);
 });
 
 
