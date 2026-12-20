@@ -117,7 +117,6 @@ export function modelAutoCompactPercent(
   state: { autoCompactPercentByModel?: Record<string, number> },
   model: string | null | undefined,
 ): number | undefined {
-  // A stored 0 is a cleared default.
   return model
     ? normalizeAutoCompactPercent(state.autoCompactPercentByModel?.[model])
     : undefined;

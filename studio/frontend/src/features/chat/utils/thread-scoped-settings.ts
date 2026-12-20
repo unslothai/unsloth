@@ -83,7 +83,6 @@ export interface ThreadScopedSettings
   seed?: number | null;
   systemPrompt?: string;
   systemVariables?: string;
-  /** "Auto-compact at" for this chat; null follows the default. Written on its own, never in a snapshot. */
   autoCompactPercent?: number | null;
 }
 

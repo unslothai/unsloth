@@ -54,7 +54,6 @@ function requestCompactionNow(threadId: string): void {
     toast.info(translate("chatComposer.toast.temporaryNotCompacted"));
     return;
   }
-  // A cloud connection summarizes, which needs neither tools nor a resumable local model.
   if (
     !isExternalModelId(runtime.params.checkpoint) &&
     (!runtime.supportsTools ||
@@ -80,7 +79,6 @@ const GHOST_TRIGGER =
 export const AutoCompactControl: FC<{
   id: string;
   value: number | undefined;
-  /** What an unset value resolves to (the default, or a connection's); undefined is Auto. */
   inherited: number | undefined;
   inheritedLabel: string;
   window?: number | null;

@@ -332,7 +332,6 @@ def _fit_context(messages, **kwargs):
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
-    # Under a compaction trigger, attachments are still cut only for the real window: the cut is in place.
     attachment_window = kwargs.pop("attachment_window", None) or (
         kwargs.get("context_length"),
         kwargs.get("max_tokens"),

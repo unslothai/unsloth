@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#24626: "Auto-compact at" is where the prompt compacts, not a length the reply is carved out of."""
-
 from __future__ import annotations
 
 import sys

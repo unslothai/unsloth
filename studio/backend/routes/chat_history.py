@@ -715,7 +715,6 @@ class ChatSettingsPayload(BaseModel):
     # Off omits context_overflow, so a full window errors. contextPolicy/headroom override UNSLOTH_CONTEXT_POLICY and ROLLING_COMPACTION_HEADROOM_RATIO.
     autoCompactEnabled: Optional[bool] = None
     autoCompactPercent: Optional[int] = Field(default = None, ge = 0, le = 100)
-    # Per-model defaults from the chat popover, keyed by model id; over autoCompactPercent. 0 clears one.
     autoCompactPercentByModel: Optional[
         dict[
             Annotated[str, StringConstraints(min_length = 1, max_length = 1024)],

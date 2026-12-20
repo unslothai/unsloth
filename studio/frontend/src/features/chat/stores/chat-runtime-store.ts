@@ -1967,13 +1967,11 @@ function forgetReplayedThreadSettings(
   }
 }
 
-// Values the server has not accepted yet: an unsent chat has no row, so its pick is re-sent on pairing.
 const unsavedChatAutoCompact = new Map<string, number | null>();
 const chatAutoCompactWrites = new Map<string, Promise<void>>();
 // Accepted but not yet read back: a GET sent before the PATCH can still return the older value.
 const settledChatAutoCompact = new Set<string>();
 
-/** One field outside the snapshot writes (never the default); queued and coalesced so no older PATCH lands last. */
 function saveChatAutoCompactPercent(threadId: string, percent: number | null): void {
   unsavedChatAutoCompact.set(threadId, percent);
   settledChatAutoCompact.delete(threadId);
@@ -1990,7 +1988,6 @@ function saveChatAutoCompactPercent(threadId: string, percent: number | null): v
       if (response.ok && unsavedChatAutoCompact.get(threadId) === latest) {
         settledChatAutoCompact.add(threadId);
       }
-      // Other tabs on this chat reload its settings on this key, as after acknowledgeThreadFields.
       if (response.ok && canUseStorage()) {
         localStorage.setItem(THREAD_SETTINGS_REVISION_KEY, `${Date.now()}-${Math.random()}`);
       }
@@ -3284,10 +3281,8 @@ type ChatRuntimeStore = {
   deduplicateToolCalls: boolean;
   autoCompactEnabled: boolean;
   autoCompactPercent: number;
-  /** Per-model defaults keyed by checkpoint, over autoCompactPercent; 0 is a cleared one. */
   autoCompactPercentByModel: Record<string, number>;
   chatAutoCompactPercent: number | null;
-  /** Whose value chatAutoCompactPercent holds; null is a draft not yet saved as a thread. */
   chatAutoCompactThreadId: string | null;
   keepRunningWhenTabClosed: boolean;
   maxToolCallsPerMessage: number;
@@ -6323,7 +6318,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   // Re-apply the incoming thread's usage: background runs never wrote the visible value.
   setActiveThreadId: (activeThreadId, options) =>
     set((state) => {
-      // The draft's Auto-compact pick moves to the thread it became, then pairing saves it there.
       const carryAutoCompact =
         options?.fromDraft &&
         activeThreadId !== null &&
@@ -6359,11 +6353,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         normalizeAutoCompactPercent(settings?.autoCompactPercent) ?? null;
       const current = get();
       const owner = current.chatAutoCompactThreadId;
-      // Pairing resets to defaults (a null apply) before the new chat's row is read; its own pick survives.
       if (threadId === null && owner === current.activeThreadId) {
-        // keep
+        // A null apply (pairing reset) leaves the active chat's own pick in place.
       } else {
-        // A saved pick is dropped once a read shows it, or a remote read (sent after every write) differs.
         if (
           threadId !== null &&
           settledChatAutoCompact.has(threadId) &&
@@ -6372,7 +6364,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           settledChatAutoCompact.delete(threadId);
           unsavedChatAutoCompact.delete(threadId);
         }
-        // A pick its row has not accepted yet (or an explicit clear) wins over a stale read; a draft's carries over.
         const pending = threadId !== null && unsavedChatAutoCompact.has(threadId);
         const draft =
           threadId !== null &&
