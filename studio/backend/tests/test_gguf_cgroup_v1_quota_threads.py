@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cgroup v1 CFS quota caps the --threads Studio passes on a restricted Linux host (cpuset of 8, quota of 2)."""
+"""A cgroup v1 CFS quota caps the --threads Studio passes on Linux, with or without a narrower cpuset."""
 
 from __future__ import annotations
 
@@ -136,3 +136,20 @@ def test_an_explicit_cpu_mask_still_gets_no_threads(tmp_path, monkeypatch):
     root, proc = _v1_hierarchy(tmp_path, {"/kubepods/pod1/ctr": 2 * PERIOD})
     _restricted_v1_host(monkeypatch, root, proc)
     assert _launched_threads(tmp_path, extra_args = ["-C", "0x3"]) is None
+
+
+@pytest.mark.parametrize(
+    "quota, want",
+    [(2 * PERIOD, "2"), (250_000, "3"), (-1, None), (16 * PERIOD, None)],
+    ids = ["quota-2", "frac-2.5", "unlimited", "quota-all"],
+)
+def test_v1_quota_alone_restricts_an_unmasked_host(tmp_path, monkeypatch, quota, want):
+    # docker --cpus on cgroup v1: every CPU visible, only the CFS quota limits.
+    root, proc = _v1_hierarchy(tmp_path, {"/kubepods/pod1/ctr": quota})
+    _restricted_v1_host(monkeypatch, root, proc)
+    monkeypatch.setattr(
+        llama_cpp.os, "sched_getaffinity", lambda _pid: set(range(16)), raising = False
+    )
+    assert _launched_threads(tmp_path) == want
+    monkeypatch.setenv("UNSLOTH_GGUF_WHOLE_CPU_QUOTA", "0")
+    assert _launched_threads(tmp_path) is None

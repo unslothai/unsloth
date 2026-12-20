@@ -7116,26 +7116,27 @@ def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) 
         logical = psutil.cpu_count(logical = True) or os.cpu_count()
     except Exception:
         logical = os.cpu_count()
-    if _restricted_cpu_count(affinity_count, logical) is None:
-        return None
     args = [str(arg) for arg in extra_args] if extra_args else []
     if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
         return None
-    threads = _spilled_decode_threads()
-    # The explicit --threads bypasses llama.cpp's own quota cap, so a cgroup v1 CFS quota (this cgroup or a parent)
-    # tightens it: a v1 cpuset leaving 8 CPUs visible under a 2-CPU quota measured 6.5-34.6x slower decode with 8.
-    if (
-        threads is not None
-        and _gguf_v1_cpu_quota_cap_on()
-        and not _extra_args_set_any_flag(args, _THREAD_OVERRIDE_FLAGS)
-    ):
+    # llama.cpp reads no cgroup quota, and Studio's own restriction check sees only v2 cpu.max: a v1 CFS quota (here or
+    # on a parent) of 2 CPUs under 8 threads measured 6.5-34.6x slower decode.
+    quota_threads: Optional[int] = None
+    if _gguf_v1_cpu_quota_cap_on() and not _extra_args_set_any_flag(args, _THREAD_OVERRIDE_FLAGS):
         try:
             from utils.cpu_threads import _cgroup_v1_cpu_quota
             quota = _cgroup_v1_cpu_quota()
         except Exception:
             quota = None
         if quota is not None and quota > 0:
-            threads = min(threads, _whole_cpu_quota_threads(quota))
+            quota_threads = _whole_cpu_quota_threads(quota)
+    if _restricted_cpu_count(affinity_count, logical) is None and (
+        quota_threads is None or not logical or quota_threads >= logical
+    ):
+        return None
+    threads = _spilled_decode_threads()
+    if threads is not None and quota_threads is not None:
+        threads = min(threads, quota_threads)
     return threads
 
 
