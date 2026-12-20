@@ -268,6 +268,19 @@ PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
 }
+PROFILES["gfx1151_vk"] = {
+    "igpu": True,
+    "card": "AMD Radeon(TM) 8060S Graphics",
+    "total_mib": 102912,
+    "free_mib": 101656,
+    "ram_mib": 127897,
+    "avail_mib": 120000,
+    "multi_seq_dense_lib": True,
+}
+PROFILES["gfx1151_vk_off"] = {
+    **PROFILES["gfx1151_vk"],
+    "env": {"UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES": "off"},
+}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -486,6 +499,11 @@ def cells(full = None):
     add("cuda-win", "nemochonk_95b_a7b_q4kxl", 110, 4, 64, "spark_win_mmap_off")
     for model in ("nemochonk_95b_a7b_q4kxl", "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"):
         add("cuda-linux", model, 110, 4, 128, "gb10_linux")
+    for group in ("vulkan-linux", "vulkan-win"):
+        for profile in ("gfx1151_vk", "gfx1151_vk_off"):
+            add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, profile)
+        for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl", "muse_glimmer_q4kxl"):
+            add(group, model, 100, 4, 64, "gfx1151_vk")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re

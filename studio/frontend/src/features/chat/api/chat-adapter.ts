@@ -169,10 +169,17 @@ import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
   apiCompactionRequestFields,
   autoCompactPercentForModel,
+  effectiveAutoCompactPercent,
   ggufCompactionRequestFields,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
-import { localCompactionFields, localSamplingFields } from "../utils/local-request-fields";
+import {
+  chatAutoCompactPercent,
+  localAutoCompactPercent,
+  localCompactionFields,
+  modelAutoCompactPercent,
+  localSamplingFields,
+} from "../utils/local-request-fields";
 import { resolveModelCatalogEntry } from "../model-catalog";
 import { prepareComparePaneRun } from "../compare-run-ownership";
 import {
@@ -2588,7 +2595,7 @@ export async function buildLocalTokenCountExtras(
   const threadField = {
     ...(threadId ? { thread_id: threadId } : {}),
     max_tokens: state.params.maxTokens,
-    ...localCompactionFields(state, rolling),
+    ...localCompactionFields(state, rolling, threadId),
   };
   if (!supportsTools) {
     return {
@@ -7770,9 +7777,11 @@ export function createOpenAIStreamAdapter(
                 )?.contextLength,
                 compactionMode: externalProvider.compactionMode,
                 autoCompactTokens: externalProvider.autoCompactTokens,
-                autoCompactPercent: autoCompactPercentForModel(
-                  externalProvider,
-                  externalModelId,
+                autoCompactPercent: effectiveAutoCompactPercent(
+                  chatAutoCompactPercent(runtime, resolvedThreadId),
+                  modelAutoCompactPercent(runtime, runtime.params.checkpoint),
+                  autoCompactPercentForModel(externalProvider, externalModelId),
+                  runtime.autoCompactPercent,
                 ),
                 compactNow,
               }),
@@ -7844,6 +7853,7 @@ export function createOpenAIStreamAdapter(
               autoCompactEnabled: runtime.autoCompactEnabled,
               rolling: characterRun != null,
               compactNow,
+              percent: localAutoCompactPercent(runtime, resolvedThreadId),
             }),
             ...localSamplingFields(params),
             max_tokens: params.maxTokens,

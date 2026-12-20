@@ -75,6 +75,7 @@ from core.inference.chat_template_helpers import build_dac_tts_prompt
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     clamp_compaction_headroom_ratio,
+    local_fit_limits,
     prompt_budget,
     compact_completed_tool_arguments,
     compact_executed_call_arguments,
@@ -290,7 +291,9 @@ def _archive_write_failed() -> bool:
 
 
 def _compaction_fit_kwargs(
-    context_policy: Optional[str] = None, compaction_headroom_ratio: Optional[float] = None
+    context_policy: Optional[str] = None,
+    compaction_headroom_ratio: Optional[float] = None,
+    compaction_percent: Optional[int] = None,
 ) -> dict:
     """Unset fields fall back to UNSLOTH_CONTEXT_POLICY and ROLLING_COMPACTION_HEADROOM_RATIO, so older clients see no change."""
     extra: dict = {}
@@ -298,6 +301,8 @@ def _compaction_fit_kwargs(
         extra["context_policy"] = context_policy
     if compaction_headroom_ratio is not None:
         extra["headroom_ratio"] = compaction_headroom_ratio
+    if compaction_percent:
+        extra["compaction_percent"] = compaction_percent
     return extra
 
 
@@ -325,16 +330,21 @@ def _fit_context(messages, **kwargs):
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
+    sticky_exchanges = kwargs.pop("sticky_exchanges", None)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
+    attachment_window = kwargs.pop("attachment_window", None) or (
+        kwargs.get("context_length"),
+        kwargs.get("max_tokens"),
+    )
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
         try:
             messages = fit_oversized_attachments(
                 messages,
-                context_length = kwargs.get("context_length") or 0,
-                max_tokens = kwargs.get("max_tokens"),
+                context_length = attachment_window[0] or 0,
+                max_tokens = attachment_window[1],
                 count_tokens = kwargs["count_tokens"],
             )
         except Exception:  # noqa: BLE001 -- the fit below still refuses what cannot fit
@@ -352,6 +362,7 @@ def _fit_context(messages, **kwargs):
                 if can_reset
                 else False,
                 sticky_manual = sticky_manual,
+                sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
                 replay_only = True,
                 **kwargs,
@@ -373,6 +384,7 @@ def _fit_context(messages, **kwargs):
                 can_reset = False,
                 searchable = False,
                 sticky_manual = sticky_manual,
+                sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
                 **kwargs,
             )
@@ -395,6 +407,7 @@ def _fit_context(messages, **kwargs):
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
                 sticky_manual = sticky_manual,
+                sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
                 **kwargs,
             )
@@ -458,6 +471,21 @@ def _fit_with_instruction_pins(
     """Pins are recomputed each fit (inline recall swaps the user dict), dropped if they block a fit, and must never mutate the anchor set the caller passed."""
     if on_compacting is not None:
         kwargs["on_evict"] = _once(on_compacting)
+    percent = kwargs.pop("compaction_percent", None)
+    if not percent or not kwargs.get("context_length"):
+        return _fit_pinned(messages, anchor_ids, kwargs)
+    limited = {**kwargs, "attachment_window": (kwargs["context_length"], kwargs.get("max_tokens"))}
+    limited["context_length"], limited["max_tokens"] = local_fit_limits(
+        kwargs["context_length"], kwargs.get("max_tokens"), percent
+    )
+    fitted, truncation = _fit_pinned(messages, anchor_ids, limited)
+    # A trigger below the window must not refuse what the window serves: refit against the window.
+    if truncation and not truncation.get("fits") and not kwargs.get("replay_only"):
+        return _fit_pinned(messages, anchor_ids, kwargs)
+    return fitted, truncation
+
+
+def _fit_pinned(messages, anchor_ids, kwargs):
     anchors = set(anchor_ids or ())
     try:
         from core.inference import instruction_pin
@@ -2415,6 +2443,7 @@ def _sticky_compaction_details(
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
     allow_summary_boundary: bool = False,
+    recap: Optional[dict] = None,
 ) -> tuple[int, bool, bool]:
     """How many leading messages this thread last compacted away, who compacted them, and
     whether the user asked for it (/compact), which replays even while the prompt fits.
@@ -2453,6 +2482,7 @@ def _sticky_compaction_details(
         boundaries = []
         origins = []
         manual = []
+        exchanges = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
             truncation = state.truncation
@@ -2525,8 +2555,12 @@ def _sticky_compaction_details(
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
+            count = truncation.get("boundary_exchanges")
+            exchanges.append(count if type(count) is int and count > 0 else 0)
         if not boundaries:
             return 0, False, False
+        if recap is not None and all(origins):
+            recap["sticky_exchanges"] = min(exchanges)
         return min(boundaries), all(origins), all(manual)
     except Exception:
         return 0, False, False
@@ -7470,6 +7504,7 @@ _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E
 _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exceed")
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 _INKLING2_VULKAN_CHUNKED_FIT_ENV = "UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT"
+_INKLING2_VULKAN_CHUNK_COPIES_ENV = "UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES"
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
 # r12 r75 expert-first: DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB CUDA card (RTX 5090). Auto DSpark
@@ -7648,6 +7683,60 @@ def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]
         )
     except Exception:
         return False
+
+
+# unslothai/llama.cpp#782: DeepSeek-V4.1-Flash-1214 picks its BOS-sink experts past position 0, corrupting sampled
+# replies; mode 1 of the pin itself also checks general.name for 1214 and 384 experts.
+_DSV41_BOS_SINK_GUARD_ENV = "LLAMA_DSV41_BOS_SINK_GUARD"
+_DSV41_BOS_SINK_GUARD_SWITCH_ENV = "UNSLOTH_DSV41_BOS_SINK_GUARD"
+_DSV41_BOS_SINK_GUARD_RE = re.compile(re.escape(_DSV41_BOS_SINK_GUARD_ENV.encode()) + b"\0")
+_DSV41_BOS_SINK_GUARD_ARCH = "deepseek41"
+_DSV41_BOS_SINK_GUARD_CHECKPOINT = "1214"
+
+
+def _dsv41_bos_sink_guard_target(
+    architecture: Optional[str], general_names: Iterable[Optional[str]] = ()
+) -> bool:
+    return architecture == _DSV41_BOS_SINK_GUARD_ARCH and any(
+        _DSV41_BOS_SINK_GUARD_CHECKPOINT in str(name or "") for name in general_names
+    )
+
+
+def _dsv41_bos_sink_guard(
+    binary: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    if _DSV41_BOS_SINK_GUARD_ENV in (os.environ if env is None else env):
+        return False
+    if _moe_switch(_DSV41_BOS_SINK_GUARD_SWITCH_ENV, switch_env) == "off":
+        return False
+    if not binary:
+        return False
+    try:
+        if _lib_dir_matches(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _DSV41_BOS_SINK_GUARD_RE):
+            return True
+        server = _resolve_llama_binary(binary)
+        st = server.stat()
+        return server.is_file() and _lib_matches(
+            str(server), st.st_mtime_ns, st.st_size, _DSV41_BOS_SINK_GUARD_RE
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _dsv41_bos_sink_guard_env(
+    env: Mapping[str, str],
+    binary: Optional[str],
+    architecture: Optional[str],
+    general_names: Iterable[Optional[str]] = (),
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    if not _dsv41_bos_sink_guard_target(architecture, general_names):
+        return None
+    if not _dsv41_bos_sink_guard(binary, env, switch_env):
+        return None
+    return {**env, _DSV41_BOS_SINK_GUARD_ENV: "1"}
 
 
 def _llama_lib_has_banded_pos(lib_dir: Path) -> bool:
@@ -11552,6 +11641,58 @@ _RESIDENT_MOE_UBATCH = {
     },
     "qwen4exp": (_QWEN4_RESIDENT_N_UBATCH, "Qwen4", _QWEN4_UBATCH_ENV),
 }
+_RESIDENT_MOE_UBATCH_EXT_ENV = "UNSLOTH_RESIDENT_MOE_UBATCH_EXT"
+_NEMOCHONK_UBATCH_ENV = "UNSLOTH_NEMOCHONK_UBATCH"
+_GEMMA4_UBATCH_ENV = "UNSLOTH_GEMMA4_UBATCH"
+_NEMOCHONK_RESIDENT_N_UBATCH = 2048
+_GEMMA4_RESIDENT_N_UBATCH = 2048
+_GEMMA4_RESIDENT_MIN_EXPERTS = 64
+
+
+def _resident_moe_ubatch_ext_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether resident MoE micro-batch raising extends to NemoChonk, Gemma-4 MoE, and integrated CUDA SoCs."""
+    return _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV, env) == "on"
+
+
+def _is_gemma4_resident_moe(architecture: Optional[str], n_experts: Optional[int]) -> bool:
+    return architecture == "gemma4" and (n_experts or 0) >= _GEMMA4_RESIDENT_MIN_EXPERTS
+
+
+def _resident_moe_ubatch_spark_win_default(
+    architecture: Optional[str],
+    n_experts: Optional[int],
+    *,
+    integrated_all_shared: bool,
+    env: Optional[Mapping[str, str]] = None,
+    windows: Optional[bool] = None,
+) -> bool:
+    """Default-on cell with the switch unset: Gemma-4 MoE on an all-shared integrated CUDA SoC under Windows (RTX Spark,
+    measured +7% pp8k / +11% pp32k, decode and text unchanged); =0 turns it off, =1 extends to the other cases."""
+    if _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV, env) != "auto":
+        return False
+    is_windows = sys.platform == "win32" if windows is None else bool(windows)
+    return bool(
+        is_windows and integrated_all_shared and _is_gemma4_resident_moe(architecture, n_experts)
+    )
+
+
+def _resident_moe_ubatch_entry(
+    architecture: Optional[str],
+    *,
+    n_experts: Optional[int] = None,
+    env: Optional[Mapping[str, str]] = None,
+    ext_default: bool = False,
+) -> Optional[tuple[int, str, str]]:
+    """``ext_default``: the caller found the Spark Windows default-on cell (Gemma-4 only)."""
+    entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
+    if entry is not None:
+        return entry
+    ext_on = _resident_moe_ubatch_ext_enabled(env)
+    if architecture == "nemochonk" and ext_on:
+        return (_NEMOCHONK_RESIDENT_N_UBATCH, "NemoChonk", _NEMOCHONK_UBATCH_ENV)
+    if _is_gemma4_resident_moe(architecture, n_experts) and (ext_on or ext_default):
+        return (_GEMMA4_RESIDENT_N_UBATCH, "Gemma 4", _GEMMA4_UBATCH_ENV)
+    return None
 
 
 def _resident_moe_batch_ubatch(
@@ -11561,9 +11702,11 @@ def _resident_moe_batch_ubatch(
     architecture: Optional[str],
     experts_resident: bool,
     user_named_batch: bool,
+    n_experts: Optional[int] = None,
+    ext_default: bool = False,
 ) -> tuple[Optional[int], Optional[int]]:
     """The raised pair for an all-GPU MoE in _RESIDENT_MOE_UBATCH; a user-set batch always wins."""
-    entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
+    entry = _resident_moe_ubatch_entry(architecture, n_experts = n_experts, ext_default = ext_default)
     if user_named_batch or not experts_resident or entry is None:
         return n_batch, n_ubatch
     target = entry[0]
@@ -12801,6 +12944,11 @@ def _cuda_pin_env(
 # 1536-row and a 512-row pass; a 3072 batch runs two 1536-row passes (and lets a layer-major build group them).
 # Greedy text moves like any other ubatch width (teacher-forced KL in #23418). UNSLOTH_QWEN4_PROMPT_GROUPS=0 keeps 2048.
 _QWEN4_PROMPT_GROUPS_ENV = "UNSLOTH_QWEN4_PROMPT_GROUPS"
+# Other pinned Auto expert-cache launches at -ub 1536 keep n_batch 2048, and 2048 % 1536 != 0 leaves layer-major prompt
+# groups off (common_fit_apply_lm_batch); 3072 turns them on (#24656). Default on only for the measured Qwen4
+# UD-Q4_K_XL MTP / DFlash Linux plans; UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 widens it, =0 keeps 2048.
+_MOE_PROMPT_GROUP_DRAFTS = frozenset({"draft-mtp", "draft-dflash"})
+_MOE_PROMPT_GROUP_BATCH_ENV = "UNSLOTH_MOE_PROMPT_GROUP_BATCH"
 _QWEN4_PROMPT_GROUP_UBATCH = 1536
 _QWEN4_PROMPT_GROUP_BATCH = 3072
 _QWEN4_PROMPT_GROUP_MAX_CTX = 32768
@@ -12904,10 +13052,13 @@ def _qwen4_prompt_group_batch(
     qwen4_iq3: bool,
     gpu_backend: str,
     single_gpu: bool,
+    qwen4_q4: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
-    """``--batch-size 3072`` for the single-slot Linux CUDA Qwen4 UD-IQ3_XXS MTP plan at -ub 1536 with F16 KV, the
-    pinned Auto expert cache and at most 32K context, or []; any named batch or ubatch wins."""
+    """``--batch-size 3072`` for a single-GPU CUDA launch at -ub 1536 with flash attention, the pinned Auto expert
+    cache and at least 3072 context, or []. By default only Qwen4 UD-Q4_K_XL MTP / DFlash plans on Linux (the
+    UD-IQ3_XXS MTP plan keeps its own rule below); any model, plan and OS with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1, and
+    =0 turns it off. Any named batch or ubatch wins."""
     try:
         ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
@@ -12916,22 +13067,34 @@ def _qwen4_prompt_group_batch(
     except ValueError:
         return []
     if (
-        not qwen4_iq3
-        or gpu_backend != "cuda"
+        gpu_backend != "cuda"
         or not single_gpu
-        or not sys.platform.startswith("linux")
-        or _moe_switch(_QWEN4_PROMPT_GROUPS_ENV, switch_env) == "off"
         or ubatch != str(_QWEN4_PROMPT_GROUP_UBATCH)
         or _extra_args_set_any_flag(cmd, _BATCH_FLAGS)
         or any(env.get(name) for name in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
-        or not 0 < ctx <= _QWEN4_PROMPT_GROUP_MAX_CTX
         or str(flash_attn or "").lower() != "on"
+        or not _argv_moe_cache_auto(cmd)
+        or not _argv_loads_pinned(cmd, env)
+    ):
+        return []
+    group_switch = _moe_switch(_MOE_PROMPT_GROUP_BATCH_ENV, switch_env)
+    widened = group_switch == "on" or (
+        group_switch == "auto"
+        and qwen4_q4
+        and spec_type in _MOE_PROMPT_GROUP_DRAFTS
+        and sys.platform.startswith("linux")
+    )
+    if widened and ctx >= _QWEN4_PROMPT_GROUP_BATCH:
+        return ["--batch-size", str(_QWEN4_PROMPT_GROUP_BATCH)]
+    if (
+        not qwen4_iq3
+        or not sys.platform.startswith("linux")
+        or _moe_switch(_QWEN4_PROMPT_GROUPS_ENV, switch_env) == "off"
+        or not 0 < ctx <= _QWEN4_PROMPT_GROUP_MAX_CTX
         or spec_type != "draft-mtp"
         or _extra_args_set_any_flag(cmd, ("-md", "--model-draft"))
         or _extra_args_n_parallel(cmd, env) != 1
         or _effective_main_cache_types(cmd, env) != ("f16", "f16")
-        or not _argv_moe_cache_auto(cmd)
-        or not _argv_loads_pinned(cmd, env)
         # A projector offloaded to the GPU shares the room the larger batch's buffers take.
         or ("--mmproj" in cmd and "--no-mmproj-offload" not in cmd)
     ):
@@ -14400,6 +14563,67 @@ def _report_live_llama_timings(callback, chunk) -> None:
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
+# WDDM fails HIP past ~2/3 of an APU's SharedSystemMemory (gfx1151: 67819 MiB ran, 69262 failed).
+_WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
+_WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
+
+
+# Pinned buffers sit outside the share cap, so Auto needs its own ceiling (262144 ran, 1048576 failed).
+_WINDOWS_HIP_APU_AUTO_CTX_ENV = "UNSLOTH_WINDOWS_HIP_APU_AUTO_CTX"
+_WINDOWS_HIP_APU_AUTO_CTX = 262144
+
+
+def _windows_hip_apu_auto_ctx_cap(
+    binary: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+    gpu_ids: Optional[list[int]] = None,
+) -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    raw = (
+        ((os.environ if env is None else env).get(_WINDOWS_HIP_APU_AUTO_CTX_ENV) or "")
+        .strip()
+        .lower()
+    )
+    if raw in {"0", "off", "false", "no", "disabled"}:
+        return None
+    cap = _WINDOWS_HIP_APU_AUTO_CTX
+    if raw:
+        try:
+            cap = int(raw) if int(raw) > 0 else cap
+        except ValueError:
+            pass
+    try:
+        if LlamaCppBackend._is_vulkan_backend(binary):
+            return None
+        if "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
+            return None
+        unified = set(LlamaCppBackend._rocm_unified_memory_gpu_ids() or ())
+        if not unified or (gpu_ids and unified.isdisjoint(gpu_ids)):
+            return None
+    except Exception:
+        return None
+    return cap
+
+
+def _windows_hip_shared_cap_share(env: Optional[Mapping[str, str]] = None) -> Optional[float]:
+    raw = (
+        ((os.environ if env is None else env).get(_WINDOWS_HIP_SHARED_CAP_ENV) or "")
+        .strip()
+        .lower()
+    )
+    if raw in {"0", "off", "false", "no", "disabled"}:
+        return None
+    if raw:
+        try:
+            share = float(raw)
+        except ValueError:
+            share = 0.0
+        if 0.0 < share <= 1.0:
+            return share
+    return _WINDOWS_HIP_SHARED_CAP_SHARE
+
+
 _HOST_RAM_HEADROOM_MIB = 2048
 # The host keeps the larger of a GB floor or a RAM share, else the desktop becomes unusable.
 _CARVEOUT_ADVICE_MIN_HOST_GB = 8
@@ -16430,6 +16654,42 @@ class LlamaCppBackend:
             id(getattr(self, "_chat_template", None)),
             id(getattr(self, "_chat_template_override", None)),
         )
+
+    def renders_late_system_turns(self) -> bool:
+        key = self._empty_think_probe_key()
+        cached = getattr(self, "_late_system_probe", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        marker = "Studio late system probe."
+        messages = [
+            {"role": "system", "content": "Studio probe system."},
+            {"role": "user", "content": "Studio probe question."},
+            {"role": "assistant", "content": "Studio probe answer."},
+            {"role": "system", "content": marker},
+            {"role": "user", "content": "Studio probe follow-up."},
+        ]
+        try:
+            with httpx.Client(
+                timeout = 10,
+                headers = self._auth_headers,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            ) as client:
+                r = client.post(f"{self.base_url}/apply-template", json = {"messages": messages})
+        except Exception:  # noqa: BLE001 -- unanswered: not cached, probe again next time
+            return False
+        if r.status_code in (408, 429) or r.status_code >= 502:
+            return False
+        try:
+            prompt = r.json().get("prompt") if r.status_code == 200 else None
+        except ValueError:
+            prompt = None
+        result = (
+            isinstance(prompt, str)
+            and prompt.find(marker) > prompt.find("Studio probe answer.") >= 0
+        )
+        self._late_system_probe = (key, result)
+        return result
 
     def _empty_think_replays_with_preserve(self) -> bool:
         """Probed once per server: generation prompt + answer prefixes the next render only when kept."""
@@ -20966,6 +21226,50 @@ class LlamaCppBackend:
         LlamaCppBackend._WINDOWS_APU_CARVE_OUT_FREE = (time.monotonic(), generation, answer)
         return answer
 
+    _WINDOWS_HIP_SHARED_CAP_FREE: Optional[tuple[float, int, Optional[int]]] = None
+
+    @staticmethod
+    def _windows_hip_apu_shared_cap_free_mib() -> Optional[int]:
+        """Free MiB under the HIP shared cap (dedicated + share x shared), less usage by all processes."""
+        if sys.platform != "win32":
+            return None
+        share = _windows_hip_shared_cap_share()
+        if share is None:
+            return None
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        now = time.monotonic()
+        generation = gpu_memory_events.generation()
+        cached = LlamaCppBackend._WINDOWS_HIP_SHARED_CAP_FREE
+        if (
+            gpu_query.enabled()
+            and not gpu_query.fresh_reads_active()
+            and cached is not None
+            and cached[1] == generation
+            and now - cached[0] < _WINDOWS_APU_CARVE_OUT_TTL_S
+        ):
+            return cached[2]
+        answer = None
+        try:
+            from utils.hardware.hardware import _windows_amd_adapter_records_by_luid
+            records = _windows_amd_adapter_records_by_luid(distinguish_failure = True)
+            # One AMD adapter only: two would need a LUID join to say whose pool this is.
+            if records and len(records) == 1:
+                record = next(iter(records.values()))
+                shared_bytes = int(record.get("shared_memory_bytes") or 0)
+                if shared_bytes > 0:
+                    used = LlamaCppBackend._windows_apu_gpu_used_bytes()
+                    if used is not None:
+                        ceiling = int(record.get("dedicated_memory_bytes") or 0) + int(
+                            shared_bytes * share
+                        )
+                        answer = max(0, ceiling - int(used)) // (1024 * 1024)
+        except Exception:
+            answer = None
+        LlamaCppBackend._WINDOWS_HIP_SHARED_CAP_FREE = (time.monotonic(), generation, answer)
+        return answer
+
     # PHYSICAL integrated ids, keyed per visibility mask; integratedness cannot change under a fixed mask.
     _INTEGRATED_CUDA_IDS: dict[tuple, set[int]] = {}
 
@@ -23669,6 +23973,14 @@ class LlamaCppBackend:
                             or LlamaCppBackend._linux_apu_carve_out_free_mib()
                         )
                         raw_mib = min(raw_mib, avail + (carve_out_mib or 0))
+                    shared_cap_mib = LlamaCppBackend._windows_hip_apu_shared_cap_free_mib()
+                    if shared_cap_mib is not None and raw_mib > shared_cap_mib:
+                        logger.info(
+                            f"ROCm device {idx}: Windows keeps at most {shared_cap_mib}MiB more of this "
+                            f"APU's shared memory resident for HIP (free read {raw_mib}MiB); "
+                            f"planning to that. {_WINDOWS_HIP_SHARED_CAP_ENV}=off restores the old reading."
+                        )
+                        raw_mib = shared_cap_mib
                 elif integrated:
                     commit = _windows_integrated_cuda_commit_mib(raw_mib, total_mib)
                     LlamaCppBackend._note_commit_fit_headroom(
@@ -29701,12 +30013,72 @@ class LlamaCppBackend:
                 n_swa = n_ctx if swa_full else min(n_ctx, window * slots + ub)
                 elems = max(elems, self._inkling2_chunk_elems(n_swa, ub, n_head, n_stream))
         n_kv = _pad_kv_cells(n_ctx)
-        return int(
-            self._INKLING2_REL_BIAS_BYTES_PER_HEAD * elems
-            + (self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra) * n_kv
+        fixed = (
+            split_extra * n_kv
             + self._INKLING2_DENSE_BLOCK_BYTES * n_head * ub * ub
             + self._INKLING2_RESERVED_RUNTIME_BYTES_PER_UB * ub
         )
+        chunked = (
+            self._INKLING2_REL_BIAS_BYTES_PER_HEAD * elems
+            + self._INKLING2_BANDED_POS_MASK_BYTES * ub * n_kv
+        )
+        copies = self._inkling2_vulkan_chunk_copy_bytes(
+            n_ctx, ub, n_head, n_parallel = slots, kv_unified = kv_unified, swa_full = swa_full
+        )
+        return int(max(chunked, copies) + fixed)
+
+    # Flash attention reads the bias via indices, so the Vulkan scheduler copies only f16 mask rows and i32 distances.
+    _INKLING2_VK_CHUNK_MASK_BYTES = 2
+    _INKLING2_VK_REL_POS_BYTES = 4
+
+    def _inkling2_attention_slots(self) -> tuple[int, int]:
+        pattern = getattr(self, "_sliding_window_pattern", None) or []
+        n_layers = int(getattr(self, "_n_layers", None) or 0)
+        if not pattern or n_layers <= 0:
+            return 0, 0
+        swa = sum(1 for i in range(n_layers) if i < len(pattern) and pattern[i])
+        return n_layers - swa, swa
+
+    def _inkling2_vulkan_chunk_copy_bytes(
+        self,
+        n_ctx: int,
+        ub: int,
+        n_head: int,
+        *,
+        n_parallel: int = 1,
+        kv_unified: Optional[bool] = None,
+        swa_full: bool = False,
+    ) -> int:
+        if _moe_switch(_INKLING2_VULKAN_CHUNK_COPIES_ENV) == "off":
+            return 0
+        full, swa = self._inkling2_attention_slots()
+        if full + swa <= 0:
+            return 0
+        slots = max(1, int(n_parallel))
+        streams = {1, slots} if kv_unified is None else {1 if kv_unified or slots == 1 else slots}
+        window = self._effective_sliding_window()
+        caches = [(n_ctx, full)]
+        if window > 0 and swa:
+            caches.append((n_ctx if swa_full else min(n_ctx, window * slots + ub), swa))
+        mask, rel = self._INKLING2_VK_CHUNK_MASK_BYTES, self._INKLING2_VK_REL_POS_BYTES
+        best = 0
+        for n_stream in streams:
+            total = 0
+            for cells, layers in caches:
+                n_kv = _pad_kv_cells(math.ceil(max(1, int(cells)) / n_stream))
+                rows = max(1, ub // n_stream) * n_stream
+                if (
+                    layers <= 0
+                    or self._inkling2_chunk_elems(cells, ub, n_head, n_stream)
+                    >= n_kv * rows * n_head
+                ):
+                    continue
+                if rel * n_kv * ub > _VK_MAX_TENSOR_BYTES:
+                    total += (mask + rel) * layers * ub * n_kv
+                else:
+                    total += (mask * layers + 2 * rel) * ub * n_kv
+            best = max(best, total)
+        return best
 
     def _inkling2_banded_pos_reserve_bytes(
         self,
@@ -38316,6 +38688,21 @@ class LlamaCppBackend:
                         effective_ctx = 0
                     # An OOM recovery never plans a bigger Auto context than the load that crashed.
                     _oom_ctx_cap = self._gpu_oom_ctx_cap(intent) if requested_ctx <= 0 else None
+                    _apu_ctx_cap = (
+                        _windows_hip_apu_auto_ctx_cap(binary, gpu_ids = [idx for idx, _free in gpus])
+                        if requested_ctx <= 0
+                        else None
+                    )
+                    if _apu_ctx_cap and (effective_ctx <= 0 or effective_ctx > _apu_ctx_cap):
+                        logger.info(
+                            f"Auto: Windows HIP on a unified-memory APU caps the context at "
+                            f"{_apu_ctx_cap} (native {effective_ctx or 'unknown'}): longer contexts "
+                            f"pass the memory Windows keeps resident for HIP. Set the context length "
+                            f"to go higher, or {_WINDOWS_HIP_APU_AUTO_CTX_ENV}=off."
+                        )
+                        _oom_ctx_cap = (
+                            min(_oom_ctx_cap, _apu_ctx_cap) if _oom_ctx_cap else _apu_ctx_cap
+                        )
                     if _oom_ctx_cap:
                         effective_ctx = (
                             min(effective_ctx, _oom_ctx_cap) if effective_ctx > 0 else _oom_ctx_cap
@@ -43778,10 +44165,34 @@ class LlamaCppBackend:
                     # qwen4exp is shared with Qwen3.8-Flash-Next; the 2048 figures are Qwen4's.
                     if _res_arch == "qwen4exp" and not self._is_qwen4_model(model_path):
                         _res_arch = None
-                    _, _res_label, _res_env = _RESIDENT_MOE_UBATCH.get(
-                        _res_arch or "", (None, "MoE", None)
+                    _res_n_experts = getattr(self, "_n_experts", None)
+                    # Switch unset: on by default only for Gemma-4 MoE on an all-shared integrated CUDA SoC under
+                    # Windows (the measured RTX Spark cell); =1 extends, =0 turns it off.
+                    _res_ext_default = bool(
+                        not is_vulkan_backend
+                        and _resident_moe_ubatch_spark_win_default(
+                            _res_arch,
+                            _res_n_experts,
+                            integrated_all_shared = _is_gemma4_resident_moe(_res_arch, _res_n_experts)
+                            and self._integrated_cuda_selection_is_all_shared(gpu_indices),
+                        )
                     )
+                    _, _res_label, _res_env = _resident_moe_ubatch_entry(
+                        _res_arch, n_experts = _res_n_experts, ext_default = _res_ext_default
+                    ) or (None, "MoE", None)
                     _res_ub_switch = _moe_switch(_res_env) if _res_env else "off"
+                    _res_ext_on = _resident_moe_ubatch_ext_enabled() or _res_ext_default
+                    _res_integrated_cuda = bool(
+                        _res_ext_on
+                        and _res_ub_switch != "off"
+                        and not is_vulkan_backend
+                        and self._integrated_cuda_selection_is_all_shared(gpu_indices)
+                    )
+                    _res_ext_arch = bool(
+                        _res_ext_on
+                        and _res_arch not in _RESIDENT_MOE_UBATCH
+                        and _res_ub_switch != "on"
+                    )
                     _res_vk_uma_mode = _resident_ubatch_vk_uma_mode()
                     _res_vk_uma = _res_vk_uma_mode == "on"
                     _res_apu_cache: list = []
@@ -43824,15 +44235,21 @@ class LlamaCppBackend:
                                 gpu_indices, _detected_gpus, _shared_gpu_ids
                             )
                             or _res_apu()
+                            or _res_integrated_cuda
                         )
                     )
                     _res_by_opt_in = bool(
                         _res_resident
-                        and (_res_vk_uma or _res_apu())
                         and (
-                            (is_vulkan_backend and _res_ub_switch != "on")
-                            or not self._discrete_gpu_for_expert_spill(
-                                gpu_indices, _detected_gpus, _shared_gpu_ids
+                            _res_ext_arch
+                            or (
+                                (_res_vk_uma or _res_apu() or _res_integrated_cuda)
+                                and (
+                                    (is_vulkan_backend and _res_ub_switch != "on")
+                                    or not self._discrete_gpu_for_expert_spill(
+                                        gpu_indices, _detected_gpus, _shared_gpu_ids
+                                    )
+                                )
                             )
                         )
                     )
@@ -43842,6 +44259,8 @@ class LlamaCppBackend:
                         architecture = _res_arch,
                         experts_resident = _res_resident,
                         user_named_batch = _user_named_batch,
+                        n_experts = _res_n_experts,
+                        ext_default = _res_ext_default,
                     )
                     if _res_n_ubatch != n_ubatch and _res_ub_switch != "off":
                         _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
@@ -44181,7 +44600,16 @@ class LlamaCppBackend:
                                 _effective_ubatch,
                                 _res_cost_mib,
                             )
-                            if _res_by_opt_in:
+                            if _res_by_opt_in and (_res_ext_arch or _res_integrated_cuda):
+                                logger.info(
+                                    "%s on GPU: the raise is admitted %s.",
+                                    _res_label,
+                                    f"by default on this integrated GPU ({_RESIDENT_MOE_UBATCH_EXT_ENV}=0 "
+                                    "turns it off)"
+                                    if _res_ext_default
+                                    else f"by {_RESIDENT_MOE_UBATCH_EXT_ENV}=1",
+                                )
+                            elif _res_by_opt_in:
                                 logger.info(
                                     "%s on GPU: the raise is admitted %s (%s).",
                                     _res_label,
@@ -49789,6 +50217,8 @@ class LlamaCppBackend:
                                 and "ud-iq3_xxs" in os.path.basename(model_path or "").lower(),
                                 gpu_backend = self._mtp_draft_gpu_backend(binary),
                                 single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
+                                qwen4_q4 = self._is_qwen4_model(model_path)
+                                and "ud-q4_k_xl" in os.path.basename(model_path or "").lower(),
                             )
                             if not label
                             and not _spawn_attempt
@@ -49803,11 +50233,14 @@ class LlamaCppBackend:
                             _prompt_group_pair = _prompt_group_now
                             run_cmd = [*run_cmd, *_prompt_group_now]
                             logger.info(
-                                "Qwen4 IQ3 prompt: --batch-size %s, two %s-row passes per batch "
-                                "(set %s=0 to keep the default batch).",
+                                "MoE cache prompt: --batch-size %s, two %s-row passes per batch "
+                                "for layer-major grouping (set %s=0 to keep the default batch).",
                                 _QWEN4_PROMPT_GROUP_BATCH,
                                 _QWEN4_PROMPT_GROUP_UBATCH,
-                                _QWEN4_PROMPT_GROUPS_ENV,
+                                _QWEN4_PROMPT_GROUPS_ENV
+                                if "ud-iq3_xxs" in os.path.basename(model_path or "").lower()
+                                and _moe_switch(_MOE_PROMPT_GROUP_BATCH_ENV) != "on"
+                                else _MOE_PROMPT_GROUP_BATCH_ENV,
                             )
                         if _kv_resident_pair:
                             run_cmd = _without_subsequence(run_cmd, _kv_resident_pair)
@@ -50126,6 +50559,23 @@ class LlamaCppBackend:
                                 "(%s=1; %s=off keeps the mask).",
                                 _INKLING2_CAUSAL_SEQS_ENV,
                                 _INKLING_CAUSAL_SEQS_SWITCH_ENV,
+                            )
+                        _dsv41_env = _dsv41_bos_sink_guard_env(
+                            _attempt_env,
+                            binary,
+                            getattr(self, "_architecture", None),
+                            (
+                                getattr(self, "_gguf_general_name", None),
+                                *(getattr(self, "_gguf_general_names", None) or ()),
+                            ),
+                        )
+                        if _dsv41_env is not None:
+                            _attempt_env = _dsv41_env
+                            logger.info(
+                                "DeepSeek-V4.1-Flash-1214: BOS-sink experts routed at position 0 only "
+                                "(%s=1; %s=0 keeps the stock routing).",
+                                _DSV41_BOS_SINK_GUARD_ENV,
+                                _DSV41_BOS_SINK_GUARD_SWITCH_ENV,
                             )
                         _hip_env = (
                             None
@@ -57887,6 +58337,7 @@ class LlamaCppBackend:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         thread_id: Optional[str] = None,
         tools_withheld: bool = False,
         thinking_budget_tokens: Optional[int] = None,
@@ -57982,9 +58433,11 @@ class LlamaCppBackend:
                     _backend_supports_tools(self),
                     tools_withheld = tools_withheld,
                 )
+                _recap = {}
                 _sticky, _sticky_is_checkpoint, _sticky_manual = _sticky_compaction_details(
                     thread_id,
                     _before_fit,
+                    recap = _recap,
                     context_policy = context_policy,
                     can_reset = _can_reset,
                     compaction_headroom_ratio = compaction_headroom_ratio,
@@ -58010,11 +58463,14 @@ class LlamaCppBackend:
                     sticky_dropped = _sticky,
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
+                    **_recap,
                     force_reset = compact_context,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 if truncation:
                     # Inline: no tools array here, and strict templates reject a lone tool role.
@@ -58140,6 +58596,7 @@ class LlamaCppBackend:
                 context_overflow = context_overflow_,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
+                compaction_percent = compaction_percent,
                 # Retry can evict more turns, so pass the same thread_id to archive them.
                 thread_id = thread_id,
                 # The retry refits, so it needs the same tools_withheld as the first attempt.
@@ -58579,6 +59036,7 @@ class LlamaCppBackend:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         tool_choice: Any = None,
         # Append new params only: no bare *, so inserting rebinds positional args. MAY BLOCK for KV room; called at each round top so admission sees actual occupancy.
         on_conversation_grew: Optional[Callable[[list], None]] = None,
@@ -59373,6 +59831,7 @@ class LlamaCppBackend:
                     )
                     # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
+                    _recap = {}
                     _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
                         (0, True, False)
                         if _sticky_boundary_applied
@@ -59381,6 +59840,7 @@ class LlamaCppBackend:
                             _request_branch,
                             context_policy = context_policy,
                             can_reset = _iteration_can_reset,
+                            recap = _recap,
                             compaction_headroom_ratio = compaction_headroom_ratio,
                         )
                     )
@@ -59405,8 +59865,11 @@ class LlamaCppBackend:
                         sticky_dropped = _iteration_sticky,
                         sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
                         sticky_manual = _iteration_sticky_manual,
+                        **_recap,
                         force_reset = _iteration_force_reset,
-                        **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                        **_compaction_fit_kwargs(
+                            context_policy, compaction_headroom_ratio, compaction_percent
+                        ),
                     )
                     # Accounted for in this request now, whatever the fit decided.
                     _sticky_boundary_applied = True
@@ -59688,7 +60151,9 @@ class LlamaCppBackend:
                             tools_withheld = _memory_tool_withheld(thread_id, tools),
                         ),
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
-                        **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                        **_compaction_fit_kwargs(
+                            context_policy, compaction_headroom_ratio, compaction_percent
+                        ),
                     )
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
                     # Record here: the reopened stream raises before forwarding sees the refusal.
@@ -62335,6 +62800,7 @@ class LlamaCppBackend:
                 _final_can_reset = _can_reset_epoch(
                     thread_id, _backend_supports_tools(self), tools_withheld = True
                 )
+                _recap = {}
                 _final_sticky, _final_sticky_is_checkpoint, _ = (
                     (0, True, False)
                     if _sticky_boundary_applied
@@ -62343,6 +62809,7 @@ class LlamaCppBackend:
                         _request_branch,
                         context_policy = context_policy,
                         can_reset = _final_can_reset,
+                        recap = _recap,
                         compaction_headroom_ratio = compaction_headroom_ratio,
                     )
                 )
@@ -62368,8 +62835,11 @@ class LlamaCppBackend:
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _final_sticky,
+                    **_recap,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 _sticky_boundary_applied = True
                 if truncation:
@@ -62544,7 +63014,9 @@ class LlamaCppBackend:
                         # The final pass again, so again tool_choice is "none".
                         tools_withheld = True,
                     ),
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 if truncation:
                     # Archive only; see the iteration respawn refit above.
@@ -63736,6 +64208,7 @@ _binary_scan.register(
     _MOE_CACHE_PROMPT_REUSE_RE,
     _DFLASH2_TAP_FIX_RE,
     _KV_HOST_FALLBACK_RE,
+    _DSV41_BOS_SINK_GUARD_RE,
     *_LM_RESERVE_AUTO_RES,
     *(
         re.compile(re.escape(name.encode()) + b"\0")
