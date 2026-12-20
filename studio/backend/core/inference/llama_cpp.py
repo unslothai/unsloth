@@ -8328,6 +8328,14 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
+# The keep-alive's sleep block also sits on one SM while a prompt runs, and MMQ / FlashAttention grids sized to the SM
+# count then wait on that SM. A llama.cpp build with GGML_CUDA_KEEPALIVE_PROMPT_PAUSE (folded into #610) pauses the
+# keep-alive for graphs of 128+ tokens and keeps it for decode: +16-29% pp8k on a Windows RTX 5090, decode within ~1%.
+# Set only with our keep-alive and only when the CUDA library reads the variable, so older prebuilts see no change.
+# A user GGML_CUDA_KEEPALIVE_PROMPT_PAUSE wins; UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE=0 turns ours off.
+_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE"
+_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "GGML_CUDA_KEEPALIVE_PROMPT_PAUSE"
+_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT = True
 # Windowless llama-server may be power-throttled (EcoQoS) until ggml opts its own CPU threads out on a long prompt.
 # On by default: short-prompt decode gained ~10% on a Windows RTX 5090 (PR #24568); UNSLOTH_WIN_NO_POWER_THROTTLE=0 turns it off.
 _WIN_NO_POWER_THROTTLE_ENV = "UNSLOTH_WIN_NO_POWER_THROTTLE"
@@ -8354,6 +8362,24 @@ def _win_cuda_keepalive_value(
     if _GGML_CUDA_KEEPALIVE_ENV in env:
         return None
     if not _env_switch(env, _WIN_CUDA_KEEPALIVE_ENV, _WIN_CUDA_KEEPALIVE_DEFAULT):
+        return None
+    return "1"
+
+
+def _win_cuda_keepalive_prompt_pause_value(
+    env: Mapping[str, str], *, lib_dir: Optional[Path]
+) -> Optional[str]:
+    """GGML_CUDA_KEEPALIVE_PROMPT_PAUSE value to give a llama-server that gets our keep-alive, or None to leave its env
+    as it is. Only a CUDA library that reads the variable gets it (see _lib_reads_env)."""
+    if _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV in env:
+        return None
+    if not _env_switch(
+        env, _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT
+    ):
+        return None
+    if not _lib_reads_env(
+        lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV
+    ):
         return None
     return "1"
 
@@ -48431,6 +48457,17 @@ class LlamaCppBackend:
                             _win_keepalive,
                             _WIN_CUDA_KEEPALIVE_ENV,
                         )
+                        # Only with our keep-alive: prompt graphs pause it (see _win_cuda_keepalive_prompt_pause_value).
+                        _win_ka_pause = _win_cuda_keepalive_prompt_pause_value(
+                            env, lib_dir = _llama_lib_dir(binary) if binary else None
+                        )
+                        if _win_ka_pause is not None:
+                            env[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] = _win_ka_pause
+                            logger.info(
+                                "GGML_CUDA_KEEPALIVE_PROMPT_PAUSE=%s for this Windows CUDA launch (%s=0 disables)",
+                                _win_ka_pause,
+                                _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
+                            )
 
                 # Managed allocations trade ROCm APU carve-out capacity for host RAM; Vulkan indices
                 # are not ROCm ids, so track ownership to keep inherited values on retries.
