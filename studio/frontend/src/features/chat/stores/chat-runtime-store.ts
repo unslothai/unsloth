@@ -138,7 +138,10 @@ import {
   migrateLegacyQwenDefaults,
   type QwenDefaultsMigration,
 } from "../utils/qwen-defaults-migration";
-import { DEFAULT_AUTO_COMPACT_ENABLED } from "../utils/auto-compaction";
+import {
+  DEFAULT_AUTO_COMPACT_ENABLED,
+  normalizeAutoCompactPercent,
+} from "../utils/auto-compaction";
 import { DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED } from "../utils/keep-running-when-tab-closed";
 import { preserveThinkingDefaultFromLoad } from "../lib/resolve-preserve-thinking-default";
 import {
@@ -1964,6 +1967,22 @@ function forgetReplayedThreadSettings(
   }
 }
 
+/** A merge of one field, outside the snapshot writes, so the chat's value never becomes the default. */
+async function saveChatAutoCompactPercent(
+  threadId: string,
+  percent: number | null,
+): Promise<void> {
+  try {
+    await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settingsPatch: { autoCompactPercent: percent } }),
+    });
+  } catch {
+    // The chat keeps the value for this visit; the next change retries.
+  }
+}
+
 function sendThreadScopedSettingsBeacon(
   threadId: string,
   snapshot: ThreadScopedSettings | null,
@@ -3242,6 +3261,12 @@ type ChatRuntimeStore = {
   nudgeToolCalls: boolean;
   deduplicateToolCalls: boolean;
   autoCompactEnabled: boolean;
+  /** Default "Auto-compact at" for chats without their own; 0 is Auto. */
+  autoCompactPercent: number;
+  /** The open chat's own "Auto-compact at", stored on its thread; null follows the default. */
+  chatAutoCompactPercent: number | null;
+  /** Whose value chatAutoCompactPercent holds; null is a draft not yet saved as a thread. */
+  chatAutoCompactThreadId: string | null;
   keepRunningWhenTabClosed: boolean;
   maxToolCallsPerMessage: number;
   toolCallTimeout: number;
@@ -3551,6 +3576,8 @@ type ChatRuntimeStore = {
   setNudgeToolCalls: (enabled: boolean) => void;
   setDeduplicateToolCalls: (enabled: boolean) => void;
   setAutoCompactEnabled: (enabled: boolean) => void;
+  setAutoCompactPercent: (percent: number) => void;
+  setChatAutoCompactPercent: (percent: number | null) => void;
   setKeepRunningWhenTabClosed: (enabled: boolean) => void;
   setMaxToolCallsPerMessage: (value: number) => void;
   setToolCallTimeout: (value: number) => void;
@@ -3600,6 +3627,7 @@ type ScalarSettingKey =
   | "nudgeToolCalls"
   | "deduplicateToolCalls"
   | "autoCompactEnabled"
+  | "autoCompactPercent"
   | "keepRunningWhenTabClosed"
   | "maxToolCallsPerMessage"
   | "toolCallTimeout"
@@ -3652,6 +3680,7 @@ const SCALAR_SETTING_KEYS = [
   "nudgeToolCalls",
   "deduplicateToolCalls",
   "autoCompactEnabled",
+  "autoCompactPercent",
   "keepRunningWhenTabClosed",
   "maxToolCallsPerMessage",
   "toolCallTimeout",
@@ -5392,6 +5421,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   nudgeToolCalls: true,
   deduplicateToolCalls: true,
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
+  autoCompactPercent: 0,
+  chatAutoCompactPercent: null,
+  chatAutoCompactThreadId: null,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
   maxToolCallsPerMessage: DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
   toolCallTimeout: 10,
@@ -6280,6 +6312,26 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   applyThreadScopedSettings: (threadId, settings, options) => {
     const savedFullAccess = (settings as { fullAccess?: unknown } | null | undefined)?.fullAccess;
+    {
+      const saved =
+        normalizeAutoCompactPercent(settings?.autoCompactPercent) ?? null;
+      const current = get();
+      // A draft's pick is held for the thread it becomes, as heldFields does for the snapshot.
+      const held =
+        threadId !== null &&
+        saved === null &&
+        current.chatAutoCompactThreadId === null &&
+        threadId === current.activeThreadId
+          ? current.chatAutoCompactPercent
+          : null;
+      set({
+        chatAutoCompactPercent: saved ?? held,
+        chatAutoCompactThreadId: threadId,
+      });
+      if (threadId !== null && held !== null) {
+        void saveChatAutoCompactPercent(threadId, held);
+      }
+    }
     set((state) => {
       settings = normalizeSavedThreadScopedSettings(settings);
       if (threadId !== null) retireFailedThreadFields(threadId);
@@ -7602,6 +7654,27 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
+  setAutoCompactPercent: (autoCompactPercent) =>
+    set((state) => {
+      setScalarSettingVersion(
+        "autoCompactPercent",
+        autoCompactPercent,
+        state.autoCompactPercent,
+      );
+      return {
+        autoCompactPercent,
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      };
+    }),
+  setChatAutoCompactPercent: (percent) => {
+    const threadId = get().activeThreadId;
+    set((state) => ({
+      chatAutoCompactPercent: percent,
+      chatAutoCompactThreadId: threadId,
+      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+    }));
+    if (threadId) void saveChatAutoCompactPercent(threadId, percent);
+  },
   setKeepRunningWhenTabClosed: (keepRunningWhenTabClosed) =>
     set((state) => {
       setScalarSettingVersion(

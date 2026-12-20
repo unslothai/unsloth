@@ -141,7 +141,7 @@ test("the context meter marks where a cloud chat compacts", () => {
   assert.equal(enText("chatExtras.contextUsage.autoCompactsAt"), "Auto-compacts at");
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /total=\{isExternalModel \? cloudContextWindow : loadedContextLength\}/);
-  assert.match(page, /compactAt=\{cloudCompactAt\}/);
+  assert.match(page, /compactAt=\{isExternalModel \? cloudCompactAt : localCompactAt\}/);
   assert.match(page, /const cloudCompactionThreshold =\s*isExternalModel && autoCompactEnabled/);
   assert.match(page, /activeExternalProviderType === "openai_codex" \? null : cloudCompactionThreshold/);
 });

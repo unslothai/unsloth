@@ -912,6 +912,16 @@ export const hi = {
     availableBeforeCompaction: "संक्षेपण से पहले उपलब्ध",
     deferredMcp: "स्थगित MCP टूल",
     connectors: "MCP कनेक्शन",
+    autoCompact: {
+      title: "अपने आप कॉम्पैक्ट करने की सीमा",
+      auto: "ऑटो",
+      inherited: "डिफ़ॉल्ट · {value}",
+      help: "कम मान पुराने संदेशों को जल्दी कॉम्पैक्ट करता है।",
+      trigger: "प्रॉम्प्ट {tokens} टोकन तक पहुँचने पर कॉम्पैक्ट होता है।",
+      nextMessage: "यह चैट सीमा पार कर चुकी है और अगले संदेश पर कॉम्पैक्ट होगी।",
+      thisChat: "केवल इस चैट पर लागू होता है।",
+      useForNewChats: "नई चैट के लिए उपयोग करें",
+    },
     memoryTitle: "इस चैट की मेमोरी",
     memoryLabel: "मेमोरी का उपयोग करें",
     memoryThreadDisabled: "मेमोरी बंद है।",
@@ -3921,6 +3931,9 @@ export const hi = {
         "चैट का कॉन्टेक्स्ट भरने पर पुराने टर्न खोजे जा सकने वाले आर्काइव में चले जाते हैं।",
       autoCompactKeywords:
         "कॉम्पैक्शन कॉम्पैक्ट कॉन्टेक्स्ट विंडो ट्रंकेट स्लाइडिंग चेकपॉइंट हेडरूम आर्काइव पुनर्प्राप्ति खोज compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "अपने आप कॉम्पैक्ट करने की सीमा",
+      autoCompactAtDescription:
+        "चैट कॉम्पैक्ट होने से पहले संदर्भ कितना भर जाए, उन चैट के लिए जिनकी अपनी सेटिंग नहीं है। ऑटो विंडो का 75% है।",
       keepRunningWhenTabClosed: "टैब बंद होने के बाद भी चलते रहें",
       keepRunningWhenTabClosedDescription:
         "टैब बंद होने के बाद भी जवाब, वेब खोज और Deep Research सर्वर पर चलते रहते हैं। इसके बजाय उन्हें रोकने के लिए बंद करें।",
@@ -8993,6 +9006,10 @@ export const hi = {
       completion: "कम्प्लीशन",
       compactions: "कॉम्पैक्शन",
       autoCompactsAt: "अपने आप कॉम्पैक्ट होता है",
+      composerTitle: "संदर्भ विंडो",
+      composerUsed: "{percent}% उपयोग ({left}% शेष)",
+      composerTokens: "{used} / {total} टोकन उपयोग",
+      composerCompactsAt: "{tokens} पर अपने आप कॉम्पैक्ट होता है",
       cacheHits: "कैश हिट",
       cacheWrites: "कैश राइट",
       estimatedNote: "चैट के टेक्स्ट से अनुमानित, अटैचमेंट के बिना। लोड किया गया मॉडल इसे सटीक गिनती से बदल देता है।",

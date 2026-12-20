@@ -914,6 +914,16 @@ export const es = {
     availableBeforeCompaction: "Disponible antes de la compactación",
     deferredMcp: "Herramientas MCP aplazadas",
     connectors: "Conexiones MCP",
+    autoCompact: {
+      title: "Compactación automática a los",
+      auto: "Automático",
+      inherited: "Predeterminado · {value}",
+      help: "Un valor más bajo compacta antes los mensajes antiguos.",
+      trigger: "Compacta cuando el prompt alcanza {tokens} tokens.",
+      nextMessage: "Este chat ya lo ha superado y se compactará con el siguiente mensaje.",
+      thisChat: "Solo se aplica a este chat.",
+      useForNewChats: "Usar en chats nuevos",
+    },
     memoryTitle: "Memoria en este chat",
     memoryLabel: "Usar memoria",
     memoryThreadDisabled: "La memoria está desactivada.",
@@ -3948,6 +3958,9 @@ export const es = {
         "Los turnos antiguos pasan a un archivo consultable al llenarse el contexto de un chat.",
       autoCompactKeywords:
         "compactación compactar automáticamente contexto ventana truncar deslizante checkpoint margen archivo recuperación búsqueda compaction rolling headroom archive retrieval rag",
+      autoCompactAt: "Compactación automática a los",
+      autoCompactAtDescription:
+        "Cuánto se llena el contexto antes de compactar un chat, para chats sin ajuste propio. Automático es el 75% de la ventana.",
       keepRunningWhenTabClosed: "Seguir ejecutándose al cerrar la pestaña",
       keepRunningWhenTabClosedDescription:
         "Las respuestas, la búsqueda web y Deep Research siguen en el servidor después de cerrar la pestaña. Desactívalo para detenerlas.",
@@ -9065,6 +9078,10 @@ export const es = {
       completion: "Respuesta",
       compactions: "Compactaciones",
       autoCompactsAt: "Compactación automática a los",
+      composerTitle: "Ventana de contexto",
+      composerUsed: "{percent}% usado ({left}% libre)",
+      composerTokens: "{used} / {total} tokens usados",
+      composerCompactsAt: "Compactación automática a los {tokens}",
       cacheHits: "Aciertos de caché",
       cacheWrites: "Escrituras en caché",
       estimatedNote: "Estimado a partir del texto del chat, sin adjuntos. Un modelo cargado lo sustituye por un recuento exacto.",

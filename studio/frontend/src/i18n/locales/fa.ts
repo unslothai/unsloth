@@ -1005,6 +1005,16 @@ export const fa = {
     availableBeforeCompaction: "فضای آزاد پیش از فشرده‌سازی",
     deferredMcp: "ابزارهای به‌تعویق‌افتادهٔ MCP",
     connectors: "اتصال‌های MCP",
+    autoCompact: {
+      title: "فشرده‌سازی خودکار در",
+      auto: "خودکار",
+      inherited: "پیش‌فرض · {value}",
+      help: "مقدار کمتر پیام‌های قدیمی‌تر را زودتر فشرده می‌کند.",
+      trigger: "وقتی پرامپت به {tokens} توکن برسد فشرده می‌شود.",
+      nextMessage: "این گفت‌وگو از این حد گذشته و با پیام بعدی فشرده می‌شود.",
+      thisChat: "فقط برای این گفت‌وگو اعمال می‌شود.",
+      useForNewChats: "استفاده برای گفت‌وگوهای جدید",
+    },
     memoryTitle: "حافظه در این گفت‌وگو",
     memoryLabel: "استفاده از حافظه",
     memoryThreadDisabled: "حافظه خاموش است.",
@@ -4144,6 +4154,9 @@ export const fa = {
         "وقتی زمینهٔ یک گفتگو پر می‌شود، نوبت‌های قدیمی‌تر به بایگانی قابل جستجو منتقل می‌شوند.",
       autoCompactKeywords:
         "فشرده‌سازی خودکار پنجرهٔ زمینه کوتاه کردن چرخشی چک‌پوینت فضای خالی بایگانی بازیابی یادآوری جستجو compaction rag",
+      autoCompactAt: "فشرده‌سازی خودکار در",
+      autoCompactAtDescription:
+        "میزان پر شدن زمینه پیش از فشرده‌سازی گفت‌وگو، برای گفت‌وگوهایی که تنظیم خودشان را ندارند. حالت خودکار 75% پنجره است.",
       keepRunningWhenTabClosed: "ادامهٔ اجرا پس از بستن زبانه",
       keepRunningWhenTabClosedDescription:
         "پاسخ‌ها، جستجوی وب و پژوهش عمیق پس از بستن زبانه روی سرور ادامه می‌یابند. برای متوقف کردن آن‌ها، این گزینه را خاموش کنید.",
@@ -9358,6 +9371,10 @@ export const fa = {
       completion: "تکمیل",
       compactions: "فشرده‌سازی‌ها",
       autoCompactsAt: "فشرده‌سازی خودکار در",
+      composerTitle: "پنجره زمینه",
+      composerUsed: "{percent}% استفاده‌شده ({left}% باقی‌مانده)",
+      composerTokens: "{used} / {total} توکن استفاده‌شده",
+      composerCompactsAt: "فشرده‌سازی خودکار در {tokens}",
       cacheHits: "برخورد با کش",
       cacheWrites: "نوشتن در کش",
       estimatedNote: "برآوردشده از متن گفتگو، بدون پیوست‌ها. مدل بارگذاری‌شده آن را با شمارش دقیق جایگزین می‌کند.",

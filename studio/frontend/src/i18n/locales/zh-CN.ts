@@ -911,6 +911,16 @@ export const zhCN = {
     availableBeforeCompaction: "压缩前的可用空间",
     deferredMcp: "延后加载的 MCP 工具",
     connectors: "MCP 连接",
+    autoCompact: {
+      title: "自动压缩阈值",
+      auto: "自动",
+      inherited: "默认 · {value}",
+      help: "数值越低，越早压缩较旧的消息。",
+      trigger: "提示达到 {tokens} 个 token 时压缩。",
+      nextMessage: "此聊天已超过阈值，将在下一条消息时压缩。",
+      thisChat: "仅适用于此聊天。",
+      useForNewChats: "用于新聊天",
+    },
     memoryTitle: "此聊天的记忆",
     memoryLabel: "使用记忆",
     memoryThreadDisabled: "记忆已关闭。",
@@ -3854,6 +3864,9 @@ export const zhCN = {
         "聊天填满上下文时，较早的轮次会转入可检索的归档。",
       autoCompactKeywords:
         "压缩 自动压缩 上下文 窗口 截断 滑动 检查点 余量 归档 检索 搜索 compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "自动压缩阈值",
+      autoCompactAtDescription:
+        "没有单独设置的聊天在压缩前上下文可填满的程度。自动为窗口的 75%。",
       keepRunningWhenTabClosed: "关闭标签页后继续运行",
       keepRunningWhenTabClosedDescription:
         "关闭标签页后，回复、网页搜索和 Deep Research 会继续在服务器上运行。关闭此项则改为停止它们。",
@@ -8824,6 +8837,10 @@ export const zhCN = {
       completion: "补全",
       compactions: "压缩次数",
       autoCompactsAt: "自动压缩阈值",
+      composerTitle: "上下文窗口",
+      composerUsed: "已用 {percent}%（剩余 {left}%）",
+      composerTokens: "已用 {used} / {total} 个 token",
+      composerCompactsAt: "在 {tokens} 时自动压缩",
       cacheHits: "缓存命中",
       cacheWrites: "缓存写入",
       estimatedNote: "根据聊天文本估算，不含附件。加载模型后会替换为精确计数。",

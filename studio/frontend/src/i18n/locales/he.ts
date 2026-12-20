@@ -949,6 +949,16 @@ export const he = {
     availableBeforeCompaction: "פנוי לפני דחיסה",
     deferredMcp: "כלי MCP שנדחו",
     connectors: "חיבורי MCP",
+    autoCompact: {
+      title: "דחיסה אוטומטית ב-",
+      auto: "אוטומטי",
+      inherited: "ברירת מחדל · {value}",
+      help: "ערך נמוך יותר דוחס הודעות ישנות מוקדם יותר.",
+      trigger: "נדחס כשההנחיה מגיעה ל-{tokens} טוקנים.",
+      nextMessage: "הצ'אט הזה כבר עבר את הסף וידחס בהודעה הבאה.",
+      thisChat: "חל על הצ'אט הזה בלבד.",
+      useForNewChats: "השתמש בצ'אטים חדשים",
+    },
     memoryTitle: "זיכרון בשיחה זו",
     memoryLabel: "שימוש בזיכרון",
     memoryThreadDisabled: "הזיכרון כבוי.",
@@ -3985,6 +3995,9 @@ export const he = {
         "סבבים ישנים יותר עוברים לארכיון הניתן לחיפוש כאשר צ'אט ממלא את ההקשר שלו.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search כיווץ קיצוץ הקשר חלון ארכיון אחזור חיפוש",
+      autoCompactAt: "דחיסה אוטומטית ב-",
+      autoCompactAtDescription:
+        "כמה מלא ההקשר לפני שצ'אט נדחס, עבור צ'אטים ללא הגדרה משלהם. אוטומטי הוא 75% מהחלון.",
       keepRunningWhenTabClosed: "להמשיך לרוץ אחרי סגירת הכרטיסייה",
       keepRunningWhenTabClosedDescription:
         "תשובות, חיפוש באינטרנט ו-Deep Research ממשיכים לרוץ בשרת אחרי שהכרטיסייה נסגרת. כבו כדי לעצור אותם במקום זאת.",
@@ -9060,6 +9073,10 @@ export const he = {
       completion: "השלמה",
       compactions: "דחיסות",
       autoCompactsAt: "דחיסה אוטומטית ב-",
+      composerTitle: "חלון הקשר",
+      composerUsed: "{percent}% בשימוש ({left}% נותרו)",
+      composerTokens: "{used} / {total} טוקנים בשימוש",
+      composerCompactsAt: "דחיסה אוטומטית ב-{tokens}",
       cacheHits: "פגיעות במטמון",
       cacheWrites: "כתיבות למטמון",
       estimatedNote: "הערכה לפי טקסט הצ'אט, ללא קבצים מצורפים. מודל טעון מחליף אותה בספירה מדויקת.",

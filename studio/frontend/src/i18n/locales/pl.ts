@@ -1017,6 +1017,16 @@ export const pl = {
     availableBeforeCompaction: "Wolne przed kompresją",
     deferredMcp: "Odroczone narzędzia MCP",
     connectors: "Połączenia MCP",
+    autoCompact: {
+      title: "Automatyczna kompresja przy",
+      auto: "Automatycznie",
+      inherited: "Domyślnie · {value}",
+      help: "Niższa wartość wcześniej kompaktuje starsze wiadomości.",
+      trigger: "Kompaktuje, gdy prompt osiągnie {tokens} tokenów.",
+      nextMessage: "Ten czat już przekroczył próg i zostanie skompaktowany przy następnej wiadomości.",
+      thisChat: "Dotyczy tylko tego czatu.",
+      useForNewChats: "Używaj dla nowych czatów",
+    },
     memoryTitle: "Pamięć w tym czacie",
     memoryLabel: "Używaj pamięci",
     memoryThreadDisabled: "Pamięć jest wyłączona.",
@@ -4197,6 +4207,9 @@ export const pl = {
         "Starsze tury trafiają do przeszukiwalnego archiwum, gdy czat zapełni swój kontekst.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search kompaktowanie kontekst okno przycinanie archiwum wyszukiwanie",
+      autoCompactAt: "Automatyczna kompresja przy",
+      autoCompactAtDescription:
+        "Jak bardzo kontekst się zapełni, zanim czat zostanie skompaktowany, dla czatów bez własnego ustawienia. Automatycznie to 75% okna.",
       keepRunningWhenTabClosed: "Kontynuuj po zamknięciu karty",
       keepRunningWhenTabClosedDescription:
         "Odpowiedzi, wyszukiwanie w sieci i Dogłębne badanie są kontynuowane na serwerze po zamknięciu karty. Wyłącz, aby je zamiast tego zatrzymywać.",
@@ -9448,6 +9461,10 @@ export const pl = {
       completion: "Odpowiedź",
       compactions: "Kompresje",
       autoCompactsAt: "Automatyczna kompresja przy",
+      composerTitle: "Okno kontekstu",
+      composerUsed: "Użyto {percent}% (zostało {left}%)",
+      composerTokens: "Użyto {used} / {total} tokenów",
+      composerCompactsAt: "Automatyczna kompresja przy {tokens}",
       cacheHits: "Trafienia w pamięci podręcznej",
       cacheWrites: "Zapisy do pamięci podręcznej",
       estimatedNote: "Oszacowane na podstawie tekstu czatu, bez załączników. Wczytany model zastępuje to dokładną liczbą.",

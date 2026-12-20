@@ -912,6 +912,16 @@ export const ja = {
     availableBeforeCompaction: "圧縮前の空き",
     deferredMcp: "後から読み込む MCP ツール",
     connectors: "MCP 接続",
+    autoCompact: {
+      title: "自動圧縮のしきい値",
+      auto: "自動",
+      inherited: "デフォルト · {value}",
+      help: "低いほど古いメッセージを早く圧縮します。",
+      trigger: "プロンプトが {tokens} トークンに達すると圧縮します。",
+      nextMessage: "このチャットはすでに超えているため、次のメッセージで圧縮されます。",
+      thisChat: "このチャットにのみ適用されます。",
+      useForNewChats: "新しいチャットにも使用",
+    },
     memoryTitle: "このチャットのメモリ",
     memoryLabel: "メモリを使用",
     memoryThreadDisabled: "メモリはオフです。",
@@ -3883,6 +3893,9 @@ export const ja = {
         "チャットの文脈が満杯になると、古いターンは検索可能なアーカイブに移ります。",
       autoCompactKeywords:
         "圧縮 自動圧縮 コンテキスト ウィンドウ 切り詰め スライディング チェックポイント 余裕 アーカイブ 検索 取得 compaction rolling headroom archive retrieval rag",
+      autoCompactAt: "自動圧縮のしきい値",
+      autoCompactAtDescription:
+        "独自の設定がないチャットで、圧縮前にコンテキストをどこまで使うか。自動はウィンドウの75%です。",
       keepRunningWhenTabClosed: "タブを閉じた後も実行を続ける",
       keepRunningWhenTabClosedDescription:
         "タブを閉じた後も、応答、ウェブ検索、Deep Research はサーバーで続行されます。オフにすると代わりに停止します。",
@@ -8888,6 +8901,10 @@ export const ja = {
       completion: "生成",
       compactions: "圧縮回数",
       autoCompactsAt: "自動圧縮のしきい値",
+      composerTitle: "コンテキストウィンドウ",
+      composerUsed: "{percent}% 使用中（残り {left}%）",
+      composerTokens: "{used} / {total} トークン使用",
+      composerCompactsAt: "{tokens} で自動圧縮",
       cacheHits: "キャッシュヒット",
       cacheWrites: "キャッシュ書き込み",
       estimatedNote: "添付ファイルを除くチャットのテキストから推定しています。モデルを読み込むと正確な数に置き換わります。",

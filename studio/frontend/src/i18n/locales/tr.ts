@@ -1003,6 +1003,16 @@ export const tr = {
     availableBeforeCompaction: "Sıkıştırma öncesi boş alan",
     deferredMcp: "Ertelenen MCP araçları",
     connectors: "MCP bağlantıları",
+    autoCompact: {
+      title: "Otomatik sıkıştırma eşiği",
+      auto: "Otomatik",
+      inherited: "Varsayılan · {value}",
+      help: "Daha düşük değer eski mesajları daha erken sıkıştırır.",
+      trigger: "İstem {tokens} tokene ulaştığında sıkıştırır.",
+      nextMessage: "Bu sohbet eşiği geçti ve bir sonraki mesajda sıkıştırılacak.",
+      thisChat: "Yalnızca bu sohbete uygulanır.",
+      useForNewChats: "Yeni sohbetler için kullan",
+    },
     memoryTitle: "Bu sohbetteki bellek",
     memoryLabel: "Belleği kullan",
     memoryThreadDisabled: "Bellek kapalı.",
@@ -4158,6 +4168,9 @@ export const tr = {
         "Bir sohbet bağlamını doldurduğunda eski turlar aranabilir bir arşive taşınır.",
       autoCompactKeywords:
         "sıkıştırma sıkıştır otomatik sıkıştır bağlam penceresi kırp kayan kontrol noktası pay arşiv getirme hatırlama rag ara compaction context",
+      autoCompactAt: "Otomatik sıkıştırma eşiği",
+      autoCompactAtDescription:
+        "Kendi ayarı olmayan sohbetlerde, sohbet sıkıştırılmadan önce bağlamın ne kadar dolacağı. Otomatik, pencerenin %75'idir.",
       keepRunningWhenTabClosed: "Sekme kapandıktan sonra çalışmaya devam et",
       keepRunningWhenTabClosedDescription:
         "Yanıtlar, web araması ve Derin Araştırma, sekme kapandıktan sonra sunucuda devam eder. Bunun yerine durdurmak için kapatın.",
@@ -9386,6 +9399,10 @@ export const tr = {
       completion: "Tamamlama",
       compactions: "Sıkıştırmalar",
       autoCompactsAt: "Otomatik sıkıştırma eşiği",
+      composerTitle: "Bağlam penceresi",
+      composerUsed: "%{percent} kullanıldı (%{left} kaldı)",
+      composerTokens: "{used} / {total} token kullanıldı",
+      composerCompactsAt: "Otomatik sıkıştırma eşiği: {tokens}",
       cacheHits: "Önbellek isabetleri",
       cacheWrites: "Önbellek yazmaları",
       estimatedNote: "Ekler hariç, sohbetin metninden tahmin edilir. Yüklü bir model bunu kesin bir sayımla değiştirir.",

@@ -962,6 +962,16 @@ export const th = {
     availableBeforeCompaction: "พื้นที่ว่างก่อนย่อบริบท",
     deferredMcp: "เครื่องมือ MCP ที่โหลดภายหลัง",
     connectors: "การเชื่อมต่อ MCP",
+    autoCompact: {
+      title: "ย่ออัตโนมัติที่",
+      auto: "อัตโนมัติ",
+      inherited: "ค่าเริ่มต้น · {value}",
+      help: "ค่าที่ต่ำลงจะย่อข้อความเก่าเร็วขึ้น",
+      trigger: "ย่อเมื่อพรอมต์ถึง {tokens} โทเค็น",
+      nextMessage: "แชทนี้เกินเกณฑ์แล้วและจะย่อในข้อความถัดไป",
+      thisChat: "ใช้กับแชทนี้เท่านั้น",
+      useForNewChats: "ใช้กับแชทใหม่",
+    },
     memoryTitle: "หน่วยความจำในแชตนี้",
     memoryLabel: "ใช้หน่วยความจำ",
     memoryThreadDisabled: "ปิดหน่วยความจำอยู่",
@@ -4018,6 +4028,9 @@ export const th = {
         "เทิร์นที่เก่ากว่าจะย้ายไปยังที่เก็บถาวรที่ค้นหาได้เมื่อแชทใช้บริบทจนเต็ม",
       autoCompactKeywords:
         "ย่อ ย่ออัตโนมัติ บริบท หน้าต่างบริบท ตัดทอน เช็กพอยต์ เก็บถาวร ดึงข้อมูล ค้นหา compaction compact auto-compact context window truncate checkpoint archive retrieval recall rag search",
+      autoCompactAt: "ย่ออัตโนมัติที่",
+      autoCompactAtDescription:
+        "บริบทจะเต็มแค่ไหนก่อนย่อแชท สำหรับแชทที่ไม่มีการตั้งค่าของตัวเอง อัตโนมัติคือ 75% ของหน้าต่าง",
       keepRunningWhenTabClosed: "ทำงานต่อหลังปิดแท็บ",
       keepRunningWhenTabClosedDescription:
         "การตอบกลับ การค้นหาเว็บ และการค้นคว้าเชิงลึกจะทำงานต่อบนเซิร์ฟเวอร์หลังจากปิดแท็บ ปิดตัวเลือกนี้เพื่อให้หยุดแทน",
@@ -9095,6 +9108,10 @@ export const th = {
       completion: "คำตอบ",
       compactions: "การย่อบริบท",
       autoCompactsAt: "ย่ออัตโนมัติที่",
+      composerTitle: "หน้าต่างบริบท",
+      composerUsed: "ใช้ไป {percent}% (เหลือ {left}%)",
+      composerTokens: "ใช้ไป {used} / {total} โทเค็น",
+      composerCompactsAt: "ย่ออัตโนมัติที่ {tokens}",
       cacheHits: "แคชฮิต",
       cacheWrites: "การเขียนแคช",
       estimatedNote: "ประมาณจากข้อความในแชท ไม่รวมไฟล์แนบ เมื่อโหลดโมเดลแล้วจะแทนที่ด้วยจำนวนที่แน่นอน",

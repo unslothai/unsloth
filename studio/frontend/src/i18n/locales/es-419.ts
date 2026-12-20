@@ -1016,6 +1016,16 @@ export const es419 = {
     availableBeforeCompaction: "Disponible antes de la compactación",
     deferredMcp: "Herramientas MCP diferidas",
     connectors: "Conexiones MCP",
+    autoCompact: {
+      title: "Compactación automática a los",
+      auto: "Automático",
+      inherited: "Predeterminado · {value}",
+      help: "Un valor más bajo compacta antes los mensajes antiguos.",
+      trigger: "Compacta cuando el prompt llega a {tokens} tokens.",
+      nextMessage: "Este chat ya lo superó y se compactará con el próximo mensaje.",
+      thisChat: "Se aplica solo a este chat.",
+      useForNewChats: "Usar en chats nuevos",
+    },
     memoryTitle: "Memoria en este chat",
     memoryLabel: "Usar memoria",
     memoryThreadDisabled: "La memoria está desactivada.",
@@ -4206,6 +4216,9 @@ export const es419 = {
         "Los turnos antiguos pasan a un archivo consultable cuando un chat llena su contexto.",
       autoCompactKeywords:
         "compactación compactar automáticamente contexto ventana truncar deslizante checkpoint margen archivo recuperación búsqueda compaction compact auto-compact context window truncate rolling headroom archive retrieval recall rag search",
+      autoCompactAt: "Compactación automática a los",
+      autoCompactAtDescription:
+        "Qué tan lleno se pone el contexto antes de compactar un chat, para chats sin configuración propia. Automático es el 75% de la ventana.",
       keepRunningWhenTabClosed: "Seguir ejecutándose al cerrar la pestaña",
       keepRunningWhenTabClosedDescription:
         "Las respuestas, la búsqueda web y Deep Research siguen en el servidor después de cerrar la pestaña. Desactívalo para detenerlas.",
@@ -9491,6 +9504,10 @@ export const es419 = {
       completion: "Respuesta",
       compactions: "Compactaciones",
       autoCompactsAt: "Compactación automática a los",
+      composerTitle: "Ventana de contexto",
+      composerUsed: "{percent}% usado ({left}% libre)",
+      composerTokens: "{used} / {total} tokens usados",
+      composerCompactsAt: "Compactación automática a los {tokens}",
       cacheHits: "Aciertos de caché",
       cacheWrites: "Escrituras en caché",
       estimatedNote: "Estimado a partir del texto del chat, sin adjuntos. Un modelo cargado lo sustituye por un recuento exacto.",

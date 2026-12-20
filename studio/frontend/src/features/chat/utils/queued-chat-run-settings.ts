@@ -52,6 +52,9 @@ const QUEUED_SETTING_KEYS = [
   "maxToolCallsPerMessage",
   "toolCallTimeout",
   "autoCompactEnabled",
+  "autoCompactPercent",
+  "chatAutoCompactPercent",
+  "chatAutoCompactThreadId",
   // A queued send keeps the tab-close choice it was sent with, like every setting above.
   "keepRunningWhenTabClosed",
   // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.

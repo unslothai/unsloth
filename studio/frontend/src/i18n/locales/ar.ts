@@ -912,6 +912,16 @@ export const ar = {
     availableBeforeCompaction: "متاح قبل الضغط",
     deferredMcp: "أدوات MCP المؤجّلة",
     connectors: "اتصالات MCP",
+    autoCompact: {
+      title: "الضغط التلقائي عند",
+      auto: "تلقائي",
+      inherited: "الافتراضي · {value}",
+      help: "القيمة الأقل تضغط الرسائل الأقدم أسرع.",
+      trigger: "يتم الضغط عندما تصل المطالبة إلى {tokens} رمز.",
+      nextMessage: "تجاوزت هذه المحادثة الحد وسيتم ضغطها مع الرسالة التالية.",
+      thisChat: "ينطبق على هذه المحادثة فقط.",
+      useForNewChats: "استخدامه للمحادثات الجديدة",
+    },
     memoryTitle: "الذاكرة في هذه المحادثة",
     memoryLabel: "استخدام الذاكرة",
     memoryThreadDisabled: "الذاكرة متوقفة.",
@@ -3913,6 +3923,9 @@ export const ar = {
         "تنتقل الأدوار الأقدم إلى أرشيف قابل للبحث عندما تمتلئ نافذة سياق المحادثة.",
       autoCompactKeywords:
         "ضغط تلقائي سياق نافذة اقتطاع منزلقة نقطة تحقق هامش أرشيف استرجاع بحث compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "الضغط التلقائي عند",
+      autoCompactAtDescription:
+        "مدى امتلاء السياق قبل ضغط المحادثة، للمحادثات التي ليس لها إعداد خاص. التلقائي هو 75% من النافذة.",
       keepRunningWhenTabClosed: "مواصلة التشغيل بعد إغلاق علامة التبويب",
       keepRunningWhenTabClosedDescription:
         "تستمر الردود والبحث على الويب وDeep Research على الخادم بعد إغلاق علامة التبويب. أوقف هذا الخيار لإيقافها بدلًا من ذلك.",
@@ -8975,6 +8988,10 @@ export const ar = {
       completion: "الإكمال",
       compactions: "مرات الضغط",
       autoCompactsAt: "الضغط التلقائي عند",
+      composerTitle: "نافذة السياق",
+      composerUsed: "{percent}% مستخدم ({left}% متبقٍ)",
+      composerTokens: "{used} / {total} رمز مستخدم",
+      composerCompactsAt: "الضغط التلقائي عند {tokens}",
       cacheHits: "إصابات الذاكرة المؤقتة",
       cacheWrites: "عمليات الكتابة في الذاكرة المؤقتة",
       estimatedNote: "مقدَّر من نص الدردشة دون المرفقات. يستبدله النموذج المحمَّل بعدد دقيق.",

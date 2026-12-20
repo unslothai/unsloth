@@ -1019,6 +1019,16 @@ export const nl = {
     availableBeforeCompaction: "Vrij vóór inkorting",
     deferredMcp: "Uitgestelde MCP-tools",
     connectors: "MCP-verbindingen",
+    autoCompact: {
+      title: "Automatisch comprimeren bij",
+      auto: "Automatisch",
+      inherited: "Standaard · {value}",
+      help: "Lager comprimeert oudere berichten eerder.",
+      trigger: "Comprimeert zodra de prompt {tokens} tokens bereikt.",
+      nextMessage: "Deze chat zit er al boven en wordt bij het volgende bericht gecomprimeerd.",
+      thisChat: "Geldt alleen voor deze chat.",
+      useForNewChats: "Gebruiken voor nieuwe chats",
+    },
     memoryTitle: "Geheugen in deze chat",
     memoryLabel: "Geheugen gebruiken",
     memoryThreadDisabled: "Het geheugen staat uit.",
@@ -4199,6 +4209,9 @@ export const nl = {
         "Oudere beurten worden naar een doorzoekbaar archief verplaatst wanneer een chat zijn context vult.",
       autoCompactKeywords:
         "comprimeren compressie automatisch comprimeren contextvenster afkappen doorlopend checkpoint ruimte archief ophalen terughalen rag zoeken compaction compact auto-compact context window truncate archive retrieval recall search",
+      autoCompactAt: "Automatisch comprimeren bij",
+      autoCompactAtDescription:
+        "Hoe vol de context raakt voordat een chat wordt gecomprimeerd, voor chats zonder eigen instelling. Automatisch is 75% van het venster.",
       keepRunningWhenTabClosed: "Doorgaan nadat het tabblad is gesloten",
       keepRunningWhenTabClosedDescription:
         "Antwoorden, zoeken op het web en Diepgaand onderzoek gaan door op de server nadat het tabblad is gesloten. Schakel dit uit om ze in plaats daarvan te stoppen.",
@@ -9462,6 +9475,10 @@ export const nl = {
       completion: "Voltooiing",
       compactions: "Compressies",
       autoCompactsAt: "Automatisch comprimeren bij",
+      composerTitle: "Contextvenster",
+      composerUsed: "{percent}% gebruikt ({left}% over)",
+      composerTokens: "{used} / {total} tokens gebruikt",
+      composerCompactsAt: "Automatisch comprimeren bij {tokens}",
       cacheHits: "Cachetreffers",
       cacheWrites: "Cacheschrijfacties",
       estimatedNote: "Geschat op basis van de tekst van de chat, zonder bijlagen. Een geladen model vervangt dit door een exacte telling.",

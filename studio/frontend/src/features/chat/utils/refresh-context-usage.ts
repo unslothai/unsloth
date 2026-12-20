@@ -186,6 +186,8 @@ export function currentContextUsageSettingsKey(
     state.params.maxTokens,
     state.loadedChatTemplateOverride,
     state.autoCompactEnabled,
+    state.autoCompactPercent,
+    state.chatAutoCompactPercent,
     state.supportsTools,
     state.toolsEnabled,
     state.codeToolsEnabled,

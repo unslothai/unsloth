@@ -155,6 +155,8 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       closeEditorPreview: () => {},
       TemporaryChatSaveBridge: "temporary-save",
       ChatFilesBridge: "chat-files",
+      ComposerContextMeterContext: { Provider: "context-meter" },
+      composerContextMeter: null,
       currentProject: { name: "Project" },
       currentProjectItems: [],
       rotateProjectNewThreadNonce: () => {},

@@ -18,10 +18,13 @@ export function ggufCompactionRequestFields(options: {
   compactNow?: boolean;
   // Character chats: rolling, since a checkpoint would turn old roleplay lines into standing instructions.
   rolling?: boolean;
+  /** "Auto-compact at"; undefined keeps the server's window-minus-reply trigger. */
+  percent?: number;
 }): {
   context_overflow?: "error" | "truncate_oldest";
   context_policy?: "rolling";
   compact_context?: true;
+  compaction_percent?: number;
 } {
   if (
     !options.isGguf &&
@@ -31,16 +34,20 @@ export function ggufCompactionRequestFields(options: {
   ) {
     return {};
   }
+  const percent = normalizeAutoCompactPercent(options.percent);
+  const share = percent !== undefined ? { compaction_percent: percent } : {};
   if (options.compactNow) {
-    return { context_overflow: "truncate_oldest", compact_context: true };
+    return { context_overflow: "truncate_oldest", compact_context: true, ...share };
   }
   if (!options.autoCompactEnabled) {
     // explicit error avoids the UNSLOTH_CONTEXT_OVERFLOW fallback, which may compact
     return { context_overflow: "error" };
   }
-  if (options.rolling) return { context_overflow: "truncate_oldest", context_policy: "rolling" };
+  if (options.rolling) {
+    return { context_overflow: "truncate_oldest", context_policy: "rolling", ...share };
+  }
   // omit context_policy so the server applies UNSLOTH_CONTEXT_POLICY
-  return { context_overflow: "truncate_oldest" };
+  return { context_overflow: "truncate_oldest", ...share };
 }
 
 // leaves 25% of the window free, matching _EXTERNAL_COMPACTION_HEADROOM for self-hosted servers
@@ -77,6 +84,45 @@ export function normalizeAutoCompactPercent(value: unknown): number | undefined 
     value <= AUTO_COMPACT_PERCENT_MAX
     ? value
     : undefined;
+}
+
+/** The backend never lets the prompt past this share, so the reply keeps room (MAX_PROMPT_SHARE_PERCENT). */
+export const AUTO_COMPACT_PROMPT_SHARE_MAX = 90;
+
+/** Presets offered next to the slider; Auto (undefined) comes first. */
+export const AUTO_COMPACT_PERCENT_PRESETS = [90, 75, 50] as const;
+
+/** The first set percent among a chat's own, its connection's and the default; undefined is Auto. */
+export function effectiveAutoCompactPercent(
+  ...candidates: (number | null | undefined)[]
+): number | undefined {
+  for (const candidate of candidates) {
+    const percent = normalizeAutoCompactPercent(candidate);
+    if (percent !== undefined) return percent;
+  }
+  return undefined;
+}
+
+/** Prompt tokens at which a chat compacts: the backend's prompt_trigger. */
+export function promptTriggerTokens(window: number, percent: number): number {
+  return Math.max(
+    1,
+    Math.floor((window * Math.min(percent, AUTO_COMPACT_PROMPT_SHARE_MAX)) / 100),
+  );
+}
+
+/** Where a local chat compacts: the percent, else the server's prompt_budget(window, max_tokens). */
+export function localCompactionTrigger(options: {
+  contextLength: number | null | undefined;
+  maxTokens?: number | null;
+  percent?: number;
+}): number | null {
+  const window = options.contextLength;
+  if (!window || window <= 1) return null;
+  if (options.percent !== undefined) return promptTriggerTokens(window, options.percent);
+  const requested =
+    options.maxTokens && options.maxTokens > 0 ? options.maxTokens : window;
+  return window - Math.min(requested, Math.max(1, Math.floor(window / 4)));
 }
 
 export function normalizeAutoCompactPercentByModel(
@@ -178,10 +224,7 @@ function requestedCompactionThreshold(
   if (percent !== undefined) {
     // No catalogued window: compaction_percent lets the backend apply it to the served one.
     return window
-      ? {
-          threshold: Math.max(1, Math.floor((window * percent) / 100)),
-          uncapped: true,
-        }
+      ? { threshold: promptTriggerTokens(window, percent), uncapped: true }
       : null;
   }
   const override = normalizeAutoCompactTokens(autoCompactTokens);

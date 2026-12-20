@@ -913,6 +913,16 @@ export const ptBR = {
     availableBeforeCompaction: "Disponível antes da compactação",
     deferredMcp: "Ferramentas MCP adiadas",
     connectors: "Conexões MCP",
+    autoCompact: {
+      title: "Compacta automaticamente em",
+      auto: "Automático",
+      inherited: "Padrão · {value}",
+      help: "Valores menores compactam mensagens antigas mais cedo.",
+      trigger: "Compacta quando o prompt atinge {tokens} tokens.",
+      nextMessage: "Este chat já passou do limite e será compactado na próxima mensagem.",
+      thisChat: "Aplica-se apenas a este chat.",
+      useForNewChats: "Usar em novos chats",
+    },
     memoryTitle: "Memória neste chat",
     memoryLabel: "Usar memória",
     memoryThreadDisabled: "A memória está desativada.",
@@ -3928,6 +3938,9 @@ export const ptBR = {
         "Os turnos antigos vão para um arquivo pesquisável quando um chat enche o contexto.",
       autoCompactKeywords:
         "compactação compactar automaticamente contexto janela truncar deslizante checkpoint margem arquivo recuperação busca compaction rolling headroom archive retrieval rag",
+      autoCompactAt: "Compacta automaticamente em",
+      autoCompactAtDescription:
+        "Quanto o contexto enche antes de um chat ser compactado, para chats sem configuração própria. Automático é 75% da janela.",
       keepRunningWhenTabClosed: "Continuar após fechar a aba",
       keepRunningWhenTabClosedDescription:
         "Respostas, pesquisa na web e Deep Research continuam no servidor depois que a aba é fechada. Desative para pará-las.",
@@ -9022,6 +9035,10 @@ export const ptBR = {
       completion: "Resposta",
       compactions: "Compactações",
       autoCompactsAt: "Compacta automaticamente em",
+      composerTitle: "Janela de contexto",
+      composerUsed: "{percent}% usado ({left}% livre)",
+      composerTokens: "{used} / {total} tokens usados",
+      composerCompactsAt: "Compacta automaticamente em {tokens}",
       cacheHits: "Acertos de cache",
       cacheWrites: "Gravações em cache",
       estimatedNote: "Estimado a partir do texto do chat, sem anexos. Um modelo carregado substitui isso por uma contagem exata.",

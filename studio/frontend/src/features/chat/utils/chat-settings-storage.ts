@@ -260,6 +260,14 @@ function sanitizeBool(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
+/** 0 is Auto; anything else is a whole percent the server accepts. */
+function sanitizeAutoCompactPercent(value: unknown): number | undefined {
+  if (value === 0) return 0;
+  return typeof value === "number" && Number.isInteger(value) && value >= 10 && value <= 100
+    ? value
+    : undefined;
+}
+
 function sanitizeInt(value: unknown, min: number): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= min
     ? value
@@ -311,6 +319,7 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   const nudgeToolCalls = sanitizeBool(value.nudgeToolCalls);
   const deduplicateToolCalls = sanitizeBool(value.deduplicateToolCalls);
   const autoCompactEnabled = sanitizeBool(value.autoCompactEnabled);
+  const autoCompactPercent = sanitizeAutoCompactPercent(value.autoCompactPercent);
   const keepRunningWhenTabClosed = sanitizeBool(value.keepRunningWhenTabClosed);
   const maxToolCallsPerMessage = sanitizeInt(value.maxToolCallsPerMessage, 0);
   const toolCallTimeout = sanitizeInt(value.toolCallTimeout, 1);
@@ -367,6 +376,9 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   }
   if (autoCompactEnabled !== undefined) {
     settings.autoCompactEnabled = autoCompactEnabled;
+  }
+  if (autoCompactPercent !== undefined) {
+    settings.autoCompactPercent = autoCompactPercent;
   }
   if (keepRunningWhenTabClosed !== undefined) {
     settings.keepRunningWhenTabClosed = keepRunningWhenTabClosed;
@@ -438,6 +450,7 @@ export function isEmptyChatSettings(settings: PersistedChatSettings): boolean {
     settings.nudgeToolCalls === undefined &&
     settings.deduplicateToolCalls === undefined &&
     settings.autoCompactEnabled === undefined &&
+    settings.autoCompactPercent === undefined &&
     settings.keepRunningWhenTabClosed === undefined &&
     settings.maxToolCallsPerMessage === undefined &&
     settings.toolCallTimeout === undefined &&

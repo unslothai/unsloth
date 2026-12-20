@@ -966,6 +966,16 @@ export const sv = {
     availableBeforeCompaction: "Ledigt före komprimering",
     deferredMcp: "Senarelagda MCP-verktyg",
     connectors: "MCP-anslutningar",
+    autoCompact: {
+      title: "Komprimeras automatiskt vid",
+      auto: "Auto",
+      inherited: "Standard · {value}",
+      help: "Lägre komprimerar äldre meddelanden tidigare.",
+      trigger: "Komprimeras när prompten når {tokens} tokens.",
+      nextMessage: "Den här chatten har redan passerat gränsen och komprimeras vid nästa meddelande.",
+      thisChat: "Gäller bara den här chatten.",
+      useForNewChats: "Använd för nya chattar",
+    },
     memoryTitle: "Minne i den här chatten",
     memoryLabel: "Använd minnet",
     memoryThreadDisabled: "Minnet är avstängt.",
@@ -4075,6 +4085,9 @@ export const sv = {
         "Äldre turer flyttas till ett sökbart arkiv när en chatt fyller sin kontext.",
       autoCompactKeywords:
         "komprimering komprimera autokomprimering kontextfönster trunkera rullande kontrollpunkt marginal arkiv hämtning återkallning rag sök compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall search",
+      autoCompactAt: "Komprimeras automatiskt vid",
+      autoCompactAtDescription:
+        "Hur full kontexten blir innan en chatt komprimeras, för chattar utan egen inställning. Auto är 75% av fönstret.",
       keepRunningWhenTabClosed: "Fortsätt när fliken stängs",
       keepRunningWhenTabClosedDescription:
         "Svar, webbsökning och Deep Research fortsätter på servern när fliken stängs. Stäng av för att stoppa dem i stället.",
@@ -9235,6 +9248,10 @@ export const sv = {
       completion: "Svar",
       compactions: "Komprimeringar",
       autoCompactsAt: "Komprimeras automatiskt vid",
+      composerTitle: "Kontextfönster",
+      composerUsed: "{percent}% använt ({left}% kvar)",
+      composerTokens: "{used} / {total} tokens använda",
+      composerCompactsAt: "Komprimeras automatiskt vid {tokens}",
       cacheHits: "Cacheträffar",
       cacheWrites: "Cacheskrivningar",
       estimatedNote: "Uppskattat utifrån chattens text, utan bilagor. En inläst modell ersätter det med ett exakt antal.",

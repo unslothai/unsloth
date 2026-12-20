@@ -957,6 +957,16 @@ export const zhTW = {
     availableBeforeCompaction: "壓縮前的可用空間",
     deferredMcp: "延後載入的 MCP 工具",
     connectors: "MCP 連線",
+    autoCompact: {
+      title: "自動壓縮門檻",
+      auto: "自動",
+      inherited: "預設 · {value}",
+      help: "數值越低，越早壓縮較舊的訊息。",
+      trigger: "提示達到 {tokens} 個 token 時壓縮。",
+      nextMessage: "此聊天已超過門檻，將在下一則訊息時壓縮。",
+      thisChat: "僅套用於此聊天。",
+      useForNewChats: "用於新聊天",
+    },
     memoryTitle: "此聊天的記憶",
     memoryLabel: "使用記憶",
     memoryThreadDisabled: "記憶已關閉。",
@@ -3989,6 +3999,9 @@ export const zhTW = {
         "當聊天占滿上下文時，較舊的回合會移至可搜尋的封存中。",
       autoCompactKeywords:
         "壓縮 自動壓縮 上下文視窗 截斷 滾動 檢查點 餘裕 封存 擷取 回想 搜尋 compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "自動壓縮門檻",
+      autoCompactAtDescription:
+        "沒有個別設定的聊天在壓縮前脈絡可填滿的程度。自動為視窗的 75%。",
       keepRunningWhenTabClosed: "關閉分頁後繼續執行",
       keepRunningWhenTabClosedDescription:
         "關閉分頁後，回覆、網頁搜尋和深度研究會在伺服器上繼續進行。關閉此選項則會改為停止它們。",
@@ -9000,6 +9013,10 @@ export const zhTW = {
       completion: "補全",
       compactions: "壓縮次數",
       autoCompactsAt: "自動壓縮門檻",
+      composerTitle: "脈絡視窗",
+      composerUsed: "已用 {percent}%（剩餘 {left}%）",
+      composerTokens: "已用 {used} / {total} 個 token",
+      composerCompactsAt: "在 {tokens} 時自動壓縮",
       cacheHits: "快取命中",
       cacheWrites: "快取寫入",
       estimatedNote: "依聊天文字估計，不含附件。載入模型後會改為精確計數。",

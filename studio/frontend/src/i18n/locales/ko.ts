@@ -911,6 +911,16 @@ export const ko = {
     availableBeforeCompaction: "압축 전 여유 공간",
     deferredMcp: "나중에 불러올 MCP 도구",
     connectors: "MCP 연결",
+    autoCompact: {
+      title: "자동 압축 시점",
+      auto: "자동",
+      inherited: "기본값 · {value}",
+      help: "낮을수록 오래된 메시지를 더 빨리 압축합니다.",
+      trigger: "프롬프트가 {tokens} 토큰에 도달하면 압축합니다.",
+      nextMessage: "이 채팅은 이미 기준을 넘어 다음 메시지에서 압축됩니다.",
+      thisChat: "이 채팅에만 적용됩니다.",
+      useForNewChats: "새 채팅에 사용",
+    },
     memoryTitle: "이 채팅의 메모리",
     memoryLabel: "메모리 사용",
     memoryThreadDisabled: "메모리가 꺼져 있습니다.",
@@ -3891,6 +3901,9 @@ export const ko = {
         "채팅이 컨텍스트를 모두 채우면 오래된 턴은 검색 가능한 보관소로 옮겨집니다.",
       autoCompactKeywords:
         "압축 자동 컨텍스트 윈도우 자르기 슬라이딩 체크포인트 여유 보관 검색 회수 compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "자동 압축 시점",
+      autoCompactAtDescription:
+        "자체 설정이 없는 채팅에서 압축 전에 컨텍스트를 얼마나 채울지 정합니다. 자동은 창의 75%입니다.",
       keepRunningWhenTabClosed: "탭을 닫은 후에도 계속 실행",
       keepRunningWhenTabClosedDescription:
         "탭을 닫은 후에도 응답, 웹 검색, Deep Research가 서버에서 계속됩니다. 끄면 대신 중지됩니다.",
@@ -8927,6 +8940,10 @@ export const ko = {
       completion: "응답",
       compactions: "압축 횟수",
       autoCompactsAt: "자동 압축 시점",
+      composerTitle: "컨텍스트 창",
+      composerUsed: "{percent}% 사용 ({left}% 남음)",
+      composerTokens: "{used} / {total} 토큰 사용",
+      composerCompactsAt: "{tokens}에서 자동 압축",
       cacheHits: "캐시 적중",
       cacheWrites: "캐시 쓰기",
       estimatedNote: "첨부 파일을 제외한 채팅 텍스트로 추정한 값입니다. 모델이 로드되면 정확한 값으로 바뀝니다.",

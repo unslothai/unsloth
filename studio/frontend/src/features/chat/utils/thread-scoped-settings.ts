@@ -83,6 +83,8 @@ export interface ThreadScopedSettings
   seed?: number | null;
   systemPrompt?: string;
   systemVariables?: string;
+  /** "Auto-compact at" for this chat; null follows the default. Written on its own, never in a snapshot. */
+  autoCompactPercent?: number | null;
 }
 
 export const THREAD_SCOPED_PARAM_KEYS = [
@@ -149,6 +151,9 @@ const THREAD_SCOPED_NUMBER_BOUNDS = {
     { min: number; max: number; integer: boolean }
   >
 >;
+
+// Matches the ge/le ChatThreadSettings.autoCompactPercent enforces.
+const AUTO_COMPACT_PERCENT_BOUNDS = { min: 10, max: 100, integer: true } as const;
 
 // Not length-capped: truncating a prompt would silently change what the chat runs with.
 const THREAD_SCOPED_STRING_KEYS = [
@@ -253,6 +258,11 @@ export function sanitizeThreadScopedSettings(
     settings.mcpChatServerIds = boundedMcpServerIds(value.mcpChatServerIds);
   }
   if (value.seed === null) settings.seed = null;
+  if (value.autoCompactPercent === null) settings.autoCompactPercent = null;
+  else {
+    const percent = sanitizeBoundedNumber(value.autoCompactPercent, AUTO_COMPACT_PERCENT_BOUNDS);
+    if (percent !== undefined) settings.autoCompactPercent = percent;
+  }
   if (typeof value.fullAccess === "boolean") settings.fullAccess = value.fullAccess;
   const ragSource = sanitizeRagSource(value.ragSource);
   if (ragSource) settings.ragSource = ragSource;

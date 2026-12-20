@@ -916,6 +916,16 @@ export const en = {
     availableBeforeCompaction: "Free before compaction",
     deferredMcp: "Deferred MCP tools",
     connectors: "MCP connections",
+    autoCompact: {
+      title: "Auto-compact at",
+      auto: "Auto",
+      inherited: "Default · {value}",
+      help: "Lower compacts older messages sooner.",
+      trigger: "Compacts once the prompt reaches {tokens} tokens.",
+      nextMessage: "This chat is past it and compacts on the next message.",
+      thisChat: "Applies to this chat only.",
+      useForNewChats: "Use for new chats",
+    },
     memoryTitle: "Memory in this chat",
     memoryLabel: "Use memory",
     memoryThreadDisabled: "Memory is off.",
@@ -3932,6 +3942,9 @@ export const en = {
         "Older turns move to a searchable archive when a chat fills its context.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
+      autoCompactAt: "Auto-compact at",
+      autoCompactAtDescription:
+        "How full the context gets before a chat compacts, for chats without their own setting. Auto is 75% of the window.",
       keepRunningWhenTabClosed: "Keep running after the tab closes",
       keepRunningWhenTabClosedDescription:
         "Replies, web search, and Deep Research keep going on the server after the tab closes. Turn off to stop them instead.",
@@ -8644,6 +8657,10 @@ export const en = {
       completion: "Completion",
       compactions: "Compactions",
       autoCompactsAt: "Auto-compacts at",
+      composerTitle: "Context window",
+      composerUsed: "{percent}% used ({left}% left)",
+      composerTokens: "{used} / {total} tokens used",
+      composerCompactsAt: "Auto-compacts at {tokens}",
       cacheHits: "Cache hits",
       cacheWrites: "Cache writes",
       estimatedNote: "Estimated from the chat's text, without attachments. A loaded model replaces it with an exact count.",

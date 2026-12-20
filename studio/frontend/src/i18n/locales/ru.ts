@@ -913,6 +913,16 @@ export const ru = {
     availableBeforeCompaction: "Свободно до сжатия",
     deferredMcp: "Отложенные инструменты MCP",
     connectors: "Подключения MCP",
+    autoCompact: {
+      title: "Автосжатие при",
+      auto: "Авто",
+      inherited: "По умолчанию · {value}",
+      help: "Чем ниже, тем раньше сжимаются старые сообщения.",
+      trigger: "Сжатие начнётся, когда промпт достигнет {tokens} токенов.",
+      nextMessage: "Этот чат уже превысил порог и будет сжат при следующем сообщении.",
+      thisChat: "Применяется только к этому чату.",
+      useForNewChats: "Использовать для новых чатов",
+    },
     memoryTitle: "Память в этом чате",
     memoryLabel: "Использовать память",
     memoryThreadDisabled: "Память отключена.",
@@ -3927,6 +3937,9 @@ export const ru = {
         "Старые ходы уходят в доступный для поиска архив, когда чат заполняет контекст.",
       autoCompactKeywords:
         "сжатие автоматически контекст окно обрезка скользящее контрольная точка запас архив поиск извлечение compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "Автосжатие при",
+      autoCompactAtDescription:
+        "Насколько заполняется контекст перед сжатием чата, для чатов без собственной настройки. Авто — 75% окна.",
       keepRunningWhenTabClosed: "Продолжать после закрытия вкладки",
       keepRunningWhenTabClosedDescription:
         "Ответы, веб-поиск и Deep Research продолжаются на сервере после закрытия вкладки. Выключите, чтобы вместо этого останавливать их.",
@@ -9019,6 +9032,10 @@ export const ru = {
       completion: "Ответ",
       compactions: "Сжатия",
       autoCompactsAt: "Автосжатие при",
+      composerTitle: "Окно контекста",
+      composerUsed: "Использовано {percent}% (осталось {left}%)",
+      composerTokens: "Использовано {used} / {total} токенов",
+      composerCompactsAt: "Автосжатие при {tokens}",
       cacheHits: "Попадания в кэш",
       cacheWrites: "Записи в кэш",
       estimatedNote: "Оценка по тексту чата, без вложений. Загруженная модель заменит её точным подсчётом.",

@@ -17,6 +17,7 @@ import {
 } from "@/features/chat";
 import type { ComponentProps } from "react";
 import { ContextMemory } from "./context-memory";
+import { ChatAutoCompact } from "@/features/chat/components/auto-compact-control";
 import { useT } from "@/i18n";
 import { ContextSummary } from "@/components/context-summary";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -62,11 +63,14 @@ export function ContextPanel({
   renderUsage,
   memoryContextLength,
   memoryConnection,
+  autoCompact,
 }: {
   cloud: boolean;
   renderUsage: RenderContextUsage;
   memoryContextLength: number | null;
   memoryConnection?: ComponentProps<typeof ContextMemory>["connection"];
+  /** Null where this chat cannot compact (auto-compact off, a server that compacts itself). */
+  autoCompact?: ComponentProps<typeof ChatAutoCompact> | null;
 }) {
   const t = useT();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
@@ -76,6 +80,7 @@ export function ContextPanel({
   return (
     <>
       <PanelUsage key={memoryRevision} cloud={cloud} renderUsage={renderUsage} />
+      {autoCompact ? <ChatAutoCompact {...autoCompact} /> : null}
       {remoteId && !temporary ? (
         <ContextMemory
           key={remoteId}

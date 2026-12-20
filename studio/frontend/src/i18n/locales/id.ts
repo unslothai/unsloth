@@ -1009,6 +1009,16 @@ export const id = {
     availableBeforeCompaction: "Tersedia sebelum pemadatan",
     deferredMcp: "Alat MCP yang ditangguhkan",
     connectors: "Koneksi MCP",
+    autoCompact: {
+      title: "Dipadatkan otomatis pada",
+      auto: "Otomatis",
+      inherited: "Default · {value}",
+      help: "Nilai lebih rendah memadatkan pesan lama lebih cepat.",
+      trigger: "Dipadatkan saat prompt mencapai {tokens} token.",
+      nextMessage: "Chat ini sudah melewatinya dan akan dipadatkan pada pesan berikutnya.",
+      thisChat: "Hanya berlaku untuk chat ini.",
+      useForNewChats: "Gunakan untuk chat baru",
+    },
     memoryTitle: "Memori dalam chat ini",
     memoryLabel: "Gunakan memori",
     memoryThreadDisabled: "Memori nonaktif.",
@@ -4159,6 +4169,9 @@ export const id = {
         "Giliran lama dipindahkan ke arsip yang dapat dicari saat chat memenuhi konteksnya.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search pemadatan padatkan konteks arsip cari",
+      autoCompactAt: "Dipadatkan otomatis pada",
+      autoCompactAtDescription:
+        "Seberapa penuh konteks sebelum chat dipadatkan, untuk chat tanpa pengaturan sendiri. Otomatis adalah 75% dari jendela.",
       keepRunningWhenTabClosed: "Tetap berjalan setelah tab ditutup",
       keepRunningWhenTabClosedDescription:
         "Balasan, pencarian web, dan Riset Mendalam terus berjalan di server setelah tab ditutup. Nonaktifkan untuk menghentikannya.",
@@ -9395,6 +9408,10 @@ export const id = {
       completion: "Penyelesaian",
       compactions: "Pemadatan",
       autoCompactsAt: "Dipadatkan otomatis pada",
+      composerTitle: "Jendela konteks",
+      composerUsed: "{percent}% terpakai ({left}% tersisa)",
+      composerTokens: "{used} / {total} token terpakai",
+      composerCompactsAt: "Dipadatkan otomatis pada {tokens}",
       cacheHits: "Cache hit",
       cacheWrites: "Penulisan cache",
       estimatedNote: "Diperkirakan dari teks chat, tanpa lampiran. Model yang dimuat menggantinya dengan jumlah yang tepat.",

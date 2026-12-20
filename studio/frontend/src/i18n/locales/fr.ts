@@ -914,6 +914,16 @@ export const fr = {
     availableBeforeCompaction: "Disponible avant la compaction",
     deferredMcp: "Outils MCP différés",
     connectors: "Connexions MCP",
+    autoCompact: {
+      title: "Compactage auto à",
+      auto: "Auto",
+      inherited: "Par défaut · {value}",
+      help: "Plus bas compacte plus tôt les anciens messages.",
+      trigger: "Compacte dès que le prompt atteint {tokens} tokens.",
+      nextMessage: "Cette discussion a dépassé ce seuil et sera compactée au prochain message.",
+      thisChat: "S'applique uniquement à cette discussion.",
+      useForNewChats: "Utiliser pour les nouvelles discussions",
+    },
     memoryTitle: "Mémoire dans cette conversation",
     memoryLabel: "Utiliser la mémoire",
     memoryThreadDisabled: "La mémoire est désactivée.",
@@ -3956,6 +3966,9 @@ export const fr = {
         "Les anciens échanges vont dans une archive consultable quand un chat sature son contexte.",
       autoCompactKeywords:
         "compaction automatique contexte fenêtre tronquer glissante point de contrôle marge archive récupération recherche rolling checkpoint headroom retrieval rag",
+      autoCompactAt: "Compactage auto à",
+      autoCompactAtDescription:
+        "Niveau de remplissage du contexte avant compactage, pour les discussions sans réglage propre. Auto correspond à 75% de la fenêtre.",
       keepRunningWhenTabClosed: "Continuer après la fermeture de l’onglet",
       keepRunningWhenTabClosedDescription:
         "Les réponses, la recherche web et Deep Research continuent sur le serveur après la fermeture de l’onglet. Désactivez pour les arrêter à la place.",
@@ -9092,6 +9105,10 @@ export const fr = {
       completion: "Complétion",
       compactions: "Compactages",
       autoCompactsAt: "Compactage auto à",
+      composerTitle: "Fenêtre de contexte",
+      composerUsed: "{percent}% utilisé ({left}% restant)",
+      composerTokens: "{used} / {total} tokens utilisés",
+      composerCompactsAt: "Compactage auto à {tokens}",
       cacheHits: "Succès du cache",
       cacheWrites: "Écritures du cache",
       estimatedNote: "Estimé à partir du texte du chat, sans les pièces jointes. Un modèle chargé le remplace par un décompte exact.",

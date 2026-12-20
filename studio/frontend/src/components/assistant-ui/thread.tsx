@@ -108,6 +108,7 @@ import {
   threadMessageKind,
 } from "@/components/assistant-ui/thread-message-slot";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
+import { ComposerContextRing } from "@/features/chat/components/composer-context-ring";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { OPEN_PLUS_MENU_EVENT, PlusMenuAnnouncement } from "@/components/assistant-ui/plus-menu-announcement";
 import {
@@ -8263,6 +8264,7 @@ const ComposerRightControls: FC<{
       ref={controlsRef}
       className="aui-composer-action-wrapper flex shrink-0 items-center gap-1.5"
     >
+      <ComposerContextRing />
       <ComposerModelPicker side={menuSide} />
       <ComposerPrimitive.If dictation={false}>
         {audioUploadBusy ? (

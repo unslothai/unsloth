@@ -914,6 +914,16 @@ export const de = {
     availableBeforeCompaction: "Frei vor der Komprimierung",
     deferredMcp: "Zurückgestellte MCP-Tools",
     connectors: "MCP-Verbindungen",
+    autoCompact: {
+      title: "Automatische Komprimierung bei",
+      auto: "Automatisch",
+      inherited: "Standard · {value}",
+      help: "Niedriger komprimiert ältere Nachrichten früher.",
+      trigger: "Komprimiert, sobald der Prompt {tokens} Tokens erreicht.",
+      nextMessage: "Dieser Chat liegt bereits darüber und wird bei der nächsten Nachricht komprimiert.",
+      thisChat: "Gilt nur für diesen Chat.",
+      useForNewChats: "Für neue Chats verwenden",
+    },
     memoryTitle: "Erinnerungen in diesem Chat",
     memoryLabel: "Erinnerungen verwenden",
     memoryThreadDisabled: "Erinnerungen sind deaktiviert.",
@@ -3959,6 +3969,9 @@ export const de = {
         "Ältere Runden wandern in ein durchsuchbares Archiv, wenn ein Chat voll läuft.",
       autoCompactKeywords:
         "Komprimierung automatisch Kontext Fenster kürzen gleitend Prüfpunkt Reserve Archiv Abruf Suche compaction rolling checkpoint headroom archive retrieval rag",
+      autoCompactAt: "Automatische Komprimierung bei",
+      autoCompactAtDescription:
+        "Wie voll der Kontext wird, bevor ein Chat komprimiert wird, für Chats ohne eigene Einstellung. Automatisch sind 75% des Fensters.",
       keepRunningWhenTabClosed: "Nach dem Schließen des Tabs weiterlaufen",
       keepRunningWhenTabClosedDescription:
         "Antworten, Websuche und Deep Research laufen auf dem Server weiter, wenn der Tab geschlossen wird. Ausschalten, um sie stattdessen zu stoppen.",
@@ -9084,6 +9097,10 @@ export const de = {
       completion: "Antwort",
       compactions: "Komprimierungen",
       autoCompactsAt: "Automatische Komprimierung bei",
+      composerTitle: "Kontextfenster",
+      composerUsed: "{percent}% belegt ({left}% frei)",
+      composerTokens: "{used} / {total} Tokens belegt",
+      composerCompactsAt: "Automatische Komprimierung bei {tokens}",
       cacheHits: "Cache-Treffer",
       cacheWrites: "Cache-Schreibvorgänge",
       estimatedNote: "Aus dem Text des Chats geschätzt, ohne Anhänge. Ein geladenes Modell ersetzt das durch eine exakte Zählung.",
