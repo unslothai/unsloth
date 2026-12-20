@@ -103,9 +103,6 @@ export interface SystemInfoResponse {
     usage_percent: number;
     temperature_c?: number | null;
     power_draw_w?: number | null;
-    ppt_w?: number | null;
-    tdp_w?: number | null;
-    pbp_w?: number | null;
     frequency_mhz: number | null;
   };
   memory: {
@@ -350,7 +347,7 @@ export function useSystemInfo({
             const status = settledFailureStatus(previous.status);
             return status === previous.status
               ? { ...previous, cpu: { ...previous.cpu, temperature_c: null,
-                  power_draw_w: null, ppt_w: null, tdp_w: null, pbp_w: null } }
+                  power_draw_w: null } }
               : { ...DEFAULT_SYSTEM, status };
           });
         })

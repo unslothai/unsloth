@@ -53,8 +53,8 @@ class ReaderTest {
         using (var view = map.CreateViewAccessor()) {
             Sample(new[] { a, b }, view);
             Check(view.ReadInt64(0) > 0 && view.ReadDouble(8) == 53);
-            Check(view.ReadDouble(16) == 100 && view.ReadDouble(24) == 190);
-            Check(view.ReadDouble(32) == 120 && view.ReadInt32(40) == 2 && view.ReadInt32(44) == 2);
+            Check(view.ReadDouble(16) == 100 && double.IsNaN(view.ReadDouble(24)));
+            Check(double.IsNaN(view.ReadDouble(32)) && view.ReadInt32(40) == 2 && view.ReadInt32(44) == 0);
             b.Sensors[1].Value = null;
             b.Sensors[2].Name = "PPT";
             b.Sensors[3].Name = "TDP";

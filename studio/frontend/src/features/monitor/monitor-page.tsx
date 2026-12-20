@@ -59,6 +59,7 @@ import {
   requestStatus,
   requestTotals,
   samplesInWindow,
+  windowCpuWh,
   thinSamples,
 } from "./live-history";
 import {
@@ -1448,18 +1449,16 @@ export function MonitorPage(): ReactElement {
   );
   const {
     samples: allSamples,
-    cpuWh,
     system,
     counters,
     api,
     failures,
   } = useLiveMonitorStore();
   const now = latest(allSamples)?.t ?? Date.now();
-  const samples = useMemo(
-    () =>
-      thinSamples(samplesInWindow(allSamples, now, windowMs), MAX_CHART_POINTS),
-    [allSamples, now, windowMs],
-  );
+  const { samples, cpuWh } = useMemo(() => {
+    const raw = samplesInWindow(allSamples, now, windowMs);
+    return { samples: thinSamples(raw, MAX_CHART_POINTS), cpuWh: windowCpuWh(raw) };
+  }, [allSamples, now, windowMs]);
   const phase = modelPhase(api);
   const status = headerStatus(phase, failures, paused);
   const gpu = displayedGpu(system);
@@ -1589,9 +1588,6 @@ export function MonitorPage(): ReactElement {
       ...sensorWidgets({
         energy: energyTotals,
         cpuWh,
-        ppt: system?.cpu?.ppt_w ?? null,
-        tdp: system?.cpu?.tdp_w ?? system?.cpu?.pbp_w ?? null,
-        ratingLabel: system?.cpu?.pbp_w ? "PBP" : "TDP",
         powerLabel: "CPU " + t("settings.resources.liveMonitor.power"),
         temperatureLabel: "CPU " + t("settings.resources.liveMonitor.temperature"),
         devices,

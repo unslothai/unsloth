@@ -261,63 +261,30 @@ def _lhm_sample():
     try:
         data = _read_cpu_map(4, 48)
         if data is not None:
-            ms, temp, watts, ppt, rating, count, kind = struct.unpack("<qddddii", data)
+            ms, temp, watts, count = struct.unpack("<qdd16xi4x", data)
             stamp = ms / 1000
         else:
             data = _read_cpu_map(3, 32)
             if data is None:
                 return None
-            stamp, temp, watts, ppt = struct.unpack("<qddd", data)
-            count, kind, rating = 1, 0, 0
+            stamp, temp, watts = struct.unpack("<qdd8x", data)
+            count = 1
         if not (0 <= time.time() - stamp <= 8 and 1 <= count <= 256):
             return None
         return (
             round(temp, 1) if 0 < temp < 130 else None,
             round(watts, 1) if 0 <= watts < 10000 * count else None,
-            round(ppt, 1) if 1 <= ppt < 10000 * count else None,
-            round(rating, 1) if kind in (1, 2) and 1 <= rating < 10000 * count else None,
-            kind,
-            count,
         )
     except (OSError, ValueError, struct.error):
         return None
 
 
-@functools.lru_cache(maxsize = 32)
-def _cpu_rating(name: Optional[str]):
-    # Exact SKU matches only. See tools/live-cpu/README.md for manufacturer sources.
-    model = " ".join((name or "").upper().replace("(R)", "").replace("(TM)", "").split())
-    if re.fullmatch(r"AMD RYZEN 9 5900X(?: 12-CORE PROCESSOR)?", model):
-        return 105, "TDP"
-    match = re.fullmatch(
-        r"(?:\d{2}TH GEN )?INTEL CORE (I[3579]-\d{4,5}[A-Z]*)(?: CPU)?(?: @ \d+(?:\.\d+)?GHZ)?",
-        model,
-    )
-    if match:
-        return {
-            "I7-10700": (65, "TDP"),
-            "I5-12400": (65, "PBP"),
-            "I7-13700K": (125, "PBP"),
-            "I9-14900K": (125, "PBP"),
-        }.get(match[1], (None, None))
-    return None, None
-
-
 def cpu_telemetry() -> dict:
-    sample = _lhm_sample() if sys.platform == "win32" else None
-    temp, watts, ppt, rating, kind, count = sample or (None, None, None, None, 0, 0)
-    if sys.platform != "win32":
-        temp = _cached_cpu_temperature()
-    label = "PBP" if kind == 2 else "TDP"
-    if rating is None and watts is not None and count == 1:
-        rating, label = _cpu_rating(cpu_name())
-    return {
-        "temperature_c": temp,
-        "power_draw_w": watts,
-        "ppt_w": ppt,
-        "tdp_w": rating if label == "TDP" else None,
-        "pbp_w": rating if label == "PBP" else None,
-    }
+    if sys.platform == "win32":
+        temp, watts = _lhm_sample() or (None, None)
+    else:
+        temp, watts = _cached_cpu_temperature(), None
+    return {"temperature_c": temp, "power_draw_w": watts}
 
 
 def cpu_temperature_c() -> Optional[float]:

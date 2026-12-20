@@ -22,7 +22,6 @@ names = {
     "_mapping_api",
     "_read_cpu_map",
     "_lhm_sample",
-    "_cpu_rating",
     "cpu_telemetry",
     "_cached_cpu_temperature",
     "cpu_temperature_c",
@@ -38,26 +37,6 @@ exec(
 
 
 class Samples(unittest.TestCase):
-    def test_exact_model_only(self):
-        for name, result in [
-            ("AMD Ryzen 9 5900X 12-Core Processor   ", (105, "TDP")),
-            ("Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz", (65, "TDP")),
-            ("12th Gen Intel(R) Core(TM) i5-12400", (65, "PBP")),
-            ("13th Gen Intel(R) Core(TM) i7-13700K", (125, "PBP")),
-            ("Intel Core i9-14900K", (125, "PBP")),
-        ]:
-            self.assertEqual(_cpu_rating(name), result)
-        for name in (
-            None,
-            "",
-            "AMD Ryzen 9 5900",
-            "AMD Ryzen 9 5900XT",
-            "Intel Core i7-10700K",
-            "Intel Core i5-12400F",
-            "Intel Core i9-14900KS",
-        ):
-            self.assertEqual(_cpu_rating(name), (None, None))
-
     def test_missing_mapping(self):
         api = Mock()
         api.OpenFileMappingW.return_value = None
@@ -78,7 +57,7 @@ class Samples(unittest.TestCase):
             if v == 4
             else struct.pack("<qddd", int(time.time()), 44.31, 72.31, 0),
         ):
-            self.assertEqual(_lhm_sample()[:3], (44.3, 72.3, None))
+            self.assertEqual(_lhm_sample(), (44.3, 72.3))
 
     @patch.object(sys, "platform", "win32")
     @patch.object(time, "time", return_value = 100)
@@ -90,31 +69,19 @@ class Samples(unittest.TestCase):
                 self.assertEqual(cpu_telemetry()["power_draw_w"], 100 if expected else None)
 
     @patch.object(sys, "platform", "win32")
-    def test_rating_priority(self):
-        with patch.dict(
-            globals(), _read_cpu_map = lambda v, n: data, cpu_name = lambda: "Intel Core i5-12400"
-        ):
-            for count, kind, value, tdp, pbp in [
-                (1, 1, 90, 90, None),
-                (1, 2, 70, None, 70),
-                (1, 0, 0, None, 65),
-                (2, 0, 0, None, None),
-            ]:
-                data = struct.pack(
-                    "<qddddii", int(time.time() * 1000), 45, 80, 0, value, count, kind
-                )
-                result = cpu_telemetry()
-                self.assertEqual((result["tdp_w"], result["pbp_w"]), (tdp, pbp))
-                self.assertIsNone(result["ppt_w"])
+    def test_ignore_legacy_ratings(self):
+        data = struct.pack("<qddddii", int(time.time() * 1000), 45, 80, 142, 105, 1, 1)
+        with patch.dict(globals(), _read_cpu_map = lambda v, n: data):
+            self.assertEqual(cpu_telemetry(), {"temperature_c": 45, "power_draw_w": 80})
 
     def test_independent_sensors(self):
         with patch.dict(globals(), _read_cpu_map = lambda v, n: data):
             for bad in [-1, float("inf"), float("nan"), 10000]:
                 data = struct.pack("<qddddii", int(time.time() * 1000), 43.5, bad, 142, 0, 1, 0)
-                self.assertEqual(_lhm_sample()[:3], (43.5, None, 142))
+                self.assertEqual(_lhm_sample(), (43.5, None))
             for bad in [0, float("nan"), 222]:
                 data = struct.pack("<qddddii", int(time.time() * 1000), bad, 0, 0, 0, 1, 0)
-                self.assertEqual(_lhm_sample()[:3], (None, 0, None))
+                self.assertEqual(_lhm_sample(), (None, 0))
 
 
 if __name__ == "__main__":

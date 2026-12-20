@@ -12,6 +12,8 @@ import {
   type MonitorSample,
   accumulateEnergy,
   cpuEnergyWh,
+  samplesInWindow,
+  windowCpuWh,
   appendSample,
   chartGapMs,
   contextFill,
@@ -476,4 +478,12 @@ test("failed polls break CPU integration even within the time threshold", () => 
   assert.equal(cpuEnergyWh(total, failed, b), 1);
   assert.equal(cpuEnergyWh(total, undefined, b), 1);
   assert.equal(cpuEnergyWh(total, b, { ...b, t: 13600 }), 1.1);
+});
+
+test("CPU energy uses only observed intervals in the selected window", () => {
+  const raw = [0, 3600, 7200, 10800].map(t => ({ ...sample(t, 0), cpuPowerW: 100 }));
+  assert.equal(windowCpuWh(samplesInWindow(raw, 10800, 7200)), 0.2);
+  assert.equal(windowCpuWh(samplesInWindow(raw, 10800, 3600)), 0.1);
+  assert.equal(windowCpuWh([raw[0], { ...raw[1], breakBefore: true }]), null);
+  assert.equal(windowCpuWh([]), null);
 });

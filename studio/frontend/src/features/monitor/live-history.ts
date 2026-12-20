@@ -62,6 +62,7 @@ export interface MonitorSample {
   t: number;
   cpu: number | null;
   cpuTempC: number | null;
+  breakBefore?: boolean;
   cpuPowerW?: number | null;
   ramUsedGb: number | null;
   gpus: GpuSample[];
@@ -371,7 +372,7 @@ export function cpuEnergyWh(
 ): number | null {
   const previous = before?.cpuPowerW;
   const current = after.cpuPowerW;
-  if (!before || previous == null || current == null ||
+  if (after.breakBefore || !before || previous == null || current == null ||
       !Number.isFinite(previous) || !Number.isFinite(current) ||
       previous < 0 || current < 0) return total;
   const gap = after.t - before.t;
@@ -570,4 +571,13 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
       };
     })
     .sort((a, b) => b.running - a.running || b.requests - a.requests);
+}
+
+/** Integrate raw observations before chart downsampling. */
+export function windowCpuWh(samples: readonly MonitorSample[]): number | null {
+  let total: number | null = null;
+  for (let i = 1; i < samples.length; i++) {
+    total = cpuEnergyWh(total, samples[i - 1], samples[i]);
+  }
+  return total;
 }

@@ -33,7 +33,6 @@ export function MeterRow({
   hint,
   readout,
   percent,
-  marker,
   level = "ok",
   compact = false,
   children,
@@ -45,7 +44,6 @@ export function MeterRow({
   hint?: string;
   readout: string;
   percent?: number | null;
-  marker?: number | null;
   level?: UsageLevel;
   compact?: boolean;
   children?: ReactNode;
@@ -54,14 +52,13 @@ export function MeterRow({
 }) {
   const row = (
     <div className={compact ? "space-y-1" : "space-y-1.5"} data-testid={testId}>
-      <div className={cn("flex items-baseline justify-between gap-x-3 gap-y-1 text-ui-12 leading-4", marker !== undefined && "flex-wrap")}>
+      <div className="flex items-baseline justify-between gap-3 text-ui-12 leading-4">
         <span className="min-w-0 truncate font-medium text-foreground" title={title}>
           {label}
         </span>
         <span
           className={cn(
-            "tabular-nums",
-            marker !== undefined ? "min-w-0 ml-auto text-right [overflow-wrap:anywhere]" : "shrink-0",
+            "shrink-0 tabular-nums",
             LEVEL_TEXT[typeof percent === "number" ? level : "ok"],
           )}
         >
@@ -73,17 +70,9 @@ export function MeterRow({
           <Progress
             value={Math.max(0, Math.min(100, percent ?? 0))}
             aria-label={label}
-            aria-valuetext={marker !== undefined ? readout : undefined}
             className={compact ? "h-1" : "h-1.5"}
             indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
           />
-          {marker != null && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute -top-0.5 h-2 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-1 ring-background"
-              style={{ left: `${marker}%` }}
-            />
-          )}
         </div>
       )}
       {children}

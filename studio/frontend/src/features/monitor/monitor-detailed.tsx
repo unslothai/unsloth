@@ -62,9 +62,6 @@ function temperatureTone(celsius: number | null): string | undefined {
 export function sensorWidgets({
   energy: energyTotals,
   cpuWh,
-  ppt,
-  tdp,
-  ratingLabel,
   powerLabel,
   temperatureLabel,
   devices,
@@ -75,9 +72,6 @@ export function sensorWidgets({
   temperatureUnit,
 }: {
   cpuWh: number | null;
-  ppt: number | null;
-  tdp: number | null;
-  ratingLabel: string;
   powerLabel: string;
   temperatureLabel: string;
   energy: Readonly<Record<string, number>>;
@@ -138,10 +132,6 @@ export function sensorWidgets({
   if (cpuWatts.some((value) => value != null)) {
     const draw = cpuWatts.at(-1);
     const peak = Math.max(0, cpuWatts.reduce<number>((max, value) => Math.max(max, value ?? 0), 0));
-    const references = [
-      ppt != null && ppt > 0 ? `PPT ${ppt} W` : null,
-      tdp != null && tdp > 0 ? `${ratingLabel} ${tdp} W` : null,
-    ].filter(Boolean);
     cards.push({
       id: "cpu-power",
       title: powerLabel,
@@ -154,14 +144,13 @@ export function sensorWidgets({
           badge={cpuWh == null ? undefined : `${cpuWh.toFixed(cpuWh < 1 ? 2 : 1)} Wh`}
           value={draw == null ? "–" : String(Math.round(draw))}
           unit="W"
-          caption={references.join(" · ") || powerLabel}
           chart={
             <CardChart
               label={powerLabel}
               samples={samples}
               windowMs={windowMs}
-              max={Math.max(10, ppt ?? (tdp ?? 0) * 1.5, Math.ceil(peak))}
-              series={[{ label: "Power", color: COLORS.tertiary, values: cpuWatts }]}
+              max={Math.max(10, Math.ceil(peak))}
+              series={[{ label: powerLabel, color: COLORS.tertiary, values: cpuWatts }]}
               formatValue={(value) => value == null ? "–" : `${Math.round(value)} W`}
             />
           }

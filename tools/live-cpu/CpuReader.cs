@@ -29,12 +29,10 @@ class CpuReader {
     }
 
     static void Sample(IHardware[] packages, MemoryMappedViewAccessor view) {
-        double temp = double.NegativeInfinity, watts = 0, ppt = 0, rating = 0;
-        int kind = 0;
+        double temp = double.NegativeInfinity, watts = 0;
         foreach (var cpu in packages) {
             cpu.Update();
-            double heat = double.NaN, draw = double.NaN, limit = double.NaN, nominal = double.NaN;
-            int source = 0;
+            double heat = double.NaN, draw = double.NaN;
             foreach (var sensor in cpu.Sensors) {
                 if (!sensor.Value.HasValue) continue;
                 double n = sensor.Value.Value;
@@ -44,25 +42,10 @@ class CpuReader {
                     heat = double.IsNaN(heat) ? n : Math.Max(heat, n);
                 }
                 if (sensor.SensorType != SensorType.Power || !(n >= 0 && n < 10000)) continue;
-                switch (sensor.Name) {
-                    case "Package": case "CPU Package": draw = n; break;
-                    case "PPT Limit": case "CPU PPT Limit": case "Package Power Tracking Limit":
-                        if (n >= 1) limit = n;
-                        break;
-                    case "TDP": case "CPU TDP": case "Thermal Design Power":
-                        if (n >= 1 && source == 0) { nominal = n; source = 1; }
-                        break;
-                    case "Processor Base Power":
-                        if (n >= 1) { nominal = n; source = 2; }
-                        break;
-                }
+                if (sensor.Name == "Package" || sensor.Name == "CPU Package") draw = n;
             }
             if (!double.IsNaN(heat)) temp = Combine(temp, heat, true);
             watts = Combine(watts, draw, false);
-            ppt = Combine(ppt, limit, false);
-            rating = Combine(rating, nominal, false);
-            if (kind != 0 && source != kind) rating = double.NaN;
-            kind = source;
         }
         if (double.IsInfinity(temp)) temp = double.NaN;
         if (double.IsNaN(temp) && double.IsNaN(watts)) throw new InvalidOperationException();
@@ -70,10 +53,11 @@ class CpuReader {
         Thread.MemoryBarrier();
         view.Write(8, temp);
         view.Write(16, watts);
-        view.Write(24, ppt);
-        view.Write(32, rating);
+        // Preserve the V4 layout for previous clients. No power limits are collected.
+        view.Write(24, double.NaN);
+        view.Write(32, double.NaN);
         view.Write(40, packages.Length);
-        view.Write(44, kind);
+        view.Write(44, 0);
         Thread.MemoryBarrier();
         view.Write(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }

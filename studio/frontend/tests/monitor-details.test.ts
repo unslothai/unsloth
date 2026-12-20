@@ -8,7 +8,6 @@ import test from "node:test";
 import {
   MONITOR_DETAIL_METRICS,
   cpuPower,
-  packageReading,
   cpuTemperature,
   formatGiBUsage,
   formatPower,
@@ -22,30 +21,6 @@ import {
 } from "../src/components/monitor-details.ts";
 
 const ALL = selectedDetailMetrics(undefined);
-
-test("CPU power uses PPT first and otherwise marks TDP at two thirds", () => {
-  const fallback = packageReading(126, null, 105);
-  assert.equal(fallback.scale, 157.5);
-  assert.equal(fallback.percent, 80);
-  assert.ok(Math.abs((fallback.marker ?? 0) - 200 / 3) < 1e-8);
-  const actual = packageReading(70, 140, 105);
-  assert.equal(actual.percent, 50);
-  assert.equal(actual.marker, 75);
-  assert.equal(packageReading(0, 90, 105).marker, null);
-  assert.equal(packageReading(0, 140).percent, 0);
-  assert.equal(packageReading(80).percent, null);
-  const over = packageReading(178, null, 105);
-  assert.equal(over.percent, 100);
-  assert.equal(over.text, "178 W / TDP 105 W");
-});
-
-test("CPU power distinguishes PPT from rated TDP and preserves high readings", () => {
-  assert.equal(packageReading(120, undefined, 105).text, "120 W / TDP 105 W");
-  assert.equal(packageReading(90, 142, 105).text, "90 W / PPT 142 W / TDP 105 W");
-  assert.equal(packageReading(85, 130).text, "85 W / PPT 130 W");
-  assert.equal(packageReading(66, NaN, -1).text, "66 W");
-  assert.equal(packageReading(66, 0, 105).ppt, null);
-});
 
 test("CPU power requires fresh package watts and the power metric", () => {
   for (const value of [undefined, null, NaN, Infinity, -1]) {
@@ -225,12 +200,4 @@ test("a used / total readout carries the unit once and never invents a zero", ()
   assert.equal(formatGiBUsage(11.2, 12), "11.2 / 12.0 GiB");
   assert.equal(formatGiBUsage(3.2, 24), "3.20 / 24.0 GiB");
   assert.equal(formatGiBUsage(null, 12), "-- / 12.0 GiB");
-});
-
-test("base power is distinct from a measured limit", () => {
-  const reading = packageReading(92, null, null, 65);
-  assert.equal(reading.text, "92 W / PBP 65 W");
-  assert.equal(reading.scale, 97.5);
-  assert.equal(reading.ppt, null);
-  assert.equal(packageReading(92, 130, null, 65).marker, 50);
 });

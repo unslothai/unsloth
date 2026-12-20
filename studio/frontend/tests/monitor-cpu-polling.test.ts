@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
+import { windowCpuWh } from "../src/features/monitor/live-history.ts";
 
 test("polling drops late results and never bridges failures or hidden time", async (t) => {
   let cleanup: () => void;
@@ -73,12 +74,12 @@ test("polling drops late results and never bridges failures or hidden time", asy
   countersFail = true;
   tick!();
   await flush();
-  assert.equal(state().cpuWh, null);
+  assert.equal(windowCpuWh(state().samples), null);
   assert.equal(state().samples.at(-1)?.cpuTempC, 41);
   now += 3600;
   tick!();
   await flush();
-  assert.equal(state().cpuWh, 0.1);
+  assert.equal(windowCpuWh(state().samples), 0.1);
   tick!();
   doc.hidden = true;
   doc.dispatchEvent(new Event("visibilitychange"));
@@ -89,7 +90,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
   now += 3600;
   tick!();
   await flush();
-  assert.equal(state().cpuWh, 0.1);
+  assert.equal(windowCpuWh(state().samples), 0.1);
   tick!();
   cleanup!();
   await flush();

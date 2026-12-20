@@ -52,31 +52,6 @@ export function cpuPower(
   return enabled && metrics.has("power") && watts !== null && watts >= 0 ? watts : null;
 }
 
-export function packageReading(
-  draw: number,
-  pptW?: number | null,
-  tdpW?: number | null,
-  pbpW?: number | null,
-) {
-  const ppt = finite(pptW);
-  const tdp = finite(tdpW ?? pbpW);
-  const hasPpt = ppt !== null && ppt > 0;
-  const hasTdp = tdp !== null && tdp > 0;
-  // The fallback gives boost headroom. It is not a measured power limit.
-  const scale = hasPpt ? ppt : hasTdp ? tdp * 1.5 : null;
-  const parts = [formatPower(draw, null)];
-  if (hasPpt) parts.push(`PPT ${watts(ppt)} W`);
-  if (hasTdp) parts.push(`${tdpW == null ? "PBP" : "TDP"} ${watts(tdp)} W`);
-  return {
-    text: parts.join(" / "),
-    scale,
-    percent: scale === null ? null : Math.min(100, (draw / scale) * 100),
-    marker: scale !== null && hasTdp && tdp <= scale ? (tdp / scale) * 100 : null,
-    ppt: hasPpt ? ppt : null,
-    tdp: hasTdp ? tdp : null,
-  };
-}
-
 export function cpuTemperature(
   value: number | null | undefined,
   enabled: boolean,
