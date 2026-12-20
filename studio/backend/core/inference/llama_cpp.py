@@ -63006,6 +63006,21 @@ _binary_scan.register(
     ),
 )
 _binary_scan.register(("libggml-base.so*",), _env_marker("GGML_ALLOC_CHECK_CHUNKS"))
+# Both families name llama-server too: registered late, their first ask would read the server again.
+_binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
+_binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
+_binary_scan.register(
+    ("libggml-vulkan.so",),
+    *(
+        _env_marker(name)
+        for name in (
+            *_VK_QWEN4_FUSION_ENVS,
+            _VK_GDN_PENDING_ENV,
+            _VK_CONV_REPLAY_ENV,
+            _VK_HC_UP_PRE_ENV,
+        )
+    ),
+)
 _binary_scan.register(
     _GGML_GPU_LIB_GLOBS["cuda"],
     *(

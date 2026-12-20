@@ -23,6 +23,7 @@ _MAX_KEYS_PER_FILE = 4096
 _MAX_DIRS = 512
 _MAX_FAMILY_KEYS = 1024
 _MAX_FAMILIES = 1024
+_RACY_NS = 2_000_000_000
 
 _lock = threading.Lock()
 _scan_lock = threading.Lock()
@@ -462,7 +463,9 @@ def glob_dir(directory: Union[str, os.PathLike], pattern: str) -> list[Path]:
                 _globs.move_to_end(key)
                 return list(cached[1])
     listed = sorted(directory.glob(pattern))
-    if stamp is not None:
+    # A directory changed within the timestamp tick can change again under the same stamp (racy-git):
+    # list it again until its mtime is old enough to be trusted.
+    if stamp is not None and time.time_ns() - stamp[2] > _RACY_NS:
         with _lock:
             _globs[key] = (stamp, tuple(listed))
             while len(_globs) > _MAX_DIRS:

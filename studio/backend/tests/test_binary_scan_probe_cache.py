@@ -325,3 +325,13 @@ def test_audio_cpp_probe_key_catches_same_mtime_replace(tmp_path, monkeypatch):
     srv.compiled_backends(str(exe))
     assert len(runs) == 2
     assert binary_scan.file_identity(exe) in srv._compiled_cache
+
+
+def test_glob_dir_does_not_trust_a_listing_younger_than_the_timestamp_tick(tmp_path):
+    (tmp_path / "libggml-cuda.so").write_bytes(b"a")
+    assert binary_scan.glob_dir(tmp_path, "libggml*.so*") == [tmp_path / "libggml-cuda.so"]
+    assert not binary_scan._globs, "a just-modified directory is listed again next time"
+    old = os.stat(tmp_path).st_mtime_ns - 60_000_000_000
+    os.utime(tmp_path, ns = (old, old))
+    binary_scan.glob_dir(tmp_path, "libggml*.so*")
+    assert binary_scan._globs
