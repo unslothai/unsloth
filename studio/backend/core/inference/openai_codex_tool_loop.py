@@ -13,6 +13,7 @@ from typing import Any
 
 from core.inference.cloud_compaction import is_context_overflow_error
 from core.inference.openai_codex_client import CodexTransportError, OpenAICodexClient
+from core.inference.prompt_usage import PromptUsage
 from core.inference.sse_control_frames import sanitize_provider_sse_line
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
@@ -37,6 +38,7 @@ class CodexRunContext:
     max_tokens: int | None = None
     context_window: int | None = None
     message_fitter: Callable[..., AsyncIterator] | None = None
+    prompt_usage: PromptUsage | None = None
 
 
 @dataclass(frozen = True)
@@ -60,6 +62,8 @@ class CodexTransport:
     def __init__(self, client: OpenAICodexClient, run: CodexRunContext) -> None:
         self._client = client
         self._run = run
+        self.prompt_usage = run.prompt_usage
+        self.sent_messages = None
 
     async def stream(
         self,
@@ -69,6 +73,8 @@ class CodexTransport:
         tool_choice: Any,
         cancel_event: threading.Event,
     ) -> AsyncIterator[str]:
+        if self.prompt_usage is not None:
+            self.prompt_usage.prepare(self._client, self._run.model, tools, tool_choice)
         original = messages
         max_tokens = self._run.max_tokens
         refusal = None

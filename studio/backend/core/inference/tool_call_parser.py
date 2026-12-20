@@ -371,11 +371,9 @@ def reasoning_cap_spent_message(max_tokens: Optional[int] = None) -> str:
 
 
 def continue_after_length_message() -> str:
-    """Appended when a turn ends mid-reasoning: act now; more thinking would repeat the ending."""
     return (
-        "You ran out of room while thinking, so nothing was produced. Stop thinking and "
-        "act: call a tool or answer now. If it will not all fit, deliver the first part "
-        "and continue after."
+        "The previous turn reached the context limit during reasoning. Continue the user's "
+        "task from the progress above. Check existing results before repeating any work."
     )
 
 

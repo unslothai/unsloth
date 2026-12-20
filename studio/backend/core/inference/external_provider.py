@@ -8515,6 +8515,17 @@ class ExternalProviderClient:
         self._served_as = served_as
         return engine, template
 
+    def prompt_template_identity(self, model: str):
+        if self.provider_type == "custom":
+            key = (self.base_url, self._credential_digest(), model)
+            entry = _served_engines.get(key)
+        elif self.provider_type in ("llama_cpp", "vllm"):
+            key = (self.provider_type, self.base_url, self._credential_digest(), model)
+            entry = _served_templates.get(key)
+        else:
+            return None
+        return entry if entry and entry[0] > time.monotonic() else None
+
     async def served_chat_template(self, model: str) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)
         if endpoint is None:

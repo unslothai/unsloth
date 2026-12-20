@@ -13604,10 +13604,11 @@ def _edit_file_create(
     name: str,
     newline: str,
     workdir: "str | None" = None,
+    require_absent: bool = False,
 ) -> str:
     """Creates with O_EXCL, not a lexists check, so two chats cannot drop each other's file; never clobbers, and a zero-byte target stays writable on purpose."""
     payload = (new.replace("\n", newline)).encode("utf-8")
-    if not os.path.lexists(target):
+    if require_absent or not os.path.lexists(target):
         try:
             dir_fd, leaf = _edit_file_parent(target, workdir, create_dirs = True)
         except OSError as exc:
@@ -13809,13 +13810,17 @@ def _edit_file(
     arguments: dict,
     session_id: "str | None" = None,
     disable_sandbox: bool = False,
+    *,
+    edit_version = None,
 ) -> str:
     """Receipt can echo a model-chosen name, so it is defused before a created file is listed."""
     created: "list[str]" = []
     history: dict = {}
     try:
         text = _defuse_sentinels(
-            _edit_file_apply(arguments, session_id, disable_sandbox, created, history)
+            _edit_file_apply(
+                arguments, session_id, disable_sandbox, created, history, edit_version = edit_version
+            )
         )
     finally:
         _history_end_file(history)
@@ -13830,6 +13835,8 @@ def _edit_file_apply(
     disable_sandbox: bool,
     created: "list[str]",
     history: "dict | None" = None,
+    *,
+    edit_version = None,
 ) -> str:
     # Receipt echoes file text, so an edit is a read; Bypass Permissions lifts containment.
     if _references_studio_credential(str(arguments.get("path") or "")):
@@ -13847,6 +13854,8 @@ def _edit_file_apply(
         os.path.realpath(target)
     ):
         return _STUDIO_CREDENTIAL_BLOCKED
+    if edit_version is not None and (target != edit_version.target or not edit_version.current()):
+        return "Error: draft target changed. Nothing was written."
     if history is not None:
         history.update(_history_begin_file(session_id, target))
     name = os.path.basename(target)
@@ -13864,6 +13873,7 @@ def _edit_file_apply(
             name,
             "\n",
             workdir = None if disable_sandbox else _get_workdir(session_id),
+            require_absent = edit_version is not None,
         )
         if result.startswith("Created "):
             created.append(target)
@@ -13900,6 +13910,8 @@ def _edit_file_apply(
             data = fh.read(_EDIT_FILE_MAX_BYTES + 1)
     except OSError as exc:
         return f"Error: cannot read '{name}': {exc}"
+    if edit_version is not None and not edit_version.current():
+        return "Error: draft target changed. Nothing was written."
     before, newline, bom, error = _edit_file_decode(data, target)
     if error:
         return error
@@ -14397,22 +14409,20 @@ SEARCH_CONVERSATION_TOOL = {
     "function": {
         "name": "search_conversation",
         "description": (
-            "Search earlier turns of THIS conversation that were removed from your "
-            "context when it grew too long. Use it whenever the user refers to something "
-            "discussed earlier that you cannot see, instead of saying you have no record "
-            "of it."
+            "Recall this chat. Exact/filtered matches literal text with context chars. "
+            "Empty reads turns. Resume via cursor."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Natural-language search query.",
-                },
-                "top_k": {
-                    "type": "integer",
-                    "description": "Max earlier turns to return.",
-                },
+                "query": {"type": "string"},
+                "top_k": {"type": "integer"},
+                "exact": {"type": "boolean"},
+                "role": {"type": "string"},
+                "turn": {"type": "integer"},
+                "end_turn": {"type": "integer"},
+                "context": {"type": "integer"},
+                "cursor": {"type": "string"},
             },
             "required": ["query"],
         },
@@ -15982,6 +15992,7 @@ def execute_tool(
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
+    edit_version = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16111,7 +16122,7 @@ def execute_tool(
             name,
         )
     if name == "search_conversation":
-        # Thread id alone scopes it: the archive is this chat's evicted turns, with or without rag_scope.
+        room = contextvars.copy_context()
         return _fit_result_to_room(
             _search_knowledge_base_with_budget(
                 arguments,
@@ -16120,6 +16131,7 @@ def execute_tool(
                     "branch_messages": conversation_branch,
                     "budget_tokens": conversation_budget_tokens,
                     "token_counter": conversation_token_counter,
+                    "page_fits": lambda text: room.run(_fit_result_to_room, text, name) == text,
                 },
                 effective_timeout,
                 cancel_event,
@@ -16404,6 +16416,7 @@ def execute_tool(
                     arguments,
                     session_id = session_id,
                     disable_sandbox = disable_sandbox,
+                    edit_version = edit_version,
                 ),
                 name,
             )
@@ -16487,8 +16500,14 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     """Searches this thread's archived turns; rag_scope only supplies the thread id."""
     scope = rag_scope or {}
     thread_id = scope.get("thread_id")
-    query = (arguments or {}).get("query", "")
-    if not query or not str(query).strip():
+    arguments = arguments or {}
+    query = arguments.get("query")
+    transcript = (
+        query == ""
+        or arguments.get("exact") is True
+        or any(key in arguments for key in ("role", "turn", "end_turn", "context", "cursor"))
+    )
+    if not isinstance(query, str) or (not transcript and not query.strip()):
         return "Error: query is empty."
     if not thread_id:
         return "There is no earlier conversation to search."
@@ -16512,15 +16531,28 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     )
     # Also against the room left: the fixed cap bounds the ask, not what fits.
     budget = scope.get("budget_tokens")
+    if transcript:
+        page_fits = scope.get("page_fits")
+        return conversation_archive.transcript_page(
+            str(thread_id),
+            scope.get("branch_messages"),
+            arguments,
+            top_k = top_k,
+            fits = lambda text: (not page_fits or page_fits(text))
+            and (
+                budget is None
+                or _conversation_search_cost(text, scope.get("token_counter")) <= int(budget)
+            ),
+        )
     if budget is not None:
         default_k = 1
         try:
             from core.rag import config as rag_config
-            affordable = max(0, int(budget)) // max(1, int(rag_config.CHUNK_TOKENS))
+            affordable = max(1, int(budget) // max(1, int(rag_config.CHUNK_TOKENS)))
             default_k = max(1, int(rag_config.CONVERSATION_ARCHIVE_TOP_K))
         except Exception:
             affordable = 0
-        if affordable <= 0:
+        if affordable <= 0 or int(budget) <= _TOOL_MESSAGE_FRAMING_TOKENS:
             return "There is no room left in this context to search earlier conversation."
         # Room caps the default; it is not a target.
         top_k = (

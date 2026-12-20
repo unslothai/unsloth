@@ -2213,6 +2213,7 @@ def codex_chat(monkeypatch):
                 raise CodexTransportError("context_length_exceeded", status = 400)
             if kwargs["tools"] and kwargs["messages"][-1]["role"] == "user":
                 yield 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"python","arguments":"{\\"code\\":\\"print(6 * 7)\\"}"}}]},"finish_reason":"tool_calls"}]}'
+                yield 'data: {"choices":[],"usage":{"prompt_tokens":1234}}'
             else:
                 yield 'data: {"choices":[{"delta":{"content":"The selected category is jazz."},"finish_reason":"stop"}]}'
 
@@ -2325,7 +2326,19 @@ def test_codex_manual_checkpoint_survives_tool_result(
     codex_chat, monkeypatch, rag_home, rag_conn, stub_embeddings
 ):
     from core.inference import studio_tool_loop
+    from core.inference.prompt_usage import PromptUsage
     from .test_external_conversation_archive import _persist
+
+    priced = []
+    estimate = PromptUsage.estimate
+
+    def observe(self, messages, tools, fallback):
+        value = estimate(self, messages, tools, fallback)
+        if self.prefix and messages[: len(self.prefix)] == self.prefix:
+            priced.append(self.tokens)
+        return value
+
+    monkeypatch.setattr(PromptUsage, "estimate", observe)
 
     thread = "codex-manual-checkpoint"
     messages = [
@@ -2353,6 +2366,7 @@ def test_codex_manual_checkpoint_survives_tool_result(
     assert messages[1] not in followup["messages"]
     assert followup["messages"][:-2] == first["messages"]
     assert followup["messages"][-1]["content"] == "42"
+    assert 1234 in priced
 
 
 def test_codex_chat_retries_a_refused_prompt_once(codex_chat):
