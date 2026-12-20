@@ -64842,7 +64842,10 @@ for _globs in (("llama-server", "llama-server.exe"), _LLAMA_SERVER_IMPL_LIB_NAME
     _binary_scan.register(_globs, *_FITTER_MARKERS, *_LINKED_LIB_MARKERS)
 # A static build carries libllama's code in the server itself.
 _binary_scan.register(
-    ("llama-server", "llama-server.exe"), _KV_HOST_FALLBACK_RE, _DFLASH2_TAP_FIX_RE
+    ("llama-server", "llama-server.exe"),
+    _KV_HOST_FALLBACK_RE,
+    _DFLASH2_TAP_FIX_RE,
+    _DSV41_BOS_SINK_GUARD_RE,
 )
 _binary_scan.register(
     _LLAMA_COMMON_LIB_NAMES,
@@ -64865,6 +64868,7 @@ _binary_scan.register(
             *(n for e in _QWEN4_SPILL_PREFILL_CLASSES for n in (*e["env"], *e["markers"])),
             *_GEMMA_HIP_AUTO_ENV,
             _LM_UNION_ENV,
+            _VK_GDN_PENDING_ENV,
         )
     ),
 )
@@ -64886,6 +64890,7 @@ _binary_scan.register(
 )
 _binary_scan.register(
     _GGML_GPU_LIB_GLOBS["cuda"],
+    _INKLING2_BANDED_QUANT_KV_RE,
     *(
         _env_marker(name)
         for name in (
@@ -64894,6 +64899,7 @@ _binary_scan.register(
             _CUDA_MMVQ_F32_ACT_ENV,
             _CUDA_MOE_REDUCE_INPLACE_ENV,
             _CUDA_MOE_SCALE_REDUCE_ENV,
+            _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
             "GGML_CUDA_KV_RESIDENT",
         )
     ),
@@ -64901,6 +64907,8 @@ _binary_scan.register(
 _binary_scan.register_groups(_GGML_GPU_LIB_GLOBS["cuda"], _CUDA_TOOLKIT_STAMP_RE)
 _binary_scan.register(
     _GGML_GPU_LIB_GLOBS["hip"],
+    _INKLING2_BANDED_QUANT_KV_RE,
     _env_marker(_CUDA_INPUT_BATCH_ENV),
     _env_marker(_CUDA_MOE_SCALE_REDUCE_ENV),
+    _env_marker(_HIP_HC_PROMPT_FUSE_ENV),
 )
