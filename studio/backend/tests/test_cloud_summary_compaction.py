@@ -435,7 +435,7 @@ class _VerySlowlyStreamedSummary(_SlowlyStreamedSummary):
 
 def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.3)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_DECODE_TOKENS_PER_S", 1_000.0)
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_DECODE_TOKENS_PER_S", 500.0)
     thread = _saved_thread("thread-slow-decoder")
     chunks, summaries, [sent] = _bodies(
         _VerySlowlyStreamedSummary, thread_id = thread, **_SMALL_TRIGGER
@@ -444,7 +444,7 @@ def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     [truncation] = _truncations(chunks)
     assert truncation["summarized"] is True and not truncation.get("summary_failed")
     assert cloud_compaction.summary_total_timeout(None) == 0.3
-    assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(4.096)
+    assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(8.192)
 
 
 @pytest.fixture(params = [False, True], ids = ["native", "py310"])
