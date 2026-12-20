@@ -94,7 +94,7 @@ def find_cli() -> Optional[str]:
         return str(native) if native.is_file() and os.access(native, os.X_OK) else None
     if sys.platform != "win32" or not cli.lower().endswith((".cmd", ".bat")):
         return cli
-    # The SDK rejects .cmd/.bat shims, so look for claude.exe instead.
+    # The SDK rejects .cmd/.bat shims.
     for exe in (
         Path(cli).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe",
         Path.home() / ".local" / "bin" / "claude.exe",
