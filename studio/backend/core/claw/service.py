@@ -348,7 +348,11 @@ class ClawService:
             await self.models.preload()
             access = "full access" if self.full_access else "sandboxed"
             via = f" with Telegram @{self.telegram.bot_username}" if self.telegram else ""
-            self.emit("status", f"{workspace.identity_name() or 'Slothy'} started ({access}){via}.", running = True)
+            self.emit(
+                "status",
+                f"{workspace.identity_name() or 'Slothy'} started ({access}){via}.",
+                running = True,
+            )
             return self.status()
 
     def _prepare(self) -> None:
