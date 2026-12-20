@@ -8834,15 +8834,17 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         key, key_id = answer["key"], answer["api_key"]["id"]
         created_at = answer["api_key"].get("created_at")
 
+    proof = None
+
     def revoke_session_key() -> None:
-        if key_id is not None and not _revoke_app_key(
-            base, key_id, expected_key = key, created_at = created_at
-        ):
-            typer.echo(
-                "Could not revoke the Claude Desktop key. Check Unsloth → Settings → API.", err = True
-            )
+        if key_id is None or _revoke_app_key(base, key_id, expected_key = key, created_at = created_at):
+            return
+        if not _desktop_auth_storage().revoke_matching_api_key(int(key_id), key, proof):
+            _fail("Could not revoke the Claude Desktop key. Check Unsloth → Settings → API.")
 
     try:
+        if key_id is not None:
+            proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
         if not _quit_claude_desktop():
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
         # A waiting helper may have restored the previous profile while Claude quit.
@@ -8856,9 +8858,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             entry["id"],
             key_id = key_id,
             key_created_at = created_at,
-            key_proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
-            if key_id is not None
-            else None,
+            key_proof = proof,
             owner = _codex_app_owner(),
         )
         _claude_desktop.open_app()

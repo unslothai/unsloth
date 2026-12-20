@@ -1276,6 +1276,27 @@ def claude_desktop(studio, monkeypatch):
     return root / "configLibrary"
 
 
+def test_claude_app_releases_its_key_after_studio_stops(studio, claude_desktop, monkeypatch):
+    storage = start._desktop_auth_storage()
+
+    def revoke(key_id, key, proof):
+        assert (key_id, key, proof) == (7, APP_KEY, "test-proof")
+        studio["keys"].remove(key)
+        return True
+
+    def stop(_seconds):
+        monkeypatch.setattr(start, "verify_studio_identity", lambda base: False)
+        monkeypatch.setattr(start, "_studio_healthy", lambda *a, **kw: False)
+
+    storage.revoke_matching_api_key = revoke
+    monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
+    monkeypatch.setattr(start.time, "sleep", stop)
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    assert result.exit_code == 0 and studio["minted"] == 1, result.output
+    assert APP_KEY not in studio["keys"]
+    assert not start._claude_desktop.state()
+
+
 def test_claude_app_switches_the_app_while_running_and_back_on_exit(studio, claude_desktop):
     profile = claude_desktop / f"{start._claude_desktop.PROFILE_ID}.json"
     seen = {}
