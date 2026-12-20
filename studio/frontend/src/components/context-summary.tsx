@@ -90,7 +90,6 @@ export function ContextSummary({
   className?: string;
   exactCounts?: boolean;
   technicalDetails?: ReactNode;
-  /** Rendered just above the Technical details disclosure (the chat's Auto-compact control). */
   beforeDetails?: ReactNode;
   ref?: Ref<HTMLElement>;
 }) {

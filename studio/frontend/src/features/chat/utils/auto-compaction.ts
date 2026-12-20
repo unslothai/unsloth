@@ -89,10 +89,8 @@ export function normalizeAutoCompactPercent(value: unknown): number | undefined 
 /** The backend never lets the prompt past this share, so the reply keeps room (MAX_PROMPT_SHARE_PERCENT). */
 export const AUTO_COMPACT_PROMPT_SHARE_MAX = 90;
 
-/** Presets offered next to the slider; Auto (undefined) comes first. */
 export const AUTO_COMPACT_PERCENT_PRESETS = [90, 75, 50] as const;
 
-/** The first set percent among a chat's own, its connection's and the default; undefined is Auto. */
 export function effectiveAutoCompactPercent(
   ...candidates: (number | null | undefined)[]
 ): number | undefined {
@@ -118,7 +116,6 @@ export function chatAutoCompactPercent(
   return own ? state.chatAutoCompactPercent : null;
 }
 
-/** The default the popover saved for `model` with "Use for this model". */
 export function modelAutoCompactPercent(
   state: { autoCompactPercentByModel?: Record<string, number> },
   model: string | null | undefined,

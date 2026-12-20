@@ -3472,7 +3472,6 @@ export function ChatPage({
         parseExternalModelId(inferenceCheckpoint)?.modelId,
       )
     : undefined;
-  // This chat's own, this model's, the connection's, then the default; none is Auto.
   const chatAutoCompactPercentInEffect = effectiveAutoCompactPercent(
     ownAutoCompactPercent,
     modelDefaultAutoCompactPercent,

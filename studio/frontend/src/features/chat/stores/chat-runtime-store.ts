@@ -1979,7 +1979,6 @@ async function saveChatAutoCompactPercent(
       body: JSON.stringify({ settingsPatch: { autoCompactPercent: percent } }),
     });
   } catch {
-    // The chat keeps the value for this visit; the next change retries.
   }
 }
 
@@ -3263,7 +3262,7 @@ type ChatRuntimeStore = {
   autoCompactEnabled: boolean;
   /** Default "Auto-compact at" for chats without their own; 0 is Auto. */
   autoCompactPercent: number;
-  /** Per-model defaults from the popover's "Use for this model", keyed by checkpoint; over autoCompactPercent. */
+  /** Per-model defaults keyed by checkpoint, over autoCompactPercent; 0 is a cleared one. */
   autoCompactPercentByModel: Record<string, number>;
   /** The open chat's own "Auto-compact at", stored on its thread; null follows the default. */
   chatAutoCompactPercent: number | null;

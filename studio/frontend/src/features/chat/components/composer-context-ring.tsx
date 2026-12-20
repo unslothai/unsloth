@@ -29,11 +29,9 @@ export interface ComposerContextMeter {
 export const ComposerContextMeterContext =
   createContext<ComposerContextMeter | null>(null);
 
-/** A small ring left of the model name; hover names the share used and where the chat compacts. */
 export const ComposerContextRing: FC = () => {
   const t = useT();
   const meter = useContext(ComposerContextMeterContext);
-  // A new chat has nothing to measure yet; the ring appears with the first message.
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
   if (!hasMessages || !meter || !meter.total || meter.total <= 0 || meter.used === null)
     return null;

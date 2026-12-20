@@ -132,7 +132,6 @@ export type RenderContextUsage = (includeTotals?: boolean) => ReactNode;
 
 const BOTTOM_FADE = "[mask-image:linear-gradient(to_bottom,#000_calc(100%-48px),transparent)]";
 
-/** Scrolls without a visible scrollbar; the bottom fades while more content sits below. */
 const FadingScroll: FC<{ children: ReactNode }> = ({ children }) => {
   const ref = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false);

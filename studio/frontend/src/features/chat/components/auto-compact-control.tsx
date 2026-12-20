@@ -75,7 +75,6 @@ function requestCompactionNow(threadId: string): void {
   requestThreadCompaction(threadId);
 }
 
-// Claude-style: plain text at rest, a soft fill only on hover, focus or while open.
 const GHOST_TRIGGER =
   "h-7 data-[size=sm]:h-7 w-auto gap-1 rounded-lg border-transparent bg-transparent ps-3 pe-2 py-0 shadow-none dark:bg-transparent hover:bg-accent dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:bg-accent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] data-[state=open]:bg-accent dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
 
@@ -85,16 +84,13 @@ export const AutoCompactControl: FC<{
   value: number | undefined;
   /** What an unset value resolves to (the default, or a connection's); undefined is Auto. */
   inherited: number | undefined;
-  /** Name of the unset option: "Auto", or "Default · 75%". */
   inheritedLabel: string;
   window?: number | null;
   /** `final` is false while the slider drags and true once a value is chosen. */
   onChange: (percent: number | undefined, final: boolean) => void;
   footer?: ReactNode;
   className?: string;
-  /** Off where the surrounding row already names and describes the setting. */
   showLabel?: boolean;
-  /** Under the slider: the chat popover's room-left line and Compact button. */
   status?: ReactNode;
 }> = ({
   id,
@@ -121,7 +117,6 @@ export const AutoCompactControl: FC<{
   if (selected !== undefined && !choices.includes(selected))
     choices.push(selected);
   choices.sort((a, b) => b - a);
-  // A known window names each choice by the prompt size it compacts at; without one, by share.
   const label = (percent: number) =>
     window && window > 1
       ? formatTokenCount(promptTriggerTokens(window, percent))
@@ -140,7 +135,6 @@ export const AutoCompactControl: FC<{
         )}
       >
         {showLabel ? (
-          // The description lives in a hover tooltip on the label.
           <Tooltip>
             <TooltipTrigger asChild={true}>
               <label htmlFor={id} className="cursor-default text-sm">
@@ -208,13 +202,9 @@ export const AutoCompactControl: FC<{
   );
 };
 
-/**
- * The chat popover's control. "This chat only" edits the chat's own value; "Every time for this
- * model" edits the model's default, which every chat on the model without its own value follows.
- */
+/** "This chat only" edits the chat's value; "Every time for this model" edits the model's default. */
 export const ChatAutoCompact: FC<{
   window: number | null;
-  /** A cloud connection's own percent, under the model's default. */
   connectionPercent?: number;
   compactAt?: number | null;
   used?: number | null;
