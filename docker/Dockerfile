@@ -102,10 +102,7 @@ RUN python -m venv ${VENV} && ${VENV}/bin/pip install -U "pip>=26.2.2" wheel set
 # Ampere/Ada/Hopper users can `pip install flash-attn` at deploy time.
 ARG UNSLOTH_REF=main
 ARG UNSLOTH_ZOO_REF=main
-# uv is pinned exactly, and only bumped on purpose: every uv release can add a
-# value-taking flag, and unsloth_pip_shim.py --unsloth-selfcheck-value-flags fails the
-# build until the shim learns it (uv 0.13.17's --tls-ca-store broke every publish).
-# Keep it in step with docker/Dockerfile.rocm; docker-uv-pin-check.yml tries the newest uv.
+# uv pinned exactly (same as Dockerfile.rocm): a new uv value flag fails the shim selfcheck.
 RUN set -eux \
  && case "${TARGETARCH:-amd64}" in \
         amd64) UNSLOTH_EXTRA="huggingface"; XFORMERS_PIN="xformers==0.0.35" ;; \

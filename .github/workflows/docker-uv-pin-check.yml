@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 #
-# Runs the Docker images' pip/uv shim selfcheck (docker/unsloth_pip_shim.py
-# --unsloth-selfcheck-value-flags) against the uv the images pin and against the newest uv.
-# A new uv release that adds a value-taking flag turns the scheduled `latest` leg red
-# before a release tag hits it, without blocking publishing: the images stay on the pin
-# until it is bumped on purpose. On pull requests the `latest` leg is advisory.
+# Docker shim selfcheck against the pinned and the newest uv; `latest` is advisory on PRs.
 
 name: Docker uv pin check
 

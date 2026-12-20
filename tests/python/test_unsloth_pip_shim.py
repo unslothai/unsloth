@@ -200,9 +200,7 @@ def test_index_url_value_flag_kept_verbatim(shim):
 
 
 def test_uv_tls_ca_store_value_is_not_an_install_target(shim):
-    # uv 0.13.17 added the global `--tls-ca-store <system|bundled>`. Its value must not
-    # count as a target: with only a baked package left the install is a no-op, exactly
-    # like the `--tls-ca-store=system` spelling, instead of exec'ing uv with no package.
+    # uv 0.13.17's `--tls-ca-store <system|bundled>` value is not an install target.
     execd, _ = _run(shim, "uv", ["--tls-ca-store", "system", "torch"])
     assert execd is None, execd
     execd, _ = _run(shim, "uv", ["--tls-ca-store", "bundled", "snac"])
@@ -745,7 +743,6 @@ def test_pip_help_value_flags_all_classified(shim):
     reason = "opt-in: UNSLOTH_SHIM_FLAG_DRIFT_CHECK=1 (and uv installed)",
 )
 def test_image_build_selfcheck_passes_with_this_uv(shim, monkeypatch):
-    # The exact check the Docker build runs, against the uv on PATH and this venv's pip.
     import shutil
 
     bindir = os.path.dirname(sys.executable)
@@ -767,8 +764,6 @@ def _docker_uv_specs():
 
 
 def test_docker_images_pin_uv_exactly():
-    # A lower bound let uv 0.13.17 into the images and its new --tls-ca-store failed the
-    # shim selfcheck in every publish. The pin is bumped on purpose, both images together.
     specs = _docker_uv_specs()
     for name, found in specs.items():
         assert len(found) == 1, f"docker/{name}: expected one uv install, found {found}"
@@ -823,7 +818,6 @@ def _execd_full(shim, tool, args):
     argv = ["uv", "pip", "install", *args] if tool == "uv" else ["pip", "install", *args]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(shim.sys, "argv", argv)
-        # A baked torch, so the constraints pair exists whatever the ambient venv holds.
         _fake_distributions(mp, ("torch", "2.11.0"))
         with pytest.raises(_Exec) as exc:
             shim.main()

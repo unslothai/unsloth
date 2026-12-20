@@ -65,9 +65,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ENV VENV=/opt/unsloth-venv
-# uv is pinned exactly, as in docker/Dockerfile: a new uv flag fails the shim
-# selfcheck in Dockerfile.studio-rocm (which reuses this venv's uv). Held below 0.14
-# like the installers, whose AMD wheels hit uv 0.14.0's entry point check (#24546).
+# uv pinned exactly, as in docker/Dockerfile; below 0.14 for its AMD entry point check (#24546).
 RUN --mount=type=cache,target=/root/.cache/pip \
     python${PYTHON_VERSION} -m venv ${VENV} \
  && ${VENV}/bin/pip install -U "pip>=26.2.2" wheel setuptools "uv==0.13.17" "certifi>=2026.10.19" \
