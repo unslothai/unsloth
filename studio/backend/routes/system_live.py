@@ -222,9 +222,7 @@ def _lhm_sample() -> tuple[Optional[float], Optional[float], Optional[float]]:
     import struct
 
     try:
-        with mmap.mmap(
-            -1, 32, tagname = r"Local\UnslothLhmCpuV3", access = mmap.ACCESS_READ
-        ) as shared:
+        with mmap.mmap(-1, 32, tagname = r"Local\UnslothLhmCpuV3", access = mmap.ACCESS_READ) as shared:
             stamp, temp, watts, ppt = struct.unpack("<qddd", shared[:])
             if shared[:8] == struct.pack("<q", stamp) and 0 <= time.time() - stamp <= 8:
                 return (
@@ -239,7 +237,9 @@ def _lhm_sample() -> tuple[Optional[float], Optional[float], Optional[float]]:
 
 def default_tdp_w(name: Optional[str]) -> Optional[int]:
     # https://www.amd.com/en/products/processors/desktops/ryzen/5000-series/amd-ryzen-9-5900x.html
-    if re.fullmatch(r"AMD Ryzen 9 5900X(?: 12-Core Processor)?", " ".join((name or "").split()), re.I):
+    if re.fullmatch(
+        r"AMD Ryzen 9 5900X(?: 12-Core Processor)?", " ".join((name or "").split()), re.I
+    ):
         return 105
     return None
 

@@ -10,15 +10,17 @@ from unittest.mock import patch
 from pathlib import Path
 
 module = ast.parse(
-    (
-        Path(__file__).parents[2]
-        / "studio/backend/routes/system_live.py"
-    ).read_bytes()
+    (Path(__file__).parents[2] / "studio/backend/routes/system_live.py").read_bytes()
 )
 exec(
     compile(
         ast.Module(
-            [node for node in module.body if getattr(node, "name", "") in ("_lhm_sample", "cpu_telemetry", "default_tdp_w")], []
+            [
+                node
+                for node in module.body
+                if getattr(node, "name", "") in ("_lhm_sample", "cpu_telemetry", "default_tdp_w")
+            ],
+            [],
         ),
         "system_live.py",
         "exec",
@@ -38,7 +40,7 @@ class Samples(unittest.TestCase):
                 (0, 222, None),
                 (1, 47, 47),
             ]:
-                with self.subTest(age=age, v=v):
+                with self.subTest(age = age, v = v):
                     m.return_value.__enter__.return_value = struct.pack(
                         "<qddd", int(time.time()) - age, v, 72.31, 0
                     )
@@ -53,17 +55,19 @@ class Samples(unittest.TestCase):
                 self.assertEqual(_lhm_sample(), (43.5, None, 142))
 
     def test_platform_selection(self):
-        with patch.object(sys, "platform", "win32"), patch.dict(
-            globals(), {"_lhm_sample": lambda: (51.0, 94.0, 142.0)}
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.dict(globals(), {"_lhm_sample": lambda: (51.0, 94.0, 142.0)}),
         ):
             self.assertEqual(cpu_telemetry(), (51.0, 94.0, 142.0))
-        with patch.object(sys, "platform", "linux"), patch.dict(
-            globals(), {"_cached_cpu_temperature": lambda: 47.0}
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.dict(globals(), {"_cached_cpu_temperature": lambda: 47.0}),
         ):
             self.assertEqual(cpu_telemetry(), (47.0, None, None))
 
     def test_unavailable(self):
-        with patch.object(mmap, "mmap", side_effect=OSError):
+        with patch.object(mmap, "mmap", side_effect = OSError):
             self.assertEqual(_lhm_sample(), (None, None, None))
 
     def test_exact_model_only(self):
