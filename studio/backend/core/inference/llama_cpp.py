@@ -818,9 +818,8 @@ class _StreamingJsonData:
         self.escaped = False
 
     def _start(self, text: str) -> int:
-        # A scalar header, e.g. {"version":1,"rows":[... gives the same opportunity
-        # as a leading array. Only step past complete, ordinary fields. Decode key
-        # escapes (na\u006de), and leave the classifier's malformed-field recovery alone.
+        # Step past complete scalar fields ({"v":1,"rows":[...); keys are decoded (na\u006de)
+        # and any malformed field is left to the classifier's recovery.
         self.after_header = False
         if not text.startswith("{"):
             return -1
