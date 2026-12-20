@@ -80,6 +80,9 @@ PROFILES = {
             "UNSLOTH_GEMMA_FA_SERIAL_KV": "off",
         },
     },
+    # The few-row MMQ multi row (Muse Glimmer + DFlash2 on one CUDA GPU): kill switch and no drafter.
+    "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
+    "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
     "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
@@ -395,6 +398,11 @@ def cells(full = None):
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    for group in ("cuda-linux", "cuda-win"):
+        add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
+    for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
+        add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, profile)
+    add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 64, "pin_oi_lib")
     for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
     for group in ("cuda-win", "rocm-linux", "rocm-win"):
