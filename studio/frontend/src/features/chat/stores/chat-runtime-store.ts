@@ -1986,6 +1986,10 @@ function saveChatAutoCompactPercent(threadId: string, percent: number | null): v
       if (response.ok && unsavedChatAutoCompact.get(threadId) === latest) {
         unsavedChatAutoCompact.delete(threadId);
       }
+      // Other tabs on this chat reload its settings on this key, as after acknowledgeThreadFields.
+      if (response.ok && canUseStorage()) {
+        localStorage.setItem(THREAD_SETTINGS_REVISION_KEY, `${Date.now()}-${Math.random()}`);
+      }
     } catch {
       // Kept as unsaved; the next pick or pairing sends it again.
     }
