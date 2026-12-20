@@ -18,7 +18,10 @@ from starlette.requests import Request
 import routes.inference as ri
 from core.inference import cloud_compaction
 from core.inference import external_provider as ep_mod
-from core.inference.context_window import estimate_message_tokens_without_unpriced_media
+from core.inference.context_window import (
+    estimate_message_tokens_without_unpriced_media,
+    prompt_budget,
+)
 from core.inference.providers import PROVIDER_REGISTRY
 from storage import studio_db
 
@@ -1142,13 +1145,42 @@ def test_a_percent_applies_to_the_window_a_self_hosted_server_reports(monkeypatc
     real = ri._fit_external_context
 
     def spy(messages, payload, **kwargs):
-        seen["threshold"] = payload.compaction_threshold
+        seen["budget"] = prompt_budget(payload.compaction_threshold, payload.max_tokens)
         return real(messages, payload, **kwargs)
 
     monkeypatch.setattr(ri, "_fit_external_context", spy)
     chat = [{"role": "user", "content": "hello"}]
     _proxy("vllm", chat, context_overflow = "truncate_oldest", compaction_percent = 50)
-    assert seen["threshold"] == 20_000
+    assert seen["budget"] == 20_000
+
+
+@pytest.mark.parametrize(
+    "window, percent, expected", [(262_144, None, 196_608), (2_000_000, 90, 1_800_000)]
+)
+def test_compaction_reserves_reply_space_above_the_prompt_trigger(
+    monkeypatch, window, percent, expected
+):
+    async def served(self, model):
+        return window
+
+    monkeypatch.setattr(ep_mod.ExternalProviderClient, "served_context_window", served)
+    seen = {}
+    real = ri._fit_external_context
+
+    def spy(messages, payload, **kwargs):
+        seen["budget"] = prompt_budget(payload.compaction_threshold, payload.max_tokens)
+        return real(messages, payload, **kwargs)
+
+    monkeypatch.setattr(ri, "_fit_external_context", spy)
+    chat = [{"role": "user", "content": "hello"}]
+    _proxy(
+        "vllm",
+        chat,
+        context_overflow = "truncate_oldest",
+        max_tokens = None,
+        compaction_percent = percent,
+    )
+    assert seen["budget"] == expected
 
 
 def test_a_prompt_squeezed_by_fixed_overhead_summarises_up_to_the_newest_turn():

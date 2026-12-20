@@ -18,6 +18,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     field_serializer,
@@ -196,6 +197,7 @@ class ChatThreadSettings(BaseModel):
     topKEdited: Optional[bool] = None
     minPEdited: Optional[bool] = None
     presencePenaltyEdited: Optional[bool] = None
+    autoCompactPercent: Optional[int] = Field(default = None, ge = 10, le = 100)
     seed: SamplingSeed = None
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
@@ -712,6 +714,13 @@ class ChatSettingsPayload(BaseModel):
     fitOnDeviceOnly: Optional[bool] = None
     # Off omits context_overflow, so a full window errors. contextPolicy/headroom override UNSLOTH_CONTEXT_POLICY and ROLLING_COMPACTION_HEADROOM_RATIO.
     autoCompactEnabled: Optional[bool] = None
+    autoCompactPercent: Optional[int] = Field(default = None, ge = 0, le = 100)
+    autoCompactPercentByModel: Optional[
+        dict[
+            Annotated[str, StringConstraints(min_length = 1, max_length = 1024)],
+            Annotated[int, Field(ge = 0, le = 100)],
+        ]
+    ] = None
     # Off: a chat or Deep Research run stops once no tab follows it (state/unattended_runs.py).
     keepRunningWhenTabClosed: Optional[bool] = None
     contextPolicy: Optional[Literal["inherit", "checkpoint", "rolling"]] = None

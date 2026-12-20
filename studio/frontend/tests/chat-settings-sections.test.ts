@@ -103,6 +103,7 @@ test("Conversations keeps per-chat setup and compaction", () => {
       "settings.chat.projectAttachments",
       "settings.general.autoTitleNewChats",
       "settings.chat.autoCompact",
+      "settings.chat.autoCompactAt",
     ],
   );
 });
