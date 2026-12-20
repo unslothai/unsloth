@@ -7693,6 +7693,7 @@ def _restricted_cpu_count(affinity_count: Optional[int], logical: Optional[int])
 
 
 APPLE_FAST_CORES_ENV = "UNSLOTH_APPLE_FAST_CORES"
+APPLE_FIT_MOE_THREADS_ENV = "UNSLOTH_APPLE_FIT_MOE_THREADS"
 
 
 def _apple_sysctl(name: str, as_str: bool = False):
@@ -7735,15 +7736,33 @@ def _apple_cpu_moe_threads(
     argv: Iterable[str],
     env: Mapping[str, str],
     sysctl = None,
+    *,
+    spilled_moe: bool = False,
 ) -> Optional[int]:
     if sys.platform != "darwin" or str(env.get(APPLE_FAST_CORES_ENV, "")).strip() == "0":
         return None
     args = [str(arg) for arg in argv]
     if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
         return None
-    if not _argv_puts_moe_experts_on_cpu(args, env):
-        return None
+    user_named_moe_placement = any(
+        _flag_name(a) in {"--cpu-moe", "-ncmoe", "--n-cpu-moe", "-ot", "--override-tensor"}
+        for a in args
+    ) or any(
+        str(env.get(k) or "").strip()
+        for k in ("LLAMA_ARG_CPU_MOE", "LLAMA_ARG_N_CPU_MOE", "LLAMA_ARG_OVERRIDE_TENSOR")
+    )
     read = sysctl or _apple_sysctl
+    fit_switch = _moe_switch(APPLE_FIT_MOE_THREADS_ENV, env = env)
+    fit_spill = (
+        spilled_moe
+        and not user_named_moe_placement
+        and fit_switch != "off"
+        and fit_is_effectively_on(args, env)
+        # Measured on an M5 Max only; "on" takes every chip with Super cores.
+        and (fit_switch == "on" or read("machdep.cpu.brand_string", as_str = True) == "Apple M5 Max")
+    )
+    if not (_argv_puts_moe_experts_on_cpu(args, env) or fit_spill):
+        return None
     if (read("hw.nperflevels") or 0) < 2:
         return None
     names = [
@@ -44266,6 +44285,7 @@ class LlamaCppBackend:
                 _metal_ctx_warning: Optional[str] = None
                 # A discounted Metal ceiling must launch the measured full-offload placement.
                 _metal_full_offload_pinned = False
+                _apple_fit_spills_moe = False
                 # --fit-target floor from the Metal wired headroom; 0 off Apple Silicon.
                 _metal_fit_target_floor_mib = 0.0
                 _metal_no_repack = False
@@ -50019,6 +50039,37 @@ class LlamaCppBackend:
                                     _metal_ub_held
                                 )
 
+                        # llama.cpp's fitter moves the experts that do not fit to the CPU; the argv does not show it.
+                        if (
+                            not _caller_owns_budget
+                            and not _paravirtual_cpu_forced
+                            and not _arch_gate_forced_cpu
+                            and not _metal_full_offload_pinned
+                            and not _apple_ctx_unmeasured
+                            and self._metal_placement_unset(
+                                extra_args, os.environ, layers_fixed = _caller_owns_budget
+                            )
+                            and fit_is_effectively_on(extra_args, os.environ)
+                            and (
+                                (getattr(self, "_n_experts", None) or 0) > 1
+                                or (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2] > 0
+                            )
+                        ):
+                            from utils.hardware.hardware import _metal_recommended_working_set_bytes
+
+                            # The fitter fills the working set up to --fit-target, which holds what other apps wired.
+                            _metal_seen_mib = (
+                                _metal_recommended_working_set_bytes()
+                                or self._apple_metal_wired_ceiling_bytes()
+                            ) / (1024 * 1024)
+                            _apple_fit_spills_moe = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            ) > (
+                                _metal_seen_mib - max(1024.0, _metal_fit_target_floor_mib)
+                                if _metal_seen_mib > 0
+                                else _apple_fit_budget_mib
+                            )
+
                         if (
                             intent.refuse_partial_gpu_fit
                             and gpu_memory_mode != "manual"
@@ -54381,6 +54432,7 @@ class LlamaCppBackend:
                     # Unset when the throw came before the planner priced devices; the spawn reads it.
                     _fit_devices = max(1, len(_detected_gpus or ()))
                     _metal_full_offload_pinned = False
+                    _apple_fit_spills_moe = False
                     # Not a verdict: this arm never priced anything, so the flag is set explicitly and cannot survive from a previous load
                     _placement_verdict_partial = False
                     # Same reasoning: an unpriced load keeps llama.cpp's default.
@@ -55355,7 +55407,9 @@ class LlamaCppBackend:
                     launch_threads = _small_smt_host_threads(extra_args)
                 if launch_threads is None and not threads_overridden:
                     launch_threads = _apple_cpu_moe_threads(
-                        [*cmd, *(str(a) for a in extra_args or ())], os.environ
+                        [*cmd, *(str(a) for a in extra_args or ())],
+                        os.environ,
+                        spilled_moe = _apple_fit_spills_moe,
                     )
                 if not threads_overridden and launch_threads is not None and launch_threads > 0:
                     cmd.extend(["--threads", str(launch_threads)])
