@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
 import { useT } from "@/i18n";
 import {
@@ -25,7 +27,6 @@ function SizeSlider({
   label: string;
   value: number;
   range: { min: number; max: number; step: number };
-  /** Text in place of the number, e.g. Auto. */
   shown?: string;
   unit: string;
   onChange: (value: number) => void;
@@ -61,6 +62,8 @@ export function ModelPickerSizeSection() {
   const size = useModelPickerSizeStore((s) => s.size);
   const patch = useModelPickerSizeStore((s) => s.patch);
   const reset = useModelPickerSizeStore((s) => s.reset);
+  const monochrome = useChatRuntimeStore((s) => s.pickerMonochromeIcons);
+  const setMonochrome = useChatRuntimeStore((s) => s.setPickerMonochromeIcons);
   const auto = t("settings.chat.modelPickerSize.auto");
   const set = (key: keyof ModelPickerSize) => (value: number) =>
     patch({ [key]: value });
@@ -112,6 +115,18 @@ export function ModelPickerSizeSection() {
           range={MODEL_PICKER_SIZE_RANGE.scale}
           unit="%"
           onChange={set("scale")}
+        />
+      </SettingsRow>
+      <SettingsRow
+        label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
+        description={t(
+          "settings.chat.modelSelection.pickerMonochromeIconsDescription",
+        )}
+      >
+        <Switch
+          aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
+          checked={monochrome}
+          onCheckedChange={setMonochrome}
         />
       </SettingsRow>
     </SettingsSection>

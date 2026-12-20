@@ -5,7 +5,7 @@ import { create } from "zustand";
 
 export const MODEL_PICKER_SIZE_KEY = "unsloth_model_picker_size";
 
-/** Width and height in on-screen px; `null` keeps the panel's own window-relative size. */
+/** px; `null` width/height = Auto (window-relative). */
 export const MODEL_PICKER_SIZE_RANGE = {
   width: { min: 360, max: 1200, step: 10, auto: 520 },
   height: { min: 320, max: 1100, step: 10, auto: 440 },
@@ -15,7 +15,6 @@ export const MODEL_PICKER_SIZE_RANGE = {
 export interface ModelPickerSize {
   width: number | null;
   height: number | null;
-  /** Element size, in percent. */
   scale: number;
 }
 

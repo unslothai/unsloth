@@ -4223,8 +4223,7 @@ html[data-chat-font] .aui-root {
 		--composer-picker-min-h: min(calc(var(--picker-min-base, 440px) * var(--ui-space-scale, 1) * var(--picker-zoom-out, 1)), var(--picker-floor, calc(100dvh - 16px)));
 	}
 
-	/* Element size (Settings > Chat): the root's scale-derived tokens, redeclared so they resolve against it.
-	   Each formula matches its root definition (tests/composer-model-picker.test.ts). */
+	/* Element size: root scale tokens redeclared to resolve against it (formulas pinned by tests). */
 	.composer-model-picker[data-picker-scaled] {
 		--ui-font-scale: calc(var(--ui-font-size-scale, 0.9375) * var(--ui-interface-scale, 1) * var(--picker-element-scale, 1));
 		--ui-space-scale: calc(var(--ui-font-scale, 1) / 0.9375);

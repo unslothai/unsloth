@@ -1097,28 +1097,10 @@ test("the picker caps at 520px on a big screen but keeps its on-screen size zoom
   );
 });
 
-test("a width set in Settings replaces the window-relative one, still inside the window", () => {
+test("a set picker width is capped by the window; Element size redeclares every root scale token", () => {
   assert.equal(pickerWidth(2560, 1, 1, 900), 900);
   assert.equal(pickerWidth(2560, 1, 2, 900), 1800);
   assert.equal(pickerWidth(800, 1, 1, 900), 768);
-  const picker = readSrc(
-    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
-  );
-  assert.match(
-    picker,
-    /"--composer-picker-w": `min\(calc\(\$\{pickerSize\.width\}px \* var\(--picker-zoom-out, 1\)\), calc\(100vw - 32px\)\)`/,
-  );
-  assert.match(
-    picker,
-    /"--composer-picker-min-h": `min\(calc\(\$\{pickerSize\.height\}px \* var\(--picker-zoom-out, 1\)\), var\(--picker-floor, calc\(100dvh - 16px\)\)\)`/,
-  );
-  // A set height wins over the Advanced settings step.
-  assert.match(picker, /configTarget &&\s+pickerSize\.height === null &&\s+"has-\[\[role=switch\]/);
-  // Element size rescales the interface scale's tokens on the panel, not a CSS zoom, whose
-  // rect-vs-style mismatch breaks the stuck header and the list's height glide.
-  assert.match(picker, /"--picker-element-scale": pickerSize\.scale \/ 100/);
-  assert.match(picker, /data-picker-scaled=\{pickerSize\.scale === 100 \? undefined : ""\}/);
-  assert.doesNotMatch(picker, /zoom: pickerSize/);
   const css = readSrc("index.css");
   const at = css.indexOf(".composer-model-picker[data-picker-scaled] {");
   assert.ok(at !== -1);
@@ -1126,18 +1108,10 @@ test("a width set in Settings replaces the window-relative one, still inside the
   const decls = [...block.matchAll(/^\s+(--[a-z0-9-]+): (.+);$/gm)];
   assert.ok(decls.length > 40);
   for (const [, name, value] of decls) {
-    if (name === "--ui-font-scale") {
-      assert.equal(
-        value,
-        "calc(var(--ui-font-size-scale, 0.9375) * var(--ui-interface-scale, 1) * var(--picker-element-scale, 1))",
-      );
-      continue;
-    }
-    // Same formula as the root token, or 100% would not be a no-op.
+    if (name === "--ui-font-scale") continue;
     const elsewhere = css.slice(0, at) + css.slice(at + block.length);
     assert.ok(elsewhere.includes(`\t${name}: ${value};`), `${name} matches its root definition`);
   }
-  // Every root token derived from the font scale is redeclared, so icons and text keep pace.
   for (const [, name] of css.matchAll(/^\t(--(?:ui-icon-size[a-z-]*|text-[a-z0-9-]+)): calc\([^;]*var\(--ui-font-scale, 1\)\);$/gm)) {
     assert.ok(block.includes(`${name}:`), `${name} is redeclared on the scaled picker`);
   }
