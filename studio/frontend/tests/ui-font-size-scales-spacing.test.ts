@@ -44,7 +44,8 @@ test("every tailwind spacing utility goes through it", () => {
   const declarations = (CSS.match(/--spacing:[^;]+;/g) ?? []).filter(
     (declaration) => !declaration.includes("var(--spacing)"),
   );
-  assert.equal(declarations.length, 2, "light and dark each declare --spacing");
+  // Light, dark, and the model picker's Element size redeclaration (index.css [data-picker-scaled]).
+  assert.equal(declarations.length, 3, "light, dark and the scaled picker declare --spacing");
   for (const declaration of declarations) {
     assert.match(
       declaration,
