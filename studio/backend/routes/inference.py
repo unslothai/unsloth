@@ -38854,6 +38854,7 @@ async def produce_openai_chat_completions(
             _gguf_replayed_image_parts,
         )
         gguf_messages = _place_system_prompt(gguf_messages, system_prompt, _keep_late_system)
+        _keep_late_system = _placed_lead(_keep_late_system, system_prompt)
         gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
         image_b64 = None
         for audio_b64, audio_format in prepared_audio:
@@ -39040,6 +39041,7 @@ async def produce_openai_chat_completions(
                 controls = _date_controls,
             )
             gguf_messages = _place_system_prompt(gguf_messages, system_prompt, _keep_late_system)
+            _keep_late_system = _placed_lead(_keep_late_system, system_prompt)
             # ── Tool-use system prompt nudge ──────────────────────
             _nudge = _build_tool_action_nudge(
                 tools = tools_to_use,
@@ -50760,6 +50762,7 @@ async def chat_count_tokens(
             _system_prompt, request, controls = _date_controls
         )
     openai_messages = _place_system_prompt(openai_messages, _system_prompt, _keep_late_system)
+    _keep_late_system = _placed_lead(_keep_late_system, _system_prompt)
 
     # A pending turn (unanswered user or tool result) lets the loop splice in RAG this cannot see.
     _last_turn = next((m for m in reversed(openai_messages) if not _is_system_turn(m)), None)
@@ -51924,6 +51927,11 @@ async def _late_system_lead_async(messages, llama_backend) -> Optional[int]:
     if not _has_late_system_turn(messages):
         return None
     return await asyncio.to_thread(_late_system_lead, messages, llama_backend)
+
+
+def _placed_lead(lead: Optional[int], system_prompt: str) -> Optional[int]:
+    """The leading count after _place_system_prompt merged the prefix, for a later re-placement."""
+    return 1 if lead is not None and system_prompt else lead
 
 
 def _leading_system_prompt(messages) -> str:
