@@ -8777,7 +8777,8 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
         if not _quit_claude_desktop():
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
-        if not _release_desktop_key(_refuse_a_live_desktop_owner()):
+        previous = _refuse_a_live_desktop_owner()
+        if not _release_desktop_key(previous):
             _fail(
                 "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
             )
@@ -8785,6 +8786,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             base,
             key,
             entry["id"],
+            expected = previous,
             key_id = key_id,
             key_created_at = created_at,
             key_proof = proof,

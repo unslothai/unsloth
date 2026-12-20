@@ -150,7 +150,16 @@ def _profile_lock():
 
 
 @_profile_lock()
-def connect(base: str, key: str, label: str, **record) -> None:
+def connect(
+    base: str,
+    key: str,
+    label: str,
+    *,
+    expected: Optional[dict] = None,
+    **record,
+) -> None:
+    if expected is not None and state() != expected:
+        raise OSError("Claude Desktop session changed. Retry the connection.")
     profile, meta_path, state_path = _paths()
     meta = _library(meta_path)
     previous = meta.get("appliedId")
@@ -216,15 +225,62 @@ def _powershell(script: str) -> str:
     return _run(["powershell", "-NoProfile", "-Command", script]).stdout.strip()
 
 
-def _windows_app() -> Optional[str]:
+def _windows_app() -> Optional[list[str]]:
     squirrel = _local_app_data() / "AnthropicClaude" / "Update.exe"
     if squirrel.is_file():
-        return str(squirrel)
+        return [str(squirrel), "--processStart", "claude.exe"]
     with contextlib.suppress(OSError, subprocess.SubprocessError):
-        family = _powershell("(Get-AppxPackage -Name Claude).PackageFamilyName")
-        if family.startswith("Claude_") and family[7:].isalnum():
-            return f"shell:AppsFolder\\{family}!Claude"
+        executable = _powershell(
+            """
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $pkg = Get-AppxPackage -Name Claude | Select-Object -First 1
+            if ($pkg) {
+                $apps = ($pkg | Get-AppxPackageManifest).Package.Applications.Application
+                $app = $apps | Where-Object Id -eq 'Claude' | Select-Object -First 1
+                if ($app.Executable) { Join-Path $pkg.InstallLocation $app.Executable }
+            }
+            """
+        )
+        if executable:
+            return [executable]
     return None
+
+
+def _open_windows_app(settings: dict) -> None:
+    command = _windows_app()
+    if not command:
+        raise OSError("Claude Desktop wasn't found.")
+    # Win32_Process.Create runs outside Tauri's kill-on-close job. Shell activation
+    # of an MSIX app would lose the per-session environment.
+    script = """
+        $ErrorActionPreference = 'Stop'
+        $command = $env:UNSLOTH_DESKTOP_COMMAND
+        Remove-Item Env:UNSLOTH_DESKTOP_COMMAND
+        $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
+            CreateFlags = [uint32]1024
+            EnvironmentVariables = [string[]](Get-ChildItem Env: | ForEach-Object {
+                $_.Name + '=' + $_.Value
+            })
+        }
+        $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine = $command
+            ProcessStartupInformation = $startup
+        }
+        if ($result.ReturnValue -ne 0) { exit 1 }
+    """
+    env = {**os.environ, **settings, "UNSLOTH_DESKTOP_COMMAND": subprocess.list2cmdline(command)}
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            env = env,
+            capture_output = True,
+            creationflags = _NO_WINDOW,
+            timeout = 15,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("Timed out starting Claude Desktop.") from exc
+    if result.returncode:
+        raise OSError("Windows couldn't start Claude Desktop.")
 
 
 def installed() -> bool:
@@ -316,11 +372,7 @@ def open_app(window: int) -> None:
         for key, value in settings.items():
             command.extend(["--env", f"{key}={value}"])
     elif os.name == "nt":
-        app = _windows_app() or ""
-        if app.startswith("shell:"):
-            os.startfile(app)
-            return
-        command = [app, "--processStart", "claude.exe"]
+        return _open_windows_app(settings)
     else:
         command = ["claude-desktop"]
     subprocess.Popen(

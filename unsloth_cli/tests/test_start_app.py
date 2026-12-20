@@ -1333,6 +1333,23 @@ def test_claude_app_stays_switched_while_the_app_will_not_quit(studio, claude_de
     assert APP_KEY not in studio["keys"]
 
 
+def test_claude_app_preserves_a_concurrent_studio_connection(studio, claude_desktop, monkeypatch):
+    desktop = start._claude_desktop
+    release = start._release_desktop_key
+
+    def interleave(record):
+        assert release(record)
+        desktop.connect(BASE, "other", MODEL["id"], key_id = 9, studio = {"pid": os.getpid()})
+        return True
+
+    monkeypatch.setattr(start, "_release_desktop_key", interleave)
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    assert result.exit_code != 0 and "session changed" in result.output
+    assert desktop.profile_key() == "other"
+    assert desktop.state()["key_id"] == 9
+    assert APP_KEY not in studio["keys"]
+
+
 def test_claude_app_takes_over_a_switch_that_never_switched_back(studio, claude_desktop):
     studio["desktop_keys"].append({"id": 3, "key_prefix": "12345678"})
     start._claude_desktop.connect(

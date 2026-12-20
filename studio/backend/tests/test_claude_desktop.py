@@ -35,7 +35,7 @@ def _json(path):
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
 @pytest.mark.parametrize("window", [8192, 99999, 100000, 131072])
-def test_launch_passes_the_window_only_to_the_child(monkeypatch, platform, window):
+def test_launch_passes_the_window_only_to_the_child(tmp_path, monkeypatch, platform, window):
     monkeypatch.setenv("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "200000")
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000")
     monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = platform))
@@ -44,9 +44,18 @@ def test_launch_passes_the_window_only_to_the_child(monkeypatch, platform, windo
         "os",
         SimpleNamespace(name = "nt" if platform == "win32" else "posix", environ = os.environ),
     )
-    monkeypatch.setattr(desktop, "_windows_app", lambda: "Update.exe")
+    squirrel = tmp_path / "AnthropicClaude" / "Update.exe"
+    squirrel.parent.mkdir()
+    squirrel.touch()
+    monkeypatch.setattr(desktop, "_local_app_data", lambda: tmp_path)
     calls = []
     monkeypatch.setattr(desktop.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+
+    def launch(cmd, **kw):
+        calls.append((cmd, kw))
+        return SimpleNamespace(returncode = 0)
+
+    monkeypatch.setattr(desktop.subprocess, "run", launch)
 
     desktop.open_app(window)
 
@@ -59,6 +68,39 @@ def test_launch_passes_the_window_only_to_the_child(monkeypatch, platform, windo
     assert os.environ["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "200000"
     if platform == "darwin":
         assert f"CLAUDE_CODE_MAX_CONTEXT_TOKENS={window}" in command
+    elif platform == "win32":
+        assert "Win32_Process" in command[-1]
+        assert "EnvironmentVariables" in command[-1]
+        assert env["UNSLOTH_DESKTOP_COMMAND"] == desktop.subprocess.list2cmdline(
+            [str(squirrel), "--processStart", "claude.exe"]
+        )
+
+
+def test_windows_packaged_launch_passes_context_and_checks_result(tmp_path, monkeypatch):
+    app = r"C:\Program Files\WindowsApps\Claude_1\app\Claude.exe"
+    monkeypatch.setattr(desktop, "_local_app_data", lambda: tmp_path)
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(
+        desktop, "os", SimpleNamespace(name = "nt", environ = {}, startfile = lambda app: None)
+    )
+
+    def manifest(script):
+        return app if "Get-AppxPackageManifest" in script else "Claude_pzs8sxrjxfjjc"
+
+    monkeypatch.setattr(desktop, "_powershell", manifest)
+
+    def launch(command, **kwargs):
+        env = kwargs["env"]
+        assert env["UNSLOTH_DESKTOP_COMMAND"] == f'"{app}"'
+        assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "8192"
+        assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "2048"
+        assert env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == "90"
+        assert "Win32_Process" in command[-1]
+        return SimpleNamespace(returncode = 1)
+
+    monkeypatch.setattr(desktop.subprocess, "run", launch)
+    with pytest.raises(OSError, match = "Claude Desktop"):
+        desktop.open_app(8192)
 
 
 def test_connect_writes_a_profile_that_points_at_studio(library):
@@ -328,6 +370,22 @@ def test_an_open_claude_is_only_quit_when_the_user_agreed(client, monkeypatch, a
     assert response.status_code == 200, response.text
     assert quits == [1]
     assert desktop.connected() is (action == "connect")
+
+
+def test_connect_preserves_a_concurrent_cli_connection(client, monkeypatch):
+    http, calls = client
+    create = route.storage.create_api_key
+
+    def interleave(**kwargs):
+        desktop.connect(BASE, "other", "model", key_id = 7, owner = {"pid": os.getpid()})
+        return create(**kwargs)
+
+    monkeypatch.setattr(route.storage, "create_api_key", interleave)
+    response = http.post("/claude-desktop/connect")
+    assert "session changed" in response.json()["detail"]
+    assert calls["revoked"] == [9]
+    assert desktop.profile_key() == "other"
+    assert desktop.state()["key_id"] == 7
 
 
 def test_studio_quitting_switches_claude_back(client, library):

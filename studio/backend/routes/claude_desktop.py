@@ -169,7 +169,8 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
     if window <= 0:
         _fail("Load a model with a known context length in Studio first.")
     _quit(quit)
-    if not _revoke(desktop.state()):
+    previous = desktop.state()
+    if not _revoke(previous):
         _fail(
             "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
         )
@@ -189,6 +190,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             base,
             key,
             model["id"],
+            expected = previous,
             key_id = int(row["id"]),
             key_created_at = row.get("created_at"),
             key_proof = proof,
