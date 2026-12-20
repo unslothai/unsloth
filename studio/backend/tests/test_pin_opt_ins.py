@@ -23,6 +23,7 @@ ALL = (
     "LLAMA_GRAMMAR_TILES",
     "GGML_CUDA_FA_SERIAL_KV",
     "GGML_CPU_MMID_LOCAL_WIDE",
+    "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {

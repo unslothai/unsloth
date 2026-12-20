@@ -13815,7 +13815,7 @@ class _PinOptIn:
     env: str  # the llama.cpp switch, set to "1"
     switch: str  # UNSLOTH_* kill switch
     globs: tuple  # libraries one of which must read ``env``
-    archs: frozenset  # GGUF general.architecture values measured
+    archs: Optional[frozenset]  # GGUF general.architecture values measured; None: any architecture
     backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
     single_gpu: bool = True
     requires: tuple = ()  # switches that must be "1" first (stacked measurements)
@@ -13832,6 +13832,21 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and "LLAMA_ARG_MOE_CACHE_MIB" not in env
         and "GGML_CPU_TILED_MM_FORCE" not in env
     )
+
+
+def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """MoE cache on (last --moe-cache-mib, else its env twin, is auto or > 0) and the weights stay mmap-loaded:
+    no --load-mode none / mlock / dio and no env twin selecting one, so spilled experts sit in a CPU_Mapped buffer."""
+    if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
+        cache_on = _argv_moe_cache_enabled(cmd)
+    else:
+        cache_on = _argv_moe_cache_enabled(
+            ["--moe-cache-mib", str(env.get("LLAMA_ARG_MOE_CACHE_MIB") or "")]
+        )
+    if not cache_on:
+        return False
+    _mlock, reserves_ram, direct_io = resolve_effective_load_state(list(cmd), env)
+    return not reserves_ram and not direct_io
 
 
 def _linux_amd_x86() -> bool:
@@ -13883,6 +13898,19 @@ _PIN_OPT_INS = (
         when = _cpu_experts_no_cache,
         host = _linux_amd_x86,
     ),
+    # The unslothai/llama.cpp pin adding LLAMA_MOE_CACHE_INGRAPH_MAPPED: with the experts mmap-loaded (CPU_Mapped)
+    # the MoE cache also uses the in-graph lookup + async fill for them (stock: off). Studio argv, NemoChonk on one
+    # RTX 4090: decode d0 +13.9%, d16k +23.2%, greedy output identical (18/18). Read in libllama, any architecture.
+    _PinOptIn(
+        "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
+        "UNSLOTH_MOE_CACHE_INGRAPH_MAPPED",
+        _LLAMA_LIB_GLOBS,
+        None,
+        # CUDA only: the in-graph cache ops (fill / assign / book) are built without GGML_USE_HIP, so on ROCm the
+        # switch never engages and could only move the direct-I/O choice. HIP stays off until a HIP in-graph
+        # cache-ops pin ships.
+        when = _moe_cache_on_mapped,
+    ),
 )
 
 
@@ -13913,7 +13941,11 @@ def _pin_opt_in_env(
 
     for row in rows:
         switch = _moe_switch(row.switch)
-        if switch == "off" or architecture not in row.archs or row.env in env:
+        if (
+            switch == "off"
+            or (row.archs is not None and architecture not in row.archs)
+            or row.env in env
+        ):
             continue
         if any(env.get(req) != "1" for req in row.requires):
             continue
@@ -36868,7 +36900,7 @@ class LlamaCppBackend:
     ) -> Optional[dict]:
         """A copy of ``env`` with the measured pin opt-ins for this spawn, or None when no row applies."""
         _arch = getattr(self, "_architecture", None)
-        if not cmd or not any(_arch in row.archs for row in _PIN_OPT_INS):
+        if not cmd or not any(row.archs is None or _arch in row.archs for row in _PIN_OPT_INS):
             return None
         if cpu_only is None:
             cpu_only = _device_selection_is_cpu(cmd, env) or (
