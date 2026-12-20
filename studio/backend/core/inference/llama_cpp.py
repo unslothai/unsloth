@@ -27023,9 +27023,8 @@ class LlamaCppBackend:
     _last_fit_spill_bytes: Optional[int] = None
     # (server instance key, ServerPreempt) from the running llama-server's /props.preempt.
     _server_preempt: Optional[tuple] = None
-    # The last launch planned DeepSeek-V4 parking (libllama row pool marker found, kill switch unset).
     _preempt_dsv4_pool: bool = False
-    # The launch's --kv-resident-seqs (Studio's 1 or the user's): sliding windows priced for these only; 0 = one per slot.
+    # --kv-resident-seqs this launch planned: windows priced for these only; 0 = one per slot.
     _kv_resident_seqs_planned: int = 0
     # {resident, slots, ctx, base_ctx, studio_flag, why} of the launch's cap (_plan_kv_resident); None = no cap.
     _kv_resident_plan: Optional[dict] = None
@@ -29459,8 +29458,7 @@ class LlamaCppBackend:
                     )
                 except Exception as e:
                     logger.debug(f"preempt-ram: draft pool unpriced ({e})")
-        # Host RAM the server holds beside parked KV: the MoE-cache peak (experts + prompt cache growth),
-        # else the fit spill plus the prompt cache at its configured --cache-ram capacity.
+        # The MoE-cache peak already includes the prompt cache: not added twice.
         expert_host = self._host_peak_estimate_bytes
         if not expert_host:
             prompt_cache = target if prompt_cache_bytes is None else max(0, int(prompt_cache_bytes))
@@ -58433,7 +58431,7 @@ class LlamaCppBackend:
                     LlamaCppBackend._set_stream_read_timeout(response, socket_timeout(remaining_s))
                 chunk = next(text_iter)
                 if park.observe(chunk):
-                    # Keepalives arrive every 2 s, so the socket never times out: the capped clocks run here.
+                    # Keepalives keep the socket alive, so the capped clocks are checked here.
                     now = time.monotonic()
                     if last_chunk_at is None:
                         if now >= first_token_deadline + park.paused_s(now) - paused_at_first:
@@ -65732,8 +65730,7 @@ _binary_scan.register(
     ),
 )
 _binary_scan.register(("libggml-base.so*",), _env_marker("GGML_ALLOC_CHECK_CHUNKS"))
-# KV parking: preemption and --kv-resident-seqs in common/ (server or libllama-common), the row pool and
-# the resident-window cache in libllama (a static server carries both), so one read answers each file.
+# KV parking markers: common/ (server or libllama-common) and libllama; a static server carries both.
 _binary_scan.register(
     (*_LLAMA_COMMON_LIB_NAMES, "llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
     *_preempt.PREEMPT_RAM_MARKERS,

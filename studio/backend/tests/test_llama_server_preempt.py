@@ -479,10 +479,6 @@ class TestNotices:
     def test_parse(self, line, expected):
         assert preempt.parse_notice(line) == expected
 
-    def test_strip(self):
-        text = 'data: {"a": 1}\n\n: preempted\n\n: preempt-keepalive\n\ndata: [DONE]\n\n'
-        assert preempt.strip_notices(text) == 'data: {"a": 1}\n\n\n\ndata: [DONE]\n\n'
-
     def test_notices_never_reach_text_json_or_tool_arguments(self):
         deltas = [
             {"choices": [{"delta": {"content": "Hello"}}]},
@@ -619,6 +615,45 @@ _PREFILL_PARK = [
 ]
 
 
+def _sse_lines(chunks):
+    """What aiter_sse_lines yields: one item per line, terminators stripped."""
+    return [(at, line) for at, text in chunks for line in text.split("\n")[:-1]]
+
+
+@pytest.mark.parametrize("track", [True, False])
+def test_line_mode_reader_stops_the_first_token_timer(fake_clock, track):
+    chunks = [(5.0, ": preempted\n\n")]
+    chunks += [(float(t), ": preempt-keepalive\n\n") for t in range(7, 50, 2)]
+    chunks += [(50.0, ": resumed\n\n"), (52.0, _data("hi"))]
+
+    async def gen():
+        for at, line in _sse_lines(chunks):
+            fake_clock[0] = at
+            yield line
+
+    async def run():
+        out = []
+        async for item in inference_mod._aiter_llama_stream_items(
+            gen(),
+            first_token_deadline = 10.0,
+            track_prefill_progress = track,
+            post_first_item_read_timeout_s = 120.0,
+        ):
+            out.append(item)
+        return out
+
+    assert any("hi" in item for item in asyncio.run(run()))
+
+
+def test_observe_line_tracks_whole_lines():
+    park = preempt.ParkGrace(enabled = True)
+    assert park.observe_line('data: {"x": 1}') is False
+    assert park.observe_line("") is False
+    assert park.observe_line(": preempted") is True and park.parked
+    assert park.observe_line("") is True
+    assert park.observe_line(": resumed") is True and not park.parked
+
+
 @pytest.mark.parametrize("drain", [_drain_sync, _drain_async], ids = ["sync", "async"])
 class TestParkGraceReaders:
     def test_first_token_timer_stops_while_parked(self, fake_clock, drain):
@@ -656,6 +691,78 @@ class TestParkGraceReaders:
         with pytest.raises(httpx.ReadTimeout, match = "mid-response"):
             drain(fake_clock, stuck, deadline = 1000.0)
         assert 1922.0 <= fake_clock[0] <= 2000.0
+
+
+_PROGRESS = 'data: {"choices": [], "prompt_progress": {"processed": 512}}\n\n'
+_PARK_THEN_PROGRESS = [(1.0, ": preempted\n\n")]
+_PARK_THEN_PROGRESS += [(float(t), ": preempt-keepalive\n\n") for t in range(20, 101, 20)]
+_PARK_THEN_PROGRESS += [(101.0, ": resumed\n\n"), (102.0, _PROGRESS)]
+
+
+@pytest.fixture
+def renewing_clock(fake_clock, monkeypatch):
+    renew = lambda *a, **k: fake_clock[0] + 10.0  # noqa: E731
+    monkeypatch.setattr(lc, "start_first_token_wait", renew)
+    monkeypatch.setattr(inference_mod, "start_first_token_wait", renew)
+    return fake_clock
+
+
+def test_a_renewed_first_token_deadline_drops_earlier_park_credit_sync(renewing_clock):
+    class _Stalls(_FakeResponse):
+        def iter_text(self):
+            yield from super().iter_text()
+            self._clock[0] = 150.0
+            raise httpx.ReadTimeout("idle")
+
+    resp = _Stalls(renewing_clock, _PARK_THEN_PROGRESS)
+    # Past the renewed deadline the reader re-raises the read timeout; within it, it would read on.
+    with pytest.raises(httpx.ReadTimeout):
+        "".join(LlamaCppBackend._iter_text_cancellable(resp, first_token_deadline = 11.0))
+
+
+def test_a_renewed_first_token_deadline_drops_earlier_park_credit_async(renewing_clock):
+    chunks = _PARK_THEN_PROGRESS + [(150.0, 'data: {"choices": []}\n\n')]
+
+    async def gen():
+        for at, text in chunks:
+            renewing_clock[0] = at
+            yield text
+
+    async def run():
+        async for _ in inference_mod._aiter_llama_stream_items(
+            gen(), first_token_deadline = 11.0, track_prefill_progress = True
+        ):
+            pass
+
+    with pytest.raises(httpx.ReadTimeout, match = "first token"):
+        asyncio.run(run())
+
+
+def _split_keepalives(end):
+    chunks = [(1.0, _data("a")), (2.0, ": preempted\n\n")]
+    for t in range(100, end, 100):
+        chunks += [(float(t), ": preempt-"), (t + 0.5, "keepalive\n\n")]
+    return chunks
+
+
+def test_split_keepalives_never_reset_the_stall_clock_sync(fake_clock):
+    with pytest.raises(httpx.ReadTimeout, match = "mid-response"):
+        _drain_sync(fake_clock, _split_keepalives(2600), deadline = 1000.0)
+    assert fake_clock[0] <= 2000.0
+
+
+def test_split_keepalives_never_reset_the_stall_clock_async_bytes(fake_clock):
+    chunks = [(at, text.encode()) for at, text in _split_keepalives(2600)]
+    with pytest.raises(httpx.ReadTimeout, match = "mid-response"):
+        _drain_async(fake_clock, chunks, deadline = 1000.0)
+    assert fake_clock[0] <= 2000.0
+
+
+def test_a_notice_fragment_is_not_output():
+    park = preempt.ParkGrace(enabled = True)
+    assert park.observe(": preempt-") is True
+    assert park.observe("keepalive\n\n") is True and park.parked
+    assert park.observe('data: {"x": 1}\n\n: pre') is False
 
 
 # ---------------------------------------------------------- --preempt-ram sizing

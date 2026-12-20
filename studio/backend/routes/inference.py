@@ -2946,7 +2946,6 @@ def _openai_llama_admission_recost(
     """Re-cost each round; growth that does not fit waits; yield gated on _openai_llama_admission_can_yield."""
     if reservation is None or (cancel_event is not None and cancel_event.is_set()):
         return
-    # Tool rounds 2+ follow round 1's policy: a parking server re-costs nothing.
     config = _llama_admission_config_for(llama_backend)
     if not (config.enabled and config.kv_budget):
         return

@@ -31,13 +31,9 @@ from typing import Callable, Mapping, Optional, Union
 PREEMPT_ENV = "UNSLOTH_LLAMA_SERVER_PREEMPT"
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
-# libllama's DeepSeek-V4 row pool preemption is on by default; this in the server's environment turns it off.
 DSV4_POOL_ENV = "LLAMA_DSV4_PREEMPT_POOL"
 
-# Bytes the bundled build carries when it has each change (read from the files, never by spawning).
-# common/arg.cpp: .set_env("LLAMA_ARG_PREEMPT_RAM") lands wherever common/ is linked (server or libllama-common).
 PREEMPT_RAM_MARKERS = (b"LLAMA_ARG_PREEMPT_RAM",)
-# src/llama-kv-cache-dsv4.cpp: getenv("LLAMA_DSV4_PREEMPT_POOL") lands in libllama.
 DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
 
 # Resident-window contract: --kv-resident-seqs N (#739) and the unified-KV parity pins (#743-#748) as
@@ -76,10 +72,8 @@ STUDIO_RESIDENT_ENV = "UNSLOTH_KV_RESIDENT_SEQS"
 KV_RESIDENT_NEEDED_CTX = 32768
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
-# /props.preempt.notices is the SSE notice protocol version; 2 = ": preempted / resumed / recomputed / preempt-keepalive".
 PREEMPT_NOTICES_MIN = 2
 
-# A parked stream's first-token and stall timers stop for at most this long per park.
 PARK_GRACE_CAP_S = 1800.0
 
 # Per parked slot on top of its KV: sampler, draft and recurrent bookkeeping (#10301 sizing).
@@ -88,12 +82,8 @@ PREEMPT_RAM_HOST_SHARE = 0.25
 PREEMPT_RAM_RESERVE_FLOOR_MIB = 4096
 PREEMPT_RAM_RESERVE_SHARE = 0.15
 
-# DeepSeek-V4 / V4.1 keep per-sequence row streams (dsv4 shares_cells=false): they park only with
-# libllama's row pool preemption (DSV4_PREEMPT_POOL_MARKERS) and its kill switch unset.
 DSV4_ARCHITECTURES = frozenset({"deepseek4", "deepseek41"})
 
-# llama-server reports preempt.enabled=false for these, so Studio keeps the fair share and the floor:
-# pure recurrent models have no shared KV cells to park.
 _GATED_OFF_ARCHITECTURES = frozenset(
     {
         "mamba",
@@ -193,7 +183,6 @@ class ServerPreempt:
     ram_mib: int
     notices: int
     policy: Optional[str] = None
-    # /props.preempt.resident: the --kv-resident-seqs the server applied (0 = a window per slot).
     resident: int = 0
     # /props.preempt.recompute: the server may drop and re-prefill a generating sequence.
     recompute: bool = False
@@ -271,7 +260,6 @@ def server_confirms_parking(backend, env: Optional[Mapping[str, str]] = None) ->
     architecture = getattr(backend, "_architecture", None)
     if architecture_gated_off(architecture):
         return False
-    # DeepSeek-V4 only where its launch found the row pool and the server was not told to drop it.
     if is_dsv4_architecture(architecture) and not (
         getattr(backend, "_preempt_dsv4_pool", False) and not dsv4_pool_killed(env)
     ):
@@ -536,7 +524,7 @@ def host_can_park(available_mib: Optional[int], total_mib: Optional[int]) -> boo
     )
 
 
-# ": preempted", ": resumed 1", ": recomputed", ": preempt-keepalive" (index appended for n_cmpl > 1).
+# Park notices; the index names the completion when n_cmpl > 1.
 _NOTICE_RE = re.compile(r"^:\s*(preempted|resumed|recomputed|preempt-keepalive)(?:\s+(\d+))?\s*$")
 _LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
 
@@ -762,7 +750,6 @@ class ParkGrace:
             return False
         text = self._buffer + chunk
         lines = _LINE_SPLIT_RE.split(text)
-        # The unterminated tail waits for the rest of its line ("" when the chunk ended a line).
         self._buffer = lines.pop()
         if len(self._buffer) > 256:
             self._buffer = ""

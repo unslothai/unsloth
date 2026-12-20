@@ -638,11 +638,14 @@ def _cid(
     group = "cuda-linux",
     vram = 16,
 ):
-    return f"{group}|{model}|v{vram:02d}|g4|r64|{profile}"
+    group, _, ram = group.partition("@")
+    return f"{group}|{model}|v{vram:02d}|g4|{ram or 'r64'}|{profile}"
 
 
 def _keys():
     keys = [("cuda-linux", m, 16, p) for m in MODELS for p in PROFILES]
+    # A 16 GB host: parking RAM may be gone once the prompt cache and spill are reserved.
+    keys += [("cuda-linux@r16", m, 16, p) for m in MODELS for p in ("auto", "kvpre_r15")]
     keys += [(g, m, v, p) for g, m, v in EXTRA for p in ("auto", "kvpre_r15", "kvpre_r15_opt1")]
     return keys
 
@@ -803,6 +806,16 @@ def test_no_cap_no_discount(plans, model, profile):
 def test_users_resident_count_is_never_overridden(plans, model):
     user = _p(plans, model, "kvpre_r15_user2")["argv"]
     assert user.count("--kv-resident-seqs") == 1 and H.flag(user, "--kv-resident-seqs") == "2"
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_cap_needs_the_budget_it_rides_on(plans, model):
+    """Reviewer 1 defect 1B: on a host short of parking RAM after placement no cap is priced or emitted."""
+    plan = _p(plans, model, "kvpre_r15", "cuda-linux@r16")["argv"]
+    if "--kv-resident-seqs" in plan:
+        assert int(H.flag(plan, "--preempt-ram")) > 0
+    else:
+        assert _ctx(plan) == _ctx(_p(plans, model, "auto", "cuda-linux@r16")["argv"])
 
 
 @pytest.mark.parametrize("group,model,vram", EXTRA)
