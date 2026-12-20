@@ -1403,7 +1403,7 @@ def parse_weight_placement(
             continue
         counts = _OFFLOADED_LAYERS_RE.search(line)
         if counts is not None:
-            current, unmarked = [int(counts.group(2)), 0.0, 0.0, False], False
+            current, unmarked = [int(counts.group(2)), 0.0, 0.0, False, 0.0], False
             blocks.append(current)
             continue
         buffer = _MODEL_BUFFER_RE.search(line)
@@ -1412,12 +1412,14 @@ def parse_weight_placement(
                 current, unmarked = None, False
             continue
         if current is None:
-            current, unmarked = [0, 0.0, 0.0, False], True
+            current, unmarked = [0, 0.0, 0.0, False, 0.0], True
             blocks.append(current)
         mib = float(buffer.group(2))
         if _host_buffer(buffer.group(1)):
             current[2] += mib
-            current[3] = current[3] or (mib > 0 and buffer.group(1).upper().endswith("_MAPPED"))
+            if buffer.group(1).upper().endswith("_MAPPED"):
+                current[3] = current[3] or mib > 0
+                current[4] += mib
         else:
             current[1] += mib
     # A no-alloc dry run logs the same block with every buffer at 0.00 MiB.
@@ -1429,6 +1431,8 @@ def parse_weight_placement(
     host_mib = main[2]
     if main[3] and main[1] > 0 and model_bytes:
         host_mib = min(host_mib, max(0.0, model_bytes / (1024 * 1024) - main[1]))
+    # The cap trims the mapping, never the resident buffers beside it.
+    mapped_mib = max(0.0, host_mib - (main[2] - main[4]))
 
     overflow: Optional[int] = None
     if verdict:
@@ -1452,6 +1456,8 @@ def parse_weight_placement(
     return {
         "gpu_mib": round(main[1], 1),
         "host_mib": round(host_mib, 1),
+        # Part of host_mib mapped from the file (mmap): read on demand and evictable, not a resident copy.
+        "host_mapped_mib": round(mapped_mib, 1),
         "overflow_layers": overflow,
         "all_experts_in_ram": expert_cache_mib is not None,
         "expert_cache_mib": expert_cache_mib,
@@ -16205,6 +16211,10 @@ class LlamaCppBackend:
     @property
     def host_weights_mib(self) -> Optional[float]:
         return self._placement_value("host_mib")
+
+    @property
+    def host_mapped_weights_mib(self) -> Optional[float]:
+        return self._placement_value("host_mapped_mib")
 
     @property
     def overflow_layers(self) -> Optional[int]:

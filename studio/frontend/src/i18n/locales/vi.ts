@@ -7862,6 +7862,9 @@ export const vi = {
       inSharedMemory: "{amount} trong bộ nhớ dùng chung",
       inVram: "{amount} trong VRAM",
       inRam: "{amount} trong RAM",
+      inMapped: "{amount} ánh xạ bộ nhớ từ ổ đĩa",
+      clickToCopy: "Nhấp để sao chép",
+      copied: "Đã sao chép vị trí trọng số",
     },
   },
   onboarding: {

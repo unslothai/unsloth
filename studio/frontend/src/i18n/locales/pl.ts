@@ -7919,6 +7919,9 @@ export const pl = {
       inSharedMemory: "{amount} w pamięci współdzielonej",
       inVram: "{amount} w VRAM",
       inRam: "{amount} w RAM",
+      inMapped: "{amount} zmapowane w pamięci z dysku",
+      clickToCopy: "Kliknij, aby skopiować",
+      copied: "Skopiowano rozmieszczenie wag",
     },
   },
   onboarding: {

@@ -7537,6 +7537,9 @@ export const es = {
       inSharedMemory: "{amount} en memoria compartida",
       inVram: "{amount} en VRAM",
       inRam: "{amount} en RAM",
+      inMapped: "{amount} mapeados en memoria desde el disco",
+      clickToCopy: "Haz clic para copiar",
+      copied: "Ubicación de los pesos copiada",
     },
   },
   onboarding: {

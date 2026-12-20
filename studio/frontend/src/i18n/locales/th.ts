@@ -7582,6 +7582,9 @@ export const th = {
       inSharedMemory: "{amount} ในหน่วยความจำที่ใช้ร่วมกัน",
       inVram: "{amount} ใน VRAM",
       inRam: "{amount} ใน RAM",
+      inMapped: "{amount} แมปหน่วยความจำจากดิสก์",
+      clickToCopy: "คลิกเพื่อคัดลอก",
+      copied: "คัดลอกตำแหน่งน้ำหนักโมเดลแล้ว",
     },
   },
   onboarding: {

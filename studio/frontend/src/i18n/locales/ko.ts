@@ -7432,6 +7432,9 @@ export const ko = {
       inSharedMemory: "공유 메모리에 {amount}",
       inVram: "VRAM에 {amount}",
       inRam: "RAM에 {amount}",
+      inMapped: "디스크에서 메모리 매핑됨 {amount}",
+      clickToCopy: "클릭하여 복사",
+      copied: "가중치 배치를 복사했습니다",
     },
   },
   onboarding: {

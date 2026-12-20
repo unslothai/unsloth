@@ -7341,6 +7341,9 @@ export const zhCN = {
       inSharedMemory: "{amount} 位于共享内存",
       inVram: "{amount} 位于 VRAM",
       inRam: "{amount} 位于 RAM",
+      inMapped: "{amount} 从磁盘内存映射",
+      clickToCopy: "点击复制",
+      copied: "已复制权重放置",
     },
   },
   onboarding: {

@@ -7908,6 +7908,9 @@ export const uk = {
       inSharedMemory: "{amount} у спільній пам’яті",
       inVram: "{amount} у VRAM",
       inRam: "{amount} у RAM",
+      inMapped: "{amount} відображено в пам'ять з диска",
+      clickToCopy: "Натисніть, щоб скопіювати",
+      copied: "Розміщення ваг скопійовано",
     },
   },
   onboarding: {

@@ -131,8 +131,8 @@ export {
   moeCpuOffloadApplies,
   resolveStagedDiffusionClassification,
 } from "./lib/gpu-placement";
-export { describePlacement, offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
-export type { PlacementPool } from "./lib/partial-offload";
+export { describePlacement, offloadCountsFrom, offloadWarning, placementChip } from "./lib/partial-offload";
+export type { PlacementChip, PlacementPool } from "./lib/partial-offload";
 export {
   betweenToolRounds,
   runningReplyTail,
@@ -417,6 +417,7 @@ export {
 export { compareModelDisplayName } from "./lib/external-model-label";
 export { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
 export { ModelLoadDescription } from "./components/model-load-status";
+export { LoadedPlacementChip } from "./components/loaded-placement-chip";
 export { chatModelLoaded } from "./lib/chat-model-loaded";
 export type { ChatModelLoadedInput } from "./lib/chat-model-loaded";
 export {

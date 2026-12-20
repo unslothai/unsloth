@@ -484,6 +484,10 @@ export type LoadedPlacement = {
   overflowLayers: number | null;
   gpuWeightsMib: number | null;
   hostWeightsMib: number | null;
+  /** The part of hostWeightsMib mapped from the file (mmap): read on demand, not a resident copy. */
+  hostMappedMib?: number | null;
+  /** The user set the split (Manual layers, or -ngl in the extra args), so a CPU share is not a shortfall. */
+  splitChosen?: boolean;
   /** Set when every routed expert is in RAM with a GPU cache of the busiest (--moe-cache-mib auto). */
   expertCacheMib: number | null;
 };

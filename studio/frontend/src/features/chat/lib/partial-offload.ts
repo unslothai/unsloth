@@ -171,8 +171,11 @@ export function loadedPlacementFrom(response: {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  host_mapped_weights_mib?: number | null;
   expert_cache_mib?: number | null;
   gpu_memory_mode?: string | null;
+  gpu_layers?: number | null;
+  offload_overridden?: boolean | null;
   n_cpu_moe?: number | null;
 }): LoadedPlacement | null {
   if (response.is_gguf === false) return null;
@@ -185,7 +188,13 @@ export function loadedPlacementFrom(response: {
       count(response.overflow_layers) ?? (manualExperts ? manualExperts : null),
     gpuWeightsMib: count(response.gpu_weights_mib),
     hostWeightsMib: count(response.host_weights_mib),
+    hostMappedMib: count(response.host_mapped_weights_mib),
     expertCacheMib: count(response.expert_cache_mib) || null,
+    splitChosen: splitChosenByUser({
+      gpuMemoryMode: response.gpu_memory_mode,
+      gpuLayers: response.gpu_layers,
+      offloadOverridden: response.offload_overridden,
+    }),
   };
   return placement.total === null &&
     placement.gpuWeightsMib === null &&
@@ -221,12 +230,14 @@ function describeLayers(p: LoadedPlacement, t: Translate): string | null {
 export type PlacementPool = "unified" | "shared";
 
 /** Both figures are shown: token embeddings stay in RAM even when every layer is on the GPU. On a machine whose
- *  GPU and CPU share one pool, `pool` names it and the weights are one figure. */
+ *  GPU and CPU share one pool, `pool` names it and the weights are one figure. Under mmap the mapped part is named
+ *  apart: the OS reads it from the file on demand, so "in RAM" would overstate what is resident. */
 function describeWeights(
   gpuWeightsMib: number | null,
   hostWeightsMib: number | null,
   pool: PlacementPool | null,
   t: Translate,
+  hostMappedMib: number | null = null,
 ): string | null {
   const gpu = gpuWeightsMib !== null && gpuWeightsMib > 0 ? gpuWeightsMib : 0;
   const host =
@@ -240,7 +251,11 @@ function describeWeights(
     );
   const parts: string[] = [];
   if (gpu > 0) parts.push(t("generationStats.placement.inVram", { amount: weightAmount(gpu) }));
-  if (host > 0) parts.push(t("generationStats.placement.inRam", { amount: weightAmount(host) }));
+  const mapped =
+    hostMappedMib !== null && hostMappedMib > 0 ? Math.min(hostMappedMib, host) : 0;
+  const resident = host - mapped;
+  if (resident > 0) parts.push(t("generationStats.placement.inRam", { amount: weightAmount(resident) }));
+  if (mapped > 0) parts.push(t("generationStats.placement.inMapped", { amount: weightAmount(mapped) }));
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -251,6 +266,46 @@ export function describePlacement(
 ): { layers: string | null; memory: string | null } {
   return {
     layers: describeLayers(p, t),
-    memory: describeWeights(p.gpuWeightsMib, p.hostWeightsMib, pool, t),
+    memory: describeWeights(p.gpuWeightsMib, p.hostWeightsMib, pool, t, p.hostMappedMib ?? null),
+  };
+}
+
+export interface PlacementChip {
+  /** "GPU layers/total", or null when the log gave no layer count. */
+  label: string | null;
+  /** "warn" when layers, not only MoE experts, run on the CPU and nobody asked for that: the toast's case. */
+  tone: "neutral" | "warn";
+  layers: string | null;
+  memory: string | null;
+  /** One line for the clipboard: the layer sentence and the weight figures. */
+  summary: string;
+}
+
+/** The composer's lasting account of the load (#24609): the toast says it once, this stays while the model does. */
+export function placementChip(
+  p: LoadedPlacement,
+  t: Translate,
+  pool: PlacementPool | null = null,
+): PlacementChip | null {
+  const { layers, memory } = describePlacement(p, t, pool);
+  if (layers === null && memory === null) return null;
+  const { offloaded, total } = p;
+  let label: string | null = null;
+  let tone: PlacementChip["tone"] = "neutral";
+  if (offloaded !== null && total !== null && total > 0) {
+    // Same reading as describeLayers: a failed GPU backend still logs N/N with only host buffers.
+    const noGpuBuffers = p.gpuWeightsMib === 0 && (p.hostWeightsMib ?? 0) > 0;
+    const onGpu = noGpuBuffers ? 0 : Math.min(offloaded, total);
+    label = `${onGpu}/${total}`;
+    // A failed GPU backend (layers logged as offloaded, no GPU buffer) is never what a Manual split asked for.
+    if (onGpu < total && (p.splitChosen !== true || (noGpuBuffers && offloaded > 0)))
+      tone = "warn";
+  }
+  return {
+    label,
+    tone,
+    layers,
+    memory,
+    summary: [layers, memory].filter((part) => part !== null).join(" · "),
   };
 }

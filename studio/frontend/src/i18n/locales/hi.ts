@@ -7471,6 +7471,9 @@ export const hi = {
       inSharedMemory: "{amount} साझा मेमोरी में",
       inVram: "{amount} VRAM में",
       inRam: "{amount} RAM में",
+      inMapped: "{amount} डिस्क से मेमोरी-मैप्ड",
+      clickToCopy: "कॉपी करने के लिए क्लिक करें",
+      copied: "वेट्स का स्थान कॉपी किया गया",
     },
   },
   onboarding: {

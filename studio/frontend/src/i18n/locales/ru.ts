@@ -7490,6 +7490,9 @@ export const ru = {
       inSharedMemory: "{amount} в общей памяти",
       inVram: "{amount} в VRAM",
       inRam: "{amount} в RAM",
+      inMapped: "{amount} отображено в память с диска",
+      clickToCopy: "Нажмите, чтобы скопировать",
+      copied: "Размещение весов скопировано",
     },
   },
   onboarding: {

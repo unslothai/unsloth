@@ -7599,6 +7599,11 @@ export const en = {
       inSharedMemory: "{amount} in shared memory",
       inVram: "{amount} in VRAM",
       inRam: "{amount} in RAM",
+      // load_mode mmap: weights the OS reads from the model file on demand, not a copy held in RAM.
+      inMapped: "{amount} memory-mapped from disk",
+      // The composer chip beside the model name: hover shows the placement, a click copies it.
+      clickToCopy: "Click to copy",
+      copied: "Weight placement copied",
     },
   },
   chatComposer: {

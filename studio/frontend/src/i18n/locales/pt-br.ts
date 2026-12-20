@@ -7491,6 +7491,9 @@ export const ptBR = {
       inSharedMemory: "{amount} na memória compartilhada",
       inVram: "{amount} na VRAM",
       inRam: "{amount} na RAM",
+      inMapped: "{amount} mapeados na memória a partir do disco",
+      clickToCopy: "Clique para copiar",
+      copied: "Posicionamento dos pesos copiado",
     },
   },
   onboarding: {

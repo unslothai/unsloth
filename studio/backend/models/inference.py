@@ -2350,6 +2350,14 @@ class _InferenceRuntimeFields(BaseModel):
             "Token embeddings stay here even when every layer is on the GPU."
         ),
     )
+    host_mapped_weights_mib: Optional[float] = Field(
+        None,
+        description = (
+            "The part of host_weights_mib that is a memory-mapped view of the model file "
+            "(load_mode mmap): the OS reads those pages on demand and may evict them, so they "
+            "are not a resident copy in RAM. None when the load log has no weight buffers."
+        ),
+    )
     gpu_backend_unavailable: bool = Field(
         False,
         description = (

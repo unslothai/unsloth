@@ -7540,6 +7540,9 @@ export const de = {
       inSharedMemory: "{amount} im gemeinsamen Speicher",
       inVram: "{amount} im VRAM",
       inRam: "{amount} im RAM",
+      inMapped: "{amount} per mmap von der Festplatte eingeblendet",
+      clickToCopy: "Zum Kopieren klicken",
+      copied: "Platzierung der Gewichte kopiert",
     },
   },
   onboarding: {

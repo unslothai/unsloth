@@ -7461,6 +7461,9 @@ export const ar = {
       inSharedMemory: "{amount} في الذاكرة المشتركة",
       inVram: "{amount} في VRAM",
       inRam: "{amount} في RAM",
+      inMapped: "{amount} معيّنة في الذاكرة من القرص",
+      clickToCopy: "انقر للنسخ",
+      copied: "تم نسخ توزيع الأوزان",
     },
   },
   onboarding: {

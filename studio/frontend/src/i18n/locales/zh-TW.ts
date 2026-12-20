@@ -7517,6 +7517,9 @@ export const zhTW = {
       inSharedMemory: "{amount} 位於共用記憶體",
       inVram: "{amount} 位於 VRAM",
       inRam: "{amount} 位於 RAM",
+      inMapped: "{amount} 從磁碟記憶體映射",
+      clickToCopy: "點擊複製",
+      copied: "已複製權重配置",
     },
   },
   onboarding: {

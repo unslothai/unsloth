@@ -7550,6 +7550,9 @@ export const he = {
       inSharedMemory: "{amount} בזיכרון משותף",
       inVram: "{amount} ב-VRAM",
       inRam: "{amount} ב-RAM",
+      inMapped: "{amount} ממופים לזיכרון מהדיסק",
+      clickToCopy: "לחצו להעתקה",
+      copied: "מיקום המשקולות הועתק",
     },
   },
   onboarding: {

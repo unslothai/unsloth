@@ -7866,6 +7866,9 @@ export const id = {
       inSharedMemory: "{amount} di memori bersama",
       inVram: "{amount} di VRAM",
       inRam: "{amount} di RAM",
+      inMapped: "{amount} dipetakan ke memori dari disk",
+      clickToCopy: "Klik untuk menyalin",
+      copied: "Penempatan bobot disalin",
     },
   },
   onboarding: {
