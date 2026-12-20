@@ -599,3 +599,26 @@ def test_status_from_a_running_studio(home, studio):
     assert "unsloth/Qwen4-8B-GGUF:UD-Q4_K_XL" in result.output
     assert f"yes (owner {OWNER_ID})" in result.output
     assert "morning-news  daily 09:00  (on, deliver always)" in result.output
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_claw_autostarted_in_the_studio_we_started_follows_keep_studio(
+    home, studio, monkeypatch, keep
+):
+    from unsloth_cli.commands import start as start_mod
+
+    _write_paired_config()
+    calls = []
+    monkeypatch.setattr(claw, "find_studio_server", lambda timeout = 3.0: None)
+    monkeypatch.setattr(
+        claw, "_start_studio", lambda base, model, run_args: (studio.base, object())
+    )
+    monkeypatch.setattr(start_mod, "_keep_auto_served", lambda: calls.append("keep") or True)
+    monkeypatch.setattr(start_mod, "_shutdown_auto_served", lambda: calls.append("shutdown"))
+    studio.start_body = {"running": True, "attached": True, **_BOT}
+    studio.streams = [[{"seq": 1, "type": "notice", "time": _now_ms(), "text": "bye"}]]
+    monkeypatch.setattr(claw, "_format_event", _interrupt_on("bye"))
+    result = CliRunner().invoke(app, ["claw", *(["--keep-studio"] if keep else [])])
+    assert result.exit_code == 0, result.output
+    assert calls == (["keep"] if keep else ["shutdown"])
+    assert ("unsloth studio stop" in result.output) is keep

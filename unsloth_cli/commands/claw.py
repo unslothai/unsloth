@@ -953,6 +953,20 @@ def _stop_claw(studio: _Studio, lease_id: str, server, keep_studio: bool) -> Non
             signal.signal(signal.SIGINT, previous)
 
 
+def _leave_attached(studio: _Studio, server, keep_studio: bool) -> None:
+    """Stop following a claw Studio runs; a Studio this command started (its claw autostarted) goes as on any exit."""
+    from unsloth_cli.commands import start as start_mod
+    if server is None:
+        typer.echo("The claw keeps running in Unsloth Studio.")
+    elif keep_studio and start_mod._keep_auto_served():
+        typer.echo(
+            f"The claw keeps running in Unsloth Studio at {studio.base}. "
+            "Stop it with: unsloth studio stop"
+        )
+    else:
+        start_mod._shutdown_auto_served()
+
+
 def _run_claw(
     *,
     model: Optional[str],
@@ -1035,9 +1049,10 @@ def _run_claw(
             reason = _follow_events(studio, lease_id, verbose, stats, server, since_ms)
         except KeyboardInterrupt:
             typer.echo("")
-            typer.echo("The claw keeps running in Unsloth Studio.")
+            _leave_attached(studio, server, keep_studio)
             raise typer.Exit(code = 0)
         typer.echo(reason, err = True)
+        _leave_attached(studio, server, keep_studio)
         raise typer.Exit(code = 1)
     typer.echo(
         f"Claw running as @{bot} in Unsloth Studio at {base} ({access}). Press Ctrl+C to stop."
