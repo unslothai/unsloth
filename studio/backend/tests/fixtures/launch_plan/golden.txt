@@ -1081,6 +1081,8 @@ rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r32|auto  c=190720 np=1 b=- ub=- kv=-/- fa
 rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r32|bigub  c=190720 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=26 load=- mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r32|bigub_off  c=190720 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=26 load=- mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r32|bigub_rows  c=190720 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=26 load=- mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
+rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip  c=190720 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0,GGML_HIP_HC_PROMPT_FUSE=1
+rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch  c=190720 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0,GGML_HIP_HC_PROMPT_FUSE=1
 rocm-win|gemma4_26b_a4b_q4kxl|v06|g4|r32|auto  c=62720 np=1 b=- ub=1120 kv=q8_0/q8_0 fa=on spec=mtp:2+md fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=15 load=- mmproj=mmproj-F16.gguf
 rocm-win|gemma4_26b_a4b_q4kxl|v08|g4|r32|auto  c=89088 np=1 b=- ub=1120 kv=q8_0/q8_0 fa=on spec=mtp:2+md fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=15 load=- mmproj=mmproj-F16.gguf
 rocm-win|gemma4_26b_a4b_q4kxl|v10|g4|r32|auto  c=115712 np=1 b=- ub=1120 kv=q8_0/q8_0 fa=on spec=mtp:2+md fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=15 load=- mmproj=mmproj-F16.gguf
@@ -1164,6 +1166,8 @@ rocm-win|inkling2_mini_q4kxl|v24|g4|r16|auto  c=104960 np=4 b=- ub=- kv=-/- fa=o
 rocm-win|inkling2_mini_q4kxl|v24|g4|r32|auto  c=104960 np=4 b=- ub=- kv=-/- fa=on spec=none fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=2 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-win|inkling2_mini_q4kxl|v24|g4|r64|auto  c=104960 np=4 b=- ub=- kv=-/- fa=on spec=none fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=5 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-win|inkling2_mini_q4kxl|v32|g4|r32|auto  c=307200 np=4 b=- ub=- kv=-/- fa=on spec=none fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=2 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
+rocm-win|nemochonk_95b_a7b_q4kxl|v100|g4|r128|gfx1151_hip  c=65536 np=2 b=- ub=- kv=-/- fa=on spec=ngram-mod:dflt fit=on ft=- ngl=- ncmoe=- moe=- share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
+rocm-win|nemochonk_95b_a7b_q4kxl|v100|g4|r128|gfx1151_hip_off  c=65536 np=2 b=- ub=- kv=-/- fa=on spec=ngram-mod:dflt fit=on ft=- ngl=- ncmoe=- moe=- share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
 rocm-win|qwen36_35b_a3b_q4kxl|v06|g4|r32|auto  c=97536 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=2304 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen36_35b_a3b_q4kxl|v08|g4|r32|auto  c=134400 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=2955 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen36_35b_a3b_q4kxl|v10|g4|r32|auto  c=171264 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=3704 ckpt=26 load=- mmproj=mmproj-F16.gguf
@@ -1263,6 +1267,8 @@ rocm-win|qwen4_35b_a3b_iq3xxs|v24|g4|r64|auto  c=167936 np=1 b=- ub=- kv=-/- fa=
 rocm-win|qwen4_35b_a3b_iq3xxs|v32|g4|r32|auto  c=424192 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=26 load=- mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-win|qwen4_35b_a3b_q4kxl|v06|g4|r32|auto  c=67584 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=806 ckpt=26 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
 rocm-win|qwen4_35b_a3b_q4kxl|v08|g4|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=1575 ckpt=26 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
+rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip  c=65536 np=2 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf env=GGML_HIP_HC_PROMPT_FUSE=1
+rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip_off  c=65536 np=2 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v10|g4|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2035 ckpt=26 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
 rocm-win|qwen4_35b_a3b_q4kxl|v12|g4|r16|auto  c=164608 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v12|g4|r18|avail13  c=164608 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
@@ -1335,6 +1341,8 @@ rocm-win|qwen4_35b_a3b_q4kxl|v24|g4|r34|avail29  c=178432 np=2 b=- ub=1024 kv=-/
 rocm-win|qwen4_35b_a3b_q4kxl|v24|g4|r35|avail30  c=178432 np=2 b=- ub=1024 kv=-/- fa=on spec=mtp:2 fit=on ft=1213 ngl=- ncmoe=- moe=- share=- cram=- ckpt=14 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v24|g4|r64|auto  c=178432 np=2 b=- ub=1024 kv=-/- fa=on spec=mtp:2 fit=on ft=1213 ngl=- ncmoe=- moe=auto share=- cram=6008 ckpt=26 load=none mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r32|auto  c=190720 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=26 load=- mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
+rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip  c=190720 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=- load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0,GGML_HIP_HC_PROMPT_FUSE=1
+rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch  c=190720 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=- load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0,GGML_HIP_HC_PROMPT_FUSE=1
 vulkan-linux|gemma4_26b_a4b_q4kxl|v06|g4|r32|auto  c=62720 np=1 b=- ub=1120 kv=q8_0/q8_0 fa=on spec=mtp:2+md fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=15 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|gemma4_26b_a4b_q4kxl|v08|g4|r32|auto  c=89088 np=1 b=- ub=1120 kv=q8_0/q8_0 fa=on spec=mtp:2+md fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=15 load=- mmproj=mmproj-F16.gguf
 vulkan-linux|gemma4_26b_a4b_q4kxl|v10|g4|r32|auto  c=115712 np=1 b=- ub=1120 kv=q8_0/q8_0 fa=on spec=mtp:2+md fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=15 load=- mmproj=mmproj-F16.gguf

@@ -281,6 +281,20 @@ PROFILES["gfx1151_vk_off"] = {
     **PROFILES["gfx1151_vk"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES": "off"},
 }
+# Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on a Windows chat-only HIP install (no ROCm torch, #22093):
+# --list-devices as the AMD CI runner prints it, so Auto plans blind (65536, not the 1M native window).
+# "hc_lib": a build that reads GGML_HIP_HC_PROMPT_FUSE (#24667); "rocm_torch" stubs a ROCm torch's arch.
+PROFILES["gfx1151_hip"] = {
+    "card": "AMD Radeon(TM) 8060S Graphics",
+    "total_mib": 100575,
+    "free_mib": 100418,
+    "ram_mib": 130000,
+    "avail_mib": 115836,
+    "hc_lib": True,
+}
+PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
+PROFILES["r9700_hip"] = {"hc_lib": True}
+PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -504,6 +518,12 @@ def cells(full = None):
             add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, profile)
         for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl", "muse_glimmer_q4kxl"):
             add(group, model, 100, 4, 64, "gfx1151_vk")
+    for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
+        for profile in ("gfx1151_hip", "gfx1151_hip_off"):
+            add("rocm-win", model, 100, 4, 128, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for profile in ("r9700_hip", "r9700_hip_torch"):
+            add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -1250,6 +1270,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._fitter_has_marker = lambda b, m: m == (
             b"draft shares compute buffers with target",
         ) or _ha_marker(b, m)
+    if prof.get("hc_lib"):
+        _hc_reads = L._lib_reads_env
+        L._lib_reads_env = (
+            lambda d, g, name, *a, **k: name == "GGML_HIP_HC_PROMPT_FUSE"
+            or _hc_reads(d, g, name, *a, **k)
+        )
+    if prof.get("rocm_torch"):
+        B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
