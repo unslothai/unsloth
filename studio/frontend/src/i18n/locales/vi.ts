@@ -1015,7 +1015,7 @@ export const vi = {
       inherited: "Mặc định · {value}",
       help: "Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn. Tin nhắn cũ được thu gọn sớm hơn.",
       thisChat: "Chỉ áp dụng cho cuộc trò chuyện này.",
-      useForNewChats: "Dùng cho cuộc trò chuyện mới",
+      useForNewChats: "Dùng cho mô hình này",
     },
     memoryTitle: "Bộ nhớ trong cuộc trò chuyện này",
     memoryLabel: "Dùng bộ nhớ",
@@ -4167,7 +4167,7 @@ export const vi = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search thu gọn ngữ cảnh cửa sổ cắt bớt lưu trữ truy xuất tìm kiếm",
       autoCompactAt: "Tự động thu gọn tại",
       autoCompactAtDescription:
-        "Cho các cuộc trò chuyện không có cài đặt riêng. Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn.",
+        "Cho các mô hình và cuộc trò chuyện không có cài đặt riêng. Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn.",
       keepRunningWhenTabClosed: "Tiếp tục chạy sau khi đóng thẻ",
       keepRunningWhenTabClosedDescription:
         "Câu trả lời, tìm kiếm trên web và Nghiên cứu chuyên sâu tiếp tục chạy trên máy chủ sau khi đóng thẻ. Tắt để dừng chúng thay vào đó.",

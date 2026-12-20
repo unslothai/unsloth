@@ -920,7 +920,7 @@ export const fr = {
       inherited: "Par défaut · {value}",
       help: "Plus bas allège les discussions. Les anciens messages sont compactés plus tôt.",
       thisChat: "S'applique uniquement à cette discussion.",
-      useForNewChats: "Utiliser pour les nouvelles discussions",
+      useForNewChats: "Utiliser pour ce modèle",
     },
     memoryTitle: "Mémoire dans cette conversation",
     memoryLabel: "Utiliser la mémoire",
@@ -3966,7 +3966,7 @@ export const fr = {
         "compaction automatique contexte fenêtre tronquer glissante point de contrôle marge archive récupération recherche rolling checkpoint headroom retrieval rag",
       autoCompactAt: "Compactage auto à",
       autoCompactAtDescription:
-        "Pour les discussions sans réglage propre. Plus bas allège les discussions.",
+        "Pour les modèles et discussions sans réglage propre. Plus bas allège les discussions.",
       keepRunningWhenTabClosed: "Continuer après la fermeture de l’onglet",
       keepRunningWhenTabClosedDescription:
         "Les réponses, la recherche web et Deep Research continuent sur le serveur après la fermeture de l’onglet. Désactivez pour les arrêter à la place.",

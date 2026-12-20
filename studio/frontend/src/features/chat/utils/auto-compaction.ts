@@ -103,6 +103,45 @@ export function effectiveAutoCompactPercent(
   return undefined;
 }
 
+/** The chat's own value when the store holds `threadId`'s (or the draft it became). */
+export function chatAutoCompactPercent(
+  state: {
+    chatAutoCompactPercent: number | null;
+    chatAutoCompactThreadId: string | null;
+    activeThreadId: string | null;
+  },
+  threadId: string | null | undefined,
+): number | null {
+  const owner = state.chatAutoCompactThreadId;
+  const target = threadId ?? null;
+  const own = owner === target || (owner === null && target === state.activeThreadId);
+  return own ? state.chatAutoCompactPercent : null;
+}
+
+/** The default the popover saved for `model` with "Use for this model". */
+export function modelAutoCompactPercent(
+  state: { autoCompactPercentByModel?: Record<string, number> },
+  model: string | null | undefined,
+): number | undefined {
+  return model ? state.autoCompactPercentByModel?.[model] : undefined;
+}
+
+/** A local chat's percent: its own, its model's, else the default; undefined is the server's Auto. */
+export function localAutoCompactPercent(
+  state: Parameters<typeof chatAutoCompactPercent>[0] & {
+    autoCompactPercent: number;
+    autoCompactPercentByModel?: Record<string, number>;
+    params: { checkpoint?: string | null };
+  },
+  threadId: string | null | undefined,
+): number | undefined {
+  return effectiveAutoCompactPercent(
+    chatAutoCompactPercent(state, threadId),
+    modelAutoCompactPercent(state, state.params.checkpoint),
+    state.autoCompactPercent,
+  );
+}
+
 /** Prompt tokens at which a chat compacts: the backend's prompt_trigger. */
 export function promptTriggerTokens(window: number, percent: number): number {
   return Math.max(

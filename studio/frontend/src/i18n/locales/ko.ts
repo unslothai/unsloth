@@ -917,7 +917,7 @@ export const ko = {
       inherited: "기본값 · {value}",
       help: "낮을수록 채팅이 가벼워집니다. 오래된 메시지가 더 빨리 압축됩니다.",
       thisChat: "이 채팅에만 적용됩니다.",
-      useForNewChats: "새 채팅에 사용",
+      useForNewChats: "이 모델에 사용",
     },
     memoryTitle: "이 채팅의 메모리",
     memoryLabel: "메모리 사용",
@@ -3901,7 +3901,7 @@ export const ko = {
         "압축 자동 컨텍스트 윈도우 자르기 슬라이딩 체크포인트 여유 보관 검색 회수 compaction rolling checkpoint headroom archive retrieval rag",
       autoCompactAt: "자동 압축 시점",
       autoCompactAtDescription:
-        "자체 설정이 없는 채팅에 적용됩니다. 낮을수록 채팅이 가벼워집니다.",
+        "자체 설정이 없는 모델과 채팅에 적용됩니다. 낮을수록 채팅이 가벼워집니다.",
       keepRunningWhenTabClosed: "탭을 닫은 후에도 계속 실행",
       keepRunningWhenTabClosedDescription:
         "탭을 닫은 후에도 응답, 웹 검색, Deep Research가 서버에서 계속됩니다. 끄면 대신 중지됩니다.",

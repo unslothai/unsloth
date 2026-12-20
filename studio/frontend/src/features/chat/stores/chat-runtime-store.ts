@@ -3263,6 +3263,8 @@ type ChatRuntimeStore = {
   autoCompactEnabled: boolean;
   /** Default "Auto-compact at" for chats without their own; 0 is Auto. */
   autoCompactPercent: number;
+  /** Per-model defaults from the popover's "Use for this model", keyed by checkpoint; over autoCompactPercent. */
+  autoCompactPercentByModel: Record<string, number>;
   /** The open chat's own "Auto-compact at", stored on its thread; null follows the default. */
   chatAutoCompactPercent: number | null;
   /** Whose value chatAutoCompactPercent holds; null is a draft not yet saved as a thread. */
@@ -3577,6 +3579,7 @@ type ChatRuntimeStore = {
   setDeduplicateToolCalls: (enabled: boolean) => void;
   setAutoCompactEnabled: (enabled: boolean) => void;
   setAutoCompactPercent: (percent: number) => void;
+  setModelAutoCompactPercent: (model: string, percent: number) => void;
   /** `persist: false` while a slider drags: the value shows live and is saved once on release. */
   setChatAutoCompactPercent: (
     percent: number | null,
@@ -3632,6 +3635,7 @@ type ScalarSettingKey =
   | "deduplicateToolCalls"
   | "autoCompactEnabled"
   | "autoCompactPercent"
+  | "autoCompactPercentByModel"
   | "keepRunningWhenTabClosed"
   | "maxToolCallsPerMessage"
   | "toolCallTimeout"
@@ -3685,6 +3689,7 @@ const SCALAR_SETTING_KEYS = [
   "deduplicateToolCalls",
   "autoCompactEnabled",
   "autoCompactPercent",
+  "autoCompactPercentByModel",
   "keepRunningWhenTabClosed",
   "maxToolCallsPerMessage",
   "toolCallTimeout",
@@ -5426,6 +5431,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   deduplicateToolCalls: true,
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
   autoCompactPercent: 0,
+  autoCompactPercentByModel: {},
   chatAutoCompactPercent: null,
   chatAutoCompactThreadId: null,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
@@ -7669,6 +7675,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         autoCompactPercent,
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
+    }),
+  setModelAutoCompactPercent: (model, percent) =>
+    set((state) => {
+      const autoCompactPercentByModel = {
+        ...state.autoCompactPercentByModel,
+        [model]: percent,
+      };
+      setScalarSettingVersion(
+        "autoCompactPercentByModel",
+        autoCompactPercentByModel,
+        state.autoCompactPercentByModel,
+      );
+      return { autoCompactPercentByModel };
     }),
   setChatAutoCompactPercent: (percent, options) => {
     const threadId = get().activeThreadId;

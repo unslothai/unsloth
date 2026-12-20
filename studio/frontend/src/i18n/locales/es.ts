@@ -920,7 +920,7 @@ export const es = {
       inherited: "Predeterminado · {value}",
       help: "Un valor más bajo mantiene los chats más ligeros. Los mensajes antiguos se compactan antes.",
       thisChat: "Solo se aplica a este chat.",
-      useForNewChats: "Usar en chats nuevos",
+      useForNewChats: "Usar para este modelo",
     },
     memoryTitle: "Memoria en este chat",
     memoryLabel: "Usar memoria",
@@ -3958,7 +3958,7 @@ export const es = {
         "compactación compactar automáticamente contexto ventana truncar deslizante checkpoint margen archivo recuperación búsqueda compaction rolling headroom archive retrieval rag",
       autoCompactAt: "Compactación automática a los",
       autoCompactAtDescription:
-        "Para chats sin ajuste propio. Un valor más bajo mantiene los chats más ligeros.",
+        "Para modelos y chats sin ajuste propio. Un valor más bajo mantiene los chats más ligeros.",
       keepRunningWhenTabClosed: "Seguir ejecutándose al cerrar la pestaña",
       keepRunningWhenTabClosedDescription:
         "Las respuestas, la búsqueda web y Deep Research siguen en el servidor después de cerrar la pestaña. Desactívalo para detenerlas.",

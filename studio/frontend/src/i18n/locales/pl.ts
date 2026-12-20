@@ -1023,7 +1023,7 @@ export const pl = {
       inherited: "Domyślnie · {value}",
       help: "Niższa wartość sprawia, że czaty są lżejsze. Starsze wiadomości są kompaktowane wcześniej.",
       thisChat: "Dotyczy tylko tego czatu.",
-      useForNewChats: "Używaj dla nowych czatów",
+      useForNewChats: "Używaj dla tego modelu",
     },
     memoryTitle: "Pamięć w tym czacie",
     memoryLabel: "Używaj pamięci",
@@ -4207,7 +4207,7 @@ export const pl = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search kompaktowanie kontekst okno przycinanie archiwum wyszukiwanie",
       autoCompactAt: "Automatyczna kompresja przy",
       autoCompactAtDescription:
-        "Dla czatów bez własnego ustawienia. Niższa wartość sprawia, że czaty są lżejsze.",
+        "Dla modeli i czatów bez własnego ustawienia. Niższa wartość sprawia, że czaty są lżejsze.",
       keepRunningWhenTabClosed: "Kontynuuj po zamknięciu karty",
       keepRunningWhenTabClosedDescription:
         "Odpowiedzi, wyszukiwanie w sieci i Dogłębne badanie są kontynuowane na serwerze po zamknięciu karty. Wyłącz, aby je zamiast tego zatrzymywać.",

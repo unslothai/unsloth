@@ -968,7 +968,7 @@ export const th = {
       inherited: "ค่าเริ่มต้น · {value}",
       help: "ค่าที่ต่ำลงทำให้แชทเบาลง ข้อความเก่าจะถูกย่อเร็วขึ้น",
       thisChat: "ใช้กับแชทนี้เท่านั้น",
-      useForNewChats: "ใช้กับแชทใหม่",
+      useForNewChats: "ใช้กับโมเดลนี้",
     },
     memoryTitle: "หน่วยความจำในแชตนี้",
     memoryLabel: "ใช้หน่วยความจำ",
@@ -4028,7 +4028,7 @@ export const th = {
         "ย่อ ย่ออัตโนมัติ บริบท หน้าต่างบริบท ตัดทอน เช็กพอยต์ เก็บถาวร ดึงข้อมูล ค้นหา compaction compact auto-compact context window truncate checkpoint archive retrieval recall rag search",
       autoCompactAt: "ย่ออัตโนมัติที่",
       autoCompactAtDescription:
-        "สำหรับแชทที่ไม่มีการตั้งค่าของตัวเอง ค่าที่ต่ำลงทำให้แชทเบาลง",
+        "สำหรับโมเดลและแชทที่ไม่มีการตั้งค่าของตัวเอง ค่าที่ต่ำลงทำให้แชทเบาลง",
       keepRunningWhenTabClosed: "ทำงานต่อหลังปิดแท็บ",
       keepRunningWhenTabClosedDescription:
         "การตอบกลับ การค้นหาเว็บ และการค้นคว้าเชิงลึกจะทำงานต่อบนเซิร์ฟเวอร์หลังจากปิดแท็บ ปิดตัวเลือกนี้เพื่อให้หยุดแทน",

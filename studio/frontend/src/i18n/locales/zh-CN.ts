@@ -917,7 +917,7 @@ export const zhCN = {
       inherited: "默认 · {value}",
       help: "数值越低，聊天越轻量。较旧的消息会更早压缩。",
       thisChat: "仅适用于此聊天。",
-      useForNewChats: "用于新聊天",
+      useForNewChats: "用于此模型",
     },
     memoryTitle: "此聊天的记忆",
     memoryLabel: "使用记忆",
@@ -3864,7 +3864,7 @@ export const zhCN = {
         "压缩 自动压缩 上下文 窗口 截断 滑动 检查点 余量 归档 检索 搜索 compaction rolling checkpoint headroom archive retrieval rag",
       autoCompactAt: "自动压缩阈值",
       autoCompactAtDescription:
-        "适用于没有单独设置的聊天。数值越低，聊天越轻量。",
+        "适用于没有单独设置的模型和聊天。数值越低，聊天越轻量。",
       keepRunningWhenTabClosed: "关闭标签页后继续运行",
       keepRunningWhenTabClosedDescription:
         "关闭标签页后，回复、网页搜索和 Deep Research 会继续在服务器上运行。关闭此项则改为停止它们。",

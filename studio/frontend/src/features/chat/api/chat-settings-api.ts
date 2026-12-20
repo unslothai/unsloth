@@ -91,6 +91,8 @@ export interface PersistedChatSettings {
   autoCompactEnabled?: boolean;
   /** Default "Auto-compact at" percent for chats without their own; 0 is Auto. */
   autoCompactPercent?: number;
+  /** Per-model defaults keyed by checkpoint, over autoCompactPercent. */
+  autoCompactPercentByModel?: Record<string, number>;
   /** Off: a reply or Deep Research run stops once no tab follows it, instead of finishing on the server. */
   keepRunningWhenTabClosed?: boolean;
 }

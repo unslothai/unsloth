@@ -918,7 +918,7 @@ export const hi = {
       inherited: "डिफ़ॉल्ट · {value}",
       help: "कम मान चैट को हल्का रखता है। पुराने संदेश जल्दी कॉम्पैक्ट होते हैं।",
       thisChat: "केवल इस चैट पर लागू होता है।",
-      useForNewChats: "नई चैट के लिए उपयोग करें",
+      useForNewChats: "इस मॉडल के लिए उपयोग करें",
     },
     memoryTitle: "इस चैट की मेमोरी",
     memoryLabel: "मेमोरी का उपयोग करें",
@@ -3931,7 +3931,7 @@ export const hi = {
         "कॉम्पैक्शन कॉम्पैक्ट कॉन्टेक्स्ट विंडो ट्रंकेट स्लाइडिंग चेकपॉइंट हेडरूम आर्काइव पुनर्प्राप्ति खोज compaction rolling checkpoint headroom archive retrieval rag",
       autoCompactAt: "अपने आप कॉम्पैक्ट करने की सीमा",
       autoCompactAtDescription:
-        "उन चैट के लिए जिनकी अपनी सेटिंग नहीं है। कम मान चैट को हल्का रखता है।",
+        "उन मॉडल और चैट के लिए जिनकी अपनी सेटिंग नहीं है। कम मान चैट को हल्का रखता है।",
       keepRunningWhenTabClosed: "टैब बंद होने के बाद भी चलते रहें",
       keepRunningWhenTabClosedDescription:
         "टैब बंद होने के बाद भी जवाब, वेब खोज और Deep Research सर्वर पर चलते रहते हैं। इसके बजाय उन्हें रोकने के लिए बंद करें।",

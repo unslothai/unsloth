@@ -230,7 +230,10 @@ import {
   effectiveAutoCompactPercent,
   localCompactionTrigger,
 } from "./utils/auto-compaction";
-import { chatAutoCompactPercent } from "./utils/local-request-fields";
+import {
+  chatAutoCompactPercent,
+  modelAutoCompactPercent,
+} from "./utils/local-request-fields";
 import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
@@ -3447,6 +3450,9 @@ export function ChatPage({
     chatAutoCompactPercent(s, s.activeThreadId),
   );
   const defaultAutoCompactPercent = useChatRuntimeStore((s) => s.autoCompactPercent);
+  const modelDefaultAutoCompactPercent = useChatRuntimeStore((s) =>
+    modelAutoCompactPercent(s, s.params.checkpoint),
+  );
   const chatMaxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
@@ -3466,9 +3472,10 @@ export function ChatPage({
         parseExternalModelId(inferenceCheckpoint)?.modelId,
       )
     : undefined;
-  // This chat's own, then the connection's, then the default; none is Auto.
+  // This chat's own, this model's, the connection's, then the default; none is Auto.
   const chatAutoCompactPercentInEffect = effectiveAutoCompactPercent(
     ownAutoCompactPercent,
+    modelDefaultAutoCompactPercent,
     connectionAutoCompactPercent,
     defaultAutoCompactPercent,
   );

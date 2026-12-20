@@ -972,7 +972,7 @@ export const sv = {
       inherited: "Standard · {value}",
       help: "Lägre håller chattar lättare. Äldre meddelanden komprimeras tidigare.",
       thisChat: "Gäller bara den här chatten.",
-      useForNewChats: "Använd för nya chattar",
+      useForNewChats: "Använd för den här modellen",
     },
     memoryTitle: "Minne i den här chatten",
     memoryLabel: "Använd minnet",
@@ -4085,7 +4085,7 @@ export const sv = {
         "komprimering komprimera autokomprimering kontextfönster trunkera rullande kontrollpunkt marginal arkiv hämtning återkallning rag sök compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall search",
       autoCompactAt: "Komprimeras automatiskt vid",
       autoCompactAtDescription:
-        "För chattar utan egen inställning. Lägre håller chattar lättare.",
+        "För modeller och chattar utan egen inställning. Lägre håller chattar lättare.",
       keepRunningWhenTabClosed: "Fortsätt när fliken stängs",
       keepRunningWhenTabClosedDescription:
         "Svar, webbsökning och Deep Research fortsätter på servern när fliken stängs. Stäng av för att stoppa dem i stället.",

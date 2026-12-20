@@ -53,6 +53,7 @@ const QUEUED_SETTING_KEYS = [
   "toolCallTimeout",
   "autoCompactEnabled",
   "autoCompactPercent",
+  "autoCompactPercentByModel",
   "chatAutoCompactPercent",
   "chatAutoCompactThreadId",
   // A queued send keeps the tab-close choice it was sent with, like every setting above.

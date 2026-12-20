@@ -955,7 +955,7 @@ export const he = {
       inherited: "ברירת מחדל · {value}",
       help: "ערך נמוך יותר שומר על צ'אטים קלים יותר. הודעות ישנות נדחסות מוקדם יותר.",
       thisChat: "חל על הצ'אט הזה בלבד.",
-      useForNewChats: "השתמש בצ'אטים חדשים",
+      useForNewChats: "השתמש עבור מודל זה",
     },
     memoryTitle: "זיכרון בשיחה זו",
     memoryLabel: "שימוש בזיכרון",
@@ -3995,7 +3995,7 @@ export const he = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search כיווץ קיצוץ הקשר חלון ארכיון אחזור חיפוש",
       autoCompactAt: "דחיסה אוטומטית ב-",
       autoCompactAtDescription:
-        "עבור צ'אטים ללא הגדרה משלהם. ערך נמוך יותר שומר על צ'אטים קלים יותר.",
+        "עבור מודלים וצ'אטים ללא הגדרה משלהם. ערך נמוך יותר שומר על צ'אטים קלים יותר.",
       keepRunningWhenTabClosed: "להמשיך לרוץ אחרי סגירת הכרטיסייה",
       keepRunningWhenTabClosedDescription:
         "תשובות, חיפוש באינטרנט ו-Deep Research ממשיכים לרוץ בשרת אחרי שהכרטיסייה נסגרת. כבו כדי לעצור אותם במקום זאת.",

@@ -918,7 +918,7 @@ export const ar = {
       inherited: "الافتراضي · {value}",
       help: "القيمة الأقل تبقي المحادثات أخف. تُضغط الرسائل الأقدم أسرع.",
       thisChat: "ينطبق على هذه المحادثة فقط.",
-      useForNewChats: "استخدامه للمحادثات الجديدة",
+      useForNewChats: "استخدامه لهذا النموذج",
     },
     memoryTitle: "الذاكرة في هذه المحادثة",
     memoryLabel: "استخدام الذاكرة",
@@ -3923,7 +3923,7 @@ export const ar = {
         "ضغط تلقائي سياق نافذة اقتطاع منزلقة نقطة تحقق هامش أرشيف استرجاع بحث compaction rolling checkpoint headroom archive retrieval rag",
       autoCompactAt: "الضغط التلقائي عند",
       autoCompactAtDescription:
-        "للمحادثات التي ليس لها إعداد خاص. القيمة الأقل تبقي المحادثات أخف.",
+        "للنماذج والمحادثات التي ليس لها إعداد خاص. القيمة الأقل تبقي المحادثات أخف.",
       keepRunningWhenTabClosed: "مواصلة التشغيل بعد إغلاق علامة التبويب",
       keepRunningWhenTabClosedDescription:
         "تستمر الردود والبحث على الويب وDeep Research على الخادم بعد إغلاق علامة التبويب. أوقف هذا الخيار لإيقافها بدلًا من ذلك.",

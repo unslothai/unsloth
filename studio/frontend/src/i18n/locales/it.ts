@@ -3749,7 +3749,7 @@ export const it = {
         "compattazione automatica contesto finestra troncare scorrevole checkpoint margine archivio recupero ricerca compaction rolling headroom archive retrieval rag",
       autoCompactAt: "Compattazione automatica a",
       autoCompactAtDescription:
-        "Per le chat senza impostazione propria. Un valore più basso mantiene le chat più leggere.",
+        "Per i modelli e le chat senza impostazione propria. Un valore più basso mantiene le chat più leggere.",
       keepRunningWhenTabClosed: "Continua dopo la chiusura della scheda",
       keepRunningWhenTabClosedDescription:
         "Risposte, ricerca web e Deep Research continuano sul server dopo la chiusura della scheda. Disattiva per fermarle invece.",
@@ -4586,7 +4586,7 @@ export const it = {
       inherited: "Predefinito · {value}",
       help: "Un valore più basso mantiene le chat più leggere. I messaggi più vecchi vengono compattati prima.",
       thisChat: "Si applica solo a questa chat.",
-      useForNewChats: "Usa per le nuove chat",
+      useForNewChats: "Usa per questo modello",
     },
     memoryTitle: "Memoria in questa chat",
     memoryLabel: "Usa la memoria",

@@ -1025,7 +1025,7 @@ export const nl = {
       inherited: "Standaard · {value}",
       help: "Lager houdt chats lichter. Oudere berichten worden eerder gecomprimeerd.",
       thisChat: "Geldt alleen voor deze chat.",
-      useForNewChats: "Gebruiken voor nieuwe chats",
+      useForNewChats: "Gebruiken voor dit model",
     },
     memoryTitle: "Geheugen in deze chat",
     memoryLabel: "Geheugen gebruiken",
@@ -4209,7 +4209,7 @@ export const nl = {
         "comprimeren compressie automatisch comprimeren contextvenster afkappen doorlopend checkpoint ruimte archief ophalen terughalen rag zoeken compaction compact auto-compact context window truncate archive retrieval recall search",
       autoCompactAt: "Automatisch comprimeren bij",
       autoCompactAtDescription:
-        "Voor chats zonder eigen instelling. Lager houdt chats lichter.",
+        "Voor modellen en chats zonder eigen instelling. Lager houdt chats lichter.",
       keepRunningWhenTabClosed: "Doorgaan nadat het tabblad is gesloten",
       keepRunningWhenTabClosedDescription:
         "Antwoorden, zoeken op het web en Diepgaand onderzoek gaan door op de server nadat het tabblad is gesloten. Schakel dit uit om ze in plaats daarvan te stoppen.",

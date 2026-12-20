@@ -919,7 +919,7 @@ export const ptBR = {
       inherited: "Padrão · {value}",
       help: "Valores menores deixam os chats mais leves. Mensagens antigas são compactadas mais cedo.",
       thisChat: "Aplica-se apenas a este chat.",
-      useForNewChats: "Usar em novos chats",
+      useForNewChats: "Usar para este modelo",
     },
     memoryTitle: "Memória neste chat",
     memoryLabel: "Usar memória",
@@ -3938,7 +3938,7 @@ export const ptBR = {
         "compactação compactar automaticamente contexto janela truncar deslizante checkpoint margem arquivo recuperação busca compaction rolling headroom archive retrieval rag",
       autoCompactAt: "Compacta automaticamente em",
       autoCompactAtDescription:
-        "Para chats sem configuração própria. Valores menores deixam os chats mais leves.",
+        "Para modelos e chats sem configuração própria. Valores menores deixam os chats mais leves.",
       keepRunningWhenTabClosed: "Continuar após fechar a aba",
       keepRunningWhenTabClosedDescription:
         "Respostas, pesquisa na web e Deep Research continuam no servidor depois que a aba é fechada. Desative para pará-las.",

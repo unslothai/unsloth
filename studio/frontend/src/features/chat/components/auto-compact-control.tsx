@@ -24,7 +24,10 @@ import {
   normalizeAutoCompactPercent,
   promptTriggerTokens,
 } from "../utils/auto-compaction";
-import { chatAutoCompactPercent } from "../utils/local-request-fields";
+import {
+  chatAutoCompactPercent,
+  modelAutoCompactPercent,
+} from "../utils/local-request-fields";
 
 const INHERIT = "inherit";
 
@@ -155,12 +158,19 @@ export const ChatAutoCompact: FC<{
   const own = useChatRuntimeStore((s) =>
     normalizeAutoCompactPercent(chatAutoCompactPercent(s, s.activeThreadId)),
   );
+  const model = useChatRuntimeStore((s) => s.params.checkpoint);
+  const modelPercent = useChatRuntimeStore((s) =>
+    modelAutoCompactPercent(s, s.params.checkpoint),
+  );
   const defaultPercent = useChatRuntimeStore((s) =>
     effectiveAutoCompactPercent(s.autoCompactPercent),
   );
   const setOwn = useChatRuntimeStore((s) => s.setChatAutoCompactPercent);
-  const setDefault = useChatRuntimeStore((s) => s.setAutoCompactPercent);
+  const setModelDefault = useChatRuntimeStore(
+    (s) => s.setModelAutoCompactPercent,
+  );
   const inherited = effectiveAutoCompactPercent(
+    modelPercent,
     connectionPercent,
     defaultPercent,
   );
@@ -185,10 +195,10 @@ export const ChatAutoCompact: FC<{
       footer={
         <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
           <span>{t("context.autoCompact.thisChat")}</span>
-          {own !== undefined && own !== defaultPercent ? (
+          {model && own !== undefined && own !== inherited ? (
             <button
               type="button"
-              onClick={() => setDefault(own)}
+              onClick={() => setModelDefault(model, own)}
               className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
             >
               {t("context.autoCompact.useForNewChats")}

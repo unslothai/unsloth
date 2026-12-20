@@ -918,7 +918,7 @@ export const ja = {
       inherited: "デフォルト · {value}",
       help: "低いほどチャットが軽くなります。古いメッセージが早く圧縮されます。",
       thisChat: "このチャットにのみ適用されます。",
-      useForNewChats: "新しいチャットにも使用",
+      useForNewChats: "このモデルに使用",
     },
     memoryTitle: "このチャットのメモリ",
     memoryLabel: "メモリを使用",
@@ -3893,7 +3893,7 @@ export const ja = {
         "圧縮 自動圧縮 コンテキスト ウィンドウ 切り詰め スライディング チェックポイント 余裕 アーカイブ 検索 取得 compaction rolling headroom archive retrieval rag",
       autoCompactAt: "自動圧縮のしきい値",
       autoCompactAtDescription:
-        "独自の設定がないチャットに適用。低いほどチャットが軽くなります。",
+        "独自の設定がないモデルとチャットに適用。低いほどチャットが軽くなります。",
       keepRunningWhenTabClosed: "タブを閉じた後も実行を続ける",
       keepRunningWhenTabClosedDescription:
         "タブを閉じた後も、応答、ウェブ検索、Deep Research はサーバーで続行されます。オフにすると代わりに停止します。",

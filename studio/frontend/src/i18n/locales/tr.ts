@@ -1009,7 +1009,7 @@ export const tr = {
       inherited: "Varsayılan · {value}",
       help: "Daha düşük değer sohbetleri daha hafif tutar. Eski mesajlar daha erken sıkıştırılır.",
       thisChat: "Yalnızca bu sohbete uygulanır.",
-      useForNewChats: "Yeni sohbetler için kullan",
+      useForNewChats: "Bu model için kullan",
     },
     memoryTitle: "Bu sohbetteki bellek",
     memoryLabel: "Belleği kullan",
@@ -4168,7 +4168,7 @@ export const tr = {
         "sıkıştırma sıkıştır otomatik sıkıştır bağlam penceresi kırp kayan kontrol noktası pay arşiv getirme hatırlama rag ara compaction context",
       autoCompactAt: "Otomatik sıkıştırma eşiği",
       autoCompactAtDescription:
-        "Kendi ayarı olmayan sohbetler için. Daha düşük değer sohbetleri daha hafif tutar.",
+        "Kendi ayarı olmayan modeller ve sohbetler için. Daha düşük değer sohbetleri daha hafif tutar.",
       keepRunningWhenTabClosed: "Sekme kapandıktan sonra çalışmaya devam et",
       keepRunningWhenTabClosedDescription:
         "Yanıtlar, web araması ve Derin Araştırma, sekme kapandıktan sonra sunucuda devam eder. Bunun yerine durdurmak için kapatın.",

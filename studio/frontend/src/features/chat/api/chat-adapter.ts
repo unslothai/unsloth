@@ -177,6 +177,7 @@ import {
   chatAutoCompactPercent,
   localAutoCompactPercent,
   localCompactionFields,
+  modelAutoCompactPercent,
   localSamplingFields,
 } from "../utils/local-request-fields";
 import { resolveModelCatalogEntry } from "../model-catalog";
@@ -7776,9 +7777,10 @@ export function createOpenAIStreamAdapter(
                 )?.contextLength,
                 compactionMode: externalProvider.compactionMode,
                 autoCompactTokens: externalProvider.autoCompactTokens,
-                // This chat's own, then the connection's, then the default; none is the 75% Auto.
+                // This chat's, this model's, the connection's, then the default; none is the 75% Auto.
                 autoCompactPercent: effectiveAutoCompactPercent(
                   chatAutoCompactPercent(runtime, resolvedThreadId),
+                  modelAutoCompactPercent(runtime, runtime.params.checkpoint),
                   autoCompactPercentForModel(externalProvider, externalModelId),
                   runtime.autoCompactPercent,
                 ),

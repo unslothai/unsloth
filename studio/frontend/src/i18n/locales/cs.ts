@@ -1016,7 +1016,7 @@ export const cs = {
       inherited: "Výchozí · {value}",
       help: "Nižší hodnota udrží chaty lehčí. Starší zprávy se zhustí dříve.",
       thisChat: "Platí jen pro tento chat.",
-      useForNewChats: "Použít pro nové chaty",
+      useForNewChats: "Použít pro tento model",
     },
     memoryTitle: "Paměť v tomto chatu",
     memoryLabel: "Používat paměť",
@@ -4185,7 +4185,7 @@ export const cs = {
         "komprimace komprimovat zhuštění kontextové okno zkrátit archiv vyhledávání compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
       autoCompactAt: "Automaticky zhušťovat při",
       autoCompactAtDescription:
-        "Pro chaty bez vlastního nastavení. Nižší hodnota udrží chaty lehčí.",
+        "Pro modely a chaty bez vlastního nastavení. Nižší hodnota udrží chaty lehčí.",
       keepRunningWhenTabClosed: "Pokračovat i po zavření karty",
       keepRunningWhenTabClosedDescription:
         "Odpovědi, vyhledávání na webu a Hloubkový výzkum pokračují po zavření karty na serveru. Vypnutím je místo toho zastavíte.",

@@ -922,7 +922,7 @@ export const en = {
       inherited: "Default · {value}",
       help: "Lower keeps chats lighter. Older messages compact sooner.",
       thisChat: "Applies to this chat only.",
-      useForNewChats: "Use for new chats",
+      useForNewChats: "Use for this model",
     },
     memoryTitle: "Memory in this chat",
     memoryLabel: "Use memory",
@@ -3942,7 +3942,7 @@ export const en = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
       autoCompactAt: "Auto-compact at",
       autoCompactAtDescription:
-        "For chats without their own. Lower keeps chats lighter.",
+        "For models and chats without their own. Lower keeps chats lighter.",
       keepRunningWhenTabClosed: "Keep running after the tab closes",
       keepRunningWhenTabClosedDescription:
         "Replies, web search, and Deep Research keep going on the server after the tab closes. Turn off to stop them instead.",

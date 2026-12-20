@@ -47,3 +47,27 @@ test("a local percent rides with truncate_oldest, never with auto-compact off", 
     { context_overflow: "truncate_oldest" },
   );
 });
+
+test("a model's own default sits between the chat's value and the Settings default", async () => {
+  const { localAutoCompactPercent } = await import(
+    "../src/features/chat/utils/auto-compaction.ts"
+  );
+  const state = {
+    chatAutoCompactPercent: null,
+    chatAutoCompactThreadId: "t1",
+    activeThreadId: "t1",
+    autoCompactPercent: 90,
+    autoCompactPercentByModel: { "unsloth/Qwen3-0.6B-GGUF": 40 },
+    params: { checkpoint: "unsloth/Qwen3-0.6B-GGUF" },
+  } as unknown as Parameters<typeof localAutoCompactPercent>[0];
+  assert.equal(localAutoCompactPercent(state, "t1"), 40);
+  assert.equal(
+    localAutoCompactPercent({ ...state, chatAutoCompactPercent: 60 }, "t1"),
+    60,
+  );
+  // Another model never inherits it.
+  assert.equal(
+    localAutoCompactPercent({ ...state, params: { checkpoint: "other/model" } } as typeof state, "t1"),
+    90,
+  );
+});
