@@ -56,6 +56,7 @@ import {
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
+  chatModelReadsAloud,
   exactGgufLoadSelector,
   expectedGgufDownloadBytes,
   isGgufTtsTarget,
@@ -98,6 +99,11 @@ import type { AudioHostState } from "./audio-host-state";
 import type { SttSidecar } from "./use-stt-sidecar";
 
 const STT_STATUS_POLL_MS = 30_000;
+
+// The picker admits these only after the inventory finds the bundled speech decoder.
+function hasBundledSpeechDecoder(meta: ModelSelectorChangeMeta): boolean {
+  return meta.isDownloaded === true && meta.audioType === "audio_vlm";
+}
 
 /** Offered after a speech load replaced the chat model under Off. */
 async function keepBothLoaded(): Promise<void> {
@@ -444,7 +450,7 @@ export function useAudioModelSlot({
           },
         });
         if (!isCurrent()) return;
-        if (res.is_audio && isTtsAudioType(res.audio_type)) {
+        if ((res.is_audio && isTtsAudioType(res.audio_type)) || chatModelReadsAloud(res)) {
           dismissLoadFailureToasts();
           const offloadNotice = offloadWarning(offloadCountsFrom(res));
           const showToast = offloadNotice ? toast.warning : toast.success;
@@ -802,7 +808,7 @@ export function useAudioModelSlot({
       }
 
       // Native models can need a second codec repo, so the backend plan owns every missing file.
-      if (meta.source === "hub" && !ggufFilename) {
+      if (meta.source === "hub" && !ggufFilename && !hasBundledSpeechDecoder(meta)) {
         let plan;
         try {
           plan = await getAudioDownloadPlan(
@@ -1044,6 +1050,7 @@ export function useAudioModelSlot({
         isGguf,
         ggufSibling,
         nativeRuntime,
+        mlxSpeech: hasBundledSpeechDecoder(meta),
       });
       if (macAction === "reject") {
         toast.error(
@@ -1056,7 +1063,7 @@ export function useAudioModelSlot({
       }
       if (macAction === "use-gguf-sibling" && ggufSibling) {
         toast.info(
-          `Loading the GGUF build of ${id}. MLX has no text-to-speech decoder, so the safetensors build cannot generate on this Mac.`,
+          `Loading the GGUF build of ${id}. The safetensors build of this model cannot generate speech on this Mac.`,
           { duration: 7000 },
         );
         ttsInspectionGeneration.current = selectionGeneration;

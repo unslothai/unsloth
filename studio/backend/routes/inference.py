@@ -22976,6 +22976,8 @@ async def _load_model_impl(
                     has_audio_input = _model_info.get("has_audio_input", False),
                     has_video_input = _model_info.get("has_video_input", False),
                     speaks = bool(_model_info.get("speaks", False)),
+                    audio_workflows = _model_info.get("audio_workflows"),
+                    audio_options = _model_info.get("audio_options"),
                     is_mlx = bool(_model_info.get("is_mlx", False)),
                     mlx_kv_quant = _model_info.get("mlx_kv_quant"),
                     mlx_kv_quant_requested = _model_info.get("mlx_kv_quant_requested"),
@@ -27277,11 +27279,11 @@ async def _generate_tts_wav(
                 headers = problem_headers("not_loaded", kind = "audio"),
             )
         model_info = backend.models.get(backend.active_model_name, {})
-        # A chat model that speaks (LFM3) reads aloud too; the MLX backend has no TTS mode for it.
+        # MLX spoken replies alone do not guarantee a standalone TTS decoder.
         chat_speaks = (
             model_info.get("audio_type") == "audio_vlm"
             and bool(model_info.get("speaks"))
-            and not model_info.get("is_mlx")
+            and (not model_info.get("is_mlx") or "speak" in (model_info.get("audio_workflows") or ()))
         )
         if not model_info.get("is_audio") and not chat_speaks:
             raise HTTPException(status_code = 400, detail = "Active model is not an audio model.")
