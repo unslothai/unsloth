@@ -109,9 +109,6 @@ def test_a_failed_question_does_not_end_the_turn():
     assert not controller.asked_user
 
 
-# --- offered only to the Studio chat ---
-
-
 def _offered(
     *,
     ui_events = True,
@@ -181,9 +178,6 @@ def test_guidance_mentions_it_only_when_offered():
     assert "ask_user" in _build_tool_action_nudge(tools = [web, ASK_USER_TOOL], model_name = "m")
     assert "ask_user" in _build_tool_action_nudge(tools = [ASK_USER_TOOL], model_name = "m")
     assert "ask_user" not in _build_tool_action_nudge(tools = [web], model_name = "m")
-
-
-# --- each loop stops after the question ---
 
 
 def test_the_gguf_loop_ends_the_turn_after_asking(monkeypatch):

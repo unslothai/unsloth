@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Mirrors ask_user_options and _ask_user_result in core/inference/tools.py.
 export const ASK_USER_TOOL_NAME = "ask_user";
 export const ASK_USER_SHOWN_PREFIX = "Asked the user:";
 const MAX_OPTIONS = 4;
@@ -29,7 +28,6 @@ export function askUserOptions(raw: unknown): string[] {
       item = entry.label || entry.text || entry.value || "";
     }
     if (typeof item !== "string" && typeof item !== "number") continue;
-    // By code point, so the cut never leaves half an emoji (a lone surrogate the server cannot encode).
     const option = Array.from(
       String(item)
         .replace(LONE_SURROGATE, "\uFFFD")
@@ -74,7 +72,6 @@ export function askUserChosen(
   return options.findIndex((option) => option.toLocaleLowerCase() === said);
 }
 
-/** Skip means "you decide": the next turn answers and cannot ask again. */
 export function askUserSkipped(
   lastUserText: string | undefined,
   skipMessage: string,

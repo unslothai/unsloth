@@ -51,7 +51,6 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   const dictating = useAuiState(
     ({ thread }) => thread.composer.dictation != null,
   );
-  // The user's reply to this question: the next message on this branch, when it is theirs.
   const answer = useAuiState(({ thread, message }) => {
     const index = thread.messages.findIndex((m) => m.id === message.id);
     const next = index >= 0 ? thread.messages[index + 1] : undefined;
@@ -63,7 +62,6 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   });
   const isLast = useAuiState(({ message }) => message.isLast);
 
-  // The reply has gone out: give back what the user was typing, unless they started something new.
   useEffect(() => {
     if (answer === null) return;
     const draft = keptDraft.current;
@@ -74,7 +72,6 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     if (!composer.getState().text.trim()) composer.setText(draft);
   }, [answer, aui]);
 
-  // A send the composer refused or parked leaves the question open again.
   useEffect(() => {
     if (sent === null) return;
     const timer = window.setTimeout(() => setSent(null), 2000);
@@ -98,11 +95,9 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   const choose = (option: string) => {
     const form = visibleComposerForm();
     if (!answerable || !form) return;
-    // The thread's composer: inside a message, aui.composer() is that message's edit composer.
+    // aui.composer() inside a message is that message's edit composer, not the thread's.
     const composer = aui.thread().composer();
     const text = composer.getState().text;
-    // Only the choice is sent; an unfinished draft waits in keptDraft. A parked or refused earlier
-    // choice still in the composer is replaced, and the draft kept then stays kept.
     if (injected.current === null || text.trim() !== injected.current) {
       keptDraft.current = text;
     }

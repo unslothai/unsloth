@@ -1403,7 +1403,6 @@ class ToolLoopController:
 
     @property
     def asked_user(self) -> bool:
-        """ask_user showed its question: the loop ends the turn after this batch."""
         return self._asked_user
 
     @property

@@ -14548,7 +14548,7 @@ ASK_USER_MAX_OPTIONS = 4
 _ASK_USER_OPTION_CHARS = 120
 _ASK_USER_QUESTION_CHARS = 200
 
-# Never in ALL_TOOLS: only the Studio chat can show the card, so the route offers it by name.
+# Not in ALL_TOOLS: only the Studio chat can show the card; the route offers it by name.
 ASK_USER_TOOL = {
     "type": "function",
     "function": {

@@ -579,7 +579,6 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 
-/** Off in Settings > Chat, after Skip, and in Compare, whose shared composer cannot send the answer. */
 function askUserTool(userMessages: string[], pairId?: string): string[] {
   return !pairId &&
     useChatPreferencesStore.getState().followUpQuestions &&

@@ -5195,7 +5195,6 @@ def _selects_only_provider_hosted_tools(
         return False
     enabled = getattr(payload, "enabled_tools", None)
     if isinstance(enabled, list):
-        # ask_user rides along with a selection and never picks the loop by itself.
         enabled = [name for name in enabled if name != "ask_user"]
     # None means every local tool; an empty list selects none. Neither is a hosted-tool request.
     if not enabled or not isinstance(enabled, list):
@@ -6913,7 +6912,6 @@ def _computer_use_tool(
     return computer_tool(mode)
 
 
-# Questions in a row before the model must go ahead on what it has.
 _ASK_USER_STREAK_LIMIT = 2
 
 
@@ -6924,7 +6922,6 @@ def _message_text(content) -> str:
 
 
 def _ask_user_streak(messages) -> int:
-    """How many of the latest assistant turns, back to back, ended by asking the user."""
     streak = 0
     asked = seen_reply = answered = False
     for message in reversed(messages or []):
@@ -6940,7 +6937,6 @@ def _ask_user_streak(messages) -> int:
             continue
         seen_reply = True
         text = _message_text(getattr(message, "content", None))
-        # Only a question the card showed, with no answer written after it, ends the turn.
         if role == "tool":
             asked = asked or (not answered and text.startswith("Asked the user:"))
         elif text and not asked:
@@ -7124,7 +7120,6 @@ async def _select_request_tools(
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [DEEP_RESEARCH_TOOL]
-    # Asked for by name, only where the question card can be answered, and never as the only tool.
     if (
         tools
         and ui_events
