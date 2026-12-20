@@ -13581,6 +13581,15 @@ def _nemochonk_moe_prefetch(
     return True
 
 
+def _nemochonk_prefetch_n_gpus(
+    child_ids: Optional[Sequence[int]], detected_gpus: Optional[Sequence] = None
+) -> Optional[int]:
+    """The child's GPU count; an unmasked multi-GPU launch has no child ids, so count the detected cards."""
+    if child_ids is not None:
+        return len(child_ids)
+    return len(detected_gpus or ()) or None
+
+
 def _argv_locks_pages(cmd: Sequence[str]) -> bool:
     """Whether the launch page-locks the weights (--mlock, or a last-wins --load-mode with mlock)."""
     locked = False
@@ -36489,6 +36498,7 @@ class LlamaCppBackend:
         *,
         child_gpu_physical_ids: Optional[tuple[int, ...]],
         user_args: Optional[Sequence[str]] = None,
+        detected_gpus: Optional[Sequence] = None,
     ) -> bool:
         """Returns False without spawning after teardown starts, so callers skip health wait."""
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
@@ -36532,7 +36542,7 @@ class LlamaCppBackend:
                 env,
                 architecture = self._architecture,
                 backend = _nc_backend,
-                n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
+                n_gpus = _nemochonk_prefetch_n_gpus(child_gpu_physical_ids, detected_gpus),
             )
         self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
@@ -50866,6 +50876,22 @@ class LlamaCppBackend:
                                 _hip_auto[1][_LM_BATCH_ENV],
                                 _GEMMA_HIP_AUTO_SWITCH,
                             )
+                        if self._architecture == "nemochonk":
+                            try:
+                                _nc_backend = self._mtp_draft_gpu_backend(binary)
+                            except Exception:  # noqa: BLE001 -- unknown backend: the gate stays closed
+                                _nc_backend = "unknown"
+                            _nc_env = dict(_attempt_env)
+                            if _nemochonk_moe_prefetch(
+                                _spawn_argv,
+                                _nc_env,
+                                architecture = self._architecture,
+                                backend = _nc_backend,
+                                n_gpus = _nemochonk_prefetch_n_gpus(
+                                    _child_gpu_physical_ids, _detected_gpus
+                                ),
+                            ):
+                                _attempt_env = _nc_env
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -53009,6 +53035,7 @@ class LlamaCppBackend:
                                 env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
+                                detected_gpus = _detected_gpus,
                             ):
                                 # Repriced here: a failed text-only retry can replay the vision argv on CPU, loading the projector.
                                 _cleanup_cancelled_load("App shut down during the text-only retry")
@@ -64603,6 +64630,7 @@ _binary_scan.register(
             _LLAMA_FA_POS_MASK_ENV,
             _LLAMA_DFLASH2_CONV_FUSE_ENV,
             _LLAMA_DFLASH2_HEAD_VIEW_ENV,
+            _NEMOCHONK_MOE_PREFETCH_ENV,
         )
     ),
 )
