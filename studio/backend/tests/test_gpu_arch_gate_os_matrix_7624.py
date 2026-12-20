@@ -155,6 +155,15 @@ def _apply_os(
 
 
 @pytest.fixture(autouse = True)
+def _price_managed_memory_as_before(monkeypatch):
+    """These cells test the priced managed-memory gate and its retries, which Windows ROCm still
+    uses; the Linux default that declines it is covered in TestTheCarveOutDecidesTheUnifiedMemoryEnv."""
+    monkeypatch.setattr(
+        LlamaCppBackend, "_linux_declines_default_managed_memory", staticmethod(lambda: False)
+    )
+
+
+@pytest.fixture(autouse = True)
 def _clear_marker_cache():
     """read_install_marker memoizes per binary path with no invalidation, so a
     stale entry from another test would answer for this one."""
@@ -2898,6 +2907,29 @@ class TestTheCarveOutDecidesTheUnifiedMemoryEnv:
     def test_a_small_carve_out_gets_it(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu(monkeypatch, 16 * GIB, 117_000)
         _cmd, env = self._load(tmp_path, monkeypatch, torch)[0]
+        assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
+
+    def test_linux_does_not_get_it_by_default(self, tmp_path, monkeypatch, probe_env):
+        """The same small carve-out on Linux: the default declines managed memory."""
+        torch = self._apu(monkeypatch, 16 * GIB, 117_000)
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_linux_declines_default_managed_memory",
+            staticmethod(lambda: sys.platform.startswith("linux")),
+        )
+        _cmd, env = self._load(tmp_path, monkeypatch, torch)[0]
+        assert "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env
+
+    def test_linux_still_gets_it_with_the_opt_in(self, tmp_path, monkeypatch, probe_env):
+        torch = self._apu(monkeypatch, 16 * GIB, 117_000)
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_linux_declines_default_managed_memory",
+            staticmethod(lambda: sys.platform.startswith("linux")),
+        )
+        _cmd, env = self._load(
+            tmp_path, monkeypatch, torch, {"UNSLOTH_ENABLE_UNIFIED_MEMORY": "1"}
+        )[0]
         assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
 
     def test_a_carve_out_bigger_than_host_ram_does_not(self, tmp_path, monkeypatch, probe_env):
