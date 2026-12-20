@@ -50,7 +50,10 @@ export const en = {
     info: "Includes other apps. Only complete, priced generations count towards cost per 1,000 output tokens.",
     remove: "Remove",
     storage: "Cannot save locally. Check storage and secure connection.",
-    changed: "Settings changed. Reopen System.",
+    mixed: "Mixed settings",
+    reload: "Load latest",
+    keep: "Keep my edits",
+    changed: "Settings changed",
     exchange: "Clear priced history before changing currency.",
   },
   turns: {

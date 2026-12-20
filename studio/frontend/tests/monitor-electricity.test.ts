@@ -3,6 +3,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   initial,
+  nextDelay,
+  samplerLifecycle,
+  snapshotFull,
+  meterKey,
   energyStore,
   key,
   liveKey,
@@ -311,4 +315,83 @@ test("partial request after a telemetry outage is excluded even with reported to
   assert.equal(perThousand(b.generation), null);
   assert.equal(total(b, "Today", "s", t).genSeconds, 0);
   assert.ok(total(b, "Today", "s", t).cost > 0);
+});
+
+test("a long gap closes the pending group and reports uncovered time immediately", () => {
+  const b = book();
+  record(b, p, sample(t), sample(t+3000), "s", [
+    {id:"x", start:t, end:t+3000, done:false, tokens:0},
+  ]);
+  record(b, p, sample(t+3000), sample(t+22000), "s", []);
+  assert.equal(b.pending, false);
+  assert.equal(b.generation.incomplete, true);
+  assert.equal(total(b,"Today","s",t).missing, 19);
+  assert.equal(total(b,"Today","s",t).seconds, 3);
+});
+
+test("bounded server history and late reads never invent a token price", () => {
+  const recent = Array.from({length: 50}, () => ({status: "completed", finished_at: 12}));
+  assert.equal(snapshotFull(recent, 11000), true);
+  assert.equal(snapshotFull(recent.slice(1), 11000), false);
+  assert.equal(snapshotFull(recent, 12000), false);
+  assert.equal(snapshotFull([...recent.slice(1), {status:"running",finished_at:12}],11000), false);
+  const h = book();
+  record(h,p,sample(t),sample(t+3000),"s",[
+    {id:"a",start:t,end:t+2500,tokens:300,done:true,partial:true}
+  ],true);
+  assert.equal(perThousand(h.generation),null);
+  assert.equal(total(h,"Today","s",t).partialTokens,true);
+  assert.ok(h.days[day(t)].sum.cost>0);
+  assert.equal(nextDelay(500), 2500);
+  assert.equal(nextDelay(5000), 100);
+});
+
+test("cached totals survive meter changes, midnight, reload and deletion", () => {
+  const {storage} = fixture(), db = energyStore(storage);
+  let d = db.checkpoint(db.read());
+  for (const i of [0,1,2,3]) {
+    const at = t + (i < 2 ? 0 : 86400000) + (i%2)*3000;
+    d = db.read(false);
+    const plan = i ? {...p,extra:50} : p;
+    record(d.history,plan,sample(at),sample(at+3000),"s",[]);
+    d = db.append(d,at);
+    for (const period of ["Today","Session","Month","All time"]) {
+      const current = total(d.history,period,"s",at);
+      assert.deepEqual(current,total(structuredClone(d.history),period,"s",at));
+      assert.ok(current.seconds>0);
+    }
+    assert.equal(total(d.history,"All time","s",at).meter, i ? "*" : meterKey(p));
+  }
+  erase(d.history,day(t),day(t));
+  db.checkpoint(d);
+  assert.equal(total(energyStore(storage).read().history,"All time","s",t).seconds,6);
+});
+
+test("a frozen or cached page hands leadership to another tab exactly once", () => {
+  const tabs = [new EventTarget(), new EventTarget()];
+  const queue = new Set<number>();
+  const stops = tabs.map((tab, i) => samplerLifecycle(tab, tab, () => {
+    assert.equal(queue.has(i), false);
+    queue.add(i);
+    return () => { assert.ok(queue.delete(i)); };
+  }));
+  assert.deepEqual([...queue], [0,1]);
+  tabs[0].dispatchEvent(new Event("freeze"));
+  tabs[0].dispatchEvent(new Event("pagehide"));
+  assert.deepEqual([...queue], [1]);
+  tabs[0].dispatchEvent(new Event("resume"));
+  tabs[0].dispatchEvent(new Event("pageshow"));
+  assert.deepEqual([...queue], [1,0]);
+  stops.forEach(stop => stop());
+  tabs[1].dispatchEvent(new Event("resume"));
+  assert.equal(queue.size, 0);
+});
+
+test("a gap crossing midnight is attributed to the correct dates", () => {
+  const midnight = new Date(2026,1,2).getTime(), b = book();
+  record(b,p,sample(midnight-8000),sample(midnight-5000),"s",[]);
+  record(b,p,sample(midnight-5000),sample(midnight+17000),"s",[]);
+  assert.equal(total(b,"Today","s",midnight-1).missing,5);
+  assert.equal(total(b,"Today","s",midnight).missing,17);
+  assert.equal(total(b,"All time","s",midnight).seconds,3);
 });

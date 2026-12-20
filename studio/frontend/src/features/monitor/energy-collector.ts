@@ -16,6 +16,9 @@ import {
   initial,
   valid,
   record,
+  nextDelay,
+  samplerLifecycle,
+  snapshotFull,
   erase,
 } from "./electricity";
 
@@ -103,6 +106,12 @@ export function EnergyCollector() {
   }, []);
   useEffect(() => {
     if (!enabled) return;
+    return samplerLifecycle(document, window, collect);
+  }, [enabled]);
+  return null;
+}
+
+function collect() {
     let cancelled = false,
       timer: number | undefined;
     const session = String(performance.timeOrigin);
@@ -115,13 +124,24 @@ export function EnergyCollector() {
       let previous: Sample | null = null,
         revision = -1;
       const tick = async () => {
+        const started = performance.now();
         try {
           const d = usePower.getState();
           if (!d.plan.enabled) return;
-          const [system, api] = await Promise.all([
-            fetchSystemInfo({ force: true, gpuMaxAgeMs: 3000 }),
-            getApiMonitor().catch(() => null),
-          ]);
+          // Bound the optional API read independently. A slow monitor cannot stall
+          // sampling, and its completion time never becomes the sensor timestamp.
+          const monitor = getApiMonitor().catch(() => null);
+          const system = await fetchSystemInfo({ force: true, gpuMaxAgeMs: 3000 });
+          const measured = Date.now();
+          if (cancelled) return;
+          let deadline: number | undefined;
+          const api = await Promise.race([
+            monitor,
+            new Promise<null>(resolve => {
+              deadline = window.setTimeout(() => resolve(null),
+                Math.max(0, 2500 - (performance.now() - started)));
+            }),
+          ]).finally(() => window.clearTimeout(deadline));
           if (cancelled) return;
           const gpu = system?.gpu?.available
             ? system.gpu
@@ -129,7 +149,7 @@ export function EnergyCollector() {
           const devices = gpu?.available ? gpu.devices : [],
             draws = devices.map((x) => sensor(x.power_draw_w));
           const sample: Sample = {
-            t: Date.now(),
+            t: measured,
             cpu: sensor(
               (system?.cpu as { power_draw_w?: number } | undefined)
                 ?.power_draw_w,
@@ -148,6 +168,8 @@ export function EnergyCollector() {
           const serverBefore =
             lastServer || serverNow - (sample.t - (previous?.t ?? sample.t));
           const localBefore = previous?.t ?? sample.t;
+          const uncertain = !api || api.logging_enabled === false ||
+            serverNow <= serverBefore || snapshotFull(api.entries ?? [], serverBefore);
           const localTime = (seconds: number) =>
             localBefore +
             Math.round(
@@ -169,7 +191,7 @@ export function EnergyCollector() {
             requests.push({
               id: e.id,
               partial:
-                !lastServer ||
+                uncertain || !lastServer ||
                 serverNow <= serverBefore ||
                 api?.logging_enabled === false ||
                 e.status === "error" ||
@@ -182,6 +204,12 @@ export function EnergyCollector() {
             });
           }
           lastServer = api && api.logging_enabled !== false ? serverNow : 0;
+          if (!previous && d.history.last && d.history.last < sample.t &&
+              d.history.days[day(d.history.last)]?.session === session && !d.sample &&
+              sample.t - d.history.last > 15000) {
+            previous = { t: d.history.last, cpu: null, gpu: null };
+            revision = d.revision;
+          }
           if (previous && revision === d.revision) {
             const before = previous;
             let committedRevision: number | undefined;
@@ -204,7 +232,8 @@ export function EnergyCollector() {
                   };
               }
               h.generation = { ...h.generation };
-              record(h, latest.plan, before, sample, session, requests);
+              if (!h.last) h.last = before.t;
+              record(h, latest.plan, before, sample, session, requests, uncertain);
               if (h.last === sample.t) {
                 const updated = db().append(latest, before.t);
                 committedRevision = updated.revision;
@@ -231,7 +260,7 @@ export function EnergyCollector() {
           previous = null;
           if (!cancelled) failed();
         } finally {
-          if (!cancelled) timer = window.setTimeout(tick, 3000);
+          if (!cancelled) timer = window.setTimeout(tick, nextDelay(performance.now() - started));
         }
       };
       void tick();
@@ -253,6 +282,4 @@ export function EnergyCollector() {
       release();
       usePower.setState({ tracking: false, sample: null, busy: false });
     };
-  }, [enabled]);
-  return null;
 }

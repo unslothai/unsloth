@@ -53,7 +53,10 @@ export const vi = {
     info: "Gồm ứng dụng khác. Chi phí mỗi 1000 token đầu ra chỉ tính các lần tạo được đo đủ và có giá.",
     remove: "Bỏ",
     storage: "Không lưu được. Kiểm tra bộ nhớ và kết nối an toàn.",
-    changed: "Cài đặt đã đổi. Mở lại Hệ thống.",
+    mixed: "Nhiều cấu hình",
+    reload: "Tải mới nhất",
+    keep: "Giữ chỉnh sửa",
+    changed: "Cài đặt đã thay đổi",
     exchange: "Xóa lịch sử chi phí trước khi đổi tiền tệ.",
   },
   turns: {

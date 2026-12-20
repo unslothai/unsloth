@@ -6,6 +6,7 @@ import { useSettingsDialogStore } from "@/features/settings/stores/settings-dial
 import { usePower, changePlan, removeDays } from "./energy-collector";
 import {
   type Plan,
+  meterKey,
   total,
   day,
   watts,
@@ -73,7 +74,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const money = (n: number | null) => amount(n, p.currency);
   const current = w == null ? "—" : w.toFixed(1) + " W";
   const cost = sum.seconds ? money(sum.cost) : "—";
-  const partial = sum.unpriced > 0 || sum.missing > 0 || sum.incomplete;
+  const partial = sum.partialTokens || sum.unpriced > 0 || sum.missing > 0 || sum.incomplete;
   const hourly = money(w != null && rate != null ? (w * rate) / 1000 : null);
   const message = s.error
     ? t("electricity.storage")
@@ -197,7 +198,9 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
           />
           <Line
             label={t("electricity.meter")}
-            value={p.mode === "both" ? "CPU + GPU" : p.mode.toUpperCase()}
+            value={sum.meter && sum.meter !== meterKey(p)
+              ? t("electricity.mixed")
+              : p.mode === "both" ? "CPU + GPU" : p.mode.toUpperCase()}
           />
         </div>
       </div>
@@ -226,6 +229,13 @@ export function ElectricitySettings() {
     ask(null);
   }
   const ok = valid(p);
+  const stale = expected !== revision;
+  function refresh(keep: boolean) {
+    if (!keep) set(current);
+    expect(revision);
+    ask(null);
+    show("");
+  }
   async function apply() {
     savingNow(true);
     try {
@@ -247,6 +257,7 @@ export function ElectricitySettings() {
   async function clear() {
     savingNow(true);
     try {
+      if (stale) throw Error("revision");
       await removeDays(
         pending === "all" ? "0000-01-01" : from,
         pending === "all" ? "9999-12-31" : to,
@@ -512,7 +523,7 @@ export function ElectricitySettings() {
       <button
         type="button"
         className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-40"
-        disabled={!ok}
+        disabled={!ok || stale}
         onClick={apply}
       >
         {t("electricity.save")}
@@ -569,6 +580,17 @@ export function ElectricitySettings() {
           </div>
         )}
       </details>
+      {stale && (
+        <div className="flex flex-wrap items-center gap-2" role="alert">
+          <span>{t("electricity.changed")}</span>
+          <button type="button" className={button} onClick={() => refresh(false)}>
+            {t("electricity.reload")}
+          </button>
+          <button type="button" className={button} onClick={() => refresh(true)}>
+            {t("electricity.keep")}
+          </button>
+        </div>
+      )}
       <p role="status">{err ? t("electricity.storage") : note}</p>
     </fieldset>
   );

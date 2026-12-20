@@ -53,7 +53,10 @@ export const id = {
     info: "Termasuk aplikasi lain. Biaya per 1000 token keluaran hanya menghitung generasi terukur penuh dengan harga.",
     remove: "Hapus",
     storage: "Gagal menyimpan. Periksa penyimpanan dan koneksi aman.",
-    changed: "Pengaturan berubah. Buka kembali Sistem.",
+    mixed: "Setelan campuran",
+    reload: "Muat terbaru",
+    keep: "Pertahankan edit saya",
+    changed: "Setelan berubah",
     exchange: "Hapus riwayat biaya sebelum mengganti mata uang.",
   },
   turns: {

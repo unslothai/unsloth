@@ -53,7 +53,10 @@ export const zhCN = {
     info: "包含其他应用。每千输出词元费用仅计入完整测量且已定价的生成。",
     remove: "移除",
     storage: "无法保存。请检查存储空间和安全连接。",
-    changed: "设置已更改，请重新打开系统设置。",
+    mixed: "多种设置",
+    reload: "加载最新设置",
+    keep: "保留我的修改",
+    changed: "设置已更改",
     exchange: "请先清除已计费历史再更换货币。",
   },
   turns: {

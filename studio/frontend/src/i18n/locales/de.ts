@@ -53,7 +53,10 @@ export const de = {
     info: "Andere Apps eingeschlossen. Kosten pro 1000 Ausgabetoken nur für vollständig gemessene Generierungen mit Preis.",
     remove: "Entfernen",
     storage: "Lokales Speichern fehlgeschlagen. Speicher und sichere Verbindung prüfen.",
-    changed: "Einstellungen geändert. System erneut öffnen.",
+    mixed: "Gemischte Einstellungen",
+    reload: "Aktuelle laden",
+    keep: "Änderungen behalten",
+    changed: "Einstellungen geändert",
     exchange: "Vor Währungswechsel bepreiste Daten löschen.",
   },
   turns: {

@@ -53,7 +53,10 @@ export const cs = {
     info: "Včetně jiných aplikací. Cena za 1000 výstupních tokenů zahrnuje jen úplné oceněné generování.",
     remove: "Odebrat",
     storage: "Chyba ukládání. Ověřte úložiště a bezpečné připojení.",
-    changed: "Nastavení změněno. Znovu otevřete Systém.",
+    mixed: "Různá nastavení",
+    reload: "Načíst aktuální",
+    keep: "Ponechat moje změny",
+    changed: "Nastavení se změnilo",
     exchange: "Před změnou měny vymažte historii cen.",
   },
   turns: {

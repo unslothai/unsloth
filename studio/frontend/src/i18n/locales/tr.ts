@@ -53,7 +53,10 @@ export const tr = {
     info: "Diğer uygulamalar dahildir. 1000 çıktı belirteci maliyeti yalnızca tam ölçülen fiyatlı üretimleri içerir.",
     remove: "Kaldır",
     storage: "Kaydedilemedi. Depolamayı ve güvenli bağlantıyı kontrol edin.",
-    changed: "Ayarlar değişti. Sistemi yeniden açın.",
+    mixed: "Farklı ayarlar",
+    reload: "Güncel ayarları yükle",
+    keep: "Düzenlemelerimi koru",
+    changed: "Ayarlar değişti",
     exchange: "Para birimi değişmeden maliyet geçmişini silin.",
   },
   turns: {

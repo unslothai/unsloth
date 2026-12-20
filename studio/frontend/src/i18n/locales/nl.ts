@@ -53,7 +53,10 @@ export const nl = {
     info: "Inclusief andere apps. Alleen volledig gemeten generaties met prijs tellen mee voor de kosten per 1000 uitvoertokens.",
     remove: "Verwijderen",
     storage: "Opslaan mislukt. Controleer opslag en veilige verbinding.",
-    changed: "Instellingen gewijzigd. Open Systeem opnieuw.",
+    mixed: "Gemengde instellingen",
+    reload: "Nieuwste laden",
+    keep: "Mijn wijzigingen behouden",
+    changed: "Instellingen gewijzigd",
     exchange: "Wis de kostengeschiedenis voor een valutawijziging.",
   },
   turns: {

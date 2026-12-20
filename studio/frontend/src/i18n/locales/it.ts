@@ -50,7 +50,10 @@ export const it = {
     info: "Include altre app. Il costo per 1000 token prodotti considera solo generazioni complete con prezzo.",
     remove: "Rimuovi",
     storage: "Salvataggio non riuscito. Verifica spazio e connessione sicura.",
-    changed: "Impostazioni cambiate. Riapri Sistema.",
+    mixed: "Impostazioni miste",
+    reload: "Carica le ultime",
+    keep: "Mantieni modifiche",
+    changed: "Impostazioni cambiate",
     exchange: "Cancella lo storico dei costi prima di cambiare valuta.",
   },
   turns: {

@@ -50,7 +50,10 @@ export const sv = {
     info: "Inkluderar andra appar. Endast hela prissatta genereringar räknas i kostnaden per 1000 utdatatoken.",
     remove: "Ta bort",
     storage: "Kunde inte spara. Kontrollera lagring och säker anslutning.",
-    changed: "Inställningar ändrade. Öppna System igen.",
+    mixed: "Blandade inställningar",
+    reload: "Läs in senaste",
+    keep: "Behåll mina ändringar",
+    changed: "Inställningarna ändrades",
     exchange: "Rensa kostnadshistoriken före valutabyte.",
   },
   turns: {

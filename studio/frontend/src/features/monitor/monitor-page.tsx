@@ -1426,7 +1426,7 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 }
 
 export function MonitorPage(): ReactElement {
-  const t=useT();
+  const t = useT();
   useTimeFormat();
   const temperatureUnit = useTemperatureUnit();
   const [paused, setPaused] = useState(false);

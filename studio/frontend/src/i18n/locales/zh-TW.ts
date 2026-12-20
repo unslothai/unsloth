@@ -53,7 +53,10 @@ export const zhTW = {
     info: "包含其他應用程式。每千輸出詞元費用只計入完整量測且已定價的生成。",
     remove: "移除",
     storage: "無法儲存。請檢查儲存空間與安全連線。",
-    changed: "設定已變更，請重新開啟系統設定。",
+    mixed: "多種設定",
+    reload: "載入最新設定",
+    keep: "保留我的修改",
+    changed: "設定已變更",
     exchange: "請先清除已計費記錄再更換貨幣。",
   },
   turns: {

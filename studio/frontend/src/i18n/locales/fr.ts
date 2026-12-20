@@ -53,7 +53,10 @@ export const fr = {
     info: "Autres applications incluses. Le coût par 1000 jetons produits ne compte que les générations complètes tarifées.",
     remove: "Retirer",
     storage: "Échec local. Vérifiez le stockage et la connexion sécurisée.",
-    changed: "Paramètres modifiés. Rouvrez Système.",
+    mixed: "Réglages mixtes",
+    reload: "Charger les derniers réglages",
+    keep: "Garder mes modifications",
+    changed: "Réglages modifiés",
     exchange: "Effacez les coûts avant de changer de devise.",
   },
   turns: {

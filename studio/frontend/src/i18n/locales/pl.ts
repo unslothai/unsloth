@@ -53,7 +53,10 @@ export const pl = {
     info: "Obejmuje inne aplikacje. Koszt 1000 tokenów wyjściowych uwzględnia tylko pełne generacje z ceną.",
     remove: "Usuń",
     storage: "Błąd zapisu. Sprawdź pamięć i bezpieczne połączenie.",
-    changed: "Zmiana ustawień. Otwórz ponownie System.",
+    mixed: "Różne ustawienia",
+    reload: "Wczytaj aktualne",
+    keep: "Zachowaj moje zmiany",
+    changed: "Zmieniono ustawienia",
     exchange: "Usuń historię kosztów przed zmianą waluty.",
   },
   turns: {

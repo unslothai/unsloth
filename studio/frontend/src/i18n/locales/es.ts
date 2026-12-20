@@ -53,7 +53,10 @@ export const es = {
     info: "Incluye otras aplicaciones. Solo las generaciones completas con precio cuentan para el coste por 1000 tokens de salida.",
     remove: "Quitar",
     storage: "No se pudo guardar. Comprueba el almacenamiento y la conexión segura.",
-    changed: "Cambios detectados. Vuelve a abrir Sistema.",
+    mixed: "Configuración mixta",
+    reload: "Cargar actual",
+    keep: "Mantener mis cambios",
+    changed: "La configuración cambió",
     exchange: "Borra el historial con precios antes de cambiar de moneda.",
   },
   turns: {

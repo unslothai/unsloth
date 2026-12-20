@@ -41,6 +41,7 @@ const check=(ok,name)=>{if(!ok)throw Error(name)};
 let count=0;
 try{
  for(const lang of [en,ru]){
+  window.revision=0;
   window.messages=lang.electricity;
   flushSync(()=>root.render(React.createElement(ElectricitySettings,{key:lang===en?"en":"ru"})));
   const click=text=>flushSync(()=>all("button").find(b=>b.textContent.trim()===text).click());
@@ -54,6 +55,18 @@ try{
   click(lang.electricity.reset);
   click(lang.electricity.cancel);
   check(!main.querySelector("[role=alert]"),"cancel");
+  const key=lang===en?"en":"ru";
+  const update=()=>flushSync(()=>root.render(React.createElement(ElectricitySettings,{key})));
+  window.revision++;
+  update();
+  check(main.querySelector("[role=alert]"),"conflict");
+  click(lang.electricity.keep);
+  check(all(".energy-row").length===7,"draft lost");
+  window.revision++;
+  update();
+  click(lang.electricity.reload);
+  check(all(".energy-row").length===1,"reload");
+  click("3");click("+ "+lang.electricity.zone);
   for(const zoom of [true,false])for(const scale of [.5,.8,1,1.25,1.5,2])
    for(const width of (zoom?[320,360,400,480,600,788,960,1200]:[220,280,320,360,400,480,600,788])){
     document.documentElement.style.setProperty("--ui-interface-scale",String(zoom?1:scale));
@@ -96,7 +109,7 @@ const out = await build({
         if (id.endsWith("/settings-dialog-store"))
           return "export const useSettingsDialogStore={}";
         if (id === "\0./energy-collector")
-          return 'export const usePower=f=>f({revision:0,plan:{currency:"RUB",enabled:false,mode:"gpu",efficiency:100,extra:0,rates:["8.50"],slots:[{start:"00:00",zone:0}]}});export const removeDays=()=>{throw Error("unexpected deletion")};export const changePlan=()=>{}';
+          return 'export const usePower=f=>f({revision:window.revision||0,plan:{currency:"RUB",enabled:false,mode:"gpu",efficiency:100,extra:0,rates:["8.50"],slots:[{start:"00:00",zone:0}]}});export const removeDays=()=>{throw Error("unexpected deletion")};export const changePlan=()=>{}';
       },
     },
   ],

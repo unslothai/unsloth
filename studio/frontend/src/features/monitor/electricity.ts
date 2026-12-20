@@ -107,8 +107,10 @@ export type Sum = {
   genCost: number;
   genSeconds: number;
   incomplete: boolean;
+  partialTokens?: boolean;
+  meter?: string;
 };
-export function empty(): Sum {
+export function empty() {
   return {
     cpu: 0,
     gpu: 0,
@@ -149,30 +151,78 @@ export function watts(p: Plan, s: Sample) {
     return null;
   return ((a + b + p.extra) * 100) / p.efficiency;
 }
-export function total(b: Book, period: string, session: string, t: number) {
+export function snapshotFull(
+  entries: readonly {status: string; finished_at?: number | null}[],
+  sinceMs: number,
+) {
+  // The backend retains 50 terminal rows in addition to active requests.
+  let recent = 0;
+  for (const e of entries) {
+    if (e.status !== "running" && (!e.finished_at || e.finished_at * 1000 > sinceMs)) recent++;
+  }
+  return recent >= 50;
+}
+
+export function nextDelay(elapsed: number) {
+  return Math.max(100, 3000 - Math.max(0, elapsed));
+}
+
+export function meterKey(p: Plan) {
+  return [p.mode, p.extra, p.efficiency].join("/");
+}
+
+// One entry per immutable archive. Only the open day needs recalculating.
+const archive = new WeakMap<Book, Book>();
+const cachedTotals = new WeakMap<Book, Map<string, Sum>>();
+function accumulate(out: Sum, s: Sum) {
+  out.pricedTokens = (out.pricedTokens ?? 0) +
+    (s.pricedTokens ?? (s.incomplete ? 0 : s.tokens));
+  if (s.seconds || s.missing) {
+    const source = s.meter ?? "?";
+    out.meter = out.meter && out.meter !== source ? "*" : source;
+  }
+  out.partialTokens ||= s.partialTokens;
+  for (const k of Object.keys(empty()) as (keyof ReturnType<typeof empty>)[]) {
+    if (k === "incomplete") out.incomplete ||= s.incomplete;
+    else out[k] += s[k];
+  }
+}
+
+export function total(b: Book, period: string, session: string, t: number): Sum {
   if (period === "Generation") return b.generation;
-  const out = empty(),
-    key = day(t);
-  for (const [date, row] of Object.entries(b.days)) {
-    if (
-      (period === "Today" && date !== key) ||
-      (period === "Month" && date.slice(0, 7) !== key.slice(0, 7)) ||
-      (period === "Session" && row.session !== session)
-    )
-      continue;
-    const s = period === "Session" ? row.run : row.sum;
-    out.pricedTokens =
-      (out.pricedTokens ?? 0) +
-      (s.pricedTokens ?? (s.incomplete ? 0 : s.tokens));
-    for (const k of Object.keys(out) as (keyof Sum)[]) {
-      if (k === "pricedTokens") continue;
-      if (k === "incomplete") out.incomplete ||= s.incomplete;
-      else out[k] += s[k];
+  const key = day(t);
+  if (period === "Today") return b.days[key]?.sum ?? empty();
+  const base = archive.get(b);
+  const current = day(b.last);
+  const include = (d: string) => period !== "Month" || d.slice(0, 7) === key.slice(0, 7);
+  const select = (row: Book["days"][string]) =>
+    period !== "Session" ? row.sum : row.session === session ? row.run : null;
+  const id = [period, session, key.slice(0, 7), current].join("|");
+  const cache = base && cachedTotals.get(base);
+  let out = cache?.get(id);
+  if (!out) {
+    out = empty();
+    for (const [date, row] of Object.entries((base ?? b).days)) {
+      if ((base && date === current) || !include(date)) continue;
+      const s = select(row);
+      if (s) accumulate(out, s);
+    }
+    if (base) {
+      const map = cache ?? new Map<string, Sum>();
+      if (map.size >= 12) map.clear();
+      map.set(id, out);
+      cachedTotals.set(base, map);
     }
   }
-  return out;
+  const result = { ...out };
+  if (base && include(current) && b.days[current]) {
+    const s = select(b.days[current]);
+    if (s) accumulate(result, s);
+  }
+  return result;
 }
 export function erase(b: Book, from: string, to: string) {
+  archive.delete(b);
   if (!from || !to || from > to) throw Error("Invalid date range");
   for (const d of Object.keys(b.days))
     if (d >= from && d <= to) delete b.days[d];
@@ -198,9 +248,32 @@ export function record(
   z: Sample,
   session: string,
   requests: RequestWindow[],
+  uncertain = false,
 ) {
   const dt = z.t - a.t;
-  if (dt <= 0 || dt > 15000 || a.t < b.last) return;
+  if (dt <= 0 || a.t < b.last) return;
+  if (dt > 15000) {
+    // Only observed baselines can establish a gap. The collector seeds its first one.
+    if (!b.last && !b.pending) return;
+    if (b.pending) b.generation.incomplete = true;
+    b.pending = false;
+    b.running = [];
+    b.last = z.t;
+    // Do not fill missing hours with assumed power. Bound work after a clock jump.
+    for (let cursor = a.t, n = 0; cursor < z.t && n < 366; n++) {
+      const next = new Date(cursor);
+      next.setHours(24, 0, 0, 0);
+      const end = Math.min(z.t, next.getTime());
+      const row = b.days[day(cursor)] ??= { sum: empty(), run: empty(), session };
+      if (row.session !== session) { row.session = session; row.run = empty(); }
+      for (const s of [row.sum, row.run]) {
+        s.missing += (end - cursor) / 1000;
+        s.partialTokens = true;
+      }
+      cursor = end;
+    }
+    return;
+  }
   const continuing = b.pending && b.end === a.t && b.last === a.t;
   const lost = b.running?.some((id) => !requests.some((q) => q.id === id));
   if (b.pending && (!continuing || lost || !requests.length))
@@ -253,6 +326,10 @@ export function record(
       targets.push(b.generation);
     }
     for (const s of targets) {
+      const signature = meterKey(p);
+      s.meter = s.meter && s.meter !== signature ? "*" : signature;
+      if (uncertain || lost || active.some(q => q.partial)) s.partialTokens = true;
+      if (uncertain && s === b.generation) s.incomplete = true;
       if (a.cpu != null && z.cpu != null) s.cpu += energy(a.cpu, z.cpu);
       if (a.gpu != null && z.gpu != null) s.gpu += energy(a.gpu, z.gpu);
       if (kwh == null) s.missing += secs;
@@ -348,6 +425,8 @@ export const liveKey = key + ".current";
 function checkHistory(h: Book) {
   const sum = (s: Sum) =>
     s &&
+    (s.meter === undefined || typeof s.meter === "string") &&
+    (s.partialTokens === undefined || typeof s.partialTokens === "boolean") &&
     (s.pricedTokens === undefined ||
       (Number.isSafeInteger(s.pricedTokens) &&
         s.pricedTokens >= 0 &&
@@ -422,15 +501,18 @@ export function energyStore(
         history: { ...base.history, days: { ...base.history.days } },
       };
     checkHistory(live.history);
-    return {
+    const result = {
       ...base,
       history: {
         ...live.history,
         days: { ...base.history.days, ...live.history.days },
       },
     };
+    archive.set(result.history, base.history);
+    return result;
   }
   function checkpoint(d: Disk) {
+    archive.delete(d.history);
     const next = { ...d, revision: d.revision + 1 };
     checkHistory(next.history);
     const raw = JSON.stringify(next);
@@ -456,10 +538,33 @@ export function energyStore(
       (old && day(JSON.parse(old).history.last) !== date)
     )
       return checkpoint(d);
+    archive.set(h, cached.history);
     const history = { ...h, days: { [date]: h.days[date] } };
     checkHistory(history);
     storage.setItem(liveKey, JSON.stringify({ revision: d.revision, history }));
     return d;
   }
   return { read, checkpoint, append };
+}
+
+/** A suspended page must not hold the sampler lock while another tab can run. */
+export function samplerLifecycle(doc: EventTarget, win: EventTarget, start: () => () => void) {
+  let stop: (() => void) | undefined;
+  const resume = () => { stop ??= start(); };
+  const suspend = () => {
+    stop?.();
+    stop = undefined;
+  };
+  doc.addEventListener("freeze", suspend);
+  doc.addEventListener("resume", resume);
+  win.addEventListener("pagehide", suspend);
+  win.addEventListener("pageshow", resume);
+  resume();
+  return () => {
+    suspend();
+    doc.removeEventListener("freeze", suspend);
+    doc.removeEventListener("resume", resume);
+    win.removeEventListener("pagehide", suspend);
+    win.removeEventListener("pageshow", resume);
+  };
 }

@@ -53,7 +53,10 @@ export const ptBR = {
     info: "Inclui outros apps. Só gerações completas com preço entram no custo por 1000 tokens de saída.",
     remove: "Remover",
     storage: "Falha ao salvar. Confira o espaço e a conexão segura.",
-    changed: "Configurações alteradas. Reabra Sistema.",
+    mixed: "Configurações mistas",
+    reload: "Carregar atuais",
+    keep: "Manter minhas alterações",
+    changed: "Configurações alteradas",
     exchange: "Limpe o histórico de custos antes de mudar a moeda.",
   },
   turns: {
