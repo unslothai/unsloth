@@ -97,8 +97,6 @@ def test_each_container_gets_its_own_host_key(tmp_path: Path, cleanup: bool):
 
 
 def test_a_directly_started_sshd_mints_keys_first():
-    # Vast.ai / RunPod replace the entrypoint and run /usr/sbin/sshd themselves; with no
-    # host key it exited and the instance refused every ssh connection.
     runs = _runs(STUDIO)
     (divert,) = [r for r in runs if "dpkg-divert" in r]
     assert "--rename --divert /usr/sbin/sshd.real --add /usr/sbin/sshd" in divert
