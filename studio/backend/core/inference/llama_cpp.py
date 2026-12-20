@@ -3690,14 +3690,12 @@ def _is_rehearsal_prefix(
     return False
 
 
-# Display holds only scan names that can pass _markerless_promotable; the rest can never hold a
-# tail, so dropping them keeps the visible text identical. UNSLOTH_STUDIO_STREAM_HOLD_CATALOG=0 restores the full scan.
+# Non-promotable names never hold a tail, so dropping them leaves the visible text identical; =0 restores the full scan.
 _STREAM_HOLD_CATALOG = os.environ.get("UNSLOTH_STUDIO_STREAM_HOLD_CATALOG", "1").strip() != "0"
 _STREAM_HOLD_CATALOG_LOGGED = False
 
 
 def _gguf_hold_tools(active_tools: list[dict]) -> list[dict]:
-    """Only a markerless name can hold a trailing rehearsal or bare Gemma call."""
     global _STREAM_HOLD_CATALOG_LOGGED
     if not _STREAM_HOLD_CATALOG:
         return active_tools
