@@ -13562,9 +13562,7 @@ _DENSE_MTP_SMALL_UBATCH_ENV = "UNSLOTH_DENSE_MTP_SMALL_UBATCH"
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
-# Windows ROCm keeps that reserve when Auto traded context for the expert cache (#24637). The stock 512 MiB margin there
-# cut Qwen4-35B-A3B MTP decode on a 16 GB RX 7900 GRE from 75-77 to 54-57 tok/s on the r14.2 prebuilt; 992 and 1024
-# held 73-77. On Linux ROCm (R9700 held to 16 GB free) 512 stayed at least as fast. "0" or "off" restores the stock margin.
+# Windows ROCm keeps that reserve under a capped expert cache: the stock margin cut MTP decode ~25% there (#24637).
 _WINDOWS_ROCM_CACHE_MTP_RESERVE_ENV = "UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE"
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
 _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
@@ -46644,7 +46642,6 @@ class LlamaCppBackend:
                         )
                     )
                 )
-                # Windows ROCm: the expert cache under a capped context still keeps the MTP reserve (#24637).
                 _cache_capped_keeps_reserve = bool(
                     _cache_capped_live
                     and sys.platform == "win32"

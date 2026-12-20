@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm keeps the 480 MiB MTP reserve when Auto trades a spilled Qwen4's context for the expert
-cache (#24637): the stock 512 MiB --fit-target there cut MTP decode on a 16 GB RX 7900 GRE by about 25%.
-Linux ROCm and CUDA keep the stock margin of #23082."""
+"""Windows ROCm keeps the MTP reserve under a capped expert cache (#24637); Linux ROCm and CUDA keep #23082's margin."""
 
 from __future__ import annotations
 
