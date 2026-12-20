@@ -2940,6 +2940,50 @@ def test_connect_claude_no_launch_windows_shim_from_wsl_prints_wslenv(
     assert command[command.index("--settings") + 1] == windows_settings
 
 
+@pytest.mark.parametrize("args", [[], ["--listen", "stdio://"]])
+def test_codex_app_server_uses_local_provider_over_clean_stdio(
+    fake_studio, monkeypatch, tmp_path, args
+):
+    launched = []
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(start, "_last_start_path", lambda: tmp_path / "last.json")
+    (tmp_path / "config.toml").write_text('model = "personal"')
+
+    def launch(command, env, **kwargs):
+        home = Path(env["CODEX_HOME"])
+        text = (home / "config.toml").read_text()
+        assert env["UNSLOTH_STUDIO_AUTH_TOKEN"] not in text + str(command)
+        config = _parse_toml(text)
+        assert (home / config["model_catalog_json"]).is_file()
+        launched.append((command, config, home))
+        return 0
+
+    monkeypatch.setattr(start, "_launch", launch)
+    result = CliRunner().invoke(start.start_app, ["codex", "--lean", "app-server", *args])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert "Unsloth ready" in result.stderr and "sk-unsloth-" not in result.stderr
+    ((command, config, home),) = launched
+    assert not home.exists() and not (tmp_path / "last.json").exists()
+    assert (tmp_path / "config.toml").read_text() == 'model = "personal"'
+    assert command == ["codex", "app-server", "--listen", "stdio://"]
+    assert config["model"] == MODEL["id"]
+    assert config["model_context_window"] == MODEL["context_length"]
+    assert config["web_search"] == "disabled"
+    provider = config["model_providers"][config["model_provider"]]
+    assert provider["base_url"] == BASE + "/v1"
+    assert provider["env_key"] == "UNSLOTH_STUDIO_AUTH_TOKEN"
+    assert provider["requires_openai_auth"] is False
+
+
+def test_codex_app_server_refuses_network_listener_before_connect(fake_studio):
+    result = CliRunner().invoke(
+        start.start_app, ["codex", "app-server", "--listen", "ws://127.0.0.1:4500"]
+    )
+    assert result.exit_code != 0 and "stdio" in result.output
+    assert not fake_studio
+
+
 def test_connect_codex_no_launch(fake_studio, tmp_path):
     result = CliRunner().invoke(start.start_app, ["codex", "--no-launch"])
     assert result.exit_code == 0, result.output
@@ -8352,6 +8396,19 @@ def test_write_hermes_config_large_window_drops_claimed_num_ctx(hermes_config):
     assert "ollama_num_ctx" not in yaml.safe_load(hermes_config.read_text())["model"]
 
 
+@pytest.mark.parametrize("window", [8192, 131072])
+def test_hermes_unknown_window_does_not_inherit_previous_model(hermes_config, window):
+    yaml = pytest.importorskip("yaml")
+    start.write_hermes_config(BASE, {"id": "old", "context_length": window}, hermes_config)
+    start.write_hermes_config(BASE, {"id": "new"}, hermes_config)
+    config = yaml.safe_load(hermes_config.read_text())
+    assert "context_length" not in config["model"]
+    assert "ollama_num_ctx" not in config["model"]
+    assert "threshold_tokens" not in config.get("compression", {})
+    assert "threshold" not in config.get("compression", {})
+    assert "context_length" not in config.get("auxiliary", {}).get("compression", {})
+
+
 def test_write_hermes_config_keeps_user_num_ctx(hermes_config):
     yaml = pytest.importorskip("yaml")
     hermes_config.write_text(yaml.safe_dump({"model": {"ollama_num_ctx": 100000}}))
@@ -8859,6 +8916,77 @@ def test_write_pi_config_fresh(tmp_path):
     assert provider["models"] == [
         {"id": MODEL["id"], "contextWindow": MODEL["context_length"], "maxTokens": 32000}
     ]
+
+
+@pytest.mark.parametrize("window", [8192, 16384, 32768, 45056])
+def test_pi_small_window_compaction(fake_studio, tmp_path, window):
+    fake_studio.state["models"] = [
+        {"id": "org/Model", "context_length": window, "max_context_length": 131072}
+    ]
+    result = CliRunner().invoke(start.start_app, ["pi", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    path = tmp_path / "agents/pi/.pi/agent/settings.json"
+    budgets = json.loads(path.read_text())["compaction"]["modelOverrides"]["unsloth/org/Model"]
+    assert budgets["reserveTokens"] == 4096 + _pi_generated_model(tmp_path, False)["maxTokens"]
+    assert 0 < budgets["keepRecentTokens"] < window - budgets["reserveTokens"]
+
+
+@pytest.mark.parametrize("window", [2048, 4096, 49152, 65536, 131072, None])
+def test_pi_compaction_relaunch_preserves_edits(tmp_path, window, capsys):
+    path = tmp_path / "models.json"
+    settings = tmp_path / "settings.json"
+    model = {"id": "org/Model", "context_length": 8192}
+    start.write_pi_config(BASE, "test", model, path)
+    config = json.loads(settings.read_text())
+    overrides = config["compaction"]["modelOverrides"]
+    overrides["unsloth/org/Model"]["keepRecentTokens"] = 700
+    overrides["other/model"] = {"reserveTokens": 1024}
+    settings.write_text(json.dumps(config))
+    start.write_pi_config(BASE, "test", {**model, "context_length": window}, path)
+    assert ("limited to one token" in capsys.readouterr().err) == (window in (2048, 4096))
+    del overrides["unsloth/org/Model"]["reserveTokens"]
+    assert json.loads(settings.read_text()) == config
+
+
+def test_pi_compaction_updates_on_resize_and_model_switch(tmp_path):
+    path = tmp_path / "models.json"
+    for name, window in [("a", 8192), ("a", 16384), ("b", 32768), ("b", 65536)]:
+        start.write_pi_config(BASE, "test", {"id": name, "context_length": window}, path)
+        config = json.loads((tmp_path / "settings.json").read_text())
+        overrides = config["compaction"]["modelOverrides"]
+        if window == 65536:
+            assert not overrides
+        else:
+            assert set(overrides) == {f"unsloth/{name}"}
+            assert overrides[f"unsloth/{name}"]["reserveTokens"] == 4096 + window // 4
+
+
+def test_pi_subagent_keeps_parent_compaction_settings(tmp_path, capsys):
+    model = {"id": "org/Model", "context_length": 6144}
+    start.write_pi_subagent_config(BASE, "test", model, tmp_path / "subagent.json")
+    warning = capsys.readouterr().err
+    assert "limited to one token" in warning
+    assert "unsloth-studio-subagent/org/Model" in warning
+    assert '"reserveTokens": 5120' in warning
+    assert not (tmp_path / "settings.json").exists()
+
+
+def test_pi_compaction_respects_explicit_settings(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".pi").mkdir()
+    project = tmp_path / ".pi/settings.json"
+    project.write_text('{"compaction":{"reserveTokens":512}}')
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"compaction":{"keepRecentTokens":800,"enabled":false}}')
+    original = settings.read_bytes()
+    model = {"id": "demo", "context_length": 8192}
+    start.write_pi_config(BASE, "test", model, tmp_path / "models.json")
+    assert settings.read_bytes() == original
+    project.unlink()
+    start.write_pi_config(BASE, "test", model, tmp_path / "models.json")
+    compaction = json.loads(settings.read_text())["compaction"]
+    assert compaction["modelOverrides"]["unsloth/demo"] == {"reserveTokens": 6144}
+    assert compaction["enabled"] is False
 
 
 def test_write_pi_config_preserves_and_idempotent(tmp_path):
