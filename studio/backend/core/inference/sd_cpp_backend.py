@@ -3573,6 +3573,12 @@ class _SdGen:
     pass_offset: int = 0
 
 
+def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
+    """sd.cpp samples a batch one image after another, each restarting its step count: one bar for the whole batch."""
+    passes = passes * max(1, int(batch_size or 1))
+    return _SdGen(total_steps = sum(passes), passes = passes if len(passes) > 1 else ())
+
+
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
     steps_since_first = step - 1
     if not first_step_at or steps_since_first <= 0:
@@ -5449,7 +5455,7 @@ class SdCppDiffusionBackend:
                 self._active_generate_cancel = cancel
                 self._active_generate_account = current_account_id()
                 # Publish step 0 before slow setup so a reload probe does not read idle.
-                self._gen = _SdGen(total_steps = int(steps))
+                self._gen = _batch_gen((int(steps),), batch_size)
             try:
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
@@ -5530,8 +5536,7 @@ class SdCppDiffusionBackend:
                         steps = int(steps),
                     )
                     # sd.cpp samples the base and Hires schedules separately, each reporting its own denominator.
-                    passes = (int(steps), int(hires_plan.refine_steps))
-                    self._gen = _SdGen(total_steps = sum(passes), passes = passes)
+                    self._gen = _batch_gen((int(steps), int(hires_plan.refine_steps)), batch_size)
                 if seed is None:
                     seed = int.from_bytes(os.urandom(6), "big") & ((1 << 53) - 1)
                 else:
