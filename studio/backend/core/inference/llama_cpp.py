@@ -59590,6 +59590,7 @@ class LlamaCppBackend:
         if (
             recoverable
             and not continue_final_message
+            and os.environ.get("UNSLOTH_CHECKPOINT_REASONING") == "unlimited"
             and (max_tokens is None or max_tokens >= (self._effective_context_length or 0))
             and not _archive_write_failed()
         ):

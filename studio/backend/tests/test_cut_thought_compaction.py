@@ -563,11 +563,14 @@ def test_saved_checkpoint_leaves_reasoning_to_the_model(monkeypatch, persisted, 
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
     monkeypatch.setattr(llama_cpp, "_archive_write_failed", lambda: False)
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
-    for policy, limit, expected in [
-        ("checkpoint", None, None),
-        ("checkpoint", 125, 125),
-        ("rolling", None, {2048: 974, 4096: 2972, 8192: 6069}[width]),
+    automatic = {2048: 974, 4096: 2972, 8192: 6069}[width]
+    for policy, mode, limit, expected in [
+        ("checkpoint", "auto", None, automatic),
+        ("checkpoint", "unlimited", None, None),
+        ("checkpoint", "unlimited", 125, 125),
+        ("rolling", "unlimited", None, automatic),
     ]:
+        monkeypatch.setenv("UNSLOTH_CHECKPOINT_REASONING", mode)
         payloads = []
         backend = _make_backend(
             monkeypatch, [[_sse({"content": "Done"}), _finish("stop"), _done()]], payloads
@@ -620,6 +623,8 @@ def test_two_cuts_resume_without_repeating_the_same_work(
 def test_failed_checkpoint_keeps_answer_room(monkeypatch, persisted, run):
     from core.inference import llama_cpp
 
+    monkeypatch.setenv("UNSLOTH_CHECKPOINT_REASONING", "unlimited")
+
     sent = []
     backend = _make_backend(
         monkeypatch, [[_sse({"content": "Done"}), _finish("stop"), _done()]], sent
@@ -655,6 +660,7 @@ def test_same_size_respawn_preserves_checkpoint_budget(monkeypatch, persisted, l
                 raise httpx.ConnectError("server restarted")
         return stream(*args, **kwargs)
 
+    monkeypatch.setenv("UNSLOTH_CHECKPOINT_REASONING", "unlimited")
     monkeypatch.setattr(backend, "_stream_with_retry", disconnect)
     monkeypatch.setattr(backend, "_maybe_recover_from_mtp_crash", lambda _: False)
     monkeypatch.setattr(backend, "_respawn_if_dead", lambda: True)
