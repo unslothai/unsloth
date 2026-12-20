@@ -199,6 +199,14 @@ def test_index_url_value_flag_kept_verbatim(shim):
     assert execd == ["--extra-index-url", "https://example.com/simple", "snac"], execd
 
 
+def test_uv_tls_ca_store_value_is_not_an_install_target(shim):
+    # uv 0.13.17's `--tls-ca-store <system|bundled>` value is not an install target.
+    execd, _ = _run(shim, "uv", ["--tls-ca-store", "system", "torch"])
+    assert execd is None, execd
+    execd, _ = _run(shim, "uv", ["--tls-ca-store", "bundled", "snac"])
+    assert execd == ["--tls-ca-store", "bundled", "snac"], execd
+
+
 @pytest.mark.parametrize(
     "requirements, tool, flag, expected_program, absent",
     [
@@ -734,6 +742,45 @@ def test_pip_help_value_flags_all_classified(shim):
     not _DRIFT_OPT_IN or not __import__("shutil").which("uv"),
     reason = "opt-in: UNSLOTH_SHIM_FLAG_DRIFT_CHECK=1 (and uv installed)",
 )
+def test_image_build_selfcheck_passes_with_this_uv(shim, monkeypatch):
+    import shutil
+
+    bindir = os.path.dirname(sys.executable)
+    monkeypatch.setitem(shim.REAL, "uv", shutil.which("uv"))
+    monkeypatch.setitem(shim.REAL, "pip", os.path.join(bindir, "pip"))
+    with pytest.raises(SystemExit) as exc:
+        shim._selfcheck_value_flags()
+    assert exc.value.code == 0, "unsloth_pip_shim.py --unsloth-selfcheck-value-flags failed"
+
+
+def _docker_uv_specs():
+    import re
+
+    specs = {}
+    for name in ("Dockerfile", "Dockerfile.rocm"):
+        text = (REPO_ROOT / "docker" / name).read_text(encoding = "utf-8")
+        specs[name] = re.findall(r"""["']uv([<>=!~][^"']*)["']""", text)
+    return specs
+
+
+def test_docker_images_pin_uv_exactly():
+    specs = _docker_uv_specs()
+    for name, found in specs.items():
+        assert len(found) == 1, f"docker/{name}: expected one uv install, found {found}"
+        assert (
+            found[0].startswith("==") and "*" not in found[0]
+        ), f"docker/{name} installs uv{found[0]}; pin it exactly"
+    versions = {found[0][2:] for found in specs.values()}
+    assert len(versions) == 1, f"the CUDA and ROCm images pin different uv: {specs}"
+    # uv 0.14.0 rejects rocm-sdk-core's `amdclang++` entry point (#24546).
+    pinned = tuple(int(part) for part in versions.pop().split(".")[:3])
+    assert pinned < (0, 14, 0), specs
+
+
+@pytest.mark.skipif(
+    not _DRIFT_OPT_IN or not __import__("shutil").which("uv"),
+    reason = "opt-in: UNSLOTH_SHIM_FLAG_DRIFT_CHECK=1 (and uv installed)",
+)
 def test_uv_help_value_flags_all_classified(shim):
     known = shim._VALUE_FLAGS | shim._DROP_VALUE_FLAGS
     missing = _value_flags_from_help(["uv", "pip", "install", "--help"]) - known
@@ -771,6 +818,7 @@ def _execd_full(shim, tool, args):
     argv = ["uv", "pip", "install", *args] if tool == "uv" else ["pip", "install", *args]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(shim.sys, "argv", argv)
+        _fake_distributions(mp, ("torch", "2.11.0"))
         with pytest.raises(_Exec) as exc:
             shim.main()
     tail = exc.value.argv[exc.value.argv.index("install") + 1 :]

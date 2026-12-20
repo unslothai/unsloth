@@ -817,6 +817,7 @@ export interface OpenAIChatChunk {
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;
+  reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
     prompt_tokens_before?: number;

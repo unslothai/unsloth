@@ -13605,10 +13605,11 @@ def _edit_file_create(
     name: str,
     newline: str,
     workdir: "str | None" = None,
+    require_absent: bool = False,
 ) -> str:
     """Creates with O_EXCL, not a lexists check, so two chats cannot drop each other's file; never clobbers, and a zero-byte target stays writable on purpose."""
     payload = (new.replace("\n", newline)).encode("utf-8")
-    if not os.path.lexists(target):
+    if require_absent or not os.path.lexists(target):
         try:
             dir_fd, leaf = _edit_file_parent(target, workdir, create_dirs = True)
         except OSError as exc:
@@ -13810,13 +13811,17 @@ def _edit_file(
     arguments: dict,
     session_id: "str | None" = None,
     disable_sandbox: bool = False,
+    *,
+    edit_version = None,
 ) -> str:
     """Receipt can echo a model-chosen name, so it is defused before a created file is listed."""
     created: "list[str]" = []
     history: dict = {}
     try:
         text = _defuse_sentinels(
-            _edit_file_apply(arguments, session_id, disable_sandbox, created, history)
+            _edit_file_apply(
+                arguments, session_id, disable_sandbox, created, history, edit_version = edit_version
+            )
         )
     finally:
         _history_end_file(history)
@@ -13831,6 +13836,8 @@ def _edit_file_apply(
     disable_sandbox: bool,
     created: "list[str]",
     history: "dict | None" = None,
+    *,
+    edit_version = None,
 ) -> str:
     # Receipt echoes file text, so an edit is a read; Bypass Permissions lifts containment.
     if _references_studio_credential(str(arguments.get("path") or "")):
@@ -13848,6 +13855,8 @@ def _edit_file_apply(
         os.path.realpath(target)
     ):
         return _STUDIO_CREDENTIAL_BLOCKED
+    if edit_version is not None and (target != edit_version.target or not edit_version.current()):
+        return "Error: draft target changed. Nothing was written."
     if history is not None:
         history.update(_history_begin_file(session_id, target))
     name = os.path.basename(target)
@@ -13865,6 +13874,7 @@ def _edit_file_apply(
             name,
             "\n",
             workdir = None if disable_sandbox else _get_workdir(session_id),
+            require_absent = edit_version is not None,
         )
         if result.startswith("Created "):
             created.append(target)
@@ -13901,6 +13911,8 @@ def _edit_file_apply(
             data = fh.read(_EDIT_FILE_MAX_BYTES + 1)
     except OSError as exc:
         return f"Error: cannot read '{name}': {exc}"
+    if edit_version is not None and not edit_version.current():
+        return "Error: draft target changed. Nothing was written."
     before, newline, bom, error = _edit_file_decode(data, target)
     if error:
         return error
@@ -14398,22 +14410,20 @@ SEARCH_CONVERSATION_TOOL = {
     "function": {
         "name": "search_conversation",
         "description": (
-            "Search earlier turns of THIS conversation that were removed from your "
-            "context when it grew too long. Use it whenever the user refers to something "
-            "discussed earlier that you cannot see, instead of saying you have no record "
-            "of it."
+            "Recall this chat. Exact/filtered matches literal text with context chars. "
+            "Empty reads turns. Resume via cursor."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Natural-language search query.",
-                },
-                "top_k": {
-                    "type": "integer",
-                    "description": "Max earlier turns to return.",
-                },
+                "query": {"type": "string"},
+                "top_k": {"type": "integer"},
+                "exact": {"type": "boolean"},
+                "role": {"type": "string"},
+                "turn": {"type": "integer"},
+                "end_turn": {"type": "integer"},
+                "context": {"type": "integer"},
+                "cursor": {"type": "string"},
             },
             "required": ["query"],
         },
@@ -16077,6 +16087,8 @@ def execute_tool(
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
+    edit_version = None,
+    result_reader: str | None = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16195,18 +16207,20 @@ def execute_tool(
             # Only the optional listing is cut: the controller needs the whole `Error:` reply.
             return error if fitted == error else error.split(SKILL_FILES_HINT, 1)[0]
 
+    def fit_output(value):
+        return _fit_result_to_room(value, name, session_id = session_id, reader = result_reader)
+
     if name == "search_knowledge_base":
-        return _fit_result_to_room(
+        return fit_output(
             _search_knowledge_base_with_budget(
                 arguments,
                 rag_scope,
                 effective_timeout,
                 cancel_event,
             ),
-            name,
         )
     if name == "search_conversation":
-        # Thread id alone scopes it: the archive is this chat's evicted turns, with or without rag_scope.
+        room = contextvars.copy_context()
         return _fit_result_to_room(
             _search_knowledge_base_with_budget(
                 arguments,
@@ -16215,6 +16229,7 @@ def execute_tool(
                     "branch_messages": conversation_branch,
                     "budget_tokens": conversation_budget_tokens,
                     "token_counter": conversation_token_counter,
+                    "page_fits": lambda text: room.run(_fit_result_to_room, text, name) == text,
                 },
                 effective_timeout,
                 cancel_event,
@@ -16269,7 +16284,7 @@ def execute_tool(
                 cancel_event = cancel_event,
                 thread_id = thread_id,
             )
-            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
+            return fit_output(_drop_forged_ui_sentinels(result))
         if hosted_blender.is_server(server):
             result = hosted_blender.call(
                 tool_name,
@@ -16278,7 +16293,7 @@ def execute_tool(
                 cancel_event = cancel_event,
                 thread_id = thread_id,
             )
-            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
+            return fit_output(_drop_forged_ui_sentinels(result))
         mcp_scope = mcp_session_scope(session_id, thread_id)
         headers = parse_server_headers(server)
         url = server["url"]
@@ -16350,7 +16365,7 @@ def execute_tool(
                 **oauth_client_kwargs(server),
             )
             # As for tool results: a marker anywhere in the text, errors included, would summon a widget.
-            return _fit_result_to_room(_drop_forged_ui_sentinels(body), name)
+            return fit_output(_drop_forged_ui_sentinels(body))
 
         def _call(call_name: str, call_args: dict) -> str:
             options = oauth_client_kwargs(server)
@@ -16396,8 +16411,10 @@ def execute_tool(
                     + "\n[Images the tool returned were withheld from the model.]"
                 )
             result = mcp_image.redact(result)
+        if server.get("connector_id") not in ("dropbox", "discord"):
+            return fit_output(result)
         fitted = _fit_result_to_room(result, name)
-        if fitted != result and server.get("connector_id") in ("dropbox", "discord"):
+        if fitted != result:
             from .mcp_providers import fit_page
             return fit_page(
                 tool_name,
@@ -16421,8 +16438,8 @@ def execute_tool(
             return "No query provided."
         start = _web_search_start(arguments)
         if started_read is not None:
-            return _fit_result_to_room(started_read.result(start), name)
-        return _fit_result_to_room(
+            return fit_output(started_read.result(start))
+        return fit_output(
             _web_search(
                 query,
                 url = url or None,
@@ -16433,7 +16450,6 @@ def execute_tool(
                 image_queries = image_queries,
                 start = start,
             ),
-            name,
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
     if name == "background_task":
@@ -16445,7 +16461,7 @@ def execute_tool(
             timeout = effective_timeout,
             output_callback = output_callback,
         )
-        return _fit_result_to_room(result, name)
+        return fit_output(result)
     if name in ("python", "terminal") and background_tasks and thread_id:
         return _run_code_tool_backgroundable(
             name,
@@ -16501,6 +16517,7 @@ def execute_tool(
                     arguments,
                     session_id = session_id,
                     disable_sandbox = disable_sandbox,
+                    edit_version = edit_version,
                 ),
                 name,
             )
@@ -16584,8 +16601,14 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     """Searches this thread's archived turns; rag_scope only supplies the thread id."""
     scope = rag_scope or {}
     thread_id = scope.get("thread_id")
-    query = (arguments or {}).get("query", "")
-    if not query or not str(query).strip():
+    arguments = arguments or {}
+    query = arguments.get("query")
+    transcript = (
+        query == ""
+        or arguments.get("exact") is True
+        or any(key in arguments for key in ("role", "turn", "end_turn", "context", "cursor"))
+    )
+    if not isinstance(query, str) or (not transcript and not query.strip()):
         return "Error: query is empty."
     if not thread_id:
         return "There is no earlier conversation to search."
@@ -16609,15 +16632,28 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     )
     # Also against the room left: the fixed cap bounds the ask, not what fits.
     budget = scope.get("budget_tokens")
+    if transcript:
+        page_fits = scope.get("page_fits")
+        return conversation_archive.transcript_page(
+            str(thread_id),
+            scope.get("branch_messages"),
+            arguments,
+            top_k = top_k,
+            fits = lambda text: (not page_fits or page_fits(text))
+            and (
+                budget is None
+                or _conversation_search_cost(text, scope.get("token_counter")) <= int(budget)
+            ),
+        )
     if budget is not None:
         default_k = 1
         try:
             from core.rag import config as rag_config
-            affordable = max(0, int(budget)) // max(1, int(rag_config.CHUNK_TOKENS))
+            affordable = max(1, int(budget) // max(1, int(rag_config.CHUNK_TOKENS)))
             default_k = max(1, int(rag_config.CONVERSATION_ARCHIVE_TOP_K))
         except Exception:
             affordable = 0
-        if affordable <= 0:
+        if affordable <= 0 or int(budget) <= _TOOL_MESSAGE_FRAMING_TOKENS:
             return "There is no room left in this context to search earlier conversation."
         # Room caps the default; it is not a target.
         top_k = (
@@ -24071,6 +24107,10 @@ def _truncate(
     hint: str = "",
     reserve_tokens: float = 0.0,
     omitted: "tuple[int, int]" = (0, 0),
+    *,
+    session_id: str | None = None,
+    reader: str | None = None,
+    task = None,
 ) -> str:
     # Resolved per call: an import-time default freezes before any model loads.
     if limit is None:
@@ -24102,7 +24142,18 @@ def _truncate(
     if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
         # Before the spill: no file for output that is never cut.
         return text + hint
-    spill, complete = _spill_full_output(text, workdir, scope)
+    if reader in _TOOL_TEXT_READERS:
+        spill, complete = _save_reader_output(text, session_id, None)
+        if limit > 0 and spill:
+            head = _head_whole_lines(text, limit)[0]
+            return (
+                head
+                + f"\n\n... ({size} chars total. {_spill_phrase(spill, complete)}. Read with {reader}.)"
+            )
+    else:
+        spill, complete = _spill_full_output(text, workdir, scope)
+    if spill and task is not None and task.handed_off.is_set():
+        task.output_notice = _spill_phrase(spill, complete)
     if limit <= 0:
         # No room: a one-line stub keeps the thread servable so the next fit can recover.
         stub = _zero_room_stub(size, spill, complete)
@@ -24175,22 +24226,14 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
     return candidate + envelope, True
 
 
-def _fit_result_to_room(text, name = None):
-    """Cap a tool that does not cap its own output, when this request priced its room.
-
-    `python` and `terminal` truncate against this same budget before they return, so this is a no-op
-    for them. The other tools hand their string back whole: an MCP response is unbounded, a fetched
-    page or an edit receipt runs to a few thousand characters, and any of them can overflow a nearly
-    full local thread and then be protected as its newest exchange, which is the failure the budget
-    exists to prevent.
-
-    No spill file: these tools have no sandbox of their own, and `edit_file` must not have a workdir
-    created underneath a caller running with code execution off. So the cap comes with the plain
-    notice and no paging hint.
-
-    With no priced room (external providers, the hosted path, any loop that does not measure its own
-    conversation) the text is returned untouched, except an MCP result under a lowered setting.
-    """
+def _fit_result_to_room(
+    text,
+    name = None,
+    *,
+    session_id = None,
+    reader = None,
+):
+    """Only real results get readers. Fit probes must never write files."""
     if not isinstance(text, str) or not text:
         return text
     if _request_result_room() is None:
@@ -24258,7 +24301,9 @@ def _fit_result_to_room(text, name = None):
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
         text = body + suffix
-    fitted = _truncate(body, cap)
+    if read_on or _request_result_room() is None:
+        reader = None
+    fitted = _truncate(body, cap, session_id = session_id, reader = reader)
     return fitted + suffix if fitted is not body else text
 
 
@@ -24303,6 +24348,28 @@ def _tool_text_search_hint(path: str, readers: "frozenset[str]") -> str:
     return "Search it instead of re-running the call, e.g. " + ", or ".join(ways)
 
 
+def result_reader_for(tools, client_tools = ()):
+    for reader in ("python", "terminal"):
+        if reader in (tools or ()) and reader not in (client_tools or ()):
+            return reader
+    return None
+
+
+def _save_reader_output(text, session_id, thread_id):
+    from .tool_loop_controller import redact_studio_credentials
+
+    scope = _spill_scope(session_id, thread_id)
+    if scope is None:
+        return None, True
+    with _session_in_flight(session_id):
+        try:
+            workdir = _get_workdir(session_id)
+        except Exception:
+            logger.debug("tool text spill: no workdir", exc_info = True)
+            return None, True
+        return _spill_full_output(redact_studio_credentials(text), workdir, scope)
+
+
 def cap_tool_text(
     text: str,
     *,
@@ -24316,18 +24383,8 @@ def cap_tool_text(
         return text
     head = _head_whole_lines(text, limit)[0]
     readers = readers & _TOOL_TEXT_READERS
-    if readers and session_id and _spill_scope(session_id, thread_id) is not None:
-        try:
-            workdir = _get_workdir(session_id)
-        except Exception:  # noqa: BLE001 -- no sandbox means the plain notice
-            logger.debug("tool text spill: no workdir", exc_info = True)
-            workdir = None
-        from .tool_loop_controller import redact_studio_credentials  # noqa: PLC0415
-
-        # Masked like the card and the model copy: the model reads this file.
-        spill, complete = _spill_full_output(
-            redact_studio_credentials(text), workdir, _spill_scope(session_id, thread_id)
-        )
+    if readers:
+        spill, complete = _save_reader_output(text, session_id, thread_id)
         if spill is not None:
             return (
                 head
@@ -26165,7 +26222,9 @@ def _python_exec(
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
-            _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)
+            _truncate(
+                result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted, task = task
+            )
             if result.strip()
             else "(no output)" + hint
         )
@@ -26500,7 +26559,9 @@ def _bash_exec(
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         result = _defuse_sentinels(result)  # before the fit; see _python_exec
         result = (
-            _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)
+            _truncate(
+                result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted, task = task
+            )
             if result.strip()
             else "(no output)" + hint
         )

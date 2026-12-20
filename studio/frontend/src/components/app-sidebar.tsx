@@ -152,7 +152,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, PinSolidIcon, Settings01Icon, TestTubeOutlineIcon, TrashIcon, withNoticeDot, AssistantIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, PinSolidIcon, Settings01Icon, TestTubeOutlineIcon, StarPointedIcon, TrashIcon, withNoticeDot, AssistantIcon } from "@/lib/hugeicons-derived";
 import {
   Tooltip,
   TooltipContent,
@@ -198,7 +198,10 @@ import {
 } from "@/features/chat/utils/chat-sleep";
 import { ChatSearchDialog } from "@/features/chat/components/chat-search-dialog";
 import {
+  type ConversationExportFormat,
   canForkChatRow,
+  chatExportOptions,
+  exportConversationByFormat,
   forkChatRow,
   getSidebarItemThreadIds,
   regenerateChatTitleWithToast,
@@ -386,6 +389,13 @@ import {
 } from "@/features/chat/hooks/use-sidebar-drag";
 import { ShutdownDialog } from "@/components/shutdown-dialog";
 import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-store";
+import {
+  chatFolderSessionId,
+  OpenChatFolderItem,
+  UploadToChatFolderItem,
+} from "@/features/chat/components/open-chat-folder-item";
+import { useChatFavoritesStore } from "@/features/library/chats/favorites-store";
+import { isDownloadCancelled } from "@/lib/native-files";
 import { useChatRowActionsStore } from "@/features/chat/stores/chat-row-actions-store";
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
@@ -393,6 +403,10 @@ import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
 import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 
+// Lazy: the scheduled tasks module loads with /tasks.
+const TaskDialog = lazy(() =>
+  import("@/features/scheduled-tasks/task-dialog").then((m) => ({ default: m.TaskDialog })),
+);
 const SleepUntilDialog = lazy(() =>
   import("@/features/chat/components/sleep-until-dialog").then((m) => ({ default: m.SleepUntilDialog })),
 );
@@ -1600,6 +1614,8 @@ export function AppSidebar() {
   const [sleepingOpen, setSleepingOpen] = useState(false);
   const [sleepDialogItems, setSleepDialogItems] = useState<SidebarItem[] | null>();
   const sleepSupported = useSyncExternalStore(subscribeChatSleepSupport, chatSleepSupported);
+  const favoriteChatIds = useChatFavoritesStore((state) => state.chatIds);
+  const [taskChat, setTaskChat] = useState<SidebarItem | null>(null);
   const locale = useLocale();
 
   const [morePinnedOpen, setMorePinnedOpen] = useState(false);
@@ -4096,6 +4112,96 @@ export function AppSidebar() {
     );
   }
 
+  async function exportChatFromRow(item: SidebarItem, format: ConversationExportFormat) {
+    try {
+      for (const id of getSidebarItemThreadIds(item)) {
+        await exportConversationByFormat(id, format);
+      }
+    } catch (error) {
+      if (!isDownloadCancelled(error)) toast.error(t("settings.data.exportFailed"));
+    }
+  }
+
+  /** The header menu's other actions, but Compact, which runs on the open chat. */
+  function renderChatMoreSubmenu(P: RowMenuParts, item: SidebarItem) {
+    const favorite = favoriteChatIds.includes(item.id);
+    const submenu = "unsloth-plus-menu sidebar-row-menu sidebar-menu";
+    const formats = chatExportOptions();
+    const jsonl = formats.filter(({ label }) => label.endsWith(" JSONL"));
+    const exportItem = ({ label, format }: (typeof formats)[number]) => (
+      <P.Item key={format} onSelect={() => void exportChatFromRow(item, format)}>
+        <span>{label}</span>
+      </P.Item>
+    );
+    const FolderItem = P.Item as ComponentProps<typeof OpenChatFolderItem>["Item"];
+    return (
+      <P.Sub>
+        <P.SubTrigger>
+          <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-icon" />
+          <span>{t("shell.navigation.more")}</span>
+        </P.SubTrigger>
+        <P.SubContent {...sidebarSubmenuOffsets} className={cn(submenu, "w-56")}>
+          <P.Item onSelect={() => useChatFavoritesStore.getState().setChats([item.id], !favorite)}>
+            <HugeiconsIcon
+              icon={StarPointedIcon}
+              strokeWidth={1.75}
+              className={cn("size-icon", favorite && "[&_path]:fill-current")}
+            />
+            <span>
+              {t(favorite ? "library.menu.removeFromFavorites" : "library.menu.addToFavorites")}
+            </span>
+          </P.Item>
+          <P.Separator />
+          <P.Sub>
+            <P.SubTrigger>
+              <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-icon" />
+              <span>{t("chatMenu.copy")}</span>
+            </P.SubTrigger>
+            <P.SubContent {...sidebarSubmenuOffsets} className={cn(submenu, "w-56")}>
+              <P.Item onSelect={() => void copyChatItemAsMarkdown(item)}>
+                <span>{t("settings.keyboardShortcuts.actions.copyChatAsMarkdown.label")}</span>
+              </P.Item>
+              <P.Item onSelect={() => void copyChatSessionId(item)}>
+                <span>{t("settings.keyboardShortcuts.actions.copySessionId.label")}</span>
+              </P.Item>
+            </P.SubContent>
+          </P.Sub>
+          <P.Sub>
+            <P.SubTrigger>
+              <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-icon" />
+              <span>{t("common.export")}</span>
+            </P.SubTrigger>
+            <P.SubContent {...sidebarSubmenuOffsets} className={cn(submenu, "w-48")}>
+              {/* The JSONL formats fold into one submenu, as in the header's Export. */}
+              <P.Sub>
+                <P.SubTrigger>
+                  <span>JSONL</span>
+                </P.SubTrigger>
+                <P.SubContent {...sidebarSubmenuOffsets} className={cn(submenu, "w-48")}>
+                  {jsonl.map(exportItem)}
+                </P.SubContent>
+              </P.Sub>
+              {formats.filter((option) => !jsonl.includes(option)).map(exportItem)}
+            </P.SubContent>
+          </P.Sub>
+          <P.Separator />
+          {/* Scheduling rejects a comparison's pair id. */}
+          <P.Item disabled={item.type !== "single"} onSelect={() => setTaskChat(item)}>
+            <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-icon" />
+            <span>{t("chatMenu.addScheduledTask")}</span>
+          </P.Item>
+          {chatFolderSessionId(item) && (
+            <>
+              <P.Separator />
+              <OpenChatFolderItem item={item} Item={FolderItem} />
+              <UploadToChatFolderItem item={item} Item={FolderItem} />
+            </>
+          )}
+        </P.SubContent>
+      </P.Sub>
+    );
+  }
+
   async function forkChatFromRow(item: SidebarItem) {
     // Read the store, not the render: a second Fork pick before the first lands would post twice.
     const inFlight = useForkInFlight.getState();
@@ -5809,6 +5915,7 @@ export function AppSidebar() {
               </P.SubContent>
             </P.Sub>
             {renderSleepSubmenu(P, [item])}
+            {renderChatMoreSubmenu(P, item)}
             <P.Separator />
             <P.Item onSelect={() => void handleArchiveThread(item)}>
               <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-icon" />
@@ -7148,6 +7255,17 @@ export function AppSidebar() {
               onConfirm={(until) => {
                 if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
               }}
+            />
+          </Suspense>
+        )}
+
+        {taskChat && (
+          <Suspense fallback={null}>
+            <TaskDialog
+              task={null}
+              initialProjectId={taskChat.projectId ?? null}
+              chat={{ id: taskChat.id, title: taskChat.title }}
+              onClose={() => setTaskChat(null)}
             />
           </Suspense>
         )}

@@ -195,6 +195,18 @@ def test_context_is_injected_bounded_and_never_slices_facts(db):
     assert payload.messages[0].role == "system" and "語" in payload.messages[0].content
 
 
+def test_short_facts_fit_small_windows(db):
+    memory.offer("project-chat")
+    assert _write("style", "Metric", "project-chat").startswith("Memory updated")
+    result = memory.execute(
+        {"scope": "project", "key": "version", "value": "RAVEN"}, "project-chat"
+    )
+    assert result.startswith("Memory updated")
+    block = memory.context("project-chat", 2048)
+    assert len(block["text"].encode()) <= 128
+    assert [fact["value"] for fact in block["facts"]] == ["Metric", "RAVEN"]
+
+
 def test_context_reports_selected_facts_and_attribution_for_omitted_facts(db):
     personal = dict(scope = "personal", key = "style", value = 'Use "short" examples.\nUse metric units.')
     project = dict(scope = "project", key = "stack", value = "Rust")

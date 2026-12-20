@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -209,6 +210,41 @@ def test_rocm_expert_copy_kept_when_it_fits(plan):
     _report(bad, "skip the ROCm expert copy although trimming the prompt cache makes room")
 
 
+def _loads_mapped(argv, env):
+    """mmap / mmap+mlock map the weights; auto (none on an integrated GPU), none, mlock and dio do not."""
+    mode = _flag(argv, "--load-mode", "-lm")
+    if not isinstance(mode, str):
+        mode = env.get("LLAMA_ARG_LOAD_MODE")
+    return str(mode or "auto").strip().lower() in ("mmap", "mmap+mlock")
+
+
+def _unified_margin_problems(cid, cell, argv, env, ft):
+    """An integrated GPU's --fit-target is judged against the free memory the fitter itself reads:
+    the driver's, or with unslothai/llama.cpp#489 on an unmapped load min(driver free, available
+    RAM). The budget it leaves (reading - margin) must keep a quarter of that reading, so a margin
+    can never swallow the device (#24607 follow-up: 61602 MiB against a 55019 MiB reading on the
+    RTX Spark), and on Windows it must stay within the commit that backs every GPU byte."""
+    if ft is None or _flag(argv, "--fit", "-fit") in ("off", "0"):
+        return []
+    prof = H.PROFILES[cell["profile"]]
+    _vendor, _spec, _total, free = H.fake_gpu(cell)
+    reading = free
+    if prof.get("uma_cap_lib") and not _loads_mapped(argv, env):
+        reading = min(free, prof.get("avail_mib", H.cell_avail_gb(cell) * 1024))
+    budget = reading - ft
+    out = []
+    if ft < 0 or budget < reading // 4:
+        out.append(
+            f"{cid}: --fit-target {ft} MiB leaves {budget} MiB of the fitter's {reading} MiB reading"
+        )
+    commit = prof.get("commit_mib")
+    if commit and budget > commit[0]:
+        out.append(
+            f"{cid}: --fit-target {ft} MiB lets the GPU take {budget} MiB of {commit[0]} MiB commit"
+        )
+    return out
+
+
 def test_launch_sanity(plan):
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
@@ -235,7 +271,9 @@ def test_launch_sanity(plan):
         if n_ft > 1:
             bad.append(f"{cid}: {n_ft} --fit-target pairs (llama.cpp uses only the last)")
         ft = _int(_flag(argv, "--fit-target"))
-        if ft is not None and (ft < 0 or (cell["vram_gb"] and ft >= cell["vram_gb"] * 1024 // 2)):
+        if H.PROFILES[cell["profile"]].get("integrated"):
+            bad.extend(_unified_margin_problems(cid, cell, argv, env, ft))
+        elif ft is not None and (ft < 0 or (cell["vram_gb"] and ft >= cell["vram_gb"] * 1024 // 2)):
             bad.append(f"{cid}: --fit-target {ft} MiB on a {cell['vram_gb']} GB card")
         if (
             cell["group"].startswith("cpu")
@@ -243,6 +281,42 @@ def test_launch_sanity(plan):
         ):
             bad.append(f"{cid}: GPU layers on a CPU-only host")
     _report(bad, "with a contradictory or out-of-range launch")
+
+
+def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
+    """Auto dropping the NemoChonk drafter for the expert cache (one 16 GB card) launches the spec-off plan."""
+    res = plan["results"]
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v{:02d}|g4|r64|{}"
+    auto, off = res[cell.format(16, "r142")], res[cell.format(16, "r142_off")]
+    assert H.normalize(auto["argv"], plan["models_dir"]) == H.normalize(
+        off["argv"], plan["models_dir"]
+    )
+    assert auto.get("env_added") == off.get("env_added")
+    assert not _spec_types(auto["argv"]) and auto.get("spec_mtp_dropped_for_cache")
+    assert auto.get("requested_spec_mode") == "auto"
+    for vram, profile in ((16, "r142_keep"), (12, "r142"), (24, "r142")):
+        kept = _spec_types(res[cell.format(vram, profile)]["argv"])
+        assert any("mtp" in t for t in kept), (vram, profile, kept)
+
+
+def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
+    """#24667's Qwen4 fusion reaches a chat-only HIP install (#22093) as it does a ROCm torch one; a Strix
+    Halo there plans blind, inside the Windows HIP APU ceiling (262144)."""
+    res = plan["results"]
+    want = {
+        "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
+        "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip_off": None,
+        "rocm-win|nemochonk_95b_a7b_q4kxl|v100|g4|r128|gfx1151_hip": None,
+    }
+    got = {cid: (res[cid].get("env_added") or {}).get("GGML_HIP_HC_PROMPT_FUSE") for cid in want}
+    assert got == want
+    for cid in res:
+        if "gfx1151_hip" in cid:
+            assert 0 < _int(_flag(res[cid]["argv"], "-c", "--ctx-size"), 0) <= 262144, cid
 
 
 def test_golden_launch_table(plan):
@@ -261,3 +335,58 @@ def test_golden_launch_table(plan):
         "and commit fixtures/launch_plan/golden.txt so the review shows which hardware moves.\n"
         + "\n".join(diff[:200])
     )
+
+
+def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
+    """UNSLOTH_MOE_PIN_AVAIL_EXPERTS=0 relaunches every cell the pinned-expert RAM pricing moves exactly as before."""
+    path = os.path.join(H.FIXTURES, "golden_moe_pin_avail_off.txt")
+    with open(path, encoding = "utf-8") as f:
+        want = dict(
+            ln.rstrip("\n").split("  ", 1) for ln in f if ln.strip() and not ln.startswith("#")
+        )
+    with open(H.GOLDEN, encoding = "utf-8") as f:
+        golden = dict(
+            ln.rstrip("\n").split("  ", 1) for ln in f if ln.strip() and not ln.startswith("#")
+        )
+    # Each listed cell really moves with the pricing on, so the switch is exercised, not a no-op.
+    same = [cid for cid in want if golden.get(cid) == want[cid]]
+    assert not same, (
+        f"{len(same)} cells listed as moved do not differ in golden.txt:\n" + "\n".join(same[:20])
+    )
+    out = tmp_path / "plan.json"
+    env = dict(
+        os.environ,
+        LAUNCH_PLAN_ENV = json.dumps({"UNSLOTH_MOE_PIN_AVAIL_EXPERTS": "0"}),
+        LAUNCH_PLAN_FILTER = "^(" + "|".join(re.escape(cid) for cid in want) + ")$",
+    )
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 2
+    r = subprocess.run(
+        [
+            sys.executable,
+            os.path.join(HERE, "_launch_plan_harness.py"),
+            "--out",
+            str(out),
+            "-j",
+            str(max(2, min(8, cpus))),
+            "--root",
+            str(tmp_path / "work"),
+        ],
+        capture_output = True,
+        text = True,
+        timeout = 900,
+        env = env,
+    )
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    with open(out) as f:
+        data = json.load(f)
+    got = dict(ln.split("  ", 1) for ln in H.golden_lines(data["results"], data["models_dir"]))
+    assert sorted(got) == sorted(want)
+    bad = [
+        f"{cid}\n  want {want[cid]}\n  got  {got[cid]}"
+        for cid in sorted(want)
+        if got[cid] != want[cid]
+    ]
+    assert not bad, f"{len(bad)} cells differ with the kill switch on:\n" + "\n".join(bad[:20])

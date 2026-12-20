@@ -6726,6 +6726,7 @@ class TestGgufVisionToolRouting:
         date_line: str,
         messages = None,
         chat_template = None,
+        renders_late = None,
     ) -> list[dict]:
         """Run one non-tool GGUF completion with the current-date setting pinned."""
         import routes.inference as inf_mod
@@ -6751,6 +6752,8 @@ class TestGgufVisionToolRouting:
             chat_template = chat_template,
             chat_template_override = None,
         )
+        if renders_late is not None:
+            backend.renders_late_system_turns = lambda: renders_late
         monkeypatch.setattr(inf_mod, "get_llama_cpp_backend", lambda: backend)
         monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kwargs: date_line)
 
@@ -6773,6 +6776,61 @@ class TestGgufVisionToolRouting:
         assert self._drive_standard_gguf(monkeypatch, "") == [
             {"role": "system", "content": "original system\n\ndeveloper rules"},
             {"role": "user", "content": "hi"},
+        ]
+
+    _LATE_SYSTEM_HISTORY = [
+        {"role": "system", "content": "lead system"},
+        {"role": "developer", "content": "lead rules"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hey"},
+        {"role": "developer", "content": "summarize now"},
+    ]
+
+    def test_standard_gguf_keeps_a_late_system_turn_in_place(self, monkeypatch):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "The current date is 2026-08-15.",
+            messages = self._LATE_SYSTEM_HISTORY,
+            renders_late = True,
+        )
+        assert sent == [
+            {
+                "role": "system",
+                "content": "The current date is 2026-08-15.\n\nlead system\n\nlead rules",
+            },
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hey"},
+            {"role": "system", "content": "summarize now"},
+        ]
+
+    def test_standard_gguf_keeps_a_late_turn_behind_a_dropped_empty_reply(self, monkeypatch):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "",
+            messages = [
+                {"role": "system", "content": "A"},
+                {"role": "assistant", "content": ""},
+                {"role": "system", "content": "B"},
+                {"role": "user", "content": "q"},
+            ],
+            renders_late = True,
+        )
+        assert [m["content"] for m in sent if m["role"] == "system"] == ["A", "B"], sent
+
+    @pytest.mark.parametrize("renders_late", [False, None])
+    def test_standard_gguf_hoists_a_late_system_turn_the_template_drops(
+        self, monkeypatch, renders_late
+    ):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "",
+            messages = self._LATE_SYSTEM_HISTORY,
+            renders_late = renders_late,
+        )
+        assert sent == [
+            {"role": "system", "content": "lead system\n\nlead rules\n\nsummarize now"},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hey"},
         ]
 
     def test_standard_gguf_prefixes_the_current_date(self, monkeypatch):
