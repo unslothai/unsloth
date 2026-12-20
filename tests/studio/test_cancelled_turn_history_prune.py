@@ -124,8 +124,8 @@ def _send_path_slice() -> str:
         "  const previousAudioTurn = (..._: any[]): any => undefined;\n"
         # The provider-dependent flag is covered by external-preserve-thinking.test.ts.
         + "  const replayReasoning = !isExternalRequest;\n"
-        # Every case is text only, so the earlier-image gate (#24062) never fires.
-        + "  const dropEarlierImages = false;\n"
+        # Text-only cases use neither crop hints nor the earlier-image gate (#24062).
+        + "  const targetReadsImages = false, dropEarlierImages = false;\n"
     )
     unbound = _unbound_run_locals(body, prelude)
     assert not unbound, (
