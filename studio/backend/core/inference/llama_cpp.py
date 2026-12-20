@@ -13412,6 +13412,13 @@ def _spill_mtp_cache_all_wanted(
     switch = _moe_switch(_SPILL_MTP_CACHE_ALL_ENV, env)
     if switch != "auto":
         return switch == "on"
+    return _spill_mtp_cache_default_scope(architecture, detected_gpus, total_by_idx)
+
+
+def _spill_mtp_cache_default_scope(
+    architecture: Optional[str], detected_gpus, total_by_idx: Optional[Mapping[int, float]]
+) -> bool:
+    """Keep fixed contexts in the measured band even if the all-MoE switch is forced on."""
     if architecture not in _SPILL_MTP_CACHE_DEFAULT_ARCHS or len(detected_gpus or ()) != 1:
         return False
     total = (total_by_idx or {}).get(detected_gpus[0][0]) or 0
@@ -42891,7 +42898,36 @@ class LlamaCppBackend:
                         and not _flat_mtp_engages
                         and mtp_draft_path
                         and _spec_canon_requested == "auto"
-                        and not explicit_ctx
+                        and (
+                            not explicit_ctx
+                            or (
+                                # Opt in only to changing Auto speculation. The typed -c and
+                                # --fit-ctx stay fixed, even if Auto would pick the same size.
+                                os.environ.get("UNSLOTH_NEMOCHONK_FIXED_CACHE") == "1"
+                                and self._architecture == "nemochonk"
+                                and _spill_mtp_cache_default_scope(
+                                    self._architecture, _detected_gpus, total_by_idx
+                                )
+                                and ctx_override is None
+                                and effective_ctx == requested_ctx
+                                and n_parallel == 2
+                                and planned_kv_unified
+                                and _scratch_cache_type_kv == "f16"
+                                and _planned_cache_pair == ("f16", "f16")
+                                and not _user_named_batch
+                                and spec_draft_n_max is None
+                                and server_caps.get("supports_fit_ctx")
+                                # Avoid trading a saved prompt for pinned experts (705 MiB
+                                # of prompt cache on a 96 GiB host). Conservatively price
+                                # the main GGUF and default cache against available RAM.
+                                and gguf_size > 0
+                                and (self._available_system_memory_mib() or 0)
+                                * _PINNED_HOST_SAFE_FRAC
+                                >= gguf_size / (1024 * 1024)
+                                + _LLAMA_CACHE_RAM_DEFAULT_MIB
+                                + _LLAMA_SERVER_HOST_MIB
+                            )
+                        )
                         and not extra_args
                         and self.n_moe_layers > 0
                         and (
