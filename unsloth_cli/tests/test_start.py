@@ -7261,6 +7261,22 @@ def test_openclaw_subagent_overlays_parent_without_switching_it(
     assert defaults["subagents"]["model"] == "unsloth-local/" + provider["models"][0]["id"]
 
 
+@pytest.mark.parametrize(
+    "policy, tools", [("research-only", {"allow": ["read", "ls"]}), ("no-files", {"deny": ["*"]})]
+)
+def test_openclaw_worker_policy(fake_studio, tmp_path, monkeypatch, policy, tools):
+    parent = tmp_path / "parent.json"
+    parent.write_text("{}")
+    monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(parent))
+    result = CliRunner().invoke(
+        start.start_app,
+        ["openclaw", "--as-subagent", "--no-launch", "--subagent-policy", policy, "gateway", "run"],
+    )
+    assert result.exit_code == 0, result.output
+    path = tmp_path / "agents" / "openclaw-subagent" / "openclaw.json"
+    assert json.loads(path.read_text())["tools"] == {"subagents": {"tools": tools}}
+
+
 def test_write_openclaw_config_fresh(tmp_path):
     path = tmp_path / "openclaw.json"
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path)

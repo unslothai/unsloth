@@ -9983,11 +9983,18 @@ def openclaw(
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
+    subagent_policy: Optional[Literal["research-only", "no-files"]] = typer.Option(
+        None,
+        "--subagent-policy",
+        help = "Limit OpenClaw worker actions to read and ls, or deny all actions. The parent can still send file contents in messages.",
+    ),
 ):
     """Point OpenClaw at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _reject_auto_route("openclaw", ctx.args)
     _check_app_flags(app, ctx.args, as_subagent)
+    if subagent_policy and not as_subagent:
+        _fail("--subagent-policy requires --as-subagent.")
     if as_subagent:
         if yolo:
             _fail("OpenClaw subagents follow the parent's permissions. Omit --yolo.")
@@ -10002,6 +10009,11 @@ def openclaw(
         parent = _openclaw_app_target().path
         if not parent.is_file():
             _fail(f"Configure your OpenClaw parent model in {parent} before using --as-subagent.")
+        if subagent_policy == "research-only":
+            existing = _parse_app_config(parent, _read_app_file(parent), allow_json5 = True)
+            tools = (existing.get("tools") or {}).get("subagents") or {}
+            if tools.get("tools") or "$include" in json.dumps(existing):
+                _fail("Set tools.subagents.tools.allow in the existing OpenClaw policy or include.")
     install_hint = (
         "iwr -useb https://openclaw.ai/install.ps1 | iex"
         if os.name == "nt"
@@ -10042,14 +10054,19 @@ def openclaw(
         )
         with _session_config("openclaw-subagent", launch, persist = persist) as cfg:
             config_path = cfg / "openclaw.json"
-            _write_private_json(
-                config_path,
-                {
-                    "$include": _agent_config_path(parent, command),
-                    "models": {"providers": {"unsloth-local": provider}},
-                    "agents": {"defaults": {"subagents": {"model": ref}}},
-                },
-            )
+            overlay = {
+                "$include": _agent_config_path(parent, command),
+                "models": {"providers": {"unsloth-local": provider}},
+                "agents": {"defaults": {"subagents": {"model": ref}}},
+            }
+            if subagent_policy:
+                policy = (
+                    {"allow": ["read", "ls"]}
+                    if subagent_policy == "research-only"
+                    else {"deny": ["*"]}
+                )
+                overlay["tools"] = {"subagents": {"tools": policy}}
+            _write_private_json(config_path, overlay)
             roots = [str(parent.parent)]
             if current := os.getenv("OPENCLAW_INCLUDE_ROOTS"):
                 roots.append(current)
