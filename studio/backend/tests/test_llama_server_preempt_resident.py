@@ -191,11 +191,14 @@ PROFILES = (
     "kvpre_r15_kill",
     "kvpre_r15_recompute",
     "kvpre_r15_user2",
+    "kvpre_r15_userram",
+    "kvpre_r15@r16",
 )
 
 
 def _cid(model, profile):
-    return f"cuda-linux|{model}|v16|g4|r64|{profile}"
+    profile, _, ram = profile.partition("@")
+    return f"cuda-linux|{model}|v16|g4|{ram or 'r64'}|{profile}"
 
 
 @pytest.fixture(scope = "module")
@@ -301,3 +304,25 @@ def test_recompute_opt_in_never_reaches_the_server(plans, model):
     assert rec["argv"] == plans[(model, "kvpre_r15")]["argv"]
     assert "LLAMA_ARG_PREEMPT_RECOMPUTE" not in rec["env"]
     assert "--preempt-recompute" not in rec["argv"]
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_typed_parking_budget_keeps_the_resident_cap(plans, model):
+    argv = plans[(model, "kvpre_r15_userram")]["argv"]
+    assert H.flag(argv, "--preempt-ram") == "4096" and argv.count("--preempt-ram") == 1
+    assert H.flag(argv, "--kv-resident-seqs") == "1"
+    assert _ctx(argv) == _ctx(plans[(model, "kvpre_r15")]["argv"])
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_low_ram_host_keeps_the_priced_resident_cap(plans, model):
+    argv = plans[(model, "kvpre_r15@r16")]["argv"]
+    assert int(H.flag(argv, "--preempt-ram")) > 0
+    assert H.flag(argv, "--kv-resident-seqs") == "1"
+
+
+def test_one_slot_floor_only_where_asked():
+    kw = dict(target_pool_bytes = 1 << 30, draft_pool_bytes = 0, slots = 4)
+    tight = dict(available_mib = 6 * 1024, total_mib = 8 * 1024, expert_host_bytes = 8 << 30)
+    assert preempt.preempt_ram_mib(**kw, **tight) == 0
+    assert preempt.preempt_ram_mib(**kw, **tight, min_one_slot = True) == 1024 + 64

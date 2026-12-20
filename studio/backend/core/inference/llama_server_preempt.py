@@ -297,10 +297,12 @@ def preempt_ram_mib(
     total_mib: Optional[int],
     expert_host_bytes: int = 0,
     unsized_mib: int = 8192,
+    min_one_slot: bool = False,
 ) -> int:
     """``--preempt-ram`` from host RAM (#10301): need = (target + draft pool + 64 MiB) x slots, each slot may
     park the whole pool; bound = min(25% avail, avail - max(4 GiB, 15% total)) after the experts the load keeps
-    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``."""
+    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``. ``min_one_slot``: never
+    below one parked pool, so a plan priced for resident windows keeps the cap (it needs a nonzero budget)."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0
@@ -314,6 +316,8 @@ def preempt_ram_mib(
     total = int(total_mib or available_mib)
     reserve = max(PREEMPT_RAM_RESERVE_FLOOR_MIB, int(total * PREEMPT_RAM_RESERVE_SHARE))
     bound = min(int(avail * PREEMPT_RAM_HOST_SHARE), avail - reserve)
+    if min_one_slot and pool_mib:
+        bound = max(bound, pool_mib + PREEMPT_RAM_SLOT_MARGIN_MIB)
     if bound <= 0:
         return 0
     return int(min(need, bound)) if pool_mib else int(bound)

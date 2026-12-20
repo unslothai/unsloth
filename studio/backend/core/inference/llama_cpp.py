@@ -29351,6 +29351,7 @@ class LlamaCppBackend:
         n_parallel: int,
         drafter_path: Optional[str] = None,
         prompt_cache_bytes: Optional[int] = 0,
+        min_one_slot: bool = False,
     ) -> int:
         """``--preempt-ram`` MiB: the target + draft pool per slot, bounded by host RAM left after what this
         load keeps there: offloaded experts (MoE cache / fit spill) and the prompt cache (--cache-ram, None =
@@ -29390,6 +29391,7 @@ class LlamaCppBackend:
             available_mib = self._available_system_memory_mib(),
             total_mib = self._host_memory_capacity_mib(),
             expert_host_bytes = expert_host,
+            min_one_slot = min_one_slot,
         )
 
     def _estimate_kv_cache_bytes(
@@ -48568,37 +48570,38 @@ class LlamaCppBackend:
                     spec_flags = _ink_ngram
                     logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
                 # Before the extras, so a hand-typed --preempt-ram wins; parking needs 2+ slots on one pool.
-                if (
-                    _parking_planned
-                    and n_parallel > 1
-                    and _preempt.extra_args_preempt_ram(extra_args) is None
-                ):
-                    _preempt_mib = self._preempt_ram_for_launch(
-                        effective_ctx,
-                        cache_type_kv = cache_type_kv,
-                        n_parallel = n_parallel,
-                        drafter_path = mtp_draft_path,
-                        # The --cache-ram this launch emitted (else env / default), extras winning.
-                        prompt_cache_bytes = _prompt_cache_host_bytes(
-                            _last_flag_value(cmd, _CACHE_RAM_FLAGS),
-                            extra_args,
-                            supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
-                        ),
-                    )
-                    if _preempt_mib > 0:
-                        cmd.extend(["--preempt-ram", str(_preempt_mib)])
-                        if (
-                            self._kv_resident_seqs_planned > 0
-                            and _preempt.user_kv_resident_seqs(extra_args) is None
-                        ):
+                if _parking_planned and n_parallel > 1:
+                    _resident_planned = self._kv_resident_seqs_planned > 0
+                    # parking_planned refuses a typed 0, so a typed budget parks.
+                    _preempt_mib = _preempt.extra_args_preempt_ram(extra_args)
+                    _studio_budget = _preempt_mib is None
+                    if _studio_budget:
+                        _preempt_mib = self._preempt_ram_for_launch(
+                            effective_ctx,
+                            cache_type_kv = cache_type_kv,
+                            n_parallel = n_parallel,
+                            drafter_path = mtp_draft_path,
+                            # The --cache-ram this launch emitted (else env / default), extras winning.
+                            prompt_cache_bytes = _prompt_cache_host_bytes(
+                                _last_flag_value(cmd, _CACHE_RAM_FLAGS),
+                                extra_args,
+                                supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
+                            ),
+                            # The plan priced the resident windows only: the server needs a budget to cap them.
+                            min_one_slot = _resident_planned,
+                        )
+                        if _preempt_mib > 0:
+                            cmd.extend(["--preempt-ram", str(_preempt_mib)])
+                    if _preempt_mib != 0:
+                        if _resident_planned and _preempt.user_kv_resident_seqs(extra_args) is None:
                             cmd.extend(["--kv-resident-seqs", str(self._kv_resident_seqs_planned)])
-                    elif self._kv_resident_seqs_planned > 0:
+                    elif _resident_planned:
                         logger.warning(
                             "No host RAM to park into: the sliding windows were priced for %d "
                             "resident sequence(s) but the server keeps one per slot.",
                             self._kv_resident_seqs_planned,
                         )
-                    if _preempt_mib > 0:
+                    if _studio_budget and _preempt_mib > 0:
                         # Swap parks only: a recompute park re-prefills a generating sequence and is not
                         # token-exact on GPU, so Studio never asks for it (argv here, env at spawn).
                         if extra_args and any(

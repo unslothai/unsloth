@@ -136,6 +136,11 @@ PROFILES = {
         "kvres_lib": True,
         "extra_args": ["--kv-resident-seqs", "2"],
     },
+    "kvpre_r15_userram": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--preempt-ram", "4096"],
+    },
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
@@ -433,8 +438,11 @@ def cells(full = None):
             "kvpre_r15_kill",
             "kvpre_r15_recompute",
             "kvpre_r15_user2",
+            "kvpre_r15_userram",
         ):
             add("cuda-linux", model, 16, 4, 64, profile)
+        # Host RAM that parks before the plan but not after the prompt cache is reserved.
+        add("cuda-linux", model, 16, 4, 16, "kvpre_r15")
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
