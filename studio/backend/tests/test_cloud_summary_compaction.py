@@ -1155,7 +1155,6 @@ def test_a_percent_applies_to_the_window_a_self_hosted_server_reports(monkeypatc
 
 
 def test_the_default_compacts_a_256k_window_at_three_quarters_of_the_prompt(monkeypatch):
-
     async def served(self, model):
         return 262_144
 
