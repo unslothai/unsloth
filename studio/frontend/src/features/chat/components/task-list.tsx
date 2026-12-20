@@ -29,6 +29,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
+import { useChatActive } from "../runtime-provider";
 import {
   type TaskItem,
   latestTaskList,
@@ -51,11 +52,13 @@ export function TaskListBridge() {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
     return JSON.stringify(latestTaskList(thread.messages, live));
   });
+  // Compare keeps this runtime mounted behind it; its hidden chat's list must not show there.
+  const shown = useChatActive();
   useEffect(() => {
     useTaskListStore.setState({
-      items: JSON.parse(serialized) as TaskItem[] | null,
+      items: shown ? (JSON.parse(serialized) as TaskItem[] | null) : null,
     });
-  }, [serialized]);
+  }, [serialized, shown]);
   useEffect(() => () => useTaskListStore.setState({ items: null }), []);
   return null;
 }

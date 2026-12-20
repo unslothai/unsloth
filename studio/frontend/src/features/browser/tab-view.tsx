@@ -24,6 +24,7 @@ import { InternalPageView } from "./internal-pages";
 import { useNativeBrowser } from "./native-view";
 import { NewTabPage } from "./new-tab-page";
 import { SurfaceTabView } from "./surface-tab";
+import { SurfaceTabIdContext } from "./surface-tab-context";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { fitZoomToPage, zoomTab } from "./zoom";
 import { frameNotice } from "./frame-message";
@@ -500,7 +501,9 @@ export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab;
       ) : entry.kind === "internal" ? (
         <InternalPageView page={entry.page} tabId={tab.id} />
       ) : entry.kind === "surface" ? (
-        <SurfaceTabView entry={entry} active={active} />
+        <SurfaceTabIdContext.Provider value={tab.id}>
+          <SurfaceTabView entry={entry} active={active} />
+        </SurfaceTabIdContext.Provider>
       ) : (
         <LocalFile key={entry.fileId} tab={tab} />
       )}

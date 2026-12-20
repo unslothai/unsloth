@@ -2,13 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Thread } from "@/components/assistant-ui/thread";
-import { useBrowserStore } from "@/features/browser";
+import { SurfaceTabIdContext, useBrowserStore } from "@/features/browser";
 import { currentEntry } from "@/features/browser/store";
 import { useT } from "@/i18n";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { MessageCirclePlusIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { sideChatHistory } from "../lib/side-chat";
@@ -85,22 +85,24 @@ function SideChatEmpty() {
 }
 
 // The panel tab only lends a slot: the panel sits inside the main chat's runtime, which cannot nest
-// another, so each side chat runs beside it (SideChatHost) and draws into its tab's slot.
+// another, so each side chat runs beside it (SideChatHost) and draws into its tab's slot. By tab,
+// not chat: a duplicated Side chat tab is a second side chat with a slot of its own.
 const useSideChatSlots = create<{ slots: Record<string, HTMLElement> }>(() => ({
   slots: {},
 }));
 
 /** The Side chat tab: where the chat's side chat draws while the tab is on screen. */
 export function SideChatPanel() {
-  const chat = useBrowserStore((state) => state.chat);
+  const tabId = useContext(SurfaceTabIdContext);
   const attach = useCallback(
     (element: HTMLDivElement | null) => {
+      if (!tabId) return;
       useSideChatSlots.setState((state) => {
-        const { [chat]: _old, ...slots } = state.slots;
-        return { slots: element ? { ...slots, [chat]: element } : slots };
+        const { [tabId]: _old, ...slots } = state.slots;
+        return { slots: element ? { ...slots, [tabId]: element } : slots };
       });
     },
-    [chat],
+    [tabId],
   );
   return (
     <div
@@ -130,8 +132,8 @@ function SideChatView({ active }: { active: boolean }) {
 
 /** One chat's side chat: a second, temporary chat that is never saved and sends the main chat as
  *  context it does not show. Lives while its tab is open, even with the panel closed. */
-function SideChatInstance({ chat, active }: { chat: string; active: boolean }) {
-  const slot = useSideChatSlots((state) => state.slots[chat]);
+function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string; active: boolean }) {
+  const slot = useSideChatSlots((state) => state.slots[tabId]);
   // A new chat's key changes when it is first saved; the runtime must not rebuild for that.
   const chatRef = useRef(chat);
   chatRef.current = chat;
@@ -181,7 +183,7 @@ export function SideChatHost({ active }: { active: boolean }) {
       {tabs
         ? tabs.split("\u0000").map((pair) => {
             const [tabId, chat = ""] = pair.split("\u0001");
-            return <SideChatInstance key={tabId} chat={chat} active={active} />;
+            return <SideChatInstance key={tabId} tabId={tabId} chat={chat} active={active} />;
           })
         : null}
     </>

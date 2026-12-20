@@ -96,7 +96,7 @@ test("a side chat stays active for its own controls while window chords stay wit
 
 test("a side chat survives its chat being saved: keyed by its tab, with a context reader that never changes", () => {
   const panel = read("../src/features/chat/components/side-chat.tsx");
-  assert.match(panel, /<SideChatInstance key=\{tabId\} chat=\{chat\} active=\{active\} \/>/);
+  assert.match(panel, /<SideChatInstance key=\{tabId\} tabId=\{tabId\} chat=\{chat\} active=\{active\} \/>/);
   assert.match(panel, /chatRef\.current = chat;/);
   assert.match(panel, /useBrowserStore\.getState\(\)\.chat === chatRef\.current/);
 });
@@ -142,4 +142,23 @@ test("a side chat in Compare gets no context from the single chat hidden behind 
   const page = read("../src/features/chat/chat-page.tsx");
   assert.match(page, /<ChatActiveContext\.Provider value=\{active && !baseBackgrounded\}>/);
   assert.match(page, /<WorkspaceBridges \/>/);
+});
+
+test("a duplicated Side chat tab gets its own slot, so each tab shows its own side chat", () => {
+  const side = read("../src/features/chat/components/side-chat.tsx");
+  assert.match(side, /const tabId = useContext\(SurfaceTabIdContext\);/);
+  assert.match(side, /slots: element \? \{ \.\.\.slots, \[tabId\]: element \} : slots/);
+  assert.match(side, /const slot = useSideChatSlots\(\(state\) => state\.slots\[tabId\]\);/);
+  assert.match(side, /<SideChatInstance key=\{tabId\} tabId=\{tabId\} chat=\{chat\} active=\{active\} \/>/);
+  assert.match(
+    read("../src/features/browser/tab-view.tsx"),
+    /<SurfaceTabIdContext\.Provider value=\{tab\.id\}>\s*<SurfaceTabView entry=\{entry\} active=\{active\} \/>/,
+  );
+});
+
+test("Plan and Activity show nothing from the single chat hidden behind Compare", () => {
+  const plan = read("../src/features/chat/components/task-list.tsx");
+  assert.match(plan, /const shown = useChatActive\(\);\s*useEffect\(\(\) => \{\s*useTaskListStore\.setState\(\{\s*items: shown \? \(JSON\.parse\(serialized\) as TaskItem\[\] \| null\) : null,\s*\}\);\s*\}, \[serialized, shown\]\);/);
+  const activity = read("../src/features/chat/components/activity.tsx");
+  assert.match(activity, /const shown = useChatActive\(\);\s*useEffect\(\(\) => \{\s*useToolActivityStore\.setState\(\{\s*items: shown \? \(JSON\.parse\(serialized\) as ToolActivity\[\]\) : \[\],\s*\}\);\s*\}, \[serialized, shown\]\);/);
 });

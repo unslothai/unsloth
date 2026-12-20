@@ -16,6 +16,7 @@ import { Alert02Icon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
+import { useChatActive } from "../runtime-provider";
 import {
   type ActivityState,
   type ToolActivity,
@@ -63,11 +64,13 @@ export function ActivityBridge() {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
     return JSON.stringify(chatToolActivity(thread.messages, live));
   });
+  // Compare keeps this runtime mounted behind it; its hidden chat's calls must not show there.
+  const shown = useChatActive();
   useEffect(() => {
     useToolActivityStore.setState({
-      items: JSON.parse(serialized) as ToolActivity[],
+      items: shown ? (JSON.parse(serialized) as ToolActivity[]) : [],
     });
-  }, [serialized]);
+  }, [serialized, shown]);
   useEffect(() => () => useToolActivityStore.setState({ items: [] }), []);
   return null;
 }

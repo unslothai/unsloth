@@ -12,6 +12,7 @@ import { type SurfaceTarget, surfaceOpenKey } from "./surfaces";
 
 export { ClearBrowsingDataDialog } from "./clear-data-dialog";
 export { BrowserToggleButton } from "./browser-toggle";
+export { SurfaceTabIdContext } from "./surface-tab-context";
 export { canAskWhereToSave, saveLinkAs } from "./downloads";
 export { DownloadApprovalDialog } from "./download-approval";
 export { type DownloadSiteDecision, useDownloadSitesStore } from "./download-sites-store";
