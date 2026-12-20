@@ -8196,6 +8196,8 @@ with tempfile.TemporaryDirectory(prefix="unsloth-pin-") as target:
         raise SystemExit(0)
 UNSLOTH_PIN_PY
 }
+# Desktop's version gate leaves the backend named here alone while it is still what runs (#24367).
+_UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"
 _pin_unsloth_version() {
     rm -f "$_UNSLOTH_FEED_CEILING_MARKER"
     _puv_rc=0
@@ -8209,10 +8211,12 @@ _pin_unsloth_version() {
     _unsloth_desktop_install_spec=$_unsloth_release_install_spec
     _unsloth_zoo_install_spec="unsloth-zoo${_puv_zoo:+==$_puv_zoo}"
     substep "installing unsloth $_PIN_VERSION + unsloth-zoo ${_puv_zoo:-(newest compatible)} (--version)"
+    printf '{"version": "%s"}\n' "$_PIN_VERSION" > "$_UNSLOTH_VERSION_PIN_MARKER" 2>/dev/null || true
 }
 if [ -n "$_PIN_VERSION" ]; then
     _pin_unsloth_version || exit 1
 else
+    rm -f "$_UNSLOTH_VERSION_PIN_MARKER"
     _relax_unsloth_floors_to_index
 fi
 

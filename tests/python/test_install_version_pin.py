@@ -96,6 +96,7 @@ def _sh_pin(tmp_path: Path, version: str) -> subprocess.CompletedProcess:
         "_PIN_VERSION": version,
         "C_ERR": "",
         "_UNSLOTH_FEED_CEILING_MARKER": (tmp_path / "unsloth_feed_ceiling.json").as_posix(),
+        "_UNSLOTH_VERSION_PIN_MARKER": (tmp_path / "unsloth_version_pin.json").as_posix(),
         "_unsloth_release_install_spec": "unsloth>=2026.10.7",
         "_unsloth_desktop_install_spec": "",
         "_unsloth_zoo_install_spec": "unsloth-zoo>=2026.10.6",
@@ -132,6 +133,9 @@ def test_sh_pins_the_release_and_the_zoo_it_shipped_with(release_index, tmp_path
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == [f"unsloth=={version}", f"unsloth=={version}", zoo]
+    # Desktop's version gate reads this (studio/src-tauri/src/preflight/managed.rs) and leaves the pin alone.
+    marker = json.loads((tmp_path / "unsloth_version_pin.json").read_text(encoding = "utf-8"))
+    assert marker == {"version": version}
 
 
 @needs_uv
@@ -284,7 +288,7 @@ def test_every_with_deps_install_carries_the_pinned_zoo():
     # A pin skips the index-floor relaxation, which would otherwise swap in a different pair.
     assert re.search(
         r'if \[ -n "\$_PIN_VERSION" \]; then\n    _pin_unsloth_version \|\| exit 1\nelse\n'
-        r"    _relax_unsloth_floors_to_index\nfi",
+        r'    rm -f "\$_UNSLOTH_VERSION_PIN_MARKER"\n    _relax_unsloth_floors_to_index\nfi',
         sh,
     )
 
@@ -293,3 +297,19 @@ def test_the_version_pin_is_documented():
     readme = README.read_text(encoding = "utf-8")
     assert "UNSLOTH_INSTALL_VERSION=" in readme
     assert "--version 2026.12.8" in readme
+
+
+def test_desktop_gate_and_installers_agree_on_the_pin_marker():
+    """managed.rs spares a pinned backend only by this file name and its "version" key."""
+    managed = (REPO_ROOT / "studio" / "src-tauri" / "src" / "preflight" / "managed.rs").read_text(
+        encoding = "utf-8"
+    )
+    sh = INSTALL_SH.read_text(encoding = "utf-8")
+    ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
+    assert 'const VERSION_PIN_MARKER: &str = "unsloth_version_pin.json";' in managed
+    assert '_UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"' in sh
+    assert 'printf \'{"version": "%s"}\\n\' "$_PIN_VERSION" > "$_UNSLOTH_VERSION_PIN_MARKER"' in sh
+    # An unpinned install drops a marker an earlier pin left behind.
+    assert 'rm -f "$_UNSLOTH_VERSION_PIN_MARKER"\n    _relax_unsloth_floors_to_index' in sh
+    assert ps1.count('(Join-Path $VenvDir "unsloth_version_pin.json")') == 2
+    assert "@{ version = $PinVersion } | ConvertTo-Json -Compress" in ps1

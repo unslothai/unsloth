@@ -10786,7 +10786,13 @@ with tempfile.TemporaryDirectory(prefix="unsloth-pin-") as target:
         $_unslothZooInstallSpec = if ($_pinnedZoo) { "unsloth-zoo==$_pinnedZoo" } else { "unsloth-zoo" }
         $_pinnedZooLabel = if ($_pinnedZoo) { $_pinnedZoo } else { "(newest compatible)" }
         substep "installing unsloth $PinVersion + unsloth-zoo $_pinnedZooLabel (--version)"
+        # Desktop's version gate leaves the backend named here alone while it is still what runs.
+        try {
+            $_pinJson = @{ version = $PinVersion } | ConvertTo-Json -Compress
+            [System.IO.File]::WriteAllText((Join-Path $VenvDir "unsloth_version_pin.json"), $_pinJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
+        } catch { }
     } else {
+        Remove-Item -LiteralPath (Join-Path $VenvDir "unsloth_version_pin.json") -Force -ErrorAction SilentlyContinue
         $_floors = Resolve-UnslothFloorsForIndex -ReleaseSpec $_unslothReleaseInstallSpec -ZooSpec $_unslothZooInstallSpec `
             -DesktopVersion $_desktopMinVer -Marker (Join-Path $VenvDir "unsloth_feed_ceiling.json") -NoTorch ($SkipTorch -and $PackageName -eq "unsloth")
         $_unslothReleaseInstallSpec = $_floors.Release
