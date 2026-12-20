@@ -4588,6 +4588,7 @@ export const it = {
       untilCompact: "{tokens} alla compattazione automatica",
       compactsNext: "Compattazione al prossimo messaggio",
       compact: "Compatta",
+      wouldCompactNow: "Compatterebbe subito",
       appliesTo: "Si applica a",
       thisChat: "Solo questa chat",
       useForNewChats: "Sempre per questo modello",

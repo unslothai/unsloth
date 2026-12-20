@@ -920,6 +920,7 @@ export const ja = {
       untilCompact: "自動圧縮まで {tokens}",
       compactsNext: "次のメッセージで圧縮されます",
       compact: "圧縮",
+      wouldCompactNow: "今すぐ圧縮されます",
       appliesTo: "適用範囲",
       thisChat: "このチャットのみ",
       useForNewChats: "このモデルで常に",

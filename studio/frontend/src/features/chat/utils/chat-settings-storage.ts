@@ -260,7 +260,6 @@ function sanitizeBool(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
-/** 0 is Auto; anything else is a whole percent the server accepts. */
 function sanitizeAutoCompactPercent(value: unknown): number | undefined {
   if (value === 0) return 0;
   return typeof value === "number" && Number.isInteger(value) && value >= 10 && value <= 100

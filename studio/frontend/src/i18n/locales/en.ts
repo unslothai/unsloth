@@ -924,6 +924,7 @@ export const en = {
       untilCompact: "{tokens} until auto-compact",
       compactsNext: "Compacts on the next message",
       compact: "Compact",
+      wouldCompactNow: "Would compact now",
       appliesTo: "Applies to",
       thisChat: "This chat only",
       useForNewChats: "Every time for this model",

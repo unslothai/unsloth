@@ -922,6 +922,7 @@ export const fr = {
       untilCompact: "{tokens} avant le compactage auto",
       compactsNext: "Compactage au prochain message",
       compact: "Compacter",
+      wouldCompactNow: "Compacterait maintenant",
       appliesTo: "S'applique à",
       thisChat: "Cette discussion uniquement",
       useForNewChats: "Toujours pour ce modèle",

@@ -7777,7 +7777,6 @@ export function createOpenAIStreamAdapter(
                 )?.contextLength,
                 compactionMode: externalProvider.compactionMode,
                 autoCompactTokens: externalProvider.autoCompactTokens,
-                // This chat's, this model's, the connection's, then the default; none is the 75% Auto.
                 autoCompactPercent: effectiveAutoCompactPercent(
                   chatAutoCompactPercent(runtime, resolvedThreadId),
                   modelAutoCompactPercent(runtime, runtime.params.checkpoint),

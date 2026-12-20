@@ -89,7 +89,6 @@ export interface PersistedChatSettings {
   fitOnDeviceOnly?: boolean;
   /** Local GGUF chats: drop oldest turns instead of erroring at the window. */
   autoCompactEnabled?: boolean;
-  /** Default "Auto-compact at" percent for chats without their own; 0 is Auto. */
   autoCompactPercent?: number;
   autoCompactPercentByModel?: Record<string, number>;
   /** Off: a reply or Deep Research run stops once no tab follows it, instead of finishing on the server. */

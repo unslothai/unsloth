@@ -3260,11 +3260,9 @@ type ChatRuntimeStore = {
   nudgeToolCalls: boolean;
   deduplicateToolCalls: boolean;
   autoCompactEnabled: boolean;
-  /** Default "Auto-compact at" for chats without their own; 0 is Auto. */
   autoCompactPercent: number;
   /** Per-model defaults keyed by checkpoint, over autoCompactPercent; 0 is a cleared one. */
   autoCompactPercentByModel: Record<string, number>;
-  /** The open chat's own "Auto-compact at", stored on its thread; null follows the default. */
   chatAutoCompactPercent: number | null;
   /** Whose value chatAutoCompactPercent holds; null is a draft not yet saved as a thread. */
   chatAutoCompactThreadId: string | null;
@@ -3579,7 +3577,6 @@ type ChatRuntimeStore = {
   setAutoCompactEnabled: (enabled: boolean) => void;
   setAutoCompactPercent: (percent: number) => void;
   setModelAutoCompactPercent: (model: string, percent: number) => void;
-  /** `persist: false` while a slider drags: the value shows live and is saved once on release. */
   setChatAutoCompactPercent: (
     percent: number | null,
     options?: { persist?: boolean },

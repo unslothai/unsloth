@@ -1013,6 +1013,7 @@ export const fa = {
       untilCompact: "{tokens} تا فشرده‌سازی خودکار",
       compactsNext: "با پیام بعدی فشرده می‌شود",
       compact: "فشرده‌سازی",
+      wouldCompactNow: "اکنون فشرده می‌شود",
       appliesTo: "اعمال روی",
       thisChat: "فقط این گفت‌وگو",
       useForNewChats: "همیشه برای این مدل",

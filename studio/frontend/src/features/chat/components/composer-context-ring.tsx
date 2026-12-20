@@ -18,7 +18,6 @@ import {
 } from "../lib/context-usage-bar-state";
 import { UsageRing } from "./context-usage-bar";
 
-/** The header meter's figures, shared so the composer ring never disagrees with it. */
 export interface ComposerContextMeter {
   used: number | null;
   total: number | null;

@@ -921,6 +921,7 @@ export const ru = {
       untilCompact: "{tokens} до автосжатия",
       compactsNext: "Сжатие при следующем сообщении",
       compact: "Сжать",
+      wouldCompactNow: "Сожмётся сразу",
       appliesTo: "Применять к",
       thisChat: "Только этот чат",
       useForNewChats: "Всегда для этой модели",

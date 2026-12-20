@@ -1143,7 +1143,6 @@ def _request_compaction_headroom_ratio(payload) -> Optional[float]:
 
 
 def _request_compaction_percent(payload) -> Optional[int]:
-    """A local engine's "Auto-compact at"; unset keeps the window minus the reply reserve."""
     percent = getattr(payload, "compaction_percent", None)
     return percent if isinstance(percent, int) and 10 <= percent <= 100 else None
 
@@ -33352,7 +33351,6 @@ def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int
 
 
 def _fit_length_for_trigger(payload) -> int:
-    """The fit context length whose prompt budget is the request's compaction trigger."""
     from core.inference.context_window import context_length_for_prompt_budget, prompt_trigger
 
     trigger = payload.compaction_threshold

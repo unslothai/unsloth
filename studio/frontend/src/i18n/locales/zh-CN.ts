@@ -919,6 +919,7 @@ export const zhCN = {
       untilCompact: "距自动压缩还剩 {tokens}",
       compactsNext: "将在下一条消息时压缩",
       compact: "压缩",
+      wouldCompactNow: "将立即压缩",
       appliesTo: "应用范围",
       thisChat: "仅此聊天",
       useForNewChats: "此模型始终使用",

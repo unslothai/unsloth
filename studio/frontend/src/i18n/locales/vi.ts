@@ -1017,6 +1017,7 @@ export const vi = {
       untilCompact: "Còn {tokens} đến khi tự động thu gọn",
       compactsNext: "Sẽ thu gọn ở tin nhắn tiếp theo",
       compact: "Thu gọn",
+      wouldCompactNow: "Sẽ thu gọn ngay",
       appliesTo: "Áp dụng cho",
       thisChat: "Chỉ cuộc trò chuyện này",
       useForNewChats: "Luôn dùng cho mô hình này",

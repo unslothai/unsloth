@@ -974,6 +974,7 @@ export const sv = {
       untilCompact: "{tokens} kvar till automatisk komprimering",
       compactsNext: "Komprimeras vid nästa meddelande",
       compact: "Komprimera",
+      wouldCompactNow: "Skulle komprimera nu",
       appliesTo: "Gäller för",
       thisChat: "Bara den här chatten",
       useForNewChats: "Alltid för den här modellen",

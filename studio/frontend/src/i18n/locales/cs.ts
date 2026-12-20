@@ -1018,6 +1018,7 @@ export const cs = {
       untilCompact: "{tokens} do automatického zhuštění",
       compactsNext: "Zhustí se při další zprávě",
       compact: "Zkomprimovat",
+      wouldCompactNow: "Zhustí se hned",
       appliesTo: "Platí pro",
       thisChat: "Jen tento chat",
       useForNewChats: "Vždy pro tento model",

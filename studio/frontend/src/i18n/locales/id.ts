@@ -1017,6 +1017,7 @@ export const id = {
       untilCompact: "{tokens} lagi hingga dipadatkan otomatis",
       compactsNext: "Dipadatkan pada pesan berikutnya",
       compact: "Padatkan",
+      wouldCompactNow: "Akan dipadatkan sekarang",
       appliesTo: "Berlaku untuk",
       thisChat: "Hanya chat ini",
       useForNewChats: "Selalu untuk model ini",

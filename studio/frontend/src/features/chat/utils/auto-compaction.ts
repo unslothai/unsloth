@@ -18,7 +18,6 @@ export function ggufCompactionRequestFields(options: {
   compactNow?: boolean;
   // Character chats: rolling, since a checkpoint would turn old roleplay lines into standing instructions.
   rolling?: boolean;
-  /** "Auto-compact at"; undefined keeps the server's window-minus-reply trigger. */
   percent?: number;
 }): {
   context_overflow?: "error" | "truncate_oldest";
@@ -86,7 +85,6 @@ export function normalizeAutoCompactPercent(value: unknown): number | undefined 
     : undefined;
 }
 
-/** The backend never lets the prompt past this share, so the reply keeps room (MAX_PROMPT_SHARE_PERCENT). */
 export const AUTO_COMPACT_PROMPT_SHARE_MAX = 90;
 
 export const AUTO_COMPACT_PERCENT_PRESETS = [90, 75, 50] as const;
@@ -101,7 +99,6 @@ export function effectiveAutoCompactPercent(
   return undefined;
 }
 
-/** The chat's own value when the store holds `threadId`'s (or the draft it became). */
 export function chatAutoCompactPercent(
   state: {
     chatAutoCompactPercent: number | null;
@@ -126,7 +123,6 @@ export function modelAutoCompactPercent(
     : undefined;
 }
 
-/** A local chat's percent: its own, its model's, else the default; undefined is the server's Auto. */
 export function localAutoCompactPercent(
   state: Parameters<typeof chatAutoCompactPercent>[0] & {
     autoCompactPercent: number;
@@ -142,7 +138,6 @@ export function localAutoCompactPercent(
   );
 }
 
-/** Prompt tokens at which a chat compacts: the backend's prompt_trigger. */
 export function promptTriggerTokens(window: number, percent: number): number {
   return Math.max(
     1,
@@ -150,7 +145,6 @@ export function promptTriggerTokens(window: number, percent: number): number {
   );
 }
 
-/** Where a local chat compacts: the percent, else the server's prompt_budget(window, max_tokens). */
 export function localCompactionTrigger(options: {
   contextLength: number | null | undefined;
   maxTokens?: number | null;

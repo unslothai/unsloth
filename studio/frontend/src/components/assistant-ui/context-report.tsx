@@ -71,9 +71,7 @@ export function ContextPanel({
   renderUsage: RenderContextUsage;
   memoryContextLength: number | null;
   memoryConnection?: ComponentProps<typeof ContextMemory>["connection"];
-  /** Null where this chat cannot compact (auto-compact off, a server that compacts itself). */
   autoCompact?: ComponentProps<typeof ChatAutoCompact> | null;
-  /** The live trigger, so moving "Auto-compact at" updates the card without a recount. */
   compactAt?: number | null;
 }) {
   const t = useT();

@@ -351,12 +351,10 @@ MAX_PROMPT_SHARE_PERCENT = 90
 
 
 def prompt_trigger(window: int, percent: int) -> int:
-    """Prompt tokens at which a chat compacts for an "Auto-compact at" share of ``window``."""
     return max(1, window * min(int(percent), MAX_PROMPT_SHARE_PERCENT) // 100)
 
 
 def context_length_for_prompt_budget(target: int, max_tokens: Optional[int]) -> int:
-    """The largest context length whose ``prompt_budget`` is ``target``: lets a trigger stay a trigger."""
     target = max(1, int(target))
     if max_tokens is not None and 0 < max_tokens and 3 * max_tokens <= target:
         length = target + max_tokens
@@ -372,11 +370,7 @@ def context_length_for_prompt_budget(target: int, max_tokens: Optional[int]) -> 
 def local_fit_limits(
     window: int, max_tokens: Optional[int], percent: Optional[int]
 ) -> tuple[int, Optional[int]]:
-    """(context_length, max_tokens) for a local fit whose prompt compacts at ``percent`` of ``window``.
-
-    The window stays the context length whenever the reply reserve alone can move the trigger, so
-    refusal wording and attachment fits still see the real window.
-    """
+    """Keeps the real window as context_length when the reply reserve alone moves the trigger (refusal wording reads it)."""
     if not percent or window <= 1:
         return window, max_tokens
     target = prompt_trigger(window, percent)

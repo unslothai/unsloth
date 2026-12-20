@@ -957,6 +957,7 @@ export const he = {
       untilCompact: "{tokens} עד לדחיסה אוטומטית",
       compactsNext: "יידחס בהודעה הבאה",
       compact: "כווץ",
+      wouldCompactNow: "יידחס עכשיו",
       appliesTo: "חל על",
       thisChat: "הצ'אט הזה בלבד",
       useForNewChats: "תמיד עבור מודל זה",

@@ -970,6 +970,7 @@ export const th = {
       untilCompact: "อีก {tokens} ก่อนย่ออัตโนมัติ",
       compactsNext: "จะย่อเมื่อส่งข้อความถัดไป",
       compact: "ย่อ",
+      wouldCompactNow: "จะย่อทันที",
       appliesTo: "ใช้กับ",
       thisChat: "แชทนี้เท่านั้น",
       useForNewChats: "ทุกครั้งสำหรับโมเดลนี้",

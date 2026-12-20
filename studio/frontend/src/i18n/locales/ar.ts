@@ -920,6 +920,7 @@ export const ar = {
       untilCompact: "{tokens} حتى الضغط التلقائي",
       compactsNext: "يُضغط مع الرسالة التالية",
       compact: "ضغط",
+      wouldCompactNow: "سيُضغط الآن",
       appliesTo: "ينطبق على",
       thisChat: "هذه المحادثة فقط",
       useForNewChats: "في كل مرة لهذا النموذج",

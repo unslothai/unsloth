@@ -48,7 +48,6 @@ import {
 
 const INHERIT = "inherit";
 
-/** The chat menu's Compact checks; the next message then compacts first, as /compact does. */
 function requestCompactionNow(threadId: string): void {
   const runtime = useChatRuntimeStore.getState();
   if (runtime.incognito || isThreadIncognito(threadId)) {
@@ -78,7 +77,6 @@ function requestCompactionNow(threadId: string): void {
 const GHOST_TRIGGER =
   "h-7 data-[size=sm]:h-7 w-auto gap-1 rounded-lg border-transparent bg-transparent ps-3 pe-2 py-0 shadow-none dark:bg-transparent hover:bg-accent dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:bg-accent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] data-[state=open]:bg-accent dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
 
-/** "Auto-compact at": a preset menu and a slider over the same percent; unset follows `inherited`. */
 export const AutoCompactControl: FC<{
   id: string;
   value: number | undefined;
@@ -86,7 +84,7 @@ export const AutoCompactControl: FC<{
   inherited: number | undefined;
   inheritedLabel: string;
   window?: number | null;
-  /** `final` is false while the slider drags and true once a value is chosen. */
+  used?: number | null;
   onChange: (percent: number | undefined, final: boolean) => void;
   footer?: ReactNode;
   className?: string;
@@ -98,6 +96,7 @@ export const AutoCompactControl: FC<{
   inherited,
   inheritedLabel,
   window,
+  used,
   onChange,
   footer,
   className,
@@ -164,15 +163,31 @@ export const AutoCompactControl: FC<{
             }
             aria-label={t("context.autoCompact.title")}
           >
-            <SelectValue />
+            <SelectValue>
+              {selected === undefined ? inheritedLabel : label(selected)}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent align="end">
             <SelectItem value={INHERIT}>{inheritedLabel}</SelectItem>
-            {choices.map((percent) => (
-              <SelectItem key={percent} value={String(percent)}>
-                {label(percent)}
-              </SelectItem>
-            ))}
+            {choices.map((percent) => {
+              const now =
+                window &&
+                window > 1 &&
+                typeof used === "number" &&
+                used >= promptTriggerTokens(window, percent);
+              return (
+                <SelectItem key={percent} value={String(percent)}>
+                  <span className={cn(now && "text-muted-foreground")}>
+                    {label(percent)}
+                  </span>
+                  {now ? (
+                    <span className="ms-3 text-muted-foreground/70">
+                      {t("context.autoCompact.wouldCompactNow")}
+                    </span>
+                  ) : null}
+                </SelectItem>
+              );
+            })}
           </SelectContent>
         </Select>
       </div>
@@ -190,6 +205,11 @@ export const AutoCompactControl: FC<{
           onChange(percent, true);
         }}
         aria-label={t("context.autoCompact.title")}
+        className={
+          showLabel
+            ? "[--slider-thumb-size:calc(0.875rem*var(--ui-space-scale,1))]"
+            : undefined
+        }
         thumbValueText={(percent) =>
           window && window > 1
             ? `${label(percent)} (${percent}%)`
@@ -202,7 +222,6 @@ export const AutoCompactControl: FC<{
   );
 };
 
-/** "This chat only" edits the chat's value; "Every time for this model" edits the model's default. */
 export const ChatAutoCompact: FC<{
   window: number | null;
   connectionPercent?: number;
@@ -212,6 +231,7 @@ export const ChatAutoCompact: FC<{
   const t = useT();
   const threadId = useChatRuntimeStore((s) => s.activeThreadId);
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
+  const running = useAuiState(({ thread }) => thread.isRunning);
   const compactPending = useCompactRequestStore((s) =>
     threadId === null ? false : s.requested[threadId] === true,
   );
@@ -254,11 +274,11 @@ export const ChatAutoCompact: FC<{
             <Button
               type="button"
               variant="secondary"
-              disabled={compactPending || !threadId || !hasMessages}
+              disabled={compactPending || running || !threadId || !hasMessages}
               onClick={() => {
                 if (threadId) requestCompactionNow(threadId);
               }}
-              className="h-7 shrink-0 rounded-lg px-3.5 text-xs font-medium"
+              className="h-7 shrink-0 rounded-lg px-3.5 text-xs font-medium transition-opacity disabled:opacity-40"
             >
               {t("context.autoCompact.compact")}
             </Button>
@@ -273,6 +293,7 @@ export const ChatAutoCompact: FC<{
           : t("context.autoCompact.inherited", { value: tokens(inherited) })
       }
       window={window}
+      used={used}
       onChange={(percent, final) => {
         if (scope === "model" && model) {
           // 0 clears the model's default: the server merges, so a key cannot be dropped.

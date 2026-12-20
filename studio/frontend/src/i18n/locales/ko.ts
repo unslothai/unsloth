@@ -919,6 +919,7 @@ export const ko = {
       untilCompact: "자동 압축까지 {tokens}",
       compactsNext: "다음 메시지에서 압축됩니다",
       compact: "압축",
+      wouldCompactNow: "지금 압축됩니다",
       appliesTo: "적용 대상",
       thisChat: "이 채팅만",
       useForNewChats: "이 모델에 항상",

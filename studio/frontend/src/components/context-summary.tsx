@@ -248,7 +248,6 @@ function Breakdown({
         ))}
       {((!beforeDetails && compactAt != null && compactAt > 0) || prompt) && (
         <div className="grid gap-1 text-xs leading-4 text-muted-foreground">
-          {/* The chat popover names it in its Auto-compact section instead. */}
           {!beforeDetails && compactAt != null && compactAt > 0 && (
             <p title={compactAt.toLocaleString()}>
               {compactionLabel(formatTokens)}
@@ -380,7 +379,6 @@ const PromptToggle: FC<{ prompt: string }> = ({ prompt }) => {
         ) : null}
       </div>
       {open ? (
-        // The rounded box clips and the pre scrolls, so the scrollbar never squares the corners.
         <div className="overflow-hidden rounded-[12px] bg-muted">
           <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-ui-11 leading-4">
             {prompt}

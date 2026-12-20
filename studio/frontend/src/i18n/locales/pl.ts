@@ -1025,6 +1025,7 @@ export const pl = {
       untilCompact: "{tokens} do automatycznej kompresji",
       compactsNext: "Kompresja przy następnej wiadomości",
       compact: "Kompaktuj",
+      wouldCompactNow: "Kompresja od razu",
       appliesTo: "Dotyczy",
       thisChat: "Tylko tego czatu",
       useForNewChats: "Zawsze dla tego modelu",

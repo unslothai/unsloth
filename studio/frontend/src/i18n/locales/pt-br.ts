@@ -921,6 +921,7 @@ export const ptBR = {
       untilCompact: "{tokens} até a compactação automática",
       compactsNext: "Compacta na próxima mensagem",
       compact: "Compactar",
+      wouldCompactNow: "Compactaria agora",
       appliesTo: "Aplica-se a",
       thisChat: "Somente este chat",
       useForNewChats: "Sempre para este modelo",

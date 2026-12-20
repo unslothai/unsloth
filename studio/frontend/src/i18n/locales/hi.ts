@@ -920,6 +920,7 @@ export const hi = {
       untilCompact: "अपने आप कॉम्पैक्ट होने में {tokens} बाकी",
       compactsNext: "अगले संदेश पर कॉम्पैक्ट होगा",
       compact: "कॉम्पैक्ट करें",
+      wouldCompactNow: "अभी कॉम्पैक्ट होगा",
       appliesTo: "इस पर लागू",
       thisChat: "केवल यह चैट",
       useForNewChats: "इस मॉडल के लिए हर बार",

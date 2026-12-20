@@ -1027,6 +1027,7 @@ export const nl = {
       untilCompact: "{tokens} tot automatisch comprimeren",
       compactsNext: "Wordt bij het volgende bericht gecomprimeerd",
       compact: "Comprimeren",
+      wouldCompactNow: "Zou nu comprimeren",
       appliesTo: "Geldt voor",
       thisChat: "Alleen deze chat",
       useForNewChats: "Altijd voor dit model",

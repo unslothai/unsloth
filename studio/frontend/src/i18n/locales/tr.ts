@@ -1011,6 +1011,7 @@ export const tr = {
       untilCompact: "Otomatik sıkıştırmaya {tokens}",
       compactsNext: "Sonraki mesajda sıkıştırılır",
       compact: "Sıkıştır",
+      wouldCompactNow: "Hemen sıkıştırılır",
       appliesTo: "Uygulanacağı yer",
       thisChat: "Yalnızca bu sohbet",
       useForNewChats: "Bu model için her zaman",

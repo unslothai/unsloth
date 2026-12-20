@@ -1023,6 +1023,7 @@ export const uk = {
       untilCompact: "{tokens} до автостиснення",
       compactsNext: "Стиснення під час наступного повідомлення",
       compact: "Стиснути",
+      wouldCompactNow: "Стиснеться одразу",
       appliesTo: "Застосовувати до",
       thisChat: "Лише цей чат",
       useForNewChats: "Завжди для цієї моделі",

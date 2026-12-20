@@ -140,7 +140,6 @@ const FadingScroll: FC<{ children: ReactNode }> = ({ children }) => {
     if (!box) return;
     const measure = () => setMore(box.scrollTop + box.clientHeight < box.scrollHeight - 1);
     measure();
-    // Opening Technical details or the prompt grows the content without a scroll event.
     const resizes = new ResizeObserver(measure);
     resizes.observe(box);
     for (const child of box.children) resizes.observe(child);
@@ -523,7 +522,6 @@ export const ContextUsageBar: FC<
         align="end"
         sideOffset={8}
         aria-label={t("context.title")}
-        // The shell clips and an inner box scrolls, so a scrollbar never squares the rounded corners.
         className="dropdown-surface w-80 gap-0 overflow-hidden rounded-lg p-0"
         onPointerEnter={() => clearTimeout(hoverTimer.current)}
         onPointerLeave={() => hoverIntent(false)}

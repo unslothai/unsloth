@@ -922,6 +922,7 @@ export const de = {
       untilCompact: "{tokens} bis zur automatischen Komprimierung",
       compactsNext: "Wird bei der nächsten Nachricht komprimiert",
       compact: "Komprimieren",
+      wouldCompactNow: "Würde sofort komprimieren",
       appliesTo: "Gilt für",
       thisChat: "Nur diesen Chat",
       useForNewChats: "Immer für dieses Modell",

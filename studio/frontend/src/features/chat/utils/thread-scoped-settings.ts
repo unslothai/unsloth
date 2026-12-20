@@ -152,7 +152,6 @@ const THREAD_SCOPED_NUMBER_BOUNDS = {
   >
 >;
 
-// Matches the ge/le ChatThreadSettings.autoCompactPercent enforces.
 const AUTO_COMPACT_PERCENT_BOUNDS = { min: 10, max: 100, integer: true } as const;
 
 // Not length-capped: truncating a prompt would silently change what the chat runs with.

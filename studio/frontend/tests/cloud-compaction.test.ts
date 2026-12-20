@@ -136,7 +136,6 @@ test("the context meter marks where a cloud chat compacts", () => {
   assert.equal(deriveContextUsageBar({ used: 10, total: 200 }, enText)?.compactMarkPercent, null);
 
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
-  // The trigger is named in the tooltip; the ring itself carries no tick.
   assert.doesNotMatch(bar, /data-slot="compaction-mark"/);
   assert.match(bar, /t\("chatExtras\.contextUsage\.autoCompactsAt"\)/);
   assert.equal(enText("chatExtras.contextUsage.autoCompactsAt"), "Auto-compacts at");

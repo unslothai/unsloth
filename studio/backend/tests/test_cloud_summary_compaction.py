@@ -1151,12 +1151,10 @@ def test_a_percent_applies_to_the_window_a_self_hosted_server_reports(monkeypatc
     monkeypatch.setattr(ri, "_fit_external_context", spy)
     chat = [{"role": "user", "content": "hello"}]
     _proxy("vllm", chat, context_overflow = "truncate_oldest", compaction_percent = 50)
-    # The percent is where the prompt compacts; the reply's room comes on top (#24626).
     assert seen["budget"] == 20_000
 
 
 def test_the_default_compacts_a_256k_window_at_three_quarters_of_the_prompt(monkeypatch):
-    """#24626: the 75% default reserved the reply inside the threshold and compacted near half."""
 
     async def served(self, model):
         return 262_144
