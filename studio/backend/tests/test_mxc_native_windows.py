@@ -103,7 +103,6 @@ def test_native_mxc_python_output_cannot_forge_execution_records():
 
 
 _STATUS_DLL_INIT_FAILED = 0xC0000142
-# A Windows service (a self-hosted CI runner) runs in session 0 on a window station with no visible desktop.
 _SERVICE_SESSION_REASON = (
     "this process runs on a non-interactive window station (a service session), where a contained "
     "program that loads user32 fails its DLL initialization (STATUS_DLL_INIT_FAILED)"
@@ -244,8 +243,7 @@ def test_native_mxc_powershell_variants_pass_live_terminal_controls(shell_name, 
         pytest.skip(f"{shell_name} is not installed")
     target = _app_execution_alias_target(selected)
     if target is not None:
-        # A Microsoft Store PowerShell is on PATH as an app execution alias, a reparse point the
-        # profile refuses by design; the program it names is the PowerShell the sandbox can run.
+        # A Store PowerShell alias is a reparse point the policy refuses by design; run its target.
         alias_available, why = mxc_probe.probe(selected, execution_kind = "terminal", force = True)
         assert not alias_available
         assert "reparse point" in why, why
