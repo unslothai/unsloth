@@ -72,6 +72,17 @@ PROFILES = {
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
     # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
     "c112k": {"ctx": 114688},
+    # Row 172: a user-picked 32K context, text only, on the default and with speculative decoding off.
+    "c32k_txt": {"ctx": 32768, "n_parallel": 1, "disable_vision": True},
+    "c32k_txt_off": {"ctx": 32768, "n_parallel": 1, "disable_vision": True, "spec": "off"},
+    "c32k_txt_c2": {"ctx": 32768, "n_parallel": 1, "disable_vision": True, "avail_mib": 22600},
+    "c32k_txt_off_c2": {
+        "ctx": 32768,
+        "n_parallel": 1,
+        "disable_vision": True,
+        "spec": "off",
+        "avail_mib": 22600,
+    },
     "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
     "txt16_kvr": {
         "cpus": 16,
@@ -386,6 +397,10 @@ def cells(full = None):
             for vram in (12, 16, 24):
                 for avail in range(13, 31):
                     add(group, model, vram, 4, avail + 5, avail = avail)
+    # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
+    for group in ("cuda-linux", "cuda-win"):
+        for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
+            add(group, "qwen4_35b_a3b_q4kxl", 24, 4, 32, profile)
     # Qwen4-35B-A3B on that Strix Halo (#24261 kept it in system RAM): the whole model stays on the GPU.
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -636,7 +651,10 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
     home = os.path.join(workdir, "home")
     os.makedirs(home, exist_ok = True)
+    # Extra variables for every cell (e.g. a kill switch), set after the scrub below.
+    extra_env = json.loads(os.environ.get("LAUNCH_PLAN_ENV") or "{}")
     _scrub_env()
+    os.environ.update(extra_env)
     os.environ.update(
         {
             "UNSLOTH_HOME": home,
@@ -1130,6 +1148,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["load_mode"] = prof["load_mode"]
     if prof.get("disable_vision"):
         req_kw["disable_vision"] = True
+    if "spec" in prof:
+        req_kw["speculative_type"] = prof["spec"]
     request = LoadRequest(**req_kw)
     cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
     csig = inspect.signature(ModelConfig.from_identifier).parameters

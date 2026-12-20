@@ -9271,7 +9271,22 @@ _CTX_HALVE_MAX = 8
 
 
 _FIT_REFUSED_AT_CTX_MARKER = "the model does not fit at this context size"
+_FIT_REFUSED_LOAD_MARKER = "common_fit_refuses_load: not loading the model:"
 _FIT_REFUSAL_HALVES_CTX_ENV = "UNSLOTH_FIT_REFUSAL_HALVES_CTX"
+_MOE_PIN_AVAIL_EXPERTS_ENV = "UNSLOTH_MOE_PIN_AVAIL_EXPERTS"
+
+
+def _moe_pin_avail_experts_on(env: Optional[Mapping[str, str]] = None) -> bool:
+    return _moe_switch(_MOE_PIN_AVAIL_EXPERTS_ENV, env = env) != "off"
+
+
+def _fit_refused_system_memory(output: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    if not _moe_pin_avail_experts_on(env):
+        return False
+    text = output or ""
+    return "system memory:" in text and (
+        _FIT_REFUSED_AT_CTX_MARKER in text or _FIT_REFUSED_LOAD_MARKER in text
+    )
 
 
 def _fit_refused_at_ctx(output: str, env: Optional[Mapping[str, str]] = None) -> bool:
@@ -26167,11 +26182,26 @@ class LlamaCppBackend:
         weights are pinned with cudaMallocHost, so they cannot be paged out when that growth
         arrives. Two checks: the growth still fits the available RAM, and the pinned weights
         plus growth stay under a safe share of total RAM. Either failing keeps mmap."""
+        avail_extra = max(0, int(fit_kwargs.get("_avail_host_expert_extra", 0) or 0))
+        base_kwargs = (
+            {k: v for k, v in fit_kwargs.items() if k != "_avail_host_expert_extra"}
+            if "_avail_host_expert_extra" in fit_kwargs
+            else fit_kwargs
+        )
+        avail_kwargs = (
+            {
+                **base_kwargs,
+                "model_size": max(1, int(base_kwargs.get("model_size") or 0) - avail_extra),
+                "host_only_bytes": base_kwargs.get("host_only_bytes", 0) + avail_extra,
+            }
+            if avail_extra and base_kwargs.get("model_size")
+            else base_kwargs
+        )
         if (
             self._fit_derived_load_mode(
                 **{
-                    **fit_kwargs,
-                    "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
+                    **avail_kwargs,
+                    "host_only_bytes": avail_kwargs.get("host_only_bytes", 0) + growth_bytes,
                     "announce": False,
                 }
             )
@@ -26185,17 +26215,17 @@ class LlamaCppBackend:
                 )
             return False
         # Only a GPU build pins its host copy; a CPU-only load is ordinary, pageable memory.
-        if not list(fit_kwargs.get("gpus") or ()):
+        if not list(base_kwargs.get("gpus") or ()):
             return True
         total = self._host_memory_capacity_mib()
         if not total:
             return True
         win_rule = LlamaCppBackend._win_moe_pin_ignores_share(self)
         rocm_rule = not win_rule and LlamaCppBackend._rocm_moe_pin_ignores_share(
-            self, fit_kwargs.get("gpus") or ()
+            self, base_kwargs.get("gpus") or ()
         )
         if total > _WIN_MOE_PIN_MIN_TOTAL_MIB and (win_rule or rocm_rule):
-            avail = fit_kwargs.get("avail_mib")
+            avail = base_kwargs.get("avail_mib")
             if avail is None:
                 avail = self._available_system_memory_mib()
             keep_free = max(_WIN_MOE_PIN_FREE_MIB, int(total * _WIN_MOE_PIN_FREE_FRAC))
@@ -26205,23 +26235,23 @@ class LlamaCppBackend:
                 avail is not None
                 and self._fit_derived_load_mode(
                     **{
-                        **fit_kwargs,
-                        "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
+                        **avail_kwargs,
+                        "host_only_bytes": avail_kwargs.get("host_only_bytes", 0) + growth_bytes,
                         "avail_mib": int(avail) - keep_free + _HOST_RAM_HEADROOM_MIB,
                         "announce": False,
                     }
                 )
                 == self._FIT_LOAD_MODE
             ):
-                if rocm_rule and not self._pin_within_share(fit_kwargs, growth_bytes, total):
+                if rocm_rule and not self._pin_within_share(base_kwargs, growth_bytes, total):
                     self._rocm_pin_past_share = True
                 return True
         frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
         if (
             self._fit_derived_load_mode(
                 **{
-                    **fit_kwargs,
-                    "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
+                    **base_kwargs,
+                    "host_only_bytes": base_kwargs.get("host_only_bytes", 0) + growth_bytes,
                     # The fit grants avail minus the headroom; grant exactly the safe share.
                     "avail_mib": int(total * frac) + _HOST_RAM_HEADROOM_MIB,
                     "announce": False,
@@ -45026,6 +45056,44 @@ class LlamaCppBackend:
                             )
                             # --lazy-mode off goes only where the cache is really added below.
                             _moe_cache_lazy_table = _moe_cache_ram_ok
+                        _moe_avail_expert_extra = (
+                            max(0, _moe_expert_bytes - _moe_host_expert_bytes)
+                            if _moe_pin_avail_experts_on(_fit_env)
+                            else 0
+                        )
+                        if (
+                            _moe_cache_ram_ok
+                            and _moe_avail_expert_extra > 0
+                            and _fit_load_mode == self._FIT_LOAD_MODE
+                            and not _rocm_pin_for_cache_only
+                            and not self._pinned_load_mode_keeps(
+                                {
+                                    **_fit_load_mode_kwargs,
+                                    "model_size": max(
+                                        1,
+                                        _fit_load_mode_kwargs["model_size"]
+                                        - _moe_host_expert_bytes,
+                                    ),
+                                    "host_only_bytes": max(
+                                        0,
+                                        _fit_load_mode_kwargs["host_only_bytes"]
+                                        - (_moe_table_bytes if _moe_cache_lazy_table else 0),
+                                    )
+                                    + _moe_host_expert_bytes,
+                                    "_avail_host_expert_extra": _moe_avail_expert_extra,
+                                },
+                                self._llama_server_growth_bytes(
+                                    _moe_prompt_cache_bytes,
+                                    _fit_load_mode_kwargs["kv_cache_bytes"]
+                                    + _fit_load_mode_kwargs["mtp_bytes"]
+                                    + _ckpt_host_bytes,
+                                ),
+                                announce = False,
+                            )
+                        ):
+                            # Plain fit priced only the spill; the expert cache pins every routed expert.
+                            _fit_load_mode = None
+                            _pin_refused = True
                         _cache_mmap_left = _moe_cache_dropped_by_mmap(
                             _fit_load_mode, load_mode, _fit_extras, _fit_env
                         )
@@ -45073,6 +45141,7 @@ class LlamaCppBackend:
                                     )
                                     # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
                                     + _moe_host_expert_bytes,
+                                    "_avail_host_expert_extra": _moe_avail_expert_extra,
                                 },
                                 _cache_growth_floor,
                                 announce = False,
@@ -45494,6 +45563,11 @@ class LlamaCppBackend:
                             )
                         )
                         _table = _moe_table_bytes if _moe_cache_lazy_table else 0
+                        _avail_exp_extra = (
+                            max(0, _moe_expert_bytes - _host_exp)
+                            if _moe_pin_avail_experts_on(_fit_env)
+                            else 0
+                        )
                         _pinned = {
                             **_raised,
                             "model_size": max(1, _raised["model_size"] - _host_exp),
@@ -45521,7 +45595,10 @@ class LlamaCppBackend:
                                 == self._FIT_LOAD_MODE
                             )
                         elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
-                            _pin_kwargs = dict(_pinned)
+                            _pin_kwargs = {
+                                **_pinned,
+                                "_avail_host_expert_extra": _avail_exp_extra,
+                            }
                             _ok = self._pinned_load_mode_keeps(
                                 _pin_kwargs, _cache_growth_floor, announce = False
                             )
@@ -45531,7 +45608,11 @@ class LlamaCppBackend:
                                 and self._fit_derived_load_mode(
                                     **{
                                         **_pinned,
+                                        "model_size": max(
+                                            1, _pinned["model_size"] - _avail_exp_extra
+                                        ),
                                         "host_only_bytes": _pinned["host_only_bytes"]
+                                        + _avail_exp_extra
                                         + _moe_prompt_cache_bytes,
                                         "announce": False,
                                     }
@@ -49094,8 +49175,8 @@ class LlamaCppBackend:
                 _kv_resident_pair: list = []
 
                 def _spawn_and_wait(run_cmd, *, label = ""):
-                    """Up to four launches (first, ROCm env correction, no-MoE-cache retry, --fit
-                    recovery); separate flags keep a library mix from spending the fit slot, so a
+                    """Up to five launches (first, ROCm env correction, no-MoE-cache retry, --fit
+                    recovery, mmap after a system-memory refusal); separate flags keep a library mix from spending the fit slot, so a
                     VRAM crash after the correction can still fit-retry; a widened --fit recovery
                     that fails gets one more launch on the planned cards."""
                     # _mem_host_resident too: the --fit on retry re-arms the
@@ -49120,6 +49201,7 @@ class LlamaCppBackend:
                     run_cmd = self._rs_keep_tail_floor_argv(run_cmd, env)
                     _fit_retry_allowed = self._fit_off_retry_eligible(run_cmd, use_fit)
                     _did_fit_retry = False
+                    _did_fit_load_mode_retry = False
                     _did_moe_cache_retry = False
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
@@ -50257,6 +50339,45 @@ class LlamaCppBackend:
                                 _did_fit_retry = True
                                 self._vram_fit_context_length = None
                                 continue
+                        if (
+                            not _did_fit_load_mode_retry
+                            and _startup_crashed
+                            and not _capability_crash
+                            and not _hip_rocr_mismatch
+                            and self._fit_load_mode_flags
+                            and _without_subsequence(run_cmd, self._fit_load_mode_flags) != run_cmd
+                            and _fit_refused_system_memory(
+                                "\n".join(self._stdout_lines[-200:]), env
+                            )
+                        ):
+                            _run = _without_subsequence(
+                                list(run_cmd), self._retry_dropped_cache_ram_flags()
+                            )
+                            _run = _without_subsequence(_run, self._fit_load_mode_flags)
+                            if (
+                                "--moe-cache-mib" in _run
+                                and not _moe_cache_on_mmap
+                                and not self._moe_cache_pageable_admits(
+                                    binary,
+                                    rocm = self._llama_server_runs_on_rocm(binary),
+                                    is_vulkan_backend = is_vulkan_backend,
+                                    host_expert_bytes = 0,
+                                    growth_bytes = 0,
+                                    env = env,
+                                )
+                            ):
+                                _run = self._drop_moe_cache(_run, "system-memory fit refusal")
+                            logger.warning(
+                                "llama-server refused --load-mode none due to system memory "
+                                "(exit code %s); retrying once with memory-mapped weights. "
+                                "Crash log: %s",
+                                _crashed_proc.returncode,
+                                self._llama_log_path,
+                            )
+                            run_cmd = _run
+                            self._record_memory_state(_run, env)
+                            _did_fit_load_mode_retry = True
+                            continue
                         if (
                             not _did_fit_retry
                             and fully_gpu_offloaded
