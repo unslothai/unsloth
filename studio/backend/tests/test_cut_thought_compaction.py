@@ -628,6 +628,7 @@ def test_cut_after_search_resumes_in_place(monkeypatch, persisted, cuts):
     assert len(calls) == 1
     assert "thinking_budget_tokens" not in sent[1]
     assert "due tomorrow" in str(sent[-1]["messages"])
+    assert str(sent[-1]["messages"]).count("Checking the deadline") == 1
     assert "Plan the migration" in str(sent[-1]["messages"])
     assert cut_thought.take(THREAD) is None
 

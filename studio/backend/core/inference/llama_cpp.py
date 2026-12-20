@@ -62254,9 +62254,15 @@ class LlamaCppBackend:
                             )
                         ):
                             _length_continuations += 1
-                            _last_progress = _unfinished_thought_progress(reasoning_accum)
-                            # Check fit and cap: the recovery request must not be rejected.
                             _cand_l = list(conversation)
+                            if (
+                                _last_progress
+                                and len(_cand_l) >= 2
+                                and _cand_l[-2].get("content") == _last_progress
+                                and _cand_l[-1].get("content") == _continue_after_length_message()
+                            ):
+                                del _cand_l[-2:]
+                            _last_progress = _unfinished_thought_progress(reasoning_accum)
                             append_assistant_turn(
                                 _cand_l,
                                 {

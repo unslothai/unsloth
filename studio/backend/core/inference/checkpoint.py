@@ -790,11 +790,12 @@ def fit_checkpoint_context(
                 if (
                     isinstance(text, str)
                     and text
-                    and len(text) <= 16 * line
+                    and len(text) <= 16 * prompt_target
                     and text not in _text_of(messages[note])
                     and all(m is not messages[task] for m in kept)
                 ):
                     spans = [(task,)]
+                    line = prompt_target
         settled = (projected, block, tokens, 0)
         chosen: list[tuple[int, ...]] = []
         # Each turn on its own: an oversized previous reply must not cost the screenshot its place.
