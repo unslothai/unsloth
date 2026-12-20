@@ -63067,7 +63067,7 @@ class LlamaCppBackend:
                     ),
                 )
                 conversation, truncation = _fit_with_instruction_pins(conversation, **final_fit)
-                # The final pass keeps schemas only for prefix reuse. A full window cannot decode.
+                # The final pass keeps schemas only for prefix reuse.
                 if (
                     _final_tools
                     and truncation
