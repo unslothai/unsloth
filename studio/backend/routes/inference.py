@@ -8343,9 +8343,11 @@ def _monitor_usage(
                 )
     # isinstance, not truthiness: a non-dict usage would raise into the stream.
     if isinstance(usage, dict) and usage:
+        details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
         api_monitor.set_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
+            included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
