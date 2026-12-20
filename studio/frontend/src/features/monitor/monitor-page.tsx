@@ -524,7 +524,7 @@ function CpuCard({
           .join(" · ") || undefined
       }
       value={usage == null ? "–" : String(Math.round(usage))}
-      unit="%"
+      unit="% load"
       caption={<span title={caption}>{caption || " "}</span>}
       chart={
         <CardChart
@@ -1446,6 +1446,7 @@ export function MonitorPage(): ReactElement {
   );
   const {
     samples: allSamples,
+    cpuWh,
     system,
     counters,
     api,
@@ -1585,6 +1586,9 @@ export function MonitorPage(): ReactElement {
     widgets.push(
       ...sensorWidgets({
         energy: energyTotals,
+        cpuWh,
+        ppt: system?.cpu?.ppt_w ?? null,
+        tdp: system?.cpu?.tdp_w ?? null,
         devices,
         unified,
         counters,

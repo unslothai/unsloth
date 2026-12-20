@@ -11,6 +11,7 @@ import type {
 import {
   type MonitorSample,
   accumulateEnergy,
+  cpuEnergyWh,
   appendSample,
   chartGapMs,
   contextFill,
@@ -63,6 +64,19 @@ function response(
     ...overrides,
   };
 }
+
+test("CPU power integrates independently of GPU readings and skips gaps", () => {
+  const a = { ...sample(0, 300), cpuPowerW: 50 };
+  const b = { ...sample(3600, 300), cpuPowerW: 150 };
+  assert.equal(cpuEnergyWh(null, a, b), 0.1);
+  assert.equal(cpuEnergyWh(null, undefined, b), null);
+  assert.equal(cpuEnergyWh(1, a, { ...b, t: 16000 }), 1);
+  assert.equal(cpuEnergyWh(1, b, a), 1);
+  for (const value of [null, undefined, NaN, -1]) {
+    assert.equal(cpuEnergyWh(1, a, { ...b, cpuPowerW: value }), 1);
+  }
+  assert.equal(cpuEnergyWh(null, sample(0, 300), sample(3600, 300)), null);
+});
 
 function sample(t: number, powerW: number | null = null): MonitorSample {
   return {

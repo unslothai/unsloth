@@ -17,6 +17,7 @@ import {
   type LiveCounters,
   type MonitorSample,
   accumulateEnergy,
+  cpuEnergyWh,
   appendSample,
   throughputAt,
 } from "./live-history";
@@ -30,6 +31,7 @@ interface LiveMonitorState {
   counters: LiveCounters | null;
   api: ApiMonitorResponse | null;
   failures: number;
+  cpuWh: number | null;
   energyWh: Record<string, number>;
 }
 
@@ -40,6 +42,7 @@ export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
   counters: null,
   api: null,
   failures: 0,
+  cpuWh: null,
   energyWh: {},
 }));
 
@@ -124,6 +127,7 @@ async function poll(intervalMs: number): Promise<void> {
     const sample: MonitorSample = {
       t: Date.now(),
       cpu: system ? finite(system.cpu?.usage_percent) : null,
+      cpuPowerW: finite(system?.cpu?.power_draw_w),
       cpuTempC: finite(counters?.cpu.temperature_c),
       ramUsedGb:
         memory && memory.total_gb > 0
@@ -143,6 +147,7 @@ async function poll(intervalMs: number): Promise<void> {
         sample,
         retainWindowMs(useMonitorWindowStore.getState().customMinutes),
       ),
+      cpuWh: cpuEnergyWh(state.cpuWh, state.samples.at(-1), sample),
       energyWh: accumulateEnergy(state.energyWh, state.samples.at(-1), sample),
       system: system ?? state.system,
       counters: counters ?? state.counters,

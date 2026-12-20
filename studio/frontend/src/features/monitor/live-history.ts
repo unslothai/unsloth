@@ -62,6 +62,7 @@ export interface MonitorSample {
   t: number;
   cpu: number | null;
   cpuTempC: number | null;
+  cpuPowerW?: number | null;
   ramUsedGb: number | null;
   gpus: GpuSample[];
   decode: number | null;
@@ -360,6 +361,22 @@ export function contextFill(
     };
   }
   return null;
+}
+
+/** Integrate independent CPU samples without bridging missed polls. */
+export function cpuEnergyWh(
+  total: number | null,
+  before: MonitorSample | undefined,
+  after: MonitorSample,
+): number | null {
+  const previous = before?.cpuPowerW;
+  const current = after.cpuPowerW;
+  if (!before || previous == null || current == null ||
+      !Number.isFinite(previous) || !Number.isFinite(current) ||
+      previous < 0 || current < 0) return total;
+  const gap = after.t - before.t;
+  if (gap <= 0 || gap > 15_000) return total;
+  return (total ?? 0) + ((previous + current) / 2) * (gap / 3_600_000);
 }
 
 /** Per-GPU watt-hours; never integrates across a gap over `maxGapMs`. */
