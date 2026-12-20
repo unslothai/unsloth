@@ -301,8 +301,8 @@ def preempt_ram_mib(
 ) -> int:
     """``--preempt-ram`` from host RAM (#10301): need = (target + draft pool + 64 MiB) x slots, each slot may
     park the whole pool; bound = min(25% avail, avail - max(4 GiB, 15% total)) after the experts the load keeps
-    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``. ``min_one_slot``: never
-    below one parked pool, so a plan priced for resident windows keeps the cap (it needs a nonzero budget)."""
+    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``. ``min_one_slot``: up to one
+    parked pool of the RAM left, so a plan priced for resident windows keeps the cap (it needs a nonzero budget)."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0
@@ -317,7 +317,9 @@ def preempt_ram_mib(
     reserve = max(PREEMPT_RAM_RESERVE_FLOOR_MIB, int(total * PREEMPT_RAM_RESERVE_SHARE))
     bound = min(int(avail * PREEMPT_RAM_HOST_SHARE), avail - reserve)
     if min_one_slot and pool_mib:
-        bound = max(bound, pool_mib + PREEMPT_RAM_SLOT_MARGIN_MIB)
+        # Never past the RAM the load leaves. Below one pool the server keeps the cap and queues requests
+        # instead of parking them (swap parks only), so even no RAM left gets a 1 MiB budget, not a window per slot.
+        bound = max(bound, min(pool_mib + PREEMPT_RAM_SLOT_MARGIN_MIB, max(1, avail)))
     if bound <= 0:
         return 0
     return int(min(need, bound)) if pool_mib else int(bound)
@@ -431,13 +433,11 @@ class ParkGrace:
                 self._note(parsed[0], now)
             elif line.strip():
                 only_notices = False
-        if (
-            self._buffer
-            and parse_notice(self._buffer) is None
-            and not _could_be_notice(self._buffer)
-        ):
+        fragment = bool(self._buffer) and _could_be_notice(self._buffer)
+        if self._buffer and parse_notice(self._buffer) is None and not fragment:
             only_notices = False
-        return saw_notice and only_notices
+        # A notice split across chunks is not output either, or split keepalives would reset the stall clock.
+        return (saw_notice or fragment) and only_notices
 
     def observe_line(self, line: Union[str, bytes, None]) -> bool:
         """Like ``observe`` for one SSE line without its terminator (``aiter_sse_lines``)."""

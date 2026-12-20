@@ -323,6 +323,12 @@ def test_a_low_ram_host_keeps_the_priced_resident_cap(plans, model):
 
 def test_one_slot_floor_only_where_asked():
     kw = dict(target_pool_bytes = 1 << 30, draft_pool_bytes = 0, slots = 4)
-    tight = dict(available_mib = 6 * 1024, total_mib = 8 * 1024, expert_host_bytes = 8 << 30)
+    tight = dict(available_mib = 8192, total_mib = 16384, expert_host_bytes = 4096 << 20)
     assert preempt.preempt_ram_mib(**kw, **tight) == 0
     assert preempt.preempt_ram_mib(**kw, **tight, min_one_slot = True) == 1024 + 64
+    # Codex's case: 8192 MiB available, 7168 MiB kept by the load: the floor stays within the 1024 left.
+    left = dict(available_mib = 8192, total_mib = 16384, expert_host_bytes = 7168 << 20)
+    assert preempt.preempt_ram_mib(**kw, **left, min_one_slot = True) == 1024
+    gone = dict(available_mib = 8192, total_mib = 16384, expert_host_bytes = 8192 << 20)
+    assert preempt.preempt_ram_mib(**kw, **gone, min_one_slot = True) == 1
+    assert preempt.preempt_ram_mib(**kw, **gone) == 0

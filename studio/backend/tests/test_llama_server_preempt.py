@@ -515,7 +515,7 @@ class TestNotices:
     def test_observe_handles_split_chunks(self):
         clock = [0.0]
         park = preempt.ParkGrace(enabled = True, clock = lambda: clock[0])
-        assert park.observe(": pree") is False
+        assert park.observe(": pree") is True and not park.parked
         assert park.observe("mpted\n\n") is True and park.parked and park.parks == 1
         assert park.observe('data: {"x": 1}\n\n: preempt-keepalive\n\n') is False
         assert park.observe(": resumed\n\n: recomputed\n\n") is True
@@ -690,6 +690,33 @@ class TestParkGraceReaders:
         with pytest.raises(httpx.ReadTimeout, match = "mid-response"):
             drain(fake_clock, stuck, deadline = 1000.0)
         assert 1922.0 <= fake_clock[0] <= 2000.0
+
+
+def _split_keepalives(end):
+    chunks = [(1.0, _data("a")), (2.0, ": preempted\n\n")]
+    for t in range(100, end, 100):
+        chunks += [(float(t), ": preempt-"), (t + 0.5, "keepalive\n\n")]
+    return chunks
+
+
+def test_split_keepalives_never_reset_the_stall_clock_sync(fake_clock):
+    with pytest.raises(httpx.ReadTimeout, match = "mid-response"):
+        _drain_sync(fake_clock, _split_keepalives(2600), deadline = 1000.0)
+    assert fake_clock[0] <= 2000.0
+
+
+def test_split_keepalives_never_reset_the_stall_clock_async_bytes(fake_clock):
+    chunks = [(at, text.encode()) for at, text in _split_keepalives(2600)]
+    with pytest.raises(httpx.ReadTimeout, match = "mid-response"):
+        _drain_async(fake_clock, chunks, deadline = 1000.0)
+    assert fake_clock[0] <= 2000.0
+
+
+def test_a_notice_fragment_is_not_output():
+    park = preempt.ParkGrace(enabled = True)
+    assert park.observe(": preempt-") is True
+    assert park.observe("keepalive\n\n") is True and park.parked
+    assert park.observe('data: {"x": 1}\n\n: pre') is False
 
 
 # ---------------------------------------------------------- --preempt-ram sizing
