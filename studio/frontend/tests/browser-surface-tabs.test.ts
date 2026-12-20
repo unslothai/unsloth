@@ -133,3 +133,10 @@ test("the panel button's menu offers tabs and views, and right-clicking + offers
   assert.match(panel, /<NewTabContextMenu>\s*<IconButton label=\{t\("browser\.newTab"\)\} onClick=\{newTab\}/);
   assert.match(panel, /<SurfaceContextItem id="side" \/>\s*<ContextMenuItem onSelect=\{\(\) => useBrowserStore\.getState\(\)\.newTab\(\)\}>/);
 });
+
+test("only the active blank tab's search takes a focus request", () => {
+  assert.match(
+    readSrc("features/browser/browser-panel.tsx"),
+    /if \(hero && tab && useBrowserStore\.getState\(\)\.activeTabId !== tab\.id\) return;\s*handledFocusSequence = focusSequence;/,
+  );
+});

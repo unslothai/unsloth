@@ -876,6 +876,8 @@ function AddressBar({
     if (focusSequence === handledFocusSequence) return;
     const input = inputRef.current;
     if (!input || (!hero && tab && currentEntry(tab).kind === "newtab")) return;
+    // Blank tabs stay mounted behind the active one; only the shown bar may take the request.
+    if (hero && tab && useBrowserStore.getState().activeTabId !== tab.id) return;
     handledFocusSequence = focusSequence;
     input.focus();
     input.select();
