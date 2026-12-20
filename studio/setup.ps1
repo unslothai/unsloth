@@ -7359,6 +7359,8 @@ function Find-InstalledUv {
     if ($userHome) { $candidates += [System.IO.Path]::Combine($userHome, ".local", "bin") }
     # winget's alias dir reaches PATH only via the registry.
     if ($env:LOCALAPPDATA) { $candidates += [System.IO.Path]::Combine($env:LOCALAPPDATA, "Microsoft", "WinGet", "Links") }
+    # Last, as setup.sh: a uv found above at or over the cap is marked only inside the loop (#24546).
+    if ($StudioHome) { $candidates += [System.IO.Path]::Combine($StudioHome, "uv") }
     $script:InstalledUvLooked = @()
     # Assigned even when no uv.exe exists (StrictMode).
     $script:InstalledUvProbeMiss = $null

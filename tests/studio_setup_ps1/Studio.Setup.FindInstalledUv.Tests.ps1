@@ -204,6 +204,16 @@ Describe "Find-InstalledUv" {
         Find-InstalledUv | Should -Be (Join-Path $StudioHome 'uv')
     }
 
+    It "reuses Studio's own pinned uv behind a too-new one found off PATH" -Skip:$IsWindows {
+        $StudioHome = Join-Path $script:Sandbox 'studio home'
+        $mine = Join-Path $script:Sandbox 'my uv'
+        $env:UV_INSTALL_DIR = $mine
+        New-FakeUv -Dir $mine -Kind new | Out-Null
+        New-FakeUv -Dir (Join-Path $StudioHome 'uv') | Out-Null
+        Find-InstalledUv | Should -Be (Join-Path $StudioHome 'uv')
+        $script:SetupUvTooNew | Should -Be ([System.IO.Path]::Combine($mine, 'uv.exe'))
+    }
+
     It "keeps the cap version parse strict" {
         Test-SetupUvAtCap -VersionLine 'uv 0.14.0 (abc 2026-12-17)' | Should -BeTrue
         Test-SetupUvAtCap -VersionLine 'uv 0.14.0-rc.1' | Should -BeTrue
