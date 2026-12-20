@@ -8726,10 +8726,7 @@ def _mmproj_q8_sibling(projector: Optional[str]) -> Optional[str]:
     return None
 
 
-# A projector that does not fit on the GPU beside the model at the planned context first tries a
-# smaller quant of itself from the same folder / repo (Q4_K_M, then Q8_0) on the GPU; the CPU
-# projector stays the fallback. A user --mmproj is never replaced. UNSLOTH_MMPROJ_SMALL_SIBLING=0
-# keeps the stock plan (CPU projector; Q8_0 only for the drafter floor).
+# =0 keeps the stock plan: CPU projector, Q8_0 only for the drafter floor.
 _MMPROJ_SMALL_SIBLING_ENV = "UNSLOTH_MMPROJ_SMALL_SIBLING"
 _MMPROJ_SMALL_SIBLING_TAGS = ("q4_k_m", "q8_0")
 _MMPROJ_SIBLING_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0|q4_k_m)$", re.IGNORECASE)
@@ -37822,8 +37819,7 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
-                        # Smaller projector quant (Q4_K_M, then Q8_0) for a projector that may not
-                        # fit beside the model or keep the Auto drafter; never for a user --mmproj.
+                        # Never for a user --mmproj.
                         _mm_drafter_floor_fetch = bool(
                             _spec_canon == "auto"
                             and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
@@ -40421,7 +40417,6 @@ class LlamaCppBackend:
                                 - int(mmproj_size * (self._MMPROJ_VRAM_SAFETY - 1.0)),
                                 _mm_discrete,
                             )
-                        # A smaller quant of the same projector on the GPU before the CPU one.
                         _mm_small_orig: Optional[tuple] = None
                         if (
                             _mm_needs_fit
@@ -40615,7 +40610,6 @@ class LlamaCppBackend:
                                     and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
                                 ):
                                     if _mmproj_small_sibling_enabled():
-                                        # Smallest first: Q4_K_M, then Q8_0.
                                         _mm_q8_ladder = _mmproj_small_siblings(
                                             launch_mmproj_path,
                                             (_mmproj_small_fetched, _mmproj_q8_fetched),
