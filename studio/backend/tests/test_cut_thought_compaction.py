@@ -171,13 +171,13 @@ def test_only_a_thought_the_window_cut_is_held(monkeypatch, persisted, stream, k
 
 
 def _with_tools(backend, **kwargs) -> list:
+    kwargs.setdefault("max_tool_iterations", 3)
     return list(
         backend.generate_chat_completion_with_tools(
             messages = [{"role": "user", "content": "Plan the migration"}],
             tools = [_WEB_SEARCH_TOOL],
             enable_thinking = True,
             thread_id = THREAD,
-            max_tool_iterations = 3,
             **kwargs,
         )
     )
@@ -590,8 +590,8 @@ def test_saved_checkpoint_leaves_reasoning_to_the_model(monkeypatch, persisted, 
         assert payloads[0].get("thinking_budget_tokens") == expected
 
 
-@pytest.mark.parametrize("cuts", [1, 2])
-def test_cut_after_search_resumes_in_place(monkeypatch, persisted, cuts):
+@pytest.mark.parametrize("iterations,cuts", [(3, 1), (3, 2), (1, 2)])
+def test_cut_after_search_resumes_in_place(monkeypatch, persisted, iterations, cuts):
     import test_llama_cpp_tool_loop as loop
     from core.inference import llama_cpp
 
@@ -623,17 +623,23 @@ def test_cut_after_search_resumes_in_place(monkeypatch, persisted, cuts):
         backend,
         context_overflow = "truncate_oldest",
         context_policy = "checkpoint",
+        max_tool_iterations = iterations,
     )
-    assert [e["text"] for e in events if e["type"] == "content"][-1] == "Done"
+    reply = [e["text"] for e in events if e["type"] == "content"][-1]
+    assert reply.rpartition("</think>")[2] == "Done"
     assert len(calls) == 1
-    assert "thinking_budget_tokens" not in sent[1]
+    if iterations == 3:
+        assert "thinking_budget_tokens" not in sent[1]
     assert "due tomorrow" in str(sent[-1]["messages"])
     assert str(sent[-1]["messages"]).count("Checking the deadline") == 1
     assert "Plan the migration" in str(sent[-1]["messages"])
     assert cut_thought.take(THREAD) is None
 
 
-def test_reset_restores_long_request_without_the_cut_reasoning(monkeypatch, persisted, archived):
+@pytest.mark.parametrize("multipart", [False, True])
+def test_reset_restores_long_request_without_the_cut_reasoning(
+    monkeypatch, persisted, archived, multipart
+):
     from core.inference import llama_cpp
     from routes import inference
 
@@ -643,6 +649,8 @@ def test_reset_restores_long_request_without_the_cut_reasoning(monkeypatch, pers
     _marked(_LONG_THOUGHT)
     _, _, resuming = inference._recover_cut_thought(payload)
     _, messages, _ = inference._extract_content_parts(payload.messages)
+    if multipart:
+        messages[0]["content"] = [{"type": "text", "text": task}]
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
     monkeypatch.setattr(
@@ -667,7 +675,7 @@ def test_reset_restores_long_request_without_the_cut_reasoning(monkeypatch, pers
     assert any(event.get("checkpoint_started") for event in events)
     fitted = sent[0]["messages"]
     assert [m["role"] for m in fitted] == ["user", "assistant", "user"]
-    assert fitted[0]["content"] == task and "reasoning_content" not in fitted[1]
+    assert fitted[0]["content"] == messages[0]["content"] and "reasoning_content" not in fitted[1]
 
 
 @pytest.mark.parametrize("run", [_plain, _with_tools])

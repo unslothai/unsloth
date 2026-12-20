@@ -60630,6 +60630,15 @@ class LlamaCppBackend:
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )
 
+        def _recovery_turn(rows):
+            for i in range(len(rows) - 1, -1, -1):
+                if (
+                    rows[i].get("role") == "user"
+                    and rows[i].get("content") != _continue_after_length_message()
+                ):
+                    return rows[i:]
+            return rows
+
         def _evict_until_it_fits(
             candidate,
             tools,
@@ -62197,10 +62206,10 @@ class LlamaCppBackend:
                                 _fits_c = _cap_left_c != 0 and _loop_continuation_fits(
                                     _cand_c, safe_tools, _reasoning_kw, True
                                 )
+                                pins = _recovery_turn(_cand_c) if _last_progress else ()
                                 if _cap_left_c != 0 and not _fits_c:
-                                    # Like the thought continuation: abandoning ends the turn, so preflight never drops older exchanges.
                                     _evicted_c = _evict_until_it_fits(
-                                        _cand_c, safe_tools, _reasoning_kw, True
+                                        _cand_c, safe_tools, _reasoning_kw, True, set(map(id, pins))
                                     )
                                     if _evicted_c is not None and _loop_continuation_fits(
                                         _evicted_c, safe_tools, _reasoning_kw, True
@@ -62217,6 +62226,7 @@ class LlamaCppBackend:
                                     _length_continuations -= 1
                                 else:
                                     conversation[:] = _cand_c
+                                    _retry_pins = pins
                                     continue_final_message = True
                                     if _cap_left_c is not None:
                                         _continuation_max_tokens = _cap_left_c
@@ -62287,22 +62297,11 @@ class LlamaCppBackend:
                                 payload.get("max_tokens") or 0
                             )
                             _cap_left_l = _loop_budget_left(_spent_l)
-                            pins = ()
-                            if tool_controller.history or _auto or _mcp_auto:
-                                task = next(
-                                    (
-                                        m
-                                        for m in reversed(conversation)
-                                        if m.get("role") == "user"
-                                        and m.get("content") != _continue_after_length_message()
-                                    ),
-                                    None,
-                                )
-                                result = next(
-                                    (m for m in reversed(conversation) if m.get("role") == "tool"),
-                                    None,
-                                )
-                                pins = (task, result, _cand_l[-2])
+                            pins = (
+                                _recovery_turn(_cand_l)
+                                if tool_controller.history or _auto or _mcp_auto
+                                else ()
+                            )
                             _fits_l = _cap_left_l != 0 and _loop_continuation_fits(
                                 _cand_l, safe_tools, _reasoning_kw
                             )
@@ -64398,14 +64397,7 @@ class LlamaCppBackend:
                     if not _continuation_would_be_served(
                         stream_payload["messages"], _refit_continue
                     ):
-                        # Protect the current user turn and its recovery tail.
-                        _refit_protect = {id(_message) for _message in _refit_tail}
-                        for _message in reversed(
-                            _refit_messages[: len(_refit_messages) - len(_refit_tail)]
-                        ):
-                            _refit_protect.add(id(_message))
-                            if _message.get("role") == "user":
-                                break
+                        _refit_protect = set(map(id, _recovery_turn(stream_payload["messages"])))
                         _refit_evicted = _evict_until_it_fits(
                             stream_payload["messages"],
                             _final_tools,
@@ -64766,12 +64758,14 @@ class LlamaCppBackend:
                             _candidate_messages, True
                         )
                         if _next_cap != 0 and not _served:
-                            # As the in-loop path: last decision of the turn, so one eviction short still gets that eviction.
                             _evicted_f = _evict_until_it_fits(
                                 _candidate_messages,
                                 _final_tools,
                                 stream_payload.get("chat_template_kwargs"),
                                 True,
+                                set(map(id, _recovery_turn(_candidate_messages)))
+                                if _last_progress
+                                else None,
                             )
                             if _evicted_f is not None and _continuation_would_be_served(
                                 _evicted_f, True
@@ -64831,9 +64825,17 @@ class LlamaCppBackend:
                             )
 
                             _final_length_continuations += 1
-                            _last_progress = progress
-                            # Build the candidate first; commit only if it will run, else payload and usage are double-counted.
                             _candidate_r = list(stream_payload["messages"])
+                            replacing = bool(
+                                _last_progress
+                                and len(_candidate_r) >= 2
+                                and _candidate_r[-2].get("content") == _last_progress
+                                and _candidate_r[-1].get("content")
+                                == _continue_after_length_message()
+                            )
+                            if replacing:
+                                del _candidate_r[-2:]
+                            _last_progress = progress
                             _merged_r = (
                                 bool(stream_payload.get("continue_final_message"))
                                 and trailing_assistant_text(_candidate_r) is not None
@@ -64856,13 +64858,8 @@ class LlamaCppBackend:
                                 _candidate_r, None, self.markup_profile
                             )
                             _next_cap_r = _remaining_output_budget()
-                            # Protect the current user turn and recovery tail.
                             _recovery_tail = _candidate_r[-2:]
-                            _recovery_protect = {id(_message) for _message in _recovery_tail}
-                            for _message in reversed(_candidate_r[:-2]):
-                                _recovery_protect.add(id(_message))
-                                if _message.get("role") == "user":
-                                    break
+                            _recovery_protect = set(map(id, _recovery_turn(_candidate_r)))
                             _served_r = _next_cap_r != 0 and _continuation_would_be_served(
                                 _candidate_r, False, _reasoning_kw
                             )
@@ -64883,7 +64880,8 @@ class LlamaCppBackend:
                                 stream_payload["messages"] = tool_controller.messages_to_send(
                                     _candidate_r
                                 )
-                                # Preserve both recovery messages across a respawn.
+                                if replacing:
+                                    del _refit_tail[-2:]
                                 _record_refit_tail(_candidate_r, _recovery_tail, _merged_r)
                                 # User-ended recovery invalidates continuation flags.
                                 stream_payload.pop("continue_final_message", None)

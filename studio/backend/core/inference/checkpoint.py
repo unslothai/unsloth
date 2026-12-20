@@ -786,10 +786,10 @@ def fit_checkpoint_context(
             note = next(users, None)
             task = next(users, None)
             if task is not None:
-                text = messages[task].get("content")
+                text = _text_of(messages[task])
                 if (
-                    isinstance(text, str)
-                    and text
+                    text
+                    and not _has_non_text_part(messages[task])
                     and len(text) <= 16 * prompt_target
                     and text not in _text_of(messages[note])
                     and all(m is not messages[task] for m in kept)

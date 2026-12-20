@@ -209,6 +209,7 @@ def test_omitted_memory_lookup(db):
     tools = memory.offer("chat")
     args = {"scope": "personal", "lookup": "release codename"}
     assert "RAVEN" in memory.execute(args, "chat")
+    assert "RAVEN" in memory.execute({**args, "lookup": "personal.release_codename"}, "chat")
     assert "lookup" in tools[0]["function"]["parameters"]["properties"]
     assert "lookup" in inf._build_tool_action_nudge(tools = tools, model_name = "test")
     assert "RAVEN" in memory.execute({**args, "lookup": "raven"}, "chat")

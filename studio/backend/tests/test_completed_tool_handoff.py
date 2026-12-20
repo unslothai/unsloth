@@ -95,7 +95,8 @@ def _pair(name, cid, result):
     ]
 
 
-def test_long_command_does_not_crowd_exit_code_out_of_checkpoint():
+@pytest.mark.parametrize("prefix", ["", "It had already ended.\n"])
+def test_long_command_does_not_crowd_exit_code_out_of_checkpoint(prefix):
     from core.inference import tool_tasks
     from core.inference.completed_tools import with_tool_receipts
 
@@ -104,7 +105,7 @@ def test_long_command_does_not_crowd_exit_code_out_of_checkpoint():
     task.tee("collected test item\n" * 60 + "report complete\n")
     task.state, task.exit_code = "finished", 3
     task.done.set()
-    status = tool_tasks.status_text(task, 40)
+    status = prefix + tool_tasks.status_text(task, 40)
     user = {"role": "user", "content": "Which errors remain?"}
     history = [
         {"role": "user", "content": "Run the report tests."},

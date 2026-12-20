@@ -293,7 +293,9 @@ def execute(arguments, thread_id):
         if block["revision"] != previous_revision:
             return "Error: Memory changed. Read the latest memory before editing again."
         entries = block["entries"]
-        term = query.strip().casefold()
+        term = query.strip().casefold().removeprefix(scope + ".").strip()
+        if not term:
+            return "Error: Supply a memory key or keyword."
         key = term.replace(" ", "_")
         if key not in entries:
             matches = [
@@ -302,7 +304,8 @@ def execute(arguments, thread_id):
             if not matches:
                 return "No matching memory."
             if len(matches) > 1:
-                return "Matching memory keys: " + ", ".join(matches[:8])
+                extra = f" (+{len(matches) - 8} more, narrow the query)" if len(matches) > 8 else ""
+                return "Matching memory keys: " + ", ".join(matches[:8]) + extra
             key = matches[0]
         value = json.dumps(entries[key]["value"], ensure_ascii = False)
         return f"Saved fact: {scope}.{key} = {value}"
