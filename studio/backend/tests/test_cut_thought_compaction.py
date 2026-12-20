@@ -605,6 +605,19 @@ def test_the_route_reparses_and_archives_off_the_event_loop():
     )
 
 
+def test_recent_cuts_share_a_memory_bound(persisted, monkeypatch):
+    monkeypatch.setattr(cut_thought, "_pending", {})
+    monkeypatch.setattr(cut_thought, "_taken", {})
+    monkeypatch.setattr(cut_thought, "_CACHE_BYTES", 4096, raising = False)
+    cut_thought.mark("done", "x" * 1600)
+    cut_thought.take("done")
+    cut_thought.mark("previous", "x" * 1600)
+    assert cut_thought.mark("newest", "x" * 1600)
+    assert cut_thought.recent("done") is None
+    assert cut_thought.take("previous") and cut_thought.take("newest")
+    assert not cut_thought.mark("huge", "x" * 4097)
+
+
 def test_expired_cuts_do_not_pile_up(persisted, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(cut_thought.time, "monotonic", lambda: clock[0])

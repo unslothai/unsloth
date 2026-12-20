@@ -208,6 +208,25 @@ def test_only_complete_lines_survive_every_json_escape_cut(monkeypatch, tmp_path
     assert not (tmp_path / "demo.txt").exists()
 
 
+def test_oversized_draft_falls_back_without_saving(monkeypatch, tmp_path):
+    from core.inference import edit_draft
+
+    monkeypatch.setattr(tools, "_get_workdir", lambda *_: str(tmp_path))
+    raw = _cut("a" * (1 << 20) + "\ncut")
+    assert edit_draft.EditDraft.capture(dict(name = "edit_file", arguments = raw), None, False) is None
+    assert not (tmp_path / "demo.txt").exists()
+
+
+def test_private_work_does_not_echo_studio_keys(monkeypatch, tmp_path):
+    from core.inference.edit_draft import EditDraft, pending_call_note
+
+    monkeypatch.setattr(tools, "_get_workdir", lambda *_: str(tmp_path))
+    key = "sk-unsloth-" + "b" * 32
+    draft = EditDraft.capture(dict(name = "edit_file", arguments = _cut(key + "\ncut")), None, False)
+    call = dict(id = "read", function = dict(name = "terminal", arguments = key))
+    assert key not in draft.note and key not in pending_call_note([call], {"terminal"})
+
+
 def test_draft_never_survives_into_another_request(monkeypatch, tmp_path):
     streams = [_stream("edit_file", _cut("first\npar"), "length"), _ANSWER]
     list(_run(monkeypatch, tmp_path, streams, []))

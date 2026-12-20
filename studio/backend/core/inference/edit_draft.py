@@ -9,8 +9,12 @@ import re
 import stat
 from dataclasses import dataclass, replace
 
+_MAX_DRAFT_BYTES = 1 << 20
+
 
 def pending_call_note(calls, enabled):
+    from .tool_loop_controller import redact_studio_credentials
+
     if len(calls) > 4:
         return None
     rows = []
@@ -19,11 +23,9 @@ def pending_call_note(calls, enabled):
         name = fn["name"]
         if name not in enabled or name == "edit_file":
             return None
-        rows.append([call.get("id"), name, fn.get("arguments", "")[:192]])
-    return (
-        "Interrupted calls. None ran. Argument prefixes only:\n"
-        + json.dumps(rows, ensure_ascii = False)[:768]
-    )
+        rows.append([str(call.get("id") or "")[:128], name, fn.get("arguments", "")[:192]])
+    text = redact_studio_credentials(json.dumps(rows, ensure_ascii = False))
+    return "Interrupted calls. None ran. Argument prefixes only:\n" + text[:768]
 
 
 SUBMIT_LINES = {
@@ -112,8 +114,9 @@ class EditDraft:
 
     @property
     def note(self):
+        from .tool_loop_controller import redact_studio_credentials
         tail = self.prefix[-240:].split("\n")[-3:-1]
-        return (
+        return redact_studio_credentials(
             f"Continue work. No file was written. Edit {len(self.edits)} of the pending "
             f"edit_file draft for {json.dumps(self.path)} resumes at replacement line "
             f"{self.prefix.count(chr(10)) + 1}. Use submit_lines with only the remaining "
@@ -140,15 +143,18 @@ class EditDraft:
         )
 
         raw = function.get("arguments")
-        if not isinstance(raw, str) or len(raw) > _EDIT_FILE_MAX_BYTES:
+        limit = min(_MAX_DRAFT_BYTES, _EDIT_FILE_MAX_BYTES)
+        if not isinstance(raw, str) or len(raw) > limit:
             return None
         try:
+            if len(raw.encode()) > limit:
+                return None
             if pending is not None:
                 if function.get("name") != "submit_lines" or not pending.current():
                     return None
                 added = _saved_lines(raw)
                 prefix = pending.prefix + added
-                if added and len(prefix.encode()) <= _EDIT_FILE_MAX_BYTES:
+                if added and len(prefix.encode()) <= limit:
                     return replace(pending, prefix = prefix)
                 return None
             if function.get("name") != "edit_file":
@@ -176,7 +182,7 @@ class EditDraft:
                     return None
                 if not isinstance(edit.get("replace_all", False), bool):
                     return None
-            if len(json.dumps(args, ensure_ascii = False).encode()) > _EDIT_FILE_MAX_BYTES:
+            if len(json.dumps(args, ensure_ascii = False).encode()) > limit:
                 return None
             target, error = _edit_file_resolve(path, session_id, bypass_permissions)
             if error or _references_studio_credential(target):
