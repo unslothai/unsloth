@@ -175,6 +175,24 @@ test("both composers render the notice and disable every execution toggle in rem
     adapter,
     /researchSettings && durablePayload\.deep_research_armed/,
   );
+  // Setup writes stay bound to the target generation that authorized them:
+  // every MCP callback rechecks it, so a profile switch during a read cannot
+  // spend a create/enable on the new destination.
+  assert.match(adapter, /const createImageTargetGeneration = getApiTargetGeneration\(\);/);
+  assert.match(adapter, /list: \(\) => guarded\(\(\) => listMcpServers\(\)\),/);
+  assert.match(adapter, /create: \(payload\) => guarded\(\(\) => createMcpServer\(payload\)\),/);
+  assert.match(adapter, /enable: \(id\) => guarded\(/);
+  // A stale image-edit reference must not block a remote text turn.
+  assert.match(
+    adapter,
+    /if \(remotePlainChat && selectedImageEditReference\) \{[\s\S]*?selectedImageEditReference = null;/,
+  );
+  // The character transform runs before the policy, never behind it.
+  assert.ok(
+    adapter.indexOf("nudge_tool_calls: false };") <
+      adapter.indexOf("The remote plain-chat policy runs last"),
+    "character nudge re-added behind the remote policy",
+  );
 
   const ragGate = readFileSync(
     new URL(

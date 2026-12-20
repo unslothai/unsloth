@@ -729,7 +729,11 @@ export interface OpenAIChatCompletionsRequest {
     | "none"
     | { type: "function"; function: { name: string } };
   mcp_enabled?: boolean;
+  /** Only these MCP servers' tools for this chat, when mcp_enabled is true. */
+  mcp_server_ids?: string[];
   mcp_image?: string;
+  /** Deep Research is armed; its durable settings envelope follows this guarded flag. */
+  deep_research_armed?: boolean;
   image_generator?: string;
   /** Create image is on: the Studio MCP generate_image gets the Create image hint. */
   create_image_server?: string;

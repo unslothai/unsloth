@@ -434,6 +434,12 @@ test("cloud presets keep their identity across a save and a sync", async () => {
     "unsloth",
   );
   assert.match(dialog, /providerType === "unsloth"[\s\S]*?registerMeshNode\([\s\S]*?updateProviderConfig\(registered\.provider_id/);
+  // Registration is a separate create path, so it must still apply every form setting
+  // upstream adds to the ordinary one — first-token wait included.
+  assert.match(
+    dialog,
+    /updateProviderConfig\(registered\.provider_id, \{[\s\S]*?firstTokenTimeoutMinutes,[\s\S]*?\}\)/,
+  );
   for (const type of ["azure", "bedrock", "vertex"]) {
     assert.equal(providers.isCustomProviderType(type), true);
     assert.equal(providers.isCloudPresetProviderType(type), true);

@@ -1573,6 +1573,7 @@ export function ChatProvidersSettings({
             // the form's remaining settings without replacing that credential.
             return updateProviderConfig(registered.provider_id, {
               maxOutputTokens,
+              firstTokenTimeoutMinutes,
               autoCompactPercent: autoCompactPercent ?? undefined,
               ...(Object.keys(autoCompactPercentByModel).length > 0
                 ? { autoCompactPercentByModel }

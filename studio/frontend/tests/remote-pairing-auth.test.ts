@@ -392,6 +392,10 @@ async function submitAuthFormPasswordChange(): Promise<{
       },
       "@/components/ui/button": { Button: "Button" },
       "@/components/mascot-img": { MascotImg: "MascotImg" },
+      "@/features/holiday": {
+        useHolidayGreetings: () => null,
+        pickHolidaySloth: () => null,
+      },
       "@/components/ui/input": { Input: "Input" },
       "@/i18n": { useT: () => (key: string) => key },
       "@/components/ui/label": { Label: "Label" },
@@ -634,6 +638,10 @@ async function submitAuthFormLogin(): Promise<{
       },
       "@/components/ui/button": { Button: "Button" },
       "@/components/mascot-img": { MascotImg: "MascotImg" },
+      "@/features/holiday": {
+        useHolidayGreetings: () => null,
+        pickHolidaySloth: () => null,
+      },
       "@/components/ui/input": { Input: "Input" },
       "@/i18n": { useT: () => (key: string) => key },
       "@/components/ui/label": { Label: "Label" },
@@ -881,6 +889,10 @@ async function renderAuthFormLogin(
       },
       "@/components/ui/button": { Button: "Button" },
       "@/components/mascot-img": { MascotImg: "MascotImg" },
+      "@/features/holiday": {
+        useHolidayGreetings: () => null,
+        pickHolidaySloth: () => null,
+      },
       "@/components/ui/input": { Input: "Input" },
       "@/i18n": {
         useT: () => (key: string, values?: Record<string, unknown>) =>

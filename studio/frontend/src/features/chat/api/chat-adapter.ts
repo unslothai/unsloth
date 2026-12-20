@@ -185,7 +185,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
-import { apiUrl, getApiTarget } from "@/lib/api-base";
+import { apiUrl, getApiTarget, getApiTargetGeneration } from "@/lib/api-base";
 import {
   type McpUiToolResult,
   extractMcpUiEnvelope,
@@ -5629,7 +5629,7 @@ export function createOpenAIStreamAdapter(
       const activeThreadIdAtRunStart =
         useChatRuntimeStore.getState().activeThreadId ?? null;
       const pendingImageEditReferenceForRun = runtime.pendingImageEditReference;
-      const selectedImageEditReference =
+      let selectedImageEditReference =
         (pendingImageEditReferenceForRun?.threadId ?? null) ===
         resolvedThreadKey
           ? pendingImageEditReferenceForRun
@@ -5898,6 +5898,24 @@ export function createOpenAIStreamAdapter(
       // A hosted image model keeps its own image_generation. Deep Research runs its own tools, so it wins.
       // A queued turn sent with Create image off stays off, and turning it off before the turn runs wins too.
       const remotePlainChat = getApiTarget().kind === "remote";
+      if (remotePlainChat && selectedImageEditReference) {
+        // Plain chat cannot render an edit, but it must not block the text turn
+        // either: drop the stale reference instead of failing the send.
+        clearSelectedImageEditReference();
+        selectedImageEditReference = null;
+      }
+      // Create image setup can create or enable an MCP server, so its writes stay
+      // bound to the exact target generation that authorized them. A profile
+      // switch during any setup read turns the feature off for this turn rather
+      // than letting a later callback spend the write on the new destination.
+      const createImageTargetGeneration = getApiTargetGeneration();
+      const createImageTargetCurrent = () =>
+        getApiTargetGeneration() === createImageTargetGeneration &&
+        getApiTarget().kind !== "remote";
+      const createImageTargetChanged = Object.assign(
+        new Error("The chat target changed during Create image setup."),
+        { code: "create-image-target-changed" },
+      );
       let createImageEnabled =
         !remotePlainChat &&
         (queuedRunSettings?.createImageEnabled ?? true) &&
@@ -5918,30 +5936,46 @@ export function createOpenAIStreamAdapter(
       };
       if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
         createImageGenerator = await createImageGeneratorForTurn();
-        // An Eject during the read wins.
-        if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
+        // An Eject or a target switch during the read wins.
+        if (!createImageTargetCurrent()) {
+          createImageEnabled = false;
+          createImageGenerator = null;
+        } else if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
         else if (!createImageGenerator) createImageHasNoModel();
       } else if (createImageOn) {
-        if ((await createImageModelReady()) === false) {
+        const modelReady = await createImageModelReady();
+        if (!createImageTargetCurrent()) {
+          createImageEnabled = false;
+        } else if (modelReady === false) {
           // An Eject during the read wins here too, or a resident video model would still be offered.
           if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
           else createImageHasNoModel();
         } else {
           try {
+            const guarded = <T,>(call: () => Promise<T>): Promise<T> => {
+              if (!createImageTargetCurrent()) throw createImageTargetChanged;
+              return call();
+            };
             createImageServerId = await ensureUnslothToolsServer({
-              list: () => listMcpServers(),
-              create: (payload) => createMcpServer(payload),
-              enable: (id) => updateMcpServer(id, { isEnabled: true }),
+              list: () => guarded(() => listMcpServers()),
+              create: (payload) => guarded(() => createMcpServer(payload)),
+              enable: (id) => guarded(() => updateMcpServer(id, { isEnabled: true })),
             });
           } catch (error) {
-            toast.error("Couldn't turn on the built-in MCP server for Create image", {
-              description: error instanceof Error ? error.message : String(error),
-            });
-            clearSelectedImageEditReference();
-            throw error;
+            // The MCP setup is single-flight, so the refusal may carry another
+            // pane's sentinel rather than this turn's.
+            if ((error as { code?: unknown } | null)?.code !== "create-image-target-changed") {
+              toast.error("Couldn't turn on the built-in MCP server for Create image", {
+                description: error instanceof Error ? error.message : String(error),
+              });
+              clearSelectedImageEditReference();
+              throw error;
+            }
+            createImageEnabled = false;
+            createImageServerId = null;
           }
-          // An Eject during the setup wins too.
-          if (!useCreateImageStore.getState().enabled) {
+          // An Eject or a target switch during the setup wins too.
+          if (!createImageTargetCurrent() || !useCreateImageStore.getState().enabled) {
             createImageEnabled = false;
             createImageServerId = null;
           }
@@ -6154,6 +6188,12 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
+      if (selectedImageEditReference && getApiTarget().kind === "remote") {
+        // The target switched while this turn was being prepared; the edit
+        // reference belongs to the old destination, not the plain-chat hub.
+        clearSelectedImageEditReference();
+        selectedImageEditReference = null;
+      }
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
           selectedImageEditReference,
@@ -8062,14 +8102,14 @@ export function createOpenAIStreamAdapter(
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
-              // The remote plain-chat policy runs last, after every transform above:
-              // for a remote target nothing may re-open tool execution behind it.
-              requestPayload = applyRemoteChatToolPolicy(requestPayload, getApiTarget());
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
               }
+              // The remote plain-chat policy runs last, after every transform above:
+              // for a remote target nothing may re-open tool execution behind it.
+              requestPayload = applyRemoteChatToolPolicy(requestPayload, getApiTarget());
             } catch (error) {
               clearSelectedImageEditReference();
               throw error;
