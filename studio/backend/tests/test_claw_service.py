@@ -1190,3 +1190,19 @@ async def test_a_new_time_zone_reaches_the_existing_heartbeat(claw):
     claw_config.save_config(config)
     await service.apply_settings({"timezone": "America/New_York"})
     assert store.get_job("heartbeat")["timezone"] == "America/New_York"
+
+
+@pytest.mark.asyncio
+async def test_sent_files_are_pruned_without_telegram(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
+    monkeypatch.setattr(engine, "run_turn", Script())
+    monkeypatch.setattr(ModelKeeper, "model_state", model_ready)
+    pruned = asyncio.Event()
+    monkeypatch.setattr(delivery, "prune_sent_files", pruned.set)
+    service = claw_service.ClawService(None)
+    await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    try:
+        assert service.telegram is None
+        await asyncio.wait_for(pruned.wait(), 5)
+    finally:
+        await service.stop()

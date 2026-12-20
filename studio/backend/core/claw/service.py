@@ -338,6 +338,7 @@ class ClawService:
             self._tasks = [
                 self._supervised("chat", self.lane.loop),
                 self._supervised("jobs", self.runner.loop),
+                self._supervised("prune", self.delivery.prune_loop),
             ]
             if self.controller == "cli":
                 self._tasks.append(asyncio.create_task(self._watchdog(), name = "claw-watchdog"))

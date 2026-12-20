@@ -92,15 +92,17 @@ class Delivery:
             if channel not in queued:
                 await channel.notice(text)
 
+    async def prune_loop(self) -> None:
+        """Hourly send_file retention, with or without a push channel: window replies keep copies too."""
+        while self.claw.running:
+            await asyncio.to_thread(prune_sent_files)
+            await asyncio.sleep(3600)
+
     async def sender_loop(self, channel: Channel) -> None:
         """Send this channel's queued messages oldest first."""
         wake = self.wakes.setdefault(channel.name, asyncio.Event())
-        next_prune = 0.0
         while self.claw.running:
             wake.clear()
-            if time.monotonic() >= next_prune:
-                next_prune = time.monotonic() + 3600
-                await asyncio.to_thread(prune_sent_files)
             waiting = False
             if channel.bound():
                 for row in await asyncio.to_thread(store.pending_outbox, channel.name):
