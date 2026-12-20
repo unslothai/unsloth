@@ -8328,8 +8328,7 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
-# A llama.cpp build with GGML_CUDA_KEEPALIVE_PROMPT_PAUSE (folded into #610) pauses the keep-alive for 128+ token graphs:
-# +16-29% pp8k on a Windows RTX 5090, decode within ~1%.
+# On by default: +16-29% pp8k on a Windows RTX 5090, decode within ~1%.
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE"
 _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "GGML_CUDA_KEEPALIVE_PROMPT_PAUSE"
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT = True
