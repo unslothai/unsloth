@@ -278,7 +278,7 @@ export const ChatAutoCompact: FC<{
               onClick={() => {
                 if (threadId) requestCompactionNow(threadId);
               }}
-              className="h-7 shrink-0 rounded-lg px-3.5 text-xs font-medium transition-opacity disabled:opacity-40"
+              className="h-[26px] shrink-0 rounded-lg px-[11px] text-xs font-medium transition-opacity disabled:opacity-40"
             >
               {t("context.autoCompact.compact")}
             </Button>

@@ -49,7 +49,7 @@ test("a run started in one chat keeps that chat's own percent after a switch", a
   const { withRunThreadScopedSettings } = await import(
     "../src/features/chat/utils/thread-scoped-settings.ts"
   );
-  const live = { params: {}, chatAutoCompactPercent: null, chatAutoCompactThreadId: "b" };
+  const live = { params: {}, chatAutoCompactPercent: null as number | null, chatAutoCompactThreadId: "b" };
   const own = { params: {}, chatAutoCompactPercent: 50, chatAutoCompactThreadId: "a" };
   const run = withRunThreadScopedSettings(live, own);
   assert.equal(run.chatAutoCompactPercent, 50);
