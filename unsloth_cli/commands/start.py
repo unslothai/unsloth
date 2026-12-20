@@ -8863,11 +8863,11 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         )
         _claude_desktop.open_app()
     except BaseException as exc:
-        # connect() records this command as the owner before touching the profiles.
         try:
-            if (_claude_desktop.state().get("owner") or {}).get("pid") == os.getpid():
+            current = _claude_desktop.state()
+            if (current.get("owner") or {}).get("pid") == os.getpid():
                 with contextlib.suppress(OSError):
-                    _claude_desktop.disconnect()
+                    _claude_desktop.disconnect(_claude_desktop._session_digest(current))
         finally:
             revoke_session_key()
         _shutdown_auto_served()

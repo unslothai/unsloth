@@ -1639,7 +1639,7 @@ def test_claude_app_revokes_its_key_even_when_the_profile_cannot_be_restored(
         start, "_revoke_app_key", lambda base, key_id, **kwargs: revoked.append(key_id) or True
     )
 
-    def locked():
+    def locked(*args):
         raise PermissionError("_meta.json is locked")
 
     monkeypatch.setattr(desktop, "disconnect", locked)

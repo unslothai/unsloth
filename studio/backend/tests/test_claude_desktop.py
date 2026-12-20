@@ -209,6 +209,38 @@ def test_connect_then_disconnect_from_the_agents_tab(client, library):
     assert not library.exists() or list(library.iterdir()) == []
 
 
+@pytest.mark.parametrize("action", ["disconnect", "failed_launch"])
+def test_cleanup_keeps_a_new_cli_session(client, monkeypatch, action):
+    http, calls = client
+
+    def replace_session():
+        desktop.connect(BASE, "replacement", "other", key_id = 10)
+
+    if action == "disconnect":
+        assert http.post("/claude-desktop/connect").status_code == 200
+        revoke = route._revoke
+
+        def replace_after_revoke(record):
+            assert revoke(record)
+            replace_session()
+            return True
+
+        monkeypatch.setattr(route, "_revoke", replace_after_revoke)
+        http.post("/claude-desktop/disconnect")
+    else:
+
+        def failed_launch():
+            replace_session()
+            raise OSError("launch failed")
+
+        monkeypatch.setattr(desktop, "open_app", failed_launch)
+        assert http.post("/claude-desktop/connect").status_code == 409
+
+    assert calls["revoked"] == [9]
+    assert desktop.connected() and desktop.profile_key() == "replacement"
+    assert desktop.state()["key_id"] == 10
+
+
 def test_reconnect_revokes_the_key_it_replaces(client):
     http, calls = client
     http.post("/claude-desktop/connect")

@@ -188,34 +188,38 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
         )
     except storage.CredentialRotated:
         raise HTTPException(status_code = 401, detail = "Invalid or expired token")
+    proof = None
     try:
+        proof = storage.desktop_key_proof(int(row["id"]), key)
         desktop.connect(
             base,
             key,
             model["id"],
             key_id = int(row["id"]),
             key_created_at = row.get("created_at"),
-            key_proof = storage.desktop_key_proof(int(row["id"]), key),
+            key_proof = proof,
             username = username,
             studio = _this_studio(),
         )
         desktop.open_app()
     except OSError as exc:
-        # The record may not have been written yet, so the new key is revoked by its own id.
         storage.revoke_api_key(username, int(row["id"]))
         with contextlib.suppress(OSError):
-            desktop.disconnect()
+            record = desktop.state()
+            if proof and record.get("key_proof") == proof:
+                desktop.disconnect(desktop._session_digest(record))
         _fail(f"Couldn't switch Claude Desktop: {exc}")
 
 
 def _disconnect(quit: bool) -> None:
     _quit(quit)
-    if not _revoke(desktop.state()):
+    record = desktop.state()
+    if not _revoke(record):
         _fail(
             "Could not verify the Claude Desktop key. Disconnect from its original Unsloth installation."
         )
     try:
-        desktop.disconnect()
+        desktop.disconnect(desktop._session_digest(record))
     except OSError as exc:
         _fail(f"Could not restore Claude Desktop. Retry disconnect: {exc}")
 
