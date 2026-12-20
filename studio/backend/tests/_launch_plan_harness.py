@@ -779,6 +779,10 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
                         ModelConfig,
                         B,
                     )
+                    from utils import binary_scan as _bs
+
+                    # Forked cells inherit the group's scan cache: count only this cell's own maps.
+                    _bs.map_counts.clear()
                     if os.environ.get("LAUNCH_PLAN_PROFILE"):
                         import cProfile
 
@@ -787,6 +791,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
                         prof.dump_stats(out + ".prof")
                     else:
                         row = _run_cell(*args)
+                    row["scan_maps"] = dict(_bs.map_counts)
                     with open(out, "w") as f:
                         json.dump(row, f)
                 except BaseException as e:  # noqa: BLE001
