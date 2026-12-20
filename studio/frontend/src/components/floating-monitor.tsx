@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { EnergyCard } from "@/features/monitor/electricity-ui";
 import {
   FLOATING_PANEL_POSITION_KEYS,
   type PanelResizeOptions,
@@ -849,6 +850,7 @@ function FloatingMonitorPanel({
                 <TelemetryRows row={row} />
               </MonitorSection>
             ))}
+            {showDetails && <EnergyCard compact />}
             {npu && (
               <MonitorSection title={npu.name}>
                 <MeterRow
