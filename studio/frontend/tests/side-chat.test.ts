@@ -170,3 +170,11 @@ test("Ctrl+Tab in a side chat cycles the panel's tabs, not the main chat", () =>
   assert.match(panel, /if \(!event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey \|\| event\.key !== "Tab"\) return;[\s\S]*?event\.preventDefault\(\);/);
   assert.doesNotMatch(panel, /onKeyDown=\{\(event\) => \{[\s\S]{0,600}event\.key === "Tab" && tabs\.length > 1/);
 });
+
+test("duplicated Side chat tabs each report running, so one going idle or closing leaves the other's dot", () => {
+  const side = read("../src/features/chat/components/side-chat.tsx");
+  assert.match(side, /running: \{ \.\.\.state\.running, \[tabId\]: \{ chat, running \} \}/);
+  assert.match(side, /const \{ \[tabId\]: _gone, \.\.\.running \} = state\.running;/);
+  assert.match(side, /Object\.values\(state\.running\)\.some\(\(entry\) => entry\.chat === chat && entry\.running\)/);
+  assert.match(side, /<SideChatLink tabId=\{tabId\} chat=\{chat\} \/>/);
+});

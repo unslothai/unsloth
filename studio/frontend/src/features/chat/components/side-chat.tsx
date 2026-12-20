@@ -35,30 +35,33 @@ export function MainThreadBridge() {
   return null;
 }
 
-// By chat key (browser store `chat`), for the Activity tab and the panel toggle's dot.
-const useSideChatRunningStore = create<{ running: Record<string, boolean> }>(
-  () => ({ running: {} }),
-);
+// By tab, since a duplicated Side chat tab is a second side chat of the same chat; read per chat
+// (browser store `chat`) for the Activity tab and the panel toggle's dot.
+const useSideChatRunningStore = create<{
+  running: Record<string, { chat: string; running: boolean }>;
+}>(() => ({ running: {} }));
 
 export function useSideChatRunning(chat: string): boolean {
-  return useSideChatRunningStore((state) => state.running[chat] === true);
+  return useSideChatRunningStore((state) =>
+    Object.values(state.running).some((entry) => entry.chat === chat && entry.running),
+  );
 }
 
 /** Reports when the side chat is answering. */
-function SideChatLink({ chat }: { chat: string }) {
+function SideChatLink({ tabId, chat }: { tabId: string; chat: string }) {
   const running = useAuiState(({ thread }) => thread.isRunning);
   useEffect(() => {
     useSideChatRunningStore.setState((state) => ({
-      running: { ...state.running, [chat]: running },
+      running: { ...state.running, [tabId]: { chat, running } },
     }));
-  }, [chat, running]);
+  }, [tabId, chat, running]);
   useEffect(
     () => () =>
       useSideChatRunningStore.setState((state) => {
-        const { [chat]: _gone, ...running } = state.running;
+        const { [tabId]: _gone, ...running } = state.running;
         return { running };
       }),
-    [chat],
+    [tabId],
   );
   return null;
 }
@@ -157,7 +160,7 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
       syncActiveThreadId={false}
       listThreads={false}
     >
-      <SideChatLink chat={chat} />
+      <SideChatLink tabId={tabId} chat={chat} />
       {slot ? createPortal(<SideChatView active={active} />, slot) : null}
     </ChatRuntimeProvider>
   );
