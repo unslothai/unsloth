@@ -1970,10 +1970,14 @@ function forgetReplayedThreadSettings(
 // Values the server has not accepted yet: an unsent chat has no row, so its pick is re-sent on pairing.
 const unsavedChatAutoCompact = new Map<string, number | null>();
 const chatAutoCompactWrites = new Map<string, Promise<void>>();
+// Accepted but not yet read back: a GET sent before the PATCH can still return the older value.
+const settledChatAutoCompact = new Set<string>();
 
 /** One field outside the snapshot writes (never the default); queued and coalesced so no older PATCH lands last. */
 function saveChatAutoCompactPercent(threadId: string, percent: number | null): void {
   unsavedChatAutoCompact.set(threadId, percent);
+  settledChatAutoCompact.delete(threadId);
+  threadSettingsEditVersion += 1;
   const next = (chatAutoCompactWrites.get(threadId) ?? Promise.resolve()).then(async () => {
     if (!unsavedChatAutoCompact.has(threadId)) return;
     const latest = unsavedChatAutoCompact.get(threadId) ?? null;
@@ -1984,7 +1988,7 @@ function saveChatAutoCompactPercent(threadId: string, percent: number | null): v
         body: JSON.stringify({ settingsPatch: { autoCompactPercent: latest } }),
       });
       if (response.ok && unsavedChatAutoCompact.get(threadId) === latest) {
-        unsavedChatAutoCompact.delete(threadId);
+        settledChatAutoCompact.add(threadId);
       }
       // Other tabs on this chat reload its settings on this key, as after acknowledgeThreadFields.
       if (response.ok && canUseStorage()) {
@@ -2132,6 +2136,7 @@ export async function awaitThreadScopedSettingsWrite(
   if (threadSettingsWriteThreadId === threadId) {
     flushThreadScopedSettingsWrite();
   }
+  await chatAutoCompactWrites.get(threadId);
   const chain = threadSettingsWriteChains.get(threadId);
   if (chain === undefined) return true;
   const landed = await chain.catch(() => false);
@@ -6358,6 +6363,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (threadId === null && owner === current.activeThreadId) {
         // keep
       } else {
+        // A saved pick is dropped once a read shows it, or a remote read (sent after every write) differs.
+        if (
+          threadId !== null &&
+          settledChatAutoCompact.has(threadId) &&
+          (options?.fromRemote || saved === (unsavedChatAutoCompact.get(threadId) ?? null))
+        ) {
+          settledChatAutoCompact.delete(threadId);
+          unsavedChatAutoCompact.delete(threadId);
+        }
         // A pick its row has not accepted yet (or an explicit clear) wins over a stale read; a draft's carries over.
         const pending = threadId !== null && unsavedChatAutoCompact.has(threadId);
         const draft =
@@ -6375,7 +6389,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           chatAutoCompactPercent: value,
           chatAutoCompactThreadId: threadId,
         });
-        if (threadId !== null && (pending || draft !== null)) {
+        if (threadId !== null && ((pending && !settledChatAutoCompact.has(threadId)) || draft !== null)) {
           saveChatAutoCompactPercent(threadId, value);
         }
       }
