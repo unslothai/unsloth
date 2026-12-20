@@ -48,7 +48,7 @@ MODELS = [
 ]
 INFO = {
     "claude_code_version": "2.1.318",
-    "account": {"subscriptionType": "Claude Ultra", "apiProvider": "firstParty"},
+    "account": {"apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty"},
     "models": MODELS,
 }
 
@@ -295,7 +295,7 @@ def _install(
     tmp_path,
     turns = (),
     cli = True,
-    server_info = None,
+    server_info = INFO,
     connect_error = None,
     windows = None,
 ):
@@ -674,7 +674,7 @@ def test_signed_out_error_tells_the_user_how_to_sign_in(monkeypatch, tmp_path):
 
     assert error["code"] == "401"
     assert error["provider"] == "claude_agent"
-    assert "Run `claude` in a terminal and sign in." in error["message"]
+    assert "ANTHROPIC_API_KEY" in error["message"]
     assert "/login" not in error["message"]
 
 
@@ -735,8 +735,7 @@ def test_signed_out_error_tells_the_user_how_to_sign_in(monkeypatch, tmp_path):
         (
             [_result(is_error = True, result = "OAuth token has expired")],
             "401",
-            "Claude Code is signed out or its login expired. "
-            "Run `claude` in a terminal and sign in.",
+            claude_agent.SIGN_IN,
         ),
     ],
 )
@@ -756,11 +755,38 @@ def test_missing_claude_cli_is_reported_without_starting_anything(monkeypatch, t
     assert sdk.clients == []
 
 
-def test_status_reports_plan_version_and_model_objects(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "account",
+    [
+        {"tokenSource": "claude.ai", "subscriptionType": "max", "apiProvider": "firstParty"},
+        {"tokenSource": "oauth", "apiKeySource": "none"},
+        {},
+    ],
+)
+def test_no_sdk_prompt_with_subscription_or_unknown_credentials(monkeypatch, tmp_path, account):
+    sdk = _install(
+        monkeypatch, tmp_path, server_info = {**INFO, "account": account}, turns = [[_result()]]
+    )
+    status = asyncio.run(claude_agent.claude_agent_status())
+    assert not status["ready"]
+    assert "ANTHROPIC_API_KEY" in status["message"]
+    error = _error(_stream([{"role": "user", "content": "hi"}]))
+    assert error["code"] == "401"
+    assert all(not client.sent and client.disconnected for client in sdk.clients)
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "vertex", "foundry"])
+def test_cloud_provider_without_first_party_credentials(monkeypatch, tmp_path, provider):
+    _install(monkeypatch, tmp_path, server_info = {**INFO, "account": {"apiProvider": provider}})
+    status = asyncio.run(claude_agent.claude_agent_status())
+    assert status["ready"] and status["account"] == provider
+
+
+def test_status_reports_api_key_version_and_model_objects(monkeypatch, tmp_path):
     sdk = _install(
         monkeypatch,
         tmp_path,
-        server_info = {**INFO, "account": {"subscriptionType": "max", "apiProvider": "firstParty"}},
+        server_info = INFO,
         windows = {"opus": 1_000_000, "claude-sonnet-4-6": 200_000},
     )
     status = asyncio.run(claude_agent.claude_agent_status())
@@ -768,7 +794,7 @@ def test_status_reports_plan_version_and_model_objects(monkeypatch, tmp_path):
     assert status == {
         "ready": True,
         "version": "2.1.318",
-        "account": "Claude Max",
+        "account": "API key",
         "message": None,
         "problem": None,
         "models": [
@@ -810,7 +836,7 @@ def test_status_reports_plan_version_and_model_objects(monkeypatch, tmp_path):
     [
         (
             {"server_info": {"account": {"tokenSource": "none"}, "models": []}},
-            "Run `claude` in a terminal and sign in.",
+            claude_agent.SIGN_IN,
             "signed_out",
         ),
         ({"connect_error": "boom"}, "Claude Code did not start: boom", "failed"),

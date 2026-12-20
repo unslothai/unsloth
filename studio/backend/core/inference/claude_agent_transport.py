@@ -21,8 +21,10 @@ from core.inference.claude_agent import (
     EFFORTS,
     PROVIDER_TYPE,
     SDK_MISSING,
+    SIGN_IN,
     TOOL_PREFIX,
     TOOL_SERVER,
+    _account_label,
     _options,
     _sdk,
     _text,
@@ -279,7 +281,9 @@ class ClaudeAgentTransport:
                 except _Retry:
                     error = await self._restart()
                     if error:
-                        yield _error_sse_line(502, error, PROVIDER_TYPE)
+                        yield _error_sse_line(
+                            401 if error == SIGN_IN else 502, error, PROVIDER_TYPE
+                        )
                         return
         finally:
             if not self._ok:
@@ -349,10 +353,10 @@ class ClaudeAgentTransport:
                 send = catch_up(prior[first:]) + blocks
                 self._fallback = (full, fresh_base)
         error = await self._open(send, resume)
-        if error and self._fallback is not None:
+        if error and error != SIGN_IN and self._fallback is not None:
             error = await self._restart()
         if error:
-            yield _error_sse_line(502, error, PROVIDER_TYPE)
+            yield _error_sse_line(401 if error == SIGN_IN else 502, error, PROVIDER_TYPE)
 
     async def _plan(
         self, sdk, prior: list[dict[str, Any]], fresh_base: list[dict[str, Any]]
@@ -416,8 +420,10 @@ class ClaudeAgentTransport:
         except Exception as exc:
             await self._drop_client()
             return f"Claude Code did not start: {exc}"
-        if isinstance(info, dict):
-            remember_models(info)
+        if not _account_label((info or {}).get("account") or {}):
+            await self._drop_client()
+            return SIGN_IN
+        remember_models(info)
         self._pump = asyncio.ensure_future(self._read_all(self._client))
         await self._send(blocks)
         return None

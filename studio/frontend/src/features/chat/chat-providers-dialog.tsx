@@ -2824,7 +2824,7 @@ export function ChatProvidersSettings({
                   </Label>
                   <p className="text-xs leading-snug text-muted-foreground">
                     {isClaudeAgent
-                      ? t("claudeAgent.connectionHint")
+                      ? t("claudeAgent.intro")
                       : "A provider or your own server."}
                   </p>
                 </div>

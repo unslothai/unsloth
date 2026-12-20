@@ -12,7 +12,6 @@ export const CLAUDE_CODE_INSTALL_COMMANDS = {
 } as const;
 export const CLAUDE_CODE_NPM_INSTALL =
   "npm install -g @anthropic-ai/claude-code";
-export const CLAUDE_CODE_SIGN_IN = "claude";
 export const CLAUDE_CODE_SETUP_URL = "https://code.claude.com/docs/en/setup";
 
 const SNAPSHOT_SUFFIX = /-\d{8}$/;

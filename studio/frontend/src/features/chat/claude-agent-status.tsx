@@ -30,7 +30,6 @@ import {
 } from "./api/providers-api";
 import {
   CLAUDE_CODE_SETUP_URL,
-  CLAUDE_CODE_SIGN_IN,
   type ClaudeAgentChecklistItem,
   type ClaudeAgentModelOption,
   claudeAgentChecklist,
@@ -375,7 +374,7 @@ export function ClaudeAgentSetup({
             <ClaudeExperimentalBadge />
           </div>
           <p className="text-xs text-muted-foreground">
-            {isOff ? t("claudeAgent.offBody") : t("claudeAgent.intro")}
+            {t("claudeAgent.intro")}
           </p>
         </div>
 
@@ -468,7 +467,7 @@ export function ClaudeAgentSetup({
                 title={t("claudeAgent.stepSignIn")}
                 help={t("claudeAgent.stepSignInHelp")}
               >
-                <CommandLine command={CLAUDE_CODE_SIGN_IN} />
+                <p className="text-xs">ANTHROPIC_API_KEY · Amazon Bedrock · Vertex AI · Microsoft Foundry</p>
               </ChecklistStep>
               <ChecklistStep
                 index={3}

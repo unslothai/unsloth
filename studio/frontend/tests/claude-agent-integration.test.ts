@@ -247,14 +247,14 @@ test("the checklist shows the official install command for the backend's OS", ()
     claudeAgent.claudeAgentStatusLine({
       ready: true,
       version: "2.1.318",
-      account: "Claude Max",
+      account: "API key",
       models: [],
       message: null,
     }),
-    "Claude Max · Claude Code 2.1.318",
+    "API key · Claude Code 2.1.318",
   );
   assert.equal(
-    claudeAgent.isClaudeAgentOffMessage("Run `claude` in a terminal and sign in."),
+    claudeAgent.isClaudeAgentOffMessage("Set ANTHROPIC_API_KEY before starting Studio."),
     false,
   );
 });

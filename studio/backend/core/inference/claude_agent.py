@@ -22,8 +22,8 @@ SDK_MISSING = (
     "Install the Claude Agent SDK in the Unsloth environment: "
     f'uv pip install --python "{sys.executable}" --no-binary claude-agent-sdk "claude-agent-sdk==0.2.178"'
 )
-CLI_MISSING = "Install Claude Code, then run `claude` in a terminal and sign in."
-SIGN_IN = "Run `claude` in a terminal and sign in."
+SIGN_IN = "Set ANTHROPIC_API_KEY or configure Bedrock, Vertex AI or Microsoft Foundry before starting Studio."
+CLI_MISSING = f"Install Claude Code. {SIGN_IN}"
 # verbatim_prompts needs it: older CLIs only warn, then run typed "/" commands.
 MIN_CLI_VERSION = (2, 1, 248)
 CLI_OUTDATED = (
@@ -229,6 +229,8 @@ async def _probe(
     try:
         await asyncio.wait_for(client.connect(), timeout = 30)
         info = await client.get_server_info() or {}
+        if not _account_label(info.get("account") or {}):
+            return info
         remember_models(info)
         if discover is not None:
             await _discover_windows(
@@ -254,14 +256,14 @@ async def ensure_catalog(sdk, cli: str) -> None:
 
 
 def _account_label(account: dict[str, Any]) -> Optional[str]:
-    plan = account.get("subscriptionType")
-    if isinstance(plan, str) and plan:
-        plan = plan.replace("_", " ").strip()
-        return plan if plan.lower().startswith("claude") else f"Claude {plan.title()}"
-    if account.get("apiKeySource"):
-        return "API key"
     provider = account.get("apiProvider")
-    return provider if isinstance(provider, str) and provider != "firstParty" else None
+    if provider in ("bedrock", "vertex", "foundry"):
+        return provider
+    # https://code.claude.com/docs/en/agent-sdk/overview#authentication
+    if account.get("subscriptionType") or account.get("tokenSource") not in (None, "none"):
+        return None
+    source = account.get("apiKeySource")
+    return "API key" if source and source != "none" else None
 
 
 async def claude_agent_status() -> dict[str, Any]:
@@ -293,12 +295,10 @@ async def claude_agent_status() -> dict[str, Any]:
         return status
     account = info.get("account") or {}
     status["version"] = info.get("claude_code_version") or version
-    status["models"] = [_model_object(entry) for entry in _catalog["models"].values()]
-    status["ready"] = account.get("tokenSource", "none") != "none" or bool(
-        account.get("apiKeySource") or account.get("subscriptionType")
-    )
+    status["account"] = _account_label(account)
+    status["ready"] = bool(status["account"])
     if status["ready"]:
-        status["account"] = _account_label(account) or "Claude account"
+        status["models"] = [_model_object(entry) for entry in _catalog["models"].values()]
     else:
         status.update(message = SIGN_IN, problem = "signed_out")
     return status
@@ -482,7 +482,7 @@ def failure(
     text = (result.result or "\n".join(result.errors or [])).strip()
     status = result.api_error_status
     if assistant_error == "authentication_failed" or any(s in text.lower() for s in _SIGNED_OUT):
-        return 401, f"Claude Code is signed out or its login expired. {SIGN_IN}"
+        return 401, SIGN_IN
     rejected = rate_limit if getattr(rate_limit, "status", None) == "rejected" else None
     if assistant_error == "rate_limit" or rejected is not None or status == 429:
         window = getattr(rejected, "rate_limit_type", None)

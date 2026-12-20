@@ -139,7 +139,7 @@ export function DeveloperModeSection() {
           label={t("settings.general.developerMode.claudeAgent")}
           description={
             <>
-              {t("settings.general.developerMode.claudeAgentDescription")}
+              {t("claudeAgent.intro")}
               {claudeAgentForced !== null ? (
                 <span
                   data-testid="developer-mode-claude-agent-note"
