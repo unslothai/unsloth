@@ -460,8 +460,11 @@ def cells(full = None):
                 for avail in range(13, 31):
                     add(group, model, vram, 4, avail + 5, avail = avail)
     # #24637: Qwen4-35B-A3B on a 16 GB ROCm card in a 48 GB host, around the pinned expert cache's RAM need.
-    for group in ("rocm-linux", "rocm-win"):
-        for avail in (33, 34, 36, 38, 40):
+    for group, avails in (
+        ("rocm-linux", (33, 34, 36, 38, 40)),
+        ("rocm-win", (33, 34, 36, 37, 38, 40)),
+    ):
+        for avail in avails:
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 48, avail = avail)
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 16, 4, 64, "rocm_win_reserve_off")
     # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
