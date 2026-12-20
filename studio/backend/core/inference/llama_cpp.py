@@ -12802,10 +12802,8 @@ def _cuda_pin_env(
 # Greedy text moves like any other ubatch width (teacher-forced KL in #23418). UNSLOTH_QWEN4_PROMPT_GROUPS=0 keeps 2048.
 _QWEN4_PROMPT_GROUPS_ENV = "UNSLOTH_QWEN4_PROMPT_GROUPS"
 # Other pinned Auto expert-cache launches at -ub 1536 keep n_batch 2048, and 2048 % 1536 != 0 leaves layer-major prompt
-# groups off (common_fit_apply_lm_batch). --batch-size 3072 turns them on: RTX 3090 Qwen4 UD-Q4_K_XL Auto DFlash pp8k
-# +17.4%, pp32k +17.1%, decode flat, greedy text 12/12 identical, KLD 0.0148 (ub 1024 alone gives 0.0156). Default on
-# for Qwen4 UD-Q4_K_XL MTP / DFlash plans on Linux CUDA; other models, quants, plans and Windows only with
-# UNSLOTH_MOE_PROMPT_GROUP_BATCH=1, and =0 keeps 2048.
+# groups off (common_fit_apply_lm_batch); 3072 turns them on (#24656). Default on only for the measured Qwen4
+# UD-Q4_K_XL MTP / DFlash Linux plans; UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 widens it, =0 keeps 2048.
 _MOE_PROMPT_GROUP_DRAFTS = frozenset({"draft-mtp", "draft-dflash"})
 _MOE_PROMPT_GROUP_BATCH_ENV = "UNSLOTH_MOE_PROMPT_GROUP_BATCH"
 _QWEN4_PROMPT_GROUP_UBATCH = 1536
@@ -49833,6 +49831,7 @@ class LlamaCppBackend:
                                 _QWEN4_PROMPT_GROUP_UBATCH,
                                 _QWEN4_PROMPT_GROUPS_ENV
                                 if "ud-iq3_xxs" in os.path.basename(model_path or "").lower()
+                                and _moe_switch(_MOE_PROMPT_GROUP_BATCH_ENV) != "on"
                                 else _MOE_PROMPT_GROUP_BATCH_ENV,
                             )
                         if _kv_resident_pair:
