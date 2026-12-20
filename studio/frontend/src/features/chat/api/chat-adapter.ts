@@ -5380,6 +5380,18 @@ export function createOpenAIStreamAdapter(
         researchQuestion: string,
         transitionSignal: AbortSignal = abortSignal,
       ) {
+        // The handoff came from one destination's stream. Plain chat never
+        // creates a research run, and a switch during preparation must not
+        // redirect the creation to the new target.
+        if (getApiTarget().kind === "remote") {
+          throw new Error("Deep research is unavailable while this hub is in plain chat mode.");
+        }
+        const researchTargetGeneration = getApiTargetGeneration();
+        const assertResearchTarget = () => {
+          if (getApiTargetGeneration() !== researchTargetGeneration || getApiTarget().kind === "remote") {
+            throw new Error("The chat target changed while Deep research was starting; send again.");
+          }
+        };
         if (runtime.modelLoading) {
           toast.info("Waiting for model to finish loading…");
           try {
@@ -5530,6 +5542,7 @@ export function createOpenAIStreamAdapter(
               : {}),
             createdAt: userMessage.createdAt?.getTime?.() ?? Date.now(),
           });
+          assertResearchTarget();
           const createdRun = await createResearchRun({
             threadId: resolvedThreadId,
             userMessageId: userMessage.id,
@@ -6024,7 +6037,8 @@ export function createOpenAIStreamAdapter(
           ),
       );
       const codeExecEnabledForThisTurn = Boolean(
-        externalProvider &&
+        !remotePlainChat &&
+          externalProvider &&
           externalSelection &&
           codeToolsEnabled &&
           !geminiImageModeForThisTurn &&
@@ -7616,7 +7630,7 @@ export function createOpenAIStreamAdapter(
             // Per-thread container reuse; empty falls back to container_auto. Anthropic has its own key.
             let openaiCodeExecContainerId: string | null = null;
             let anthropicCodeExecContainerId: string | null = null;
-            if (codeExecEnabledForThisTurn && resolvedThreadId) {
+            if (codeExecEnabledForThisTurn && resolvedThreadId && getApiTarget().kind !== "remote") {
               try {
                 // Read at build time; container selection can change while waiting for model load.
                 const thread = await getStoredChatThread(resolvedThreadId);
@@ -7693,6 +7707,7 @@ export function createOpenAIStreamAdapter(
                 const ttl = externalProvider.openaiContainerTtlMinutes;
                 const ttlToUse = typeof ttl === "number" && ttl >= 1 ? ttl : 20;
                 try {
+                  if (getApiTarget().kind === "remote") throw new Error("plain chat");
                   const created = await createOpenAIContainer(
                     {
                       providerId: externalProvider.id,

@@ -5763,6 +5763,7 @@ const Composer: FC<{
       shouldBlockSend,
       indexingActive,
       overlay,
+      remotePlainChat,
       threadScopedSettingsPending,
       enqueueSend,
       parkIfWaitingOnAttachments,
@@ -6374,6 +6375,13 @@ const Composer: FC<{
 
       if (interceptSend(event)) return;
 
+      if (overlay && remotePlainChat) {
+        event.preventDefault();
+        toast.error("Image editing is unavailable while connected to a hub", {
+          description: "This hub is in plain chat mode, so tools stay off. Switch to this computer to edit the image.",
+        });
+        return;
+      }
       if (overlay) {
         const trimmed = composerText.trim();
         if (!trimmed) {
@@ -7987,10 +7995,10 @@ const ComposerToolsMenu: FC<{
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
-    skillsSwitchOn && (supportsTools || !modelLoaded),
-    supportsTools || !modelLoaded,
+    !remotePlainChat && skillsSwitchOn && (supportsTools || !modelLoaded),
+    !remotePlainChat && (supportsTools || !modelLoaded),
   );
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !remotePlainChat && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
     .map((group) => ({
       heading: group.heading,

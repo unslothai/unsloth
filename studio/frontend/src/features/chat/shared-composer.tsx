@@ -2540,7 +2540,7 @@ export function SharedComposer({
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
-  const connectorsShown = supportsTools;
+  const connectorsShown = !remotePlainChat && supportsTools;
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
@@ -2904,10 +2904,10 @@ export function SharedComposer({
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
-    skillsSwitchOn && (supportsTools || !modelLoaded),
-    supportsTools || !modelLoaded,
+    !remotePlainChat && skillsSwitchOn && (supportsTools || !modelLoaded),
+    !remotePlainChat && (supportsTools || !modelLoaded),
   );
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !remotePlainChat && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
     .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
     .filter((group) => group.rows.length > 0);

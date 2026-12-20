@@ -47,13 +47,18 @@ function publishApiTarget() {
 const LOOPBACK_BASE_PORT = /^https?:\/\/127\.0\.0\.1:(\d+)$/
 
 export function resetApiBase() {
+  if (apiBase === initialApiBase && apiTarget.kind === 'local' && apiTarget.port === 0) return
   apiBase = initialApiBase
   apiTarget = initialApiTarget
   publishApiTarget()
 }
 
 export function setApiBase(port: number) {
-  apiBase = `http://127.0.0.1:${port}`
+  const nextBase = `http://127.0.0.1:${port}`
+  // A repeated server-port event is not a target switch; publishing it would
+  // trip generation fences for work still aimed at the same destination.
+  if (apiBase === nextBase && apiTarget.kind === 'local' && apiTarget.port === port) return
+  apiBase = nextBase
   apiTarget = { kind: 'local', port }
   publishApiTarget()
 }
@@ -63,6 +68,7 @@ export function applyRemoteApiBase(profileId: string, baseUrl: string) {
   if (!profileId.trim()) {
     throw new Error('A remote API target requires a profile ID')
   }
+  if (apiBase === baseUrl && apiTarget.kind === 'remote' && apiTarget.profileId === profileId && apiTarget.baseUrl === baseUrl) return
   apiBase = baseUrl
   apiTarget = { kind: 'remote', profileId, baseUrl }
   publishApiTarget()

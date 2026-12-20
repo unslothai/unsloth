@@ -15,6 +15,7 @@ import {
 import {
   apiUrl,
   getApiTarget,
+  getApiTargetGeneration,
   resetApiBase,
   setApiBase,
 } from "../src/lib/api-base.ts";
@@ -147,6 +148,9 @@ test("API targets start local, expose a normalized remote base, join paths, and 
 
   setApiBase(9999);
   assert.equal(apiUrl("/v1/models"), "http://127.0.0.1:9999/v1/models");
+  const generation = getApiTargetGeneration();
+  setApiBase(9999);
+  assert.equal(getApiTargetGeneration(), generation, "a repeated port event tripped target fences");
 });
 
 test("only non-loopback plain HTTP hubs require a trusted-transport warning", () => {

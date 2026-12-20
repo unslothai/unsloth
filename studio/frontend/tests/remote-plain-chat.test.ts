@@ -194,6 +194,28 @@ test("both composers render the notice and disable every execution toggle in rem
     "character nudge re-added behind the remote policy",
   );
 
+  // Upstream's plus-menu sections sit beside the submenus, so they need the
+  // same gate: a connector row creates an enabled MCP server, and a skill row
+  // enables the skill, both on whatever target is current.
+  assert.match(shared, /const connectorsShown = !remotePlainChat && supportsTools;/);
+  for (const composer of [thread, shared]) {
+    assert.match(composer, /!remotePlainChat && skillsSwitchOn &&/);
+    assert.match(composer, /const addSkillShown = !remotePlainChat &&/);
+  }
+  const runtime = readFileSync(
+    new URL("../src/features/chat/runtime-provider.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(runtime, /pendingHandoff = getApiTarget\(\)\.kind !== "remote" &&/);
+  assert.match(runtime, /getApiTarget\(\)\.kind !== "remote" &&\s*researchQuestion !== null/);
+  const approvals = readFileSync(
+    new URL("../src/components/assistant-ui/tool-confirmation-controls.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(approvals, /const showControls = awaiting && !decided && !remotePlainChat;/);
+  assert.match(adapter, /const codeExecEnabledForThisTurn = Boolean\(\s*!remotePlainChat &&/);
+  assert.match(adapter, /Deep research is unavailable while this hub is in plain chat mode/);
+
   const ragGate = readFileSync(
     new URL(
       "../src/features/chat/hooks/use-rag-tool-disabled.ts",

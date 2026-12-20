@@ -71,6 +71,7 @@ export function CreateImageEject() {
 
 export function CreateImageMenuItem() {
   const t = useT();
+  const remotePlainChat = useRemotePlainChat();
   const disabled = useCreateImageDisabled();
   const enabled = useCreateImageStore((s) => s.enabled);
   const hosted = useChatRuntimeStore((s) => s.supportsBuiltinImageGeneration);
@@ -100,8 +101,10 @@ export function CreateImageMenuItem() {
       <PlusItemText
         label={t("settings.chat.menu.createImage")}
         description={
-          disabled
-            ? "Needs a model with tool calling"
+          remotePlainChat
+            ? "Chat only while connected to a hub"
+            : disabled
+              ? "Needs a model with tool calling"
             : on
               ? hosted
                 ? plusOffText("Create image")
