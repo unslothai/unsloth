@@ -448,7 +448,13 @@ def test_cli_guard_refuses_system_directories(cwd: str):
 
 @pytest.mark.parametrize(
     "cwd",
-    [r"C:\Users\me", r"C:\Windows2\System32x", r"C:\Windows.old\Users", r"C:\WindowsApps", r"D:\work"],
+    [
+        r"C:\Users\me",
+        r"C:\Windows2\System32x",
+        r"C:\Windows.old\Users",
+        r"C:\WindowsApps",
+        r"D:\work",
+    ],
 )
 def test_cli_guard_allows_normal_directories(cwd: str):
     message, code = _run_cli_guard(cwd)
