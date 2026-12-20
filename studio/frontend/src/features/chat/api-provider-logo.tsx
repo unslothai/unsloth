@@ -7,6 +7,11 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { isCustomProviderType } from "./external-providers";
 import { providerLogoPath } from "./provider-logo-path";
+import {
+  type ProviderIconShape,
+  useProviderIcon,
+  useProviderIconShape,
+} from "./stores/provider-icons-store";
 
 export function apiProviderLogoSrc(
   providerType: string | undefined | null,
@@ -15,12 +20,23 @@ export function apiProviderLogoSrc(
   return path ? `${import.meta.env.BASE_URL}${path.slice(1)}` : undefined;
 }
 
+const ICON_SHAPE: Record<ProviderIconShape, string> = {
+  circle: "rounded-full object-cover",
+  rounded: "rounded-[22%] object-cover",
+  none: "object-contain",
+};
+
 interface ApiProviderLogoProps {
   providerType: string | undefined | null;
   className?: string;
   title?: string;
   /** The connection's name: a type with no logo shows its first letter on a colour from it. */
   name?: string;
+  /** Its uploaded icon replaces the type's logo. */
+  providerId?: string | null;
+  /** Unsaved form choice; null = the type's logo. */
+  customSrc?: string | null;
+  shape?: ProviderIconShape;
 }
 
 export function letterTileColor(name: string): string {
@@ -174,7 +190,33 @@ function LetterTile({
   );
 }
 
-export function ApiProviderLogo({ providerType, className, title, name }: ApiProviderLogoProps) {
+export function ApiProviderLogo({
+  providerType,
+  className,
+  title,
+  name,
+  providerId,
+  customSrc,
+  shape,
+}: ApiProviderLogoProps) {
+  const stored = useProviderIcon(providerId);
+  const storedShape = useProviderIconShape(providerId);
+  const custom = customSrc === undefined ? stored : customSrc;
+  if (custom) {
+    return (
+      <img
+        src={custom}
+        alt=""
+        title={title}
+        aria-hidden
+        className={cn(
+          "shrink-0",
+          ICON_SHAPE[shape ?? storedShape],
+          className,
+        )}
+      />
+    );
+  }
   if (providerType === "github_copilot") {
     return (
       <span title={title} aria-hidden className="inline-flex shrink-0">

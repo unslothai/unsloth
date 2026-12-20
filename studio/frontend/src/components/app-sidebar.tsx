@@ -3786,7 +3786,6 @@ export function AppSidebar() {
     monitor: {
       icon: ActivityIcon,
       label: t("shell.navigation.monitor"),
-      badge: t("shell.navigation.newBadge"),
       active: pathname === "/monitor",
       onClick: () => {
         navigateFromRow({ to: "/monitor" });
@@ -3836,7 +3835,6 @@ export function AppSidebar() {
     assistants: {
       icon: AssistantIcon,
       label: t("shell.navigation.assistants"),
-      badge: t("shell.navigation.newBadge"),
       active: pathname === "/assistants",
       onClick: () => {
         navigateFromRow({ to: "/assistants" });
