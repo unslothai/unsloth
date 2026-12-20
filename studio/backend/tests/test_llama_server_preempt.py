@@ -178,6 +178,7 @@ class TestGating:
             has = True,
             pool = False,
             caps = caps,
+            resident = True,
             **kw,
         ):
             return preempt.parking_planned(
@@ -185,12 +186,18 @@ class TestGating:
                 architecture = arch,
                 has_preempt_marker = has,
                 has_dsv4_pool_marker = pool,
+                has_resident_marker = resident,
                 env = env,
                 **kw,
             )
 
         assert planned()
         assert planned(env = {preempt.PREEMPT_ENV: "1"})
+        # Parking without the resident-window pins frees no VRAM: dormant unless forced on.
+        assert not planned(resident = False)
+        assert planned(resident = False, env = {preempt.PREEMPT_ENV: "1"})
+        assert not planned(resident = False, env = {preempt.PREEMPT_ENV: "0"})
+        assert not planned(env = {preempt.PREEMPT_ENV: "off"})
         assert not planned(has = False)
         assert not planned(has = False, env = {preempt.PREEMPT_ENV: "1"})
         assert not planned(env = {preempt.PREEMPT_ENV: "0"})
@@ -745,7 +752,9 @@ def _spilled_with_caps(
     """``preempt_caps`` / ``dsv4_pool``: the bundled build carries each marker (probe faked, the
     fixture's server is not a real file)."""
     monkeypatch.setattr(
-        lc, "_server_preempt_markers", lambda _binary: (preempt_caps, preempt_caps and dsv4_pool)
+        lc,
+        "_server_preempt_markers",
+        lambda _binary: (preempt_caps, preempt_caps and dsv4_pool, preempt_caps),
     )
 
     orig_launch = placement._launch

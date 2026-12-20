@@ -115,6 +115,27 @@ PROFILES = {
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
     "lmr": {"lm_reserve_lib": True},
+    # KV parking builds: r14.2 parks (--preempt-ram) without the resident-window pins; r15 adds
+    # --kv-resident-seqs (#739) and the unified-KV parity pins in libllama (#743-#748).
+    "kvpre_r142": {"preempt_lib": True},
+    "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
+    "kvpre_r15": {"preempt_lib": True, "kvres_lib": True},
+    "kvpre_r15_off": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "0"},
+    },
+    "kvpre_r15_kill": {"preempt_lib": True, "kvres_lib": True, "env": {"LLAMA_KVU_RESIDENT": "0"}},
+    "kvpre_r15_recompute": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"LLAMA_ARG_PREEMPT_RECOMPUTE": "1"},
+    },
+    "kvpre_r15_user2": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv-resident-seqs", "2"],
+    },
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
@@ -403,6 +424,17 @@ def cells(full = None):
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 16, "txt32")
+    for model in ("gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"):
+        for profile in (
+            "kvpre_r142",
+            "kvpre_r142_on",
+            "kvpre_r15",
+            "kvpre_r15_off",
+            "kvpre_r15_kill",
+            "kvpre_r15_recompute",
+            "kvpre_r15_user2",
+        ):
+            add("cuda-linux", model, 16, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -1305,6 +1337,19 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
             d, g, name, *a, **k
         )
+    try:
+        from core.inference import llama_server_preempt as _kvpre
+    except ImportError:  # a Studio without KV parking: the markers have no reader
+        _kvpre = None
+    if prof.get("preempt_lib") and _kvpre is not None:
+        _kvpre_common = set(_kvpre.PREEMPT_RAM_MARKERS)
+        _kvpre_lib = set()
+        if prof.get("kvres_lib"):
+            _kvpre_common |= set(_kvpre.KV_RESIDENT_COMMON_MARKERS)
+            _kvpre_lib |= set(_kvpre.KV_RESIDENT_LIB_MARKERS)
+        _kvpre_fm, _kvpre_lm = L._fitter_has_marker, L._libllama_has_marker
+        L._fitter_has_marker = lambda b, m: bool(_kvpre_common & set(m)) or _kvpre_fm(b, m)
+        L._libllama_has_marker = lambda b, m: bool(_kvpre_lib & set(m)) or _kvpre_lm(b, m)
     if prof.get("lm_reserve_lib"):
         _lm_reads = L._lib_reads_env
         _lm_names = frozenset(

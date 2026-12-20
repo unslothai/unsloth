@@ -37,6 +37,19 @@ DSV4_POOL_ENV = "LLAMA_DSV4_PREEMPT_POOL"
 PREEMPT_RAM_MARKERS = (b"LLAMA_ARG_PREEMPT_RAM",)
 # src/llama-kv-cache-dsv4.cpp: getenv("LLAMA_DSV4_PREEMPT_POOL") lands in libllama.
 DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
+# The unified-KV parity pins (unslothai/llama.cpp #739, #743-#748): --kv-resident-seqs N sizes the
+# sliding windows of a shared pool for N live sequences and parks the rest, so one user on -np 4 gets
+# the -np 1 cache and output. common/arg.cpp: .set_env("LLAMA_ARG_KV_RESIDENT_SEQS") (server or
+# libllama-common); libllama: the #739 kill switch and the #746 park layout fix (restores a parked
+# lone sequence into the cells it left, so forced parks stay token-identical).
+KV_RESIDENT_COMMON_MARKERS = (b"LLAMA_ARG_KV_RESIDENT_SEQS",)
+KV_RESIDENT_LIB_MARKERS = (b"LLAMA_KVU_RESIDENT\0", b"LLAMA_KVU_FAST_PARKLAYOUT\0")
+# In the environment llama-server inherits, 0 makes libllama ignore --kv-resident-seqs (a window per slot).
+KVU_RESIDENT_ENV = "LLAMA_KVU_RESIDENT"
+KV_RESIDENT_ARG_ENV = "LLAMA_ARG_KV_RESIDENT_SEQS"
+# One resident window: the -np 1 cache for whoever is generating; other slots park in host RAM.
+KV_RESIDENT_SEQS_DEFAULT = 1
+_ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
 # /props.preempt.notices is the SSE notice protocol version; 2 = ": preempted / resumed / recomputed / preempt-keepalive".
 PREEMPT_NOTICES_MIN = 2
@@ -75,6 +88,17 @@ def preempt_switch_on(env: Optional[Mapping[str, str]] = None) -> bool:
     return value is None or value.strip().lower() not in _OFF_VALUES
 
 
+def preempt_switch_forced(env: Optional[Mapping[str, str]] = None) -> bool:
+    """``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: park even on a build without the resident-window pins."""
+    value = (os.environ if env is None else env).get(PREEMPT_ENV)
+    return value is not None and value.strip().lower() in _ON_VALUES
+
+
+def kv_resident_killed(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (os.environ if env is None else env).get(KVU_RESIDENT_ENV)
+    return value is not None and value.strip() == "0"
+
+
 def architecture_gated_off(architecture: Optional[str]) -> bool:
     return (architecture or "").strip().lower() in _GATED_OFF_ARCHITECTURES
 
@@ -101,6 +125,8 @@ class ServerPreempt:
     ram_mib: int
     notices: int
     policy: Optional[str] = None
+    # /props.preempt.resident: the --kv-resident-seqs the server applied (0 = a window per slot).
+    resident: int = 0
 
     @property
     def parks(self) -> bool:
@@ -124,7 +150,12 @@ def parse_props_preempt(props: Optional[Mapping]) -> Optional[ServerPreempt]:
     except (TypeError, ValueError):
         notices = 0
     policy = raw.get("policy")
+    try:
+        resident = max(0, int(raw.get("resident") or 0))
+    except (TypeError, ValueError):
+        resident = 0
     return ServerPreempt(
+        resident = resident,
         enabled = raw.get("enabled") is True,
         ram_mib = ram_mib,
         notices = notices,
@@ -176,13 +207,18 @@ def parking_planned(
     architecture: Optional[str],
     has_preempt_marker: bool,
     has_dsv4_pool_marker: bool = False,
+    has_resident_marker: bool = False,
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """Before launch: the build carries the preemption marker (and, for DeepSeek-V4, the row pool one)
     and nothing opts out, so Studio names a budget. /props confirms it after launch; admission keeps
-    the fair share until it does."""
+    the fair share until it does. Unset switch: only builds with the resident-window pins, since
+    parking alone frees no VRAM (every slot still holds its own sliding window); =1 parks on any
+    build with the preemption marker."""
     if not preempt_switch_on(env) or not has_preempt_marker:
+        return False
+    if not has_resident_marker and not preempt_switch_forced(env):
         return False
     if not caps.get("supports_kv_unified"):
         return False
@@ -197,6 +233,59 @@ def parking_planned(
     if "--no-kv-unified" in args or "-no-kvu" in args:
         return False
     return True
+
+
+def _last_int_arg(extra_args, flag: str) -> Optional[int]:
+    value: Optional[int] = None
+    args = [str(a) for a in (extra_args or ())]
+    for i, raw in enumerate(args):
+        text = None
+        if raw == flag and i + 1 < len(args):
+            text = args[i + 1]
+        elif raw.startswith(flag + "="):
+            text = raw.split("=", 1)[1]
+        if text is None:
+            continue
+        try:
+            value = int(text)
+        except ValueError:
+            continue
+    return value
+
+
+def user_kv_resident_seqs(extra_args, env: Optional[Mapping[str, str]] = None) -> Optional[int]:
+    """The ``--kv-resident-seqs`` a user chose: extra args, else ``LLAMA_ARG_KV_RESIDENT_SEQS``."""
+    named = _last_int_arg(extra_args, "--kv-resident-seqs")
+    if named is not None:
+        return named
+    value = (os.environ if env is None else env).get(KV_RESIDENT_ARG_ENV)
+    if value is None:
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None
+
+
+def kv_resident_seqs_planned(
+    *,
+    parking: bool,
+    has_resident_marker: bool,
+    architecture: Optional[str] = None,
+    extra_args = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> int:
+    """Sliding windows the launch prices: the user's ``--kv-resident-seqs``, else Studio's 1 on a
+    build with the pins; 0 (a window per slot) without parking, the pins or with the kill switch.
+    DeepSeek-V4 keeps per-sequence row streams (no shared cells), which libllama refuses to cap."""
+    if not parking or not has_resident_marker or kv_resident_killed(env):
+        return 0
+    if is_dsv4_architecture(architecture):
+        return 0
+    named = user_kv_resident_seqs(extra_args, env)
+    if named is not None:
+        return max(0, named)
+    return KV_RESIDENT_SEQS_DEFAULT
 
 
 def extra_args_preempt_ram(extra_args) -> Optional[int]:

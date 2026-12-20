@@ -38,8 +38,7 @@ def _auto(monkeypatch):
     monkeypatch.delenv(preempt.PREEMPT_ENV, raising = False)
     monkeypatch.delenv(preempt.DSV4_POOL_ENV, raising = False)
     monkeypatch.delenv("LLAMA_ARG_PREEMPT_RECOMPUTE", raising = False)
-    lc._binary_has_any_marker.cache_clear()
-    lc._LINKED_LIB_NAMES_CACHE.clear()
+    # binary_scan keys every answer on the file's identity (path, inode, size, mtime): fresh files reprobe.
 
 
 # ------------------------------------------------------------------ marker probe
@@ -81,13 +80,13 @@ def _build(
 @pytest.mark.parametrize(
     "preempt_in,pool,expected",
     [
-        ("common", True, (True, True)),
-        ("impl", True, (True, True)),
-        ("server", True, (True, True)),
-        ("common", False, (True, False)),
-        (None, False, (False, False)),
+        ("common", True, (True, True, False)),
+        ("impl", True, (True, True, False)),
+        ("server", True, (True, True, False)),
+        ("common", False, (True, False, False)),
+        (None, False, (False, False, False)),
         # The pool marker alone parks nothing: the server has no --preempt-ram.
-        (None, True, (False, False)),
+        (None, True, (False, False, False)),
     ],
 )
 def test_markers_in_a_shared_library_build(tmp_path, preempt_in, pool, expected):
@@ -108,44 +107,49 @@ def test_markers_across_library_names(tmp_path, common_name, core_name):
     binary = _build(
         tmp_path, preempt_in = "common", pool = True, common_name = common_name, core_name = core_name
     )
-    assert lc._server_preempt_markers(binary) == (True, True)
+    assert lc._server_preempt_markers(binary) == (True, True, False)
 
 
 @pytest.mark.parametrize("pool", [True, False])
 def test_markers_in_a_static_build(tmp_path, pool):
     binary = _build(tmp_path, preempt_in = "server", pool = pool, shared = False)
-    assert lc._server_preempt_markers(binary) == (True, pool)
+    assert lc._server_preempt_markers(binary) == (True, pool, False)
 
 
 def test_missing_or_unreadable_build_fails_closed(tmp_path):
-    assert lc._server_preempt_markers(None) == (False, False)
-    assert lc._server_preempt_markers(str(tmp_path / "nope")) == (False, False)
+    assert lc._server_preempt_markers(None) == (False, False, False)
+    assert lc._server_preempt_markers(str(tmp_path / "nope")) == (False, False, False)
 
 
 def test_a_rebuilt_library_is_reprobed(tmp_path):
     """The cache keys on (path, mtime, size): swapping the bundled build is seen without a restart."""
     binary = _build(tmp_path, preempt_in = "common", pool = False)
-    assert lc._server_preempt_markers(binary) == (True, False)
+    assert lc._server_preempt_markers(binary) == (True, False, False)
     core = tmp_path / "libllama.so.0"
     core.write_bytes(b"libllama rebuilt\0LLAMA_DSV4_PREEMPT_POOL\0")
     st = core.stat()
     os.utime(core, ns = (st.st_atime_ns, st.st_mtime_ns + 10**9))
-    assert lc._server_preempt_markers(binary) == (True, True)
+    assert lc._server_preempt_markers(binary) == (True, True, False)
 
 
 # ------------------------------------------------------------------ launch plans
 
+# (preemption, DeepSeek-V4 row pool, resident-window pins). "parking_no_resident" is r14.2: it
+# parks, but without --kv-resident-seqs every slot keeps its own sliding window, so Studio stays dormant.
 MARKER_CASES = {
-    "neither": (False, False),
-    "preempt_only": (True, False),
-    "both": (True, True),
+    "neither": (False, False, False),
+    "parking_no_resident": (True, False, False),
+    "preempt_only": (True, False, True),
+    "both": (True, True, True),
 }
 
 
 def _with_markers(monkeypatch, markers):
-    has_preempt, has_pool = markers
+    has_preempt, has_pool, has_resident = markers
     monkeypatch.setattr(
-        lc, "_server_preempt_markers", lambda _binary: (has_preempt, has_preempt and has_pool)
+        lc,
+        "_server_preempt_markers",
+        lambda _binary: (has_preempt, has_preempt and has_pool, has_preempt and has_resident),
     )
 
 
@@ -162,10 +166,12 @@ def _flag(cmd, name):
 
 
 def _without_preempt(cmd):
-    if "--preempt-ram" not in cmd:
-        return list(cmd)
-    i = cmd.index("--preempt-ram")
-    return cmd[:i] + cmd[i + 2 :]
+    out = list(cmd)
+    for flag in ("--preempt-ram", "--kv-resident-seqs"):
+        if flag in out:
+            i = out.index(flag)
+            out = out[:i] + out[i + 2 :]
+    return out
 
 
 def _dsv41_160k(
@@ -253,6 +259,8 @@ class TestDeepSeekV41:
         assert _flag(base, "--parallel") == "2" and "--kv-unified" in base, base
         if case == "both":
             assert int(_flag(cmd, "--preempt-ram")) > 0, cmd
+            # Per-sequence row streams: libllama would refuse the resident cap.
+            assert "--kv-resident-seqs" not in cmd
             assert _without_preempt(cmd) == base
             assert backend._preempt_dsv4_pool is True
         else:
@@ -279,11 +287,12 @@ class TestQwen4Hybrid:
         _, base, _ = _qwen4_hybrid(tmp_path / "base", monkeypatch, MARKER_CASES["neither"])
         _, cmd, _ = _qwen4_hybrid(tmp_path / case, monkeypatch, MARKER_CASES[case])
         assert _flag(base, "--parallel") == "2" and "--preempt-ram" not in base
-        if case == "neither":
+        if case in ("neither", "parking_no_resident"):
             assert cmd == base
         else:
             # The pool marker is DeepSeek's alone: a Qwen4 plan is the same with or without it.
             assert int(_flag(cmd, "--preempt-ram")) > 0, cmd
+            assert _flag(cmd, "--kv-resident-seqs") == "1", cmd
             assert _without_preempt(cmd) == base
 
     @pytest.mark.parametrize("kill", ["0", "false"])

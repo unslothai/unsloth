@@ -7617,12 +7617,18 @@ def _libllama_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) ->
     return False
 
 
-def _server_preempt_markers(bin_path: Optional[str]) -> tuple[bool, bool]:
-    """(KV preemption, DeepSeek-V4 row pool preemption) compiled into the bundled build.
-    The first lives with common/ (the server or libllama-common), the second in libllama."""
+def _server_preempt_markers(bin_path: Optional[str]) -> tuple[bool, bool, bool]:
+    """(KV preemption, DeepSeek-V4 row pool preemption, resident-window pins) compiled into the bundled
+    build. Preemption and --kv-resident-seqs live with common/ (the server or libllama-common), the row
+    pool and the resident-window cache code in libllama: the pins count only when both halves carry them."""
     has_preempt = _fitter_has_marker(bin_path, _preempt.PREEMPT_RAM_MARKERS)
     has_pool = has_preempt and _libllama_has_marker(bin_path, _preempt.DSV4_PREEMPT_POOL_MARKERS)
-    return has_preempt, has_pool
+    has_resident = (
+        has_preempt
+        and _fitter_has_marker(bin_path, _preempt.KV_RESIDENT_COMMON_MARKERS)
+        and all(_libllama_has_marker(bin_path, (m,)) for m in _preempt.KV_RESIDENT_LIB_MARKERS)
+    )
+    return has_preempt, has_pool, has_resident
 
 
 # q8_0 banded kernel registration string (survives strip); only llama.cpp#399 builds have it.
@@ -26956,6 +26962,8 @@ class LlamaCppBackend:
     _server_preempt: Optional[tuple] = None
     # The last launch planned DeepSeek-V4 parking (libllama row pool marker found, kill switch unset).
     _preempt_dsv4_pool: bool = False
+    # The launch's --kv-resident-seqs (Studio's 1 or the user's): sliding windows priced for these only; 0 = one per slot.
+    _kv_resident_seqs_planned: int = 0
 
     def _host_peak_bytes(self, fit_kwargs: Mapping[str, Any], growth_bytes: int) -> Optional[int]:
         """Host bytes the fit spills (host-side weights, host KV, checkpoints) plus the growth."""
@@ -29500,7 +29508,7 @@ class LlamaCppBackend:
             if swa_full:
                 swa_cells_total = total_cells
             else:
-                swa_limit = swa * (slots if kv_unified else 1) + ubatch
+                swa_limit = swa * (self._swa_window_slots(slots) if kv_unified else 1) + ubatch
                 swa_cells_per_stream = min(cells_per_stream, swa_limit)
                 swa_cells_per_stream = _pad_kv_cells(swa_cells_per_stream)
                 swa_cells_total = swa_cells_per_stream * streams
@@ -30244,7 +30252,7 @@ class LlamaCppBackend:
         swa_mask = 0
         sliding_window = self._effective_sliding_window()
         if sliding_window > 0:
-            swa_mask = _pad_kv_cells(sliding_window * par + ub) * ub * 2
+            swa_mask = _pad_kv_cells(sliding_window * self._swa_window_slots(par) + ub) * ub * 2
         # A recurrent block works on every slot's state at once.
         inner = getattr(self, "_ssm_inner_size", None) or 0
         recurrent = 0
@@ -30285,6 +30293,13 @@ class LlamaCppBackend:
         par = max(1, int(n_parallel))
         rows = min(ub, par * (1 + spec_draft_n_max)) - min(ub, par)
         return max(priced, rows * n_vocab * 4 * self._NGRAM_WIDE_ROW_COPIES)
+
+    def _swa_window_slots(self, n_parallel) -> int:
+        """Sliding windows the server's unified pool keeps: one per slot, or the launch's
+        ``--kv-resident-seqs`` R when llama-server parks the others (SWA cells = R windows + ubatch)."""
+        slots = max(1, int(n_parallel or 1))
+        resident = int(getattr(self, "_kv_resident_seqs_planned", 0) or 0)
+        return min(slots, resident) if resident > 0 else slots
 
     def _effective_sliding_window(self) -> int:
         """The sliding window when some layer really slides, else 0. Phi-4-mini
@@ -30492,7 +30507,7 @@ class LlamaCppBackend:
             n_swa = (
                 n_ctx
                 if swa_full
-                else min(n_ctx, _pad_kv_cells(window * max(1, int(n_parallel)) + ub))
+                else min(n_ctx, _pad_kv_cells(window * self._swa_window_slots(n_parallel) + ub))
             )
             if n_swa * ub <= self._INKLING2_DENSE_CHUNK_ELEMS // max(1, n_head):
                 n_swa = 0
@@ -30589,7 +30604,9 @@ class LlamaCppBackend:
         for n_stream in streams:
             elems = max(elems, self._inkling2_chunk_elems(n_ctx, ub, n_head, n_stream))
             if window > 0:
-                n_swa = n_ctx if swa_full else min(n_ctx, window * slots + ub)
+                n_swa = (
+                    n_ctx if swa_full else min(n_ctx, window * self._swa_window_slots(slots) + ub)
+                )
                 elems = max(elems, self._inkling2_chunk_elems(n_swa, ub, n_head, n_stream))
         n_kv = _pad_kv_cells(n_ctx)
         fixed = (
@@ -30638,7 +30655,12 @@ class LlamaCppBackend:
         window = self._effective_sliding_window()
         caches = [(n_ctx, full)]
         if window > 0 and swa:
-            caches.append((n_ctx if swa_full else min(n_ctx, window * slots + ub), swa))
+            caches.append(
+                (
+                    n_ctx if swa_full else min(n_ctx, window * self._swa_window_slots(slots) + ub),
+                    swa,
+                )
+            )
         mask, rel = self._INKLING2_VK_CHUNK_MASK_BYTES, self._INKLING2_VK_REL_POS_BYTES
         best = 0
         for n_stream in streams:
@@ -30939,7 +30961,7 @@ class LlamaCppBackend:
             split_fixed = self._CTX_COMPUTE_SPLIT_MULT * n_embd * ub * 4
             sliding_window = self._effective_sliding_window()
             if sliding_window > 0:
-                swa_cells = _pad_kv_cells(sliding_window * max(1, int(n_parallel)) + ub)
+                swa_cells = _pad_kv_cells(sliding_window * self._swa_window_slots(n_parallel) + ub)
                 split_fixed += (self._CTX_COMPUTE_SPLIT_MULT - 1) * swa_cells * mask_rate
         return int((per_tok + split_extra) * n_ctx + split_fixed)
 
@@ -38167,15 +38189,23 @@ class LlamaCppBackend:
 
             server_caps = _launch_caps(binary)
             # The child will park (its build carries the preemption marker and nothing opts out): keep the slot count, each slot gets all of -c.
-            _has_preempt, _has_dsv4_pool = _server_preempt_markers(binary)
+            _has_preempt, _has_dsv4_pool, _has_resident = _server_preempt_markers(binary)
             _parking_planned = _preempt.parking_planned(
                 caps = server_caps,
                 architecture = self._architecture,
                 has_preempt_marker = _has_preempt,
                 has_dsv4_pool_marker = _has_dsv4_pool,
+                has_resident_marker = _has_resident,
                 extra_args = extra_args,
             ) and _preempt.host_can_park(
                 self._available_system_memory_mib(), self._host_memory_capacity_mib()
+            )
+            # Sliding windows priced for the resident sequences only (the server parks the rest).
+            self._kv_resident_seqs_planned = _preempt.kv_resident_seqs_planned(
+                parking = _parking_planned,
+                has_resident_marker = _has_resident,
+                architecture = self._architecture,
+                extra_args = extra_args,
             )
             self._server_preempt = None
             self._preempt_dsv4_pool = bool(_parking_planned and _has_dsv4_pool)
@@ -48557,6 +48587,18 @@ class LlamaCppBackend:
                     )
                     if _preempt_mib > 0:
                         cmd.extend(["--preempt-ram", str(_preempt_mib)])
+                        if (
+                            self._kv_resident_seqs_planned > 0
+                            and _preempt.user_kv_resident_seqs(extra_args) is None
+                        ):
+                            cmd.extend(["--kv-resident-seqs", str(self._kv_resident_seqs_planned)])
+                    elif self._kv_resident_seqs_planned > 0:
+                        logger.warning(
+                            "No host RAM to park into: the sliding windows were priced for %d "
+                            "resident sequence(s) but the server keeps one per slot.",
+                            self._kv_resident_seqs_planned,
+                        )
+                    if _preempt_mib > 0:
                         # Swap parks only: a recompute park re-prefills a generating sequence and is not
                         # token-exact on GPU, so Studio never asks for it (argv here, env at spawn).
                         if extra_args and any(
@@ -65385,6 +65427,18 @@ _binary_scan.register(
     ),
 )
 _binary_scan.register(("libggml-base.so*",), _env_marker("GGML_ALLOC_CHECK_CHUNKS"))
+# KV parking: preemption and --kv-resident-seqs in common/ (server or libllama-common), the row pool and
+# the resident-window cache in libllama (a static server carries both), so one read answers each file.
+_binary_scan.register(
+    (*_LLAMA_COMMON_LIB_NAMES, "llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+    *_preempt.PREEMPT_RAM_MARKERS,
+    *_preempt.KV_RESIDENT_COMMON_MARKERS,
+)
+_binary_scan.register(
+    (*_LLAMA_LIB_GLOBS, "llama-server", "llama-server.exe"),
+    *_preempt.DSV4_PREEMPT_POOL_MARKERS,
+    *_preempt.KV_RESIDENT_LIB_MARKERS,
+)
 for _row in _PIN_OPT_INS:
     _binary_scan.register(_row.globs, _env_marker(_row.env))
 del _row
