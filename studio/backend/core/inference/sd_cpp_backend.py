@@ -625,15 +625,12 @@ _HELP_TEXT_CACHE_MAX = 8
 _help_text_cache_lock = threading.Lock()
 
 
-def _help_cache_key(binary: str) -> Optional[tuple[str, int, int]]:
+def _help_cache_key(binary: str) -> Optional[tuple]:
     # A bare name is resolved by the spawn through PATH, not by stat; only explicit paths are cached.
     if not os.path.dirname(binary):
         return None
-    try:
-        st = os.stat(binary)
-    except (OSError, ValueError):
-        return None
-    return (os.path.abspath(binary), int(st.st_size), int(st.st_mtime_ns))
+    # (realpath, dev, ino, size, mtime_ns, ctime_ns): a same-size, same-mtime replace re-probes.
+    return binary_scan.file_identity(binary)
 
 
 def _sd_cpp_probe_output(binary: str, *args: str) -> Optional[str]:

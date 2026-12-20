@@ -240,7 +240,7 @@ def test_embed_help_text_invalidated_by_binary_update(tmp_path, monkeypatch):
 
     def fake_run(cmd, **kw):
         runs.append(cmd)
-        return types.SimpleNamespace(stdout = outs[len(runs) - 1], stderr = "")
+        return types.SimpleNamespace(stdout = outs[len(runs) - 1], stderr = "", returncode = 0)
 
     monkeypatch.setattr(mod.sys, "platform", "linux")
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
@@ -268,7 +268,9 @@ def test_version_probes_cached_per_binary_version(tmp_path, monkeypatch, module,
 
     def fake_run(cmd, **kw):
         runs.append(cmd)
-        return types.SimpleNamespace(stdout = "version: 9000 (abc1234)\nv1.2.3\n", stderr = "")
+        return types.SimpleNamespace(
+            stdout = "version: 9000 (abc1234)\nv1.2.3\n", stderr = "", returncode = 0
+        )
 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
     first = getattr(mod, fn)(str(exe))
@@ -309,7 +311,9 @@ def test_audio_cpp_probe_key_catches_same_mtime_replace(tmp_path, monkeypatch):
 
     def fake_run(cmd, **kw):
         runs.append(cmd)
-        return types.SimpleNamespace(stdout = "backends: cpu,cuda\n", stderr = b"--request-path")
+        return types.SimpleNamespace(
+            stdout = "backends: cpu,cuda\n", stderr = b"--request-path", returncode = 0
+        )
 
     monkeypatch.setattr(srv.subprocess, "run", fake_run)
     monkeypatch.setattr(srv, "child_env", lambda b: {})
@@ -335,3 +339,154 @@ def test_glob_dir_does_not_trust_a_listing_younger_than_the_timestamp_tick(tmp_p
     os.utime(tmp_path, ns = (old, old))
     binary_scan.glob_dir(tmp_path, "libggml*.so*")
     assert binary_scan._globs
+
+
+def _failing_then_ok(ok_stdout, fail_stdout = "error while loading shared libraries"):
+    runs = []
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        if len(runs) == 1:
+            return types.SimpleNamespace(stdout = fail_stdout, stderr = "", returncode = 127)
+        return types.SimpleNamespace(stdout = ok_stdout, stderr = "", returncode = 0)
+
+    return runs, fake_run
+
+
+@pytest.mark.parametrize(
+    "module, fn, ok",
+    [
+        ("utils.llama_cpp_update", "_installed_build_number", "version: 9000 (abc1234)\n"),
+        ("utils.whisper_cpp_update", "_installed_whisper_version", "v1.2.3\n"),
+    ],
+)
+def test_failed_version_probe_is_never_cached(tmp_path, monkeypatch, module, fn, ok):
+    import importlib
+
+    mod = importlib.import_module(module)
+    exe = tmp_path / "server"
+    exe.write_bytes(b"x")
+    runs, fake_run = _failing_then_ok(ok)
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    assert getattr(mod, fn)(str(exe)) is None
+    # Repaired outside the binary (a library installed): the same file now answers.
+    assert getattr(mod, fn)(str(exe)) is not None
+    assert getattr(mod, fn)(str(exe)) is not None
+    assert len(runs) == 2
+
+
+def test_failed_embed_help_is_never_cached(tmp_path, monkeypatch):
+    from core.rag import embed_llama_server as mod
+
+    exe = tmp_path / "llama-server"
+    exe.write_bytes(b"x")
+    runs, fake_run = _failing_then_ok("--embedding")
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    assert "--embedding" not in mod.LlamaServerBackend._help_text(str(exe))
+    assert mod.LlamaServerBackend._help_text(str(exe)) == "--embedding"
+    assert mod.LlamaServerBackend._help_text(str(exe)) == "--embedding"
+    assert len(runs) == 2
+
+
+def test_failed_audio_and_whisper_probes_are_never_cached(tmp_path, monkeypatch):
+    from core.inference import audio_cpp_server as srv
+    from core.inference import stt_ggml_sidecar as stt
+
+    exe = tmp_path / "whisper-server"
+    exe.write_bytes(b"x")
+    runs, fake_run = _failing_then_ok("backends: cpu\n")
+    monkeypatch.setattr(srv.subprocess, "run", fake_run)
+    monkeypatch.setattr(srv, "child_env", lambda b: {})
+    srv._compiled_cache.clear()
+    assert srv.compiled_backends(str(exe)) is None
+    assert srv.compiled_backends(str(exe)) == frozenset({"cpu"})
+    assert srv.compiled_backends(str(exe)) == frozenset({"cpu"})
+    assert len(runs) == 2
+
+    stt._REQUEST_PATH_SUPPORT.clear()
+    help_runs = []
+
+    def fake_help(cmd, **kw):
+        help_runs.append(cmd)
+        if len(help_runs) == 1:
+            return types.SimpleNamespace(stdout = b"", stderr = b"loader error", returncode = 127)
+        return types.SimpleNamespace(stdout = b"--request-path", stderr = b"", returncode = 0)
+
+    monkeypatch.setattr(stt.subprocess, "run", fake_help)
+    monkeypatch.setattr(stt, "_whisper_install_marker", lambda b: None)
+    monkeypatch.setattr(stt, "_whisper_server_child_env", lambda b: {})
+    assert stt._supports_request_path(str(exe)) is False
+    assert stt._supports_request_path(str(exe)) is True
+    assert stt._supports_request_path(str(exe)) is True
+    assert len(help_runs) == 2
+
+
+def test_audio_list_devices_stays_live(tmp_path, monkeypatch):
+    from core.inference import audio_cpp_server as srv
+
+    exe = tmp_path / "audio-server"
+    exe.write_bytes(b"x")
+    rows = [
+        'Vulkan:0 "AMD Radeon" [DISCRETE]\n',
+        'Vulkan:0 "AMD Radeon" [DISCRETE]\nVulkan:1 "NVIDIA RTX" [DISCRETE]\n',
+    ]
+    runs = []
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        return types.SimpleNamespace(stdout = rows[len(runs) - 1], stderr = "", returncode = 0)
+
+    monkeypatch.setattr(srv.subprocess, "run", fake_run)
+    monkeypatch.setattr(srv, "child_env", lambda b: {})
+    assert len(srv._vulkan_device_rows(str(exe))) == 1
+    # A card hot-plugged with the binary unchanged is seen on the next ask.
+    assert len(srv._vulkan_device_rows(str(exe))) == 2
+
+
+def test_unreadable_scan_and_derived_failures_are_never_cached(tmp_path, monkeypatch):
+    lib = tmp_path / "libggml-cuda.so"
+    lib.write_bytes(b"pad MARKER pad")
+    import mmap as _mmap
+
+    real = _mmap.mmap
+    calls = []
+
+    def flaky(*a, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(24, "Too many open files")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(binary_scan.mmap, "mmap", flaky)
+    assert binary_scan.contains_each_or_none(lib, [b"MARKER"]) is None
+    assert binary_scan.contains_each_or_none(lib, [b"MARKER"]) == [True]
+
+    seen = []
+
+    def compute(p):
+        seen.append(p)
+        return None if len(seen) == 1 else ("libc.so.6",)
+
+    assert binary_scan.derived(lib, "t", compute, keep = lambda v: v is not None) is None
+    assert binary_scan.derived(lib, "t", compute, keep = lambda v: v is not None) == ("libc.so.6",)
+    assert binary_scan.derived(lib, "t", compute, keep = lambda v: v is not None) == ("libc.so.6",)
+    assert len(seen) == 2
+
+
+def test_sd_cpp_help_and_identity_keys_catch_same_mtime_replace(tmp_path):
+    from core.inference import sd_cpp_backend as be
+    from core.inference import sd_cpp_engine as eng
+
+    exe = tmp_path / "sd-cli"
+    exe.write_bytes(b"a" * 10)
+    before = (be._help_cache_key(str(exe)), eng._identity_key(str(exe)))
+    st = os.stat(exe)
+    new = tmp_path / "staged"
+    new.write_bytes(b"b" * 10)
+    os.utime(new, ns = (st.st_atime_ns, st.st_mtime_ns))
+    os.replace(new, exe)
+    after = (be._help_cache_key(str(exe)), eng._identity_key(str(exe)))
+    assert None not in before and None not in after
+    assert before[0] != after[0] and before[1] != after[1]
+    assert be._help_cache_key("sd-cli") is None

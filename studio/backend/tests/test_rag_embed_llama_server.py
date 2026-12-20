@@ -858,7 +858,7 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         def fake_run(cmd, **kwargs):
             seen.update(kwargs)
-            return types.SimpleNamespace(stdout = "--embedding", stderr = "")
+            return types.SimpleNamespace(stdout = "--embedding", stderr = "", returncode = 0)
 
         monkeypatch.setattr(mod.sys, "platform", "linux")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
@@ -873,7 +873,7 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         def fake_run(cmd, **kwargs):
             seen.update(kwargs)
-            return types.SimpleNamespace(stdout = "--embedding", stderr = "")
+            return types.SimpleNamespace(stdout = "--embedding", stderr = "", returncode = 0)
 
         monkeypatch.setattr(mod.sys, "platform", "darwin")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)

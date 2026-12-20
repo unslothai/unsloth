@@ -713,10 +713,12 @@ def _supports_request_path(binary: str) -> bool:
                 env = _whisper_server_child_env(binary),
                 **windows_hidden_subprocess_kwargs(),
             )
-            cached = b"--request-path" in probe.stdout + probe.stderr
-        except Exception:  # noqa: BLE001 -- a probe failure only means no route
-            cached = False
-        _REQUEST_PATH_SUPPORT[key] = cached
+        except Exception:  # noqa: BLE001 -- a probe failure only means no route, and is retried
+            return False
+        cached = b"--request-path" in (probe.stdout or b"") + (probe.stderr or b"")
+        # A failed run without the flag in its output (loader error, crash) is not kept.
+        if cached or probe.returncode == 0:
+            _REQUEST_PATH_SUPPORT[key] = cached
     return cached
 
 

@@ -14151,7 +14151,10 @@ def _resolve_llama_binary(binary: str, *, template_only: bool = False) -> Path:
     resolved = Path(binary).resolve()
     seen = {resolved}
     for _ in range(8):
-        target = _binary_scan.derived(resolved, "wrapper_exec_target", _wrapper_exec_target)
+        target = _binary_scan.derived(
+            resolved, "wrapper_exec_target", _wrapper_exec_target, keep = _read_ok
+        )
+        target = None if target is _READ_FAILED else target
         if target is None:
             break
         if template_only and not _is_installer_entrypoint(str(resolved)):
@@ -14164,12 +14167,19 @@ def _resolve_llama_binary(binary: str, *, template_only: bool = False) -> Path:
     return resolved
 
 
-def _wrapper_exec_target(path) -> Optional[str]:
+_READ_FAILED = object()
+
+
+def _read_ok(value) -> bool:
+    return value is not _READ_FAILED
+
+
+def _wrapper_exec_target(path):
     try:
         with open(path, "rb") as _f:
             _head = _f.read(256)
     except OSError:
-        return None
+        return _READ_FAILED
     if not _head.startswith(b"#!"):
         return None
     _m = re.search(r'exec "\$\(dirname "\$0"\)/([^"]+)"', _head.decode("utf-8", "ignore"))
@@ -14194,15 +14204,18 @@ def _is_installer_entrypoint(binary: str) -> bool:
             return True
     except OSError:
         return True
-    return _binary_scan.derived(path, "installer_entrypoint", _matches_installer_template)
+    value = _binary_scan.derived(
+        path, "installer_entrypoint", _matches_installer_template, keep = _read_ok
+    )
+    return True if value is _READ_FAILED else value
 
 
-def _matches_installer_template(path) -> bool:
+def _matches_installer_template(path):
     try:
         with open(path, "rb") as fh:
             head = fh.read(4096)
     except OSError:
-        return True
+        return _READ_FAILED
     if not head.startswith(b"#!"):
         return True
     return bool(_INSTALLER_WRAPPER_RE.match(head.decode("utf-8", "ignore")))
@@ -17305,11 +17318,13 @@ class LlamaCppBackend:
         bin_path = cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
         if not bin_path or not Path(bin_path).is_file():
             return None
-        cache_key = cls._probe_cache_key(bin_path) or (bin_path, 0, 0)
+        cache_key = cls._probe_cache_key(bin_path)
         with cls._capability_cache_lock:
-            if cache_key in cls._build_number_cache:
+            if cache_key is not None and cache_key in cls._build_number_cache:
                 return cls._build_number_cache[cache_key]
         build: Optional[int] = None
+        # Only a clean exit is kept: a spawn error, timeout or loader failure probes again.
+        conclusive = False
         try:
             env = cls._llama_server_env_for_binary(bin_path)
             if sys.platform == "darwin":
@@ -17331,10 +17346,12 @@ class LlamaCppBackend:
             )
             if match and int(match.group(1)) > 1:
                 build = int(match.group(1))
+            conclusive = result.returncode == 0
         except Exception as exc:
             logger.debug("llama-server --version probe failed: %s", exc)
-        with cls._capability_cache_lock:
-            cls._build_number_cache[cache_key] = build
+        if conclusive and cache_key is not None:
+            with cls._capability_cache_lock:
+                cls._build_number_cache[cache_key] = build
         return build
 
     def _auto_mtp_slower_than_ngram(self, binary: Optional[str] = None) -> bool:
@@ -18178,7 +18195,12 @@ class LlamaCppBackend:
                         )
                         caps[value_key] = result.returncode == 0
                         # Spawn errors, timeouts, signals and NTSTATUS crashes (unsigned) probe again.
-                        if value_cache_key is not None and 0 <= result.returncode < 0xC0000000:
+                        # 126 / 127: the loader or shell could not run it, not a verdict on the value.
+                        if (
+                            value_cache_key is not None
+                            and 0 <= result.returncode < 0xC0000000
+                            and result.returncode not in (126, 127)
+                        ):
                             with cls._capability_cache_lock:
                                 cls._reasoning_budget_value_cache[value_cache_key] = caps[value_key]
                     except (OSError, subprocess.SubprocessError):

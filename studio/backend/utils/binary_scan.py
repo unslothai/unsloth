@@ -307,9 +307,7 @@ def _query_status(
             failed = True
         with _lock:
             if failed:
-                _failed[ident] = None
-                while len(_failed) > _MAX_FILES:
-                    _failed.popitem(last = False)
+                # Never kept: a transient read error or a repaired file answers on the next ask.
                 return [_fail_value(kind) for _key_, kind, _q in items], False
             entry = _results.setdefault(ident, {})
             entry.update(found)
@@ -363,7 +361,14 @@ def search_groups(path, pattern: "re.Pattern[bytes]") -> Optional[tuple]:
 _derived: "OrderedDict[tuple, object]" = OrderedDict()
 
 
-def derived(path, name: Hashable, compute):
+def derived(
+    path,
+    name: Hashable,
+    compute,
+    *,
+    keep = None,
+):
+    """``compute(path)`` once per file version; a value ``keep`` rejects is returned but not kept."""
     try:
         st = os.stat(path)
     except (OSError, ValueError, TypeError):
@@ -382,6 +387,8 @@ def derived(path, name: Hashable, compute):
             _derived.move_to_end(key)
             return _derived[key]
     value = compute(path)
+    if keep is not None and not keep(value):
+        return value
     with _lock:
         _derived[key] = value
         while len(_derived) > _MAX_FILES:

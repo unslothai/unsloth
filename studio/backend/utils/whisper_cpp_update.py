@@ -105,6 +105,8 @@ def _version_output(binary: str) -> Optional[str]:
         )
     except Exception:  # pragma: no cover - defensive
         return None
+    if proc.returncode != 0:
+        return None  # a failed run is retried, never kept
     return (proc.stderr or "") + (proc.stdout or "")
 
 

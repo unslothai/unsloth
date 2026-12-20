@@ -426,13 +426,9 @@ _IDENTITY_MEMO_MAX = 32
 _IDENTITY_MEMO_TTL_S = 60.0
 
 
-def _identity_key(binary: str) -> Optional[tuple[str, int, int, int]]:
-    """Keyed on st_mtime and st_ctime, since restored mtimes hide same-size replacements on POSIX; None when unreadable, so that candidate is never memoized."""
-    try:
-        st = os.stat(binary)
-    except OSError:
-        return None
-    return (str(Path(binary).resolve(strict = False)), st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+def _identity_key(binary: str) -> Optional[tuple]:
+    """(realpath, dev, ino, size, mtime_ns, ctime_ns), since restored mtimes hide same-size replacements; None when unreadable, so that candidate is never memoized."""
+    return binary_scan.file_identity(binary)
 
 
 def help_text_identifies_sd_cpp(help_text: str) -> bool:

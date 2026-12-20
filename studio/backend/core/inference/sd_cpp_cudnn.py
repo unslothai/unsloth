@@ -128,8 +128,14 @@ def _scan_file(path: Path) -> tuple[bool, Optional[int]]:
 
 def _elf_needed(path: Path) -> Optional[list[str]]:
     """DT_NEEDED names of a 64-bit little-endian ELF (None if not one, or unreadable), parsed once per file version. Never raises."""
-    names = binary_scan.derived(path, "elf_needed", _parse_elf_needed)
-    return list(names) if names is not None else None
+    names = binary_scan.derived(
+        path, "elf_needed", _parse_elf_needed, keep = lambda v: v is not _UNREADABLE
+    )
+    return list(names) if isinstance(names, tuple) else None
+
+
+# A read error is retried on the next call; "not an ELF" is an answer and is kept.
+_UNREADABLE = object()
 
 
 def _parse_elf_needed(path) -> Optional[tuple[str, ...]]:
@@ -168,7 +174,9 @@ def _parse_elf_needed(path) -> Optional[tuple[str, ...]]:
                             strtab[val : strtab.index(b"\x00", val)].decode("utf-8", "replace")
                         )
             return tuple(names)
-    except (OSError, ValueError, struct.error):
+    except OSError:
+        return _UNREADABLE
+    except (ValueError, struct.error):
         return None
 
 

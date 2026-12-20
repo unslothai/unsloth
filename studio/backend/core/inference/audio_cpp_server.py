@@ -337,7 +337,7 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
         return _compiled_cache[key]
     found: Optional[frozenset[str]] = None
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             [binary, "--version"],
             capture_output = True,
             text = True,
@@ -346,14 +346,17 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
             timeout = 15,
             env = child_env(binary),
             check = False,
-        ).stdout
+        )
+        out = proc.stdout or ""
         for line in out.splitlines():
             name, _, value = line.partition(":")
             if name.strip().lower() == "backends":
                 found = frozenset(b.strip().lower() for b in value.split(",") if b.strip()) or None
                 break
     except (OSError, subprocess.SubprocessError):
-        found = None
+        return None  # a failed probe is retried, never kept
+    if proc.returncode != 0 and found is None:
+        return None
     _compiled_cache[key] = found
     return found
 
@@ -363,16 +366,13 @@ _VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MUL
 _AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
 # Datacenter and older driver names drop the vendor ("Tesla T4", "Quadro RTX 8000").
 _NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b", re.IGNORECASE)
-_vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
 
 
 def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
-    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say."""
-    key = binary_scan.file_identity(binary)
-    if key is None:
+    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say. Not cached:
+    device masks, drivers and hot-plug change the answer without the binary changing."""
+    if binary_scan.file_identity(binary) is None:
         return []
-    if key in _vulkan_rows_cache:
-        return _vulkan_rows_cache[key]
     try:
         out = subprocess.run(
             [binary, "--list-devices"],
@@ -386,9 +386,7 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    rows = [(int(i), name, kind.upper()) for i, name, kind in _VULKAN_DEVICE_ROW.findall(out or "")]
-    _vulkan_rows_cache[key] = rows
-    return rows
+    return [(int(i), name, kind.upper()) for i, name, kind in _VULKAN_DEVICE_ROW.findall(out or "")]
 
 
 def vulkan_amd_device(binary: str) -> Optional[int]:

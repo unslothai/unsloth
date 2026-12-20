@@ -169,6 +169,10 @@ def _with_dyld_path(env: dict[str, str], lib_dir: str) -> dict[str, str]:
     return out
 
 
+class _FailedHelp(str):
+    """``--help`` text from a run that did not exit cleanly: used, never cached."""
+
+
 class LlamaServerBackend:
     """Manages a llama.cpp embedding subprocess and talks to it over HTTP."""
 
@@ -273,7 +277,7 @@ class LlamaServerBackend:
             "embed_llama_server_help",
             lambda: LlamaServerBackend._run_help(binary),
             extra = (sys.platform,),
-            keep = bool,
+            keep = lambda text: bool(text) and not isinstance(text, _FailedHelp),
         )
 
     @staticmethod
@@ -297,10 +301,12 @@ class LlamaServerBackend:
                 env = probe_env,
                 **windows_hidden_subprocess_kwargs(),
             )
-            return (proc.stdout or "") + (proc.stderr or "")
         except Exception as e:  # noqa: BLE001
             logger.warning("could not run `llama-server --help`: %s", e)
             return ""
+        text = (proc.stdout or "") + (proc.stderr or "")
+        # A failed run (loader error, crash) is kept only out of the cache: its text still answers.
+        return text if proc.returncode == 0 else _FailedHelp(text)
 
     def _assert_embedding_support(self, binary: str) -> None:
         help_text = self._help_text(binary)
