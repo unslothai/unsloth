@@ -1507,11 +1507,35 @@ def test_subagent_model_id_warns_when_status_unavailable(monkeypatch, capsys):
     assert "could not verify the loaded GGUF variant" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("flag", ["--as-subagent", "--as-subagent=true", "--as-subagent=false"])
-def test_hermes_rejects_as_subagent(flag):
-    result = CliRunner().invoke(start.start_app, ["hermes", flag])
-    assert result.exit_code == 1
-    assert "--as-subagent is not supported for hermes." in result.output
+def test_hermes_subagent_separates_parent_window_and_worker_route(
+    fake_studio, tmp_path, monkeypatch
+):
+    yaml = pytest.importorskip("yaml")
+    source = tmp_path / "parent"
+    source.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(source))
+    config = source / "config.yaml"
+    original = """model: {provider: 'custom:cloud', default: main, context_length: 262144}
+providers:
+  cloud: {base_url: 'https://example.org/v1', key_env: MY_CLOUD_KEY}
+  unused: {api_key: unrelated}
+"""
+    config.write_text(original)
+    (source / ".env").write_text("UNRELATED=unrelated")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    home = tmp_path / "agents" / "hermes-subagent"
+    raw = (home / "config.yaml").read_text()
+    assert "unrelated" not in raw and not (home / ".env").exists()
+    assert config.read_text() == original
+    data = yaml.safe_load(raw)
+    assert data["model"] == {"provider": "custom:cloud", "default": "main"}
+    assert data["providers"]["cloud"]["models"]["main"]["context_length"] == 262144
+    delegation = data["delegation"]
+    provider = data["providers"][delegation["provider"].split(":")[1]]
+    assert provider["base_url"] == BASE + "/v1"
+    assert provider["key_env"] == "UNSLOTH_SUBAGENT_KEY"
+    assert provider["models"][delegation["model"]]["context_length"] == MODEL["context_length"]
 
 
 @pytest.mark.parametrize("agent", ["openclaw", "hermes", "dsh", "vibe"])
