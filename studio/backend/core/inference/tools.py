@@ -24013,6 +24013,7 @@ def _truncate(
     *,
     session_id: str | None = None,
     reader: str | None = None,
+    task = None,
 ) -> str:
     # Resolved per call: an import-time default freezes before any model loads.
     if limit is None:
@@ -24054,6 +24055,8 @@ def _truncate(
             )
     else:
         spill, complete = _spill_full_output(text, workdir, scope)
+    if spill and task is not None and task.handed_off.is_set():
+        task.output_notice = _spill_phrase(spill, complete)
     if limit <= 0:
         # No room: a one-line stub keeps the thread servable so the next fit can recover.
         stub = _zero_room_stub(size, spill, complete)
@@ -26122,7 +26125,9 @@ def _python_exec(
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
-            _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)
+            _truncate(
+                result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted, task = task
+            )
             if result.strip()
             else "(no output)" + hint
         )
@@ -26457,7 +26462,9 @@ def _bash_exec(
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         result = _defuse_sentinels(result)  # before the fit; see _python_exec
         result = (
-            _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)
+            _truncate(
+                result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted, task = task
+            )
             if result.strip()
             else "(no output)" + hint
         )

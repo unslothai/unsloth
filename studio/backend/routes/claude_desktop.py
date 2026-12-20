@@ -68,11 +68,14 @@ def _model() -> Optional[dict]:
         return _slot_model_objects()
 
     for entry in model_slots.in_slot(None, primary_models) or ():
-        if entry.get("device") == "npu":
-            continue
-        if entry.get("id") and entry.get("task") is None and not entry.get("connection"):
-            if entry.get("loaded") is not False:
-                return entry
+        if (
+            entry.get("device") != "npu"
+            and entry.get("id")
+            and entry.get("task") is None
+            and not entry.get("connection")
+            and entry.get("loaded") is not False
+        ):
+            return entry
     return None
 
 
@@ -136,14 +139,10 @@ def _alive(holder: object) -> bool:
         return False
 
 
-def _holder(record: dict) -> Optional[dict]:
-    return record.get("studio") or record.get("owner")
-
-
 def recover() -> None:
     with _lock:
         record = desktop.state()
-        holder = _holder(record)
+        holder = record.get("studio") or record.get("owner")
         if not holder or _alive(holder) or not _revoke(record):
             return
         if desktop.restore_when_closed(record):
