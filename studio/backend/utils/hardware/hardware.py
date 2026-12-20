@@ -8488,8 +8488,11 @@ def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
         return False
     # R570+ MIG: the launcher pins CUDA-device (instance) ordinals, not the physical cards SMI rows name.
     try:
-        from . import mig
-        return mig.visible_devices() is None
+        from . import mig, nvidia
+        if not mig.possible():
+            return True
+        # visible_devices() is also None when the probe failed or is off, so ask the listing as well.
+        return mig.visible_devices() is None and nvidia.get_mig_gpu_indices_or_none() == set()
     except Exception as e:
         logger.debug("MIG probe failed; not offering torchless GPU picks: %s", e)
         return False

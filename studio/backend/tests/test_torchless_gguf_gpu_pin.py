@@ -84,7 +84,9 @@ def _torchless_host(
     monkeypatch.setattr(amd, "get_gpu_vram_report", _refuse)
     import utils.hardware.mig as mig
 
+    monkeypatch.setattr(mig, "possible", lambda: True)
     monkeypatch.setattr(mig, "visible_devices", lambda **kwargs: None)
+    monkeypatch.setattr(nvidia, "get_mig_gpu_indices_or_none", lambda: set())
     monkeypatch.setattr(main, "_system_gpu_cache", None)
     for name in (
         "CUDA_VISIBLE_DEVICES",
@@ -260,6 +262,18 @@ def test_mig_host_offers_no_torchless_picks(monkeypatch):
     _, inference_gpu = _system()
     # Nothing to pick: the empty torch inventory stands, as before this change.
     assert not (inference_gpu.get("gguf_gpu_ids_supported") and inference_gpu["devices"])
+
+
+@pytest.mark.parametrize("listed", [{0}, None])
+def test_unanswered_mig_probe_offers_no_torchless_picks(monkeypatch, listed):
+    """visible_devices() is None for a failed or disabled probe too: MIG rows, or no listing, mean no picks."""
+    import utils.hardware.hardware as hw
+    import utils.hardware.nvidia as nvidia
+
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    monkeypatch.setattr(nvidia, "get_mig_gpu_indices_or_none", lambda: listed)
+
+    assert hw.torchless_cuda_gpu_ids() is None
 
 
 @pytest.mark.parametrize(
