@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -298,3 +299,58 @@ def test_golden_launch_table(plan):
         "and commit fixtures/launch_plan/golden.txt so the review shows which hardware moves.\n"
         + "\n".join(diff[:200])
     )
+
+
+def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
+    """UNSLOTH_MOE_PIN_AVAIL_EXPERTS=0 relaunches every cell the pinned-expert RAM pricing moves exactly as before."""
+    path = os.path.join(H.FIXTURES, "golden_moe_pin_avail_off.txt")
+    with open(path, encoding = "utf-8") as f:
+        want = dict(
+            ln.rstrip("\n").split("  ", 1) for ln in f if ln.strip() and not ln.startswith("#")
+        )
+    with open(H.GOLDEN, encoding = "utf-8") as f:
+        golden = dict(
+            ln.rstrip("\n").split("  ", 1) for ln in f if ln.strip() and not ln.startswith("#")
+        )
+    # Each listed cell really moves with the pricing on, so the switch is exercised, not a no-op.
+    same = [cid for cid in want if golden.get(cid) == want[cid]]
+    assert not same, (
+        f"{len(same)} cells listed as moved do not differ in golden.txt:\n" + "\n".join(same[:20])
+    )
+    out = tmp_path / "plan.json"
+    env = dict(
+        os.environ,
+        LAUNCH_PLAN_ENV = json.dumps({"UNSLOTH_MOE_PIN_AVAIL_EXPERTS": "0"}),
+        LAUNCH_PLAN_FILTER = "^(" + "|".join(re.escape(cid) for cid in want) + ")$",
+    )
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 2
+    r = subprocess.run(
+        [
+            sys.executable,
+            os.path.join(HERE, "_launch_plan_harness.py"),
+            "--out",
+            str(out),
+            "-j",
+            str(max(2, min(8, cpus))),
+            "--root",
+            str(tmp_path / "work"),
+        ],
+        capture_output = True,
+        text = True,
+        timeout = 900,
+        env = env,
+    )
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    with open(out) as f:
+        data = json.load(f)
+    got = dict(ln.split("  ", 1) for ln in H.golden_lines(data["results"], data["models_dir"]))
+    assert sorted(got) == sorted(want)
+    bad = [
+        f"{cid}\n  want {want[cid]}\n  got  {got[cid]}"
+        for cid in sorted(want)
+        if got[cid] != want[cid]
+    ]
+    assert not bad, f"{len(bad)} cells differ with the kill switch on:\n" + "\n".join(bad[:20])

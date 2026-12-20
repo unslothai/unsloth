@@ -162,7 +162,7 @@ def test_the_selector_picks_one_pin_from_the_os_facts(monkeypatch, release, api,
 def test_a_release_the_probe_demoted_gets_the_fallback_whatever_the_api_set_says(monkeypatch, api):
     chosen, reason = mxc_runtime.choose_pin((1, 26200, 10251), api, frozenset({_PRIMARY.version}))
     assert chosen is _LEGACY
-    assert "failed its probe" in reason
+    assert reason.startswith("the built-in container failed its probe on ")
 
 
 def test_the_selector_never_picks_an_older_base_container_pin():
