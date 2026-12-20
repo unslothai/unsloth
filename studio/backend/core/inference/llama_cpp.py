@@ -7119,8 +7119,7 @@ def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) 
     args = [str(arg) for arg in extra_args] if extra_args else []
     if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
         return None
-    # llama.cpp reads no cgroup quota, and Studio's own restriction check sees only v2 cpu.max: a v1 CFS quota (here or
-    # on a parent) of 2 CPUs under 8 threads measured 6.5-34.6x slower decode.
+    # llama.cpp reads no cgroup quota and _restricted_cpu_count sees only v2 cpu.max.
     quota_threads: Optional[int] = None
     if _gguf_v1_cpu_quota_cap_on() and not _extra_args_set_any_flag(args, _THREAD_OVERRIDE_FLAGS):
         try:
