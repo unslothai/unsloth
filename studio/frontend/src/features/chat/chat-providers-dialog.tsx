@@ -549,13 +549,11 @@ export function ChatProvidersSettings({
     editingProviderId ? editingBackendProviderType : null,
   ) && !decisionsOnly;
   const supportsAutoCompactTokens =
-    Boolean(providerType) &&
-    providerType !== "openai_codex" &&
-    providerType !== "github_copilot" &&
-    !decisionsOnly;
-  // A Remote Unsloth peer runs tool chats under its own waiting limit, so it keeps the app-wide one.
+    Boolean(providerType) && providerType !== "github_copilot" && !decisionsOnly;
   const supportsFirstTokenWait =
-    supportsAutoCompactTokens && providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE;
+    supportsAutoCompactTokens &&
+    providerType !== "openai_codex" &&
+    providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE;
   const autoCompactModels = useMemo(
     () => [...new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])],
     [selectedModelIds, manualModelIds],
