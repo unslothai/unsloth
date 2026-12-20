@@ -108,6 +108,7 @@ class ToolTask:
     exit_code: Optional[int] = None
     stopped_by: Optional[str] = None
     result: Optional[str] = None
+    output_notice: str = ""
     proc_cancel: threading.Event = field(default_factory = threading.Event)
     done: threading.Event = field(default_factory = threading.Event)
     handed_off: threading.Event = field(default_factory = threading.Event)
@@ -651,6 +652,8 @@ def status_text(
     heading: str = "Output",
 ) -> str:
     head = f"Task {task.label} ({task.kind}): {_first_line(task.command)}\n{_state_line(task)}"
+    if task.output_notice and not task.running():
+        head += "\n" + task.output_notice
     if task.note and not task.running():
         head += "\n" + _defuse(task.note)
     return head + "\n" + _tail_block(task, lines, 12000, heading = heading)

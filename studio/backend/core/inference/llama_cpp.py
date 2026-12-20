@@ -62450,7 +62450,10 @@ class LlamaCppBackend:
                         and (_edit_draft or "submit_lines" not in _enabled_tool_names)
                         and not client_tool_names
                         and requested_choice == "auto"
-                        and _length_continuations < _MAX_LENGTH_CONTINUATIONS
+                        and (
+                            _edit_draft is not None
+                            or _length_continuations < _MAX_LENGTH_CONTINUATIONS
+                        )
                         and _continuation_credits < _MAX_CONTINUATION_CREDITS
                         and not (cancel_event and cancel_event.is_set())
                     ):
