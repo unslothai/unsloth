@@ -322,3 +322,51 @@ def test_boundary_labels_handle_zero_length_documents():
     assert all_empty["input_ids"].shape == (1, 0)
     assert all_empty["labels"].shape == (1, 0)
     assert all_empty["packed_seq_lengths"].tolist() == [0, 0]
+
+
+def test_mrope_documents_handle_zero_length_documents():
+    from unsloth.utils.mm_packing import _DocumentRopeIndex
+
+    class _StrictEmptyQwenVL(_FakeQwenVL):
+        def get_rope_index(
+            self,
+            input_ids,
+            image_grid_thw = None,
+            video_grid_thw = None,
+            attention_mask = None,
+        ):
+            if input_ids.shape[1] == 0:
+                raise ValueError("max() iterable argument is empty")
+            return super().get_rope_index(
+                input_ids,
+                image_grid_thw = image_grid_thw,
+                video_grid_thw = video_grid_thw,
+                attention_mask = attention_mask,
+            )
+
+    model = _StrictEmptyQwenVL()
+    rope_index = _DocumentRopeIndex(model.get_rope_index, model.config)
+
+    a = _qwen_image([1, 9, 2], 4, [1, 2, 2])
+    b = _text([4, 5])
+
+    ref_single = pack_multimodal_documents([a], rope_index = rope_index)
+    trailing = pack_multimodal_documents([a, _all_padded()], rope_index = rope_index)
+    leading = pack_multimodal_documents([_all_padded(), a], rope_index = rope_index)
+    assert trailing["labels"].tolist() == ref_single["labels"].tolist()
+    assert trailing["position_ids"].tolist() == ref_single["position_ids"].tolist()
+    assert trailing["packed_seq_lengths"].tolist() == [3, 0]
+    assert leading["labels"].tolist() == ref_single["labels"].tolist()
+    assert leading["position_ids"].tolist() == ref_single["position_ids"].tolist()
+    assert leading["packed_seq_lengths"].tolist() == [0, 3]
+
+    ref_pair = pack_multimodal_documents([a, b], rope_index = rope_index)
+    middle = pack_multimodal_documents([a, _all_padded(), b], rope_index = rope_index)
+    assert middle["labels"].tolist() == ref_pair["labels"].tolist()
+    assert middle["position_ids"].tolist() == ref_pair["position_ids"].tolist()
+    assert middle["packed_seq_lengths"].tolist() == [3, 0, 2]
+
+    all_empty = pack_multimodal_documents([_all_padded(), _all_padded()], rope_index = rope_index)
+    assert all_empty["position_ids"].shape == (4, 1, 0)
+    assert all_empty["position_ids"].dtype == torch.long
+    assert all_empty["packed_seq_lengths"].tolist() == [0, 0]
