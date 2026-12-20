@@ -34,7 +34,7 @@ test("the side chat's context is the main chat's text, newest first within its b
 test("context is the owning chat's, read once at the send, before the run awaits anything", () => {
   const panel = read("../src/features/chat/components/side-chat.tsx");
   // Only its own chat's messages: a reader for chat A gives nothing while chat B is shown.
-  assert.match(panel, /useBrowserStore\.getState\(\)\.chat === chat\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
+  assert.match(panel, /useBrowserStore\.getState\(\)\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
   assert.match(panel, /sideContext=\{readContext\}/);
   const adapter = read("../src/features/chat/api/chat-adapter.ts");
   const run = adapter.slice(adapter.indexOf("export function createOpenAIStreamAdapter"));
@@ -91,4 +91,11 @@ test("a side chat stays active for its own controls while window chords stay wit
   }
   assert.match(read("../src/components/assistant-ui/tool-confirmation-controls.tsx"), /const chatActive = useChatShortcutsActive\(\);/);
   assert.match(read("../src/components/assistant-ui/voice-shortcuts.tsx"), /const active = useChatShortcutsActive\(\);/);
+});
+
+test("a side chat survives its chat being saved: keyed by its tab, with a context reader that never changes", () => {
+  const panel = read("../src/features/chat/components/side-chat.tsx");
+  assert.match(panel, /<SideChatInstance key=\{tabId\} chat=\{chat\} active=\{active\} \/>/);
+  assert.match(panel, /chatRef\.current = chat;/);
+  assert.match(panel, /useBrowserStore\.getState\(\)\.chat === chatRef\.current/);
 });

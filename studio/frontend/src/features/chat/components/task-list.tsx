@@ -136,7 +136,16 @@ function OpenPlanButton() {
 /** Pinned above the composer while the checklist has steps left. */
 export function TaskListStrip() {
   const t = useT();
-  const items = useTaskList();
+  // From the thread this composer belongs to, not the main chat's published list: a side chat or a
+  // compare pane shows its own checklist.
+  const serialized = useAuiState(({ thread }) => {
+    const live = thread.isRunning ? thread.messages.at(-1) : undefined;
+    return JSON.stringify(latestTaskList(thread.messages, live));
+  });
+  const items = useMemo(
+    () => JSON.parse(serialized) as TaskItem[] | null,
+    [serialized],
+  );
   const [open, setOpen] = useState(false);
   const progress = useMemo(() => (items ? taskProgress(items) : null), [items]);
   if (!items || !progress || progress.finished) return null;

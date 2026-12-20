@@ -8,7 +8,7 @@ import { useT } from "@/i18n";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { MessageCirclePlusIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { sideChatHistory } from "../lib/side-chat";
@@ -129,13 +129,16 @@ function SideChatView({ active }: { active: boolean }) {
  *  context it does not show. Lives while its tab is open, even with the panel closed. */
 function SideChatInstance({ chat, active }: { chat: string; active: boolean }) {
   const slot = useSideChatSlots((state) => state.slots[chat]);
+  // A new chat's key changes when it is first saved; the runtime must not rebuild for that.
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
   // Bound to its own chat: only that chat's messages are context, never whichever chat is shown.
   const readContext = useCallback(
     () =>
-      useBrowserStore.getState().chat === chat
+      useBrowserStore.getState().chat === chatRef.current
         ? sideChatHistory(mainThreadMessages())
         : [],
-    [chat],
+    [],
   );
   return (
     <ChatRuntimeProvider
@@ -151,29 +154,28 @@ function SideChatInstance({ chat, active }: { chat: string; active: boolean }) {
   );
 }
 
-const sideChatKeys = (state: ReturnType<typeof useBrowserStore.getState>) =>
-  [
-    ...new Set(
-      state.tabs.flatMap((tab) => {
-        const entry = currentEntry(tab);
-        return entry.kind === "surface" && entry.surface === "side"
-          ? [tab.chat]
-          : [];
-      }),
-    ),
-  ].join("\u0000");
+// Keyed by the tab, which keeps its id when its chat is adopted under a saved id, so the side
+// chat, which is never saved, survives the main chat's first send.
+const sideChatTabs = (state: ReturnType<typeof useBrowserStore.getState>) =>
+  state.tabs
+    .flatMap((tab) => {
+      const entry = currentEntry(tab);
+      return entry.kind === "surface" && entry.surface === "side"
+        ? [`${tab.id}\u0001${tab.chat}`]
+        : [];
+    })
+    .join("\u0000");
 
 /** Mounted beside the main chat's runtime: a side chat for every chat with a Side chat tab open. */
 export function SideChatHost({ active }: { active: boolean }) {
-  const keys = useBrowserStore(sideChatKeys);
+  const tabs = useBrowserStore(sideChatTabs);
   return (
     <>
-      {keys
-        ? keys
-            .split("\u0000")
-            .map((chat) => (
-              <SideChatInstance key={chat} chat={chat} active={active} />
-            ))
+      {tabs
+        ? tabs.split("\u0000").map((pair) => {
+            const [tabId, chat = ""] = pair.split("\u0001");
+            return <SideChatInstance key={tabId} chat={chat} active={active} />;
+          })
         : null}
     </>
   );
