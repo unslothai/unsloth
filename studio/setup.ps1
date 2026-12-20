@@ -3199,9 +3199,11 @@ function Write-StudioStdoutMirror {
 function step {
     param(
         [Parameter(Mandatory = $true)][string]$Label,
-        [Parameter(Mandatory = $true)][string]$Value,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value,
         [string]$Color = "Green"
     )
+    # A PATH tool Windows blocks (Smart App Control) prints no version: report it, never abort setup.
+    if ([string]::IsNullOrWhiteSpace($Value)) { $Value = "found, but it did not run"; $Color = "Yellow" }
     $padded = if ($Label.Length -ge 15) { $Label.Substring(0, 15) } else { $Label.PadRight(15) }
     if ($script:StudioStdoutRedirected) {
         Write-StudioStdoutMirror ("  {0}{1}" -f $padded, $Value)
@@ -7197,8 +7199,8 @@ function Get-SetupUvExecutableVerdict {
 }
 
 function Get-UvInstallDir {
-    # astral's destination priority, shared so install and lookup cannot drift.
-    foreach ($candidate in @($env:UV_INSTALL_DIR, $env:UV_UNMANAGED_INSTALL, $env:XDG_BIN_HOME)) {
+    foreach ($candidate in @((Get-Variable -Name SetupUvPrivateDir -Scope Script -ValueOnly -ErrorAction SilentlyContinue),
+                             $env:UV_INSTALL_DIR, $env:UV_UNMANAGED_INSTALL, $env:XDG_BIN_HOME)) {
         if ($candidate) { return $candidate }
     }
     # Join-Path returns null for a nonexistent drive under Continue.
@@ -7357,6 +7359,8 @@ function Find-InstalledUv {
     if ($userHome) { $candidates += [System.IO.Path]::Combine($userHome, ".local", "bin") }
     # winget's alias dir reaches PATH only via the registry.
     if ($env:LOCALAPPDATA) { $candidates += [System.IO.Path]::Combine($env:LOCALAPPDATA, "Microsoft", "WinGet", "Links") }
+    # Last, as setup.sh: a uv found above at or over the cap is marked only inside the loop (#24546).
+    if ($StudioHome) { $candidates += [System.IO.Path]::Combine($StudioHome, "uv") }
     $script:InstalledUvLooked = @()
     # Assigned even when no uv.exe exists (StrictMode).
     $script:InstalledUvProbeMiss = $null
@@ -7374,6 +7378,10 @@ function Find-InstalledUv {
             $script:InstalledUvTooOld = $exe
             continue
         }
+        if (Test-SetupUvAtCap -VersionLine $script:SetupUvVersionLine) {
+            Set-SetupUvTooNew -Path $exe
+            continue
+        }
         return $dir
     }
     return $null
@@ -7383,6 +7391,24 @@ function Find-InstalledUv {
 # the Windows installer accepts. Below 0.13.4 uv's bundled roots still trust the compromised
 # emSign CAs.
 $SetupUvMinVersion = "0.13.4"
+$SetupUvCapVersion = "0.14.0"
+$script:SetupUvTooNew = $null
+$script:SetupUvPrivateDir = $null
+
+function Test-SetupUvAtCap {
+    param([string]$VersionLine)
+    if (-not $VersionLine) { return $false }
+    if ($VersionLine -notmatch '(?m)^\s*uv\s+(\d+(?:\.\d+){0,2})') { return $false }
+    try { return ([version]$Matches[1] -ge [version]$SetupUvCapVersion) } catch { return $false }
+}
+
+function Set-SetupUvTooNew {
+    param([string]$Path)
+    $script:SetupUvTooNew = $Path
+    if (-not $StudioHome) { return }
+    $script:SetupUvPrivateDir = Join-Path $StudioHome "uv"
+    $env:UV_UNMANAGED_INSTALL = $script:SetupUvPrivateDir
+}
 
 function Test-SetupUvVersionAtLeast {
     # Unparseable is $false.
@@ -7425,6 +7451,10 @@ function Get-SetupPathUvTooOld {
         -not (Test-SetupUvVersionAtLeast -VersionLine "$line" -Minimum $SetupUvMinVersion)) {
         return $pathUv.Source
     }
+    if (Test-SetupUvAtCap -VersionLine "$line") {
+        Set-SetupUvTooNew -Path $pathUv.Source
+        return $pathUv.Source
+    }
     return $null
 }
 
@@ -7445,8 +7475,10 @@ if ((Get-Command uv -ErrorAction SilentlyContinue) -and -not $pathUvOld) {
     substep "reusing the uv installed at $installedUvDir (it was not on PATH)"
     $UseUv = $true
 } elseif (-not $StageRoot) {
-    if (-not $script:InstalledUvTooOld) { $script:InstalledUvTooOld = $pathUvOld }
-    if ($script:InstalledUvTooOld) {
+    if (-not $script:InstalledUvTooOld -and $pathUvOld -ne $script:SetupUvTooNew) { $script:InstalledUvTooOld = $pathUvOld }
+    if ($script:SetupUvTooNew -and -not $script:InstalledUvTooOld) {
+        substep "the uv at $($script:SetupUvTooNew) is $SetupUvCapVersion or newer, which rejects AMD ROCm wheels; installing the pinned release beside Studio"
+    } elseif ($script:InstalledUvTooOld) {
         substep "the uv at $($script:InstalledUvTooOld) is older than $SetupUvMinVersion; installing the pinned release"
     } elseif ($script:InstalledUvProbeMiss) {
         substep "the uv at $($script:InstalledUvProbeMiss) did not answer --version twice; installing the pinned release"
@@ -7461,7 +7493,8 @@ if ((Get-Command uv -ErrorAction SilentlyContinue) -and -not $pathUvOld) {
             Invoke-SetupCommand { Install-UvFromPinnedRelease } | Out-Null
         }
         # Fallback to winget after a failed pinned install, never the remote installer script.
-        if (-not $script:UvPinnedInstalled -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+        # Not behind a too-new uv: winget would upgrade the user's uv to the latest, still too new.
+        if (-not $script:UvPinnedInstalled -and -not $script:SetupUvPrivateDir -and (Get-Command winget -ErrorAction SilentlyContinue)) {
             Invoke-SetupCommand {
                 winget install --id astral-sh.uv --source winget --accept-source-agreements `
                     --accept-package-agreements --silent

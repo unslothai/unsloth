@@ -185,7 +185,8 @@ class OAICompatTransport:
             ):
 
                 def on_prompt(body):
-                    self.prefilled_thought_closers = self._thought_closers_for(body)
+                    if not body.get("continue_final_message"):
+                        self.prefilled_thought_closers = self._thought_closers_for(body)
 
                 request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
             lines = self._client.stream_chat_completion(

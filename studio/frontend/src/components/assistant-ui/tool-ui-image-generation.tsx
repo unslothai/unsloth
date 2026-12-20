@@ -468,6 +468,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName="Image generation"
         status={status}
         icon={ImageGlyph}
       />
@@ -622,6 +623,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName="Video generation"
         status={status}
         icon={VideoGlyph}
       />

@@ -270,3 +270,32 @@ def test_an_unreachable_weak_link_share_keeps_the_default_share():
     ]
     assert share >= lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
     assert got > 65536
+
+
+def test_a_q8_0_walk_after_the_weak_link_step_keeps_the_f16_context():
+    q8_cap_of, calls = _fake_cap(_linear_share(0.898))
+    got, share = lc._weak_link_cache_cap(
+        q8_cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872, keep_ctx = 143104
+    )
+    assert calls == [
+        lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK,
+        lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA,
+    ]
+    assert got == 143104 and share >= lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+
+
+def test_a_q8_0_walk_that_holds_the_share_past_the_f16_context_keeps_its_own():
+    q8_cap_of, calls = _fake_cap(_linear_share(0.98))
+    got, share = lc._weak_link_cache_cap(
+        q8_cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872, keep_ctx = 131072
+    )
+    assert calls == [lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK]
+    assert got > 131072 and share >= lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK
+
+
+def test_the_keep_context_never_raises_past_the_wanted_context():
+    q8_cap_of, _ = _fake_cap(_linear_share(0.8))
+    got, _share = lc._weak_link_cache_cap(
+        q8_cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 98304, keep_ctx = 143104
+    )
+    assert got <= 98304

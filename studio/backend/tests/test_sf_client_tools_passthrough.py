@@ -12,6 +12,8 @@ import pytest
 
 from models.inference import ChatCompletionRequest, ChatMessage
 from routes.inference import _client_catalog_keeps_passthrough as _keeps, openai_chat_completions
+from state import resumable_streams
+from utils.account_context import current_account_id
 from core.inference.api_monitor import ApiMonitor
 from core.inference.mcp_images import count_image_parts
 
@@ -1131,6 +1133,8 @@ def test_streaming_generator_error_closes_cleanly(monkeypatch):
 
 def test_streaming_disconnect_resets_once(monkeypatch):
     class _DisconnectRequest(_Request):
+        headers = {}
+
         async def is_disconnected(self):
             return True
 
@@ -1146,6 +1150,38 @@ def test_streaming_disconnect_resets_once(monkeypatch):
 
     asyncio.run(_run())
     assert backend.reset_count == 1
+
+
+def test_resumable_ui_stream_survives_disconnect(monkeypatch):
+    stream_id = "b" * 32
+
+    class _DisconnectRequest(_Request):
+        headers = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": stream_id}
+
+        async def is_disconnected(self):
+            return True
+
+    backend = _ScriptedBackend(_fixed("a", "ab", "abc"))
+    payload = _request(tools = [LOOKUP_TOOL], stream = True)
+    _install(monkeypatch, backend)
+
+    async def _run():
+        resp = await openai_chat_completions(
+            payload, request = _DisconnectRequest(), current_subject = "u"
+        )
+        first = await resp.body_iterator.__anext__()
+        await resp.body_iterator.aclose()
+        stream = resumable_streams._STREAMS[stream_id]
+        await stream.task
+        owner = (current_account_id(), "u")
+        rest = resumable_streams.resume(stream_id, owner, len(first))
+        tail = b"".join([c async for c in rest])
+        return first, tail
+
+    first, tail = asyncio.run(_run())
+    assert backend.reset_count == 0
+    assert b"[DONE]" in first + tail
+    assert tail
 
 
 def test_mlx_uses_same_path(monkeypatch):

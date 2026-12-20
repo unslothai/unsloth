@@ -88,6 +88,7 @@ class CreateResearchRun(BaseModel):
     websitePolicy: dict[str, list[str]] | None = None
     instructions: str | None = Field(default = None, max_length = 32_000)
     question: str | None = Field(default = None, max_length = 2000)
+    recoveredGenerationId: str | None = None
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
     # while (state/unattended_runs.py). Stored in the config, so a retry and a restart keep it.
     stopWhenUnattended: bool = False
@@ -533,6 +534,7 @@ def create_research_run(
         if db.has_thread_claim(payload.threadId):
             # A stopped run is re-pointed at this question instead of refusing every later message in the chat.
             run = db.rebind_cancelled(
+                recovered_generation_id = payload.recoveredGenerationId,
                 thread_id = payload.threadId,
                 user_message_id = payload.userMessageId,
                 assistant_message_id = payload.assistantMessageId,
@@ -545,6 +547,7 @@ def create_research_run(
                 )
         else:
             run = db.create_run(
+                recovered_generation_id = payload.recoveredGenerationId,
                 run_id = uuid.uuid4().hex,
                 owner_subject = current_subject,
                 thread_id = payload.threadId,
@@ -621,14 +624,44 @@ def approve_research_plan(
     return run
 
 
+def cancel_bound_research(request: Request, generation: dict) -> None:
+    for run in db.list_active(generation["threadId"]):
+        if (
+            run["assistantMessageId"] != generation["assistantMessageId"]
+            or run["userMessageId"] != generation["userMessageId"]
+        ):
+            continue
+        # A rebind reuses the run ID. Never stop its next attempt.
+        try:
+            status = db.request_cancel(
+                run["id"], expected_attempt = run["retryCount"], original_attempt_only = True
+            )
+        except KeyError:
+            return
+        if status is None:
+            return
+        supervisor = getattr(request.app.state, "research_supervisor", None)
+        if supervisor is not None and status == "cancelling":
+            supervisor.cancel(run["id"])
+        current = db.get_run(run["id"])
+        if current is not None:
+            _sync_assistant(current)
+
+
 @router.post("/{run_id}/cancel")
 def cancel_research_run(
     run_id: str,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expected_attempt: int | None = None,
+    original_attempt_only: bool = False,
 ):
     _require_run(run_id)
-    status = db.request_cancel(run_id)
+    status = db.request_cancel(
+        run_id, expected_attempt = expected_attempt, original_attempt_only = original_attempt_only
+    )
+    if status is None:
+        raise HTTPException(status_code = 409, detail = "Research attempt changed")
     supervisor = getattr(request.app.state, "research_supervisor", None)
     if supervisor is not None and status == "cancelling":
         supervisor.cancel(run_id)

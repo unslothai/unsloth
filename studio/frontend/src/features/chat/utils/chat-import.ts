@@ -355,6 +355,19 @@ const SHAREGPT_ROLES = new Map<string, MessageRecord["role"]>([
   ["system", "system"],
 ]);
 
+// ShareGPT's own speaker names; an OpenAI message never uses them.
+const SHAREGPT_ONLY_ROLES = new Set(["human", "gpt", "input", "output"]);
+
+function isShareGptTurn(turn: unknown): boolean {
+  if (typeof turn !== "object" || turn === null) {
+    return false;
+  }
+  const { role, from } = turn as Record<string, unknown>;
+  return typeof role === "string" && role.trim()
+    ? SHAREGPT_ONLY_ROLES.has(role.trim().toLowerCase())
+    : typeof from === "string";
+}
+
 function sharegptToRecords(
   conversations: unknown[],
   threadId: string,
@@ -396,6 +409,33 @@ function sharegptToRecords(
     idx++;
   }
   return records;
+}
+
+/** Renames a ShareGPT turn's speaker and from/value keys to OpenAI ones; per turn, so rich turns in the same list keep the OpenAI reader. */
+function sharegptTurnToOpenAI(turn: unknown): unknown {
+  if (!isShareGptTurn(turn)) return turn;
+  const msg = turn as Record<string, unknown>;
+  const speaker =
+    typeof msg.role === "string" && msg.role.trim() ? msg.role : (msg.from as string);
+  // Same field order as sharegptToRecords: non-empty content beats value.
+  const content =
+    (typeof msg.content === "string" && msg.content.trim()) ||
+    (Array.isArray(msg.content) && msg.content.length > 0)
+      ? msg.content
+      : msg.value;
+  return {
+    ...msg,
+    role: SHAREGPT_ROLES.get(speaker.trim().toLowerCase()) ?? "assistant",
+    content,
+  };
+}
+
+function messagesListToRecords(
+  list: unknown[],
+  threadId: string,
+  baseTs: number,
+): MessageRecord[] {
+  return oaiMessagesToRecords(list.map(sharegptTurnToOpenAI), threadId, baseTs);
 }
 
 function markdownToRecords(
@@ -705,7 +745,7 @@ export function recordToConversation(
 
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
-    messages = oaiMessagesToRecords(obj.messages, threadId, baseTs);
+    messages = messagesListToRecords(obj.messages, threadId, baseTs);
   }
   if (
     messages.length === 0 &&

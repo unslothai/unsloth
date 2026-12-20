@@ -189,13 +189,18 @@ def h3_process_held_host_bytes() -> int:
     return (fields["RssAnon"] + fields["RssShmem"]) * 1024
 
 
+# "0" restores the uncredited cgroup headroom.
+H3_HOST_GUARD_CREDIT_MAPPED_ENV = "UNSLOTH_H3_HOST_GUARD_CREDIT_MAPPED"
+
+
 def h3_host_capacity_bytes() -> int:
-    """Usable host RAM plus memory this process and render hold, capped at the cgroup limit."""
+    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading."""
     import psutil
     from utils import host_memory
 
     available = int(psutil.virtual_memory().available)
-    budgets = host_memory.cgroup_memory_budgets()
+    credit = str(os.environ.get(H3_HOST_GUARD_CREDIT_MAPPED_ENV, "1")).strip() != "0"
+    budgets = host_memory.cgroup_memory_budgets(credit_mapped = credit)
     headroom_mib = host_memory.cgroup_headroom_mib(budgets)
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) << 20)
@@ -272,9 +277,119 @@ def h3_host_ram_shortfall(
         return (
             f"MiniMax-H3 needs about {required_host_gb:.0f} GB available "
             f"system RAM at this VRAM tier; {host_capacity_gb:.1f} GB is "
-            "available. Load the GGUF artifact instead."
+            f"available.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
         )
     return None
+
+
+# Published unsloth/MiniMax-H3-GGUF sizes of the pair the bare repo defaults to (minimax_h3_fl2va_pruned-UD-Q3_K_XL,
+# video_gguf_default) with the Q4_K_M encoder, and the video + audio VAEs; priced as h3_native_memory_fit's "total".
+H3_NATIVE_AUTO_PAIR_BYTES = (int(8.90 * 1024**3), int(16.97 * 1024**3))
+H3_NATIVE_VAE_PAIR_BYTES = int(5.41 * 1024**3)
+
+
+def h3_gguf_host_room_bytes() -> Optional[int]:
+    """RAM plus swap the GGUF fit reads (``h3_native_host_budgets``) plus what this process holds, which unloading the
+    Diffusers build hands back; None when RAM is unreadable."""
+    ram, swap = h3_native_host_budgets()
+    if ram is None:
+        return None
+    try:
+        held = h3_process_held_host_bytes()
+    except Exception:  # noqa: BLE001 - no reading credits nothing
+        held = 0
+    return int(ram) + int(swap) + int(held)
+
+
+def h3_gguf_host_advice(room_bytes: Optional[int]) -> str:
+    """The GGUF hint for a Diffusers host-RAM refusal: the bare GGUF repo's default pair when it fits, else the Q2_K
+    pair Auto never picks (named as a manual pick), else that no GGUF pair fits."""
+    vae_overhead = H3_NATIVE_VAE_PAIR_BYTES + H3_NATIVE_HOST_OVERHEAD_BYTES
+    auto_need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + vae_overhead
+    q2_need = sum(H3_NATIVE_Q2_PAIR_BYTES) + vae_overhead
+    if room_bytes is None or auto_need <= room_bytes:
+        return " Load the GGUF artifact instead."
+    if q2_need <= room_bytes:
+        return (
+            f" The GGUF artifact's default quant (UD-Q3_K_XL) needs about {_gib(auto_need)} of system RAM, so it does"
+            f" not fit here either; only the Q2_K denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
+            " Auto never picks it, as its output is visibly worse, so to run it here choose Q2_K in the GGUF"
+            " artifact's quant list."
+        )
+    return (
+        f" The GGUF artifact does not fit either: even its smallest pair, the Q2_K denoiser with its Q2_K_M encoder,"
+        f" needs about {_gib(q2_need)} of system RAM."
+    )
+
+
+# Kill switch for the pre-download refusal below; "0" restores the load-then-refuse-every-render behaviour.
+H3_PRELOAD_HOST_RAM_ENV = "UNSLOTH_H3_PRELOAD_HOST_RAM_CHECK"
+
+
+def h3_diffusers_min_host_ram_gb() -> float:
+    """The smallest floor ``h3_host_ram_shortfall`` can apply to any H3 Diffusers load: every resident size the load
+    can record (hosted pre-quantized or bf16 denoiser, quantized or bf16 encoder), streamed or not. The floor never
+    reads the resolution, so no render on a host below it can pass."""
+    from .video_minimax_h3_te import H3_TE_QUANT_RESIDENT_GB
+
+    encoders = (*H3_TE_QUANT_RESIDENT_GB.values(), H3_TEXT_ENCODER_BF16_GB)
+    denoisers = (*H3_TRANSFORMER_PREQUANT_GB.values(), H3_TRANSFORMER_BF16_GB)
+    return min(
+        estimate_h3_diffusers_host_ram_gb(
+            0.0,
+            text_encoder_gb = te,
+            transformer_gb = dit,
+            transformer_streamed = dit_streamed,
+            text_encoder_streamed = te_streamed,
+        )
+        for te in encoders
+        for dit in denoisers
+        for dit_streamed in (False, True)
+        for te_streamed in (False, True)
+    )
+
+
+def h3_host_total_bytes() -> int:
+    """Physical RAM, capped at the enforcing cgroup limit: no reading of ``h3_host_capacity_bytes`` can exceed it on
+    Linux."""
+    import psutil
+    from utils import host_memory
+
+    total = int(psutil.virtual_memory().total)
+    limit_mib = host_memory.cgroup_limit_mib(host_memory.cgroup_memory_budgets())
+    if limit_mib is not None:
+        total = min(total, int(limit_mib) << 20)
+    return total
+
+
+def h3_diffusers_preload_host_shortfall(env: Optional[dict] = None) -> Optional[str]:
+    """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
+
+    Before the download and load, so a host that cannot render H3 at any size is not made to pull ~58 GB first. Uses
+    the generate-time floor (its smallest value, ``h3_diffusers_min_host_ram_gb``) and tolerance, and refuses only when
+    both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
+    can raise the capacity reading, never past the whole RAM. Never raises; an unreadable host refuses nothing."""
+    environ = os.environ if env is None else env
+    if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    try:
+        floor_gb = h3_diffusers_min_host_ram_gb()
+        total_gb = h3_host_total_bytes() / 1_000_000_000
+        capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
+    except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
+        return None
+    if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
+        return None
+    return (
+        f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution (its text encoder and "
+        f"denoiser weights stay in host RAM between steps); this machine has {total_gb:.1f} GB in total, so it was not "
+        f"downloaded or loaded.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
+    )
 
 
 # Extra picker tiers gated by kill switches: VRAM by UNSLOTH_H3_TE_STREAM (else catalog 30), RAM by UNSLOTH_DIFFUSION_PIN_ARENA (else catalog 80).
@@ -447,6 +562,12 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         left = round((source_w - source_w * (new_aspect / old_aspect)) / 2)
     elif old_aspect < new_aspect:
         top = round((source_h - source_h * (old_aspect / new_aspect)) / 2)
+    # Margins that meet would crop to nothing (resized to black): keep the central pair.
+    if (2 * left == source_w or 2 * top == source_h) and os.environ.get(
+        "UNSLOTH_H3_NONEMPTY_CROP", "1"
+    ) != "0":
+        left = min(left, (source_w - 1) // 2)
+        top = min(top, (source_h - 1) // 2)
     # Cropped first: a resize box would let LANCZOS read pixels beyond the crop.
     return image.crop((left, top, source_w - left, source_h - top)).resize(target, Image.LANCZOS)
 
@@ -508,7 +629,14 @@ def h3_denoiser_component(task: Optional[str]) -> str:
     )
 
 
-def fit_h3_reference_image(image: Any, *, width: int, height: int, policy: str) -> Any:
+def fit_h3_reference_image(
+    image: Any,
+    *,
+    width: int,
+    height: int,
+    policy: str,
+    guard_aspect: bool = False,
+) -> Any:
     """Scale a reference to its policy limit without changing its aspect ratio or upscaling."""
     from PIL import Image
 
@@ -522,7 +650,16 @@ def fit_h3_reference_image(image: Any, *, width: int, height: int, policy: str) 
     snap = lambda v: max(  # noqa: E731
         H3_CANVAS_MULTIPLE, round(v * scale / H3_CANVAS_MULTIPLE) * H3_CANVAS_MULTIPLE
     )
-    return image.resize((snap(source_w), snap(source_h)), Image.LANCZOS)
+    fitted_w, fitted_h = snap(source_w), snap(source_h)
+    # Diffusers checks the fitted image before its resize hook; independent grid rounding can break the 4:1 limit.
+    if (
+        guard_aspect
+        and max(source_w, source_h) <= H3_MAX_ASPECT_RATIO * min(source_w, source_h)
+        and os.environ.get("UNSLOTH_H3_REF_ASPECT_GUARD", "1") != "0"
+    ):
+        limit = H3_MAX_ASPECT_RATIO * min(fitted_w, fitted_h)
+        fitted_w, fitted_h = min(fitted_w, limit), min(fitted_h, limit)
+    return image.resize((fitted_w, fitted_h), Image.LANCZOS)
 
 
 @functools.lru_cache(maxsize = None)
@@ -655,8 +792,21 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     from PIL import Image
 
     name = frame.format.name
+    color = {}
+    if (
+        name.startswith("yuv")
+        and frame.colorspace == 1  # AVCOL_SPC_BT709
+        and os.environ.get("UNSLOTH_H3_REF_VIDEO_BT709", "1") != "0"
+    ):
+        # Equal matrices skip sws_setColorspaceDetails (BT.601 result); DEFAULT forces the tagged inverse for RGB.
+        color = dict(
+            src_colorspace = "ITU709",
+            dst_colorspace = "DEFAULT",
+            src_color_range = "JPEG" if frame.color_range == 2 or name.startswith("yuvj") else "MPEG",
+            dst_color_range = "JPEG",
+        )
     if name in _H3_RGB24_FORMATS:
-        image = frame.to_image()
+        image = frame.to_image(**color)
         return image if image.mode == "RGB" else image.convert("RGB")
     source = frame
     if frame.width % 32:
@@ -692,8 +842,19 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
             graph, src, sink = cached
         src.push(frame)
         source = sink.pull()
-    rgb = source.to_ndarray(format = "gbrpf32le")[: frame.height, : frame.width]
-    return Image.fromarray(h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3]), "RGB")
+    rgb = source.to_ndarray(format = "gbrpf32le", **color)[: frame.height, : frame.width]
+    pixels = h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3])
+    # swscale 8 (PyAV 15.1) tints gray -> gbrpf32le green; a monochrome frame has no chroma.
+    if (
+        name.startswith(("gray", "ya"))
+        and os.environ.get("UNSLOTH_H3_REF_VIDEO_GRAY", "1") != "0"
+        and (
+            not np.array_equal(pixels[..., 0], pixels[..., 1])
+            or not np.array_equal(pixels[..., 0], pixels[..., 2])
+        )
+    ):
+        return frame.to_image()
+    return Image.fromarray(pixels, "RGB")
 
 
 def h3_rotation_quarter_turns(rotation: Any) -> int:
@@ -971,14 +1132,8 @@ def _fit_h3_video_frame(
 
 
 def _h3_video_track(container: Any) -> int:
-    videos = container.streams.video
-    # "0": always decode the first video stream, not the one the container marks as default.
-    if len(videos) > 1 and os.environ.get("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "1") != "0":
-        for index, stream in enumerate(videos):
-            flags = getattr(stream, "disposition", 0) or 0
-            if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
-                return index
-    return 0
+    from .video_frames import default_video_track
+    return default_video_track(container, "UNSLOTH_H3_DEFAULT_VIDEO_TRACK")
 
 
 def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Optional[float]]:
@@ -1251,6 +1406,28 @@ def decode_h3_reference_audio(
     return waveform, sample_rate
 
 
+def _h3_downmix_reference(samples: Any, layout: Any) -> Any:
+    """Fold labelled surround into stereo while the container still identifies each speaker."""
+    if layout.name not in ("3.0", "5.0", "5.0(side)", "5.1", "5.1(side)", "7.0", "7.1"):
+        return samples
+    if os.environ.get("UNSLOTH_H3_SURROUND_DOWNMIX", "1") == "0":
+        return samples
+
+    # swresample's stereo fold at rematrix_maxval=1 (no LFE): headroom for the native PCM16 WAV.
+    index = {channel.name: i for i, channel in enumerate(layout.channels)}
+    weight = math.sqrt(0.5)
+    stereo = samples[:, :2].copy()  # FL, FR in all of the layouts above
+    stereo += samples[:, index["FC"], None] * weight
+    scale = 1 + weight
+    for left, right in (("BL", "BR"), ("SL", "SR")):
+        if left in index:
+            stereo[:, 0] += samples[:, index[left]] * weight
+            stereo[:, 1] += samples[:, index[right]] * weight
+            scale += weight
+    stereo /= scale
+    return stereo
+
+
 def _decode_audio_stream(
     container: Any,
     np: Any,
@@ -1305,11 +1482,56 @@ def _decode_audio_stream(
     end_sample = math.floor(trim[1] * sample_rate + 1e-6) if trim else untrimmed_end_sample
     chunks = []
     source_total = 0
+    # Untrimmed: keep pauses between packets as silence, never leading silence.
+    keep_gaps = (
+        trim is None
+        and untrimmed_duration_seconds is None
+        and os.environ.get("UNSLOTH_H3_AUDIO_GAPS", "1") != "0"
+    )
+    previous_end = None
+    tick = max(1, math.ceil(float(stream.time_base or 0) * sample_rate)) if keep_gaps else 0
 
-    def _take(resampled: Any) -> bool:
-        nonlocal source_total
+    aac_end = None
+    if (
+        trim is None
+        and untrimmed_duration_seconds is None
+        and os.environ.get("UNSLOTH_H3_AAC_TAIL", "1") != "0"
+        and stream.codec_context.name == "aac"
+        and "mp4" in container.format.name.split(",")
+        and stream.time_base is not None
+        and stream.time_base * sample_rate == 1
+        and stream.start_time is not None
+        and stream.duration is not None
+    ):
+        aac_end = stream.start_time + stream.duration
+
+    def _take(resampled: Any, source: Any = None) -> bool:
+        nonlocal source_total, previous_end
         block = resampled.to_ndarray().reshape(-1, channels)
-        block_start = source_total
+        # PyAV 15 pads a short last AAC packet to a full frame; keep only its real duration.
+        if (
+            aac_end is not None
+            and source is not None
+            and source.pts is not None
+            and source.time_base == stream.time_base
+            and source.sample_rate == sample_rate
+            and source.samples == resampled.samples
+            and 0 < (getattr(source, "duration", None) or 0) < source.samples
+            and source.pts + source.duration == aac_end
+        ):
+            block = block[: source.duration]
+        gap = 0
+        if keep_gaps:
+            timestamp = _frame_timestamp_seconds(resampled)
+            if timestamp is None:
+                previous_end = None
+            else:
+                position = round(timestamp * sample_rate)
+                # Adjacent stamps can round in opposite directions by half a source tick each.
+                if previous_end is not None and position - previous_end > tick:
+                    gap = position - previous_end
+                previous_end = position + block.shape[0]
+        block_start = source_total + gap
         block_end = block_start + block.shape[0]
         source_total = block_end
         if trim is None and untrimmed_duration_seconds is None and source_total > max_samples:
@@ -1317,6 +1539,8 @@ def _decode_audio_stream(
                 f"MiniMax-H3 reference audio runs up to {H3_REF_VIDEO_MAX_SECONDS:g} seconds; "
                 f"this one is longer. Trim it first."
             )
+        if gap:  # After the duration check: a huge timestamp jump must not allocate.
+            chunks.append(np.zeros((gap, channels), dtype = "float32"))
         take_start = max(block_start, start_sample)
         take_end = min(block_end, end_sample) if end_sample is not None else block_end
         if take_start < take_end:
@@ -1327,7 +1551,7 @@ def _decode_audio_stream(
     stopped = False
     for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
-            if _take(resampled):
+            if _take(resampled, frame):
                 stopped = True
                 break
         if stopped:
@@ -1338,7 +1562,8 @@ def _decode_audio_stream(
     # Short soundtracks are kept, not refused, as in the timestamp path above.
     if not chunks:
         return None, None
-    return np.concatenate(chunks, axis = 0).astype("float32"), sample_rate
+    samples = np.concatenate(chunks, axis = 0).astype("float32")
+    return _h3_downmix_reference(samples, stream.layout), sample_rate
 
 
 def _decode_audio_trim_by_timestamp(
@@ -1409,7 +1634,7 @@ def _decode_audio_trim_by_timestamp(
     # No copied samples means no soundtrack; silence would hide the gap from positional pairing.
     if not copied_any:
         return None, None
-    return output, sample_rate
+    return _h3_downmix_reference(output, stream.layout), sample_rate
 
 
 def write_h3_reference_wav(path: Path, waveform: Any, sample_rate: int) -> None:
@@ -1467,16 +1692,24 @@ class DecodedReferenceImages:
 
 
 def take_decoded_image(
-    pool: Optional[list], source: str, *, max_side: int, max_pixels: Optional[int]
+    pool: Optional[list],
+    source: str,
+    *,
+    max_side: int,
+    max_pixels: Optional[int],
+    srgb: bool = False,
 ) -> Any:
     from .diffusion import decode_b64_image, refuse_oversized_image
+    from .image_color import condition_srgb
+
     if pool:
         for index, (known, size, image) in enumerate(pool):
             if known is source or known == source:
                 del pool[index]
                 refuse_oversized_image(*size, max_side, max_pixels)
-                return image
-    return decode_b64_image(source, mode = "RGB", max_side = max_side, max_pixels = max_pixels)
+                return condition_srgb(image) if srgb else image
+    image = decode_b64_image(source, mode = "RGB", max_side = max_side, max_pixels = max_pixels)
+    return condition_srgb(image, in_place = True) if srgb else image
 
 
 @dataclass(frozen = True)
@@ -2096,7 +2329,8 @@ def h3_native_memory_fit(
     problem = host_problem(True)
     if problem == "total":
         smaller = (
-            f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}."
+            f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
+            f" output is visibly worse, so to run it here choose Q2_K in the model's quant list."
             if q2_total < total + gpu_copy + overhead
             else ""
         )
@@ -2635,7 +2869,12 @@ class H3NativeServerSlot:
             self._stop_locked("idle timeout")
 
 
-def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
+def transcode_video_to_mp4(
+    source: Path,
+    *,
+    fps: int,
+    h3: bool = False,
+) -> bytes:
     """Convert sd.cpp's container (MJPG or uncompressed AVI, WebM) to H.264/AAC MP4 entirely in PyAV, not Diffusers, so the no-torch native runtime can export the clip."""
     import av
 
@@ -2645,7 +2884,17 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
     try:
         with av.open(str(source)) as src, av.open(str(target), mode = "w", format = "mp4") as dst:
             source_video = src.streams.video[0]
-            from .video_encode import add_x264_stream
+            from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
+
+            # The lossless H3 transport carries full-range BGR. Leave Restyle and older YUV transports alone.
+            reference = (
+                h3
+                and source_video.codec_context.name == "rawvideo"
+                and source_video.codec_context.pix_fmt == "bgr24"
+                and os.environ.get("UNSLOTH_H3_NATIVE_REFERENCE_COLOR", "1") != "0"
+            )
+            reformatter = x264_reformatter(av, reference = reference)
+            rgb = x264_reformatter(av, reference = reference)
 
             # The Diffusers export's stream: frame threads, and libx264 capped at AVX2 so output depends on frames only.
             output_video = add_x264_stream(
@@ -2653,6 +2902,7 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
                 fps,
                 int(source_video.codec_context.width),
                 int(source_video.codec_context.height),
+                reference_color = reference,
             )
 
             source_audio = src.streams.audio[0] if src.streams.audio else None
@@ -2670,7 +2920,12 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
             for packet in src.demux(*selected):
                 for frame in packet.decode():
                     if packet.stream.type == "video":
-                        if frame.format.name.startswith("yuvj"):
+                        if reference:
+                            # Match the RGB save path. Direct BGR to YUV uses different swscale rounding.
+                            frame = reference_x264_frame(
+                                rgb.reformat(frame, format = "rgb24"), reformatter
+                            )
+                        elif frame.format.name.startswith("yuvj"):
                             # MJPG yuvj is full range; RGB avoids a limited-range stretch.
                             pts, time_base = frame.pts, frame.time_base
                             frame = av.VideoFrame.from_ndarray(

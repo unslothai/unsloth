@@ -129,6 +129,13 @@ _HTML_IMPLIED_BY = {
 }
 # other optional-end elements have no tracked end, so a hidden one would swallow the rest
 _HTML_HIDDEN_IGNORED = frozenset("body colgroup head html optgroup rb rp rt rtc".split())
+_HTML_PAGE_MARKER_TAGS = frozenset(("a", "div", "p", "span"))
+_HTML_PAGE_LABEL_TAGS = frozenset(
+    "a abbr b bdi bdo cite code del dfn em font i img ins kbd mark q s samp small span"
+    " strong sub sup time u var wbr".split()
+)
+_HTML_PAGE_BREAK = {"epub:type": "pagebreak", "role": "doc-pagebreak"}
+_HTML_PAGE_NUMBER = re.compile(r"(?:page\s+)?\d+", re.IGNORECASE)
 # a browser never displays these; not <canvas>, whose fallback shows when scripting is off
 _HTML_UNRENDERED = frozenset(("audio", "video"))
 # MathML <semantics> draws its first child; annotations after it are alternate encodings
@@ -195,6 +202,7 @@ class _Stripper(HTMLParser):
         self._pre = 0
         self._templates: list[bool] = []
         self._line: list[str] = []
+        self._page_marker: tuple[int, list[str], int] | None = None
         self.out: list[str] = []
         self._tables: list[_HtmlTable] = []
         self._span_budget = span_budget
@@ -353,6 +361,8 @@ class _Stripper(HTMLParser):
                 self._semantics_started.pop(len(self._open_tags), None)
         while self._html_annotation_positions and self._html_annotation_positions[-1] >= index:
             self._html_annotation_positions.pop()
+        if self._page_marker is not None and self._page_marker[0] >= index:
+            self._page_marker = None
         if self._hidden_at is not None and self._hidden_at >= index:
             self._hidden_at = None
 
@@ -373,7 +383,7 @@ class _Stripper(HTMLParser):
         if index == len(self._open_tags):
             return
         if preserve_boundary and (self._hidden_at is None or index < self._hidden_at):
-            self.handle_endtag(self._open_tags[index])
+            self.handle_endtag(self._open_tags[index], explicit = False)
         else:
             self._pop_tags(index)
 
@@ -415,6 +425,11 @@ class _Stripper(HTMLParser):
                 self._track_mathml(tag, attrs, index)
             if hidden and self._hidden_at is None:
                 self._hidden_at = index
+        if self._page_marker is not None:
+            # a browser ends an open <a> at the next <a>, even a hidden one
+            nested_link = tag == "a" and len(self._tag_positions["a"]) > 1
+            if tag not in _HTML_PAGE_LABEL_TAGS or nested_link:
+                self._page_marker = None
         if self._hidden_at is not None or hidden:
             if tag in _HTML_RAW_TEXT:
                 # older HTMLParser versions parse these as markup, so hidden tags inside could end the scope
@@ -485,6 +500,15 @@ class _Stripper(HTMLParser):
             self._anchor = (index, self._line, len(self._line))
             for sup in self._sups:
                 sup[3] = True
+        if self._page_marker is None and tag in _HTML_PAGE_MARKER_TAGS and attrs and not self._skip:
+            for name, value in attrs:
+                if value and name in _HTML_PAGE_BREAK and _HTML_PAGE_BREAK[name] in value.split():
+                    if not (
+                        self._tag_positions.get("plaintext")
+                        or any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
+                    ):
+                        self._page_marker = (index, self._line, len(self._line))
+                    break
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -494,11 +518,18 @@ class _Stripper(HTMLParser):
         if tag not in _HTML_VOID_TAGS or not _html_hidden(tag, attrs):
             self.handle_endtag(tag)
 
-    def handle_endtag(self, tag):
+    def handle_endtag(
+        self,
+        tag,
+        *,
+        explicit = True,
+    ):
         positions = self._tag_positions.get(tag)
         if positions:
             index = positions[-1]
             muted = self._hidden_at is not None and index >= self._hidden_at
+            if explicit and (marker := self._page_marker) is not None and marker[0] == index:
+                self._drop_page_number(marker[1], marker[2])
             self._pop_tags(index)
             if muted:
                 return
@@ -546,11 +577,21 @@ class _Stripper(HTMLParser):
             if line is self._line and not linked:
                 _raise_superscript(line, start)
 
+    def _drop_page_number(self, line: list[str], start: int) -> None:
+        if line is not self._line:
+            return
+        text = "".join(line[start:])
+        if _HTML_PAGE_NUMBER.fullmatch(text.strip()):
+            # Whitespace in the marker may be the only separator between words.
+            line[start:] = [text[: len(text) - len(text.lstrip())] + text[len(text.rstrip()) :]]
+
     def handle_data(self, data):
         if not self._skip and self._hidden_at is None:
             if self._label and data.strip():
                 self._line.append(self._label)
                 self._label = None
+                if self._page_marker is not None and self._page_marker[1] is self._line:
+                    self._page_marker = (self._page_marker[0], self._line, len(self._line))
             self._line.append(data)
 
     def close(self):
@@ -1394,17 +1435,21 @@ def _docx_run_text(run) -> str:
     if parts is None:
         from lxml import etree
         parts = _docx_xpath.run_parts = etree.XPath(
-            "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab | w:fldChar | w:sym",
+            "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab | w:fldChar | w:sym | w:rPr/w:vanish",
             namespaces = {"w": _W[1:-1]},
         )
-    return "".join(
-        _docx_checkbox(e)
-        if e.tag == _W + "fldChar"
-        else _docx_symbol(e)
-        if e.tag == _W + "sym"
-        else str(e)
-        for e in parts(run)
-    )
+    text = []
+    for part in parts(run):
+        if part.tag == _W + "vanish":
+            if part.get(_W + "val", "true") in ("1", "true", "on"):
+                return ""
+        elif part.tag == _W + "fldChar":
+            text.append(_docx_checkbox(part))
+        elif part.tag == _W + "sym":
+            text.append(_docx_symbol(part))
+        else:
+            text.append(str(part))
+    return "".join(text)
 
 
 _DOCX_LEADING_SPACE = re.compile(r"\s")

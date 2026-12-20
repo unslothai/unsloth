@@ -3,7 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { Scroll01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, Scroll01Icon, PowerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -41,6 +41,7 @@ export function useSkillsSwitch(): [boolean, (on: boolean) => void] {
 export function SkillsMenuBody({ onManage, onEnable }: { onManage: () => void; onEnable?: () => void }) {
   const t = useT();
   const { skills } = useSkillsCatalog();
+  const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const usable = skills.filter((skill) => skill.valid && !skill.shadowed);
 
@@ -65,6 +66,11 @@ export function SkillsMenuBody({ onManage, onEnable }: { onManage: () => void; o
 
   return (
     <>
+      <DropdownMenuItem onSelect={() => setSkillsOn(!skillsOn)}>
+        <HugeiconsIcon icon={PowerIcon} strokeWidth={2} />
+        {t(skillsOn ? "skills.turnOff" : "skills.turnOn")}
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
       <DropdownMenuLabel>{t("skills.title")}</DropdownMenuLabel>
       <div className="max-h-[calc(280px*var(--ui-space-scale,1))] overflow-y-auto">
         {usable.map((skill) => (
@@ -88,7 +94,10 @@ export function SkillsMenuBody({ onManage, onEnable }: { onManage: () => void; o
         ))}
       </div>
       <DropdownMenuSeparator />
-      <DropdownMenuItem onSelect={onManage}>{t("skills.manage")}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={onManage}>
+        <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
+        {t("skills.manage")}
+      </DropdownMenuItem>
     </>
   );
 }

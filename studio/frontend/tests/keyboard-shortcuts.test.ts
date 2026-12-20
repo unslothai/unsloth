@@ -1498,6 +1498,7 @@ test("every action has a useShortcut call site", async () => {
     "../src/components/ui/sidebar.tsx",
     "../src/components/assistant-ui/thread.tsx",
     "../src/components/assistant-ui/tool-confirmation-controls.tsx",
+    "../src/components/assistant-ui/voice-shortcuts.tsx",
     "../src/features/chat/chat-page.tsx",
     "../src/features/chat/shared-composer.tsx",
     "../src/features/chat/mcp-composer-button.tsx",

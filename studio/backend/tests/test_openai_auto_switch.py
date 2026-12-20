@@ -296,6 +296,684 @@ def test_already_loaded_does_not_reload(monkeypatch):
     assert rec.calls == []
 
 
+def _picked_file(
+    tmp_path,
+    folder,
+    filename = "abliterated-Q6_K.gguf",
+):
+    """A .gguf the picker loads by its file path, while a scan root lists its folder."""
+    weights = tmp_path / folder / filename
+    weights.parent.mkdir(parents = True)
+    weights.write_bytes(b"GGUF" + b"\0" * 64)
+    return weights
+
+
+def _picked_file_resident(
+    tmp_path,
+    folder,
+    filename = "abliterated-Q6_K.gguf",
+):
+    """The picker's load of that file, resident."""
+    weights = _picked_file(tmp_path, folder, filename)
+    backend = _FakeBackend(str(weights), hf_variant = "Q6_K")
+    backend._gguf_path = str(weights)
+    backend._gguf_load_identity = llama_cpp_mod.LlamaCppBackend._gguf_load_source_identity(
+        str(weights), None
+    )
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(str(weights))
+    backend._loaded_by_user_action = True
+    return backend, weights
+
+
+def _gguf_lora_folder(folder):
+    (folder / "adapter.gguf").write_bytes(b"GGUF" + b"\0" * 64)
+    base = folder / "abliterated-Q6_K.gguf"
+    (folder / "unsloth_gguf_lora.json").write_text(
+        json.dumps({"lora_gguf": "adapter.gguf", "base_gguf": str(base)})
+    )
+
+
+def _stamped_adapter(folder):
+    import gguf
+    import numpy as np
+
+    writer = gguf.GGUFWriter(str(folder / "adapter.gguf"), arch = "qwen3")
+    writer.add_type("adapter")
+    writer.add_string("adapter.type", "lora")
+    writer.add_float32("adapter.lora.alpha", 16.0)
+    writer.add_string("adapter.unsloth.base_gguf", "abliterated-Q6_K.gguf")
+    writer.add_tensor("blk.0.attn_q.weight.lora_a", np.zeros(64, dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+@pytest.mark.parametrize("folder_row", [False, True])
+def test_folder_load_reads_the_picked_files_settings(monkeypatch, tmp_path, folder_row):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    settings.set_model_override(str(weights), max_seq_length = 6144, n_parallel = 1)
+    if folder_row:
+        settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
+    backend, rec = _wired(
+        monkeypatch,
+        _FakeBackend(),
+        (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated"),
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [(c.model_path, c.max_seq_length, c.n_parallel) for c in rec.calls] == [
+        (str(weights.parent), 4096, None) if folder_row else (str(weights.parent), 6144, 1)
+    ]
+
+
+def test_the_shared_resolver_finds_the_picked_files_row(monkeypatch, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    folder, alias = str(weights.parent), "Qwen4-35B-A3b/abliterated"
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K") == (None, {})
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == str(weights)
+    assert settings.resolve_override_for_load(folder, alias, "IQ2_M") == (None, {})
+    other = weights.with_name("abliterated-IQ2_M.gguf")
+    other.write_bytes(weights.read_bytes())
+    settings.set_model_override(str(other), max_seq_length = 2048)
+    assert settings.resolve_override_for_load(folder, alias, "IQ2_M")[0] == str(other)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == str(weights)
+    settings.set_model_override(f"{alias}:Q6_K", max_seq_length = 4096)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == f"{alias}:Q6_K"
+
+
+def test_a_managed_account_does_not_read_the_owners_file_row_by_folder(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    managed = AccountContext("acct-2", "guest")
+    lookup = (str(weights.parent), None, "Q6_K")
+    assert run_as(managed, settings.resolve_override_for_load, *lookup) == (None, {})
+    assert settings.resolve_override_for_load(*lookup)[0] == str(weights)
+    settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
+    assert (
+        run_as(managed, settings.resolve_override_for_load, *lookup)[0] == f"{weights.parent}:Q6_K"
+    )
+
+
+def test_the_owner_chosen_check_reads_the_file_row_for_the_owner_only(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--mmproj", "/owner/p.gguf"])
+    lookup = (str(weights.parent), None, "Q6_K")
+    assert ("--mmproj", "/owner/p.gguf") in inference_route._owner_chosen_launch(*lookup)
+    managed = AccountContext("acct-2", "guest")
+    assert run_as(managed, inference_route._owner_chosen_launch, *lookup) == set()
+
+
+def test_a_partial_folder_save_keeps_what_its_loads_inherited(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"], load_mode = "mmap")
+    folder = f"{weights.parent}:Q6_K"
+    _put(folder, custom_context_length = 4096)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert key == folder
+    assert (resolved["llama_extra_args"], resolved["load_mode"]) == (["--keep", "16"], "mmap")
+
+
+@pytest.mark.parametrize("action", ["save", "forget"])
+@pytest.mark.parametrize("own_row", ["{folder}:Q6_K", "{folder}"])
+def test_a_folder_with_its_own_row_leaves_the_file_row_alone(
+    override_store, tmp_path, own_row, action
+):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    settings.set_model_override(own_row.format(folder = weights.parent), custom_context_length = 4096)
+    folder = f"{weights.parent}:Q6_K"
+    if action == "save":
+        _put(folder, custom_context_length = 8192)
+        saved = settings.get_model_override(folder)
+        assert saved["custom_context_length"] == 8192 and "llama_extra_args" not in saved
+    else:
+        _put(folder, remove = True)
+        assert settings.get_model_override(own_row.format(folder = weights.parent)) == {}
+    assert settings.get_model_override(str(weights))["llama_extra_args"] == ["--keep", "16"]
+
+
+def test_forgetting_the_folder_keeps_the_picked_files_row(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    removed = _put(f"{weights.parent}:Q6_K", remove = True)
+    assert settings.get_model_override(str(weights)) == {"max_seq_length": 6144}
+    assert str(weights) not in removed.removed_keys
+
+
+@pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget", "own_extra_args"])
+def test_a_folder_row_can_clear_the_picked_files_flags(override_store, tmp_path, cleared):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    folder = f"{weights.parent}:Q6_K"
+    if cleared != "reasoning_budget":
+        settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+        if cleared == "own_extra_args":
+            settings.set_model_override(folder, llama_extra_args = ["--keep", "8"])
+        _put(folder, llama_extra_args = [])
+    else:
+        settings.set_model_override(str(weights), reasoning_budget = 512)
+        _put(folder, reasoning_budget = -1, mirrors_reasoning_budget = True)
+        _put(folder, mirrors_reasoning_budget = True)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert key == folder
+    assert not resolved.get("llama_extra_args") and resolved.get("reasoning_budget", -1) == -1
+
+
+def test_a_path_qualified_selector_can_clear_the_picked_files_flags(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/distilled")
+    folder = weights.parent.parent
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    selector = "distilled/abliterated-Q6_K"
+    assert settings.resolve_override_for_load(str(folder), None, selector)[0] == str(weights)
+    _put(f"{folder}:{selector}", llama_extra_args = [])
+    key, resolved = settings.resolve_override_for_load(str(folder), None, selector)
+    assert key == f"{folder}:{selector}" and not resolved.get("llama_extra_args")
+
+
+@pytest.mark.parametrize("repo_row", ["org/M-GGUF:Q6_K", "org/M-GGUF"])
+def test_a_snapshot_save_keeps_the_repo_rows_flags_over_the_files(
+    override_store, tmp_path, repo_row
+):
+    snapshot = tmp_path / "models--org--M-GGUF" / "snapshots" / "abc"
+    weights = snapshot / "M-Q6_K.gguf"
+    snapshot.mkdir(parents = True)
+    weights.write_bytes(b"GGUF" + b"\0" * 64)
+    settings.set_model_override(repo_row, llama_extra_args = ["--keep", "8"])
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    _put(f"{snapshot}:Q6_K", custom_context_length = 4096)
+    _, resolved = settings.resolve_override_for_load(str(snapshot), "org/M-GGUF", "Q6_K")
+    # The load read the repo row, so the dormant file row's flags must not be promoted.
+    assert resolved.get("llama_extra_args") != ["--keep", "16"]
+
+
+def test_a_standalone_file_with_a_colon_is_not_read_as_a_folder_selector(override_store, tmp_path):
+    other = tmp_path / "M" / "Q6_K.gguf"
+    other.parent.mkdir()
+    other.write_bytes(b"GGUF" + b"\0" * 64)
+    standalone = tmp_path / "M:Q6_K.gguf"
+    standalone.write_bytes(b"GGUF" + b"\0" * 64)
+    settings.set_model_override(str(other), llama_extra_args = ["--keep", "16"])
+    _put(str(standalone), custom_context_length = 4096)
+    assert "llama_extra_args" not in settings.get_model_override(str(standalone))
+
+
+@pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget"])
+def test_a_clear_under_a_bare_folder_row_keeps_reading_it(override_store, tmp_path, cleared):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights.parent), custom_context_length = 8192)
+    folder = f"{weights.parent}:Q6_K"
+    if cleared == "llama_extra_args":
+        settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+        _put(folder, llama_extra_args = [])
+    else:
+        settings.set_model_override(str(weights), reasoning_budget = 512)
+        _put(folder, reasoning_budget = -1, mirrors_reasoning_budget = True)
+        _put(folder, mirrors_reasoning_budget = True)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert (key, resolved.get("custom_context_length")) == (str(weights.parent), 8192)
+
+
+@pytest.mark.parametrize("make_lora", [_gguf_lora_folder, _stamped_adapter])
+def test_a_gguf_lora_folder_does_not_read_its_base_files_settings(monkeypatch, tmp_path, make_lora):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    make_lora(weights.parent)
+    assert settings.resolve_override_for_load(str(weights.parent), None, "Q6_K") == (None, {})
+
+
+def test_folder_name_serves_resident_picked_file(monkeypatch, tmp_path):
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert rec.calls == []
+    assert backend.model_identifier == str(weights)
+    assert backend._openai_advertised_id == "Qwen4-35B-A3b/abliterated"
+
+
+@pytest.mark.parametrize(
+    "loaded, saved, reload",
+    [("Q5_1", None, True), (None, "Q5_1", True), ("Q5_1", "Q8_0", True), ("Q5_1", "q5_1", False)],
+)
+def test_folder_reuse_checks_the_engram_table(monkeypatch, tmp_path, loaded, saved, reload):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "models--org--M-GGUF/snapshots/abc/Q6_K")
+    backend._engram_precision = loaded
+    backend.last_load_intent = replace(backend.last_load_intent, engram_precision = loaded)
+    if saved:
+        settings.set_model_override(str(weights), engram_precision = saved)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "Q6_K", False))
+    _run_hook("Q6_K:Q6_K")
+    assert [call.engram_precision for call in rec.calls] == ([saved] if reload else [])
+
+
+def test_folder_reuse_does_not_inherit_a_concurrent_loads_template(monkeypatch, tmp_path):
+    from contextlib import asynccontextmanager
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    previous = weights.with_name("abliterated-Q4_K_M.gguf")
+    previous.write_bytes(weights.read_bytes())
+    backend.model_identifier = backend._gguf_path = str(previous)
+    backend.hf_variant = "Q4_K_M"
+    backend._gguf_load_identity = LlamaCppBackend._gguf_load_source_identity(str(previous))
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(str(previous))
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+
+    @asynccontextmanager
+    async def waited_load_gate():
+        # A Chat load finishes while the folder request waits for the gate.
+        backend.model_identifier = backend._gguf_path = str(weights)
+        backend.hf_variant = "Q6_K"
+        backend._gguf_load_identity = LlamaCppBackend._gguf_load_source_identity(str(weights))
+        backend._chat_template_override = "{{ messages }}"
+        backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+            str(weights), chat_template_override = backend._chat_template_override
+        )
+        yield
+
+    monkeypatch.setattr(kw, "model_load_gate", waited_load_gate)
+    _run_hook("abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"chat_template_override": "{{ messages }}"},
+        {"disable_vision": True},
+        {"llama_extra_args": ["--keep", "16"]},
+        {"reasoning_budget": 128},
+        {"reasoning_budget_message": "Answer now"},
+        {"speculative_type": "off"},
+    ],
+)
+def test_folder_reuse_respects_the_picked_files_saved_components(monkeypatch, tmp_path, saved):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    settings.set_model_override(str(weights), **saved)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    [request] = rec.calls
+    for name, value in saved.items():
+        assert getattr(request, name) == value
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_folder_reuse_checks_a_zero_reasoning_budget(monkeypatch, tmp_path, saved):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    backend._requested_reasoning_budget = 0
+    backend.last_load_intent = replace(backend.last_load_intent, reasoning_budget = 0)
+    if saved:
+        settings.set_model_override(str(weights), reasoning_budget = 0)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    assert [call.reasoning_budget for call in rec.calls] == ([] if saved else [-1])
+
+
+@pytest.mark.parametrize(
+    "file_temp, folder_temp",
+    [(0.9, 0.0), (None, 0.0), (0.9, None), (0.0, 0.0)],
+)
+def test_folder_reuse_respects_sampling_defaults(
+    override_store, monkeypatch, tmp_path, file_temp, folder_temp
+):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    if file_temp is not None:
+        set_model_sampling_defaults(str(weights), {"temperature": file_temp})
+    if folder_temp is not None:
+        set_model_sampling_defaults(str(weights.parent), {"temperature": folder_temp})
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == (
+        [] if file_temp == folder_temp else [str(weights.parent)]
+    )
+
+
+@pytest.mark.parametrize(
+    "folder, file_stem, reload",
+    [
+        ("Qwen3.5", "Qwen3.5-9B", True),
+        ("Qwen3.6", "Qwen3.6-800M", True),
+        ("Qwen3.5-9B", "Qwen3.5-9B", False),
+        ("Qwen3.5", "Qwen3.5-35B-A3B", False),
+    ],
+)
+def test_folder_reuse_checks_the_default_thinking_mode(
+    override_store, monkeypatch, tmp_path, folder, file_stem, reload
+):
+    backend, weights = _picked_file_resident(tmp_path, folder, f"{file_stem}-Q6_K.gguf")
+    backend.chat_template = "{{ enable_thinking }}"
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", folder))
+    _run_hook(f"{folder}:Q6_K")
+    assert [call.model_path for call in rec.calls] == ([str(weights.parent)] if reload else [])
+
+
+@pytest.mark.parametrize("name", ["abliterated", "abliterated:Q6_K"])
+def test_folder_reuse_reads_sampling_changes_after_recording_the_alias(
+    override_store, monkeypatch, tmp_path, name
+):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook(name)
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    _run_hook(name)
+    assert rec.calls == []
+    assert inference_route._sampling_defaults_for(name)["temperature"] == 0.0
+    assert inference_route._sampling_defaults_for(str(weights))["temperature"] == 0.9
+    # A new load can advertise the same name without sharing this folder.
+    backend.last_load_intent = replace(backend.last_load_intent)
+    assert inference_route._sampling_defaults_for(name)["temperature"] == 0.9
+
+
+def test_folder_reuse_ignores_non_string_model_for_sampling(override_store, monkeypatch, tmp_path):
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    assert inference_route._gguf_sampling_identifier(backend, "abliterated") == str(weights.parent)
+    for model in (None, "", 123, ["abliterated"], {"model": "abliterated"}):
+        assert inference_route._gguf_sampling_identifier(backend, model) == str(weights)
+
+
+def test_folder_reuse_keeps_sampling_after_matching_gpu_request(
+    override_store, monkeypatch, tmp_path
+):
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    resident = LlamaCppBackend(manages_processes = False)
+    resident._last_load_intent = backend.last_load_intent
+    resident._model_identifier = backend.model_identifier
+    resident._openai_advertised_id = backend._openai_advertised_id
+    resident._openai_reused_gguf = backend._openai_reused_gguf
+    resident._record_matching_gpu_request(None)
+    assert inference_route._gguf_sampling_identifier(resident, "abliterated") == str(weights.parent)
+
+
+def test_folder_reuse_survives_automatic_recovery_only():
+    resident = LlamaCppBackend(manages_processes = False)
+    resident._model_identifier = "model/file.gguf"
+    resident._openai_advertised_id = "model"
+    intent = llama_cpp_mod.GgufLoadIntent(resident.model_identifier)
+    resident._last_load_intent = intent
+    resident._openai_reused_gguf = (intent, "model", "folder")
+    with llama_cpp_mod._automatic_recovery_load():
+        resident._last_load_intent = replace(intent)
+        resident._refresh_reused_gguf(intent)
+    assert inference_route._gguf_sampling_identifier(resident, "model") == "folder"
+    previous = resident.last_load_intent
+    resident._last_load_intent = replace(intent)
+    resident._refresh_reused_gguf(previous)
+    assert inference_route._gguf_sampling_identifier(resident, "model") == "model/file.gguf"
+
+
+def test_folder_reuse_streaming_responses_use_the_folder(override_store, monkeypatch, tmp_path):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    backend.is_vision = False
+    backend.context_length = 4096
+    backend.supports_reasoning = False
+
+    class BodyReady(Exception):
+        pass
+
+    async def record_body(chat_req, **kwargs):
+        assert chat_req.temperature == 0.0
+        raise BodyReady
+
+    monkeypatch.setattr(inference_route, "_build_openai_passthrough_body_async", record_body)
+    payload = ResponsesRequest(model = "abliterated", input = "hello", stream = True)
+    with pytest.raises(BodyReady):
+        asyncio.run(
+            inference_route._responses_stream(
+                payload, [ChatMessage(role = "user", content = "hello")], object()
+            )
+        )
+
+
+def test_folder_reuse_speech_uses_updated_folder_sampling(override_store, monkeypatch, tmp_path):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    backend._is_audio = True
+    backend._audio_type = "snac"
+    backend.context_length = 4096
+    seen = []
+
+    def generate(**kwargs):
+        seen.append(kwargs["temperature"])
+        return b"RIFFfake", 24000
+
+    backend.generate_audio_response = generate
+    monkeypatch.setattr(inference_route, "_maybe_auto_switch_model", AsyncMock())
+    payload = ChatCompletionRequest(messages = [{"role": "user", "content": "hello"}])
+    asyncio.run(
+        inference_route._generate_tts_wav(
+            "hello", payload, None, "tester", requested_model = "abliterated"
+        )
+    )
+    assert seen == [0.0]
+
+
+def _one_companion_root(monkeypatch, tmp_path):
+    """Both sides search one empty root, so only the check under test can refuse the reuse."""
+    from utils.models import model_config
+
+    root = tmp_path / "companions"
+    root.mkdir()
+    monkeypatch.setattr(model_config, "_local_gguf_companion_search_root", lambda *_a: str(root))
+
+
+def test_an_ollama_tag_sharing_the_blob_is_not_the_folder(monkeypatch, tmp_path):
+    # The tag brings its own template and system prompt, so it cannot answer for the plain file.
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    backend.model_identifier = "ollama-manifest:%2Fstore%2Fmanifests%2Fns%2Fabliterated%2FQ6K"
+    _one_companion_root(monkeypatch, tmp_path)
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
+def test_a_managed_account_does_not_reach_the_owners_resident_by_its_folder(monkeypatch, tmp_path):
+    # Its own load runs the access checks on the base and companions; the resident's name stays.
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(inference_route.account_access, "require_model_access", lambda _m: None)
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
+def test_a_file_picked_from_a_subfolder_does_not_serve_the_parent(monkeypatch, tmp_path):
+    # The parent folder's load searches the parent for companions (drafters) the pick never saw.
+    backend, weights = _picked_file_resident(tmp_path, "abliterated/weights")
+    folder = str(weights.parent.parent)
+    backend, rec = _wired(monkeypatch, backend, (folder, "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [folder]
+
+
+def test_folder_with_other_weights_still_loads(monkeypatch, tmp_path):
+    backend, _ = _picked_file_resident(tmp_path, "a/abliterated")
+    other = tmp_path / "b" / "abliterated" / "abliterated-Q6_K.gguf"
+    other.parent.mkdir(parents = True)
+    other.write_bytes(b"GGUF" + b"\0" * 64)
+    _one_companion_root(monkeypatch, tmp_path)
+    backend, rec = _wired(monkeypatch, backend, (str(other.parent), "Q6_K", "b/abliterated"))
+    _run_hook("b/abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(other.parent)]
+
+
+@pytest.mark.parametrize(
+    "differs",
+    [
+        "lora_resident",
+        "lora_folder",
+        "stamped_adapter",
+        "projector",
+        "other_projector",
+        "hard_link",
+        "folder_row",
+        "advertised_row",
+        "mtp_draft_path",
+        "dspark_draft_path",
+        "dflash_draft_path",
+        "folder_drafter",
+        "split_drafter",
+        "extra_args",
+        "vision_off",
+        "chat_template",
+    ],
+)
+def test_a_resident_unlike_the_folder_load_still_reloads(monkeypatch, tmp_path, differs):
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    if differs == "lora_resident":
+        adapter = weights.parent / "adapter.gguf"
+        adapter.write_bytes(b"GGUF" + b"\0" * 64)
+        backend._gguf_lora_identity = llama_cpp_mod._lora_file_identity(str(adapter))
+    elif differs == "lora_folder":
+        _gguf_lora_folder(weights.parent)
+    elif differs == "stamped_adapter":
+        _stamped_adapter(weights.parent)
+    elif differs == "folder_row":
+        _mock_override_store(monkeypatch)
+        settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
+    elif differs == "advertised_row":
+        # The resident's own lookup reads the row saved under the name it is served as.
+        _mock_override_store(monkeypatch)
+        backend._openai_advertised_id = "abliterated"
+        settings.set_model_override("abliterated", n_parallel = 1)
+    elif differs.endswith("_draft_path"):
+        # Launched with a drafter the folder load would not find.
+        drafter = tmp_path / "elsewhere" / "drafter.gguf"
+        drafter.parent.mkdir()
+        drafter.write_bytes(b"GGUF" + b"\0" * 64)
+        backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+            str(weights), **{differs: str(drafter)}
+        )
+    elif differs == "folder_drafter":
+        # A drafter beside the weights that the folder load finds and the resident never had.
+        drafter = weights.parent / "assets" / "mtp-abliterated.gguf"
+        drafter.parent.mkdir()
+        drafter.write_bytes(b"GGUF" + b"\0" * 64)
+    elif differs == "split_drafter":
+        # The folder's split drafter shares only its first shard with the one the resident runs.
+        launched = tmp_path / "elsewhere" / "mtp-abliterated-00001-of-00002.gguf"
+        launched.parent.mkdir()
+        for shard in (launched, launched.with_name("mtp-abliterated-00002-of-00002.gguf")):
+            shard.write_bytes(b"GGUF" + b"\0" * 64)
+        found = weights.parent / "assets" / launched.name
+        found.parent.mkdir()
+        found.symlink_to(launched)
+        found.with_name("mtp-abliterated-00002-of-00002.gguf").write_bytes(b"GGUF" + b"\1" * 64)
+        backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+            str(weights), mtp_draft_path = str(launched)
+        )
+    elif differs == "extra_args":
+        # Chat's extra args (here an adapter) are the resident's, not the folder's.
+        backend.requested_extra_args = ["--lora", str(tmp_path / "adapter.gguf")]
+    elif differs == "vision_off":
+        backend._disable_vision = True
+    elif differs == "chat_template":
+        backend._chat_template_override = "{{ messages }}"
+    elif differs == "hard_link":
+        # Another account's copy of the same blob is not the file the resident opened.
+        other = tmp_path / "other" / weights.name
+        other.parent.mkdir()
+        os.link(weights, other)
+        _one_companion_root(monkeypatch, tmp_path)
+        backend.model_identifier = backend._gguf_path = str(other)
+        backend._gguf_load_identity = llama_cpp_mod.LlamaCppBackend._gguf_load_source_identity(
+            str(other), None
+        )
+    elif differs in ("projector", "other_projector"):
+        (weights.parent / "mmproj-abliterated-F16.gguf").write_bytes(b"GGUF" + b"\0" * 64)
+        if differs == "other_projector":
+            mmproj = tmp_path / "elsewhere" / "mmproj-abliterated-F16.gguf"
+            mmproj.parent.mkdir()
+            mmproj.write_bytes(b"GGUF" + b"\0" * 64)
+            backend._gguf_load_identity = llama_cpp_mod.LlamaCppBackend._gguf_load_source_identity(
+                str(weights), str(mmproj)
+            )
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
+@pytest.mark.parametrize("folder_row", [False, True])
+def test_a_folder_without_settings_of_its_own_is_the_residents_other_name(
+    monkeypatch, tmp_path, folder_row
+):
+    # Chat loaded the file with a one-off context; its own id keeps that, and so does the folder.
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    settings.set_model_override(str(weights), max_seq_length = 8192)
+    if folder_row:
+        # Saved for the folder itself, even with the file's values, the folder is configured apart.
+        settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 8192)
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    if folder_row:
+        assert [(c.model_path, c.max_seq_length) for c in rec.calls] == [
+            (str(weights.parent), 8192)
+        ]
+    else:
+        # Still the Chat pick: idle unload that spares Chat loads keeps sparing it.
+        assert rec.calls == [] and backend._loaded_by_user_action is True
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_drafter_both_loads_find_keeps_the_resident(monkeypatch, tmp_path, split):
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    assets = weights.parent / "assets"
+    assets.mkdir()
+    if split:
+        # The folder's shards link to every shard the resident launched with, under other paths.
+        names = [f"mtp-abliterated-0000{i}-of-00002.gguf" for i in (1, 2)]
+        (tmp_path / "launched").mkdir()
+        for name in names:
+            (tmp_path / "launched" / name).write_bytes(b"GGUF" + b"\0" * 64)
+            (assets / name).symlink_to(tmp_path / "launched" / name)
+        drafter = tmp_path / "launched" / names[0]
+    else:
+        drafter = assets / "mtp-abliterated.gguf"
+        drafter.write_bytes(b"GGUF" + b"\0" * 64)
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        str(weights), mtp_draft_path = str(drafter)
+    )
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert rec.calls == []
+
+
 _FAST_ALIAS = {"max_seq_length": 4096, "kv_cache_dtype": "q4_0", "speculative_type": "auto"}
 
 
@@ -5519,6 +6197,7 @@ def test_chat_audio_input_guards_target_before_switch(monkeypatch):
         tool_images_only = False,
         serves_npu = False,
         npu_request_check = None,
+        cancel_id = None,
     ):
         captured.update(
             require_vision = require_vision,
@@ -11361,6 +12040,7 @@ def test_a_video_request_labels_the_switch_refusal_video(monkeypatch):
         tool_images_only = False,
         serves_npu = False,
         npu_request_check = None,
+        cancel_id = None,
     ):
         captured.update(
             require_vision = require_vision,
@@ -13382,6 +14062,28 @@ def test_speech_switch_preserves_staged_assets_and_identity(monkeypatch, audio_t
     assert recorder.calls[0].hf_token == token
 
 
+@pytest.mark.parametrize("audio_type", ["snac", "bicodec", "dac", "higgs_tts2"])
+def test_an_inference_only_key_is_refused_before_the_codec_download(monkeypatch, audio_type):
+    from core.inference import load_policy
+    from starlette.requests import Request
+
+    _, recorder = _speech_case(monkeypatch, audio_type, audio_type != "higgs_tts2")
+    seen = []
+    monkeypatch.setattr(
+        inference_route, "_preflight_speech_codec_for_switch", lambda *a: seen.append(a)
+    )
+    monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
+    request = Request({"type": "http", "path": "/v1/audio/speech", "headers": []})
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            inference_route._maybe_auto_switch_model(
+                "org/B-GGUF", request, "tester", require_speech = True
+            )
+        )
+    assert error.value.status_code == 403
+    assert seen == [] and recorder.calls == []
+
+
 @pytest.mark.parametrize("condition", ["complete", "missing", "unsafe"])
 @pytest.mark.parametrize("token", [None, "caller-token"])
 def test_higgs_companion_preflight_before_eviction(tmp_path, monkeypatch, condition, token):
@@ -14669,3 +15371,61 @@ def test_overlapping_scan_folders_keep_the_publisher_qualified_name(tmp_path, mo
     for name in ("publisher/Model", "Model"):
         hit = resolver._resolve_from_index(name, index)
         assert hit is not None and hit[0] == str(model), name
+
+
+@pytest.mark.parametrize(
+    "saved, engine, engram",
+    [
+        ({"engine": "strata", "engram_precision": "Q8_0"}, "strata", None),
+        ({"engram_precision": "Q8_0"}, "auto", "Q8_0"),
+    ],
+)
+def test_an_api_switch_sends_a_saved_engram_table_only_to_llama_cpp(
+    monkeypatch, saved, engine, engram
+):
+    orchestrator = _StrataOrchestrator()
+    orchestrator.active_model_name = None
+    orchestrator.models = {}
+    rec = _wire_strata(monkeypatch, orchestrator)
+    monkeypatch.setattr(settings, "resolve_override_for_load", lambda *_a: (_STRATA_REPO, saved))
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    (load,) = rec.calls
+    assert (load.engine, load.engram_precision) == (engine, engram)
+
+
+@pytest.mark.parametrize(
+    "saved, sent, engram",
+    [
+        ({"engine": "strata", "engram_precision": "Q8_0"}, {}, None),
+        ({"engram_precision": "Q8_0"}, {"engine": "strata"}, None),
+        ({"engram_precision": "Q8_0"}, {}, "Q8_0"),
+        # A table the caller names itself is left for the load to refuse.
+        ({"engine": "strata"}, {"engram_precision": "Q8_0"}, "Q8_0"),
+    ],
+)
+def test_saved_settings_fill_an_engram_table_only_for_llama_cpp(monkeypatch, saved, sent, engram):
+    _saved(monkeypatch, saved)
+    request = LoadRequest(
+        model_path = _STRATA_REPO, gguf_variant = "UD-Q4_K_XL", use_saved_settings = True, **sent
+    )
+    filled = asyncio.run(inference_route._with_saved_settings(request))
+    assert filled.engram_precision == engram
+
+
+def test_a_new_cache_revision_still_reads_the_quants_saved_context(monkeypatch):
+    store = _mock_override_store(monkeypatch)
+    old = "/hf/hub/models--unsloth--Qwen4-8B-GGUF/snapshots/aaa111:Q4_K_M"
+    store[settings.MODEL_OVERRIDES_SETTING_KEY] = {old: {"max_seq_length": 32768}}
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
+    new = "/hf/hub/models--unsloth--Qwen4-8B-GGUF/snapshots/bbb222"
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (
+        old,
+        {"max_seq_length": 32768},
+    )
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q8_0") == (None, {})
+    store[settings.MODEL_OVERRIDES_SETTING_KEY][old.replace("aaa111", "ccc333")] = {
+        "max_seq_length": 8192
+    }
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
+    # Two old revisions disagree: guessing would apply the wrong one.
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (None, {})

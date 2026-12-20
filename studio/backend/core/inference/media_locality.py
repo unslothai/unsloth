@@ -243,7 +243,7 @@ def catalog_gpu_ordinal() -> Optional[int]:
     return plan_gpu_ordinal()
 
 
-def _pipeline_components_present(root: Path) -> bool:
+def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] = None) -> bool:
     """The components a pipeline index names must exist, or the loader drops the resident model first."""
     import json
 
@@ -259,6 +259,17 @@ def _pipeline_components_present(root: Path) -> bool:
             return False
         if not isinstance(index, dict):
             return False
+        if name == "model_index.json" and index.get("_class_name") == "LTX2Pipeline":
+            from .diffusion_families import local_pipeline_components_are_complete
+            from .video_families import ltx25_is_dev
+            from .video_ltx25 import ltx25_local_pipeline_folders
+
+            dev = ltx25_is_dev(display_repo_id, str(root))
+            folders = ltx25_local_pipeline_folders(root, dev = dev)
+            if folders is not None:
+                return local_pipeline_components_are_complete(
+                    root, name, fixed_component_folders = folders
+                )
         if name == "modular_model_index.json" and _is_flux3_manifest(index):
             # FLUX.3 loads only fixed folders, so judge those; upsampler is in another repo.
             from core.inference.diffusion_families import local_pipeline_components_are_complete
@@ -463,7 +474,9 @@ def missing_download_bytes(
     target = normalized_pick(pick)
     family_override = None
     local_pipeline = not target.gguf_filename and Path(target.model_path).is_dir()
-    if local_pipeline and not _pipeline_components_present(Path(target.model_path)):
+    if local_pipeline and not _pipeline_components_present(
+        Path(target.model_path), display_repo_id = target.model_id
+    ):
         repo = flux3_seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
         if repo is None:
             return UNSIZED_MISSING

@@ -12,12 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._lora_init_seed import seed_default_lora_init
 import torch
 import contextlib
 import math
 import functools
 from typing import Optional, Tuple, List, Union
 
+from ._accelerate_onload import (
+    install_accelerate_onload,
+    onload_offloaded,
+    release_offloaded,
+)
 from ._utils import *
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
@@ -269,7 +275,37 @@ def original_apply_qkv(self, X):
     return Q, K, V
 
 
+try:
+    from unsloth_zoo.fused_losses.cross_entropy_loss import (
+        trainable_tokens_head_parts as _zoo_trainable_tokens_head_parts,
+    )
+except Exception:
+    _zoo_trainable_tokens_head_parts = None
+
+
+def trainable_tokens_head_chunked(lm_head_module):
+    """True when unsloth_zoo scores this trainable_token_indices head chunk by chunk from its frozen base weight
+    and delta rows: no merged [V, H] weight, full logits or dense merged-weight gradient."""
+    return (
+        _zoo_trainable_tokens_head_parts is not None
+        and type(lm_head_module).__name__ == "TrainableTokensWrapper"
+        and _zoo_trainable_tokens_head_parts(lm_head_module) is not None
+    )
+
+
+def output_head_ce_not_fusable(lm_head_module):
+    """output_head_not_fusable, except a trainable_token_indices head the fused loss scores itself."""
+    return output_head_not_fusable(lm_head_module) and not trainable_tokens_head_chunked(
+        lm_head_module
+    )
+
+
 def fake_quantize_lm_head_inputs(lm_head_module, hidden_states, weight):
+    if weight is None and trainable_tokens_head_chunked(lm_head_module):
+        # A plain Linear base without quantizers; the loss reads the base weight and delta rows itself.
+        return hidden_states, None
+    if weight is None and _trainable_tokens_weight_meta(lm_head_module) is not None:
+        weight = lm_head_module.weight
     # Fused CE bypasses lm_head.forward(), where TorchAO QAT fake-quantizes both the input and the weight.
     activation_fake_quantizer = getattr(lm_head_module, "activation_fake_quantizer", None)
     if activation_fake_quantizer is not None:
@@ -281,10 +317,34 @@ def fake_quantize_lm_head_inputs(lm_head_module, hidden_states, weight):
     return hidden_states, weight
 
 
+def _trainable_tokens_weight_meta(lm_head_module):
+    if type(lm_head_module).__name__ != "TrainableTokensWrapper":
+        return None
+    adapter = lm_head_module._modules.get("token_adapter")
+    deltas = getattr(adapter, "trainable_tokens_delta", None)
+    weight = getattr(getattr(adapter, "base_layer", None), "weight", None)
+    if not isinstance(weight, torch.Tensor) or not callable(getattr(deltas, "keys", None)):
+        return None
+    if getattr(lm_head_module, "disable_adapters", False) or not lm_head_module.active_adapters:
+        return None
+    active = [name for name in adapter.active_adapters if name in deltas]
+    if not active:
+        return None
+    requires_grad = (
+        torch.is_grad_enabled()
+        and weight.is_floating_point()
+        and (weight.requires_grad or any(deltas[name].requires_grad for name in active))
+    )
+    return weight.detach().requires_grad_(requires_grad)
+
+
 def output_head_weight(lm_head_module):
-    """A packed GGUF head gives (None, meta): its `.weight` would decode the whole head."""
+    """Packed GGUF and active trainable-tokens heads return (None, meta): reading `.weight` would decode or merge them."""
     if getattr(lm_head_module, "_unsloth_packed_lm_head", False):
         return None, lm_head_module.unsloth_weight_meta()
+    meta = _trainable_tokens_weight_meta(lm_head_module)
+    if meta is not None:
+        return None, meta
     weight = lm_head_module.weight
     return weight, weight
 
@@ -1192,7 +1252,7 @@ def fast_rms_layernorm_inference_gemma(
     XX *= variance.rsqrt_()
 
     if out_weight is None:
-        out_weight = self.weight + 1.0
+        out_weight = self.weight.to(torch.float32) + 1.0
     else:
         out_weight[:] = self.weight
         out_weight += 1.0
@@ -2066,6 +2126,7 @@ def _LlamaModel_fast_forward_inference(
         for idx, decoder_layer in enumerate(self.model.layers):
             if block_swap is not None:
                 block_swap.enter(idx)
+            onloaded = onload_offloaded(decoder_layer)
             layer_device, device_index = per_layer_device(decoder_layer)
             X, residual, position_ids = move_to_device(layer_device, X, residual, position_ids)
             # self_attn is called directly, so no accelerate hook moves the mask to a split layer's device.
@@ -2104,6 +2165,7 @@ def _LlamaModel_fast_forward_inference(
                 temp_gate = temp_gates[device_index],
                 temp_up = temp_ups[device_index],
             )
+            release_offloaded(onloaded)
             if block_swap is not None:
                 block_swap.leave(idx)
 
@@ -2443,7 +2505,7 @@ def CausalLM_fast_forward(fast_forward_inference):
             if (
                 not RETURN_LOGITS
                 and (labels is not None or shift_labels is not None)
-                and not output_head_not_fusable(self.lm_head)
+                and not output_head_ce_not_fusable(self.lm_head)
             ):
                 n_items = kwargs.get("num_items_in_batch", None)
                 if n_items is None:
@@ -5062,6 +5124,7 @@ class FastLlamaModel:
         mark_unsloth_fast_path(model)
         model, tokenizer = patch_tokenizer(model, tokenizer)
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
+        install_accelerate_onload(model)
         set_deepspeed_moe_leaf_modules(model)
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
         remember_offload_max_memory(
@@ -5179,6 +5242,10 @@ class FastLlamaModel:
         debug_info = debug_info.split("\n")
         debug_info = "\n".join([debug_info[0]] + [spaces + x[8:] for x in debug_info[1:]])
         inner_training_loop = inner_training_loop.replace("debug_info =", debug_info, 1)
+        # transformers <= 4.57 keeps the window loop in _inner_training_loop.
+        from ._ga_window_sync import sync_short_accumulation_windows
+
+        inner_training_loop = sync_short_accumulation_windows(inner_training_loop)
 
         front_spaces = re.match(r"[\t\s]{1,}", inner_training_loop).group(0)
         inner_training_loop = re.sub(
@@ -5204,7 +5271,8 @@ class FastLlamaModel:
             "    try:\n"
             "        from unsloth.models._utils import _unsloth_reset_stray_compile_cache as _unsloth_reset_cc\n"
             "        _unsloth_reset_cc(self)\n"
-            "    except Exception: pass\n"
+            "    except Exception as _e:\n"
+            "        if type(_e).__name__ == 'UnsupportedBf16PlacementError': raise\n"
             "    try:\n"
             "        from unsloth.models._utils import _unsloth_non_blocking_batches\n"
             "        _unsloth_non_blocking_batches(self)\n"
@@ -5355,6 +5423,7 @@ class FastLlamaModel:
         return model, tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -5366,7 +5435,8 @@ class FastLlamaModel:
         layers_pattern = None,
         finetune_last_n_layers = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = 2048,  # not used anymore
         use_rslora = False,
         modules_to_save = None,
@@ -5451,7 +5521,8 @@ class FastLlamaModel:
             # checkpoint_skip_layers / UNSLOTH_GC_KEEP_LAYERS apply to full finetuning too.
             skip_checkpointing(model, checkpoint_skip_layers)
             return model
-        transformers_set_seed(random_state)
+        if random_state is not None:
+            transformers_set_seed(random_state)
 
         max_seq = getattr(model, "max_seq_length", 512)
         dtype = model.get_input_embeddings().weight.dtype
@@ -5817,6 +5888,7 @@ class FastLlamaModel:
         _moe_module_targets = get_moe_target_modules(model, target_modules)
 
         # Auto-detect MoE models and populate target_parameters for expert layers.
+        _user_target_parameters = target_parameters is not None
         if target_parameters is None:
             target_parameters = get_moe_target_parameters(
                 model,
@@ -5863,8 +5935,12 @@ class FastLlamaModel:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
 
+        from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
+
+        final_modules, target_parameters = drop_blocked_expert_targets(
+            model, final_modules, target_parameters, kwargs, user_given = _user_target_parameters
+        )
         validate_init_target_parameters(init_lora_weights, target_parameters)
-        from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
         _rank_pattern, _alpha_pattern = cap_expert_lora_rank(
@@ -5933,6 +6009,7 @@ class FastLlamaModel:
         from .lora_init import fast_lora_init, record_fast_pissa
         from ._utils import block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
+        from ._accelerate_onload import adapters_on_execution_device
 
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
@@ -5943,12 +6020,16 @@ class FastLlamaModel:
                 init_lora_weights,
                 lora_config = lora_config,
             ),
+            adapters_on_execution_device(model),
         ):
             try:
                 model = _get_peft_model(model, lora_config)
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        from ._utils import record_added_rows
+
+        record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))
         if fast["pissa"]:
             record_fast_pissa(model)
         snapshot_residual_lora_init(model, init_lora_weights)

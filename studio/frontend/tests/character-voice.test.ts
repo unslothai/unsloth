@@ -71,6 +71,10 @@ test("an all-default voice is cleared on save instead of stored", () => {
   assert.equal(hasVoice({ rate: 0.9 }), true);
   assert.equal(hasVoice({ engine: "studio" }), true);
   assert.equal(hasVoice({ studioModel: "org/Some-TTS" }), true);
+  assert.equal(hasVoice({ providerId: "conn" }), true);
+  assert.equal(hasVoice({ providerModel: "kokoro" }), true);
+  assert.equal(hasVoice({ providerInstructions: "Warm." }), true);
+  assert.equal(hasVoice({ providerInstructions: "  " }), false);
   const empty = toSavePayload({ ...blankDraft(), name: "A" });
   assert.ok(empty.clear.includes("voice") && !("voice" in empty.fields));
   const voiced = toSavePayload({ ...blankDraft(), name: "A", voice: { systemVoiceURI: "x" } });
@@ -86,7 +90,9 @@ test("read aloud honours a per-message voice, and character chats register one",
     adapter,
     /generateStudioTtsAudio\(chunk, signal, voice\?\.studioVoiceId, voice\?\.studioModel \? \{ path: voice\.studioModel, variant: voice\.studioModelVariant, automatic \} : undefined\)/,
   );
-  assert.match(adapter, /generateCustomTtsAudio\(chunk, signal, voice\?\.providerVoice\)/);
+  assert.match(adapter, /generateCustomTtsAudio\(chunk, signal, voice\?\.providerVoice, voice\)/);
+  assert.match(adapter, /const inheritsVoice = !ownConnection && model === settings\.ttsProviderModel\.trim\(\);/);
+  assert.match(adapter, /\(inheritsVoice \? settings\.ttsProviderVoice\.trim\(\) : ""\)/);
   assert.match(adapter, /createConfiguredUtterance\(spoken, lang, voice\)/);
   // A character's missing voice must not wipe the Settings voice.
   assert.match(adapter, /if \(characterVoice\) \{\s*return new Error/);
@@ -244,4 +250,14 @@ test("a voice sample saved after other edits keeps those edits", () => {
   const editor = read("features/characters/components/editor/voice-editor.tsx");
   assert.match(editor, /const next: CharacterVoice = \{ \.\.\.latestVoice\.current, \.\.\.patch \};/);
   assert.match(editor, /latestVoice\.current = current;/);
+});
+
+test("the character editor picks its own connection, speech model, voice and style (#23595)", () => {
+  const editor = read("features/characters/components/editor/voice-editor.tsx");
+  assert.match(editor, /custom: "characters\.voice\.connection"/);
+  assert.match(editor, /<ConnectionVoiceFields voice=\{current\} update=\{update\} \/>/);
+  assert.match(editor, /<ConnectionVoicePicker/);
+  assert.match(editor, /update\(\{ providerInstructions: event\.target\.value \}\)/);
+  const fields = read("features/characters/components/editor/connection-voice-fields.tsx");
+  assert.match(fields, /providerModel: undefined, providerVoice: undefined/);
 });

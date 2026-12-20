@@ -346,3 +346,47 @@ def test_the_updater_workflow_is_manual_dispatch_only():
     assert "gh release upload" not in restore["run"]
     assert "-f make_latest=true" in restore["run"]
     assert triggers["workflow_dispatch"]["inputs"]["repair_pointer"]["default"] is False
+
+
+def test_discord_announce_runs_after_publish_in_parallel_with_the_scan():
+    """Release Desktop announces on Discord once publish-release succeeds, beside the VirusTotal scan."""
+    workflow = _workflow()
+    announce = workflow["jobs"]["discord-announce"]
+
+    assert announce["needs"] == ["prepare-version"]
+    assert "!inputs.draft" in announce["if"]
+    assert "github.repository == 'unslothai/unsloth'" in announce["if"]
+    assert announce["permissions"] == {"contents": "read", "actions": "read"}
+    assert "continue-on-error" not in announce
+
+    names = [step.get("name") for step in announce["steps"]]
+    wait = names.index("Wait for the published release")
+    post = names.index("Post to Discord")
+    assert wait < post
+
+    wait_run = announce["steps"][wait]["run"]
+    assert "LEGS=('Publish desktop release')" in wait_run
+    assert "Package Windows installer" not in wait_run
+    assert "VirusTotal" not in wait_run
+    assert "refusing to announce, these jobs did not succeed" in wait_run
+    loop = _poll_loop_body(wait_run)
+    assert '!= "completed"' in loop and '!= "success"' in loop
+
+    step = announce["steps"][post]
+    assert step["env"]["TAG"] == "${{ needs.prepare-version.outputs.desktop_release_tag }}"
+    assert step["env"]["DISCORD_RELEASES_WEBHOOK"] == "${{ secrets.DISCORD_RELEASES_WEBHOOK }}"
+    assert "discord_release_announce.py" in step["run"]
+    for s in announce["steps"]:
+        if s.get("uses", "").startswith("actions/checkout@"):
+            assert s["with"]["persist-credentials"] is False
+        assert "gh release" not in (s.get("run") or "")
+
+    # The scan does not gate the announcement, and only one path posts automatically.
+    assert "discord-announce" not in str(workflow["jobs"]["virustotal-scan"].get("needs"))
+    standalone = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "discord-release-announce.yml").read_text(
+            encoding = "utf-8"
+        )
+    )
+    triggers = standalone.get("on", standalone.get(True))
+    assert set(triggers) == {"workflow_dispatch"}

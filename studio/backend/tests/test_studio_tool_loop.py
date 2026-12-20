@@ -708,9 +708,13 @@ def test_an_allowed_call_tells_every_follower_before_tool_end(executed, monkeypa
     gated = [e for e in _events(lines, "tool_start") if e.get("awaiting_confirmation")]
     approved = _events(lines, "tool_approved")
     assert len(gated) == 1 and len(_events(lines, "tool_end")) == 1, lines
+    end = _events(lines, "tool_end")[0]
+    assert "approval_outcome" not in gated[0]["provenance"]
     if verdict == "deny":
         assert approved == []
+        assert end["provenance"]["approval_outcome"] == "denied"
         return
+    assert "approval_outcome" not in end["provenance"]
     assert approved == [
         {
             "type": "tool_approved",

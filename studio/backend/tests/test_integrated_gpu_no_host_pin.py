@@ -496,6 +496,10 @@ _REACHED_THROUGH_A_GATE = {
         "_GroupPinner._run",
     ): "_background_pin_enabled / use_stream",
     (
+        "core/inference/diffusion_memory.py",
+        "_background_pin_one",
+    ): "_GroupPinner._run only (see test_the_group_pin_helper_is_reached_only_through_the_group_pinner)",
+    (
         "core/inference/diffusion_offload_prefetch.py",
         "GroupPrefetcher._issue",
     ): "streamed groups only (use_stream)",
@@ -611,6 +615,24 @@ def test_every_pinning_site_asks_the_integrated_gpu_predicate_or_is_reached_thro
             continue
         ungated.append(f"{rel}:{line} {qualname}")
     assert not ungated, "pinning without asking host_pinning_allowed: " + ", ".join(ungated)
+
+
+def test_the_group_pin_helper_is_reached_only_through_the_group_pinner():
+    # _background_pin_one has no gate of its own: it must stay behind _GroupPinner._run.
+    tree = ast.parse((BACKEND / "core/inference/diffusion_memory.py").read_text(encoding = "utf-8"))
+    users = []
+
+    def visit(node, chain):
+        for child in ast.iter_child_nodes(node):
+            here = chain
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                here = chain + [child.name]
+            if isinstance(child, ast.Name) and child.id == "_background_pin_one":
+                users.append(".".join(here))
+            visit(child, here)
+
+    visit(tree, [])
+    assert users and set(users) == {"_GroupPinner._run"}, users
 
 
 def test_every_cuda_group_offload_stream_asks_the_predicate():

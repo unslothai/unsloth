@@ -219,6 +219,30 @@ def test_spoken_reply_yields_text_then_one_wav():
     assert b.last_generation_stats["usage"]["completion_tokens"] == 5
 
 
+def test_a_spoken_reply_with_no_user_turn_still_hears_the_clip():
+    processor = _Processor(_Codec())
+    b = _backend(_Model(frames = 3), processor)
+    clip = np.zeros(1600, dtype = np.float32)
+    list(
+        inf.InferenceBackend.generate_audio_input_response(
+            b,
+            messages = [{"role": "assistant", "content": "Hi."}],
+            system_prompt = "",
+            audio_array = clip,
+            temperature = 0.7,
+            top_p = 0.9,
+            top_k = 40,
+            min_p = 0.0,
+            max_new_tokens = 64,
+            repetition_penalty = 1.0,
+            speak = True,
+        )
+    )
+    conversation, _ = processor.rendered
+    assert [m["role"] for m in conversation] == ["system", "user", "assistant"]
+    assert conversation[1]["content"][0]["audio"] is clip
+
+
 def test_spoken_reply_without_speech_frames_returns_text_alone():
     b = _backend(_Model(frames = 0), _Processor(_Codec()))
     assert _spoken(b, speak = True) == ["Paris is the capital."]

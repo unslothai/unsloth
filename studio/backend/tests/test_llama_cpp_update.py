@@ -1608,3 +1608,49 @@ def test_an_update_that_leaves_llama_on_the_cpu_says_so(monkeypatch, tmp_path, n
     assert job["state"] == "success", job
     assert "Updated llama.cpp to b9596-mix-e6f2453." in job["message"]
     assert ("Repair installation" in job["message"]) is notice
+
+
+def _backend_move_update(monkeypatch, tmp_path, new_asset):
+    install_dir = tmp_path / "llama.cpp"
+    binary = _write_install(
+        install_dir,
+        "b13146",
+        asset = "llama-b13146-bin-win-vulkan-x64.zip",
+        release_tag = "b13146-mix-b2e591c",
+        llama_backend = "auto",
+    )
+    monkeypatch.setattr(upd, "_find_binary", lambda: binary)
+    monkeypatch.setattr(upd, "_installer_script", lambda: tmp_path / "install_llama_prebuilt.py")
+    monkeypatch.setattr(
+        freshness,
+        "_fetch_latest_release_tag",
+        lambda repo, timeout = 5.0: "b13171-mix-8dc11a8",
+    )
+
+    def _on_start(cmd):
+        _write_install(
+            install_dir,
+            "b13171",
+            asset = new_asset,
+            release_tag = "b13171-mix-8dc11a8",
+            llama_backend = "auto",
+        )
+
+    _patch_installer_popen(monkeypatch, on_start = _on_start)
+    job = _run_start_update_to_completion()
+    assert job["state"] == "success", job
+    return job
+
+
+def test_an_update_that_moves_the_backend_says_so(monkeypatch, tmp_path):
+    """#24472: Automatic detection on update landed ROCm where Vulkan ran; the job must name it."""
+    job = _backend_move_update(monkeypatch, tmp_path, "llama-b13171-bin-win-hip-gfx1151-x64.zip")
+    assert "Updated llama.cpp to b13171-mix-8dc11a8." in job["message"], job["message"]
+    assert "from Vulkan to ROCm" in job["message"], job["message"]
+    assert "choose Vulkan in Settings" in job["message"], job["message"]
+
+
+def test_an_update_on_the_same_backend_adds_no_note(monkeypatch, tmp_path):
+    job = _backend_move_update(monkeypatch, tmp_path, "llama-b13171-bin-win-vulkan-x64.zip")
+    assert "Updated llama.cpp to b13171-mix-8dc11a8." in job["message"], job["message"]
+    assert "Automatic backend selection" not in job["message"], job["message"]

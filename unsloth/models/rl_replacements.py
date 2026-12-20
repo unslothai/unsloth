@@ -3565,6 +3565,69 @@ def grpo_trainer__generate_single_turn(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
 
 
+def _unsloth_prompt_no_padding_kwargs(
+    processing_class,
+    chat_template_kwargs = None,
+    needs_padding_workaround = False,
+):
+    """TRL 1.1 to 1.20: keep processor pad tokens (Gemma 4) out of prompt_mask; transformers 5 processors take
+    padding inside processor_kwargs, merged with the user's own (a user's padding wins)."""
+    import inspect as _inspect
+
+    kwargs = dict(chat_template_kwargs or {})
+    if needs_padding_workaround:
+        return {"padding": True, **kwargs}
+    processor_kwargs = kwargs.get("processor_kwargs")
+    if "padding" in kwargs or (
+        isinstance(processor_kwargs, dict) and "padding" in processor_kwargs
+    ):
+        return kwargs
+    try:
+        from transformers import ProcessorMixin as _ProcessorMixin
+    except Exception:
+        _ProcessorMixin = ()
+    if isinstance(processing_class, _ProcessorMixin):
+        try:
+            if (
+                "processor_kwargs"
+                in _inspect.signature(type(processing_class).apply_chat_template).parameters
+            ):
+                kwargs["processor_kwargs"] = {**(processor_kwargs or {}), "padding": False}
+                return kwargs
+        except (TypeError, ValueError):
+            pass
+    kwargs["padding"] = False
+    return kwargs
+
+
+def grpo_trainer__tokenize_prompts(function_name, function):
+    """TRL 1.0 to 1.20 `_tokenize_prompts` edit; a no-op on TRL versions without these exact lines."""
+    if function_name != "_tokenize_prompts":
+        return function
+    function = re.sub(
+        r'\*\*\(\{"padding": True\} if needs_padding_workaround else \{\}\),\s*\*\*self\.chat_template_kwargs,',
+        r"**_unsloth_prompt_no_padding_kwargs(self.processing_class, self.chat_template_kwargs, needs_padding_workaround),",
+        function,
+    )
+    function = function.replace(
+        'self.processing_class(text=prompts, return_tensors=None)["input_ids"]',
+        'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
+    )
+    function = function.replace(
+        'self.processing_class(text=prompts)["input_ids"]',
+        'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
+    )
+    return function
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+
+
 def _unsloth_grpo_completion_limit(trainer):
     """Name and value of the length limit used for clipping and the corresponding warning."""
     args = getattr(trainer, "args", None)
@@ -3718,6 +3781,12 @@ def _unsloth_rollout_scope(trainer):
     return vllm_rollout_scope(llm)
 
 
+def _unsloth_rollout_sleep_scope(trainer):
+    """TRL <= 1.20 sleeps a standby engine after every turn of a tool-calling rollout: sleep once per rollout instead."""
+    from unsloth.models._grpo_tool_loop import rollout_sleep_scope
+    return rollout_sleep_scope(trainer)
+
+
 def _unsloth_tail_cut_scope(trainer):
     import contextlib
     import os
@@ -3746,7 +3815,7 @@ def _unsloth_wrap_generate_in_rollout_scope(function):
     indent = match.group("indent")
     wrapper = (
         f"{indent}def _generate(self, *args, **kwargs):\n"
-        f"{indent}    with _unsloth_rollout_scope(self), _unsloth_tail_cut_scope(self):\n"
+        f"{indent}    with _unsloth_rollout_sleep_scope(self), _unsloth_rollout_scope(self), _unsloth_tail_cut_scope(self):\n"
         f"{indent}        return self._unsloth_generate_in_scope(*args, **kwargs)\n\n"
     )
     start = match.start()
@@ -4449,7 +4518,10 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions
 
 
 def _unsloth_rollout_copies(self):
-    if getattr(self, "use_vllm", False) or getattr(self, "rollout_func", None) is not None:
+    rollout = getattr(self, "rollout_func", None)
+    if getattr(self, "use_vllm", False) or (
+        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
+    ):
         return 1
     return getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
 
@@ -7787,6 +7859,35 @@ def _unsloth_grpo_head_hooked(model):
             _unpadded = getattr(_holder, "unpadded_vocab_size", None)
             if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
                 return True
+    # Quantization runs in forward(), which hidden-states scorers skip. Reads sys.modules only: never import torchao.
+    if not (type(head) is torch.nn.Linear and type(weight) in (torch.Tensor, torch.nn.Parameter)):
+        _sys = __import__("sys")
+        _quant_classes = []
+        for _mod_name, _attr_names in (
+            ("torchao.float8.float8_linear", ("Float8Linear",)),
+            ("torchao.prototype.qat", ("NVFP4FakeQuantizedLinear", "MXFakeQuantizedLinear")),
+            ("unsloth.kernels.int8_training", ("Int8TrainingLinear",)),
+        ):
+            _qmod = _sys.modules.get(_mod_name)
+            for _attr in _attr_names if _qmod is not None else ():
+                _cls = getattr(_qmod, _attr, None)
+                if isinstance(_cls, type):
+                    _quant_classes.append(_cls)
+        _quant_targets = tuple(_quant_classes)
+        _ao_base = getattr(_sys.modules.get("torchao.utils"), "TorchAOBaseTensor", None)
+        if not isinstance(_ao_base, type):
+            _ao_base = None
+        for _sub in head.modules():
+            if (
+                getattr(_sub, "activation_fake_quantizer", None) is not None
+                or getattr(_sub, "weight_fake_quantizer", None) is not None
+                or (_quant_targets and isinstance(_sub, _quant_targets))
+                or (
+                    _ao_base is not None
+                    and isinstance(_sub._parameters.get("weight", None), _ao_base)
+                )
+            ):
+                return True
     from torch.nn.modules import module as _module
 
     if (
@@ -8833,9 +8934,6 @@ def _unsloth_grpo_npr_settings():
 
 
 def _unsloth_grpo_npr_key(row):
-    """Stable identity of a dataset row for No-Positive-Resampling: the prompt, the other scalar columns
-    (an answer tells apart tasks sharing a prompt) and a content hash of every image / array in the row.
-    Media are a set, so TRL's singular `image` -> `images` normalisation keeps the key."""
     import hashlib
 
     if not isinstance(row, dict):
@@ -8870,6 +8968,15 @@ def _unsloth_grpo_npr_key(row):
         value = row[name]
         if name != "prompt" and isinstance(value, (str, int, float, bool)):
             scalars.append((name, value))
+        elif name not in ("prompt", "image", "images") and isinstance(value, (dict, list, tuple)):
+            import json
+            try:
+                encoded = json.dumps(value, sort_keys = True, separators = (",", ":"))
+            except (TypeError, ValueError):
+                pass  # Opaque objects have no stable repr; visit below still hashes their media.
+            else:
+                # The "json" tag keeps this apart from a string column holding the same text.
+                scalars.append((name, "json", encoded))
         visit(value)
     prompt = row.get("prompt", None)
     text = repr((_unsloth_grpo_npr_text(prompt), scalars, sorted(media)))
@@ -8953,15 +9060,28 @@ def _unsloth_grpo_npr_sampler(trainer, sampler):
             stacklevel = 2,
         )
         return sampler
+    from unsloth.utils.repeat_sampler import install_npr_checkpointing
+
+    install_npr_checkpointing(trainer)
     base = type(sampler)
 
     class _UnslothNPRSampler(base):
         def _unsloth_npr_indexes(self):
+            previous, rng = trainer.__dict__.pop("_unsloth_npr_replay", (None, None))
+            # Prompts solved during this epoch affect only the NEXT permutation.
+            solved = (
+                trainer.__dict__.get("_unsloth_npr_solved", ()) if previous is None else previous
+            )
+            solved = frozenset(solved)
+            generator = self.generator if self.shuffle else None
+            if generator is not None and rng is not None:
+                generator.set_state(torch.tensor(rng, dtype = torch.uint8, device = "cpu"))
+            start_rng = generator.get_state() if self.shuffle else None
+            trainer._unsloth_npr_epoch = (solved, generator, start_rng)
             if self.shuffle:
                 indexes = torch.randperm(self.num_samples, generator = self.generator).tolist()
             else:
                 indexes = list(range(self.num_samples))
-            solved = trainer.__dict__.get("_unsloth_npr_solved", None)
             if not solved:
                 return indexes
             keys = self.__dict__.setdefault("_unsloth_npr_keys", {})
@@ -9340,6 +9460,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_tail_cut_scope))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_sleep_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_accumulation_steps))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_metric_values))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_sequence_level))
@@ -10766,7 +10887,9 @@ def _unsloth_gkd_head_hooks(head):
 
 def _unsloth_gkd_dense_head(model):
     """The output head when it is a plain dense ``[vocab, hidden]`` projection the chunked loss can read directly.
-    Rejects bnb heads (``nn.Linear`` subclasses with packed weights), PEFT heads and ZeRO-3 partitioned weights.
+    Rejects bnb heads (``nn.Linear`` subclasses with packed weights), PEFT tuner heads and ZeRO-3 partitioned weights;
+    unwraps an unhooked PEFT ``ModulesToSaveWrapper`` to its currently active ``nn.Linear`` (or ``original_module``
+    when adapters are disabled / on ``AdapterOffTeacher``).
     """
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     if not callable(get_output_embeddings):
@@ -10778,6 +10901,40 @@ def _unsloth_gkd_dense_head(model):
         head = get_output_embeddings()
     except Exception:
         return None
+    _force_base = bool(getattr(model, "_unsloth_adapter_off_teacher", False))
+
+    def _unwrap_saved(mod):
+        saved = getattr(mod, "modules_to_save", None)
+        orig = getattr(mod, "original_module", None)
+        if not isinstance(saved, torch.nn.ModuleDict) or not isinstance(orig, torch.nn.Module):
+            return mod
+        if (
+            hasattr(mod, "_hf_hook")
+            or "forward" in vars(mod)
+            or mod._forward_hooks
+            or mod._forward_pre_hooks
+            or mod._backward_hooks
+            or getattr(mod, "_backward_pre_hooks", None)
+        ):
+            return None
+        if _force_base or getattr(mod, "disable_adapters", False):
+            return orig
+        active = getattr(mod, "active_adapters", None)
+        if active is None:
+            active = getattr(mod, "active_adapter", ())
+        if isinstance(active, str):
+            active = (active,)
+        active = list(active or ())
+        names = getattr(mod, "_adapters", None)
+        names = saved if names is None else names
+        # PEFT runs original_module unless every active adapter has a saved copy, then copy [0].
+        if not active or any(name not in names or name not in saved for name in active):
+            return orig
+        return saved[active[0]] if len(active) == 1 else None
+
+    head = _unwrap_saved(head)
+    if head is None:
+        return None
     head_bases = type(head).__bases__
     # FSDP2 turns a head sharded as its own unit into FSDP<cls>(FSDPModule, cls); its weight is checked below.
     if type(head) is not torch.nn.Linear and not (
@@ -10788,8 +10945,10 @@ def _unsloth_gkd_dense_head(model):
         return None
     # An lm_head that is not the output embeddings runs before them (ModernBERT decoder, RoBERTa-style heads).
     lm_head = getattr(model, "lm_head", None)
-    if isinstance(lm_head, torch.nn.Module) and lm_head is not head:
-        return None
+    if isinstance(lm_head, torch.nn.Module):
+        lm_head = _unwrap_saved(lm_head)
+        if lm_head is not head:
+            return None
     weight = getattr(head, "weight", None)
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2 or weight.numel() == 0:
         return None

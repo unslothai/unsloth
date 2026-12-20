@@ -135,6 +135,9 @@ def _case_parity(
         for m in (ref, model):
             for p in m.parameters():
                 p.requires_grad_(False)
+    if (lora_kwargs or {}).get("bias") == "lora_only":
+        from unsloth.import_fixes import patch_peft_lora_only_bias
+        patch_peft_lora_only_bias()
     ref_dir, tp_dir = os.path.join(tmp, f"ref{rank}"), os.path.join(tmp, "tp")
     ref.save_pretrained(ref_dir, **(save_kwargs or {}))
     tpn.save_tp_adapter(model, tp_dir, **(save_kwargs or {}))
@@ -1751,10 +1754,10 @@ def test_tp2_adapter_save_matches_peft_selection(lora_kwargs, save_kwargs):
     )
     _check_parity(results, 2)
     saved = results[0]["saved_tp"]
-    if (
-        lora_kwargs.get("bias") == "all"
-    ):  # "lora_only" saves no base_layer bias on PEFT 0.18 (1 process too)
+    if lora_kwargs.get("bias") == "all":
         assert any("o_proj" in k and k.endswith("bias") for k in saved), sorted(saved)[:8]
+    if lora_kwargs.get("bias") == "lora_only":
+        assert any(k.endswith("base_layer.bias") for k in saved), sorted(saved)[:8]
     if "modules_to_save" in lora_kwargs:
         assert any("modules_to_save" in k or "lm_head" in k for k in saved), sorted(saved)[:8]
 

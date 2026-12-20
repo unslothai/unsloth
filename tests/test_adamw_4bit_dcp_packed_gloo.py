@@ -180,6 +180,25 @@ def _block_case(world, tmp):
             p.grad = torch.randn_like(p)
         opt.step()
     saved = _local_state(opt)
+    # The default full file must retain dense Adam entries and recover the original scales
+    # for both a narrow adapter and an uneven expert split.
+    full = os.path.join(tmp, "optimizer.pt")
+    native.native_save_optimizer(net, opt, full)
+    loaded = torch.load(full, map_location = "cpu", weights_only = True)
+    entries = loaded["state"]
+    assert all(set(st) == {"step", "exp_avg", "exp_avg_sq"} for st in entries.values())
+    scales = {k: tuple(v.shape) for k, v in loaded["_unsloth_m_scale"].items()}
+    assert scales == {"lora_B": (world, 16), "experts": (world, 96)}, scales
+    fresh = model(Shard(0))
+    restored = _opt(A, fresh)
+    native.native_load_optimizer(fresh, restored, full)
+    diff = _state_diff(saved, _local_state(restored))
+    assert not diff, diff
+    dense = model(Shard(0))
+    adamw = torch.optim.AdamW(dense.parameters())
+    native.native_load_optimizer(dense, adamw, full)
+    assert all(set(adamw.state[p]) == {"step", "exp_avg", "exp_avg_sq"} for p in dense.parameters())
+
     path = os.path.join(tmp, "blocks")
     native.native_save_optimizer_sharded(net, opt, path)
     md = FileSystemReader(path).read_metadata().state_dict_metadata

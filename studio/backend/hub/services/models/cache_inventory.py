@@ -106,6 +106,11 @@ _last_confirmed_inventory: dict[str, list[dict]] = {}
 _LOCAL_SIZE_IDENTITY_PREFIX = "size:"
 
 
+def _prequant_stands_in(repo_id: str) -> bool:
+    from core.inference.diffusion_prequant import cached_prequant_stands_in
+    return cached_prequant_stands_in(repo_id)
+
+
 def _account_access():
     """Imported on use: the CLI reads this inventory without FastAPI, which account_access needs."""
     from hub.services.models import account_access
@@ -1400,6 +1405,9 @@ def _scan_cached_models(
                 companion_only = (
                     not artifact_checkpoint
                     and hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
+                    # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                    # a snapshot path (a secondary cache) is validated as a local pipeline and refused.
+                    and not (identity.load_id == cached_id and _prequant_stands_in(cached_id))
                 ) or hf_cache_scan.snapshot_is_encoder_companion(
                     cached_id, repo_path, load_snapshot
                 )

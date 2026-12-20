@@ -36,6 +36,11 @@ work), nothing of the stopped race is published or stored, and it runs again in 
 renders keep the schedule above unchanged: a render's own quota unit still runs to the end. ``RACE_IDLE_ENV=0``: only
 16384-row units (``HUGE_IDLE_ENV``) give way, and the whole-step check ignores renders after ``_STEP_YIELDS`` tries.
 
+An RTX 30 card (sm_86) whose Triton int8 GEMM lost its latency check to cuBLAS has no Triton kernel to serve the
+shapes, so its load used to race them inside the load (22-25 s on an RTX 3060). It now races them right after the load
+returns (``hold``, ``LOST_ENV``): the race runs to the end on an idle card, only a render that arrives before it ended
+waits for the rest, and later renders never wait on it. Its verdicts persist as a load-time race's.
+
 Only image loads arm it (``allow``); each arm is an owner, and its queued shapes and finalizer belong to it
 (``cancel(owner = ...)`` on a failed load, ``cancel()`` on unload). ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` races at
 load, as before."""
@@ -59,6 +64,8 @@ RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
 HUGE_LATER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_LATER"
 HUGE_PACE_AFTER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_PACE_AFTER"
+# RTX 30 (sm_86) whose Triton int8 GEMM lost its latency check to cuBLAS: race right after the load, not inside it
+LOST_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_LOST"
 # ski rental: pace only once the renders missed would have paid for the race's waits (A100-40: ~340; L4: never)
 _HUGE_PACE_AFTER = 320
 # back-to-back renders the staged winners wait for the 16384-row race before re-recording on their own
@@ -113,7 +120,10 @@ def arm() -> Any:
 
 
 def disarm(token: Any) -> None:
+    owner = _ALLOWED.get()
     _ALLOWED.reset(token)
+    if owner is not None and _HELD:
+        _release_held(owner)
 
 
 @contextlib.contextmanager
@@ -123,6 +133,11 @@ def allow():
         yield
     finally:
         disarm(token)
+
+
+def lost_enabled() -> bool:
+    raw = (os.environ.get(LOST_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
 
 
 def max_renders() -> int:
@@ -304,6 +319,7 @@ _STATE: dict = {
     "waiting": 0,  # renders inside a first or paced wait (not yet active)
     "began": None,  # perf_counter the outermost render began, after its waits
     "priced_now": False,  # the running unit stopped at its price (``_UnitStop.price``)
+    "lead_next": False,  # a held race released during a render: it drains once that render ends (``hold``)
 }
 _STATUS: dict = {
     "state": "none",
@@ -385,6 +401,52 @@ def schedule(
             _STATE["gave_up"] = False
         _STATUS.update(state = "pending", done_at = None, error = None)
         _STATUS["shapes"] += len(units)
+        _COND.notify_all()
+
+
+# owner -> [(index, units, logger, before, after)] held until that owner's load returns (``hold``)
+_HELD: dict = {}
+
+
+def hold(
+    index: Any,
+    units: list,
+    logger: Any,
+    before: Callable,
+    after: Callable,
+    owner: Any = None,
+) -> None:
+    """Queue ``units`` to race right after the load of ``owner`` (default: this context's) returns (``disarm``), before
+    any render: nothing of it runs inside the load, it runs to the end without giving way, and only a render that
+    arrives before it ended waits for the rest (a drain, as ``render_begin`` waits for one). Later renders never wait
+    on it. ``cancel(owner = ...)`` drops it like a queued job."""
+    if owner is None:
+        owner = current_owner() or 0
+    with _COND:
+        _HELD.setdefault(owner, []).append((index, list(units), logger, before, after))
+
+
+def held(owner: Any = None) -> bool:
+    with _COND:
+        return bool(_HELD) if owner is None else bool(_HELD.get(owner))
+
+
+def _release_held(owner: Any) -> None:
+    with _COND:
+        jobs = _HELD.pop(owner, None)
+    if not jobs:
+        return
+    for index, units, logger, before, after in jobs:
+        schedule(index, units, logger, before = before, after = after, owner = owner)
+    with _COND:
+        if not _drain_jobs():
+            return
+        if _STATE["active"]:
+            # a render began before the load returned: the race starts when it ends, the next render waits for it
+            _STATE["lead_next"] = True
+        else:
+            _STATE["drain"] = True
+            _ensure_worker()
         _COND.notify_all()
 
 
@@ -955,7 +1017,11 @@ def render_end(
             ):
                 # the winners stop waiting for a 16384-row race no idle spell came for
                 _release_staged()
-            if _starved():
+            if _STATE["lead_next"] and _drain_jobs():
+                _STATE["lead_next"] = False
+                _STATE["drain"] = True
+                _ensure_worker()
+            elif _starved():
                 drained = _arm_drain()
             elif _drain_jobs() and not _STATE["gave_up"] and not _busy():
                 _STATE["quota"] = per_render()
@@ -1375,6 +1441,8 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
     or finalizer of theirs in flight so no race outlives the weights, and none of theirs publishes afterwards."""
     with _COND:
         mine = lambda job: owner is None or job.owner == owner  # noqa: E731
+        for held_owner in [o for o in _HELD if owner is None or o == owner]:
+            _HELD.pop(held_owner, None)
         _AFTER_RENDER[:] = [h for h in _AFTER_RENDER if not (owner is None or h[0] == owner)]
         had = False
         for key in [key for key, job in _JOBS.items() if mine(job)]:
@@ -1399,6 +1467,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             _STATE["busy"] = None
             _STATE["ended"] = 0
             _STATE["drain"] = False
+            _STATE["lead_next"] = False
             _STATE["gave_up"] = False
             _STATE["again"] = False
             _STATE["huge_won"] = False
@@ -1434,7 +1503,9 @@ def _reset_for_tests() -> None:
             waiting = 0,
             began = None,
             priced_now = False,
+            lead_next = False,
         )
+        _HELD.clear()
         _STATUS.update(
             state = "none",
             scheduled_at = None,

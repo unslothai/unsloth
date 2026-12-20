@@ -51,7 +51,14 @@ const SCENARIO_PREVIEW_CHARS = 140;
 
 function cardScenario(thread: ThreadScene): string {
   const scenarios = thread.cast
-    .map((member) => applyNameMacros(member.scenario, member.name, thread.persona.name).trim())
+    // Card text, so <CHAR>, <BOT> and <USER> in any case are names, as the prompt reads them.
+    .map((member) =>
+      applyNameMacros(
+        member.scenario.replace(/<(?:BOT|CHAR)>/gi, "{{char}}").replace(/<USER>/gi, "{{user}}"),
+        member.name,
+        thread.persona.name,
+      ).trim(),
+    )
     .filter((value, index, all) => value && all.indexOf(value) === index);
   const max = Math.max(60, Math.floor(SCENARIO_PREVIEW_CHARS / Math.max(1, scenarios.length)));
   return scenarios.map((text) => clipWords(text, max)).join("\n\n");

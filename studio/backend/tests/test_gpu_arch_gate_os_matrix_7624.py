@@ -22,6 +22,7 @@ from core.inference.llama_cpp import (
     GgufLoadIntent,
     LlamaCppBackend,
 )
+from core.inference.tensor_fallback import TensorSplitRefused
 from utils.hardware import hardware as hw
 
 MiB = 1024 * 1024
@@ -151,6 +152,14 @@ def _apply_os(
     if os_key == "wsl":
         # Pinned so the cell is a real WSL host rather than a relabelled Linux one.
         monkeypatch.setattr(llama_cpp, "_wsl_system_rocm_lib_dirs", lambda: ["/opt/rocm/lib"])
+
+
+@pytest.fixture(autouse = True)
+def _price_managed_memory_as_before(monkeypatch):
+    """Turn off the Linux decline: these cells test the priced gate, which Windows ROCm still uses."""
+    monkeypatch.setattr(
+        LlamaCppBackend, "_linux_declines_default_managed_memory", staticmethod(lambda: False)
+    )
 
 
 @pytest.fixture(autouse = True)
@@ -2899,6 +2908,28 @@ class TestTheCarveOutDecidesTheUnifiedMemoryEnv:
         _cmd, env = self._load(tmp_path, monkeypatch, torch)[0]
         assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
 
+    def test_linux_does_not_get_it_by_default(self, tmp_path, monkeypatch, probe_env):
+        torch = self._apu(monkeypatch, 16 * GIB, 117_000)
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_linux_declines_default_managed_memory",
+            staticmethod(lambda: sys.platform.startswith("linux")),
+        )
+        _cmd, env = self._load(tmp_path, monkeypatch, torch)[0]
+        assert "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env
+
+    def test_linux_still_gets_it_with_the_opt_in(self, tmp_path, monkeypatch, probe_env):
+        torch = self._apu(monkeypatch, 16 * GIB, 117_000)
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_linux_declines_default_managed_memory",
+            staticmethod(lambda: sys.platform.startswith("linux")),
+        )
+        _cmd, env = self._load(
+            tmp_path, monkeypatch, torch, {"UNSLOTH_ENABLE_UNIFIED_MEMORY": "1"}
+        )[0]
+        assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
+
     def test_a_carve_out_bigger_than_host_ram_does_not(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu(monkeypatch, 64 * GIB, 58_880)
         _cmd, env = self._load(tmp_path, monkeypatch, torch)[0]
@@ -3027,3 +3058,80 @@ class TestTheCarveOutDecidesTheUnifiedMemoryEnv:
             env_extra = {"UNSLOTH_DISABLE_UNIFIED_MEMORY": "1"},
         )
         assert all("GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env for _c, env in launches)
+
+
+class TestArchGateTensorDropsUnderStrictMode:
+    """UNSLOTH_TENSOR_SPLIT_FALLBACK=0 refuses an arch-gate drop of a requested tensor split (#24260)."""
+
+    def _one_survivor(self, monkeypatch, tmp_path, capture):
+        return TestGatedNarrowingDropsDeadTensorMode()._narrowed_tensor_load(
+            monkeypatch,
+            tmp_path,
+            GFX103X,
+            devices = [
+                _device("gfx1030", free_mib = 12049),
+                _device("gfx1036", free_mib = 12176),
+            ],
+            capture = capture,
+        )
+
+    def test_one_survivor_is_reported(self, tmp_path, monkeypatch, probe_env):
+        monkeypatch.delenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", raising = False)
+        capture: dict = {}
+        assert len(self._one_survivor(monkeypatch, tmp_path, capture)) == 1
+        assert "kernels for only one of the GPUs" in capture["backend"].last_load_warning
+
+    def test_one_survivor_fails_before_launch(self, tmp_path, monkeypatch, probe_env):
+        monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+        capture: dict = {}
+        assert self._one_survivor(monkeypatch, tmp_path, capture) == []
+        assert isinstance(capture.get("error"), TensorSplitRefused)
+
+    def test_a_single_gpu_crash_retry_is_refused(self, tmp_path, monkeypatch, probe_env):
+        monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+        _apply_os(monkeypatch, "linux", is_rocm = True)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
+        )
+        torch = _fake_torch(
+            [
+                _device("gfx1151", free_mib = 40000, is_integrated = 1),
+                _device("gfx1030", free_mib = 30000),
+            ],
+            vendor = "amd",
+        )
+        capture: dict = {}
+        launches = _run_auto_load(
+            monkeypatch,
+            tmp_path,
+            torch,
+            None,
+            returncode = 1,
+            output = "ROCm error: device kernel image is invalid",
+            capture = capture,
+            intent_kwargs = {"tensor_parallel": True},
+        )
+        assert not [cmd for cmd, env in launches if env.get("ROCR_VISIBLE_DEVICES") == "1"]
+        assert isinstance(capture.get("error"), TensorSplitRefused)
+
+    def test_a_forced_cpu_launch_is_refused(self, tmp_path, monkeypatch, probe_env):
+        monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+        _apply_os(monkeypatch, "linux", is_rocm = True)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
+        )
+        capture: dict = {}
+        launches = _run_auto_load(
+            monkeypatch,
+            tmp_path,
+            _fake_torch(TestInheritedSplitEnvGoesWithTheArgvStrip()._host(), vendor = "amd"),
+            GFX103X,
+            returncode = None,
+            capture = capture,
+            intent_kwargs = {"gpu_memory_mode": "manual", "gpu_layers": 20, "tensor_parallel": True},
+        )
+        assert launches == []
+        assert "kernels for none of the GPUs" in str(capture.get("error"))

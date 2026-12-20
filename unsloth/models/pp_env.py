@@ -734,6 +734,42 @@ def _trainer_classes(cls):
     return [c for c in cls.__mro__ if c is not object]
 
 
+def _is_shipped_unsloth_trainer(cls):
+    """unsloth's own UnslothTrainer (GPU or CPU route): an SFTTrainer that only builds its optimizer with LoRA+ /
+    embedding learning rate groups and keeps the SFT loss, so the pipeline step runs it like SFTTrainer."""
+    return cls.__name__ == "UnslothTrainer" and cls.__module__ in (
+        "unsloth.trainer",
+        "unsloth._cpu_init",
+    )
+
+
+def _refuse_unmatched_lr_groups(args, model, layout):
+    """loraplus_lr_ratio / embedding_learning_rate under pipeline parallel: each stage groups only the parameters it
+    holds, so a stage without LoRA B (or without an embedding) is fine as long as some stage has one. Check that on
+    the whole model here, before the split and identically on every rank (no collective), and refuse the run that
+    one process would refuse too."""
+    ratio = getattr(args, "loraplus_lr_ratio", None)
+    embedding_lr = getattr(args, "embedding_learning_rate", None)
+    if (ratio is None and embedding_lr is None) or not isinstance(model, nn.Module):
+        return
+    from .._optimizer_groups import _lr_group_presence
+
+    has_lora_b, has_embedding = _lr_group_presence(model)
+    if ratio is not None and not has_lora_b:
+        raise ValueError(
+            f"Unsloth: {layout.env_vars} (pipeline parallel): loraplus_lr_ratio was set but no trainable LoRA B "
+            "parameter was found on any pipeline stage, so LoRA+ would do nothing. Add LoRA adapters with "
+            "get_peft_model, or drop loraplus_lr_ratio."
+        )
+    if embedding_lr is not None and not has_embedding:
+        raise ValueError(
+            f"Unsloth: {layout.env_vars} (pipeline parallel): embedding_learning_rate was set but no trainable "
+            "embedding parameter was found on any pipeline stage, so it would apply to nothing. Add "
+            'modules_to_save = ["embed_tokens", "lm_head"] (or trainable_token_indices) in get_peft_model, or '
+            "drop embedding_learning_rate."
+        )
+
+
 def pp_trainer_refusals(
     trainer_cls,
     args,
@@ -751,7 +787,9 @@ def pp_trainer_refusals(
         (
             c
             for c in _trainer_classes(trainer_cls)
-            if c.__module__.startswith(builtin) or c.__name__.startswith("Unsloth")
+            if (c.__module__.startswith(builtin) or c.__name__.startswith("Unsloth"))
+            # UnslothTrainer only adds optimizer groups: judge the SFTTrainer below it (overrides still checked).
+            and not _is_shipped_unsloth_trainer(c)
         ),
         None,
     )
@@ -792,6 +830,12 @@ def pp_trainer_refusals(
     problems = []
     if args is None:
         return
+    if getattr(args, "q_galore_config", None) is not None and any(
+        _is_shipped_unsloth_trainer(c) for c in _trainer_classes(trainer_cls)
+    ):
+        problems.append(
+            "UnslothTrainer with q_galore_config (Q-GaLore is not verified on pipeline stages)"
+        )
     if getattr(args, "label_smoothing_factor", 0) or 0:
         problems.append("label_smoothing_factor (the pipeline computes the plain causal LM loss)")
     loss_type = getattr(args, "loss_type", None)
@@ -830,6 +874,7 @@ def pp_trainer_refusals(
         )
     _refuse_split_router_aux_at_init(trainer_cls, args, layout, model, train_dataset, eval_dataset)
     _refuse_uncarried_router_aux_at_init(trainer_cls, args, model)
+    _refuse_unmatched_lr_groups(args, model, layout)
 
 
 def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):

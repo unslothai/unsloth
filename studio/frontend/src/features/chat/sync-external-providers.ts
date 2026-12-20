@@ -145,14 +145,16 @@ export function resolveUiProviderTypeFromConfig(
   return configProviderType;
 }
 
+type PlanModelCapability = { vision?: boolean; studio_tools?: boolean; fast?: boolean };
+
 export function mergeLearnedModelCapabilities(
-  stored: Record<string, { vision?: boolean; studio_tools?: boolean }> | undefined,
-  registryCapabilities: Record<string, { vision?: boolean; studio_tools?: boolean }> | undefined,
+  stored: Record<string, PlanModelCapability> | undefined,
+  registryCapabilities: Record<string, PlanModelCapability> | undefined,
   supportsStudioTools: boolean | undefined,
-): Record<string, { vision?: boolean; studio_tools?: boolean }> {
+): Record<string, PlanModelCapability> {
   const fromRegistry = registryCapabilities ?? {};
   // Plan-listed slugs are learned at runtime, so the map cannot be rebuilt from the registry alone.
-  const capabilities: Record<string, { vision?: boolean; studio_tools?: boolean }> = {};
+  const capabilities: Record<string, PlanModelCapability> = {};
   for (const [modelId, capability] of Object.entries(stored ?? {})) {
     if (modelId !== PROVIDER_CAPABILITY_WILDCARD && !(modelId in fromRegistry)) {
       capabilities[modelId] = capability;
@@ -365,6 +367,7 @@ export async function syncExternalProvidersFromBackend(
         manualModels: config.manual_models ?? [],
         maxOutputTokens: config.max_output_tokens ?? undefined,
         autoCompactTokens: config.auto_compact_tokens ?? undefined,
+        firstTokenTimeoutMinutes: config.first_token_timeout_minutes ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(config.auto_compact_percent),
         autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
           config.auto_compact_percent_by_model,
@@ -573,8 +576,8 @@ async function listForNewModels(
 export function codexCapabilitiesWithPlanModels(
   entry: ProviderRegistryEntry | undefined,
   listed: CodexSubscriptionModels | null,
-  stored: Record<string, { vision?: boolean; studio_tools?: boolean }> | undefined,
-): Record<string, { vision?: boolean; studio_tools?: boolean }> | null {
+  stored: Record<string, PlanModelCapability> | undefined,
+): Record<string, PlanModelCapability> | null {
   if (!listed || listed.source !== "subscription") return null;
   // Without the registry row every model reads as unlisted and persisted capabilities go wrong.
   if (!entry) return null;
@@ -592,6 +595,9 @@ export function codexCapabilitiesWithPlanModels(
         ...capabilities[model.id],
         vision: model.vision === true,
       };
+    }
+    if (typeof model.fast === "boolean") {
+      capabilities[model.id] = { ...capabilities[model.id], fast: model.fast };
     }
   }
   return capabilities;

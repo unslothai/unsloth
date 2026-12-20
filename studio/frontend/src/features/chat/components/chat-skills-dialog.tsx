@@ -136,9 +136,12 @@ function ImportResultList({ imported, failed }: SkillImportResult): ReactElement
 export function ChatSkillsDialog({
   open,
   onOpenChange,
+  startNew = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Opens straight on the New skill form. */
+  startNew?: boolean;
 }): ReactElement {
   const t = useT();
   const { skills, loading, error } = useSkillsCatalog();
@@ -179,6 +182,12 @@ export function ChatSkillsDialog({
   useEffect(() => {
     if (open) void listSkills(true).catch(() => undefined);
   }, [open]);
+  useEffect(() => {
+    if (!open || !startNew) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opening on the New form is a one-shot request
+    setDraft(null);
+    setView({ kind: "new" });
+  }, [open, startNew]);
 
   const sourceLabel = (source: SkillRecord["source"]) =>
     source === "agents"
@@ -478,8 +487,8 @@ export function ChatSkillsDialog({
               <div className="relative min-w-0 flex-1 max-sm:basis-full">
                 <HugeiconsIcon
                   icon={Search01Icon}
-                  strokeWidth={2}
-                  className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground/60"
+                  strokeWidth={1.75}
+                  className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
                 />
                 <Input
                   value={searchQuery}
@@ -492,31 +501,20 @@ export function ChatSkillsDialog({
                   }}
                   placeholder={t("skills.search")}
                   aria-label={t("skills.search")}
-                  className="h-8 pl-8 text-sm"
+                  className="h-control rounded-full border-none bg-muted pl-10 shadow-none dark:bg-card"
                 />
               </div>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                disabled={loading}
-                onClick={refresh}
-                aria-label={t("skills.refresh")}
-                title={t("skills.refresh")}
-              >
-                {loading ? <Spinner /> : <HugeiconsIcon icon={Refresh01Icon} strokeWidth={2} />}
-              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild={true}>
                   <Button
                     type="button"
                     size="icon-sm"
                     variant="ghost"
-                    disabled={loading || usable.length === 0 || changing !== null}
+                    disabled={changing !== null}
                     aria-label={t("skills.bulkActions")}
                     title={t("skills.bulkActions")}
                   >
-                    {changing === ALL_SKILLS ? (
+                    {loading || changing === ALL_SKILLS ? (
                       <Spinner />
                     ) : (
                       <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
@@ -524,14 +522,19 @@ export function ChatSkillsDialog({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem disabled={loading} onSelect={refresh}>
+                    <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} />
+                    {t("skills.refresh")}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem
-                    disabled={usable.every((skill) => skill.enabled)}
+                    disabled={loading || usable.length === 0 || usable.every((skill) => skill.enabled)}
                     onSelect={() => void toggleAll(true)}
                   >
                     {t("skills.enableAll")}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    disabled={!usable.some((skill) => skill.enabled)}
+                    disabled={loading || !usable.some((skill) => skill.enabled)}
                     onSelect={() => void toggleAll(false)}
                   >
                     {t("skills.disableAll")}
@@ -552,7 +555,7 @@ export function ChatSkillsDialog({
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant="ghost"
                 disabled={importing}
                 // Icon-only below sm, where the icon sets no height: a circle as tall as New skill.
                 className="max-sm:size-[calc(1lh_+_14px*var(--ui-space-scale,1)_+_2px)] max-sm:p-0"
@@ -560,10 +563,10 @@ export function ChatSkillsDialog({
                 title={t("skills.import")}
                 onClick={() => fileInputRef.current?.click()}
               >
-                {importing ? <Spinner /> : <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} />}
+                {importing ? <Spinner /> : <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} />}
                 <span className="max-sm:hidden">{t("skills.import")}</span>
               </Button>
-              <Button variant="secondary" type="button" size="sm" onClick={openNew}>
+              <Button variant="dark" type="button" size="sm" onClick={openNew}>
                 <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
                 {t("skills.newSkill")}
               </Button>

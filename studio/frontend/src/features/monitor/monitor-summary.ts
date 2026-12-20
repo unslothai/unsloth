@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { formatTemperature } from "../../components/monitor-details.ts";
 import type { GpuDevice, SystemInfoResponse } from "../../hooks/use-system.ts";
 import type { ApiMonitorResponse } from "../chat/types/api.ts";
 import {
@@ -23,7 +24,7 @@ function gpuLine(device: GpuDevice): string {
       ? `${gib(device.vram_used_gb)} / ${gib(device.memory_total_gb)}`
       : null,
     device.temperature_c != null
-      ? `${Math.round(device.temperature_c)}°C`
+      ? formatTemperature(device.temperature_c)
       : null,
     device.power_draw_w != null ? `${Math.round(device.power_draw_w)} W` : null,
   ].filter(Boolean);
@@ -81,7 +82,7 @@ export function monitorSummary({
         ? `${Math.round(system.cpu.usage_percent)}%`
         : null,
       counters?.cpu.temperature_c != null
-        ? `${Math.round(counters.cpu.temperature_c)}°C`
+        ? formatTemperature(counters.cpu.temperature_c)
         : null,
     ].filter(Boolean);
     lines.push(`- CPU: ${cpu.join(", ")}`);

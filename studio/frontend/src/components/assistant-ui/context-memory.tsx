@@ -2,6 +2,7 @@
 
 import { ContextMemorySection } from "@/components/context-memory-section";
 import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
+import { CHAT_PROJECTS_UPDATED_EVENT } from "@/features/chat/api/chat-api";
 import {
   loadChatContextMemory,
   type MemoryConnection,
@@ -9,7 +10,7 @@ import {
 } from "@/features/settings/api/learned-memory";
 import { useT } from "@/i18n";
 import { useAuiState } from "@assistant-ui/react";
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export function ContextMemory({
   threadId,
@@ -24,6 +25,13 @@ export function ContextMemory({
 }) {
   const t = useT();
   const running = useAuiState(({ thread }) => thread.isRunning);
+  // A project's memory mode decides what this chat gets.
+  const [projectsRevision, setProjectsRevision] = useState(0);
+  useEffect(() => {
+    const bump = () => setProjectsRevision((old) => old + 1);
+    window.addEventListener(CHAT_PROJECTS_UPDATED_EVENT, bump);
+    return () => window.removeEventListener(CHAT_PROJECTS_UPDATED_EVENT, bump);
+  }, []);
   const providerType = connection?.providerType;
   const providerId = connection?.providerId;
   const model = connection?.model;
@@ -71,7 +79,7 @@ export function ContextMemory({
       load={load}
       onEnabledChange={setEnabled}
       disabled={running}
-      refreshKey={running}
+      refreshKey={`${running}:${projectsRevision}`}
     />
   );
 }

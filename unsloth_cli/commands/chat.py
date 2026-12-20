@@ -12,6 +12,8 @@ import typer
 
 from unsloth_cli._inference import (
     SpeculativeType,
+    chat_resident,
+    chat_resident_key,
     collect_stream,
     configure_quiet_logging,
     connect_studio_server,
@@ -26,6 +28,7 @@ from unsloth_cli._inference import (
     resolve_model_config,
     server_load_opts,
     stream_markdown,
+    studio_chat_status,
     use_plain_tracebacks,
     user_turn,
     visible_text,
@@ -157,10 +160,66 @@ def _drain_available_stdin() -> None:
         return
 
 
-def _pick_model(console) -> str:
+def _resident_targets(loaded: str, quant: str) -> set[str]:
+    targets = {loaded}
+    if not quant:
+        return targets
+    from unsloth_cli.commands.start import _is_hub_model_id
+
+    repo = loaded.removesuffix(f":{quant}")
+    if not _is_hub_model_id(repo):
+        return targets
+    try:
+        from hub.utils.gguf import list_local_gguf_variants
+        from hub.utils.gguf_sources import gguf_cache_snapshots
+
+        # Key by revision: one revision in two cache roots is one match; two revisions are a real choice.
+        matches = {}
+        for snapshot in gguf_cache_snapshots(repo):
+            variants, _ = list_local_gguf_variants(str(snapshot))
+            for variant in variants:
+                if variant.quant and variant.quant.casefold() == quant.casefold():
+                    key = (snapshot.name, variant.filename)
+                    matches.setdefault(key, set()).add(str(snapshot / variant.filename))
+        if len(matches) == 1:
+            targets.update(next(iter(matches.values())))
+    except (ImportError, OSError, ValueError, RuntimeError):
+        pass
+    return targets
+
+
+def _pick_model(console, status: Optional[dict] = None) -> str:
     ensure_studio_backend_path()
+    from unsloth_cli._model_catalog import NON_CHAT_TASKS, ModelEntry, list_chat_models
     from unsloth_cli._model_picker import pick_model_entry
-    return pick_model_entry(console).model
+
+    status = status or {}
+    loaded = chat_resident(status)
+    if not loaded:
+        return pick_model_entry(console).model
+    quant = status.get("gguf_variant") or ""
+    name = loaded.removesuffix(f":{quant}").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    current = ModelEntry("Loaded in Unsloth", name, quant, loaded)
+    targets = _resident_targets(loaded, quant)
+    alternatives = [row for row in list_chat_models() if row.model not in targets]
+    # is_diffusion marks DiffusionGemma, which can chat, so it is not excluded here.
+    if not (
+        status.get("is_embedding")
+        or status.get("is_audio")
+        or status.get("audio_type") == "whisper"
+        or status.get("task") in NON_CHAT_TASKS
+        or status.get("can_chat") is False
+        or (status.get("capabilities") or {}).get("can_chat") is False
+    ):
+        alternatives.insert(0, current)
+    entry = pick_model_entry(console, entries = alternatives)
+    if entry is current or status.get("multi_model_mode") not in (None, "off"):
+        return entry.model
+    console.print(f"Switching the Unsloth server from {name} to {entry.name}.", markup = False)
+    console.print("This unloads the current model for every attached session.")
+    if not typer.confirm("Continue?", default = False):
+        raise typer.Exit(code = 1)
+    return entry.model
 
 
 def chat(
@@ -318,6 +377,10 @@ def chat(
         err.print(f"Error: {exc}", style = "red", markup = False)
         raise typer.Exit(code = 1)
 
+    picker_guard = {}
+    attach_native = False
+    resident = None
+    warm_gguf = False
     if model is None:
         if is_mlx_distributed:
             if should_print:
@@ -327,10 +390,56 @@ def chat(
                     markup = False,
                 )
             raise typer.Exit(code = 1)
-        model = _pick_model(console)
-    from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
+        studio_status = None if no_server else studio_chat_status()
+        status = studio_status or {}
+        if status.get("loading") or status.get("load_in_flight"):
+            err.print("Studio is loading a model. Wait for it to finish and try again.")
+            raise typer.Exit(code = 1)
+        model = _pick_model(console, studio_status)
+        # Even if Studio only appeared while the picker was open, never replace an unseen model.
+        resident = chat_resident(status)
+        key = chat_resident_key(status)
+        if resident and not key:
+            err.print("Studio cannot identify this native model. Update Studio or unload it first.")
+            raise typer.Exit(code = 1)
+        picker_guard = {"expected_resident": key} if key else {"require_idle": True}
+        # Managed engines report is_gguf False and need no local llama-server.
+        serves_gguf = status.get("is_gguf") or (
+            status.get("gguf_variant") and status.get("engine") not in (None, "auto")
+        )
+        warm_gguf = bool(resident and model == resident and serves_gguf)
+        attach_native = warm_gguf and not status.get("model_identifier")
+        if attach_native:
+            if image_generator:
+                err.print(
+                    "Studio cannot restore a native file after image swapping. "
+                    "Pass its path explicitly or omit --image-generator."
+                )
+                raise typer.Exit(code = 1)
+            if any(
+                ctx.get_parameter_source(option).name == "COMMANDLINE"
+                for option in (
+                    "max_seq_length",
+                    "load_in_4bit",
+                    "tensor_parallel",
+                    "speculative_type",
+                    "spec_draft_n_max",
+                    "llama_extra_args",
+                    "trust_remote_code",
+                )
+            ):
+                err.print(
+                    "A native Studio model cannot accept load options. Pass its path explicitly."
+                )
+                raise typer.Exit(code = 1)
+            picker_guard["attach_native"] = True
+    from unsloth_cli._model_catalog import (
+        ollama_load_target,
+        ollama_system_prompt,
+        resident_config_target,
+    )
 
-    target = ollama_load_target(model)
+    target = model if attach_native else ollama_load_target(model)
     if target != model and not system_prompt:
         system_prompt = ollama_system_prompt(target)
     model = target
@@ -338,8 +447,12 @@ def chat(
     from unsloth_cli._npu import npu_model_path, npu_needs_studio_message
 
     # An NPU model runs inside Unsloth Studio, never in this process: no HF config to resolve.
-    npu_path = npu_model_path(model)
-    if npu_path:
+    npu_path = None if attach_native else npu_model_path(model)
+    if warm_gguf:
+        model_config = SimpleNamespace(
+            display_name = model, is_gguf = True, is_lora = False, unresolved = True
+        )
+    elif npu_path:
         if image_generator:
             raise typer.BadParameter(image_swap_requirement)
         model = npu_path
@@ -363,7 +476,7 @@ def chat(
         # Resolve first so --compare can be rejected before the slow load.
         with quiet_if_nonzero_mlx_rank():
             model_config = resolve_model_config(
-                model,
+                resident_config_target(model) if model == resident else model,
                 hf_token = hf_token,
                 defer_hub_errors = not (no_server or is_mlx_distributed),
             )
@@ -400,9 +513,13 @@ def chat(
             model,
             **server_load_opts(ctx, load_opts),
             **({"image_generator": image_generator} if image_generator else {}),
+            **picker_guard,
         )
     )
     server_mode = chat_backend is not None
+    if attach_native and not server_mode:
+        err.print("Studio disconnected. Run unsloth chat again.")
+        raise typer.Exit(code = 1)
     if npu_path and not server_mode:
         if should_print:
             err.print(

@@ -61,7 +61,7 @@ test("NPU run settings show Auto until a load sizes the window, then the residen
     /unknownLabel=\{targetIsNpu \? t\("modelConfigPage\.common\.auto"\) : undefined\}/,
   );
   assert.equal(enText("modelConfigPage.common.auto"), "Auto");
-  assert.match(configPage, /displayValue=\{isMlx && windowUnknown && !dragging \? unknownLabel : undefined\}/);
+  assert.match(configPage, /displayValue=\{isMlx && windowUnknown && !dragging \? unknownLabel : undefined\}\s*formatValue=\{formatCount\}/);
 });
 
 test("a pinned or Auto window above the known NPU fit warns", () => {

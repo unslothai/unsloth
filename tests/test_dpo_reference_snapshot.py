@@ -360,18 +360,28 @@ def _model(
     if scaled:
         _with_rope(cfg, rope)
     if family == "gemma3_vlm":
-        cfg = transformers.Gemma3Config(
-            text_config = cfg.to_dict(),
-            vision_config = dict(
-                hidden_size = 16,
-                intermediate_size = 32,
-                num_hidden_layers = 1,
-                num_attention_heads = 2,
-                image_size = 28,
-                patch_size = 14,
-            ),
-            mm_tokens_per_image = 4,
-        )
+        try:
+            cfg = transformers.Gemma3Config(
+                text_config = cfg.to_dict(),
+                vision_config = dict(
+                    hidden_size = 16,
+                    intermediate_size = 32,
+                    num_hidden_layers = 1,
+                    num_attention_heads = 2,
+                    image_size = 28,
+                    patch_size = 14,
+                ),
+                mm_tokens_per_image = 4,
+            )
+        except KeyError as error:
+            # Some transformers releases (5.5.x) validate a per-layer-type yarn block by reading
+            # original_max_position_embeddings from the top level of rope_parameters, so plain
+            # transformers cannot build this config at all; there is nothing for Unsloth to keep.
+            if "original_max_position_embeddings" not in str(error):
+                raise
+            pytest.skip(
+                f"transformers {transformers.__version__} cannot build a Gemma 3 VLM config with per-layer yarn"
+            )
         cls = transformers.Gemma3ForConditionalGeneration
     torch.manual_seed(seed)
     return cls(cfg).eval()

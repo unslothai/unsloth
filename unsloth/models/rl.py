@@ -655,8 +655,9 @@ def prepare_for_training_mode(f):
         # Drop any torch.compile graph cache poisoned by a stray pre-train forward.
         try:
             _unsloth_reset_stray_compile_cache(self)
-        except Exception:
-            pass
+        except Exception as e:
+            if type(e).__name__ == "UnsupportedBf16PlacementError":
+                raise
         # Finish the previous W&B run if this is a subsequent train() call.
         # We do this at the START of train() (not the end) so that
         # evaluate() / log() still work after train() completes.
@@ -779,11 +780,30 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
         **kwargs,
     ):
 {RLConfig_extra_args}
+        # LoRA+ / embedding learning rates (UnslothTrainingArguments' options) on every TRL config: popped here,
+        # since TRL's own __init__ would refuse them, then set below for the trainer's create_optimizer.
+        _unsloth_lr_groups = {{_k: kwargs.pop(_k, None) for _k in ("loraplus_lr_ratio", "embedding_learning_rate")}}
+        if _unsloth_lr_groups["loraplus_lr_ratio"] is not None and not _unsloth_lr_groups["loraplus_lr_ratio"] > 0:
+            raise ValueError(
+                f"Unsloth: loraplus_lr_ratio must be a positive number, got {{_unsloth_lr_groups['loraplus_lr_ratio']!r}}."
+            )
         # One dict so the filter sees the mirrored parameters AND `**kwargs`:
         # filtering kwargs alone would double-bind any argument TRL renamed,
         # since the new name is itself a mirrored parameter.
         _unsloth_config_arguments = dict({RLConfig_call_args}{RLConfig_kwargs})
+        _tp_batch = None
+        if (
+            "{RLConfig_name}" in ("GRPOConfig", "RLOOConfig")
+            and _unsloth_config_arguments.get("generation_batch_size") is not None
+            and _unsloth_config_arguments.get("steps_per_generation") is None
+            and not _unsloth_config_arguments.get("use_vllm")
+            and os.environ.get("UNSLOTH_TP_SIZE", "1") != "1"
+        ):
+            from unsloth.models.tp_native import _tp_explicit_generation_batch
+            _tp_batch = _tp_explicit_generation_batch(_unsloth_config_arguments)
         super().__init__(**_unsloth_filter_config_init_kwargs({RLConfig_name}, _unsloth_config_arguments, mirrored_from = __class__))
+        if _tp_batch is not None:
+            self.generation_batch_size = _tp_batch
         self.vllm_sampling_params = vllm_sampling_params
         self.unsloth_num_chunks = unsloth_num_chunks
         if unsloth_grpo_mini_batch is not None:
@@ -795,6 +815,10 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
                     f"which is self.per_device_train_batch_size * gradient_accumulation_steps."
                 )
         self.unsloth_logit_chunk_multiplier = unsloth_logit_chunk_multiplier
+        for _k, _v in _unsloth_lr_groups.items():
+            # UnslothTrainingArguments sets its own before this runs: keep it unless a value came in here.
+            if _v is not None or not hasattr(self, _k):
+                setattr(self, _k, _v)
         {max_seq_length_post}
 {RLConfig_post}
 pass
@@ -1001,6 +1025,13 @@ def _wrap_full_eval_keeps_trainable_dtype(trainer_cls):
 
         def _make(original, loop_name):
             def wrapped(self, *args, **kwargs):
+                if not getattr(self, "is_in_train", False):
+                    try:
+                        from unsloth.models._utils import _unsloth_check_live_placement
+                    except Exception:
+                        _unsloth_check_live_placement = None
+                    if _unsloth_check_live_placement is not None:
+                        _unsloth_check_live_placement(self)
                 train_args = getattr(self, "args", None)
                 fp16_full_eval = getattr(train_args, "fp16_full_eval", False)
                 bf16_full_eval = getattr(train_args, "bf16_full_eval", False)
@@ -1018,6 +1049,9 @@ def _wrap_full_eval_keeps_trainable_dtype(trainer_cls):
                     _place_for_full_eval(model, getattr(train_args, "device", None))
                 except Exception as e:
                     logger.info(f"Unsloth: Full eval could not move the model to args.device: {e}")
+                if _unsloth_check_live_placement is not None:
+                    # Again: the move above may have put a CPU-loaded model on a gfx10 card.
+                    _unsloth_check_live_placement(self)
                 try:
                     train_args.fp16_full_eval = False
                     train_args.bf16_full_eval = False
@@ -1950,6 +1984,31 @@ def _sft_prediction_step_skips_unsloth(trainer_cls):
         if "super().prediction_step" not in source:
             return klass.__qualname__
     return None
+
+
+def _wrap_lr_groups_optimizer(trainer_cls):
+    """LoRA+ (``loraplus_lr_ratio``) and ``embedding_learning_rate`` on every patched TRL trainer, not only
+    ``UnslothTrainer``: the config accepts both, so build the optimizer through ``UnslothTrainer.create_optimizer``
+    (its own parameter groups) whenever either is set. Without them the trainer's own create_optimizer runs."""
+    original = trainer_cls.create_optimizer
+    if getattr(original, "_unsloth_lr_groups", False):
+        return
+
+    @functools.wraps(original)
+    def create_optimizer(self, *args, **kwargs):
+        training_args = getattr(self, "args", None)
+        wants = (
+            getattr(training_args, "loraplus_lr_ratio", None) is not None
+            or getattr(training_args, "embedding_learning_rate", None) is not None
+        )
+        if wants and getattr(self, "optimizer", None) is None:
+            from unsloth.trainer import UnslothTrainer
+            if not isinstance(self, UnslothTrainer):
+                return UnslothTrainer.create_optimizer(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    create_optimizer._unsloth_lr_groups = True
+    trainer_cls.create_optimizer = create_optimizer
 
 
 def _wrap_sft_evaluate_cap(trainer_cls):
@@ -3827,6 +3886,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    _unsloth_forced_float32_grad_scaler(self, model)\n"
             "    from unsloth.models._utils import _unsloth_fp16_amp_init_scale\n"
             "    _unsloth_fp16_amp_init_scale(self)\n"
+            "    from unsloth.models._utils import _unsloth_fp16_skip_watch\n"
+            "    _unsloth_fp16_skip_watch(self)\n"
             "    scaler = self.accelerator.scaler\n"
             "    current_model = model\n"
             "    while hasattr(current_model, 'model'):\n"
@@ -3878,13 +3939,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "pass\n"
         )
 
-    # TRL >= 0.28 builds SamplingParams inside VLLMGeneration, which never sees args; hand it the user's vllm_sampling_params so the generate wrapper in rl_replacements.py can apply them.
-    if trainer_file == "grpo_trainer":
-        RLTrainer_post += (
-            "if getattr(self, 'vllm_generation', None) is not None:\n"
-            "    self.vllm_generation._unsloth_vllm_sampling_params = getattr(getattr(self, 'args', None), 'vllm_sampling_params', None)\n"
-            "pass\n"
-        )
+    # TRL >= 0.28 builds SamplingParams in VLLMGeneration, which never sees args; forward the user's params there.
+    RLTrainer_post += (
+        "if getattr(self, 'vllm_generation', None) is not None:\n"
+        "    self.vllm_generation._unsloth_vllm_sampling_params = getattr(getattr(self, 'args', None), 'vllm_sampling_params', None)\n"
+        "pass\n"
+    )
 
     # fast_inference sizes vLLM max_num_seqs before the trainer exists: warn when one generate call exceeds it.
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
@@ -4744,6 +4804,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     if _patched_config is not None:
         _register_config_pickle_fallback(_displaced_config, _patched_config)
 
+    # Every patched trainer, not only SFT: DPO / GRPO / KTO ... take LoRA+ and embedding learning rates too.
+    try:
+        _wrap_lr_groups_optimizer(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    except Exception as e:
+        logger.info(
+            f"Unsloth: Could not route LoRA+ / embedding learning rates for {RLTrainer_name}: {e}"
+        )
     if trainer_file == "sft_trainer":
         try:
             for _config_base in getattr(created_module, f"Unsloth{RLConfig_name}").__mro__[1:]:
@@ -5035,8 +5102,8 @@ def _is_rl_ref_adapter_multiline_header(lines, close, indent):
 
 
 def _skip_rl_ref_adapter(init):
-    """Disable the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights; the base model is the reference).
-    The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning."""
+    """Drop the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights); disable_adapter() is the reference."""
+    # The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning.
     lines = init.split("\n")
     for i, line in enumerate(lines):
         if line.lstrip().startswith("#") or not re.search(r"\.add_adapter\(\s*[\"']ref[\"']", line):
@@ -5285,7 +5352,7 @@ def patch_functions(
     init = init.replace("model = self._prepare_peft_model(model, peft_config, args)\n", "pass\n")
     init = init.replace("model = prepare_peft_model(model, peft_config, args)", "pass")
 
-    # Skip add_adapter("ref"): the BASE model is the wanted reference, and PEFT forbids multiple adapters under target_parameters (MoE). Without "ref", GRPO/RLOO falls back to disable_adapter(), which is exactly the base model logits.
+    # Skip add_adapter("ref"): PEFT forbids multiple adapters under target_parameters (MoE).
     add_adapter_block_pattern = (
         r"([ \t]*)"  # Capture leading indentation
         r"if\s+is_peft_available\(\)\s+and\s+is_peft_model\(model\)\s+and\s+args\.beta\s*!=\s*0\.0\s*:"
@@ -6177,12 +6244,19 @@ def _packing_honored(
                 return value.float()
         return (out[0] if isinstance(out, (tuple, list)) else out).float()
 
+    # Its packed rows fit no CUDA graph bucket: they must not decide block graphs for training.
+    import contextlib
+    import sys
+
+    block_compile = sys.modules.get("unsloth.models._block_compile")
+    quiet = getattr(block_compile, "graphs_quiet", contextlib.nullcontext)
     try:
         arange = lambda n: torch.arange(n, device = device)[None]
-        packed = hidden(ids, torch.cat([arange(first), arange(second)], dim = 1), [first, second])
-        packed = packed[0, first:]
-        alone = hidden(ids[:, first:], arange(second), [second])[0]
-        crossed = hidden(ids, arange(first + second), [first + second])[0, first:]
+        with quiet():
+            packed = hidden(ids, torch.cat([arange(first), arange(second)], dim = 1), [first, second])
+            packed = packed[0, first:]
+            alone = hidden(ids[:, first:], arange(second), [second])[0]
+            crossed = hidden(ids, arange(first + second), [first + second])[0, first:]
     finally:
         # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
         # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
@@ -6390,6 +6464,105 @@ def _forward_tree_unrolled(head_forward, f_args, f_kwargs):
 _ASYNC_GRPO_TREE_GDN_COUNTS = {"conv": 0, "chunk": 0}
 _TREE_GDN_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 
+_TREE_NAMESPACE_PATCHES = []
+_TREE_NAMESPACE_EPOCH = [0]
+# [(TRL's _PATCHED set, key)]: TRL skips a (modeling, layer_type) it already patched, so a release must drop the key.
+_TREE_STOCK_PATCHED_KEYS = []
+
+
+def record_tree_namespace_patch(space, name, replaced, wrapper):
+    if replaced is not wrapper:
+        _TREE_NAMESPACE_PATCHES.append([space, name, replaced, wrapper])
+
+
+def _wraps_tree_wrapper(fn, wrapper):
+    for _ in range(8):
+        if fn is wrapper:
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        if fn is None:
+            return False
+    return False
+
+
+def release_tree_namespace_patches():
+    """Restore replaced functions, also under a functools.wraps adapter (else zoo's rebind drops `activation`)."""
+    restored = 0
+    # Newest first, so a wrapper of a wrapper unwinds to the first function.
+    for space, name, replaced, wrapper in reversed(_TREE_NAMESPACE_PATCHES):
+        if _wraps_tree_wrapper(space.get(name), wrapper):
+            space[name] = replaced
+            restored += 1
+    for cache, key in _TREE_STOCK_PATCHED_KEYS:
+        cache.discard(key)
+    if _TREE_NAMESPACE_PATCHES or _TREE_STOCK_PATCHED_KEYS:
+        _TREE_NAMESPACE_PATCHES.clear()
+        _TREE_STOCK_PATCHED_KEYS.clear()
+        _TREE_NAMESPACE_EPOCH[0] += 1
+    return restored
+
+
+_TREE_REPATCH = weakref.WeakKeyDictionary()
+
+
+@torch.compiler.disable
+def _tree_repatch_hook(module, args):
+    state = _TREE_REPATCH.get(module)
+    if state is not None and state[0] != _TREE_NAMESPACE_EPOCH[0]:
+        state[0] = _TREE_NAMESPACE_EPOCH[0]
+        for patch_args, patch in list(state[1].items()):
+            patch(module, *patch_args)
+
+
+def _keep_tree_patched(model, patch, *args):
+    if not isinstance(model, torch.nn.Module):
+        return
+    state = _TREE_REPATCH.get(model)
+    if state is None:
+        state = _TREE_REPATCH[model] = [_TREE_NAMESPACE_EPOCH[0], {}]
+        model.register_forward_pre_hook(_tree_repatch_hook)
+    state[1][args] = patch
+
+
+def _stock_patch_tree(original, model, *args):
+    # TRL's patch_tree_* patches the forward's module (transformers' for a compiled model): record what it replaced.
+    module = sys.modules.get(
+        getattr(getattr(type(model), "forward", None), "__module__", None) or ""
+    )
+    space = getattr(module, "__dict__", None)
+    before = dict(space) if isinstance(space, dict) else None
+    try:
+        return bool(original(model, *args))
+    except Exception:
+        return False
+    finally:
+        if before is not None:
+            for name, value in list(space.items()):
+                if name in before and before[name] is not value and callable(before[name]):
+                    record_tree_namespace_patch(space, name, before[name], value)
+        cache = getattr(
+            sys.modules.get(getattr(original, "__module__", None) or ""), "_PATCHED", None
+        )
+        key = (module, args[0]) if args else None
+        if isinstance(cache, set) and key is not None and key in cache:
+            _TREE_STOCK_PATCHED_KEYS.append((cache, key))
+
+
+def _tree_global_names(fn, names):
+    # co_names also holds attribute names and `from m import n` bindings: only LOAD_GLOBAL/LOAD_NAME read globals.
+    code = fn.__code__
+    names = tuple(name for name in names if name in code.co_names)
+    if not names:
+        return names
+    import dis
+
+    loaded = {
+        ins.argval
+        for ins in dis.get_instructions(code)
+        if ins.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+    }
+    return tuple(name for name in names if name in loaded)
+
 
 def _tree_gdn_callers(
     model,
@@ -6408,14 +6581,19 @@ def _tree_gdn_callers(
             continue
         seen_types.add(type(module))
         callers, seen = [], set()
-        todo = [(getattr(type(module), "forward", None), 0)]
+        # Wrappers of the class forward are the same call: start them at depth 0, or they use up the depth cap.
+        todo, fn = [], getattr(type(module), "forward", None)
+        while fn is not None and len(todo) < 8:
+            fn = getattr(fn, "__func__", fn)
+            todo.append((fn, 0))
+            fn = getattr(fn, "__wrapped__", None)
         while todo:
             fn, depth = todo.pop()
             fn = getattr(fn, "__func__", fn)
             if not isinstance(fn, types.FunctionType) or id(fn) in seen:
                 continue
             seen.add(id(fn))
-            if any(name in fn.__code__.co_names for name in names):
+            if _tree_global_names(fn, names):
                 callers.append(fn)
             if depth >= 6:
                 continue
@@ -6448,14 +6626,21 @@ def _tree_gdn_callers(
 def _tree_gdn_plan(model, families):
     # [(globals, names)]; [] = no layer reaches a name; None = some layer reaches no complete family (refuse).
     names = tuple(dict.fromkeys(name for family in families for name in family))
+    # transformers < 5.16 binds the kernels on each layer (self.causal_conv1d_fn): no namespace patch reaches them.
+    if any(
+        name in vars(module)
+        for module in model.modules()
+        for name in _TREE_GDN_NAMES + ("chunk_gated_delta_rule",)
+    ):
+        return None
     plan = []
     for callers in _tree_gdn_callers(model, names, grouped = True):
-        reached = {name for fn in callers for name in names if name in fn.__code__.co_names}
+        reached = {name for fn in callers for name in _tree_global_names(fn, names)}
         family = next((f for f in families if all(name in reached for name in f)), None)
         if family is None:
             return None
         for fn in callers:
-            wanted = tuple(name for name in family if name in fn.__code__.co_names)
+            wanted = _tree_global_names(fn, family)
             if not wanted:
                 continue
             for i, (space, chosen) in enumerate(plan):
@@ -6515,8 +6700,8 @@ def _patch_tree_gdn_namespace(space, tree_conv, tree_chunk):
 
     for fn in (causal_conv1d_fn, torch_chunk_gated_delta_rule):
         fn._unsloth_tree_gdn = True
-    space["causal_conv1d_fn"] = causal_conv1d_fn
-    space["torch_chunk_gated_delta_rule"] = torch_chunk_gated_delta_rule
+        record_tree_namespace_patch(space, fn.__name__, space[fn.__name__], fn)
+        space[fn.__name__] = fn
     return True
 
 
@@ -6526,11 +6711,9 @@ def _unsloth_patch_tree_gdn(original):
     # while its gated DeltaNet layers read the compiled one (so the scan would silently run across samples).
     # Patch the namespace each layer actually reads instead.
     def patch_tree_gdn(model):
+        _keep_tree_patched(model, patch_tree_gdn)
         target = model.get_base_model() if hasattr(model, "get_base_model") else model
-        try:
-            stock = bool(original(target))
-        except Exception:
-            stock = False
+        stock = _stock_patch_tree(original, target)
         plan = _tree_gdn_plan(target, (_TREE_GDN_NAMES,))
         if plan is None:
             # A mixer with the conv but another scan (Mamba2, KDA) would still run across samples.
@@ -6608,7 +6791,9 @@ def _patch_tree_recurrent_namespace(space, tree_ops):
 
     for name, tree_op in tree_ops.items():
         if not getattr(space[name], "_unsloth_tree_recurrent", False):
-            space[name] = follow_tree(name, space[name], tree_op)
+            wrapper = follow_tree(name, space[name], tree_op)
+            record_tree_namespace_patch(space, name, space[name], wrapper)
+            space[name] = wrapper
     return True
 
 
@@ -6618,11 +6803,9 @@ def _unsloth_patch_tree_recurrent(original):
     # an Unsloth-compiled model's layers keep reading unpatched functions from the compiled namespace. Patch the
     # namespace each layer actually reads, as for patch_tree_gdn.
     def patch_tree_recurrent(model, layer_type):
+        _keep_tree_patched(model, patch_tree_recurrent, layer_type)
         target = model.get_base_model() if hasattr(model, "get_base_model") else model
-        try:
-            stock = bool(original(target, layer_type))
-        except Exception:
-            stock = False
+        stock = _stock_patch_tree(original, target, layer_type)
         families = _TREE_RECURRENT_FAMILIES.get(layer_type)
         if families is None:
             return stock
@@ -8081,6 +8264,12 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         return
     # Install the disable_gradient_checkpointing noop BEFORE patch_trl_rl_trainers, which imports more trl.* submodules: anything imported after the sys.modules walk keeps the old binding.
     patch_trl_disable_gradient_checkpointing()
+    try:
+        import trl.trainer.utils  # noqa: F401
+        from ..import_fixes import fix_trl_fused_lm_head_backbone
+        fix_trl_fused_lm_head_backbone()
+    except Exception as e:
+        logger.info(f"Unsloth: Could not patch trl add_fused_lm_head's backbone lookup: {e}")
     try:
         patch_trl_fused_lm_head_devices()
     except Exception as e:

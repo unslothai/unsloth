@@ -39,6 +39,7 @@ _PREVIEW_CHARS = 360
 _MAX_STREAM_TOOL_CALLS = 64
 _MAX_STREAM_TOOL_FIELD_CHARS = 501
 _MAX_DECODE_MS = 24 * 60 * 60 * 1000
+_LIVE_RATE_MIN_MS = 250.0
 # Far above any real context window; larger means a broken upstream payload.
 _MAX_TOKEN_COUNT = 1 << 40
 
@@ -223,6 +224,9 @@ class ApiMonitorEntry:
     prompt_tok_per_sec: Optional[float] = None
     # timings.predicted_ms; set only from engine timings, so its presence marks a rateable row.
     decode_ms: Optional[float] = None
+    # The engine's in-flight decode rate, as its log prints it; stream_deltas spans tool rounds and misses tokens never streamed.
+    live_engine_tok_per_sec: Optional[float] = None
+    engine_live_rate: bool = False
     stop_reason: Optional[str] = None
     # An n > 1 stream reports each choice in its own chunk. Not serialized.
     stop_reasons_seen: set[str] = field(default_factory = set)
@@ -257,8 +261,11 @@ class ApiMonitorEntry:
         elif self.prompt_ms is not None:
             ttft_ms = max(0, int(self.prompt_ms))
         live_tok_per_sec = None
-        if (
+        if self.status == "running" and self.live_engine_tok_per_sec is not None:
+            live_tok_per_sec = self.live_engine_tok_per_sec
+        elif (
             self.status == "running"
+            and not self.engine_live_rate
             and self.first_decode_monotonic is not None
             and self.stream_deltas > 1
         ):
@@ -534,6 +541,7 @@ class ApiMonitor:
             if entry is None or entry.status != "running" or entry.kind != "request":
                 return
             if entry.running_phase != "prompt_processing":
+                entry.live_engine_tok_per_sec = None
                 entry.prompt_progress_total = None
                 entry.prompt_progress_processed = None
                 entry.prompt_progress_cached = None
@@ -811,6 +819,11 @@ class ApiMonitor:
             # Past a day of decode it is a bad reading, not a slow model.
             if decode_ms is not None and 0 <= decode_ms <= _MAX_DECODE_MS:
                 entry.decode_ms = decode_ms
+                if entry.status == "running" and tok_per_sec is not None and tok_per_sec >= 0:
+                    entry.engine_live_rate = True
+                    entry.live_engine_tok_per_sec = (
+                        tok_per_sec if decode_ms >= _LIVE_RATE_MIN_MS else None
+                    )
             if stop_reason is not None:
                 entry.stop_reason = str(stop_reason)
             _advance_updated_at(entry)

@@ -1799,7 +1799,8 @@ class BackgroundCompile:
                         with mode:
                             call(*args, **kwargs)
                         after = _stance_mark()
-                        if not after[1] and after[0] == before[0]:
+                        # a stance taken after the wait and dropped during the call still ran it eager
+                        if not before[1] and not after[1] and after[0] == before[0]:
                             break
                     else:
                         raise RuntimeError(

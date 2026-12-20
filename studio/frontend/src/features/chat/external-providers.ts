@@ -42,6 +42,8 @@ export interface ExternalProviderConfig {
   maxOutputTokens?: number;
   /** Tokens after which chats on this connection compact; unset uses 75% of the model's window. */
   autoCompactTokens?: number;
+  /** Minutes this connection may wait for its first token (0 = Unlimited); unset uses the Settings limit. */
+  firstTokenTimeoutMinutes?: number;
   /** Percent of the model's window; replaces autoCompactTokens. */
   autoCompactPercent?: number;
   autoCompactPercentByModel?: Record<string, number>;
@@ -153,7 +155,6 @@ export function connectionApiFields(
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
   "github_copilot",
   "cohere",
-  "deepseek",
   "mistral",
 ]);
 const VISION_CAPABLE_PROVIDER_TYPES = new Set<string>([
@@ -180,6 +181,7 @@ export type ProviderModelCapability = {
   studio_tools?: boolean;
   thinking?: boolean;
   thinkingByBaseUrl?: Record<string, boolean>;
+  fast?: boolean;
 };
 
 const REGISTRY_MODEL_CAPABILITIES = new Map<
@@ -263,9 +265,6 @@ export function pruneProviderModelCapabilities(knownProviderTypes: Iterable<stri
 }
 
 
-// The backend strips image parts for these, so do not allow attachments.
-const IMAGE_STRIPPING_PROVIDER_TYPES = new Set<string>(["deepseek"]);
-
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -276,7 +275,6 @@ export function providerModelSupportsVision(
     const capability = registryCapabilitiesFor(providerType)?.[modelId];
     if (typeof capability?.vision === "boolean") return capability.vision;
   }
-  if (providerType != null && IMAGE_STRIPPING_PROVIDER_TYPES.has(providerType)) return false;
   const catalogVision = modelCatalogSupportsVision(providerType, modelId);
   if (catalogVision != null) return catalogVision;
   return providerTypeSupportsVision(providerType);
@@ -434,6 +432,15 @@ export const LEGACY_CUSTOM_PROVIDER_TYPE = "custom";
 export const CUSTOM_PROVIDER_DISPLAY_NAME = "Custom";
 const OPENAI_CODEX_PROVIDER_TYPE = "openai_codex";
 export const PROVIDER_MAX_OUTPUT_TOKENS_MIN = 64;
+export const FIRST_TOKEN_TIMEOUT_MAX_MINUTES = 10080;
+
+export function normalizeFirstTokenTimeoutMinutes(value: unknown): number | undefined {
+  return Number.isInteger(value) &&
+    (value as number) >= 0 &&
+    (value as number) <= FIRST_TOKEN_TIMEOUT_MAX_MINUTES
+    ? (value as number)
+    : undefined;
+}
 
 export function normalizeProviderMaxOutputTokens(
   value: unknown,
@@ -813,6 +820,7 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
         : undefined,
     maxOutputTokens: normalizeProviderMaxOutputTokens(raw.maxOutputTokens),
     autoCompactTokens: normalizeAutoCompactTokens(raw.autoCompactTokens),
+    firstTokenTimeoutMinutes: normalizeFirstTokenTimeoutMinutes(raw.firstTokenTimeoutMinutes),
     autoCompactPercent: normalizeAutoCompactPercent(raw.autoCompactPercent),
     autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
       raw.autoCompactPercentByModel,

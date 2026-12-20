@@ -113,7 +113,8 @@ def test_build_threads_follow_the_cpus_and_the_switch(monkeypatch):
     assert rdna.parallel_build_workers() == 8
 
 
-def test_the_pool_builds_exactly_what_the_probe_launches(fake_card):
+def test_the_pool_builds_exactly_what_the_probe_launches(fake_card, monkeypatch):
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
     cpu = torch.device("cpu")
     stats = rdna._build_probe_kernels(cpu)
     built = [sig for kind, sig in fake_card if kind == "build"]
@@ -152,6 +153,7 @@ def test_a_failed_build_leaves_the_judging_to_the_probe(fake_card, monkeypatch):
         raise RuntimeError("no hsaco")
 
     monkeypatch.setattr(kern.rotq_rows_packed, "warmup", broken)
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
     stats = rdna._build_probe_kernels(torch.device("cpu"))
     assert 0 < stats["built"] < stats["jobs"]
     # nothing a probe failure would set

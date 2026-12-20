@@ -358,27 +358,37 @@ def _calls(raw, message_id: str) -> list[dict]:
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     with read_only_db(path.parent) as conn:
-        table = _session_table(conn)
-        if session_id not in table:
-            raise OSError(f"session {session_id} is gone")
-        chain = _lineage(session_id, table)
-        have = _columns(conn, "messages")
-        uid = "message_uid" if "message_uid" in have else "NULL AS message_uid"
-        rows = conn.execute(
-            f"SELECT id, role, content, tool_call_id, tool_calls, timestamp, {uid} FROM messages"
-            f" WHERE session_id IN ({', '.join('?' * len(chain))})"
-            + _visible(conn)
-            + " ORDER BY id",
-            chain,
-        ).fetchall()
-        undone = None
-        if {"active", "compacted"} <= have:
-            undone = conn.execute(
-                f"SELECT MAX(id), MIN(id) FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
-                " AND active = 0 AND compacted = 0"
-                + (" AND _compressed_summary = 0" if "_compressed_summary" in have else ""),
+        # One read snapshot for lineage, visible rows and undone rows.
+        conn.execute("BEGIN")
+        try:
+            table = _session_table(conn)
+            if session_id not in table:
+                raise OSError(f"session {session_id} is gone")
+            chain = _lineage(session_id, table)
+            have = _columns(conn, "messages")
+            uid = "message_uid" if "message_uid" in have else "NULL AS message_uid"
+            rows = conn.execute(
+                f"SELECT id, role, content, tool_call_id, tool_calls, timestamp, {uid} FROM messages"
+                f" WHERE session_id IN ({', '.join('?' * len(chain))})"
+                + _visible(conn)
+                + " ORDER BY id",
                 chain,
-            ).fetchone()
+            ).fetchall()
+            undone_ids: list[int] = []
+            if {"active", "compacted"} <= have:
+                undone_ids = [
+                    int(row[0])
+                    for row in conn.execute(
+                        f"SELECT id FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
+                        " AND active = 0 AND compacted = 0"
+                        + (" AND _compressed_summary = 0" if "_compressed_summary" in have else "")
+                        + " ORDER BY id",
+                        chain,
+                    ).fetchall()
+                ]
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
     home = None if _typed_locally(chain, table) else Path(os.path.abspath(path.parent.parent))
     turns = []
     calls: dict[str, dict] = {}
@@ -442,10 +452,13 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     transcript.superseded = superseded
     # The title an older reader derived from the notes it left in the text.
     transcript.auto_titles |= {title_from(first_user_text(before), "Hermes session")}
-    if undone is not None and undone[0] is not None:
-        # Several undos may land between imports: re-base before the earliest.
-        transcript.revision = f"undo{undone[0]}"
-        transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone[1] and turn[2])
+    # Undo walks back to smaller ids, so the undone set, not its max, names the revision.
+    transcript.cursors = tuple(int(turn[0]) for turn in turns if turn[2])
+    if undone_ids:
+        transcript.revision = "id:" + ",".join(map(str, undone_ids))
+        transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone_ids[0] and turn[2])
+    else:
+        transcript.revision = "id"
     return transcript
 
 

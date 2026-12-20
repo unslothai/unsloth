@@ -132,12 +132,22 @@ def test_a_wider_bind_is_opt_in(monkeypatch, tmp_path):
     assert argv.count("--host") == 1
 
 
+@pytest.mark.parametrize("host, bind", [("[::1]", "::1"), ("[::]", "::"), ("::1", "::1")])
+def test_vllm_gets_the_bare_ipv6_literal(monkeypatch, tmp_path, host, bind):
+    _kit, argv, _config = _built_kit(monkeypatch, tmp_path, port = 8123, host = host)
+    assert argv[argv.index("--host") + 1] == bind
+
+
 @pytest.mark.parametrize(
     "host, client",
     [
         ("127.0.0.1", "localhost"),
         ("0.0.0.0", "localhost"),
         ("::1", "[::1]"),
+        ("[::1]", "[::1]"),
+        ("[::]", "[::1]"),
+        ("fe80::1", "[fe80::1]"),
+        ("[fe80::1]", "[fe80::1]"),
         ("192.168.1.20", "192.168.1.20"),
     ],
 )

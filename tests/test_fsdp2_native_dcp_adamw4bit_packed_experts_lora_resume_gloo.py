@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Packed resume is exact: MoE experts and narrow LoRA B keep 4-bit codes instead of being re-quantized on load."""
+"""Resume is exact: packed DCP keeps 4-bit codes, and the default full optimizer.pt keeps the first-moment scales."""
 
 from __future__ import annotations
 
@@ -115,7 +115,11 @@ inner = getattr(trainer.optimizer, "optimizer", trainer.optimizer)
 four_bit = sorted(n for n, p in trained() if "m_codes" in inner.state.get(p, {}))
 torch.save(snaps, out / f"{kind}_{phase}_snap{rank}.pt")
 res = {"losses": losses, "four_bit": four_bit}
-if phase == "ref" and rank == 0:
+if phase == "ref" and rank == 0 and os.environ["UNSLOTH_FSDP2_DCP_OPTIM"] == "0":
+    # Default full-state file: dense moments in optimizer.pt.
+    assert (ckpt / "optimizer.pt").is_file(), sorted(os.listdir(ckpt))
+    res["bytes"], res["keys"] = (ckpt / "optimizer.pt").stat().st_size, []
+elif phase == "ref" and rank == 0:
     d = ckpt / "optimizer_dcp"
     assert (d / ".metadata").is_file(), sorted(os.listdir(ckpt))
     from torch.distributed.checkpoint import FileSystemReader
@@ -150,8 +154,8 @@ def _run(tmp_path, kind, phase, packed):
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
         PYTHONPATH = os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")]),
         UNSLOTH_FSDP2 = "1",
-        UNSLOTH_FSDP2_DCP_OPTIM = "1",
-        UNSLOTH_ADAMW_4BIT_DCP_PACKED = packed,
+        UNSLOTH_FSDP2_DCP_OPTIM = "0" if packed == "full" else "1",
+        UNSLOTH_ADAMW_4BIT_DCP_PACKED = "1" if packed == "full" else packed,
     )
     cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2"]
     cmd += [str(probe), str(tmp_path), str(_ROOT), kind, phase]
@@ -185,7 +189,7 @@ _CPU_FSDP2 = pytest.mark.skipif(
 
 
 @_CPU_FSDP2
-@pytest.mark.parametrize("packed", ["1", "0"], ids = ["packed", "dense"])
+@pytest.mark.parametrize("packed", ["1", "0", "full"], ids = ["packed", "dense", "full"])
 @pytest.mark.parametrize("kind", ["moe", "lora"])
 def test_dcp_adamw4bit_resume_matches_uninterrupted(tmp_path, kind, packed):
     pytest.importorskip("trl")
@@ -198,7 +202,14 @@ def test_dcp_adamw4bit_resume_matches_uninterrupted(tmp_path, kind, packed):
     print(kind, packed, "losses", ref[0]["losses"], res[0]["losses"])
     assert narrow, ref[0]["four_bit"]
     assert all(r["four_bit"] == ref[0]["four_bit"] for r in ref + res)
-    if packed == "1":
+    if packed == "full":
+        # The default optimizer.pt keeps dense moments plus the first-moment block scales, so the
+        # re-quantized state matches what was saved and the resume is exact.
+        assert all(v == (0, 0.0) for v in diffs.values()), diffs
+        for r0, r1 in zip(ref, res):
+            for step in ("4", "5", "6"):
+                assert r0["losses"][step] == r1["losses"][step], (r0["losses"], r1["losses"])
+    elif packed == "1":
         stored = {k.rsplit(".", 1)[0] for k in ref[0]["keys"] if k.endswith(".m_codes")}
         assert all(any(k.endswith(n) for k in stored) for n in narrow), (narrow, ref[0]["keys"])
         assert all(v == (0, 0.0) for v in diffs.values()), diffs

@@ -584,3 +584,18 @@ def test_hf_repo_case_mismatch_keeps_compatible_projector(tmp_path, projection_d
     projector = _gguf_with_general(tmp_path / "mmproj-F16.gguf", fields)
     expected = None if projection_dim == 4096 else str(projector.resolve())
     assert detect_mmproj_file(str(model)) == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_equal_rank_projectors_ignore_directory_order(tmp_path, monkeypatch, reverse):
+    """BF16 and Q8_0 tie on every key; the pick must not follow filesystem iteration order."""
+    model = _touch(tmp_path / "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf")
+    for name in ("Q8_0", "BF16", "Q4_K_M"):
+        _touch(tmp_path / f"mmproj-Muse-Glimmer-1.5-30B-{name}.gguf")
+    real_iterdir = Path.iterdir
+    monkeypatch.setattr(
+        Path, "iterdir", lambda self: iter(sorted(real_iterdir(self), reverse = reverse))
+    )
+    picked = detect_mmproj_file(str(model))
+    assert Path(picked).name == "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"
+    assert Path(detect_mmproj_file(str(tmp_path))).name == "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"

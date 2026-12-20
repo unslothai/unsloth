@@ -164,6 +164,9 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
     imageLabel,
   });
 
+  const target = isFindInPage ? pattern : isUrlFetch ? displayDomain : query || imageLabel;
+  const action = isFindInPage ? "Find in page" : isUrlFetch ? "Page request" : "Web search";
+
   return (
     <ToolFallbackRoot
       open={open}
@@ -172,6 +175,7 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
     >
       <ToolFallbackTrigger
         toolName={toolName}
+        unapprovedName={target ? `${action} · ${target}` : action}
         status={status}
         icon={InternetGlyph}
       />

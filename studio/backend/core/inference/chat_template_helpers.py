@@ -3209,7 +3209,8 @@ def messages_with_attached_image(
             content = [*content, {"type": "text", "text": fallback_user_text}]
         conversation[index] = {**message, "content": parts + list(content)}
         return conversation
-    if parts and fallback_user_text:
+    # A clip is the question itself, so it opens a turn even with no text to go with it.
+    if parts and (fallback_user_text or audio is not None):
         conversation.append(
             {"role": "user", "content": parts + [{"type": "text", "text": fallback_user_text}]}
         )
@@ -3350,12 +3351,13 @@ def fit_reasoning_kwargs(tokenizer, kwargs: dict) -> dict:
             }
     if "reasoning_effort" in kwargs:
         from core.inference.llama_cpp import _fit_reasoning_effort_to_template
-        kwargs = {
-            **kwargs,
-            "reasoning_effort": _fit_reasoning_effort_to_template(
-                template, kwargs["reasoning_effort"]
-            ),
-        }
+
+        requested = kwargs["reasoning_effort"]
+        fitted = _fit_reasoning_effort_to_template(template, requested)
+        kwargs = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
+        # None means the template's validator would likely reject the level, so leave it unset.
+        if fitted is not None or requested is None:
+            kwargs["reasoning_effort"] = fitted
     return kwargs
 
 

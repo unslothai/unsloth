@@ -2456,7 +2456,8 @@ def detect_mmproj_file(
     seen_resolved: set[Path] = set()
     for d in scan_order:
         try:
-            files = list(_iter_gguf_files(d, recursive = d == recursive_root))
+            # Sorted: ties below keep the first candidate, so directory order must not pick it (BF16 vs Q8_0).
+            files = sorted(_iter_gguf_files(d, recursive = d == recursive_root))
         except OSError:
             continue
         for f in files:
