@@ -10797,7 +10797,7 @@ for dist in distributions(path=[sys.argv[1]]):
         if ($_floors.Available -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec = $_unslothReleaseInstallSpec }
     }
     # A pinned release brings its zoo along on the with-deps installs, which otherwise take the newest.
-    $_pinnedZooArgs = if ($PinVersion) { @($_unslothZooInstallSpec) } else { @() }
+    [string[]]$_pinnedZooArgs = if ($PinVersion) { @($_unslothZooInstallSpec) } else { @() } # string[] prevents scalar collapse
 
     if ($_Migrated) {
         Write-TauriLog "STEP" "Installing unsloth"

@@ -333,6 +333,45 @@ def test_every_with_deps_install_carries_the_pinned_zoo():
     )
 
 
+@needs_pwsh
+@pytest.mark.parametrize(
+    "pin, expected",
+    [
+        ("2026.12.8", ["unsloth==2026.12.8", "unsloth-zoo==2026.12.6", "typer<1"]),
+        ("", ["unsloth", "typer<1"]),
+    ],
+)
+def test_ps1_passes_the_pinned_zoo_as_one_argument(tmp_path, pin, expected):
+    """PowerShell unrolls a one-item array to a string, and splatting a string passes each character."""
+    source = INSTALL_PS1.read_text(encoding = "utf-8")
+    assignment = re.search(r"(?m)^ +(\S*\$_pinnedZooArgs = .+)$", source)
+    calls = re.findall(r"\{ & \$script:UvExe (pip install [^\n]*@_pinnedZooArgs[^\n]*?) \}", source)
+    assert assignment is not None
+    assert len(calls) == 3
+    dump = tmp_path / "dump.py"
+    dump.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding = "utf-8")
+    quote = lambda value: "'" + str(value).replace("'", "''") + "'"
+    script = (
+        '$ErrorActionPreference = "Stop"\n'
+        + f"$PinVersion = {quote(pin)}\n$_unslothPkg = {quote(expected[0])}\n"
+        + "$_unslothZooInstallSpec = 'unsloth-zoo==2026.12.6'\n$_typerCapSpec = 'typer<1'\n"
+        + "$VenvPython = 'python'\n$script:TorchOverridesFile = 'overrides.txt'\n"
+        + assignment.group(1)
+        + "\n"
+        + "".join(f"& {quote(sys.executable)} {quote(dump)} {call}\n" for call in calls)
+    )
+    result = run_pwsh(
+        [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output = True,
+        text = True,
+        timeout = 60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    argvs = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("[")]
+    assert [argv[argv.index("--") + 1 :] for argv in argvs] == [expected] * 3
+
+
 def test_the_version_pin_is_documented():
     readme = README.read_text(encoding = "utf-8")
     assert "UNSLOTH_INSTALL_VERSION=" in readme
