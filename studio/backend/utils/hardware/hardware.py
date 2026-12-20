@@ -8413,7 +8413,9 @@ def _smi_inference_device(
     }
 
 
-def _nvidia_inference_devices() -> list[Dict[str, Any]]:
+def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict[str, Any]]:
+    """``launcher_orders_pci``: the rows are what an explicit pick pins, so an unmasked multi-GPU host
+    qualifies without PCI_BUS_ID in the parent: the launcher sets it on the child for every pick."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     from . import nvidia
@@ -8429,7 +8431,7 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
     ]
     # nvidia-smi rows are PCI order; CUDA ordinals (and numeric masks) only match them under PCI_BUS_ID.
     if os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID" and (
-        allowed is not None or len(physical) > 1
+        allowed is not None or (len(physical) > 1 and not launcher_orders_pci)
     ):
         return []
     rows = [row for row in physical if allowed is None or row["index"] in allowed]
@@ -8461,6 +8463,50 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
     return devices
 
 
+def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
+    """A CUDA llama.cpp on an NVIDIA host whose torch sees no GPU (--no-torch, or a CPU build). nvidia-smi
+    ids are then the only GPU namespace, and an explicit GGUF pick is pinned by them under PCI_BUS_ID."""
+    if IS_ROCM or get_device() != DeviceType.CPU:
+        return False
+    if llama_backend is None:
+        try:
+            llama_backend = _installed_llama_backend()
+        except Exception as e:
+            logger.debug("Could not read the installed llama.cpp backend: %s", e)
+            return False
+    return llama_backend == "cuda"
+
+
+def torchless_cuda_gpu_ids() -> Optional[list[int]]:
+    """The GPU ids a GGUF pick may name on a torchless CUDA host, in picker order; None elsewhere,
+    or when nvidia-smi cannot list them (a UUID / MIG mask, or no nvidia-smi)."""
+    if not torchless_cuda_llama_host():
+        return None
+    try:
+        devices = _nvidia_inference_devices(launcher_orders_pci = True)
+    except Exception as e:
+        logger.debug("CUDA inference GPU query failed: %s", e)
+        return None
+    return [d["index"] for d in devices] or None
+
+
+def resolve_torchless_cuda_gpu_ids(gpu_ids: list[int], available: list[int]) -> list[int]:
+    """resolve_requested_gpu_ids for a torchless CUDA host, checked against nvidia-smi's ids (torch has none)."""
+    requested = list(gpu_ids)
+    if len(set(requested)) != len(requested):
+        raise ValueError(
+            f"Invalid gpu_ids {requested}: duplicate GPU IDs are not allowed. "
+            f"Available GPUs: {available}"
+        )
+    unknown = [gpu_id for gpu_id in requested if gpu_id not in available]
+    if unknown:
+        raise ValueError(
+            f"Invalid gpu_ids {requested}: requested GPUs {unknown} are not among the "
+            f"GPUs llama.cpp can use here: {available}"
+        )
+    return requested
+
+
 def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
     """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope. A ROCm
     llama.cpp without ROCm torch asks llama-server itself (#22093)."""
@@ -8473,8 +8519,9 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
         return _hip_llama_inference_gpu_info()
     if llama_backend != "cuda" or _backend_label(get_device()) == "cuda":
         return None
+    torchless = torchless_cuda_llama_host(llama_backend)
     try:
-        devices = _nvidia_inference_devices()
+        devices = _nvidia_inference_devices(launcher_orders_pci = torchless)
     except Exception as e:
         logger.debug("CUDA inference GPU query failed: %s", e)
         return None
@@ -8488,6 +8535,9 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
         "parent_visible_gpu_ids": [],
         "devices": devices,
         "index_kind": "physical",
+        # Torchless, these rows are the only GPU ids there are, and the ones the launcher pins (#22649).
+        # Beside a ROCm or XPU torch they would clash with torch's numbering, so picks stay off there.
+        "gguf_gpu_ids_supported": torchless,
     }
 
 
