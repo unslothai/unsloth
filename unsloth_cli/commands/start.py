@@ -605,17 +605,17 @@ _LEAN_OPTION = typer.Option(
         "Codex uses shorter instructions and fewer optional tools."
     ),
 )
-_AS_SUBAGENT_OPTION = typer.Option(
-    False,
-    "--as-subagent",
-    rich_help_panel = _PANEL_SESSION,
-    help = "Keep the coding agent's current model and add Unsloth as a local subagent.",
-)
 _OPENCLAW_SUBAGENT_POLICY = typer.Option(
     None,
     "--subagent-policy",
     rich_help_panel = _PANEL_SESSION,
     help = "Limit OpenClaw worker actions to read and ls, or deny all actions. The parent can still send file contents in messages.",
+)
+_AS_SUBAGENT_OPTION = typer.Option(
+    False,
+    "--as-subagent",
+    rich_help_panel = _PANEL_SESSION,
+    help = "Keep the coding agent's current model and add Unsloth as a local subagent.",
 )
 _SHARE_PROVIDERS_OPTION = typer.Option(
     False,
