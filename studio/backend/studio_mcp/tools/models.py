@@ -480,6 +480,7 @@ _CHAT_HIDDEN = {
         "alongside",
         "kv_cache_type",
         "gpu_layers",
+        "gpu_ids",
         "device",
         "wait_s",
         "speed_mode",
@@ -651,6 +652,7 @@ async def load_model(
     alongside: Alongside = None,
     kv_cache_type: KvCacheType = None,
     gpu_layers: GpuLayers = None,
+    gpu_ids: Optional[list[int]] = None,
     hf_token: Optional[str] = None,
     wait_s: Annotated[
         Optional[int],
@@ -665,6 +667,7 @@ async def load_model(
     ctx: Optional[Context] = None,
 ) -> LoadResult:
     """Load a model into Unsloth Studio, downloading it first if needed, and report progress while it loads.
+    ``gpu_ids`` selects an explicit GPU pool for an LLM, e.g. [2] or [0, 1]. Omit for automatic placement.
     ``kind`` unset infers the kind from the catalog or the model's task (a checkpoint or export is "llm"); "llm" covers chat, vision, embedding and audio models, and the "tts" and "audio" kinds list_models reports load the same way; "image" and "video" load the generation models and "stt" a speech-to-text model (downloaded first when needed).
     ``model`` is an id from list_models or a Hugging Face repo id; ``variant`` picks a GGUF quantization such as Q4_K_M.
     ``max_seq_length`` 0 lets Unsloth Studio choose the context, and ``load_in_4bit`` picks 4-bit weights (both llm only); an llm setting left unset comes from the model's saved load settings in Unsloth Studio, else its default.
@@ -698,7 +701,7 @@ async def load_model(
         kind,
         model,
         catalog,
-        refused = {"checkpoint": checkpoint, "export": export, "hf_token": hf_token},
+        refused = {"gpu_ids": gpu_ids, "checkpoint": checkpoint, "export": export, "hf_token": hf_token},
     )
     trained = await trained_models.resolve_by(
         deadline,
@@ -722,11 +725,12 @@ async def load_model(
         "alongside": alongside,
         "kv_cache_type": kv_cache_type,
         "gpu_layers": gpu_layers,
+        "gpu_ids": gpu_ids,
     }
     if trained:
         # The export listing knows the type: a GGUF export is placed by its variant, not the Hub's listing.
         variant = trained.gguf_variant or variant
-        if trained.unplaced_gguf and (device is not None or gpu_layers is not None):
+        if trained.unplaced_gguf and (device is not None or gpu_layers is not None or gpu_ids is not None):
             raise ToolError(
                 f"Pass variant (the export's quantization, such as Q4_K_M) to load {trained.name} with device or gpu_layers."
             )
@@ -845,6 +849,7 @@ async def plan_load(
     h3_task: H3Task = None,
     hf_token: Optional[str] = None,
     gpu_layers: GpuLayers = None,
+    gpu_ids: Optional[list[int]] = None,
     kv_cache_type: KvCacheType = None,
 ) -> PlanLoadResult:
     """Preview a load_model call without loading or downloading anything.
@@ -881,6 +886,7 @@ async def plan_load(
             ),
             hf_token = hf_token,
             gpu_layers = gpu_layers,
+            gpu_ids = gpu_ids,
             kv_cache_type = kv_cache_type,
         )
 

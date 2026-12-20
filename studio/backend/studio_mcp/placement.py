@@ -68,8 +68,16 @@ def check_placement(
     alongside: Optional[bool],
     kv_cache_type: Optional[str],
     gpu_layers: Optional[int],
+    gpu_ids: Optional[list[int]] = None,
 ) -> None:
     """Refuse a placement field the load of this kind would ignore, before anything is sent."""
+    if gpu_ids is not None:
+        if kind != "llm" or device == "cpu" or gpu_layers == 0:
+            raise ToolError("gpu_ids requires an LLM with GPU placement.")
+        if not gpu_ids or any(type(i) is not int or i < 0 for i in gpu_ids):
+            raise ToolError("gpu_ids requires non-negative GPU indices.")
+        if len(set(gpu_ids)) != len(gpu_ids):
+            raise ToolError("gpu_ids must be unique.")
     if kind not in CHAT_KINDS:
         given = {
             "device": device,
@@ -423,6 +431,7 @@ async def plan_load(
     hf_token: Optional[str] = None,
     gpu_layers: Optional[int] = None,
     kv_cache_type: Optional[str] = None,
+    gpu_ids: Optional[list[int]] = None,
 ) -> PlanLoadResult:
     if hf_token:
         # As in load_model: the listing reads it from the header, the plan routes from the body.
@@ -434,7 +443,7 @@ async def plan_load(
         "kv_cache_type": kv_cache_type,
         "gpu_layers": gpu_layers,
     }
-    check_placement(kind, **where)
+    check_placement(kind, gpu_ids = gpu_ids, **where)
     await require_cpu_gguf(caller, kind, model, variant, device, gpu_layers)
     await refuse_partial_variant(caller, model, kind, variant)
     status, image, video, stt = await asyncio.gather(
@@ -493,6 +502,7 @@ async def plan_load(
                 "/api/inference/estimate-memory",
                 {
                     "model_path": repo,
+                    **({"gpu_ids": gpu_ids} if gpu_ids is not None else {}),
                     "gguf_variant": opt_text(row.get("quant")),
                     # Read from the body, like the plan routes.
                     **({"hf_token": caller.hf_token} if caller.hf_token else {}),
