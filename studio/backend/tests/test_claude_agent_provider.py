@@ -148,6 +148,8 @@ def _fake_sdk(turns, server_info, connect_error, windows):
             sdk.clients.append(self)
 
         async def connect(self):
+            if isinstance(connect_error, Exception):
+                raise connect_error
             if connect_error:
                 raise ClaudeSDKError(connect_error)
 
@@ -812,6 +814,11 @@ def test_status_reports_plan_version_and_model_objects(monkeypatch, tmp_path):
             "signed_out",
         ),
         ({"connect_error": "boom"}, "Claude Code did not start: boom", "failed"),
+        (
+            {"connect_error": Exception("init refused")},
+            "Claude Code did not start: init refused",
+            "failed",
+        ),
         ({"cli": False}, claude_agent.CLI_MISSING, "cli_missing"),
     ],
 )
@@ -822,6 +829,12 @@ def test_status_explains_what_is_missing(monkeypatch, tmp_path, kwargs, message,
     assert status["ready"] is False
     assert status["message"] == message
     assert status["problem"] == problem
+
+
+def test_sdk_control_error_closes_the_client_and_reports_failure(monkeypatch, tmp_path):
+    sdk = _install(monkeypatch, tmp_path, connect_error = Exception("init refused"))
+    assert "init refused" in _error(_stream([U1]))["message"]
+    assert sdk.clients[-1].disconnected
 
 
 def test_windows_runs_the_exe_behind_an_npm_shim(monkeypatch, tmp_path):
@@ -1637,6 +1650,28 @@ def test_tool_rounds_are_recorded_and_the_next_turn_resumes(monkeypatch, tmp_pat
     one, two = sdk.clients
     assert two.options.resume == one.options.session_id
     assert _sent(two) == [{"type": "text", "text": "Which city?"}]
+
+
+@pytest.mark.parametrize("replacement", ["Summary: Best Duo went to Mira Vale.", "Save as ab.txt"])
+def test_replaced_history_keeps_its_new_prefix(monkeypatch, tmp_path, replacement):
+    sdk = _install(monkeypatch, tmp_path, turns = [_reply("OK"), _reply("Ready"), _reply("Done")])
+    first = {"role": "user", "content": "Save as a b.txt"}
+    ack = {"role": "assistant", "content": "OK"}
+    later = {"role": "user", "content": "Prepare the award report."}
+    _stream([first], thread_id = "t1")
+    _stream([first, ack, later], thread_id = "t1")
+    _stream(
+        [
+            dict(first, content = replacement),
+            ack,
+            later,
+            {"role": "assistant", "content": "Ready"},
+            U3,
+        ],
+        thread_id = "t1",
+    )
+    assert getattr(sdk.clients[-1].options, "resume", None) is None
+    assert replacement in _sent(sdk.clients[-1])[0]["text"]
 
 
 def test_a_trimmed_history_still_resumes(monkeypatch, tmp_path):

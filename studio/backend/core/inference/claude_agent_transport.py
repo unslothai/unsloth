@@ -413,11 +413,11 @@ class ClaudeAgentTransport:
         try:
             await self._client.connect()
             info = await self._client.get_server_info()
-            if isinstance(info, dict):
-                remember_models(info)
-        except sdk.ClaudeSDKError as exc:
+        except Exception as exc:
             await self._drop_client()
             return f"Claude Code did not start: {exc}"
+        if isinstance(info, dict):
+            remember_models(info)
         self._pump = asyncio.ensure_future(self._read_all(self._client))
         await self._send(blocks)
         return None

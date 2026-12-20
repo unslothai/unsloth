@@ -88,8 +88,8 @@ def _user_parts(message: dict[str, Any]) -> list[str]:
             text = part.get("text") if isinstance(part.get("text"), str) else ""
             if text.startswith((IMAGE_TURN_TEXT, DETACHED_IMAGE_TURN_TEXT)):
                 break
-            if visible(text):
-                parts.append(visible(text))
+            if text:
+                parts.append(text)
         elif (url := image_url(part)) is not None:
             parts.append("image:" + hashlib.sha256(url.encode()).hexdigest())
     return parts
@@ -142,9 +142,8 @@ def decide(record: Optional[dict[str, Any]], hashes: list[str]) -> tuple[str, in
             if record["checkpoints"][keep - 1].get("uuid"):
                 return "fork", keep, keep
         return "fresh", 0, 0
-    for start in range(len(hashes)):
-        for at in (i for i in range(len(saved)) if saved[i] == hashes[start]):
-            length = len(saved) - at
-            if length >= _MIN_TAIL and hashes[start : start + length] == saved[at:]:
-                return "resume", len(saved), start + length
+    # Trimming removes a prefix. A replacement prefix may carry a new summary.
+    for length in range(min(len(saved), len(hashes)), _MIN_TAIL - 1, -1):
+        if saved[-length] == hashes[0] and saved[-length:] == hashes[:length]:
+            return "resume", len(saved), length
     return "fresh", 0, 0

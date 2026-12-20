@@ -288,7 +288,7 @@ async def claude_agent_status() -> dict[str, Any]:
         return status
     try:
         info = await _probe(sdk, cli, discover = [])
-    except (sdk.ClaudeSDKError, asyncio.TimeoutError) as exc:
+    except Exception as exc:
         status.update(message = f"Claude Code did not start: {exc or 'timed out'}", problem = "failed")
         return status
     account = info.get("account") or {}

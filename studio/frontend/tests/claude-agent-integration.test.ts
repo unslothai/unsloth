@@ -281,7 +281,10 @@ test("pickers and the header show Claude Agent display names", () => {
     readSrc("features/chat/chat-page.tsx"),
     /let displayName = connectionModelLabel\(\s*provider\.providerType,\s*model,\s*claudeAgentNames,\s*\)/,
   );
-  assert.match(readSrc("features/scheduled-tasks/task-dialog.tsx"), /\{option\.label\}/);
+  assert.match(
+    readSrc("features/scheduled-tasks/task-model-picker.tsx"),
+    /name: connectionModelLabel\(provider\.providerType, model, claudeAgentNames\)/,
+  );
   assert.match(
     readSrc("features/chat/lib/external-model-label.ts"),
     /connectionModelLabel\(provider\?\.providerType, parsed\.modelId\)/,
@@ -366,7 +369,7 @@ test("the Max Tokens slider is hidden for Claude Agent, which ignores it", () =>
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
   assert.match(
     sheet,
-    /externalProviderType !== "claude_agent" \? \(\s*<ParamSlider\s*label="Max Tokens"/,
+    /externalProviderType !== "claude_agent" \? \(\s*<ParamSlider\s*label=\{t\("runSettings\.sampling\.maxTokens"\)\}/,
   );
 });
 
