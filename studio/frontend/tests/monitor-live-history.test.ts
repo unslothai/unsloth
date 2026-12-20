@@ -14,6 +14,8 @@ import {
   cpuEnergyWh,
   samplesInWindow,
   windowCpuWh,
+  windowEnergy,
+  thinSamples,
   appendSample,
   chartGapMs,
   contextFill,
@@ -486,4 +488,37 @@ test("CPU energy uses only observed intervals in the selected window", () => {
   assert.equal(windowCpuWh(samplesInWindow(raw, 10800, 3600)), 0.1);
   assert.equal(windowCpuWh([raw[0], { ...raw[1], breakBefore: true }]), null);
   assert.equal(windowCpuWh([]), null);
+});
+
+test("clip the left edge for CPU and GPU without bridging a pause", () => {
+  const raw = [0, 5000, 10000].map(t => ({ ...sample(t, 100), cpuPowerW: 100 }));
+  const result = windowEnergy(raw, 2800);
+  assert.equal(result.cpuWh, 0.2);
+  assert.equal(Object.values(result.energyTotals)[0], 0.2);
+  assert.equal(windowEnergy([{ ...raw[0], cpuPowerW: 0 }, raw[1]], 2500).cpuWh, 75 * 2500 / 3600000);
+  assert.equal(windowEnergy([raw[0], { ...raw[1], breakBefore: true }], 100).cpuWh, null);
+  assert.equal(windowEnergy([raw[0], { ...raw[1], t: 20000 }], 19000).cpuWh, null);
+});
+
+test("chart preserves power extremes, breaks and the final reading", () => {
+  const raw = Array.from({length: 7200}, (_, i) => ({
+    ...sample(i * 1000, i === 409 ? 320 : 100),
+    cpuPowerW: i === 400 ? 400 : i === 405 ? 10 : 50, breakBefore: i === 402,
+  }));
+  const plot = thinSamples(raw, 900);
+  assert.ok(plot.length <= 900);
+  assert.ok(plot.some(s => s.cpuPowerW === 400));
+  assert.ok(plot.some(s => s.cpuPowerW === 10));
+  assert.ok(plot.some(s => s.gpus[0]?.powerW === 320));
+  assert.ok(plot.some(s => s.breakBefore));
+  assert.equal(plot.at(-1)?.t, raw.at(-1)?.t);
+});
+
+test("stale repeated package samples do not add a second interval", () => {
+  const raw = [0, 1000, 2000, 3000].map(t => ({
+    ...sample(t, 90), cpuPowerW: 90, cpuTime: t - t % 2000,
+  }));
+  const r = windowEnergy(raw, 0);
+  assert.equal(r.cpuWh, 0.05);
+  assert.ok(Math.abs(Object.values(r.energyTotals)[0] - 0.075) < 1e-10);
 });

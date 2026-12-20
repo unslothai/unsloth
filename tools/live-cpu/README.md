@@ -22,3 +22,5 @@ For an isolated Windows test of aggregation, missing sensors and rediscovery, ru
 
     csc /main:ReaderTest /out:ReaderTest.exe CpuReader.cs ReaderTest.cs
     .\ReaderTest.exe
+
+CPU and GPU energy use the same selected window. Integration clips valid segments at the left edge, uses package sample age when available and excludes pauses. Chart reduction retains observed power and temperature extrema separately from the Wh calculation. With multiple packages, a failed package update suppresses aggregate watts while working packages still report temperature.

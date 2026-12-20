@@ -72,7 +72,9 @@ class Samples(unittest.TestCase):
     def test_ignore_legacy_ratings(self):
         data = struct.pack("<qddddii", int(time.time() * 1000), 45, 80, 142, 105, 1, 1)
         with patch.dict(globals(), _read_cpu_map = lambda v, n: data):
-            self.assertEqual(cpu_telemetry(), {"temperature_c": 45, "power_draw_w": 80})
+            result = cpu_telemetry()
+            self.assertGreaterEqual(result.pop("sample_age_ms"), 0)
+            self.assertEqual(result, {"temperature_c": 45, "power_draw_w": 80})
 
     def test_independent_sensors(self):
         with patch.dict(globals(), _read_cpu_map = lambda v, n: data):

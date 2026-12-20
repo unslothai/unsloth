@@ -103,6 +103,7 @@ export interface SystemInfoResponse {
     usage_percent: number;
     temperature_c?: number | null;
     power_draw_w?: number | null;
+    sample_age_ms?: number | null;
     frequency_mhz: number | null;
   };
   memory: {

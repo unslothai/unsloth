@@ -16,7 +16,6 @@ import {
   type GpuSample,
   type LiveCounters,
   type MonitorSample,
-  accumulateEnergy,
   appendSample,
   throughputAt,
 } from "./live-history";
@@ -30,7 +29,6 @@ interface LiveMonitorState {
   counters: LiveCounters | null;
   api: ApiMonitorResponse | null;
   failures: number;
-  energyWh: Record<string, number>;
 }
 
 // Module scope keeps history across page visits.
@@ -40,7 +38,6 @@ export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
   counters: null,
   api: null,
   failures: 0,
-  energyWh: {},
 }));
 
 export function displayedGpu(
@@ -107,8 +104,12 @@ function settled<T>(result: PromiseSettledResult<T | null>): T | null {
 }
 
 async function poll(intervalMs: number, active: () => boolean, continuous: boolean): Promise<void> {
+  let measured = Date.now();
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
-    fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }),
+    fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }).then(info => {
+      measured = Date.now();
+      return info;
+    }),
     fetchCounters(),
     withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS),
   ]);
@@ -121,9 +122,10 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const rates = throughputAt(api, state.api);
     const memory = system?.memory;
     const sample: MonitorSample = {
-      t: Date.now(),
+      t: measured,
+      cpuTime: measured - (system?.cpu?.sample_age_ms ?? 0),
       cpu: system ? finite(system.cpu?.usage_percent) : null,
-      breakBefore: !continuous,
+      breakBefore: !previous || measured - previous.t > 15000 || !system,
       cpuPowerW: finite(system?.cpu?.power_draw_w),
       cpuTempC: finite(system?.cpu?.temperature_c === undefined
         ? counters?.cpu.temperature_c : system.cpu.temperature_c),
@@ -143,9 +145,8 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
       samples: appendSample(
         state.samples,
         sample,
-        retainWindowMs(useMonitorWindowStore.getState().customMinutes),
+        retainWindowMs(useMonitorWindowStore.getState().customMinutes) + 15000,
       ),
-      energyWh: accumulateEnergy(state.energyWh, previous, sample),
       system,
       counters,
       api: api ?? state.api,
@@ -174,13 +175,14 @@ export function useLiveMonitorPolling(
         return;
       }
       inFlight = true;
+      const started = Date.now();
       const token = generation;
       const active = () => !cancelled && !document.hidden && token === generation;
       void poll(intervalMs, active, continuous).finally(() => {
         continuous = active();
         inFlight = false;
         if (!(cancelled || document.hidden)) {
-          timer = window.setTimeout(tick, intervalMs);
+          timer = window.setTimeout(tick, Math.max(100, intervalMs - (Date.now() - started)));
         }
       });
     };

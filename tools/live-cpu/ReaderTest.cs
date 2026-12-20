@@ -17,7 +17,8 @@ namespace LibreHardwareMonitor.Hardware {
     class IHardware {
         public HardwareType HardwareType { get { return HardwareType.Cpu; } }
         public Sensor[] Sensors;
-        public void Update() {}
+        public bool Fail;
+        public void Update() { if (Fail) throw new InvalidOperationException(); }
     }
     class Computer {
         public bool IsCpuEnabled;
@@ -55,6 +56,10 @@ class ReaderTest {
             Check(view.ReadInt64(0) > 0 && view.ReadDouble(8) == 53);
             Check(view.ReadDouble(16) == 100 && double.IsNaN(view.ReadDouble(24)));
             Check(double.IsNaN(view.ReadDouble(32)) && view.ReadInt32(40) == 2 && view.ReadInt32(44) == 0);
+            b.Fail = true;
+            Sample(new[] { a, b }, view);
+            Check(view.ReadDouble(8) == 45 && double.IsNaN(view.ReadDouble(16)));
+            b.Fail = false;
             b.Sensors[1].Value = null;
             b.Sensors[2].Name = "PPT";
             b.Sensors[3].Name = "TDP";

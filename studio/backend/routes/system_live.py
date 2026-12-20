@@ -256,7 +256,7 @@ def _read_cpu_map(version: int, size: int) -> Optional[bytes]:
         api.CloseHandle(handle)
 
 
-def _lhm_sample():
+def _lhm_sample(with_age: bool = False):
     import struct
     try:
         data = _read_cpu_map(4, 48)
@@ -269,19 +269,23 @@ def _lhm_sample():
                 return None
             stamp, temp, watts = struct.unpack("<qdd8x", data)
             count = 1
-        if not (0 <= time.time() - stamp <= 8 and 1 <= count <= 256):
+        age = time.time() - stamp
+        if not (0 <= age <= 8 and 1 <= count <= 256):
             return None
-        return (
+        values = (
             round(temp, 1) if 0 < temp < 130 else None,
             round(watts, 1) if 0 <= watts < 10000 * count else None,
         )
+        return (*values, round(age * 1000)) if with_age else values
     except (OSError, ValueError, struct.error):
         return None
 
 
 def cpu_telemetry() -> dict:
     if sys.platform == "win32":
-        temp, watts = _lhm_sample() or (None, None)
+        temp, watts, age = _lhm_sample(True) or (None, None, None)
+        if age is not None:
+            return {"temperature_c": temp, "power_draw_w": watts, "sample_age_ms": age}
     else:
         temp, watts = _cached_cpu_temperature(), None
     return {"temperature_c": temp, "power_draw_w": watts}

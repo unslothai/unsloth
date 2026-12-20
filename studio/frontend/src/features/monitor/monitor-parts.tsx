@@ -246,6 +246,7 @@ export function CardChart({
       ariaLabel={label}
       className="min-h-14 w-full flex-1"
       times={samples.map((sample) => sample.t)}
+      breaks={samples.map((sample) => !!sample.breakBefore)}
       series={series}
       windowMs={windowMs}
       max={max}

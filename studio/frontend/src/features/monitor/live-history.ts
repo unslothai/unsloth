@@ -63,6 +63,7 @@ export interface MonitorSample {
   cpu: number | null;
   cpuTempC: number | null;
   breakBefore?: boolean;
+  cpuTime?: number;
   cpuPowerW?: number | null;
   ramUsedGb: number | null;
   gpus: GpuSample[];
@@ -135,18 +136,49 @@ export function thinSamples(
   if (samples.length <= limit) {
     return [...samples];
   }
-  const size = Math.ceil(samples.length / limit);
-  const thinned: MonitorSample[] = [];
-  for (let end = samples.length; end > 0; end -= size) {
-    const bucket = samples.slice(Math.max(0, end - size), end);
-    const last = bucket[bucket.length - 1];
-    thinned.push({
-      ...last,
-      decode: maxOf(bucket.map((sample) => sample.decode)),
-      prefill: maxOf(bucket.map((sample) => sample.prefill)),
-    });
+  // Keep actual timestamps for extrema. Reserve a final point for each bucket.
+  const metrics = [
+    (s: MonitorSample) => s.cpuPowerW,
+    (s: MonitorSample) => s.cpuTempC,
+    ...samples.at(-1)!.gpus.flatMap(({key}) => [
+      (s: MonitorSample) => s.gpus.find(g => g.key === key)?.powerW,
+      (s: MonitorSample) => s.gpus.find(g => g.key === key)?.temperatureC,
+    ]),
+  ];
+  const capacity = 1 + metrics.length * 2;
+  const groups = limit <= capacity ? limit : Math.floor(limit / capacity);
+  const size = Math.ceil(samples.length / Math.max(1, groups));
+  const result: MonitorSample[] = [];
+  let previous = -1;
+  for (let offset = 0; offset < samples.length; offset += size) {
+    const end = Math.min(offset + size, samples.length);
+    const keep = new Set([end - 1]);
+    if (limit > capacity) {
+      for (const pick of metrics) {
+        let low = Infinity, high = -Infinity, min = -1, max = -1;
+        for (let i = offset; i < end; i++) {
+          const value = pick(samples[i]);
+          if (value == null) continue;
+          if (value < low) { low = value; min = i; }
+          if (value > high) { high = value; max = i; }
+        }
+        if (min >= 0) { keep.add(min); keep.add(max); }
+      }
+    }
+    for (const index of [...keep].sort((a,b) => a-b)) {
+      const bucket = samples.slice(previous + 1, index + 1);
+      const last = samples[index];
+      result.push({
+        ...last,
+        breakBefore: bucket.some(s => s.breakBefore || s.cpuPowerW == null && last.cpuPowerW != null),
+        decode: maxOf(bucket.map(s => s.decode)),
+        prefill: maxOf(bucket.map(s => s.prefill)),
+      });
+      previous = index;
+    }
   }
-  return thinned.reverse();
+  return result;
+
 }
 
 function isRequest(entry: ApiMonitorEntry): boolean {
@@ -575,9 +607,43 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
 
 /** Integrate raw observations before chart downsampling. */
 export function windowCpuWh(samples: readonly MonitorSample[]): number | null {
-  let total: number | null = null;
-  for (let i = 1; i < samples.length; i++) {
-    total = cpuEnergyWh(total, samples[i - 1], samples[i]);
+  return windowEnergy(samples, -Infinity).cpuWh;
+}
+
+/** Integrate each sensor on its own time axis, clipping the first trapezoid. */
+export function windowEnergy(raw: readonly MonitorSample[], start: number) {
+  let cpuWh: number | null = null;
+  const energyTotals: Record<string, number> = {};
+  let prior: MonitorSample | undefined;
+  for (let i = 1; i < raw.length; i++) {
+    const a = raw[i - 1], b = raw[i];
+    if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000) {
+      prior = undefined;
+      continue;
+    }
+    const at = b.cpuTime ?? b.t;
+    const prev = prior ?? a;
+    const pt = prev.cpuTime ?? prev.t;
+    if (at !== pt || b.cpuPowerW == null) {
+      const wh = clippedWh(pt, at, prev.cpuPowerW, b.cpuPowerW, start);
+      if (wh != null) cpuWh = (cpuWh ?? 0) + wh;
+      prior = b;
+    }
+    if (b.t <= start) continue;
+    for (const gpu of b.gpus) {
+      const before = a.gpus.find(g => g.key === gpu.key);
+      const wh = clippedWh(a.t, b.t, before?.powerW, gpu.powerW, start);
+      if (wh != null) energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh;
+    }
   }
-  return total;
+  return { cpuWh, energyTotals };
+}
+
+function clippedWh(a: number, b: number, x: number | null | undefined,
+  y: number | null | undefined, start: number) {
+  if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y) ||
+      x < 0 || y < 0 || b <= a || b <= start || b - a > 15000) return null;
+  const left = Math.max(a, start);
+  const w = x + (y - x) * ((left - a) / (b - a));
+  return ((w + y) / 2) * (b - left) / 3600000;
 }

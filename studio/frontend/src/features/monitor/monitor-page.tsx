@@ -59,7 +59,7 @@ import {
   requestStatus,
   requestTotals,
   samplesInWindow,
-  windowCpuWh,
+  windowEnergy,
   thinSamples,
 } from "./live-history";
 import {
@@ -413,6 +413,7 @@ function ModelCard({
             ariaLabel="Generation tokens per second over time"
             className="h-36 w-full rounded-lg"
             times={samples.map((sample) => sample.t)}
+      breaks={samples.map((sample) => !!sample.breakBefore)}
             series={[
               { label: "Generation", color: COLORS.primary, values: decode },
             ]}
@@ -695,6 +696,7 @@ function GpuCard({
   label,
   device,
   sampleKey,
+  energy,
   unified,
   samples,
   windowMs,
@@ -702,6 +704,7 @@ function GpuCard({
   label?: string;
   device: GpuDevice;
   sampleKey: string;
+  energy: number | null;
   unified: boolean;
   samples: readonly MonitorSample[];
   windowMs: number;
@@ -712,9 +715,6 @@ function GpuCard({
   const vramTotal = device.memory_total_gb ?? 0;
   const temperature = device.temperature_c ?? null;
   const power = device.power_draw_w ?? null;
-  const energy = useLiveMonitorStore(
-    (state) => state.energyWh[sampleKey] ?? null,
-  );
   const series = (
     pick: (gpu: MonitorSample["gpus"][number]) => number | null,
   ) =>
@@ -1455,9 +1455,9 @@ export function MonitorPage(): ReactElement {
     failures,
   } = useLiveMonitorStore();
   const now = latest(allSamples)?.t ?? Date.now();
-  const { samples, cpuWh } = useMemo(() => {
+  const { samples, cpuWh, energyTotals } = useMemo(() => {
     const raw = samplesInWindow(allSamples, now, windowMs);
-    return { samples: thinSamples(raw, MAX_CHART_POINTS), cpuWh: windowCpuWh(raw) };
+    return { samples: thinSamples(raw, MAX_CHART_POINTS), ...windowEnergy(allSamples, now - windowMs) };
   }, [allSamples, now, windowMs]);
   const phase = modelPhase(api);
   const status = headerStatus(phase, failures, paused);
@@ -1470,7 +1470,6 @@ export function MonitorPage(): ReactElement {
   const stale = failures >= 2;
   const models = detailed ? modelRows(api) : [];
   const totals = requestTotals(recentRequests(api, Number.POSITIVE_INFINITY));
-  const energyTotals = useLiveMonitorStore((state) => state.energyWh);
   const energyValues = Object.values(energyTotals);
   const energy =
     energyValues.length > 0
@@ -1555,6 +1554,7 @@ export function MonitorPage(): ReactElement {
             label={label}
             device={device}
             sampleKey={key}
+            energy={energyTotals[key] ?? null}
             unified={unified}
             samples={samples}
             windowMs={windowMs}

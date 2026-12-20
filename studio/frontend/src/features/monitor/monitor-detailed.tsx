@@ -335,7 +335,7 @@ export function SessionStrip({
         energy == null
           ? "–"
           : `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh`,
-      hint: "while Monitor was open",
+      hint: "in selected window",
     },
     {
       label: "Load average",

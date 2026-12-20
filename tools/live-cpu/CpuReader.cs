@@ -28,10 +28,19 @@ class CpuReader {
         return hottest ? Math.Max(previous, value) : previous + value;
     }
 
+    static bool reportedPackage;
+
     static void Sample(IHardware[] packages, MemoryMappedViewAccessor view) {
         double temp = double.NegativeInfinity, watts = 0;
         foreach (var cpu in packages) {
-            cpu.Update();
+            try { cpu.Update(); }
+            catch (Exception ex) {
+                if (packages.Length == 1) throw;
+                watts = double.NaN;
+                if (!reportedPackage) Report("package", ex);
+                reportedPackage = true;
+                continue;
+            }
             double heat = double.NaN, draw = double.NaN;
             foreach (var sensor in cpu.Sensors) {
                 if (!sensor.Value.HasValue) continue;

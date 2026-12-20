@@ -33,6 +33,7 @@ function seriesPaths(
   windowMs: number,
   max: number,
   maxGapMs: number,
+  breaks?: readonly boolean[],
 ): { line: string; area: string } {
   let line = "";
   let area = "";
@@ -61,7 +62,7 @@ function seriesPaths(
       flush();
       return;
     }
-    if (index > 0 && t - times[index - 1] > maxGapMs) {
+    if (breaks?.[index] || (index > 0 && t - times[index - 1] > maxGapMs)) {
       flush();
     }
     run.push([xAt(t, end, windowMs), yAt(value, max)]);
@@ -72,6 +73,7 @@ function seriesPaths(
 
 export function TimeSeriesChart({
   times,
+  breaks,
   series,
   windowMs: maxWindowMs,
   max,
@@ -82,6 +84,7 @@ export function TimeSeriesChart({
   ariaLabel,
 }: {
   times: readonly number[];
+  breaks?: readonly boolean[];
   series: readonly ChartSeries[];
   windowMs: number;
   max: number;
@@ -175,6 +178,7 @@ export function TimeSeriesChart({
             windowMs,
             max,
             maxGapMs,
+            breaks,
           );
           return (
             <g key={entry.label}>
