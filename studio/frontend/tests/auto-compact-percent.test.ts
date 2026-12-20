@@ -71,3 +71,11 @@ test("a model's own default sits between the chat's value and the Settings defau
     90,
   );
 });
+
+test("a cleared model default (stored as 0) falls through to the next level", async () => {
+  const { modelAutoCompactPercent } = await import(
+    "../src/features/chat/utils/auto-compaction.ts"
+  );
+  assert.equal(modelAutoCompactPercent({ autoCompactPercentByModel: { m: 0 } }, "m"), undefined);
+  assert.equal(modelAutoCompactPercent({ autoCompactPercentByModel: { m: 40 } }, "m"), 40);
+});

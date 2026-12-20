@@ -275,7 +275,7 @@ function sanitizeAutoCompactPercentByModel(
   const byModel: Record<string, number> = {};
   for (const [model, percent] of Object.entries(value)) {
     const sanitized = sanitizeAutoCompactPercent(percent);
-    if (model && sanitized) byModel[model] = sanitized;
+    if (model && sanitized !== undefined) byModel[model] = sanitized;
   }
   return byModel;
 }

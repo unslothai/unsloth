@@ -80,6 +80,7 @@ export function ContextSummary({
   className,
   exactCounts = false,
   technicalDetails,
+  beforeDetails,
   ref,
 }: {
   data?: ContextSummaryData;
@@ -89,6 +90,8 @@ export function ContextSummary({
   className?: string;
   exactCounts?: boolean;
   technicalDetails?: ReactNode;
+  /** Rendered just above the Technical details disclosure (the chat's Auto-compact control). */
+  beforeDetails?: ReactNode;
   ref?: Ref<HTMLElement>;
 }) {
   const t = useT();
@@ -110,6 +113,7 @@ export function ContextSummary({
           heading={heading}
           exactCounts={exactCounts}
           technicalDetails={technicalDetails}
+          beforeDetails={beforeDetails}
         />
       ) : (
         <>
@@ -119,6 +123,7 @@ export function ContextSummary({
               {status}
             </p>
           )}
+          {beforeDetails}
         </>
       )}
       {children}
@@ -149,11 +154,13 @@ function Breakdown({
   heading,
   exactCounts,
   technicalDetails,
+  beforeDetails,
 }: {
   data: ContextSummaryData;
   heading: ReactNode;
   exactCounts: boolean;
   technicalDetails?: ReactNode;
+  beforeDetails?: ReactNode;
 }) {
   const t = useT();
   const { capacity, used, compactAt, prompt } = data;
@@ -240,9 +247,10 @@ function Breakdown({
             </ul>
           </details>
         ))}
-      {((compactAt != null && compactAt > 0) || prompt) && (
+      {((!beforeDetails && compactAt != null && compactAt > 0) || prompt) && (
         <div className="grid gap-1 text-xs leading-4 text-muted-foreground">
-          {compactAt != null && compactAt > 0 && (
+          {/* The chat popover names it in its Auto-compact section instead. */}
+          {!beforeDetails && compactAt != null && compactAt > 0 && (
             <p title={compactAt.toLocaleString()}>
               {compactionLabel(formatTokens)}
             </p>
@@ -250,6 +258,7 @@ function Breakdown({
           {prompt && <PromptToggle prompt={prompt} />}
         </div>
       )}
+      {beforeDetails}
       {technicalDetails && (
         <details className="border-t border-border/60 pt-2.5">
           <DisclosureSummary className="text-ui-13 font-normal leading-5">
@@ -349,9 +358,17 @@ const PromptToggle: FC<{ prompt: string }> = ({ prompt }) => {
           type="button"
           onClick={() => setOpen(!open)}
           aria-expanded={open}
-          className={TEXT_BUTTON}
+          className={cn(TEXT_BUTTON, "group/prompt flex items-center gap-1")}
         >
           {open ? t("context.hidePrompt") : t("context.showPrompt")}
+          <HugeiconsIcon
+            icon={ChevronRightStandardIcon}
+            strokeWidth={1.75}
+            className={cn(
+              "size-3.5 shrink-0 transition-transform",
+              open && "rotate-90",
+            )}
+          />
         </button>
         {open ? (
           <button
@@ -364,9 +381,12 @@ const PromptToggle: FC<{ prompt: string }> = ({ prompt }) => {
         ) : null}
       </div>
       {open ? (
-        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-[12px] bg-muted px-3 py-2 font-mono">
-          {prompt}
-        </pre>
+        // The rounded box clips and the pre scrolls, so the scrollbar never squares the corners.
+        <div className="overflow-hidden rounded-[12px] bg-muted">
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-ui-11 leading-4">
+            {prompt}
+          </pre>
+        </div>
       ) : null}
     </div>
   );

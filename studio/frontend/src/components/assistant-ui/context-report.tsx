@@ -24,6 +24,7 @@ import { useAui, useAuiState } from "@assistant-ui/react";
 import { XIcon } from "lucide-react";
 import {
   type FC,
+  type ReactNode,
   useEffect,
   useMemo,
   useRef,
@@ -87,8 +88,12 @@ export function ContextPanel({
         cloud={cloud}
         renderUsage={renderUsage}
         compactAt={compactAt}
+        autoCompact={
+          autoCompact ? (
+            <ChatAutoCompact {...autoCompact} compactAt={compactAt} />
+          ) : null
+        }
       />
-      {autoCompact ? <ChatAutoCompact {...autoCompact} /> : null}
       {remoteId && !temporary ? (
         <ContextMemory
           key={remoteId}
@@ -115,7 +120,8 @@ const PanelUsage: FC<{
   cloud: boolean;
   renderUsage: RenderContextUsage;
   compactAt?: number | null;
-}> = ({ cloud, renderUsage, compactAt }) => {
+  autoCompact?: ReactNode;
+}> = ({ cloud, renderUsage, compactAt, autoCompact }) => {
   const t = useT();
   const running = useChatRuntimeStore((s) =>
     Object.values(s.runningByThreadId).some(Boolean),
@@ -137,6 +143,7 @@ const PanelUsage: FC<{
             {t("context.waitForResponse")}
           </p>
         ) : null}
+        {autoCompact}
       </ContextSummary>
     );
   }
@@ -145,6 +152,7 @@ const PanelUsage: FC<{
       key={JSON.stringify([threadKey, contextReportBranch(settled), epoch])}
       renderUsage={renderUsage}
       compactAt={compactAt}
+      autoCompact={autoCompact}
     />
   );
 };
@@ -153,7 +161,8 @@ const ContextCard: FC<{
   onDismiss?: () => void;
   renderUsage?: RenderContextUsage;
   compactAt?: number | null;
-}> = ({ onDismiss, renderUsage, compactAt: liveCompactAt }) => {
+  autoCompact?: ReactNode;
+}> = ({ onDismiss, renderUsage, compactAt: liveCompactAt, autoCompact }) => {
   const t = useT();
   const aui = useAui();
   const ref = useRef<HTMLElement>(null);
@@ -230,6 +239,7 @@ const ContextCard: FC<{
       ref={ref}
       exactCounts={!renderUsage}
       technicalDetails={view ? renderUsage?.(false) : undefined}
+      beforeDetails={autoCompact}
       className={
         onDismiss &&
         "mx-auto mb-4 w-full max-w-(--thread-content-max-width) rounded-[16px] border border-border/70 bg-muted/20 px-5 py-3"

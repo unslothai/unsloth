@@ -123,7 +123,10 @@ export function modelAutoCompactPercent(
   state: { autoCompactPercentByModel?: Record<string, number> },
   model: string | null | undefined,
 ): number | undefined {
-  return model ? state.autoCompactPercentByModel?.[model] : undefined;
+  // A stored 0 is a cleared default.
+  return model
+    ? normalizeAutoCompactPercent(state.autoCompactPercentByModel?.[model])
+    : undefined;
 }
 
 /** A local chat's percent: its own, its model's, else the default; undefined is the server's Auto. */

@@ -717,11 +717,11 @@ class ChatSettingsPayload(BaseModel):
     autoCompactEnabled: Optional[bool] = None
     # Default "Auto-compact at" percent for chats without their own; 0 is Auto.
     autoCompactPercent: Optional[int] = Field(default = None, ge = 0, le = 100)
-    # Per-model defaults from the chat popover, keyed by model id; over autoCompactPercent.
+    # Per-model defaults from the chat popover, keyed by model id; over autoCompactPercent. 0 clears one.
     autoCompactPercentByModel: Optional[
         dict[
             Annotated[str, StringConstraints(min_length = 1, max_length = 1024)],
-            Annotated[int, Field(ge = 10, le = 100)],
+            Annotated[int, Field(ge = 0, le = 100)],
         ]
     ] = None
     # Off: a chat or Deep Research run stops once no tab follows it (state/unattended_runs.py).
