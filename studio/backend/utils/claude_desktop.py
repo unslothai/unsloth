@@ -19,8 +19,10 @@ PROFILE_ID = "00000000-0000-4000-8000-756e736c6f74"
 KEY_NAME = "Claude Desktop"
 # Studio serves its main model under any name; the picker needs a claude- one.
 MODEL_NAME = "claude-unsloth"
-# Claude Desktop sends tens of thousands of tokens of system prompt and tools with every message.
-MIN_CONTEXT = 65_536
+CACHE_ENV = {
+    "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+    "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+}
 _BUNDLE = "com.anthropic.claudefordesktop"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # https://claude.com/docs/third-party/claude-desktop/mdm: only these managed keys leave a local profile in force.
@@ -299,9 +301,31 @@ def quit_app(timeout: float = 30) -> bool:
     return False
 
 
-def open_app() -> None:
+def claude_autocompact_pct(window: int) -> str:
+    headroom = min(window // 10, 32_768)
+    return str((window - headroom) * 100 // window)
+
+
+def context_env(window: int) -> dict:
+    env = {
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(window),
+        # Claude ignores smaller auto-compact windows. Clear any inherited override.
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(window) if window >= 100_000 else "",
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": claude_autocompact_pct(window),
+    }
+    # Claude reserves up to 20k for output before compacting.
+    output = max(1, window // 4)
+    if output < 20_000:
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(output)
+    return env
+
+
+def open_app(window: int) -> None:
+    settings = {**CACHE_ENV, **context_env(window)}
     if sys.platform == "darwin":
         command = ["open", "-b", _BUNDLE]
+        for key, value in settings.items():
+            command.extend(["--env", f"{key}={value}"])
     elif os.name == "nt":
         app = _windows_app() or ""
         if app.startswith("shell:"):
@@ -312,6 +336,7 @@ def open_app() -> None:
         command = ["claude-desktop"]
     subprocess.Popen(
         command,
+        env = {**os.environ, **settings},
         stdin = subprocess.DEVNULL,
         stdout = subprocess.DEVNULL,
         stderr = subprocess.DEVNULL,

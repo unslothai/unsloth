@@ -169,11 +169,9 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
     model = _model()
     if model is None:
         _fail("Load a model in Studio first.")
-    if int(model.get("context_length") or 0) < desktop.MIN_CONTEXT:
-        _fail(
-            f"Claude Desktop needs at least {desktop.MIN_CONTEXT:,} tokens of context. "
-            "Reload the model with a larger context length."
-        )
+    window = int(model.get("context_length") or model.get("max_context_length") or 0)
+    if window <= 0:
+        _fail("Load a model with a known context length in Studio first.")
     _quit(quit)
     if not _revoke(desktop.state()):
         _fail(
@@ -201,7 +199,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             username = username,
             studio = _this_studio(),
         )
-        desktop.open_app()
+        desktop.open_app(window)
     except OSError as exc:
         storage.revoke_api_key(username, int(row["id"]))
         with contextlib.suppress(OSError):

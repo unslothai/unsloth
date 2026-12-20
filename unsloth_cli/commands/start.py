@@ -232,15 +232,7 @@ _OPENCODE_OUTPUT_TOKEN_MAX = 32_000
 _CLAUDE_COMPACT_OUTPUT_RESERVE = 20_000
 # Claude Code 2.1.307-2.1.309 compact one token past window - min(max output, 20k) - 3k, in the TUI and -p alike.
 _CLAUDE_COMPACT_BUFFER = 3_000
-# claude 2.1 ignores a smaller CLAUDE_CODE_AUTO_COMPACT_WINDOW and warns about it on every launch.
-_CLAUDE_MIN_AUTO_COMPACT_WINDOW = 100_000
-# Headroom in case the agent's token estimate runs low: 10% of the window, capped at 32_768.
-_CLAUDE_COMPACT_HEADROOM_MAX = 32_768
-
-
-def claude_autocompact_pct(window: int) -> str:
-    headroom = min(window // 10, _CLAUDE_COMPACT_HEADROOM_MAX)
-    return str((window - headroom) * 100 // window)
+claude_autocompact_pct = _claude_desktop.claude_autocompact_pct
 
 
 _OPENCODE_OUTPUT_TOKEN_MAX_ENV = "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"
@@ -662,8 +654,7 @@ _CLAUDE_APP_OPTION = typer.Option(
     rich_help_panel = _PANEL_SESSION,
     help = (
         "Switch the Claude Desktop app to Unsloth instead of starting Claude Code, open it, "
-        "and switch it back when this command exits or Unsloth stops. Needs a model loaded "
-        "with at least 65,536 tokens of context."
+        "and switch it back when this command exits or Unsloth stops."
     ),
 )
 
@@ -3910,26 +3901,14 @@ def _claude_local_env(
         "ANTHROPIC_BASE_URL": base,
         "ANTHROPIC_AUTH_TOKEN": key,
         "ANTHROPIC_MODEL": model_id,
-        "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
-        # Per-tool countdown reminders change the system prefix on local models.
-        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+        **_claude_desktop.CACHE_ENV,
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
         "CLAUDE_CODE_NO_FLICKER": "1",
     }
     window = entry.get("context_length") or entry.get("max_context_length")
     if window:
-        # claude assumes 200k for a model id it does not recognize, and clamps AUTO_COMPACT_WINDOW to [100k, that]. MAX_CONTEXT_TOKENS sets the window itself.
-        env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(int(window))
-        # Blank, not omitted, below the floor so an inherited value cannot apply; MAX_CONTEXT_TOKENS still bounds compaction there.
-        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = (
-            str(int(window)) if int(window) >= _CLAUDE_MIN_AUTO_COMPACT_WINDOW else ""
-        )
-        env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = claude_autocompact_pct(int(window))
-        # claude reserves min(max output, 20k) + 3k before compacting, so its 32k default output would take 20k of a 32k window; above 20k the cap gains no room.
-        output = opencode_output_limit(int(window))
-        if output < _CLAUDE_COMPACT_OUTPUT_RESERVE:
-            env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(output)
+        env.update(_claude_desktop.context_env(int(window)))
     if extra_body:
         env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(extra_body)
     return env
@@ -6119,32 +6098,6 @@ def _pick_model_for_idle_server(
     )
 
 
-def _resident_meets_floor(
-    base: str, key: str, model: str, variant: Optional[str], floor: int
-) -> bool:
-    allow_casefold = is_loopback_url(base)
-    wanted = {model} | _public_model_ids(model)
-    if not any(
-        m.get("loaded") is not False
-        and int(m.get("context_length") or 0) >= floor
-        and any(_model_id_matches(m.get("id"), w, allow_casefold = allow_casefold) for w in wanted)
-        for m in _loaded_models(base, key)
-    ):
-        return False
-    status = _inference_status(base, key, model)
-    # The listing shows a path by its basename only, and an API key sees it redacted to ref:,
-    # which can't confirm it is this file: keep the floor then.
-    if _is_model_path(model):
-        wanted_path = os.path.abspath(os.path.expanduser(model))
-        if not any(
-            os.path.abspath(os.path.expanduser(str(status.get(field)))) == wanted_path
-            for field in ("model_identifier", "gguf_path", "model_path")
-            if status.get(field) and not str(status.get(field)).startswith("ref:")
-        ):
-            return False
-    return not variant or _resident_serves_variant(status, variant)
-
-
 def _connect(
     api_key: Optional[str],
     model: Optional[str],
@@ -6156,17 +6109,8 @@ def _connect(
     preload_check = None,
     connections: bool = False,
     gguf_only: bool = False,
-    context_floor: int = 0,
 ) -> tuple:
     _refuse_npu_model(model)
-    # A floor only loads or enlarges: a resident already this large is attached as it is.
-    context_floor = 0 if load.max_seq_length else context_floor
-
-    def floored(load: LoadOptions) -> LoadOptions:
-        return load._replace(max_seq_length = context_floor) if context_floor else load
-
-    if model:
-        load = floored(load)
     if model and is_loopback_url(os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888")):
         from unsloth_cli._model_catalog import ollama_load_target
         model = ollama_load_target(model)
@@ -6174,7 +6118,7 @@ def _connect(
     if model is None:
         picked = _pick_model_to_auto_start(serve, launch, gguf_only, load)
         if picked is not None:
-            model, load = picked[0], floored(picked[1])
+            model, load = picked
             local_model_picked = True
     requested = model
     explicit_connection = bool(model) and model.startswith(_CONNECTION_MODEL_PREFIX)
@@ -6238,7 +6182,7 @@ def _connect(
         if model is None and server is None:
             picked = _pick_model_for_idle_server(base, key, gguf_only, load)
             if picked is not None:
-                model, load = picked[0], floored(picked[1])
+                model, load = picked
                 requested = model
                 local_model_picked = True
         connection = (
@@ -6279,12 +6223,6 @@ def _connect(
                     err = True,
                 )
             return base, key, connection
-        if (
-            context_floor
-            and server is None
-            and _resident_meets_floor(base, key, model, load.gguf_variant, context_floor)
-        ):
-            load = load._replace(max_seq_length = 0)
         # A server we just started has exactly the requested model loaded, so resolve to whatever it is serving instead of re-matching the raw --model string. Only an attach can still trigger an evicting load, so _resolve_model gets the pre-load check and runs it only when that load is imminent.
         entry = _resolve_model(
             base,
@@ -8798,12 +8736,8 @@ def _release_desktop_key(record: dict) -> bool:
 
 def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
     window = int(entry.get("context_length") or entry.get("max_context_length") or 0)
-    if entry.get("connection") or window < _claude_desktop.MIN_CONTEXT:
-        _fail(
-            f"Claude Desktop needs a local model loaded with at least {_claude_desktop.MIN_CONTEXT:,} "
-            f"tokens of context; {entry['id']} has {window:,}. Pick a model that supports it and "
-            f"pass --max-seq-length {_claude_desktop.MIN_CONTEXT}."
-        )
+    if entry.get("connection") or window <= 0:
+        _fail("Claude Desktop needs a loaded local model with a known context length.")
     # Desktop always sends MODEL_NAME, which Studio routes to its main model, not a kept one.
     if not _desktop_would_use(base, key, entry["id"]):
         _fail(
@@ -8861,7 +8795,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             key_proof = proof,
             owner = _codex_app_owner(),
         )
-        _claude_desktop.open_app()
+        _claude_desktop.open_app(window)
     except BaseException as exc:
         try:
             current = _claude_desktop.state()
@@ -9395,11 +9329,6 @@ def claude(
             _fail(error)
         # Before the load, which would change the model the running session's app is on.
         _refuse_a_live_desktop_owner()
-        if 0 < max_seq_length < _claude_desktop.MIN_CONTEXT:
-            _fail(
-                f"Claude Desktop needs at least {_claude_desktop.MIN_CONTEXT:,} tokens of context; "
-                f"pass --max-seq-length {_claude_desktop.MIN_CONTEXT} or more."
-            )
     # The route gate is a hook the Windows claude cannot run from WSL, so its own tools would stay on.
     if auto_route and _wsl_windows_executable(["claude"]):
         _fail("--auto-route needs claude installed inside WSL, not the Windows claude.")
@@ -9507,7 +9436,6 @@ def claude(
         server_options = server_options,
         connections = True,
         gguf_only = True,
-        context_floor = _claude_desktop.MIN_CONTEXT if app else 0,
     )
     # Before the launch owns the server, so a rejection tears it down, not atexit.
     try:

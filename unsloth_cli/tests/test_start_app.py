@@ -1271,7 +1271,7 @@ def claude_desktop(studio, monkeypatch):
     monkeypatch.setattr(desktop, "policy_error", lambda: None)
     monkeypatch.setattr(desktop, "pids", lambda: [])
     monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
-    monkeypatch.setattr(desktop, "open_app", lambda: studio.__setitem__("opened", 1))
+    monkeypatch.setattr(desktop, "open_app", lambda window: studio.__setitem__("opened", window))
     monkeypatch.setitem(MODEL, "context_length", 131072)
     return root / "configLibrary"
 
@@ -1308,7 +1308,7 @@ def test_claude_app_switches_the_app_while_running_and_back_on_exit(studio, clau
     assert seen["inferenceGatewayBaseUrl"] == BASE
     assert seen["inferenceGatewayApiKey"] == APP_KEY
     assert seen["inferenceModels"][0]["labelOverride"] == MODEL["id"]
-    assert studio["opened"] == 1
+    assert studio["opened"] == MODEL["context_length"]
     assert list(claude_desktop.parent.rglob("*.json")) == []
     minted = {"name": "Claude Desktop", "access": "inference"}
     assert ("POST", f"{BASE}/api/auth/api-keys", minted) in studio["calls"]
@@ -1358,13 +1358,13 @@ def test_claude_app_stops_at_a_profile_list_it_cannot_read(studio, claude_deskto
     assert ("DELETE", f"{BASE}/api/auth/api-keys/7", None) in studio["calls"]
 
 
-def test_claude_app_needs_a_large_context(studio, claude_desktop, monkeypatch):
-    monkeypatch.setitem(MODEL, "context_length", 32768)
+def test_claude_app_needs_a_known_context(studio, claude_desktop, monkeypatch):
+    monkeypatch.delitem(MODEL, "context_length")
 
     result = CliRunner().invoke(start.start_app, ["claude", "--app"])
 
     assert result.exit_code != 0
-    assert "65,536" in result.output
+    assert "context length" in result.output
     assert studio["minted"] == 0
     assert not claude_desktop.exists()
 
@@ -1464,31 +1464,30 @@ def _record_loads(monkeypatch) -> list:
     return loads
 
 
-@pytest.mark.parametrize("resident, reload", [(131072, False), (32768, True)])
-def test_claude_app_model_keeps_a_resident_context_that_is_large_enough(
-    studio, claude_desktop, monkeypatch, resident, reload
-):
+@pytest.mark.parametrize("resident", [2048, 4096, 8192, 27008, 65536, 131072, 262144])
+def test_claude_app_uses_the_served_context(studio, claude_desktop, monkeypatch, resident):
     monkeypatch.setitem(MODEL, "context_length", resident)
+    monkeypatch.setitem(MODEL, "max_context_length", 524288)
     loads = _record_loads(monkeypatch)
 
-    CliRunner().invoke(start.start_app, ["claude", "--app", "--model", MODEL["id"]])
+    result = CliRunner().invoke(start.start_app, ["claude", "--app", "--model", MODEL["id"]])
 
-    assert [load.get("max_seq_length") for load in loads] == ([65536] if reload else [])
+    assert result.exit_code == 0, result.output
+    assert loads == []
+    assert studio["opened"] == resident
 
 
-def test_claude_app_refuses_a_small_context_before_loading(studio, claude_desktop, monkeypatch):
+def test_claude_app_keeps_an_explicit_context(studio, claude_desktop, monkeypatch):
     loads = _record_loads(monkeypatch)
 
-    result = CliRunner().invoke(
-        start.start_app, ["claude", "--app", "--model", MODEL["id"], "--max-seq-length", "32768"]
+    CliRunner().invoke(
+        start.start_app, ["claude", "--app", "--model", MODEL["id"], "--context-length", "32768"]
     )
 
-    assert result.exit_code != 0
-    assert "65,536" in result.output
-    assert loads == []
+    assert [load.get("max_seq_length") for load in loads] == [32768]
 
 
-def test_claude_app_loads_a_picked_model_with_desktops_context(studio, claude_desktop, monkeypatch):
+def test_claude_app_loads_a_picked_model_with_auto_context(studio, claude_desktop, monkeypatch):
     loads = []
     monkeypatch.setattr(
         start,
@@ -1504,57 +1503,33 @@ def test_claude_app_loads_a_picked_model_with_desktops_context(studio, claude_de
 
     CliRunner().invoke(start.start_app, ["claude", "--app"])
 
-    assert loads == [("org/picked", 65536)]
+    assert loads == [("org/picked", 0)]
 
 
-@pytest.mark.parametrize("variant, floored", [("Q4_K_M", False), ("Q8_0", True)])
-def test_claude_app_keeps_a_large_resident_when_its_quant_is_restated(
-    studio, claude_desktop, monkeypatch, variant, floored
-):
-    monkeypatch.setitem(MODEL, "context_length", 131072)
+@pytest.mark.parametrize("variant", ["Q4_K_M", "Q8_0"])
+def test_claude_app_quant_changes_keep_auto_context(studio, claude_desktop, monkeypatch, variant):
     loads = _record_loads(monkeypatch)
     serve = start._http_json
 
     def http_json(method, url, token, *args, **kwargs):
         if "/api/inference/status" in url:
-            return {"is_gguf": True, "model_identifier": MODEL["id"], "gguf_variant": "Q4_K_M"}
+            return {
+                "is_gguf": True,
+                "active_model": MODEL["id"],
+                "model_identifier": MODEL["id"],
+                "gguf_variant": "Q4_K_M",
+                "requested_context_length": 0,
+                "context_length": 131072,
+            }
         return serve(method, url, token, *args, **kwargs)
 
     monkeypatch.setattr(start, "_http_json", http_json)
-
     CliRunner().invoke(
         start.start_app, ["claude", "--app", "--model", MODEL["id"], "--gguf-variant", variant]
     )
 
-    assert any(load.get("max_seq_length") == 65536 for load in loads) is floored
-
-
-@pytest.mark.parametrize(
-    "served, floored", [("same", False), ("moved", True), ("ref:0123abcd", True)]
-)
-def test_claude_app_keeps_a_large_resident_named_by_its_file(
-    studio, claude_desktop, monkeypatch, tmp_path, served, floored
-):
-    path = tmp_path / "foo.gguf"
-    path.write_bytes(b"GGUF")
-    monkeypatch.setitem(MODEL, "id", "foo")
-    monkeypatch.setitem(MODEL, "context_length", 131072)
-    loads = _record_loads(monkeypatch)
-    serve = start._http_json
-    served = {"same": str(path), "moved": str(tmp_path / "old" / "foo.gguf")}.get(served, served)
-
-    def http_json(method, url, token, *args, **kwargs):
-        if "/api/inference/status" in url:
-            return {"is_gguf": True, "model_identifier": served}
-        if url.endswith("/api/providers/"):
-            return []
-        return serve(method, url, token, *args, **kwargs)
-
-    monkeypatch.setattr(start, "_http_json", http_json)
-
-    CliRunner().invoke(start.start_app, ["claude", "--app", "--model", str(path)])
-
-    assert any(load.get("max_seq_length") == 65536 for load in loads) is floored
+    assert [load["gguf_variant"] for load in loads] == [variant]
+    assert all(not load.get("max_seq_length") for load in loads)
 
 
 @pytest.mark.parametrize("primary", [True, False, None])
@@ -1595,7 +1570,7 @@ def test_claude_app_keeps_a_large_resident_when_other_load_flags_are_given(
         ["claude", "--app", "--model", MODEL["id"], "--gpu-memory-mode", "auto"],
     )
 
-    assert not any(load.get("max_seq_length") == 65536 for load in loads)
+    assert loads and all(not load.get("max_seq_length") for load in loads)
 
 
 def test_claude_app_refuses_a_second_session_before_loading(studio, claude_desktop, monkeypatch):
@@ -1660,7 +1635,7 @@ def test_claude_app_refuses_noninteractive_quit(studio, claude_desktop, monkeypa
 
 
 def test_claude_app_launch_error_rolls_back(studio, claude_desktop, monkeypatch):
-    def fail():
+    def fail(window):
         raise FileNotFoundError("launch failed")
 
     desktop = start._claude_desktop
@@ -1704,4 +1679,4 @@ def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_de
     result = CliRunner().invoke(start.start_app, ["claude", "--app"])
     assert result.exit_code == 0, result.output
     assert checked == [(3, "old-key", "old-proof")]
-    assert studio["opened"] == 1
+    assert studio["opened"] == MODEL["context_length"]

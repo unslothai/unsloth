@@ -33,6 +33,34 @@ def _json(path):
     return json.loads(path.read_text(encoding = "utf-8"))
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+@pytest.mark.parametrize("window", [8192, 99999, 100000, 131072])
+def test_launch_passes_the_window_only_to_the_child(monkeypatch, platform, window):
+    monkeypatch.setenv("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "200000")
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000")
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = platform))
+    monkeypatch.setattr(
+        desktop,
+        "os",
+        SimpleNamespace(name = "nt" if platform == "win32" else "posix", environ = os.environ),
+    )
+    monkeypatch.setattr(desktop, "_windows_app", lambda: "Update.exe")
+    calls = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+
+    desktop.open_app(window)
+
+    ((command, options),) = calls
+    env = options["env"]
+    assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == str(window)
+    assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == (str(window) if window >= 100000 else "")
+    assert env["CLAUDE_CODE_ATTRIBUTION_HEADER"] == "0"
+    assert env["CLAUDE_CODE_TOTAL_TOKENS_REMINDER"] == "off"
+    assert os.environ["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "200000"
+    if platform == "darwin":
+        assert f"CLAUDE_CODE_MAX_CONTEXT_TOKENS={window}" in command
+
+
 def test_connect_writes_a_profile_that_points_at_studio(library):
     desktop.connect(BASE, "sk-unsloth-key", "unsloth/model", key_id = 7)
 
@@ -151,7 +179,11 @@ def client(library, monkeypatch):
     app.dependency_overrides[get_current_credential] = lambda: ("owner", calls["generation"])
     app.dependency_overrides[authenticated_via_api_key] = lambda: False
     app.dependency_overrides[route._require_owner] = lambda: None
-    calls = {"model": {"id": "unsloth/model", "context_length": 131072}, "revoked": [], "opened": 0}
+    calls = {
+        "model": {"id": "unsloth/model", "context_length": 131072},
+        "revoked": [],
+        "opened": [],
+    }
     calls["generation"] = "gen-1"
     monkeypatch.setattr(route.client_ip, "is_direct_local_request", lambda request: True)
     monkeypatch.setattr(route, "_model", lambda: calls["model"])
@@ -160,9 +192,7 @@ def client(library, monkeypatch):
     calls["running"] = []
     monkeypatch.setattr(desktop, "pids", lambda: calls["running"])
     monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
-    monkeypatch.setattr(
-        desktop, "open_app", lambda: calls.__setitem__("opened", calls["opened"] + 1)
-    )
+    monkeypatch.setattr(desktop, "open_app", calls["opened"].append)
 
     def create_api_key(username, name, access, expect_gen):
         if expect_gen != "gen-1":
@@ -199,7 +229,7 @@ def test_connect_then_disconnect_from_the_agents_tab(client, library):
         "local": True,
     }
     assert calls["minted"] == ("owner", "Claude Desktop", "inference")
-    assert calls["opened"] == 1
+    assert calls["opened"] == [131072]
     assert _json(library / f"{desktop.PROFILE_ID}.json")["inferenceGatewayBaseUrl"] == BASE
 
     response = http.post("/claude-desktop/disconnect")
@@ -229,7 +259,7 @@ def test_cleanup_keeps_a_new_cli_session(client, monkeypatch, action):
         http.post("/claude-desktop/disconnect")
     else:
 
-        def failed_launch():
+        def failed_launch(window):
             replace_session()
             raise OSError("launch failed")
 
@@ -243,8 +273,10 @@ def test_cleanup_keeps_a_new_cli_session(client, monkeypatch, action):
 
 def test_reconnect_revokes_the_key_it_replaces(client):
     http, calls = client
-    http.post("/claude-desktop/connect")
-    http.post("/claude-desktop/connect")
+    assert http.post("/claude-desktop/connect").status_code == 200
+    calls["model"].update(context_length = 4096, max_context_length = 262144)
+    assert http.post("/claude-desktop/connect").status_code == 200
+    assert calls["opened"] == [131072, 4096]
     assert calls["revoked"] == [9]
 
 
@@ -256,9 +288,9 @@ def test_a_profile_for_another_studio_address_reads_as_not_connected(client):
 
 @pytest.mark.parametrize(
     "model,detail",
-    [(None, "Load a model"), ({"id": "m", "context_length": 32768}, "65,536")],
+    [(None, "Load a model"), ({"id": "m", "context_length": 0}, "context length")],
 )
-def test_connect_needs_a_loaded_model_with_enough_context(client, model, detail):
+def test_connect_needs_a_loaded_model_with_known_context(client, model, detail):
     http, calls = client
     calls["model"] = model
 
@@ -426,7 +458,7 @@ def test_a_switch_that_fails_before_it_is_recorded_revokes_the_new_key(client, l
     assert response.status_code == 409
     assert "couldn't be read" in response.json()["detail"]
     assert calls["revoked"] == [9]
-    assert calls["opened"] == 0
+    assert calls["opened"] == []
 
 
 def test_only_this_computer_may_switch_the_app(client, monkeypatch):
