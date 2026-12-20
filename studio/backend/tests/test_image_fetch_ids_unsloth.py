@@ -42,6 +42,11 @@ _UNMIRRORED: dict[str, str] = {
     "minimaxai/minimax-h3-image": "MiniMax-H3-Image",
     # NVIDIA's 4-step Qwen-Image student, picked by its own repo id; no unsloth mirror of it exists yet.
     "nvidia/qwen-image-flash": "Qwen-Image-Flash",
+    # Gated official releases (bf16, fp8, nf4) assembled per component by diffusion_ideogram4_6; no unsloth mirror of
+    # them exists yet.
+    "ideogram-ai/ideogram-4.6-dev": "Ideogram 4.6",
+    "ideogram-ai/ideogram-4.6-dev-fp8": "Ideogram 4.6",
+    "ideogram-ai/ideogram-4.6-dev-nf4": "Ideogram 4.6",
 }
 
 # Not licence-blocked: no unsloth GGUF yet; companions come from unsloth/FLUX.1-Krea-dev.

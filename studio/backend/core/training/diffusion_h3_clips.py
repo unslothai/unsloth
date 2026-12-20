@@ -330,9 +330,11 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
     resampler = av.AudioResampler(format = "flt", layout = "stereo", rate = H3_AUDIO_SAMPLING_RATE)
     chunks = []
     have = 0
+    from core.inference.audio_inputs import default_audio_stream
+
     with av.open(str(path)) as container:
         # Only the training window: decoding the rest wastes time and can fail on unused damage.
-        for frame in container.decode(audio = 0):
+        for frame in container.decode(default_audio_stream(container)):
             for resampled in resampler.resample(frame):
                 block = resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS)
                 chunks.append(block)

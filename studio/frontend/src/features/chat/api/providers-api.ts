@@ -55,14 +55,17 @@ export interface ProviderConfig {
   auth_status?: ProviderAuthStatus;
   models?: string[];
   available_models?: string[];
+  manual_models?: string[];
   max_output_tokens?: number | null;
   auto_compact_tokens?: number | null;
+  first_token_timeout_minutes?: number | null;
   auto_compact_percent?: number | null;
   auto_compact_percent_by_model?: Record<string, number>;
   compaction_mode?: ProviderCompactionMode | null;
   reasoning_config?: CustomReasoningConfig | null;
   extra_headers?: Record<string, string>;
   shared?: boolean;
+  request_usage?: boolean;
   shared_by_owner?: boolean;
   created_at: string;
   updated_at: string;
@@ -75,6 +78,7 @@ export interface ProviderModelInfo {
   owned_by?: string | null;
   /** Only the ChatGPT plan catalog reports this; the registry describes the rest. */
   vision?: boolean | null;
+  fast?: boolean;
   /** Only Ollama's /api/tags reports these; absent is not the same as none. */
   capabilities?: string[] | null;
 }
@@ -239,14 +243,17 @@ export async function createProviderConfig(payload: {
   apiType?: ConnectionApiType;
   models?: string[];
   availableModels?: string[];
+  manualModels?: string[];
   maxOutputTokens?: number | null;
   autoCompactTokens?: number | null;
+  firstTokenTimeoutMinutes?: number | null;
   autoCompactPercent?: number | null;
   autoCompactPercentByModel?: Record<string, number>;
   compactionMode?: ProviderCompactionMode | null;
   reasoningConfig?: CustomReasoningConfig | null;
   extraHeaders?: Record<string, string>;
   shared?: boolean;
+  requestUsage?: boolean;
   apiKey?: string;
 }): Promise<ProviderConfig> {
   return withApiKeyEncryptionRetry(payload.apiKey ?? "", async (encryptedApiKey) => {
@@ -260,12 +267,18 @@ export async function createProviderConfig(payload: {
         ...(payload.apiType === undefined ? {} : { api_type: payload.apiType }),
         models: payload.models ?? [],
         available_models: payload.availableModels ?? [],
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -282,6 +295,9 @@ export async function createProviderConfig(payload: {
           ? {}
           : { extra_headers: payload.extraHeaders }),
         ...(payload.shared === undefined ? {} : { shared: payload.shared }),
+        ...(payload.requestUsage === undefined
+          ? {}
+          : { request_usage: payload.requestUsage }),
         encrypted_api_key: encryptedApiKey,
       }),
     });
@@ -311,14 +327,17 @@ export async function updateProviderConfig(
     isEnabled?: boolean;
     models?: string[];
     availableModels?: string[];
+    manualModels?: string[];
     maxOutputTokens?: number | null;
     autoCompactTokens?: number | null;
+    firstTokenTimeoutMinutes?: number | null;
     autoCompactPercent?: number | null;
     autoCompactPercentByModel?: Record<string, number>;
     compactionMode?: ProviderCompactionMode | null;
     reasoningConfig?: CustomReasoningConfig | null;
     extraHeaders?: Record<string, string>;
     shared?: boolean;
+    requestUsage?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
   },
@@ -336,12 +355,18 @@ export async function updateProviderConfig(
         ...(payload.availableModels === undefined
           ? {}
           : { available_models: payload.availableModels }),
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -358,6 +383,9 @@ export async function updateProviderConfig(
           ? {}
           : { extra_headers: payload.extraHeaders }),
         ...(payload.shared === undefined ? {} : { shared: payload.shared }),
+        ...(payload.requestUsage === undefined
+          ? {}
+          : { request_usage: payload.requestUsage }),
         ...(payload.apiKey === undefined ? {} : { encrypted_api_key: encryptedApiKey }),
         ...(payload.clearApiKey === undefined ? {} : { clear_api_key: payload.clearApiKey }),
       }),
@@ -490,6 +518,17 @@ export async function listProviderModelCapabilities(payload: {
   });
 }
 
+
+export interface CodexUsageWindow {
+  used_percent: number;
+  seconds: number | null;
+  reset_at: number | null;
+}
+
+export async function fetchCodexUsage(providerId: string): Promise<CodexUsageWindow[]> {
+  const response = await authFetch(`/api/providers/${providerId}/codex/usage`);
+  return (await parseJsonOrThrow<{ windows: CodexUsageWindow[] }>(response)).windows;
+}
 
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];

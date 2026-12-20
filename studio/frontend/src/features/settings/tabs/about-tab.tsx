@@ -5,12 +5,19 @@ import { ShutdownDialog } from "@/components/shutdown-dialog";
 import { Button } from "@/components/ui/button";
 import { usePlatformStore } from "@/config/env";
 import { getAuthToken } from "@/features/auth";
+import { useNpuStatus } from "@/features/npu";
 import { openOnboarding } from "@/features/onboarding/store";
 import { removeTrainingUnloadGuard } from "@/features/training";
 import { hardwareGpuMemoryGb } from "@/hooks/gpu-vram";
 import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
+import type { LlamaUpdateStatus } from "@/hooks/use-llama-update-check";
+import { useSystemInfo } from "@/hooks/use-system";
 import { type TranslationKey, useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
+import { Copy01Icon } from "@/lib/copy-icon";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { Tick02Icon } from "@/lib/tick-icon";
+import { toast } from "@/lib/toast";
 import {
   ArrowUpRight01Icon,
   Book03Icon,
@@ -26,17 +33,25 @@ import { EngineVersionsSection } from "../components/engine-versions-section";
 import { StandaloneEnvironmentSection } from "./resources-tab";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
-import { StudioVersionSection } from "../components/studio-version-section";
 import {
+  fetchStudioVersions,
+  type StudioVersions,
+  StudioVersionSection,
+} from "../components/studio-version-section";
+import { formatAboutDiagnostics } from "../lib/about-diagnostics";
+import {
+  type DockerInstall,
   type UpdateInstallSource,
   UpdateStudioInstructions,
 } from "../components/update-studio-instructions";
-import { loadDesktopAppVersion } from "../desktop-app-version";
+import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 type ApiObject = Record<string, unknown>;
 
 const INSTALL_SOURCE_KEY = "install_source";
+const DOCKER_IMAGE_KEY = "docker_image";
+const DOCKER_UPDATER_KEY = "docker_updater";
 
 const UPDATE_INSTALL_SOURCES = new Set<UpdateInstallSource>([
   "pypi",
@@ -44,6 +59,7 @@ const UPDATE_INSTALL_SOURCES = new Set<UpdateInstallSource>([
   "local_path",
   "vcs",
   "local_repo",
+  "docker",
   "unknown",
 ]);
 
@@ -54,14 +70,24 @@ function isUpdateInstallSource(value: unknown): value is UpdateInstallSource {
   );
 }
 
-async function fetchInstallSource(): Promise<UpdateInstallSource> {
+type InstallSourceInfo = {
+  installSource: UpdateInstallSource;
+  docker: DockerInstall | null;
+};
+
+const UNKNOWN_INSTALL: InstallSourceInfo = {
+  installSource: "unknown",
+  docker: null,
+};
+
+async function fetchInstallSource(): Promise<InstallSourceInfo> {
   if (isTauri) {
-    return "unknown";
+    return UNKNOWN_INSTALL;
   }
 
   const token = getAuthToken();
   if (!token) {
-    return "unknown";
+    return UNKNOWN_INSTALL;
   }
 
   try {
@@ -69,13 +95,22 @@ async function fetchInstallSource(): Promise<UpdateInstallSource> {
     headers.set("Authorization", `Bearer ${token}`);
     const res = await fetch(apiUrl("/api/studio/install-source"), { headers });
     if (!res.ok) {
-      return "unknown";
+      return UNKNOWN_INSTALL;
     }
     const data = (await res.json()) as ApiObject;
     const installSource = data[INSTALL_SOURCE_KEY];
-    return isUpdateInstallSource(installSource) ? installSource : "unknown";
+    const dockerImage = data[DOCKER_IMAGE_KEY];
+    return {
+      installSource: isUpdateInstallSource(installSource)
+        ? installSource
+        : "unknown",
+      docker:
+        typeof dockerImage === "string"
+          ? { image: dockerImage, updater: data[DOCKER_UPDATER_KEY] === true }
+          : null,
+    };
   } catch {
-    return "unknown";
+    return UNKNOWN_INSTALL;
   }
 }
 
@@ -115,6 +150,11 @@ export function AboutTab() {
   const deviceType = usePlatformStore((s) => s.deviceType);
   const defaultShell = deviceType === "windows" ? "windows" : "unix";
   const hw = useHardwareInfo();
+  const systemInfo = useSystemInfo();
+  const [llamaStatus, setLlamaStatus] = useState<LlamaUpdateStatus | null>(
+    null,
+  );
+  const [npuStatus] = useNpuStatus();
   const runtimes = acceleratorRuntimes(hw);
   const updateSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
@@ -125,26 +165,42 @@ export function AboutTab() {
   const [installSource, setInstallSource] = useState<
     UpdateInstallSource | "loading"
   >("loading");
-  const [desktopAppVersion, setDesktopAppVersion] = useState<string | null>();
+  const [dockerInstall, setDockerInstall] = useState<DockerInstall | null>(
+    null,
+  );
+  const desktopAppVersion = useDesktopAppVersion();
+  const [studioVersions, setStudioVersions] = useState<StudioVersions>({
+    packageVersion: null,
+    studioVersion: null,
+  });
+  const [copied, setCopied] = useState(false);
+  const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let canceled = false;
 
-    fetchInstallSource().then((nextInstallSource) => {
+    fetchStudioVersions().then((versions) => {
       if (!canceled) {
-        setInstallSource(nextInstallSource);
+        setStudioVersions(versions);
       }
     });
-    if (isTauri) {
-      loadDesktopAppVersion().then((version) => {
-        if (!canceled) {
-          setDesktopAppVersion(version);
-        }
-      });
-    }
+    fetchInstallSource().then((next) => {
+      if (!canceled) {
+        setInstallSource(next.installSource);
+        setDockerInstall(next.docker);
+      }
+    });
 
     return () => {
       canceled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimeoutRef.current) {
+        clearTimeout(copiedTimeoutRef.current);
+      }
     };
   }, []);
 
@@ -162,20 +218,66 @@ export function AboutTab() {
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
 
+  function handleCopyDiagnostics() {
+    const text = formatAboutDiagnostics({
+      studioVersion: studioVersions.studioVersion ?? "dev",
+      packageVersion: studioVersions.packageVersion ?? "dev",
+      desktopAppVersion,
+      hardware: hw,
+      llamaStatus,
+      npuStatus,
+      system: systemInfo,
+    });
+    void copyToClipboard(text).then((ok) => {
+      if (!ok) {
+        toast.error(t("linkMenu.copyFailed"));
+        return;
+      }
+      setCopied(true);
+      if (copiedTimeoutRef.current) {
+        clearTimeout(copiedTimeoutRef.current);
+      }
+      copiedTimeoutRef.current = setTimeout(() => {
+        setCopied(false);
+        copiedTimeoutRef.current = null;
+      }, 2000);
+    });
+  }
+
   return (
     <div className="settings-page">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold font-heading">
-          {t("settings.about.title")}
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.about.description")}
-        </p>
+      <header className="flex items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-xl font-semibold font-heading">
+            {t("settings.about.title")}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.about.description")}
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleCopyDiagnostics}
+          data-testid="copy-about-diagnostics"
+        >
+          <HugeiconsIcon
+            icon={copied ? Tick02Icon : Copy01Icon}
+            className="size-3.5 mr-1.5"
+          />
+          {copied
+            ? t("settings.about.update.copied")
+            : t("desktopUpdate.banner.copyDiagnostics")}
+        </Button>
       </header>
 
-      <StudioVersionSection desktopAppVersion={desktopAppVersion} />
+      <StudioVersionSection
+        desktopAppVersion={desktopAppVersion}
+        versions={studioVersions}
+        showBackendVersion
+      />
 
-      <EngineVersionsSection />
+      <EngineVersionsSection onStatusChange={setLlamaStatus} />
       <InferenceEnginesSection />
 
       <StandaloneEnvironmentSection />
@@ -186,6 +288,7 @@ export function AboutTab() {
             <UpdateStudioInstructions
               defaultShell={defaultShell}
               installSource={isTauri ? null : installSource}
+              docker={dockerInstall}
               showTitle={false}
             />
           </div>

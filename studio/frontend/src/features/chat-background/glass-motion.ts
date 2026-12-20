@@ -3,7 +3,7 @@
 
 /*
  * Under software compositing every frame redraws the window and recomputes every backdrop-filter, the
- * still sidebar's included. So while something moves, or keys and presses arrive, the moving surface and the standing glass carry
+ * still sidebar's included. So while something moves, or keys arrive, the moving surface and the standing glass carry
  * data-glass-moving, which index.css turns into a near-opaque fill; the blur returns after SETTLE_MS.
  * The flag sits on each surface and only that surface's rules read it, so it never restyles the chat.
  */
@@ -39,8 +39,11 @@ const PAGE_REFRESH_MS = 2000;
 const THREAD_SCROLLER = ".aui-thread-viewport";
 const TEXT_FIELDS = 'textarea, input, [contenteditable]:not([contenteditable="false"])';
 
-/** Keys, presses and edits (paste, IME, autocomplete) each draw frames: the glass pauses through a burst of them. */
-export const INTERACTION_EVENTS = ["keydown", "pointerdown", "input"] as const;
+/** Keys and edits (paste, IME, autocomplete) each draw frames: the glass pauses through a burst of them.
+ * Not presses: a click draws a frame or two, while swapping the standing glass to its fill and back redraws the
+ * sidebar and composer in full twice (about 110-170 ms with software compositing, against a click's ~60 ms in the
+ * default look). What a press sets moving pauses through its own events: mounts, animations and scrolls. */
+export const INTERACTION_EVENTS = ["keydown", "input"] as const;
 
 export const GLASS_MOVING_ATTR = "data-glass-moving";
 export const GLASS_SETTLING_ATTR = "data-glass-settling";
@@ -58,6 +61,7 @@ type Timer = ReturnType<typeof setTimeout>;
 export interface GlassMotion {
   /** Mark `el` moving for `ms` from now (extends a hold already running). Idempotent. */
   hold(el: Element, ms: number): void;
+  holdMotion(el: Element, ms: number, pageMs?: number): void;
   /** Surfaces a scroll of `scroller` moves: the surface holding it and the glass floating over it (null: typing). */
   scrollTargets(scroller: Element): Element[] | null;
   stop(): void;
@@ -65,9 +69,9 @@ export interface GlassMotion {
 
 let active: GlassMotion | null = null;
 
-/** Pause `el` for `ms`: a surface animated from script fires no animation events. No-op while glass motion is off. */
-export function holdGlassMotion(el: Element | null, ms: number): void {
-  if (el && active) active.hold(el, ms);
+/** Pause `el` for `ms` and, unless it is a tooltip or hover card, the standing glass for `pageMs` (only ever lengthened). */
+export function holdGlassMotion(el: Element | null, ms: number, pageMs = ms): void {
+  if (el && active) active.holdMotion(el, ms, pageMs);
 }
 
 function isElement(node: unknown): node is Element {
@@ -174,7 +178,7 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     holdMotion(null, SETTLE_MS);
   };
 
-  // A key or press pauses glass like any motion, or every blur on screen recomputes each frame.
+  // A key pauses glass like any motion, or every blur on screen recomputes each frame.
   const onInteraction = (event: Event) => {
     const target = event.target;
     const own = isElement(target) ? target.closest(GLASS_MOTION_SURFACES) : null;
@@ -235,7 +239,7 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     lastTargets = null;
     page = [];
   };
-  const controller: GlassMotion = { hold, scrollTargets, stop };
+  const controller: GlassMotion = { hold, holdMotion, scrollTargets, stop };
   active = controller;
   return controller;
 }

@@ -47,6 +47,7 @@ for i, g in enumerate(gpus):
         "utilization.gpu": str(g.get("util", 0)), "temperature.gpu": "40",
         "power.draw": "100.0", "power.limit": "1000.0",
         "pcie.link.width.max": str(g.get("link_width", 16)),
+        "pcie.link.width.current": str(g.get("link_width", 16)),
         "pcie.link.gen.max": str(g.get("link_gen", 4)),
     }}
     out = []
@@ -164,7 +165,7 @@ def test_nvidia_free_and_link_follow_mask_order(smi):
 @pytest.mark.parametrize("rejected_rc", [2, 3, 255])
 def test_nvidia_retains_telemetry_on_drivers_rejecting_link_fields(monkeypatch, rejected_rc):
     def run(argv, **kwargs):
-        if "pcie.link.width.max" in argv[1]:
+        if "pcie.link.gen.max" in argv[1]:
             return subprocess.CompletedProcess(argv, rejected_rc, "")
         return subprocess.CompletedProcess(argv, 0, "0, 42, 61, 100, 1024, 60, 200")
 
@@ -173,6 +174,32 @@ def test_nvidia_retains_telemetry_on_drivers_rejecting_link_fields(monkeypatch, 
     assert device["gpu_utilization_pct"] == 42
     assert "pcie_link_width" not in device
     assert "vram_free_bytes" not in device
+
+
+def test_nvidia_queries_negotiated_width_and_max_generation(monkeypatch):
+    values = {
+        "index": "0",
+        "uuid": "GPU-aaaa",
+        "utilization.gpu": "1",
+        "temperature.gpu": "40",
+        "memory.used": "100",
+        "memory.total": "16384",
+        "power.draw": "50.0",
+        "power.limit": "200.0",
+        "memory.free": "16284",
+        "pcie.link.width.max": "16",
+        "pcie.link.width.current": "8",
+        "pcie.link.gen.max": "5",
+        "pcie.link.gen.current": "1",
+    }
+
+    def run(argv, **kwargs):
+        query = next(a for a in argv if a.startswith("--query-gpu=")).split("=", 1)[1]
+        return subprocess.CompletedProcess(argv, 0, ", ".join(values[f] for f in query.split(",")))
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
+    (device,) = nvidia.get_visible_gpu_utilization(None, "GPU-aaaa")["devices"]
+    assert (device["pcie_link_width"], device["pcie_link_gen"]) == (8, 5)
 
 
 def test_classification():

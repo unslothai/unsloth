@@ -11,6 +11,7 @@ export const SAMPLER_LABELS: Record<string, string> = {
   euler_a: "Euler a",
   dpmpp_2m: "DPM++ 2M",
   dpmpp_2m_sde: "DPM++ 2M SDE",
+  unipc_2m: "UniPC 2M",
 };
 
 export const SCHEDULE_LABELS: Record<string, string> = {

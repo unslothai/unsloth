@@ -81,6 +81,8 @@ _STATE = {
     "quadratic": False,
 }
 _MEMOS = weakref.WeakSet()
+# Set on non-adapter weight quantizers only: activation quantizers of the same class keep autocast.
+_BASE_WEIGHT = "_unsloth_qat_base_weight"
 _MARGIN_MIN = 512 * 1024 * 1024
 _MARGIN_FRACTION = 0.05
 _PLAIN_TENSOR_TYPES = (torch.Tensor, torch.nn.Parameter)
@@ -433,6 +435,40 @@ def _memo_forward(quantizer, w, forward):
     return out
 
 
+_RECOMPUTE_ENV = "UNSLOTH_QAT_TRAINABLE_RECOMPUTE"
+_RECOMPUTED = "_unsloth_qat_trainable_recompute"
+
+
+def _headroom(device):
+    """Bytes this process can still allocate on device (host: available RAM), None if unknown."""
+    if device.type == "cpu":
+        try:
+            import psutil
+            return psutil.virtual_memory().available
+        except Exception:
+            return None
+    stats = _device_stats(device)
+    if stats is None:
+        return None
+    free, _, reserved, allocated, _ = stats
+    return free + reserved - allocated
+
+
+def _recompute_trainable(quantizer, w):
+    """Recompute a trainable weight's fake quantization per row block in backward? auto: once torchao's four
+    saved float32 temporaries would not fit twice over, then for the rest of the run (the replay costs time)."""
+    mode = os.environ.get(_RECOMPUTE_ENV, "auto").strip().lower()
+    if mode in ("0", "false", "off"):
+        return False
+    if mode in ("1", "true", "on") or quantizer.__dict__.get(_RECOMPUTED, False):
+        return True
+    headroom = _headroom(w.device)
+    if headroom is None or headroom >= 2 * 4 * 4 * w.numel():
+        return False
+    quantizer.__dict__[_RECOMPUTED] = True
+    return True
+
+
 def _patch_quantizer_class(cls):
     """Class-level forward wrapper: one function for every instance, so a torch.compile trace sees the
     original forward (no per-instance guard or recompile) and eager calls of uncached instances pass through."""
@@ -440,11 +476,68 @@ def _patch_quantizer_class(cls):
     forward = None if owner is None else owner.__dict__["forward"]
     if forward is None or getattr(forward, "_unsloth_qat_weight_memo", False):
         return
+    from ._qat_lora_merged import _no_autocast
+
+    # On a memo miss torchao's bf16 INT4 fake quantizer widens the whole weight to several float32 temporaries
+    # (lm_head sized ones set the step peak). Groups never cross a row, so row blocks are bitwise the same.
+    def weight_forward(self, w):
+        trainable = w.requires_grad
+        if (
+            type(w) not in _PLAIN_TENSOR_TYPES
+            or (trainable and not torch.is_grad_enabled())
+            or w.ndim != 2
+            or w.shape[0] < 32768
+            or w.numel() < 1 << 23
+            or w.is_meta
+            or not w.is_contiguous()
+            or not getattr(self, "enabled", True)  # torchao < 0.18 has no `enabled`
+        ):
+            return forward(self, w)
+        try:
+            from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
+        except ImportError:
+            return forward(self, w)
+        if (
+            type(self) is not Int4WeightFakeQuantizer
+            or getattr(self.config, "activation_dtype", None) != torch.bfloat16
+        ):
+            return forward(self, w)
+        rows = max(1, min(w.shape[0] // 4, (1 << 24) // w.shape[1]))
+        if trainable and not _recompute_trainable(self, w):
+            return forward(self, w)
+        if trainable:
+            # Autograd would keep those float32 temporaries until backward: recompute them per row block.
+            from copy import copy
+            from .tp_native import _torch_checkpoint
+
+            # Backward replays with the enabled flag and config of this forward (QAT distillation toggles it).
+            quantizer = copy(self)
+            quantizer.config = copy(self.config)
+            checkpoint = _torch_checkpoint()
+            return torch.cat(
+                [
+                    checkpoint(
+                        forward, quantizer, part, use_reentrant = False, preserve_rng_state = False
+                    )
+                    for part in w.split(rows)
+                ]
+            )
+        out = torch.empty_like(w)
+        for start in range(0, w.shape[0], rows):
+            part = slice(start, start + rows)
+            out[part].copy_(forward(self, w[part]))
+        return out
 
     def memo_forward(self, w):
-        if torch.compiler.is_compiling():
-            return forward(self, w)
-        return _memo_forward(self, w, forward)
+        if not self.__dict__.get(_BASE_WEIGHT, False):
+            if torch.compiler.is_compiling():
+                return forward(self, w)
+            return _memo_forward(self, w, forward)
+        # As the export: fp16 autocast runs torchao's reciprocal in fp32, one int step off on some weights.
+        with _no_autocast(w):
+            if torch.compiler.is_compiling():
+                return forward(self, w)
+            return _memo_forward(self, w, weight_forward)
 
     memo_forward._unsloth_qat_weight_memo = True
     memo_forward.__wrapped__ = forward
@@ -509,9 +602,9 @@ def _patch_peft_merge():
 
 
 def install_qat_weight_memo(model):
-    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one. Idempotent."""
-    if _mode() in ("0", "false", "off"):
-        return 0
+    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one, and
+    quantize those weights with autocast off (also with the cache off). Idempotent."""
+    memo_on = _mode() not in ("0", "false", "off")
     try:
         from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
     except Exception:
@@ -522,10 +615,15 @@ def install_qat_weight_memo(model):
         if not isinstance(quantizer, FakeQuantizerBase) or _is_adapter_name(name):
             continue
         _patch_quantizer_class(type(quantizer))
+        quantizer.__dict__[_BASE_WEIGHT] = True
+        if not memo_on:
+            continue
         if not isinstance(quantizer.__dict__.get("_unsloth_qat_weight_memo"), _WeightMemo):
             quantizer.__dict__["_unsloth_qat_weight_memo"] = _WeightMemo()
             new += 1
         count += 1
+    if not memo_on:
+        return 0
     if new:
         _rearm_for_new_model()
     if count:

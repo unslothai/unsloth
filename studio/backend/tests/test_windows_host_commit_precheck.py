@@ -278,6 +278,35 @@ class TestPreLaunch:
         )
 
     @pytest.mark.parametrize(
+        "types, fits, refused",
+        [
+            # 17.44 GB with the indexer at q8_0; averaging it across K and V would price 18.38 GB.
+            (("-ctk", "q8_0"), 19.5, 19),
+            # 19.31 GB with the indexer at f16; averaging would price 18.38 GB.
+            (("-ctv", "q8_0"), 22, 21),
+        ],
+    )
+    def test_mixed_cache_types_price_the_indexer_at_the_key_type(
+        self, windows, types, fits, refused
+    ):
+        backend = _backend()
+        backend._kv_lora_rank = None
+        backend._kv_key_length, backend._kv_value_length = 256, 256
+        attention = {"f16": 20 * _GB, "q8_0": int(10.625 * _GB)}
+        indexer = {"f16": 4 * _GB, "q8_0": int(2.125 * _GB)}
+        backend._estimate_kv_cache_bytes = (
+            lambda n_ctx, cache_type = None, **k: attention[cache_type] + indexer[cache_type]
+        )
+        backend._indexer_kv_bytes = lambda n_ctx, cache_type_kv = None, **k: indexer[cache_type_kv]
+        cmd = ["llama-server", "-m", "model.gguf", "--no-kv-offload", "-c", "8", *types]
+        refusal = backend._windows_host_commit_refusal
+        assert (
+            refusal(cmd, _CARD, {}, avail_mib = 96 * _MIB, commit_headroom_mib = int(fits * _MIB))
+            is None
+        )
+        assert refusal(cmd, _CARD, {}, avail_mib = 96 * _MIB, commit_headroom_mib = int(refused * _MIB))
+
+    @pytest.mark.parametrize(
         "extra, env, want",
         [((), {}, False), (("--swa-full",), {}, True), ((), {"LLAMA_ARG_SWA_FULL": "1"}, True)],
     )

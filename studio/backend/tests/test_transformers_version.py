@@ -3073,13 +3073,13 @@ class TestLatestTierForces16Bit:
         flip = body.split("Mirror /load's latest-sidecar 16-bit flip", 1)[1].split(
             "_guard_chat_load_against_training", 1
         )[0]
-        assert "not requires_trust_remote_code" in flip, (
+        assert "not custom_code_fallback" in flip, (
             "the offered-upgrade 16-bit flip must be gated on the absence of a custom-code "
             "fallback so /validate does not 409 a 4-bit load /load would allow"
         )
         # Anchored on the resolving call: the any() now runs inside _offline_guarded.
         assert body.index("_requires_trust_remote_code_for_model(_t") < body.index(
-            "not requires_trust_remote_code"
+            "not custom_code_fallback"
         )
 
     def test_install_route_guards_active_latest_workers(self):

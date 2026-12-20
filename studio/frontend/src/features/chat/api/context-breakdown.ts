@@ -8,8 +8,8 @@ import {
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
-  findLatestUserVideoBase64,
   hasUncountableChatAudio,
+  hasUncountableChatVideo,
   messagesContainImage,
 } from "./chat-adapter";
 import { type ChatCountTokensResponse, countChatInputTokens } from "./chat-api";
@@ -25,8 +25,8 @@ export async function countContext(
   if (refusal) throw new Error(refusal);
   const checkpoint = start.params.checkpoint;
   const signature = branchSignature(branch);
-  const history = await buildLocalTokenCountHistory(branch, threadId);
-  const extras = await buildLocalTokenCountExtras(threadId, history.messages);
+  const { rolling, ...history } = await buildLocalTokenCountHistory(branch, threadId);
+  const extras = await buildLocalTokenCountExtras(threadId, history.messages, rolling);
   const counted = await countChatInputTokens({
     model: checkpoint,
     ...history,
@@ -79,7 +79,7 @@ function uncountable(
   if (hasUncountableChatAudio(branch, false)) {
     return "Cannot count tokens for messages containing audio.";
   }
-  if (findLatestUserVideoBase64(branch)) {
+  if (hasUncountableChatVideo(branch)) {
     return "Cannot count tokens for messages containing video.";
   }
   if (

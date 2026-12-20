@@ -384,6 +384,60 @@ def test_self_conditioning_off_skips_the_conditioning_pass(model):
     assert len(calls) == 1
 
 
+def _loss_grads_and_encoder_calls(
+    model,
+    batch,
+    monkeypatch = None,
+    **kw,
+):
+    from unsloth.models import diffusion_gemma_objective as objective
+
+    if monkeypatch is not None:
+        monkeypatch.setattr(objective, "_encoder_has_dropout", lambda encoder: True)
+    calls = []
+    hook = model.model.encoder.register_forward_pre_hook(lambda *a: calls.append(1))
+    try:
+        model.zero_grad(set_to_none = True)
+        torch.manual_seed(0)
+        loss = DIFFUSION_GEMMA_PROFILE.compute_loss(model, batch, _args(**kw))[0]
+        loss.backward()
+    finally:
+        hook.remove()
+        if monkeypatch is not None:
+            monkeypatch.undo()
+    grads = [None if p.grad is None else p.grad.clone() for p in model.parameters()]
+    model.zero_grad(set_to_none = True)
+    return loss.detach(), grads, len(calls)
+
+
+@pytest.mark.parametrize("sc_p", [0.5, 1.0])
+def test_self_conditioning_encodes_the_prefix_once(model, monkeypatch, sc_p):
+    batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length)
+    loss, grads, calls = _loss_grads_and_encoder_calls(
+        model, batch, diffusion_self_conditioning_p = sc_p
+    )
+    ref_loss, ref_grads, ref_calls = _loss_grads_and_encoder_calls(
+        model, batch, monkeypatch, diffusion_self_conditioning_p = sc_p
+    )
+    assert (calls, ref_calls) == (1, 2)
+    assert torch.equal(loss, ref_loss)
+    for a, b in zip(grads, ref_grads):
+        assert (a is None and b is None) or torch.equal(a, b)
+    assert not model.model.decoder._forward_pre_hooks
+
+
+def test_self_conditioning_with_encoder_dropout_encodes_twice(model):
+    batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length)
+    attention = [m for m in model.model.encoder.modules() if hasattr(m, "attention_dropout")]
+    try:
+        for m in attention:
+            m.attention_dropout = 0.1
+        assert _loss_grads_and_encoder_calls(model, batch)[2] == 2
+    finally:
+        for m in attention:
+            m.attention_dropout = 0.0
+
+
 def test_full_finetuning_skips_lora():
     from unsloth import FastModel
 

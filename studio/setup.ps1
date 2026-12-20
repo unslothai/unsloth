@@ -3199,9 +3199,11 @@ function Write-StudioStdoutMirror {
 function step {
     param(
         [Parameter(Mandatory = $true)][string]$Label,
-        [Parameter(Mandatory = $true)][string]$Value,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value,
         [string]$Color = "Green"
     )
+    # A PATH tool Windows blocks (Smart App Control) prints no version: report it, never abort setup.
+    if ([string]::IsNullOrWhiteSpace($Value)) { $Value = "found, but it did not run"; $Color = "Yellow" }
     $padded = if ($Label.Length -ge 15) { $Label.Substring(0, 15) } else { $Label.PadRight(15) }
     if ($script:StudioStdoutRedirected) {
         Write-StudioStdoutMirror ("  {0}{1}" -f $padded, $Value)
@@ -4067,8 +4069,15 @@ function Test-CudaMaskHidesNvidia {
     $mask = $env:CUDA_VISIBLE_DEVICES -replace '\s', ''
     return ($mask -eq '' -or $mask -eq '-1')
 }
+# Mirrors install_manifest.ROCM_TORCH_MARKER. install.ps1 builds a fresh venv and hands the flag over instead.
+$script:RocmTorchRecorded = Test-Path -LiteralPath (Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf
+# Unset, an earlier =1 remembered in the venv answers unless a backend is named; =0 clears it.
+# Mirrors install_python_stack._rocm_torch_explicitly_requested and install.ps1's copy.
 function Test-RocmTorchExplicitlyRequested {
-    return ("$env:UNSLOTH_FORCE_ROCM_TORCH".Trim() -match '^(?i)(1|true|yes|on)$')
+    $flag = "$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()
+    if ($flag) { return ($flag -match '^(?i)(1|true|yes|on)$') }
+    $recorded = Get-Variable -Name RocmTorchRecorded -Scope Script -ValueOnly -ErrorAction Ignore
+    return (($recorded -eq $true) -and ("$env:UNSLOTH_TORCH_BACKEND".Trim() -match '^(?i)(rocm)?$'))
 }
 # install.sh _warn_if_cuda_mask_hides_amd: HIP reads the mask too.
 function Write-CudaMaskHidesAmdWarning {
@@ -4556,7 +4565,9 @@ if ($script:ProbeAmdBesideNvidia) {
     if ($AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)) {
         # An AMD host from here on, so the stale check keeps ROCm torch rather than restoring CUDA.
         $HasNvidiaSmi = $false
-        $_rocmWhy = if (Test-RocmTorchExplicitlyRequested) { "UNSLOTH_FORCE_ROCM_TORCH is set" } else { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
+        $_rocmWhy = if (-not (Test-RocmTorchExplicitlyRequested)) { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
+                    elseif ("$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()) { "UNSLOTH_FORCE_ROCM_TORCH is set" }
+                    else { 'UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run ($env:UNSLOTH_FORCE_ROCM_TORCH = "0" to switch back)' }
         substep "$_rocmWhy -- ROCm PyTorch for the AMD GPU ($script:ROCmGfxArch), not CUDA" "Cyan"
         # install.ps1 (SKIP_STUDIO_BASE=1) already warned.
         if ($nvMaskHidesAll -and $null -eq $env:HIP_VISIBLE_DEVICES -and $env:SKIP_STUDIO_BASE -ne "1") {
@@ -4564,7 +4575,7 @@ if ($script:ProbeAmdBesideNvidia) {
         }
     } else {
         if ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
-            substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
+            substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
         }
         # NVIDIA keeps torch: forget the AMD probe.
         $HasROCm = $false; $HipSdkInstalled = $false; $ROCmGpuLabel = $null; $ROCmGpuName = $null
@@ -7188,8 +7199,8 @@ function Get-SetupUvExecutableVerdict {
 }
 
 function Get-UvInstallDir {
-    # astral's destination priority, shared so install and lookup cannot drift.
-    foreach ($candidate in @($env:UV_INSTALL_DIR, $env:UV_UNMANAGED_INSTALL, $env:XDG_BIN_HOME)) {
+    foreach ($candidate in @((Get-Variable -Name SetupUvPrivateDir -Scope Script -ValueOnly -ErrorAction SilentlyContinue),
+                             $env:UV_INSTALL_DIR, $env:UV_UNMANAGED_INSTALL, $env:XDG_BIN_HOME)) {
         if ($candidate) { return $candidate }
     }
     # Join-Path returns null for a nonexistent drive under Continue.
@@ -7348,6 +7359,8 @@ function Find-InstalledUv {
     if ($userHome) { $candidates += [System.IO.Path]::Combine($userHome, ".local", "bin") }
     # winget's alias dir reaches PATH only via the registry.
     if ($env:LOCALAPPDATA) { $candidates += [System.IO.Path]::Combine($env:LOCALAPPDATA, "Microsoft", "WinGet", "Links") }
+    # Last, as setup.sh: a uv found above at or over the cap is marked only inside the loop (#24546).
+    if ($StudioHome) { $candidates += [System.IO.Path]::Combine($StudioHome, "uv") }
     $script:InstalledUvLooked = @()
     # Assigned even when no uv.exe exists (StrictMode).
     $script:InstalledUvProbeMiss = $null
@@ -7365,6 +7378,10 @@ function Find-InstalledUv {
             $script:InstalledUvTooOld = $exe
             continue
         }
+        if (Test-SetupUvAtCap -VersionLine $script:SetupUvVersionLine) {
+            Set-SetupUvTooNew -Path $exe
+            continue
+        }
         return $dir
     }
     return $null
@@ -7372,8 +7389,26 @@ function Find-InstalledUv {
 
 # The floor a found uv has to clear: install.ps1's UvMinVersion, so reuse accepts exactly what
 # the Windows installer accepts. Below 0.13.4 uv's bundled roots still trust the compromised
-# emSign CAs (GHSA-hq85-5cpj-mr62).
+# emSign CAs.
 $SetupUvMinVersion = "0.13.4"
+$SetupUvCapVersion = "0.14.0"
+$script:SetupUvTooNew = $null
+$script:SetupUvPrivateDir = $null
+
+function Test-SetupUvAtCap {
+    param([string]$VersionLine)
+    if (-not $VersionLine) { return $false }
+    if ($VersionLine -notmatch '(?m)^\s*uv\s+(\d+(?:\.\d+){0,2})') { return $false }
+    try { return ([version]$Matches[1] -ge [version]$SetupUvCapVersion) } catch { return $false }
+}
+
+function Set-SetupUvTooNew {
+    param([string]$Path)
+    $script:SetupUvTooNew = $Path
+    if (-not $StudioHome) { return }
+    $script:SetupUvPrivateDir = Join-Path $StudioHome "uv"
+    $env:UV_UNMANAGED_INSTALL = $script:SetupUvPrivateDir
+}
 
 function Test-SetupUvVersionAtLeast {
     # Unparseable is $false.
@@ -7416,6 +7451,10 @@ function Get-SetupPathUvTooOld {
         -not (Test-SetupUvVersionAtLeast -VersionLine "$line" -Minimum $SetupUvMinVersion)) {
         return $pathUv.Source
     }
+    if (Test-SetupUvAtCap -VersionLine "$line") {
+        Set-SetupUvTooNew -Path $pathUv.Source
+        return $pathUv.Source
+    }
     return $null
 }
 
@@ -7436,8 +7475,10 @@ if ((Get-Command uv -ErrorAction SilentlyContinue) -and -not $pathUvOld) {
     substep "reusing the uv installed at $installedUvDir (it was not on PATH)"
     $UseUv = $true
 } elseif (-not $StageRoot) {
-    if (-not $script:InstalledUvTooOld) { $script:InstalledUvTooOld = $pathUvOld }
-    if ($script:InstalledUvTooOld) {
+    if (-not $script:InstalledUvTooOld -and $pathUvOld -ne $script:SetupUvTooNew) { $script:InstalledUvTooOld = $pathUvOld }
+    if ($script:SetupUvTooNew -and -not $script:InstalledUvTooOld) {
+        substep "the uv at $($script:SetupUvTooNew) is $SetupUvCapVersion or newer, which rejects AMD ROCm wheels; installing the pinned release beside Studio"
+    } elseif ($script:InstalledUvTooOld) {
         substep "the uv at $($script:InstalledUvTooOld) is older than $SetupUvMinVersion; installing the pinned release"
     } elseif ($script:InstalledUvProbeMiss) {
         substep "the uv at $($script:InstalledUvProbeMiss) did not answer --version twice; installing the pinned release"
@@ -7452,7 +7493,8 @@ if ((Get-Command uv -ErrorAction SilentlyContinue) -and -not $pathUvOld) {
             Invoke-SetupCommand { Install-UvFromPinnedRelease } | Out-Null
         }
         # Fallback to winget after a failed pinned install, never the remote installer script.
-        if (-not $script:UvPinnedInstalled -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+        # Not behind a too-new uv: winget would upgrade the user's uv to the latest, still too new.
+        if (-not $script:UvPinnedInstalled -and -not $script:SetupUvPrivateDir -and (Get-Command winget -ErrorAction SilentlyContinue)) {
             Invoke-SetupCommand {
                 winget install --id astral-sh.uv --source winget --accept-source-agreements `
                     --accept-package-agreements --silent
@@ -8179,14 +8221,21 @@ if ($StageRoot) {
     }
 }
 # C:\tc is predictable and creatable by any account, so never publish it for the apostrophe case.
-if (-not $TorchCacheDir -and -not $TorchCacheUnparseable) {
+if (-not $TorchCacheDir -and -not $TorchCacheUnparseable -and -not $NoTorchMode) {
     $TorchCacheDir = "C:\tc"
 }
-if (-not $TorchCacheDir) {
+if (-not $TorchCacheDir -and -not $NoTorchMode) {
     substep "TORCHINDUCTOR_CACHE_DIR left unset: $candidate holds a character the C++ builders cannot paste into a command line, and the shared fallback is not account-private"
 }
-if ($TorchCacheDir) {
-    if (-not (Test-Path -LiteralPath $TorchCacheDir)) { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+if ($TorchCacheDir -and -not $NoTorchMode -and -not (Test-Path -LiteralPath $TorchCacheDir)) {
+    # Managed accounts may be denied the drive root: a missing cache dir must not fail setup.
+    try { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+    catch {
+        substep "TORCHINDUCTOR_CACHE_DIR left unset: could not create $TorchCacheDir ($($_.Exception.Message))"
+        $TorchCacheDir = $null
+    }
+}
+if ($TorchCacheDir -and -not $NoTorchMode) {
     $env:TORCHINDUCTOR_CACHE_DIR = $TorchCacheDir
     if (-not $StageRoot) {
         $_persistedTorchCache = [Environment]::GetEnvironmentVariable('TORCHINDUCTOR_CACHE_DIR', 'User')
@@ -9146,6 +9195,12 @@ if (Test-SetupScriptReplaced) {
 
 } else {
     step "python" "dependencies up to date"
+    # The pass remembers UNSLOTH_FORCE_ROCM_TORCH; skipped, an explicit =1 or =0 would be forgotten.
+    if (-not [string]::IsNullOrWhiteSpace($env:UNSLOTH_FORCE_ROCM_TORCH)) {
+        try {
+            & python (Join-Path $PSScriptRoot "install_python_stack.py") --record-rocm-torch-request *> $null
+        } catch {}
+    }
     Invoke-HnswBackfill
     $ErrorActionPreference = $prevEAP
 }
@@ -10620,14 +10675,18 @@ if ($LocalLlamaCppLinked) {
         }
     }
 
-    # -- Step E: Build the DiffusionGemma visual server (optional, best-effort) --
-    if ($BuildOk) {
-        $null = cmake --build $BuildDir --config Release --target llama-diffusion-gemma-visual-server -j $NumCpu 2>&1 | Out-String
-    }
-
-    # -- Step F: llama-bench (best-effort) --
+    # -- Step E: llama-bench (best-effort) --
     if ($BuildOk) {
         $null = cmake --build $BuildDir --config Release --target llama-bench -j $NumCpu 2>&1 | Out-String
+    }
+
+    # -- Step F: Build the DiffusionGemma visual server (optional, best-effort) --
+    # An example target: examples are configured in only here, after every other build.
+    if ($BuildOk) {
+        $null = cmake -S $LlamaCppDir -B $BuildDir -DLLAMA_BUILD_EXAMPLES=ON 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) {
+            $null = cmake --build $BuildDir --config Release --target llama-diffusion-gemma-visual-server -j $NumCpu 2>&1 | Out-String
+        }
     }
 
     # Swap temp build dir into final location (only if we built in a temp dir)

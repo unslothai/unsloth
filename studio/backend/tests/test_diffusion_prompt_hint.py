@@ -38,6 +38,7 @@ _TIPPED = {
     "qwen-image-edit",
     "qwen-image-2.1",
     "ideogram-4",
+    "ideogram-4.6",
     "moss-image",
     "minimax-h3-image",
 }
@@ -98,3 +99,9 @@ def test_mlx_status_carries_the_family_tip(env):
     backend._state = _tipped_state(backend._state)
     assert backend.status()["prompt_hint"] == _HINT
     assert DiffusionStatusResponse(**backend.status()).prompt_hint == _HINT
+
+
+def test_ideogram4_tip_asks_for_json_captions():
+    hint = detect_family("ideogram-4").prompt_hint
+    assert "JSON caption" in hint
+    assert "blocked by safety filter" in hint

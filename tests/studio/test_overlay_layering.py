@@ -66,8 +66,9 @@ def test_both_floating_panels_stack_on_the_shared_layer(path: Path):
     """Both containers take z-index from the shared order store rather than a class, so the panel
     touched last comes forward; this is the only way out of a monitor resized over the viewport."""
     container = _container(path, "setConstraintsElement")
+    # Directly, through the monitor's constraint style, or that style spread into a style object (#21942).
     style_applies_shared_layer = re.search(r"style=\{\{\s*zIndex\s*[,}]", container) or re.search(
-        r"style=\{floatingMonitorConstraintStyle\(\{\s*zIndex,", container
+        r"style=\{\{?\s*(?:\.\.\.)?floatingMonitorConstraintStyle\(\{\s*zIndex,", container
     )
     assert style_applies_shared_layer, (
         f"{path.name}: the panel container no longer applies the floating panel "

@@ -302,8 +302,8 @@ def test_hf_dataset_preflight_skips_local_sources(tmp_path):
     request = _request(
         hf_dataset = None,
         local_datasets = [str(dataset_path)],
-        model_format = "gguf",
     )
+    stop = HTTPException(status_code = 400, detail = {"code": "model_gate", "message": "stop"})
 
     with (
         patch.object(route, "get_training_backend", return_value = _refusing_backend()),
@@ -313,14 +313,13 @@ def test_hf_dataset_preflight_skips_local_sources(tmp_path):
             "_preflight_hf_dataset_request",
             side_effect = AssertionError("unexpected Hub call"),
         ),
+        patch.object(route, "_reject_untrainable_model_request", side_effect = stop),
         patch.object(route.asyncio, "to_thread", _inline_to_thread),
         pytest.raises(HTTPException) as exc_info,
     ):
         _start(route, request, run_dataset_preflight = True)
 
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail["code"] == "training_model_gguf_not_trainable"
-    assert "GGUF" in exc_info.value.detail["message"]
+    assert exc_info.value is stop
 
 
 def test_hf_dataset_preflight_accepts_usable_selected_cache(tmp_path):
@@ -465,12 +464,6 @@ def test_hf_dataset_preflight_rejects_before_backend_start():
 @pytest.mark.parametrize(
     ("model_format", "training_type", "code", "expected"),
     [
-        (
-            "gguf",
-            "LoRA/QLoRA",
-            "training_model_gguf_not_trainable",
-            "GGUF models are inference-only",
-        ),
         (
             "adapter",
             "Full Finetuning",
@@ -986,14 +979,14 @@ def test_start_rejects_partial_adapter_local_dir(tmp_path):
     assert "missing adapter_model weights" in exc_info.value.detail["message"]
 
 
-def test_start_rejects_gguf_only_local_dir(tmp_path):
+def test_start_rejects_an_unreadable_gguf_only_local_dir(tmp_path):
     route = _load_route_module("training_route_reject_gguf_dir")
     (tmp_path / "model-Q4_K_M.gguf").write_bytes(b"x")
     request = _request(model_name = str(tmp_path))
 
     exc_info = _shared_setup_5(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_start_rejects_nested_gguf_only_local_dir(tmp_path):
@@ -1003,8 +996,8 @@ def test_start_rejects_nested_gguf_only_local_dir(tmp_path):
     request = _request(model_name = str(tmp_path), model_format = "safetensors")
 
     exc_info = _shared_setup_2(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_untrainable_gate_rejects_incomplete_local_probe(tmp_path):
@@ -1106,8 +1099,8 @@ def test_untrainable_gate_does_not_trust_claimed_safetensors(tmp_path):
     request = _request(model_name = str(tmp_path), model_format = "safetensors")
 
     exc_info = _shared_setup_2(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_untrainable_gate_inspects_verified_snapshot_path(tmp_path):
@@ -1632,8 +1625,8 @@ def test_untrainable_gate_rejects_remote_gguf_only_repository():
             route._reject_untrainable_model_request(request)
 
     assert exc_info.value.status_code == 400
-    assert exc_info.value.detail["code"] == "training_remote_model_gguf_only"
-    assert "GGUF-only remote models are inference-only" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_not_downloaded"
+    assert "Download it from Chat first" in exc_info.value.detail["message"]
 
 
 def test_remote_format_probe_preserves_root_level_repo_id():
@@ -2288,6 +2281,33 @@ def test_resume_resource_provenance_restores_model_structure():
 
     for field, expected in source_structure.items():
         assert getattr(request, field) == expected
+
+
+@pytest.mark.parametrize(
+    "stored, client, expected",
+    [
+        ({"lora_base_precision": "nvfp4", "load_in_4bit": False}, {}, ("nvfp4", None)),
+        ({"qat_scheme": "int4", "load_in_4bit": False}, {}, ("default", "int4")),
+        ({}, {"lora_base_precision": "fp8_lora"}, ("default", None)),
+        ({}, {"qat_scheme": "int8"}, ("default", None)),
+    ],
+)
+def test_resume_restores_low_precision_from_the_source_run(stored, client, expected):
+    route = _load_route_module("training_route_resume_low_precision")
+    request = _request(**client)
+    resume_run = {
+        "model_name": "unsloth/test",
+        "config_json": {
+            "model_name": "unsloth/test",
+            "training_type": "LoRA/QLoRA",
+            "hf_dataset": "org/dataset",
+            **stored,
+        },
+    }
+
+    route._prepare_resume_resource_provenance(request, resume_run)
+
+    assert (request.lora_base_precision, request.qat_scheme) == expected
 
 
 @pytest.mark.parametrize(
@@ -4104,3 +4124,20 @@ def test_the_shared_cadence_gate_survives_an_unrepresentable_integer():
     """`evaluation_enabled` caught only TypeError and ValueError, so this took down every caller."""
     from core.training.eval_dataset import evaluation_enabled
     assert evaluation_enabled(int("1" + "0" * 310)) is False
+
+
+def test_a_cached_gguf_start_does_not_announce_a_download(tmp_path, monkeypatch):
+    from core.training import training as training_module
+
+    monkeypatch.setattr(training_module, "_resolve_model_snapshot", lambda *a, **k: None)
+    base = {"model_name": "unsloth/Qwen3.5-0.8B-GGUF", "model_known_cached": True}
+
+    warnings: list[str] = []
+    training_module._apply_model_cache_pin(
+        {**base, "gguf_file": str(tmp_path / "Qwen3.5-0.8B-Q4_K_M.gguf")}, warnings
+    )
+    assert warnings == []
+
+    warnings = []
+    training_module._apply_model_cache_pin(dict(base), warnings)
+    assert any("not found on disk" in w for w in warnings)

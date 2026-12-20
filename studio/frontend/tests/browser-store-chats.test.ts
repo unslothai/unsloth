@@ -109,6 +109,48 @@ test("a new chat's tabs follow it to its id on the first save, and moving a tab 
   assert.equal(chatTabs(useBrowserStore.getState()).length, 1);
 });
 
+test("forking a tab into a new chat moves the copy there with its history; the source chat keeps one", () => {
+  const store = useBrowserStore.getState();
+  const source = chatKeyOfThread("fork-source");
+  store.closePanel();
+  store.showChat(source);
+  store.openUrl("https://fork.example/start");
+  const tabId = useBrowserStore.getState().activeTabId ?? "";
+  store.navigate(tabId, { url: "https://fork.example/page" });
+  store.showChat("single:nonce-fork");
+  store.duplicateTab(tabId, useBrowserStore.getState().chat);
+  const copy = useBrowserStore.getState().tabs.find((tab) => tab.id === useBrowserStore.getState().activeTabId);
+  assert.equal(copy?.chat, "single:nonce-fork");
+  assert.deepEqual(
+    copy?.history.map((entry) => entry.kind === "web" && entry.url),
+    ["https://fork.example/start", "https://fork.example/page"],
+  );
+  assert.deepEqual(urls().filter((url) => url !== "newtab"), ["https://fork.example/page"]);
+  store.showChat(source);
+  assert.deepEqual(urls(), ["https://fork.example/page"]);
+});
+
+test("forking a tab into a temporary chat keeps the copy's pages out of the saved session", async () => {
+  const { serializeTabSession, parseTabSession } = await import("../src/features/browser/tab-session.ts");
+  const store = useBrowserStore.getState();
+  const source = chatKeyOfThread("fork-temp-source");
+  store.closePanel();
+  store.showChat(source);
+  store.openUrl("https://private-fork.example/start");
+  const tabId = useBrowserStore.getState().activeTabId ?? "";
+  store.showChat("single:nonce-fork-temp");
+  store.duplicateTab(tabId, useBrowserStore.getState().chat, true);
+  const state = useBrowserStore.getState();
+  const copy = state.tabs.find((tab) => tab.id === state.activeTabId);
+  assert.equal(copy?.chat, "single:nonce-fork-temp");
+  useBrowserStore.setState({
+    tabs: state.tabs.map((tab) => (tab.id === copy?.id ? { ...tab, displayUrl: "https://private-fork.example/secret" } : tab)),
+  });
+  const saved = parseTabSession(serializeTabSession(useBrowserStore.getState()));
+  assert.equal(saved.tabs.some((tab) => tab.id === copy?.id), false);
+  assert.equal(saved.tabs.some((tab) => tab.id === tabId), true);
+});
+
 test("a deleted chat's tabs and panel state go with it; the chat on screen keeps its own", () => {
   const store = useBrowserStore.getState();
   store.closePanel();

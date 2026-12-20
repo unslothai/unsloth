@@ -213,15 +213,6 @@ export function mergeContextTruncation(
     ...spreadSum("recalled_chunks", current.recalled_chunks, incoming.recalled_chunks),
   };
 
-  // boundary_messages is absolute: keep the latest fit's value, with boundary_anchor from the same fit.
-  if (
-    incoming.boundary_messages !== undefined &&
-    incoming.boundary_tool_answer === undefined
-  ) {
-    delete merged.boundary_tool_answer;
-    delete merged.boundary_tool_messages;
-  }
-
   // The irreducible diagnosis describes one failed fit, so drop it once a later fit succeeds.
   if (incoming.fits) {
     delete merged.irreducible_tokens;

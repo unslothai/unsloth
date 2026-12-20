@@ -860,6 +860,12 @@ def test_eval_packing_is_a_field_on_every_supported_trl():
 @pytest.mark.parametrize("with_labels", [False, True])
 def test_prepare_trims_formatted_streams(fmt, with_labels):
     # A formatted stream hands the mapper arrays, not lists.
+    try:
+        next(iter(Dataset.from_dict({"x": [[1]]}).to_iterable_dataset().with_format(fmt)))
+    except ImportError as exc:
+        # datasets <=4.8.0 imports torchvision.io.VideoReader unguarded; OSS torchvision 0.26+ lacks it.
+        import datasets
+        pytest.skip(f"datasets {datasets.__version__} cannot format a {fmt} stream here: {exc}")
     rows = {"input_ids": [[0, 2, 3], [4, 5, 6]], "attention_mask": [[0, 1, 1], [1, 1, 1]]}
     if with_labels:
         rows["labels"] = [[-100, 2, 3], [4, 5, 6]]
@@ -914,3 +920,66 @@ def test_streaming_preparation_keeps_valid_input_ids_and_ignored_labels(vocab_si
     ).to_iterable_dataset()
     out = list(prepare_pretokenized_dataset(ds, max_seq_length = 2, vocab_size = vocab_size))
     assert out == [{"input_ids": [0, 99], "labels": [-100, 99]}]
+
+
+def _batched_rows():
+    # A six-token batch splits these after rows 1 and 3.
+    return {
+        "input_ids": [[1, 2, 3] for _ in range(6)],
+        "attention_mask": [[1, 1, 1] for _ in range(6)],
+        "labels": [[-100, 2, 3] for _ in range(6)],
+    }
+
+
+def _break(rows, column, row, value):
+    rows[column][row] = value
+    return rows
+
+
+@pytest.mark.parametrize(
+    "column, value, match",
+    [
+        ("input_ids", [1, None, 3], r"row 4 .*null.*'input_ids'"),
+        ("labels", [-100, None, 3], r"row 4 .*null.*'labels'"),
+        ("attention_mask", [1, 2, 1], r"row 4 has 'attention_mask' values other than 0 and 1"),
+        ("attention_mask", [1, 1], r"'attention_mask' must have the same length"),
+        ("labels", [-100, 2, 999], r"label 999 is invalid"),
+        ("input_ids", [1, 2, 999], r"token id 999 is outside"),
+    ],
+)
+def test_prepare_checks_rows_past_the_first_check_batch(column, value, match, monkeypatch):
+    import utils.datasets.pretokenized as pretokenized
+
+    monkeypatch.setattr(pretokenized, "_CHECK_BATCH_TOKENS", 6)
+    rows = _break(_batched_rows(), column, 4, value)
+    with pytest.raises(ValueError, match = match):
+        prepare_pretokenized_dataset(Dataset.from_dict(rows), max_seq_length = 8, vocab_size = 100)
+
+
+@pytest.mark.parametrize("padded_row", [None, 0, 5])
+@pytest.mark.parametrize("batch_tokens", [1, 4, 6, 1 << 22])
+def test_check_batches_give_the_whole_table_result(padded_row, batch_tokens, monkeypatch):
+    import utils.datasets.pretokenized as pretokenized
+
+    rows = _batched_rows()
+    rows["input_ids"][2] = list(range(1, 11))
+    rows["attention_mask"][2] = [1] * 10
+    rows["labels"][2] = [-100] + list(range(2, 11))
+    if padded_row is not None:
+        rows["attention_mask"][padded_row] = [1, 1, 0]
+    table = Dataset.from_dict(rows).data
+    monkeypatch.setattr(pretokenized, "_CHECK_BATCH_TOKENS", batch_tokens)
+    assert pretokenized._check_arrow_table(table, 8, 100) == (True, padded_row is not None)
+    assert pretokenized._check_arrow_table(table, 16, 100) == (False, padded_row is not None)
+
+
+def test_check_batches_cover_every_row_once():
+    from utils.datasets.pretokenized import _row_batches
+    import pyarrow as pa
+
+    lengths = pa.chunked_array(
+        [pa.array([3, 3, 10, 0, 0, 3], pa.int32()), pa.array([None, 2], pa.int32())]
+    )
+    for tokens in (1, 3, 6, 100):
+        batches = list(_row_batches(lengths, tokens))
+        assert [r for start, stop in batches for r in range(start, stop)] == list(range(8))

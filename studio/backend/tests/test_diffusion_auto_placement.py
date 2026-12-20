@@ -159,7 +159,13 @@ class _Engine:
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    for var in (mg.MULTIGPU_ENV, mg.CFG_PARALLEL_ENV, lsp.LAYER_SPLIT_ENV, "CUDA_VISIBLE_DEVICES"):
+    for var in (
+        mg.MULTIGPU_ENV,
+        mg.CFG_PARALLEL_ENV,
+        lsp.LAYER_SPLIT_ENV,
+        mg.PARK_ENCODERS_ENV,
+        "CUDA_VISIBLE_DEVICES",
+    ):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(mg, "models_kept_loaded", lambda: False)
     # The fake cards below are sized against the Linux per-card reserve (1200 MiB). Windows keeps 300 MiB more,
@@ -186,6 +192,13 @@ def _sizes(
     out["text_encoder"] = (te, "text_encoder")
     out["vae"] = (vae, "other")
     return out
+
+
+def _unparked(plan: dm.MemoryPlan, one_card: dm.MemoryPlan) -> dm.MemoryPlan:
+    """``plan`` without the encoder park (#21551): the one-card plan it was refined from, if nothing else moved."""
+    return dataclasses.replace(
+        plan, parked_ordinal = None, parked_components = None, reasons = one_card.reasons
+    )
 
 
 @dataclasses.dataclass
@@ -336,11 +349,22 @@ def test_c_denoiser_too_big_for_one_card_is_layer_split(monkeypatch, _env):
     assert rejected[0] == "one_card" and "companion_split" in rejected
 
 
-# D: nothing fits -> one-card offload, with the layer split's reason.
-def test_d_nothing_fits_offloads_on_one_card(monkeypatch, _env):
+# D: nothing fits -> one-card offload, with the layer split's reason. The idle second card keeps the text encoder
+# resident (#21551); with the park off the plan is the one-card plan itself.
+@pytest.mark.parametrize("park", [True, False])
+def test_d_nothing_fits_offloads_on_one_card(monkeypatch, _env, park):
+    if not park:
+        monkeypatch.setenv(mg.PARK_ENCODERS_ENV, "0")
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 32000, te = 7600))
-    assert d.plan is d.one_card and d.plan.offload_policy != dm.OFFLOAD_NONE
+    assert d.plan.offload_policy != dm.OFFLOAD_NONE
+    assert d.plan.secondary_ordinal is None and d.plan.layer_split is None
+    if park:
+        assert d.plan.parked_ordinal == 1 and "text_encoder" in d.plan.parked_components
+        assert "transformer" not in d.plan.parked_components
+        assert _unparked(d.plan, d.one_card) == d.one_card
+    else:
+        assert d.plan is d.one_card
     assert not _env.placed
     p = _placement(d)
     assert p["chosen"] == "offload"
@@ -464,8 +488,10 @@ def test_unet_family_keeps_todays_refinement(monkeypatch):
         "vae": (160, "other"),
     }
     d = decide(monkeypatch, host, sdxl, headroom = 1200, preload_split = False)
-    assert d.plan is d.one_card
+    # The U-Net stays on the primary, unsplit; only encoders / VAE may park on the idle card (#21551).
+    assert _unparked(d.plan, d.one_card) == d.one_card
     assert d.plan.secondary_ordinal is None and d.plan.layer_split is None
+    assert "unet" not in (d.plan.parked_components or ())
 
 
 def test_video_umt5_text_encoder_moves_to_a_second_t4(monkeypatch):
@@ -1312,3 +1338,70 @@ def test_planned_encoder_split_records_its_encode_headroom(monkeypatch):
     d = _planned_split(monkeypatch, dit = 6000, te = 12000, vae = 6000, need = 6400)
     assert d.one_card.estimates["multigpu_secondary_headroom_mib"] == mg.TEXT_ENCODER_HEADROOM_MIB
     assert mg.encoder_working_mib(d.pipe) == mg.TEXT_ENCODER_HEADROOM_MIB
+
+
+def _masked_host(
+    monkeypatch,
+    mask: str,
+    visible: list,
+    physical: int = 2,
+    from_smi: bool = True,
+):
+    from utils.hardware import hardware as hw
+
+    host = Host([Card(i, T4, 300) for i in range(physical)], mask = visible)
+    host.install(monkeypatch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    monkeypatch.setattr(hw, "get_physical_gpu_count", lambda: physical)
+    monkeypatch.setattr(hw, "_physical_gpu_count_from_smi", from_smi)
+    return host
+
+
+def test_masked_multi_gpu_host_says_why_automatic_uses_one_card(monkeypatch, caplog):
+    # Before: a mask hiding the second card left status multi_gpu null and logged nothing.
+    _masked_host(monkeypatch, "0", [0])
+    selection, note = mg.one_card_note(None, mg.AUTOMATIC_ORDINALS)
+    assert selection is None and note is not None and note.automatic
+    assert note.primary == 0
+    assert "1 of the 2 CUDA cards" in note.reason and "CUDA_VISIBLE_DEVICES=0" in note.reason
+    pipe = _Pipe()
+    assert mg.record_one_card_note(pipe, note)
+    decision = mg.placement_status(pipe)["decision"]
+    assert decision["chosen"] == "one_card" and decision["automatic"] is True
+    assert "1 of the 2 CUDA cards" in decision["summary"]
+
+
+@pytest.mark.parametrize(
+    "mask, visible, physical, from_smi",
+    [
+        (None, [0], 1, True),
+        ("0", [0], 1, True),
+        ("0", [0], 2, False),
+        ("", [], 2, True),
+    ],
+)
+def test_single_gpu_and_unconfirmed_hosts_stay_silent(
+    monkeypatch, mask, visible, physical, from_smi
+):
+    _masked_host(monkeypatch, "0" if mask is None else mask, visible, physical, from_smi)
+    if mask is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    assert mg.automatic_selection_and_reason(0) == (None, None)
+    assert mg.one_card_note(0, mg.AUTOMATIC_ORDINALS) == (None, None)
+
+
+def test_masked_host_note_respects_the_kill_switch(monkeypatch):
+    _masked_host(monkeypatch, "1", [1])
+    monkeypatch.setenv(mg.MULTIGPU_ENV, "0")
+    assert mg.one_card_note(0, mg.AUTOMATIC_ORDINALS) == (None, None)
+
+
+def test_two_visible_cards_keep_the_automatic_selection(monkeypatch):
+    _masked_host(monkeypatch, "0,1", [0, 1])
+    selection, note = mg.automatic_selection_and_reason(0)
+    assert (
+        note is None
+        and selection is not None
+        and selection.automatic
+        and selection.secondaries == (1,)
+    )

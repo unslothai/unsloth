@@ -12,6 +12,7 @@ export {
 } from "../../../lib/memory/verdict.ts";
 export { MEMORY_FIT_TIGHT_RATIO } from "../../../lib/memory/thresholds.ts";
 
+import "../../../i18n/en/surfaces.ts";
 import {
   classifyMemoryFit,
   worseMemoryFit,
@@ -24,6 +25,13 @@ import type {
 } from "../../../hooks/gpu-selection.ts";
 import { gpuMemoryTotalsGb, sharesHostMemory } from "../../../hooks/gpu-vram.ts";
 import type { MlxOffload } from "./per-model-config.ts";
+import type { TranslationKey } from "../../../i18n/messages.ts";
+import type { InterpolationValues } from "../../../i18n/types.ts";
+
+export type MemoryTranslate = (
+  key: TranslationKey,
+  values?: InterpolationValues,
+) => string;
 
 /** @deprecated Prefer `formatBytesGiB` from `@/lib/memory/format`. Bytes in, GiB out. */
 export const formatMemoryGb = formatBytesGiB;
@@ -237,6 +245,7 @@ function autoContextFigures(
 export function resolveMemoryFit(
   estimate: MemoryFitEstimate,
   capacity: MemoryFitCapacity,
+  tr: MemoryTranslate,
 ): MemoryFitResult {
   const { singleMemoryPool } = capacity;
   // An unplaced override may still put weights on a card, so a zero GPU figure proves nothing then.
@@ -268,6 +277,15 @@ export function resolveMemoryFit(
     capacity.freeGpuReserveDeficitGb,
   );
   const gpuPressured = freeGpuFit === "exceeds" || freeGpuFit === "tight";
+  // Unloaded and nothing else on the card: free is within 15% of the physical total.
+  const gpuMostlyFree =
+    !singleMemoryPool &&
+    capacity.freeGpuCapacityKnown === true &&
+    capacity.gpuCapacityGb > 0 &&
+    capacity.freeGpuCapacityGb >= 0.85 * capacity.gpuCapacityGb;
+  const floorFitsFree =
+    estimate.floorCanOffload === true ||
+    (estimate.gpuFloorBytes ?? Infinity) <= capacity.freeGpuCapacityGb * 1024 ** 3;
   // Guarded: a non-finite figure gives NaN, which Math.max propagates.
   const hostShareBytes =
     Number.isFinite(totalBytes) && Number.isFinite(gpuBytes)
@@ -320,9 +338,11 @@ export function resolveMemoryFit(
       gpuFit,
       rawGpuFit,
       gpuPressured,
+      gpuMostlyFree,
+      floorFitsFree,
       hostPressured,
       contextShrinks,
-    }),
+    }, tr),
   };
 }
 
@@ -335,6 +355,9 @@ interface AdvisoryVerdicts {
   gpuFit: MemoryFitVerdict;
   rawGpuFit: MemoryFitVerdict;
   gpuPressured: boolean;
+  /** The card is nearly empty, so a tight fit means the model itself needs most of it, not that others use it. */
+  gpuMostlyFree?: boolean;
+  floorFitsFree?: boolean;
   hostPressured: boolean;
   contextShrinks: boolean;
 }
@@ -363,15 +386,19 @@ function classifyAvailableMemory(
   return classifyMemoryFit(bytes, afterUnloadGb);
 }
 
-function contextShrinksAdvisory(estimate: MemoryFitEstimate): MemoryAdvisory {
+function contextShrinksAdvisory(
+  estimate: MemoryFitEstimate,
+  tr: MemoryTranslate,
+): MemoryAdvisory {
   const nCtx = estimate.nCtx;
-  const priced =
-    nCtx != null && Number.isFinite(nCtx) && nCtx > 0
-      ? `the full ${nCtx.toLocaleString()}-token context`
-      : "the model's full context";
   return {
     tone: "muted",
-    text: `Estimated at ${priced}. Auto context will shrink it to fit.`,
+    text:
+      nCtx != null && Number.isFinite(nCtx) && nCtx > 0
+        ? tr("modelConfigPage.memoryEstimate.advisory.contextShrinksTo", {
+            count: nCtx.toLocaleString(),
+          })
+        : tr("modelConfigPage.memoryEstimate.advisory.contextShrinks"),
   };
 }
 
@@ -379,42 +406,43 @@ function contextShrinksAdvisory(estimate: MemoryFitEstimate): MemoryAdvisory {
 export function resolveMemoryAdvisory(
   estimate: MemoryFitEstimate,
   verdicts: AdvisoryVerdicts,
+  tr: MemoryTranslate,
 ): MemoryAdvisory | null {
   if (!estimate.kvEstimable) {
     return {
       tone: "warn",
-      text: "KV cache size is unknown: missing attention dimensions. Actual usage will be higher.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.kvUnknown"),
     };
   }
   if (estimate.drafterKvUnsized) {
     return {
       tone: "warn",
-      text: "A remote draft model or vision component is partly unmeasured. Actual usage will be higher.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.drafterUnsized"),
     };
   }
   if (estimate.adaptersUnsized) {
     return {
       tone: "warn",
-      text: "An adapter or control vector is unmeasured. Actual usage will be higher.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.adaptersUnsized"),
     };
   }
   if (estimate.moeOffloadUnmodelled && !verdicts.cpuOnly) {
     return {
       tone: "muted",
-      text: "A tensor override is not reflected here, so GPU usage may be higher or lower.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.tensorOverride"),
     };
   }
   if (verdicts.cpuOnly) {
     if (verdicts.totalFit === "exceeds") {
       return {
         tone: "warn",
-        text: "Exceeds system RAM. Try a shorter context or smaller model.",
+        text: tr("modelConfigPage.memoryEstimate.advisory.ramExceeds"),
       };
     }
     if (verdicts.hostPressured) {
       return {
         tone: "muted",
-        text: "Fits system RAM, but little is free right now. Free memory, or try a shorter context or smaller model.",
+        text: tr("modelConfigPage.memoryEstimate.advisory.ramPressure"),
       };
     }
     return null;
@@ -423,7 +451,7 @@ export function resolveMemoryAdvisory(
     if (verdicts.totalFit === "exceeds") {
       return {
         tone: "warn",
-        text: "Exceeds shared memory. Try a shorter context or smaller model; CPU offloading adds no memory.",
+        text: tr("modelConfigPage.memoryEstimate.advisory.sharedExceeds"),
       };
     }
     // One pool: GPU free and host available are two views of the same bytes.
@@ -431,13 +459,13 @@ export function resolveMemoryAdvisory(
       return {
         tone: "muted",
         text: hasContextFloor(estimate)
-          ? "Fits this machine, but little memory is free right now, so Auto may pick a shorter context. Free memory first."
-          : "Fits this machine, but little memory is free right now. Free memory or try Auto context.",
+          ? tr("modelConfigPage.memoryEstimate.advisory.sharedPressureAuto")
+          : tr("modelConfigPage.memoryEstimate.advisory.sharedPressure"),
       };
     }
     // Free-memory pressure first: the loader fits against available memory.
     if (verdicts.contextShrinks) {
-      return contextShrinksAdvisory(estimate);
+      return contextShrinksAdvisory(estimate, tr);
     }
     return null;
   }
@@ -448,7 +476,7 @@ export function resolveMemoryAdvisory(
   ) {
     return {
       tone: "warn",
-      text: "Exceeds combined GPU and system memory. Try a shorter context or smaller model.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.combinedExceeds"),
     };
   }
   if (
@@ -457,13 +485,13 @@ export function resolveMemoryAdvisory(
   ) {
     return {
       tone: "warn",
-      text: "GPU and system memory are both under pressure. Try a shorter context or smaller model.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.bothPressured"),
     };
   }
   if (verdicts.hostShareFit === "exceeds") {
     return {
       tone: "warn",
-      text: "CPU placement exceeds system RAM. Try fewer CPU layers or a smaller model.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.hostShareExceeds"),
     };
   }
   if (verdicts.gpuFit === "exceeds") {
@@ -471,33 +499,42 @@ export function resolveMemoryAdvisory(
       return {
         tone: "warn",
         text: estimate.floorCanOffload
-          ? "Exceeds GPU memory even at the shortest context the loader tries, so some layers will run on the CPU and generation will be slower."
-          : "Exceeds GPU memory even at the shortest context the loader tries, and these settings keep layers from moving to the CPU, so loading may fail.",
+          ? tr("modelConfigPage.memoryEstimate.advisory.gpuFloorOffload")
+          : tr("modelConfigPage.memoryEstimate.advisory.gpuFloorNoOffload"),
       };
     }
     return {
       tone: "warn",
-      text: "Exceeds GPU memory. Try Auto context or fewer GPU layers; loading may still fail.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.gpuExceeds"),
     };
   }
   if (verdicts.hostPressured) {
     return {
       tone: "muted",
-      text: "Fits system RAM, but little is free right now. Free memory, or try a shorter context or smaller model.",
+      text: tr("modelConfigPage.memoryEstimate.advisory.ramPressure"),
     };
   }
   if ((verdicts.rawGpuFit === "fits" || verdicts.rawGpuFit === "tight") && verdicts.gpuPressured) {
+    if (verdicts.gpuMostlyFree && !(hasContextFloor(estimate) && !verdicts.floorFitsFree)) {
+      // Nothing else is using the card; the model just needs nearly all of it.
+      return {
+        tone: "muted",
+        text: hasContextFloor(estimate)
+          ? tr("modelConfigPage.memoryEstimate.advisory.autoResize")
+          : tr("modelConfigPage.memoryEstimate.advisory.nearlyAllGpu"),
+      };
+    }
     return {
       tone: "muted",
       text: hasContextFloor(estimate)
-        ? `${estimate.perGpu?.length ? "Little" : "Fits this GPU, but little"} VRAM is free right now, so Auto may pick a shorter context${estimate.floorCanOffload ? " or run some layers on the CPU" : ""}. Free memory first.`
+        ? tr("modelConfigPage.memoryEstimate.advisory.littleVramFreeFirst")
         : estimate.perGpu?.length
-          ? "Little VRAM is free across the selected GPUs. Free memory or try a shorter context."
-          : "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+          ? tr("modelConfigPage.memoryEstimate.advisory.littleVramSelected")
+          : tr("modelConfigPage.memoryEstimate.advisory.littleVram"),
     };
   }
   if (verdicts.contextShrinks) {
-    return contextShrinksAdvisory(estimate);
+    return contextShrinksAdvisory(estimate, tr);
   }
   return null;
 }
@@ -567,15 +604,17 @@ export function resolveKvNote(estimate: {
   nCtx: number;
   nParallel: number;
   kvOnGpu: boolean;
-}): string {
+}, tr: MemoryTranslate): string {
   return [
     estimate.cacheTypeKv ?? "f16",
     // Off the wire: toLocaleString() on null throws and would take the panel down.
-    `${Number.isFinite(estimate.nCtx) ? Math.max(0, estimate.nCtx).toLocaleString() : "0"} tokens`,
+    tr("modelConfigPage.memoryEstimate.notes.tokens", {
+      count: Number.isFinite(estimate.nCtx) ? Math.max(0, estimate.nCtx).toLocaleString() : "0",
+    }),
     Number.isFinite(estimate.nParallel) && estimate.nParallel > 1
-      ? `${estimate.nParallel} slots`
+      ? tr("modelConfigPage.memoryEstimate.notes.slots", { count: estimate.nParallel })
       : null,
-    estimate.kvOnGpu ? null : "host RAM",
+    estimate.kvOnGpu ? null : tr("modelConfigPage.memoryEstimate.notes.hostRam"),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -585,12 +624,15 @@ export function resolveKvNote(estimate: {
 export function resolveDraftCacheNote(
   drafterRuntimeGpuBytes: number,
   drafterRuntimeBytes: number,
+  tr: MemoryTranslate,
 ): string | undefined {
   if (!(drafterRuntimeGpuBytes > 0)) {
-    return "host RAM";
+    return tr("modelConfigPage.memoryEstimate.notes.hostRam");
   }
   if (drafterRuntimeGpuBytes < drafterRuntimeBytes) {
-    return `${formatMemoryGb(drafterRuntimeGpuBytes)} on GPU`;
+    return tr("modelConfigPage.memoryEstimate.notes.onGpu", {
+      amount: formatMemoryGb(drafterRuntimeGpuBytes),
+    });
   }
   return undefined;
 }

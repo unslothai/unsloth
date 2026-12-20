@@ -232,6 +232,8 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
     """One reader per file, the first carrying the metadata; ``complete`` vouches that they are
     every file llama-server reads, whatever split.count says."""
     reader = readers[0]
+    # By name, later files winning: a --ple table overrides the one inside a single-file quant.
+    tensors = list({str(t.name): t for r in readers for t in r.tensors}.values())
     # Split GGUF: GGUFReader maps one shard, so a partial read undercounts and can OOM under --fit off; abstain unless every shard is given
     if not complete and (int(_field(reader, "split.count") or 0) or 1) != len(readers):
         return ModelLayout()
@@ -331,7 +333,7 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
     recurrent_blocks = set()
     has_unplaced_tensors = False
 
-    for tensor in (t for r in readers for t in r.tensors):
+    for tensor in tensors:
         name = str(tensor.name)
         nbytes = int(tensor.n_bytes)
         match = _BLOCK_RE.match(name)
@@ -423,7 +425,7 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
         lm_head_bytes = lm_head,
         token_embd_bytes = token_embd,
         per_layer_embd_bytes = per_layer_embd,
-        tensor_bytes = sum(int(t.n_bytes) for r in readers for t in r.tensors),
+        tensor_bytes = sum(int(t.n_bytes) for t in tensors),
         other_resident_bytes = other_resident,
         kv_bytes_per_token_f16 = kv_per_token,
         recurrent_bytes = recurrent,

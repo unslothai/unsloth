@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import inspect
 import math
+import os
+import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -544,6 +547,129 @@ def _kick_deferred_bg_compile(backend: Any) -> None:
             logger.debug("diffusion.hires: deferred compile kick failed: %s", exc)
 
 
+_BASE_CACHE_ATTR = "_hires_base_cache"
+
+
+def _account_files_signature(kwargs: dict, state: Any) -> tuple:
+    from utils.paths.storage_roots import workspace_root
+
+    kind = getattr(getattr(state, "family", None), "textual_inversion", None)
+    named = ()
+    if kind is not None:
+        from core.inference import diffusion_embeddings as emb
+        texts = [
+            t
+            for key in ("prompt", "prompts", "negative_prompt")
+            for t in emb._texts(kwargs.get(key))
+        ]
+        if any(texts):
+            named = tuple(
+                (e.id, e.path, emb._fingerprint(e.path))
+                for e in emb.find_triggers(texts, emb.list_embeddings())
+            )
+    return (str(workspace_root()), named)
+
+
+def _base_cache_key(kwargs: dict, state: Any, params: HiresParams) -> Optional[str]:
+    if os.environ.get("UNSLOTH_HIRES_BASE_CACHE", "1").strip() == "0" or state is None:
+        return None
+    if params.upscaler == upscalers.LATENT:
+        return None
+    if kwargs.get("seed") is None and not kwargs.get("seeds"):
+        return None
+    controls = kwargs.get("sd_controls")
+    if (
+        controls is not None
+        and getattr(controls, "variation_strength", None)
+        and getattr(controls, "variation_seed", None) is None
+    ):
+        return None
+    try:
+        text = repr(sorted(kwargs.items()))
+    except Exception:  # noqa: BLE001
+        return None
+    if " at 0x" in text:
+        # A default repr embeds an address that a new object can reuse; never key on it.
+        return None
+    lora_sig = None
+    mod = sys.modules.get(f"{__package__}.diffusion")
+    pipe = getattr(state, "pipe", None)
+    if mod is not None and pipe is not None:
+        try:
+            lora_sig = mod.load_lora_signature(mod._load_lora_specs(pipe))
+        except Exception:  # noqa: BLE001
+            return None
+    try:
+        files_sig = _account_files_signature(kwargs, state)
+    except Exception:  # noqa: BLE001
+        return None
+    ident = (
+        getattr(state, "repo_id", None),
+        getattr(state, "base_repo", None),
+        getattr(getattr(state, "family", None), "name", None),
+        getattr(state, "gguf_filename", None),
+        getattr(state, "offload_policy", None),
+        lora_sig,
+        files_sig,
+    )
+    return hashlib.sha256((repr(ident) + "\0" + text).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _base_cache_copy(base: dict) -> dict:
+    out = dict(base)
+    out["images"] = list(base["images"])
+    if base.get("seeds") is not None:
+        out["seeds"] = list(base["seeds"])
+    return out
+
+
+def _base_cache_get(state: Any, key: Optional[str]) -> Optional[dict]:
+    entry = getattr(state, _BASE_CACHE_ATTR, None) if key is not None else None
+    if entry is None or entry[0] != key:
+        return None
+    base = _base_cache_copy(entry[1])
+    base["warmup_render"] = False
+    return base
+
+
+def _admit_base_cache_hit(backend: Any, state: Any, kwargs: dict) -> None:
+    """``generate()``'s admission checks for a cache hit, which (upscale-only) may never call it: else a hit can serve
+    another quant of the repo than the queue pinned."""
+    from core.inference.diffusion_families import (
+        DIFFUSION_NOT_LOADED_MSG,
+        DiffusionModelReplacedError,
+        load_identity,
+        require_pinned_checkpoint,
+    )
+
+    lock = getattr(backend, "_lock", None)
+    with lock if lock is not None else contextlib.nullcontext():
+        current = getattr(backend, "_state", None)
+        if current is None:
+            raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
+        loaded_id = load_identity(
+            getattr(current, "repo_id", None),
+            getattr(current, "base_repo", None),
+            getattr(getattr(current, "family", None), "name", None),
+        )
+        if current is not state:
+            raise DiffusionModelReplacedError(loaded_id, loaded_id)
+        expected = kwargs.get("expected_load")
+        if expected is not None and expected != loaded_id:
+            raise DiffusionModelReplacedError(expected, loaded_id)
+        require_pinned_checkpoint(loaded_id, getattr(current, "gguf_filename", None))
+
+
+def _base_cache_put(state: Any, key: Optional[str], base: dict) -> None:
+    if state is None:
+        return
+    entry = (key, _base_cache_copy(base)) if key is not None else None
+    try:
+        object.__setattr__(state, _BASE_CACHE_ATTR, entry)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _check_request(kwargs: dict) -> None:
     for name, label in (
         ("init_image", "a source image"),
@@ -658,7 +784,15 @@ def run_hires(
             # The latent upscaler needs no pixels: the base pass skips its VAE decode and the refine its encode.
             latent_output = refine and params.upscaler == upscalers.LATENT,
         )
-        base = generate(backend, **kwargs, _hires_pass = ctx)
+        base_state = getattr(backend, "_state", None)
+        base_key = _base_cache_key(kwargs, base_state, params)
+        base = _base_cache_get(base_state, base_key)
+        base_reused = base is not None
+        if base_reused:
+            _admit_base_cache_hit(backend, base_state, kwargs)
+        if base is None:
+            base = generate(backend, **kwargs, _hires_pass = ctx)
+            _base_cache_put(base_state, base_key, base)
         if defer_kick:
             # The base pass left a compile pending: start it once the passes after it end, also when one fails or is
             # stopped (the last refine kicks it on success; a repeat kick is a no-op).
@@ -674,6 +808,7 @@ def run_hires(
         refine_s = 0.0
         upscale_info: dict = {}
         refine_negative: Optional[str] = None
+        warmup = bool(base.get("warmup_render"))
         state = getattr(backend, "_state", None)
         keep_resident = state is not None and getattr(state, "offload_policy", "none") in (
             None,
@@ -692,7 +827,8 @@ def run_hires(
                 source = Image.new("RGB", target)
                 latent_from = image  # this image's (1, C, h, w) base latents
             elif params.upscaler == upscalers.LANCZOS:
-                source = image.convert("RGB").resize(target, Image.LANCZOS)
+                rgb = image if image.mode == "RGB" else image.convert("RGB")
+                source = rgb.resize(target, Image.LANCZOS)
             else:
                 outcome = upscalers.upscale_with_model(
                     image,
@@ -755,6 +891,8 @@ def run_hires(
                     f"Hires fix refine pass at {target[0]}x{target[1]}: {exc}"
                 ) from exc
             refined.extend(out["images"])
+            # a refine pass can engage the deferred compile inline
+            warmup = warmup or bool(out.get("warmup_render"))
             placements.append(out.get("denoiser_offload"))
             refine_s += time.perf_counter() - t_ref
             if out.get("negative_prompt") and not refine_negative:
@@ -762,6 +900,7 @@ def run_hires(
     result = dict(base)
     result["images"] = refined
     result["denoiser_offload"] = agreed_placement(placements)
+    result["warmup_render"] = warmup
     if refine_negative and not result.get("negative_prompt"):
         # Hires CFG engaged a negative the base pass's guidance left off; the recipe must still carry it.
         result["negative_prompt"] = refine_negative
@@ -777,6 +916,7 @@ def run_hires(
         "width": target[0],
         "height": target[1],
         "refine_steps": refine_steps if refine else 0,
+        "base_reused": base_reused,
         "timing": {
             "base_s": round(t_base, 3),
             "upscale_s": round(upscale_s, 3),

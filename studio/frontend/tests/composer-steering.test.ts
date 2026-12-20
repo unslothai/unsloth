@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 import { readSrc } from "./helpers/kit.ts";
 import {
@@ -49,6 +50,7 @@ const names = [
   "findPromptQueueRunByThreadIds",
   "isPromptQueueTargetRunning",
   "isActivePromptQueueItem",
+  "parkUntilTargetIdle",
   "dispatchQueuedPrompt",
   "isPromptQueueRunReadyToDispatch",
   "handlePromptQueueRunState",
@@ -147,8 +149,10 @@ function world() {
     PROMPT_QUEUE_INDEXING_RETRY_MS: 1,
     deletePromptQueueRun: (run: Run) => runs.delete(run.id),
     toast: { info: noop },
+    translate: enText,
     discardQueuedChatRunSettingsForThread: noop,
     targetHasIndexingDocuments: () => indexing(),
+    groupRoundPending: () => false,
     appendQueuedPrompt: (_run: Run, item: Item) => {
       appended.push(item.prompt);
       item.dispatched = true;
@@ -489,6 +493,8 @@ async function targetForSelection(
       settings = snapshotQueuedChatRunSettings(...args);
       return settings;
     },
+    chatOwnedSamplingKeys: () => [],
+    persistChatModelSelection: { intent: () => 1, supersededBy: () => null },
     parseExternalModelId,
     pythonToolRunsInStudio: () => false,
     prepareQueuedPromptFiles: async (prompt: unknown) => prompt,

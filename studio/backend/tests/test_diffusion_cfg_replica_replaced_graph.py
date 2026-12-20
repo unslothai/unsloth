@@ -111,3 +111,31 @@ def test_a_live_unknown_root_override_is_still_refused():
     dit.forward = router
     with pytest.raises(RuntimeError, match = "cannot be reproduced on a replica"):
         mg.build_replica(dit, torch.device("cpu"))
+
+
+def test_retired_graph_leaves_no_link_in_an_accelerate_offload_hook():
+    acc = pytest.importorskip("accelerate.hooks", reason = "accelerate is not importable here")
+
+    class Denoiser(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.offset = torch.nn.Parameter(torch.ones(()))
+
+        def forward(
+            self,
+            x,
+            return_dict = False,
+        ):
+            return x + self.offset
+
+    module = Denoiser()
+    retired = cg.GraphedForward(module).enable()
+    acc.add_hook_to_module(module, acc.CpuOffload(execution_device = "cpu"))
+    cg.uninstall_all((retired,))
+    assert module._old_forward is not retired
+    with torch.no_grad():
+        torch.testing.assert_close(module(torch.ones(2)), torch.full((2,), 2.0))
+    assert retired.stats["eager_calls"] == 0
+    acc.remove_hook_from_module(module)
+    assert module.forward is not retired
+    assert not isinstance(module.forward, cg.GraphedForward)

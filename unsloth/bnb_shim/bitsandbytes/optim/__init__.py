@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes.optim names for Unsloth's bitsandbytes stand-in. Adam / AdamW in every variant
-(8-bit, 32-bit, paged) are bitsandbytes-compatible Optimizer2State optimizers with real blockwise
-8-bit state on Unsloth's Triton kernels (see optimizer.py); SGD / RMSprop / Adagrad run the torch
-optimizer with full precision state after a one time notice; Lion, AdEMAMix, LAMB and LARS have
-no counterpart here and refuse with a clear error."""
-
 import torch
 
 from .adam import Adam, Adam8bit, Adam32bit, PagedAdam, PagedAdam8bit, PagedAdam32bit
 from .adamw import AdamW, AdamW8bit, AdamW32bit, PagedAdamW, PagedAdamW8bit, PagedAdamW32bit
+from .ademamix import (
+    AdEMAMix,
+    AdEMAMix8bit,
+    AdEMAMix32bit,
+    PagedAdEMAMix,
+    PagedAdEMAMix8bit,
+    PagedAdEMAMix32bit,
+)
+from .lion import Lion, Lion8bit, Lion32bit, PagedLion, PagedLion8bit, PagedLion32bit
 from .optimizer import (
     GlobalOptimManager,
     Optimizer1State,
@@ -44,18 +47,6 @@ def _unsupported(name):
 
 
 for _name in (
-    "Lion",
-    "Lion8bit",
-    "Lion32bit",
-    "PagedLion",
-    "PagedLion8bit",
-    "PagedLion32bit",
-    "AdEMAMix",
-    "AdEMAMix8bit",
-    "AdEMAMix32bit",
-    "PagedAdEMAMix",
-    "PagedAdEMAMix8bit",
-    "PagedAdEMAMix32bit",
     "LAMB",
     "LAMB8bit",
     "LAMB32bit",

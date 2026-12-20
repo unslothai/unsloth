@@ -41,6 +41,8 @@ export interface HardwareInfo {
     exportSupported: boolean | null;
     exportUnsupportedReason: string | null;
     exportUnsupportedMessage: string | null;
+    // LoRA adapters export although exportSupported is false (CPU-backend training); absent = false.
+    adapterExportSupported: boolean;
     // False only on Windows ROCm without a loadable torchao; absent from older backends = true.
     torchaoExportSupported: boolean;
     // `null` until loaded and on older backends; only an explicit `false` hides the generator.
@@ -70,6 +72,7 @@ const DEFAULT: HardwareInfo = {
     exportSupported: null,
     exportUnsupportedReason: null,
     exportUnsupportedMessage: null,
+    adapterExportSupported: false,
     torchaoExportSupported: true,
     videoSupported: null,
     videoUnsupportedReason: null,
@@ -135,6 +138,7 @@ async function fetchOnce(): Promise<HardwareInfo> {
                 exportSupported: data?.export_supported ?? null,
                 exportUnsupportedReason: data?.export_unsupported_reason ?? null,
                 exportUnsupportedMessage: data?.export_unsupported_message ?? null,
+                adapterExportSupported: data?.adapter_export_supported === true,
                 torchaoExportSupported: data?.torchao_export_supported ?? true,
                 videoSupported: data?.video_supported ?? null,
                 videoUnsupportedReason: data?.video_unsupported_reason ?? null,

@@ -246,6 +246,133 @@ def test_a_recovery_padded_with_a_source_list_does_not_win_on_length(research_ho
     assert FIRST_DRAFT in finished["report"]
 
 
+OVERVIEW = "## Overview\n\nDemand rose 4% in 2025."
+RECOMMENDATIONS = "## Recommendations\n\nAdd four hours of overnight battery storage by 2030."
+ENERGY_SOURCES = (
+    "## Sources\n\nSolar and wind now supply 38% of generation; gas covers the evening peak."
+)
+BIBLIOGRAPHY = (
+    "## References\n\n- [Grid report](https://example.test/grid)\n"
+    "- https://example.test/what-happened"
+)
+QUOTED_BIBLIOGRAPHY = "**Source List**\n\n> [Grid report](https://example.test/grid)"
+GROUPED_BIBLIOGRAPHY = (
+    "## Works Cited\n\n"
+    "### Grid operator\n\n1. [Grid report](https://example.test/grid)\n\n"
+    "### Regulator\n\n1. [Winter outlook](https://example.test/winter)"
+)
+CONCLUSION_WITH_SOURCE_LEAD_IN = (
+    "## Conclusion\n\nSources:\n\n"
+    "- Solar and wind cover daytime demand.\n- Gas covers the evening peak."
+)
+
+
+@pytest.mark.parametrize(
+    "draft, expected",
+    [
+        (
+            f"{OVERVIEW}\n\n{ENERGY_SOURCES}\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n{ENERGY_SOURCES}\n\n{RECOMMENDATIONS}",
+        ),
+        (
+            f"{OVERVIEW}\n\n{BIBLIOGRAPHY}\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n{RECOMMENDATIONS}",
+        ),
+        (f"{OVERVIEW}\n\n{RECOMMENDATIONS}\n\n{BIBLIOGRAPHY}", f"{OVERVIEW}\n\n{RECOMMENDATIONS}"),
+        (
+            f"{OVERVIEW}\n\n**Bibliography**\n\n1. Smith, J. (2024). Grid reliability. Energy Journal.",
+            OVERVIEW,
+        ),
+        (
+            f"{OVERVIEW}\n\n{CONCLUSION_WITH_SOURCE_LEAD_IN}",
+            f"{OVERVIEW}\n\n{CONCLUSION_WITH_SOURCE_LEAD_IN}",
+        ),
+        (
+            f"{OVERVIEW}\n\n{GROUPED_BIBLIOGRAPHY}\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n{RECOMMENDATIONS}",
+        ),
+        (
+            f"{OVERVIEW}\n\n## Sources\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n## Sources\n\n{RECOMMENDATIONS}",
+        ),
+        (f"{QUOTED_BIBLIOGRAPHY}\n\n{BIBLIOGRAPHY}\n\n{RECOMMENDATIONS}", RECOMMENDATIONS),
+    ],
+    ids = [
+        "substantive-sources",
+        "middle-bibliography",
+        "terminal-bibliography",
+        "terminal-plain-text-bibliography",
+        "terminal-colon-lead-in",
+        "grouped-middle-bibliography",
+        "empty-middle-section",
+        "consecutive-bibliographies-at-start",
+    ],
+)
+def test_source_sections_in_the_saved_report(research_home, monkeypatch, draft, expected):
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (draft, "", "stop", None),
+        recovery = ("", "", "stop", None),
+    )
+
+    assert finished["status"] == "completed"
+    assert finished["report"] == expected
+
+
+@pytest.mark.parametrize(
+    "section, claims",
+    [
+        (
+            "## Sources\n\n### Generation mix",
+            "- Solar and wind supply 38% of annual generation.\n- Gas covers the evening peak.",
+        ),
+        ("**Sources**", "- Rooftop solar supplied most of the added daytime capacity."),
+    ],
+    ids = ["nested-atx", "bold"],
+)
+def test_keeps_substantive_source_sections_with_cited_bullets(
+    research_home, monkeypatch, section, claims
+):
+    report = (
+        f"{OVERVIEW}\n\n{section}\n\n{claims}\n"
+        "- [Grid operator](https://example.test/what-happened)\n\n"
+        f"{RECOMMENDATIONS}"
+    )
+
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (report, "", "stop", None),
+        recovery = ("", "", "stop", None),
+    )
+
+    assert finished["report"] == report.replace("[Grid operator]", "[What happened]")
+
+
+def test_retained_sections_still_validate_their_links(research_home, monkeypatch):
+    code = "```markdown\n## Sources\n- https://literal.example.test/file\n```"
+    opening = f"{OVERVIEW}\n\n{code}"
+    references = "  ## References ##\n\n- [Grid report](https://example.test/what-happened)"
+    closing = (
+        "**Recommendations**\n\n"
+        "Confirm with [the operator](https://example.test/what-happened) "
+        "before using [the draft schedule](https://invented.test/schedule)."
+    )
+    report = f"{opening}\n\n{references}\n\n{closing}\n\n{BIBLIOGRAPHY}".replace("\n", "\r\n")
+
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (report, "", "stop", None),
+        recovery = ("", "", "stop", None),
+    )
+
+    expected = (
+        f"{opening}\n\n**Recommendations**\n\n"
+        "Confirm with [What happened](https://example.test/what-happened) "
+        "before using the draft schedule."
+    )
+    assert finished["report"] == expected.replace("\n", "\r\n")
+
+
 @pytest.mark.parametrize(
     "tail",
     [

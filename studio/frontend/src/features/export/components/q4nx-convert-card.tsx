@@ -36,6 +36,7 @@ import {
 } from "@/features/model-picker";
 import { NPU_TAG_TEXT, useNpuCompat, useNpuStatus } from "@/features/npu";
 import { useDebouncedValue } from "@/hooks";
+import { translate } from "@/i18n";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { hubFetch } from "@/lib/hub-fetch";
@@ -305,7 +306,7 @@ export function Q4nxConvertCard({
         label: r.id,
         listingKey: q4nxVariantLookup("hub", r.id, null).key,
         folder: null,
-        hint: fit.tag ? NPU_TAG_TEXT[fit.tag] : undefined,
+        hint: fit.tag ? translate(NPU_TAG_TEXT[fit.tag]) : undefined,
         architecture: r.ggufArchitecture,
         totalParams: r.totalParams ?? q4nxParamsFromName(r.id),
       }));
@@ -805,7 +806,7 @@ export function Q4nxConvertCard({
       <div
         data-q4nx-list=""
         data-testid="q4nx-source-list"
-        className="model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto scroll-py-1.5 pl-0.5"
+        className="model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5"
       >
         <div className="model-list-gutter pb-4">
           <ListLabel>{source === "hub" ? "Hugging Face" : "On device"}</ListLabel>

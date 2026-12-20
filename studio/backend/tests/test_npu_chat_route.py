@@ -239,6 +239,7 @@ def flm(monkeypatch):
             supports_tools = caps.get("tools", False),
             supports_reasoning = caps.get("reasoning", False),
             context_length = 8192,
+            text_content_only = caps.get("text_content_only", False),
         )
         fake = _FakeNpu(upstream)
         monkeypatch.setattr(nb, "get_npu_backend", lambda: fake)
@@ -274,7 +275,7 @@ def _request():
     )
 
 
-def _call(**fields):
+def _call(*, skip_api_monitor = False, **fields):
     """Run the route; return (status, parsed body or SSE lines)."""
     import routes.inference as ri
 
@@ -289,7 +290,9 @@ def _call(**fields):
 
     async def go() -> None:
         try:
-            response = await ri._npu_chat_completions(payload, _request(), "tester")
+            request = _request()
+            request.state.skip_api_monitor = skip_api_monitor
+            response = await ri._npu_chat_completions(payload, request, "tester")
             if hasattr(response, "body_iterator"):
                 lines = []
                 async for piece in response.body_iterator:
@@ -368,6 +371,31 @@ def test_a_top_level_image_reaches_a_vision_model(flm, stream):
     last = recorded[-1]["body"]["messages"][-1]
     assert isinstance(last["content"], list)
     assert any(part.get("type") == "image_url" for part in last["content"])
+
+
+@pytest.mark.parametrize("text_only, expected", [(True, "first\nsecond"), (False, None)])
+def test_text_parts_reach_onnx_as_one_string(flm, text_only, expected):
+    recorded = flm(text_content_only = text_only)
+    parts = [{"type": "text", "text": "first"}, {"type": "text", "text": "second"}]
+    status, _ = _call(stream = False, messages = [{"role": "user", "content": parts}])
+    assert status == 200
+    content = recorded[-1]["body"]["messages"][-1]["content"]
+    if expected is None:
+        assert isinstance(content, list) and len(content) == 2
+    else:
+        assert content == expected
+
+
+def test_onnx_text_parts_join_around_a_provider_only_part(flm):
+    recorded = flm(text_content_only = True)
+    parts = [
+        {"type": "text", "text": "first"},
+        {"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "why"}]},
+        {"type": "text", "text": "second"},
+    ]
+    status, _ = _call(stream = False, messages = [{"role": "user", "content": parts}])
+    assert status == 200
+    assert recorded[-1]["body"]["messages"][-1]["content"] == "first\nsecond"
 
 
 def test_the_body_fastflowlm_receives(flm):
@@ -1157,6 +1185,35 @@ def test_a_streamed_reply_cut_short_ends_with_an_error(flm):
     assert status == 200
     assert lines[-1] == "data: [DONE]"
     assert "before finishing" in lines[-2]
+
+
+@pytest.mark.parametrize("tools", [False, True], ids = ["cut-short", "owed-stop"])
+def test_a_provider_error_is_terminal_without_api_monitoring(flm, monkeypatch, tools):
+    recorded = flm(tools = tools)
+    error = {"code": 502, "message": "Engine connection lost."}
+    call = {
+        "index": 0,
+        "id": "call_py",
+        "type": "function",
+        "function": {"name": "python", "arguments": '{"code":"print(1)"}'},
+    }
+    delta = {"tool_calls": [call]} if tools else {"content": "partial"}
+    error_frame = {"error": error, "choices": [], "usage": {"prompt_tokens": 2}}
+    script = _chunk(delta) + "data: " + json.dumps(error_frame) + "\n\ndata: [DONE]\n\n"
+    monkeypatch.setattr(sys.modules[__name__], "_script", lambda _prompt: script)
+
+    settings = {"enable_tools": True, "enabled_tools": ["python"], "permission_mode": "off"}
+    status, lines = _call(stream = True, skip_api_monitor = True, **(settings if tools else {}))
+    chunks = _data(lines)
+
+    assert status == 200
+    assert [chunk["error"] for chunk in chunks if "error" in chunk] == [error]
+    assert not any(
+        choice.get("finish_reason") for chunk in chunks for choice in chunk.get("choices", [])
+    )
+    assert lines[-1] == "data: [DONE]"
+    assert len(recorded) == 1
+    assert bool(recorded[0]["body"].get("tools")) is tools
 
 
 @pytest.mark.parametrize(

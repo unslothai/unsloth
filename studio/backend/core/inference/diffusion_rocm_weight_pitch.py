@@ -14,8 +14,11 @@ guards its loaded rows the same way; enabled but unreadable keeps every weight c
 
 from __future__ import annotations
 
+import functools
 import os
+import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 PITCH_ENV = "UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH"
 DEFAULT_PITCH = 64
@@ -30,6 +33,7 @@ TABLE_STEM_TOKENS = {
 }
 STATS = {"padded": 0, "bytes": 0, "skipped_table": 0, "skipped_other": 0, "calls": 0, "oom": 0}
 _HOOK_ATTR = "_unsloth_weight_pitch_hook"
+_CHILD_HOOKS_ATTR = "_unsloth_weight_pitch_child_hooks"
 _DEVICE_TYPES = ("cuda",)
 
 
@@ -154,19 +158,38 @@ def install(
         if handle:
             handle.remove()
         mod.__dict__[_HOOK_ATTR] = False
+        for child_handle in mod.__dict__.pop(_CHILD_HOOKS_ATTR, ()):
+            child_handle.remove()
         try:
             pad_weights(mod, logger, family = family)
         except Exception as exc:  # noqa: BLE001 - every weight is still a valid (padded or contiguous) tensor
             if logger is not None:
                 logger.warning("diffusion.rocm_weight_pitch: skipped: %s", exc)
 
+    import torch
+
     module.__dict__[_HOOK_ATTR] = module.register_forward_pre_hook(hook)
+    # Child-first calls (MOSS ``refine_text``) must see padded strides; weakref partial, not a closure (replica check).
+    child_hook = functools.partial(_child_hook, weakref.ref(module))
+    module.__dict__[_CHILD_HOOKS_ATTR] = [
+        child.register_forward_pre_hook(child_hook)
+        for child in module.children()
+        if any(type(m) is torch.nn.Linear for m in child.modules())
+    ]
     return 1
+
+
+def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
+    root = root_ref()
+    handle = root.__dict__.get(_HOOK_ATTR) if root is not None else None
+    fn = root._forward_pre_hooks.get(handle.id) if handle else None
+    if fn is not None:
+        fn(root, args)
 
 
 def _must_defer(torch: Any) -> bool:
     """Re-storing weights is illegal while tracing (compile) or capturing a CUDA / HIP graph."""
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return True
     try:
         return bool(torch.cuda.is_available() and torch.cuda.is_current_stream_capturing())
@@ -187,10 +210,13 @@ def pad_weights(
     module: Any,
     logger: Any = None,
     family: Optional[str] = None,
+    device: Any = None,
 ) -> int:
     if module is None:
         return 0
     import torch
+
+    dest = None if device is None else torch.device(device)
 
     if _must_defer(torch):
         return 0
@@ -212,16 +238,24 @@ def pad_weights(
                     not isinstance(w, torch.nn.Parameter)
                     or type(w.data) is not torch.Tensor
                     or w.dim() != 2
-                    or w.device.type not in _DEVICE_TYPES
+                    or (
+                        w.device.type not in _DEVICE_TYPES
+                        if dest is None
+                        else w.device.type != "cpu"
+                    )
                     or w.dtype not in (torch.bfloat16, torch.float16)
                     or not w.is_contiguous()
                     or w.shape[1] < MIN_IN_FEATURES
                 ):
                     skipped_other += 1
                     continue
-                idx = w.device.index or 0
+                where = w.device if dest is None else dest
+                if where.type not in _DEVICE_TYPES:
+                    skipped_other += 1
+                    continue
+                idx = where.index or 0
                 if idx not in arch_by_dev:
-                    arch = _arch(w.device)
+                    arch = _arch(where)
                     arch_by_dev[idx] = (arch, pitch(arch))
                 arch, p = arch_by_dev[idx]
                 if p <= 0:
@@ -235,8 +269,14 @@ def pad_weights(
                     continue
                 # The weight is swapped only after the full copy, so a failure here leaves it untouched.
                 try:
-                    buf = torch.empty((N, K + p), dtype = w.dtype, device = w.device)
-                    buf[:, :K].copy_(w.data)
+                    if dest is None:
+                        buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
+                        buf[:, :K].copy_(w.data)
+                    else:
+                        host = torch.empty((N, K + p), dtype = w.dtype)
+                        host[:, :K].copy_(w.data)
+                        buf = host.to(where)
+                        del host
                 except torch.cuda.OutOfMemoryError as exc:  # torch.OutOfMemoryError on 2.5+
                     oom = exc
                     break

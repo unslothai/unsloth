@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-import json
+import os
 import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -140,28 +140,14 @@ PROBE_TOOLS = [
 
 
 def _compile_probe(chat_template: str, today: date):
+    from core.inference.chat_template_helpers import chat_template_tojson
+
     from jinja2.exceptions import TemplateError
     from jinja2.ext import Extension
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     def raise_exception(message):
         raise TemplateError(message)
-
-    def tojson(
-        value,
-        ensure_ascii = False,
-        indent = None,
-        separators = None,
-        sort_keys = False,
-    ):
-        # Transformers disables HTML escaping, so the probe must match the same bytes.
-        return json.dumps(
-            value,
-            ensure_ascii = ensure_ascii,
-            indent = indent,
-            separators = separators,
-            sort_keys = sort_keys,
-        )
 
     class _GenerationTag(Extension):
         tags = {"generation"}
@@ -176,7 +162,7 @@ def _compile_probe(chat_template: str, today: date):
         lstrip_blocks = True,
         extensions = [_GenerationTag, "jinja2.ext.loopcontrols"],
     )
-    env.filters["tojson"] = tojson
+    env.filters["tojson"] = chat_template_tojson
     env.globals["raise_exception"] = raise_exception
     # the user's day, so a default that dates itself (or works out yesterday) is dated for them.
     env.globals["strftime_now"] = today.strftime
@@ -197,6 +183,37 @@ def _render_probe(template, messages: list[dict], tools: list | None, controls: 
 def _is_whitespace_normalized_substring(value: str, container: str) -> bool:
     """Whether ``value`` remains intact after ignoring formatting whitespace."""
     return " ".join(value.split()) in " ".join(container.split())
+
+
+@lru_cache(maxsize = 16)
+def template_accepts_followup_system(
+    chat_template: str | None, date_line: str, controls: tuple
+) -> bool:
+    """A second system turn must survive both replay and eviction of the preceding exchange."""
+    if not chat_template:
+        return False
+    try:
+        today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+        template = _compile_probe(chat_template, today)
+        history = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello"}]
+        for turns in (history, []):
+            messages = [
+                {"role": "system", "content": date_line},
+                *turns,
+                {"role": "system", "content": _PROBE_SYSTEM},
+                {"role": "user", "content": _PROBE_USER},
+            ]
+            rendered = _render_probe(template, messages, None, dict(controls))
+            before, after = rendered.split(_PROBE_SYSTEM)
+            if (
+                date_line not in before
+                or _PROBE_USER not in after
+                or (turns and "Hello" not in before)
+            ):
+                return False
+    except Exception:
+        return False
+    return True
 
 
 @lru_cache(maxsize = 16)
@@ -244,7 +261,8 @@ def template_system_turn(
             try:
                 prefix = _render_probe(template, [], catalog, kwargs)
             except Exception:
-                prefix = ""
+                # A template that reads messages[0] cannot render no chat: take what both renders open with.
+                prefix = os.path.commonprefix([bare, head])
         # what the template writes before any message, like BOS or GLM's [gMASK]<sop>, is no turn.
         fixed = len(prefix) if bare.startswith(prefix) and head.startswith(prefix) else 0
         if fixed and _is_whitespace_normalized_substring(bare[fixed:], without_system[fixed:]):

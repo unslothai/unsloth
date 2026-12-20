@@ -130,7 +130,8 @@ def get_device_type():
                 f"But `torch.accelerator.current_accelerator()` works with it being = `{accelerator}`\n"
                 f"Please reinstall torch - it's most likely broken :("
             )
-    if accelerator is None and _zoo_cpu_backend("cpu_backend_allowed"):
+    # mps without MLX (UNSLOTH_FORCE_GPU_PATH=1 on a Mac) trains on CPU, as unsloth_zoo.device_type decides.
+    if accelerator in (None, "mps") and _zoo_cpu_backend("cpu_backend_allowed"):
         return "cpu"
     # torch.accelerator only exists from torch 2.6, so below that there is no name.
     raise NotImplementedError(

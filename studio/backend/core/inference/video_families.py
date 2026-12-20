@@ -239,6 +239,8 @@ class VideoFamily:
     bf16_components_gb: Optional[tuple[float, float, float]] = None
     # true when the DiT compiles cleanly with regional torch.compile (declares _repeated_blocks)
     supports_torch_compile: bool = True
+    # Default tier leaves TF32 off so the family's fp32 layers stay strict (UNSLOTH_DIFFUSION_TF32=1 overrides).
+    strict_fp32: bool = False
     # CUDA-graph capture: only for one forward per step, no CFG and no step cache.
     supports_cuda_graph: bool = False
     # Opt-in to the capture when the denoiser is offloaded: the replay then records the onloads too (set from an A/B).
@@ -597,6 +599,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         duration_presets = (5.0, 10.0, 14.4),
         # Decimal GB resident estimates: transformer, Qwen3-VL conditioner, video+audio VAEs.
         bf16_components_gb = (66.3, 66.8, 11.1),
+        # fp32 proj_in / time_embedder / proj_out (video + audio): TF32 moved their velocity further from fp32.
+        strict_fp32 = True,
         # Regionally compilable; dynamic=True traces once. Engage only when resident (slower under offload).
         supports_torch_compile = True,
         # Near-equal inductor norm-reduction configs rendered different clips per fresh process for one seed.
@@ -838,9 +842,10 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         bf16_components_gb = (10.0, 11.4, 2.8),
         vae_force_fp32 = True,
         cudnn_benchmark = False,
-        # gfx1151: fresh processes rendered one seed into up to 4 clips (two reduction kernels benchmark R0_BLOCK 2048
-        # vs 4096 per process); with the filter every process matched bitwise. NVIDIA was already bit-exact.
-        filter_reduction_configs_archs = ("gfx1151",),
+        # Two reduction kernels benchmark R0_BLOCK 2048 vs 4096 per process with a cold inductor cache: gfx1151 fresh
+        # processes rendered one seed into up to 4 clips, and L4 (sm89) fresh Studio homes diverged at step 0 while
+        # a kept home repeated. With the filter every process matches bitwise.
+        filter_reduction_configs = True,
         # Streamed: faster than eager with bit-identical latents; two replays per step (CFG), one graph per shape.
         offload_cuda_graph = True,
         # UMT5 keeps its overflowing `wo` in fp32 itself; the VAE stays fp32 (vae_force_fp32).
@@ -915,6 +920,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         # bf16-RESIDENT: each expert ~28.6 GB bf16 (ships fp32), ~57.2 for both.
         bf16_components_gb = (57.2, 11.4, 0.5),
         vae_force_fp32 = True,
+        # Both experts stay finite in plain float16: a T4 keeps fp16 (57 GB) instead of the 114 GB fp32 promotion.
+        fp16_guard = "native",
         # UMT5-XXL pre-cast fp8, one file for all four Wan bases (diffusion_te_prequant._TE_EQUIVALENT_BASES), the
         # int8 ConvRot one beside it (TE_INT8_CONVROT_FILES). fp8 by default, as ComfyUI's Wan templates load
         # umt5_xxl_fp8_e4m3fn_scaled (workflow templates video_wan2_2_5B_ti2v.json, video_wan2_2_14B_t2v.json,
@@ -982,6 +989,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         ui_default_resolution = (832, 480),
         bf16_components_gb = (28.6, 11.4, 0.5),
         vae_force_fp32 = True,
+        # Same blocks as one A14B expert, finite in float16: a T4 keeps fp16, not the fp32 promotion.
+        fp16_guard = "native",
         # UMT5-XXL pre-cast fp8, one file for all four Wan bases (diffusion_te_prequant._TE_EQUIVALENT_BASES), the
         # int8 ConvRot one beside it (TE_INT8_CONVROT_FILES). fp8 by default, as ComfyUI's Wan templates load
         # umt5_xxl_fp8_e4m3fn_scaled (workflow templates video_wan2_2_5B_ti2v.json, video_wan2_2_14B_t2v.json,

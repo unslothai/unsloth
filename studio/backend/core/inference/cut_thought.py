@@ -40,8 +40,14 @@ class Cut:
 
 
 _lock = threading.Lock()
-_pending: dict[str, tuple[float, Cut]] = {}
-_taken: dict[str, tuple[float, Cut]] = {}
+# Thread ids are client-sent: key by account too, so no account takes another's thought.
+_pending: dict[tuple[str, str], tuple[float, Cut]] = {}
+_taken: dict[tuple[str, str], tuple[float, Cut]] = {}
+
+
+def _key(thread_id: str) -> tuple[str, str]:
+    from utils.account_context import current_account_id
+    return current_account_id(), thread_id
 
 
 def mark(
@@ -54,7 +60,7 @@ def mark(
         return False
     with _lock:
         _prune()
-        _pending[thread_id] = (time.monotonic(), Cut(thought.strip(), close_marker))
+        _pending[_key(thread_id)] = (time.monotonic(), Cut(thought.strip(), close_marker))
     return True
 
 
@@ -70,12 +76,13 @@ def take(thread_id: Optional[str]) -> Optional[Cut]:
     """The thread's cut thought, once; None when there is none or it is stale."""
     if not thread_id:
         return None
+    key = _key(thread_id)
     with _lock:
-        entry = _pending.pop(thread_id, None)
+        entry = _pending.pop(key, None)
         if entry is None or time.monotonic() - entry[0] > _TTL_S:
             return None
         _prune()
-        _taken[thread_id] = (time.monotonic(), entry[1])
+        _taken[key] = (time.monotonic(), entry[1])
     return entry[1]
 
 
@@ -84,7 +91,7 @@ def recent(thread_id: Optional[str]) -> Optional[Cut]:
     if not thread_id:
         return None
     with _lock:
-        entry = _taken.get(thread_id)
+        entry = _taken.get(_key(thread_id))
     if entry is None or time.monotonic() - entry[0] > _TTL_S:
         return None
     return entry[1]

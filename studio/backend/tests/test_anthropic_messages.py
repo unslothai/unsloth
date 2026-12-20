@@ -2589,6 +2589,51 @@ class TestAnthropicPassthroughEmitter:
         parsed = self._parse(delta_event)
         assert parsed["delta"]["stop_reason"] == "end_turn"
 
+    @pytest.mark.parametrize(
+        "argument_tail, expected",
+        [('"query":"hello"}', "tool_use"), (None, "end_turn")],
+        ids = ["complete", "cut_by_stop_sequence"],
+    )
+    def test_tool_call_finished_with_stop(self, argument_tail, expected):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        call = {"index": 0, "id": "c1", "type": "function"}
+        e.feed_chunk(
+            _chunk(tool_calls = [{**call, "function": {"name": "lookup", "arguments": "{"}}])
+        )
+        if argument_tail is not None:
+            e.feed_chunk(
+                _chunk(tool_calls = [{"index": 0, "function": {"arguments": argument_tail}}])
+            )
+        e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == expected
+
+    def test_tool_call_cut_by_length_keeps_max_tokens(self):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        e.feed_chunk(
+            _chunk(
+                tool_calls = [
+                    {"index": 0, "id": "c1", "function": {"name": "Bash", "arguments": "{"}}
+                ]
+            )
+        )
+        e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "length"}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "max_tokens"
+
+    @pytest.mark.parametrize("finish_reason", [None, "content_filter"])
+    def test_tool_call_not_finished_with_stop_is_not_tool_use(self, finish_reason):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        call = {"index": 0, "id": "c1", "function": {"name": "Bash", "arguments": "{"}}
+        e.feed_chunk(_chunk(tool_calls = [call]))
+        if finish_reason:
+            e.feed_chunk({"choices": [{"delta": {}, "finish_reason": finish_reason}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "end_turn"
+
     def test_finish_reason_length_sets_max_tokens(self):
         e = AnthropicPassthroughEmitter()
         e.start("msg_1", "m")
@@ -4701,10 +4746,35 @@ class TestAnthropicMessagesToolRouting:
         _drive(anthropic_messages(payload, request = None, current_subject = "t"))
         assert backend.calls[0][0] == "plain"
 
-    def test_disable_tools_policy_overrides_server_tool_alias(self, monkeypatch):
+    def test_disable_tools_policy_refuses_a_declared_server_tool(self, monkeypatch):
         backend = _mock_backend(monkeypatch)
         set_tool_policy(False)
         payload = _basic_payload(
+            tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 8}],
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+        assert exc.value.status_code == 400
+        assert "Tools are disabled on this server" in json.dumps(exc.value.detail)
+        assert backend.calls == []
+
+    def test_disable_tools_policy_keeps_a_request_opt_out_plain(self, monkeypatch):
+        backend = _mock_backend(monkeypatch)
+        set_tool_policy(False)
+        payload = _basic_payload(
+            enable_tools = False,
+            tools = [{"type": "web_search_20250305", "name": "web_search"}],
+        )
+
+        _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+        assert backend.calls[0][0] == "plain"
+
+    def test_disable_tools_policy_keeps_tool_choice_none_plain(self, monkeypatch):
+        backend = _mock_backend(monkeypatch)
+        set_tool_policy(False)
+        payload = _basic_payload(
+            tool_choice = {"type": "none"},
             tools = [{"type": "web_search_20250305", "name": "web_search"}],
         )
 
@@ -7243,6 +7313,7 @@ class TestInProcessMessages:
             self._serve(monkeypatch, 0, **fields)
         sw = self.seen["switch"]
         assert sw["gguf_only"] is (reason is not None)
+        assert sw["managed_engine_ok"] is (reason is None)
         assert reason in sw["gguf_only_reason"] if reason else sw["gguf_only_reason"] is None
         assert (sw["image_preflight"] or {}).get("multiple") is multiple
 

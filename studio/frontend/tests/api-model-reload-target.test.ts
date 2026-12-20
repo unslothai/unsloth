@@ -79,7 +79,7 @@ test("Reload all stops when a load is cancelled or a newer pick supersedes it", 
 });
 
 test("row statistics match the served id, so an MLX folder row still finds its requests", () => {
-  assert.match(page, /id: monitorSelection\(model\.id\)\.id,/);
+  assert.match(page, /id: byPath \? activeId : monitorSelection\(model\.id\)\.id,/);
   assert.match(page, /name: activeModel,\s*id: activeId,/);
   assert.match(page, /const \{ id \} = model;/);
   assert.doesNotMatch(page, /const id = monitorSelection\(model\.name\)\.id;/);

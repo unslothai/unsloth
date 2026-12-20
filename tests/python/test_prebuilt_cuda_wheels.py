@@ -300,7 +300,16 @@ class TestOverrideScope:
             "cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
         )
 
-    @pytest.mark.parametrize("torch_mm", ["2.4", "2.9", "2.10", "2.11", "2.12", "2.15", "3.0"])
+    def test_torch_2_15_is_served_the_torch_2_14_assets(self):
+        url = wheel_utils.unsloth_prebuilt_wheel_url(
+            filename_prefix = "flash_attn", env = env(torch_mm = "2.15")
+        )
+        assert (
+            url
+            == f"{OUR_BASE}flash_attn-2.8.4+cu13torch2.14cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
+        )
+
+    @pytest.mark.parametrize("torch_mm", ["2.4", "2.9", "2.10", "2.11", "2.12", "2.16", "3.0"])
     def test_other_torch_minors_are_not_ours(self, torch_mm):
         assert (
             wheel_utils.unsloth_prebuilt_wheel_url(

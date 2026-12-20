@@ -265,14 +265,18 @@ def test_score_completion_logps_keeps_only_completion_columns(ignore_keep, rows_
     )
     P, C = batch[0].shape[1], batch[2].shape[1]
     max_left_pad = int((batch[1] == 0).sum(1).max())
-    for L, width in model.widths:
-        assert L == P + C
+    lengths = (batch[1].sum(1) + batch[3].sum(1)).tolist()
+    step = rows_per_chunk or len(lengths)
+    spans = [max(lengths[s : s + step]) for s in range(0, len(lengths), step)]
+    assert [span for span, _ in model.widths] == spans
+    for span, width in model.widths:
+        assert span < P + C
         if ignore_keep:
-            assert width == L
+            assert width == span
         else:
-            assert C + 1 <= width <= C + 1 + max_left_pad < L
+            assert width < span
     if not ignore_keep and rows_per_chunk is None:
-        assert model.widths == [(P + C, C + 1 + max_left_pad)]
+        assert model.widths == [(max(lengths), max(lengths) - (P - 1 - max_left_pad))]
 
 
 def test_score_completion_logps_rejects_a_wrong_logits_width():
@@ -385,6 +389,41 @@ def test_adapter_off_teacher_generates_with_the_adapter_off():
     teacher = opd.AdapterOffTeacher(student)
     assert teacher.generate(torch.ones(1, 2, dtype = torch.long)) == "ids"
     assert seen == [(False, False)] and student.enabled
+
+
+class DropoutCausalLM(ToyCausalLM):
+    def __init__(self, p = 0.35):
+        super().__init__()
+        self.drop = torch.nn.Dropout(p)
+
+    def forward(
+        self,
+        input_ids,
+        attention_mask = None,
+        use_cache = None,
+    ):
+        h = self.drop(self.embed(input_ids))
+        return types.SimpleNamespace(logits = self.lm_head(h))
+
+
+def test_adapter_off_teacher_scores_without_dropout():
+    inner = DropoutCausalLM()
+    student = FakeLora(inner)
+    student.train()
+    teacher = opd.AdapterOffTeacher(student)
+    ids = torch.randint(1, 11, (2, 6))
+    torch.manual_seed(0)
+    first = teacher(input_ids = ids).logits
+    second = teacher(input_ids = ids).logits
+    inner.eval()
+    with torch.no_grad():
+        frozen = inner(ids).logits
+    inner.train()
+    assert torch.equal(first, second) and torch.equal(first, frozen)
+    assert inner.drop.training and student.training
+    seen = []
+    student.generate = lambda *a, **k: seen.append(inner.drop.training) or "ids"
+    assert teacher.generate(ids) == "ids" and seen == [False] and inner.drop.training
 
 
 def test_adapter_off_teacher_nested_disable_keeps_adapter_off():

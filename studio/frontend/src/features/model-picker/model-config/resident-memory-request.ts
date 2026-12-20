@@ -7,6 +7,8 @@ import type { MemoryEstimateRequest } from "../api/memory-estimate.ts";
 type ResidentState = Pick<
   ReturnType<typeof useChatRuntimeStore.getState>,
   | "modelLoading"
+  | "loadedEngramPrecision"
+  | "loadedEffectiveKvCacheDtype"
   | "loadedKvCacheDtype"
   | "loadedNParallel"
   | "loadedNBatch"
@@ -23,6 +25,7 @@ type ResidentState = Pick<
   | "loadedGpuIds"
   | "loadedSplitRatio"
   | "loadedLlamaExtraArgs"
+  | "loadedLoadMode"
   | "loadedCpuFallback"
   | "specFallbackReason"
   | "mmprojFallbackReason"
@@ -44,7 +47,8 @@ export function selectResidentEstimateSettings(state: ResidentState) {
     return null;
   }
   return {
-    cacheTypeKv: state.loadedKvCacheDtype,
+    engramPrecision: state.loadedEngramPrecision,
+    cacheTypeKv: state.loadedEffectiveKvCacheDtype ?? state.loadedKvCacheDtype,
     nParallel: state.loadedNParallel,
     nBatch: state.loadedNBatch,
     nUbatch: state.loadedNUbatch,
@@ -63,6 +67,7 @@ export function selectResidentEstimateSettings(state: ResidentState) {
     selectedGpuIds: state.loadedGpuIds,
     tensorSplit: state.loadedSplitRatio,
     llamaExtraArgs: state.loadedLlamaExtraArgs,
+    loadMode: state.loadedLoadMode,
   };
 }
 

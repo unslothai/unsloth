@@ -225,6 +225,32 @@ def test_footprint_without_gpu_model_buffers_is_none():
     assert backend.reclaimable_gpu_memory_gb() is None
 
 
+# A pinned Vulkan llama-server keeps the global ordinal (--device Vulkan1 logs Vulkan1).
+_VULKAN_LOAD = [
+    "load_tensors:   CPU_Mapped model buffer size =  1540.00 MiB",
+    "load_tensors:      Vulkan1 model buffer size =  1407.73 MiB",
+    "llama_context: Vulkan_Host  output buffer size =     4.00 MiB",
+    "llama_kv_cache:    Vulkan1 KV buffer size =    24.00 MiB",
+    "llama_kv_cache:    Vulkan1 KV buffer size =    30.00 MiB",
+    "sched_reserve: reserving ...",
+    "sched_reserve:    Vulkan1 compute buffer size =    91.18 MiB",
+    "sched_reserve: Vulkan_Host compute buffer size =    36.18 MiB",
+]
+
+
+def test_vulkan_buffers_are_read_per_ordinal_once_per_healthy_process():
+    backend = _backend(_Alive())
+    backend._healthy = True
+    _CountingLines.copies = 0
+    backend._stdout_lines = _CountingLines(_VULKAN_LOAD)
+    for _ in range(3):
+        assert backend.vulkan_gpu_footprint_gb() == {1: (1407.73 + 24 + 30 + 91.18) / 1024}
+    assert _CountingLines.copies == 1
+    # The planner's CUDA readings are untouched.
+    assert backend.gpu_footprint_gb() is None
+    assert backend.reclaimable_gpu_memory_gb() is None
+
+
 def test_unreadable_child_is_none_not_an_error():
     psutil = pytest.importorskip("psutil")
     backend = _backend(_Alive())
@@ -336,6 +362,19 @@ def test_status_says_whether_the_size_is_gpu_buffers_or_unknown(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: False))
     status = _run_status(monkeypatch, on_cpu)
     assert (status.resident_mib, status.resident_on_gpu) == (3072, None)
+    # Vulkan buffers go out per card for the Live monitor; the pool itself stays unknown here.
+    on_vulkan = SimpleNamespace(
+        is_loaded = True,
+        resident_memory_mib = lambda: 2441,
+        reclaimable_gpu_memory_gb = lambda: None,
+        vulkan_gpu_footprint_gb = lambda: {1: 1.79},
+    )
+    status = _run_status(monkeypatch, on_vulkan)
+    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (
+        2441,
+        None,
+        {1: 1833},
+    )
 
 
 def test_an_unknown_size_says_nothing_about_its_pool(monkeypatch):

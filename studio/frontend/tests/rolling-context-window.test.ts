@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import {
   type ContextTruncation,
   compactionBoundary,
@@ -146,8 +147,6 @@ test("the compaction boundary takes the latest value, never the sum", () => {
     mergeContextTruncation(undefined, {
       dropped_messages: 4,
       boundary_messages: 4,
-      boundary_tool_answer: true,
-      boundary_tool_messages: 6,
       fits: true,
     }),
     { dropped_messages: 4, boundary_messages: 4, fits: true },
@@ -155,8 +154,6 @@ test("the compaction boundary takes the latest value, never the sum", () => {
 
   assert.equal(combined.dropped_messages, 8);
   assert.equal(combined.boundary_messages, 4);
-  assert.equal(combined.boundary_tool_answer, undefined);
-  assert.equal(combined.boundary_tool_messages, undefined);
 });
 
 test("tool-loop truncation metadata accumulates across stream events", () => {
@@ -257,7 +254,8 @@ test("the context meter counts exactly the compaction notices the thread renders
   assert.match(CHAT_PAGE, /compactionCount=\{compactionCount\}/);
   // A chat that never compacted keeps the tooltip it had.
   assert.match(CONTEXT_USAGE_BAR, /\(input\.compactionCount \?\? 0\) > 0 && \(/);
-  assert.match(CONTEXT_USAGE_BAR, />Compactions</);
+  assert.match(CONTEXT_USAGE_BAR, /\{t\("chatExtras\.contextUsage\.compactions"\)\}/);
+  assert.equal(enText("chatExtras.contextUsage.compactions"), "Compactions");
 });
 
 /** The source of one function, by brace matching from its declaration. */

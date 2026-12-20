@@ -13,16 +13,20 @@ import json
 
 import os
 import re
+import tempfile
 from typing import Optional
 
 _OPEN = "<carried_forward>"
 
 
+def file_name(thread_id: str) -> str:
+    return "transcript-" + re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id)[:120] + ".md"
+
+
 def path_for(thread_id: str) -> Optional[str]:
     try:
         from core.inference.tools import _get_workdir
-        name = "transcript-" + re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id)[:120] + ".md"
-        return os.path.join(_get_workdir(thread_id), name)
+        return os.path.join(_get_workdir(thread_id), file_name(thread_id))
     except Exception:  # noqa: BLE001 -- no sandbox, no transcript; the search still works
         return None
 
@@ -71,11 +75,26 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
                 ]
         if cut is not None and not shown:
             lines += _cut_section("assistant", cut)
-        with open(path, "w", encoding = "utf-8") as handle:
-            handle.write("\n".join(lines))
+        _replace_file(path, "\n".join(lines))
         return path
     except Exception:  # noqa: BLE001 -- the search still works without it
         return None
+
+
+def _replace_file(path: str, text: str) -> None:
+    """Tool code can write the chat folder: rename a fresh file over the name so a planted link is replaced, not followed."""
+    folder, name = os.path.split(path)
+    fd, temp = tempfile.mkstemp(dir = folder, prefix = f".{name}.", suffix = ".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding = "utf-8") as handle:
+            handle.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
 
 
 def mention(path: str) -> str:
