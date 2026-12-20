@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows resident CUDA decode tuning: GGML_CUDA_KEEPALIVE for one discrete GPU, and the power throttling opt-out of the
-llama-server child (UNSLOTH_WIN_CUDA_KEEPALIVE / UNSLOTH_WIN_NO_POWER_THROTTLE)."""
 
 import ctypes
 import inspect
@@ -81,6 +79,83 @@ def test_keepalive_wired_inside_windows_full_offload_block():
     lines = src[head:call].splitlines()
     indent = len(lines[0]) - len(lines[0].lstrip())
     assert all(not ln.strip() or len(ln) - len(ln.lstrip()) > indent for ln in lines[1:])
+
+
+def _cuda_lib(
+    tmp_path,
+    *names,
+    lib = "ggml-cuda.dll",
+):
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    (tmp_path / lib).write_bytes(b"x\0" + b"".join(n.encode() + b"\0" for n in names))
+    return tmp_path
+
+
+@pytest.fixture
+def pause_lib(tmp_path):
+    return _cuda_lib(tmp_path, "GGML_CUDA_KEEPALIVE", L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV)
+
+
+def pause(env, lib_dir):
+    return L._win_cuda_keepalive_prompt_pause_value(env, lib_dir = lib_dir)
+
+
+def test_keepalive_prompt_pause_default_on_with_a_pause_build(pause_lib):
+    assert L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT is True
+    assert pause({}, pause_lib) == "1"
+
+
+@pytest.mark.parametrize("lib", ["ggml-cuda.dll", "libggml-cuda.so", "libggml-cuda.so.0"])
+def test_keepalive_prompt_pause_library_names(tmp_path, lib):
+    assert pause({}, _cuda_lib(tmp_path, L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, lib = lib)) == "1"
+
+
+def test_keepalive_prompt_pause_needs_the_build_to_read_it(tmp_path):
+    assert pause({}, _cuda_lib(tmp_path / "old", "GGML_CUDA_KEEPALIVE")) is None
+    # the name inside a longer string (a log line) is not the getenv literal
+    assert (
+        pause({}, _cuda_lib(tmp_path / "log", "(GGML_CUDA_KEEPALIVE_PROMPT_PAUSE=0 disables)"))
+        is None
+    )
+    wrong = _cuda_lib(tmp_path / "wrong", L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, lib = "llama.dll")
+    assert pause({}, wrong) is None
+    assert pause({}, None) is None
+    assert pause({}, tmp_path / "missing") is None
+
+
+@pytest.mark.parametrize("value", ["0", "off", "OFF", "false", "no", " 0 "])
+def test_keepalive_prompt_pause_kill_switch(pause_lib, value):
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: value}, pause_lib) is None
+
+
+@pytest.mark.parametrize("value", ["", "1", "on", "yes", "garbage"])
+def test_keepalive_prompt_pause_non_off_values_keep_default(pause_lib, value):
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: value}, pause_lib) == "1"
+
+
+@pytest.mark.parametrize("user", ["0", "1", ""])
+def test_keepalive_prompt_pause_user_value_wins(pause_lib, user):
+    assert pause({L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: user}, pause_lib) is None
+
+
+def test_keepalive_prompt_pause_default_off_switch(pause_lib, monkeypatch):
+    monkeypatch.setattr(L, "_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT", False)
+    assert pause({}, pause_lib) is None
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: "1"}, pause_lib) == "1"
+
+
+def test_keepalive_prompt_pause_wired_only_with_our_keepalive():
+    src = inspect.getsource(L)
+    ours = src.index("env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive")
+    guard = src.rindex("if _win_keepalive is not None:", 0, ours)
+    call = src.index("_win_cuda_keepalive_prompt_pause_value(\n", ours)
+    put = src.index("env[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] = _win_ka_pause", call)
+    assert guard < ours < call < put
+    assert "lib_dir = _llama_lib_dir(binary) if binary else None" in src[call:put]
+    lines = src[guard:put].splitlines()
+    indent = len(lines[0]) - len(lines[0].lstrip())
+    assert all(not ln.strip() or len(ln) - len(ln.lstrip()) > indent for ln in lines[1:])
+    assert src.count("[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] =") == 1
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "cygwin"])
