@@ -284,9 +284,7 @@ def test_launch_sanity(plan):
 
 
 def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
-    """An Auto MTP drafter dropped for the expert cache (NemoChonk, one 16 GB card, r14.2) must leave the spec-off
-    launch: the context sized beside the drafter's reserve cost the cache 1.6 GB of KV (5060 Ti decode 14.8 vs
-    19.8 tok/s). Where the drafter stays (12 / 24 GB, or the kill switch) Auto keeps MTP."""
+    """Auto dropping the NemoChonk drafter for the expert cache (one 16 GB card) launches the spec-off plan."""
     res = plan["results"]
     cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v{:02d}|g4|r64|{}"
     auto, off = res[cell.format(16, "r142")], res[cell.format(16, "r142_off")]
@@ -295,7 +293,6 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
     )
     assert auto.get("env_added") == off.get("env_added")
     assert not _spec_types(auto["argv"]) and auto.get("spec_mtp_dropped_for_cache")
-    # Auto's ask is kept, so the next Auto /load reuses this launch.
     assert auto.get("requested_spec_mode") == "auto"
     for vram, profile in ((16, "r142_keep"), (12, "r142"), (24, "r142")):
         kept = _spec_types(res[cell.format(vram, profile)]["argv"])

@@ -220,8 +220,7 @@ PROFILES = {
     "r14": {"prebuilt": True, "release_tag": "b13171-mix-8dc11a8"},
     # A later b13171 fork prebuilt (r14.1) carrying unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
     "r141": {"prebuilt": True, "release_tag": "b13171-mix-38eddb3"},
-    # r14.2, which rolls NemoChonk drafts back in place: on one 16 GB card Auto drops the MTP drafter for the
-    # expert cache, and must then launch the spec-off plan ("r142_off"); "r142_keep" keeps the drafter.
+    # r14.2: on one 16 GB card Auto drops the NemoChonk drafter and must match "r142_off".
     "r142": {"prebuilt": True, "release_tag": "b13171-mix-036ab38", "nemochonk_rollback_lib": True},
     "r142_off": {
         "prebuilt": True,
