@@ -32,6 +32,17 @@ export function preset(count: number): Slot[] {
   }));
 }
 export function valid(p: Plan) {
+  if (
+    !p ||
+    typeof p.enabled !== "boolean" ||
+    typeof p.currency !== "string" ||
+    !Number.isFinite(p.efficiency) ||
+    !Array.isArray(p.rates) ||
+    !Array.isArray(p.slots) ||
+    !p.slots.every((s) => s && typeof s.start === "string") ||
+    !p.rates.every((r) => typeof r === "string")
+  )
+    return false;
   const zones = new Set(p.slots.map((s) => s.zone));
   return (
     /^[A-Z]{3}$/.test(p.currency) &&
@@ -80,6 +91,8 @@ export type RequestWindow = {
   end: number;
   tokens: number;
   done: boolean;
+  id?: string;
+  partial?: boolean;
 };
 export type Sum = {
   cpu: number;
@@ -90,6 +103,7 @@ export type Sum = {
   unpriced: number;
   cost: number;
   tokens: number;
+  pricedTokens?: number;
   genCost: number;
   genSeconds: number;
   incomplete: boolean;
@@ -115,6 +129,8 @@ export type Book = {
   end: number;
   start: number;
   last: number;
+  running?: string[];
+  pending?: boolean;
 };
 export function book(): Book {
   return { days: {}, generation: empty(), end: 0, start: 0, last: 0 };
@@ -145,7 +161,11 @@ export function total(b: Book, period: string, session: string, t: number) {
     )
       continue;
     const s = period === "Session" ? row.run : row.sum;
+    out.pricedTokens =
+      (out.pricedTokens ?? 0) +
+      (s.pricedTokens ?? (s.incomplete ? 0 : s.tokens));
     for (const k of Object.keys(out) as (keyof Sum)[]) {
+      if (k === "pricedTokens") continue;
       if (k === "incomplete") out.incomplete ||= s.incomplete;
       else out[k] += s[k];
     }
@@ -156,14 +176,18 @@ export function erase(b: Book, from: string, to: string) {
   if (!from || !to || from > to) throw Error("Invalid date range");
   for (const d of Object.keys(b.days))
     if (d >= from && d <= to) delete b.days[d];
+  if (!Object.keys(b.days).length) b.last = 0;
   if (day(b.start) <= to && day(b.end) >= from) {
     b.generation = empty();
     b.start = b.end = 0;
+    b.pending = false;
+    b.running = [];
   }
 }
 export function perThousand(s: Sum) {
-  return s.tokens > 0 && s.genSeconds > 0 && !s.incomplete
-    ? (s.genCost * 1000) / s.tokens
+  const count = s.pricedTokens ?? s.tokens;
+  return count > 0 && s.genSeconds > 0 && !s.incomplete
+    ? (s.genCost * 1000) / count
     : null;
 }
 // Split at local minute and request boundaries. Concurrent requests share the same watts.
@@ -177,6 +201,13 @@ export function record(
 ) {
   const dt = z.t - a.t;
   if (dt <= 0 || dt > 15000 || a.t < b.last) return;
+  const continuing = b.pending && b.end === a.t && b.last === a.t;
+  const lost = b.running?.some((id) => !requests.some((q) => q.id === id));
+  if (b.pending && (!continuing || lost || !requests.length))
+    b.generation.incomplete = true;
+  const prior = new Set(continuing ? b.running : []);
+  b.running = requests.filter((q) => !q.done && q.id).map((q) => q.id!);
+  b.pending = false;
   b.last = z.t;
   const wa = watts(p, a),
     wz = watts(p, z);
@@ -208,10 +239,16 @@ export function record(
     const active = entries.filter((q) => q.start < r && q.end > l);
     const targets = [row.sum, row.run];
     if (active.length) {
-      if (b.end !== l) {
+      if (b.end !== l || (l === a.t && !continuing)) {
         b.generation = empty();
         b.start = l;
       }
+      if (
+        active.some(
+          (q) => q.partial || (q.start < a.t && !(q.id && prior.has(q.id))),
+        )
+      )
+        b.generation.incomplete = true;
       b.end = r;
       targets.push(b.generation);
     }
@@ -225,7 +262,7 @@ export function record(
         if (rate == null) s.unpriced += kwh;
         else s.cost += kwh * rate;
       }
-      if (active.length) {
+      if (s === b.generation) {
         s.genSeconds += secs;
         if (kwh == null || rate == null) s.incomplete = true;
         else s.genCost += kwh * rate;
@@ -236,15 +273,47 @@ export function record(
           }
       }
     }
+    // Attribute the union once, on completion. Unfinished or partial windows
+    // must not contaminate the denominator of future complete generations.
+    if (active.length) {
+      b.pending =
+        active.some((q) => !q.done || q.end > r) ||
+        entries.some((q) => q.start === r);
+      const g = b.generation;
+      if (
+        !b.pending &&
+        g.tokens > 0 &&
+        !active.some(
+          (q) => q.partial || (q.start < a.t && !(q.id && prior.has(q.id))),
+        )
+      ) {
+        for (const target of [row.sum, row.run]) {
+          target.pricedTokens ??= target.incomplete ? 0 : target.tokens;
+          target.tokens += g.tokens;
+          if (g.incomplete) continue;
+          target.genSeconds += g.genSeconds;
+          target.genCost += g.genCost;
+          target.pricedTokens += g.tokens;
+        }
+      }
+    }
   }
 }
 
-export function splitSlot(p: Plan, i: number, zone: number): Slot[] {
+function bounds(p: Plan, i: number) {
   const minutes = (v: string) =>
     Number(v.slice(0, 2)) * 60 + Number(v.slice(3));
   const a = minutes(p.slots[i].start),
     b = p.slots[i + 1] ? minutes(p.slots[i + 1].start) : 1440;
-  if (b - a < 2) return p.slots;
+  return { a, b };
+}
+export function canSplit(p: Plan, i: number) {
+  const { a, b } = bounds(p, i);
+  return b - a >= 2 && p.slots.length < 1440;
+}
+export function splitSlot(p: Plan, i: number, zone: number): Slot[] {
+  if (!canSplit(p, i)) return p.slots;
+  const { a, b } = bounds(p, i);
   const n = Math.floor((a + b) / 2);
   const slots = p.slots.slice();
   slots.splice(i + 1, 0, {
@@ -271,4 +340,126 @@ export function removeZone(p: Plan, index: number): Plan {
     rates: p.rates.filter((_, i) => i !== index),
     slots: slots.filter((s, i) => !i || slots[i - 1].zone !== s.zone),
   };
+}
+
+export type Disk = { plan: Plan; history: Book; revision: number };
+export const key = "studio.electricity.v1";
+export const liveKey = key + ".current";
+function checkHistory(h: Book) {
+  const sum = (s: Sum) =>
+    s &&
+    (s.pricedTokens === undefined ||
+      (Number.isSafeInteger(s.pricedTokens) &&
+        s.pricedTokens >= 0 &&
+        s.pricedTokens <= s.tokens)) &&
+    Object.keys(empty()).every((k) => {
+      const n = s[k as keyof Sum];
+      return k === "incomplete"
+        ? typeof n === "boolean"
+        : typeof n === "number" && Number.isFinite(n) && n >= 0;
+    });
+  if (
+    !h ||
+    ![h.last, h.start, h.end].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+    h.start > h.end ||
+    !sum(h.generation) ||
+    !h.days ||
+    typeof h.days !== "object" ||
+    Array.isArray(h.days) ||
+    (h.pending !== undefined && typeof h.pending !== "boolean") ||
+    (h.running !== undefined &&
+      (!Array.isArray(h.running) ||
+        !h.running.every((x) => typeof x === "string"))) ||
+    !Object.entries(h.days).every(
+      ([d, v]) =>
+        /^\d{4}-\d\d-\d\d$/.test(d) &&
+        day(Date.parse(d + "T12:00:00")) === d &&
+        v &&
+        typeof v.session === "string" &&
+        sum(v.sum) &&
+        sum(v.run),
+    )
+  )
+    throw Error("Invalid energy history");
+}
+// Full v1 checkpoint plus one replaceable day. Write the new revision first:
+// a crash before removing the old delta cannot resurrect deleted days.
+export function energyStore(
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem">,
+) {
+  let cached: Disk | undefined,
+    baseline: string | null = null;
+  function read(refresh = true): Disk {
+    const raw = storage.getItem(key);
+    if (refresh || !cached || raw !== baseline) {
+      const d: Disk =
+        raw === null
+          ? { plan: initial, history: book(), revision: 0 }
+          : JSON.parse(raw);
+      if (!valid(d.plan) || !Number.isSafeInteger(d.revision) || d.revision < 0)
+        throw Error("Invalid energy settings");
+      checkHistory(d.history);
+      cached = d;
+      baseline = raw;
+    }
+    const base = cached!;
+    const delta = storage.getItem(liveKey);
+    if (!delta)
+      return {
+        ...base,
+        history: { ...base.history, days: { ...base.history.days } },
+      };
+    const live = JSON.parse(delta);
+    if (
+      !Number.isSafeInteger(live.revision) ||
+      live.revision < 0 ||
+      live.revision > base.revision
+    )
+      throw Error("Invalid revision");
+    if (live.revision < base.revision)
+      return {
+        ...base,
+        history: { ...base.history, days: { ...base.history.days } },
+      };
+    checkHistory(live.history);
+    return {
+      ...base,
+      history: {
+        ...live.history,
+        days: { ...base.history.days, ...live.history.days },
+      },
+    };
+  }
+  function checkpoint(d: Disk) {
+    const next = { ...d, revision: d.revision + 1 };
+    checkHistory(next.history);
+    const raw = JSON.stringify(next);
+    storage.setItem(key, raw);
+    cached = next;
+    baseline = raw;
+    storage.removeItem(liveKey);
+    return next;
+  }
+  function append(d: Disk, previous: number) {
+    const h = d.history,
+      date = day(h.last);
+    if (
+      !cached ||
+      cached.revision !== d.revision ||
+      storage.getItem(key) !== baseline
+    )
+      throw Error("revision");
+    const old = storage.getItem(liveKey);
+    if (
+      !h.days[date] ||
+      date !== day(previous) ||
+      (old && day(JSON.parse(old).history.last) !== date)
+    )
+      return checkpoint(d);
+    const history = { ...h, days: { [date]: h.days[date] } };
+    checkHistory(history);
+    storage.setItem(liveKey, JSON.stringify({ revision: d.revision, history }));
+    return d;
+  }
+  return { read, checkpoint, append };
 }

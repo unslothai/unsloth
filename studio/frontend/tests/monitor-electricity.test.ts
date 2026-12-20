@@ -3,6 +3,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   initial,
+  energyStore,
+  key,
+  liveKey,
+  canSplit,
   addZone,
   removeZone,
   splitSlot,
@@ -135,4 +139,176 @@ test("missing meter data does not turn a generation into a free one", () => {
   ]);
   assert.equal(b.generation.missing, 3);
   assert.equal(perThousand(b.generation), null);
+});
+
+test("late start and lost telemetry never dilute complete tokens", () => {
+  const b = book(),
+    a = sample(t),
+    z = sample(t + 3000);
+  record(b, p, a, z, "s", [
+    { start: t - 30000, end: t + 2000, tokens: 100, done: true },
+  ]);
+  assert.equal(perThousand(b.generation), null);
+  assert.equal(total(b, "Today", "s", t).tokens, 0);
+  record(b, p, z, sample(t + 6000), "s", [
+    { id: "x", start: t + 4000, end: t + 6000, tokens: 0, done: false },
+  ]);
+  record(b, p, sample(t + 6000), sample(t + 9000), "s", []);
+  assert.equal(perThousand(b.generation), null);
+  record(b, p, sample(t + 9000), sample(t + 12000), "s", [
+    { start: t + 9100, end: t + 11000, tokens: 20, done: true },
+  ]);
+  const s = total(b, "Today", "s", t);
+  assert.equal(s.tokens, 20);
+  assert.equal(s.seconds, 12);
+  assert.equal(s.genSeconds, 1.9);
+});
+test("continuous request across polls commits only once at completion", () => {
+  const b = book(),
+    req = { id: "r", start: t + 500, end: t + 3000, tokens: 0, done: false };
+  record(b, p, sample(t), sample(t + 3000), "s", [req]);
+  assert.equal(total(b, "Session", "s", t).genSeconds, 0);
+  record(b, p, sample(t + 3000), sample(t + 6000), "s", [
+    { ...req, end: t + 5500, tokens: 15, done: true },
+  ]);
+  const s = total(b, "Session", "s", t);
+  assert.equal(s.genSeconds, 5);
+  assert.equal(s.tokens, 15);
+  assert.ok(perThousand(s));
+});
+function fixture() {
+  const m = new Map<string, string>();
+  return {
+    m,
+    storage: {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        m.set(k, v);
+      },
+      removeItem: (k: string) => {
+        m.delete(k);
+      },
+    },
+  };
+}
+test("two windows, restart and interrupted deletion reject a stale day", () => {
+  const { m, storage } = fixture(),
+    a = energyStore(storage),
+    b = energyStore(storage);
+  const d = a.checkpoint({ ...a.read(), plan: p });
+  b.read();
+  record(d.history, p, sample(t), sample(t + 3000), "s", []);
+  a.append(d, t);
+  const old = m.get(liveKey)!;
+  assert.equal(b.read(false).history.last, t + 3000);
+  const reset = b.read();
+  erase(reset.history, day(t), day(t));
+  b.checkpoint(reset);
+  m.set(liveKey, old);
+  assert.deepEqual(a.read(false).history.days, {});
+  assert.deepEqual(energyStore(storage).read().history.days, {});
+});
+test("reject damaged statistics without overwriting storage and retry quota failure", () => {
+  const { m, storage } = fixture(),
+    db = energyStore(storage);
+  const d = db.read();
+  for (const bad of [
+    "{",
+    JSON.stringify({ ...d, history: { ...d.history, days: { bad: {} } } }),
+    JSON.stringify({ ...d, plan: { ...p, rates: [null] } }),
+  ]) {
+    m.set(key, bad);
+    assert.throws(() => db.read());
+    assert.equal(m.get(key), bad);
+  }
+  m.clear();
+  const original = storage.setItem;
+  storage.setItem = () => {
+    throw Error("quota");
+  };
+  assert.throws(() => db.checkpoint(d));
+  storage.setItem = original;
+  assert.equal(db.checkpoint(d).revision, 1);
+});
+test("incremental writes stay bounded over five years and preserve midnight", () => {
+  const { m, storage } = fixture(),
+    db = energyStore(storage);
+  const d = db.read();
+  for (let i = 1825; i > 0; i--) {
+    const at = t - i * 86400000;
+    record(d.history, p, sample(at), sample(at + 3000), "s", []);
+  }
+  const before = db.checkpoint(d),
+    base = m.get(key);
+  record(before.history, p, sample(t), sample(t + 3000), "s", []);
+  db.append(before, t);
+  assert.ok(m.get(liveKey)!.length < 2048);
+  assert.equal(m.get(key), base);
+  assert.equal(Object.keys(db.read().history.days).length, 1826);
+  const midnight = new Date(2026, 1, 2).getTime(),
+    next = db.read();
+  record(
+    next.history,
+    p,
+    sample(midnight - 1000),
+    sample(midnight + 1000),
+    "s",
+    [],
+  );
+  db.append(next, midnight - 1000);
+  assert.equal(db.read().history.days[day(midnight)].sum.seconds, 1);
+});
+test("invalid draft time cannot be split", () => {
+  assert.equal(
+    canSplit({ ...p, slots: [{ zone: 0, start: "bad" }] }, 0),
+    false,
+  );
+});
+
+test("adjacent completed windows do not double count, unpriced tokens stay visible", () => {
+  const b = book();
+  for (let i = 0; i < 3; i++) {
+    const start = t + i * 3000;
+    record(b, i === 0 ? initial : p, sample(start), sample(start + 3000), "s", [
+      { start, end: start + 3000, tokens: 10, done: true },
+    ]);
+  }
+  const s = total(b, "Today", "s", t);
+  assert.equal(s.tokens, 30);
+  assert.equal(s.pricedTokens, 20);
+  assert.equal(s.genSeconds, 6);
+  assert.equal(perThousand(s), s.genCost * 50);
+});
+test("a stale writer cannot resurrect deleted days", () => {
+  const { storage } = fixture(),
+    a = energyStore(storage),
+    b = energyStore(storage);
+  const d = a.checkpoint(a.read());
+  b.checkpoint(b.read());
+  assert.throws(() => a.append(d, t), /revision/);
+});
+test("midnight during suspension preserves the previous delta", () => {
+  const { storage } = fixture(),
+    db = energyStore(storage);
+  const d = db.checkpoint(db.read());
+  record(d.history, p, sample(t), sample(t + 3000), "s", []);
+  db.append(d, t);
+  const next = db.read(),
+    later = t + 86400000;
+  record(next.history, p, sample(later), sample(later + 3000), "s", []);
+  db.append(next, later);
+  assert.equal(
+    total(energyStore(storage).read().history, "All time", "s", later).seconds,
+    6,
+  );
+});
+
+test("partial request after a telemetry outage is excluded even with reported tokens", () => {
+  const b = book();
+  record(b, p, sample(t), sample(t + 3000), "s", [
+    { start: t + 1, end: t + 2000, done: true, partial: true, tokens: 10 },
+  ]);
+  assert.equal(perThousand(b.generation), null);
+  assert.equal(total(b, "Today", "s", t).genSeconds, 0);
+  assert.ok(total(b, "Today", "s", t).cost > 0);
 });

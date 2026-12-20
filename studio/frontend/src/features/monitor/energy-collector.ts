@@ -5,7 +5,11 @@ import { fetchSystemInfo } from "@/hooks/use-system";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import {
   type Plan,
-  type Book,
+  type Disk,
+  energyStore,
+  key,
+  liveKey,
+  day,
   type Sample,
   type RequestWindow,
   book,
@@ -15,8 +19,15 @@ import {
   erase,
 } from "./electricity";
 
-const key = "studio.electricity.v1";
-type Disk = { plan: Plan; history: Book; revision: number };
+let store: ReturnType<typeof energyStore> | undefined;
+function db() {
+  return (store ??= energyStore(localStorage));
+}
+function write<T>(fn: () => T) {
+  if (!navigator.locks)
+    throw Error("Energy tracking requires a secure context with Web Locks.");
+  return navigator.locks.request(key + ".write", fn);
+}
 type State = Disk & {
   sample: Sample | null;
   session: string;
@@ -24,14 +35,6 @@ type State = Disk & {
   tracking: boolean;
   busy: boolean;
 };
-function read(): Disk {
-  const raw = localStorage.getItem(key);
-  if (!raw) return { plan: initial, history: book(), revision: 0 };
-  const data = JSON.parse(raw);
-  if (!valid(data.plan) || !data.history?.days || !data.history.generation)
-    throw Error("Invalid statistics");
-  return data;
-}
 export const usePower = create<State>(() => ({
   plan: initial,
   history: book(),
@@ -46,28 +49,31 @@ const failed = () =>
   usePower.setState({
     error: "Local statistics unavailable. Check storage access and free space.",
   });
-function save(d: Disk) {
-  localStorage.setItem(key, JSON.stringify(d));
+function publish(d: Disk) {
   usePower.setState({ ...d, error: "" });
 }
-export function changePlan(plan: Plan) {
-  const d = read();
-  if (!valid(plan))
-    throw Error("Check rates, efficiency and the order of your intervals.");
-  if (
-    plan.currency !== d.plan.currency &&
-    Object.values(d.history.days).some((row) => row.sum.cost > 0)
-  )
-    throw Error(
-      "Clear priced history before changing currency. No exchange rate is applied.",
-    );
-  save({ ...d, plan, revision: d.revision + 1 });
-  usePower.setState({ sample: null });
+export async function changePlan(plan: Plan, expected: number) {
+  await write(() => {
+    const d = db().read();
+    if (d.revision !== expected) throw Error("revision");
+    if (!valid(plan))
+      throw Error("Check rates, efficiency and the order of your intervals.");
+    if (
+      plan.currency !== d.plan.currency &&
+      Object.values(d.history.days).some((row) => row.sum.cost > 0)
+    )
+      throw Error("currency");
+    publish(db().checkpoint({ ...d, plan }));
+    usePower.setState({ sample: null, busy: false });
+  });
 }
-export function removeDays(from: string, to: string) {
-  const d = read();
-  erase(d.history, from, to);
-  save({ ...d, revision: d.revision + 1 });
+export async function removeDays(from: string, to: string, expected: number) {
+  await write(() => {
+    const d = db().read();
+    if (d.revision !== expected) throw Error("revision");
+    erase(d.history, from, to);
+    publish(db().checkpoint(d));
+  });
 }
 function sensor(w: number | null | undefined) {
   return w != null && Number.isFinite(w) && w >= 0 ? w : null;
@@ -77,14 +83,20 @@ export function EnergyCollector() {
   useEffect(() => {
     const sync = () => {
       try {
-        usePower.setState({ ...read(), error: "" });
+        publish(db().read());
       } catch {
         failed();
       }
     };
     sync();
     const onStorage = (event: StorageEvent) => {
-      if (event.key === key || event.key === null) sync();
+      if (event.key === liveKey && event.newValue) {
+        try {
+          publish(db().read(false));
+        } catch {
+          failed();
+        }
+      } else if (event.key === key || event.key === null) sync();
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
@@ -94,6 +106,7 @@ export function EnergyCollector() {
     let cancelled = false,
       timer: number | undefined;
     const session = String(performance.timeOrigin);
+    const controller = new AbortController();
     let release: () => void = () => {};
     const run = async () => {
       if (cancelled) return;
@@ -103,18 +116,13 @@ export function EnergyCollector() {
         revision = -1;
       const tick = async () => {
         try {
-          const d = read();
+          const d = usePower.getState();
           if (!d.plan.enabled) return;
           const [system, api] = await Promise.all([
             fetchSystemInfo({ force: true, gpuMaxAgeMs: 3000 }),
-            Promise.race([
-              getApiMonitor().catch(() => null),
-              new Promise<null>((resolve) =>
-                window.setTimeout(() => resolve(null), 5000),
-              ),
-            ]),
+            getApiMonitor().catch(() => null),
           ]);
-          if (cancelled || read().revision !== d.revision) return;
+          if (cancelled) return;
           const gpu = system?.gpu?.available
             ? system.gpu
             : system?.inference_gpu;
@@ -159,27 +167,69 @@ export function EnergyCollector() {
               ? Math.min(sample.t, localTime(e.finished_at))
               : sample.t;
             requests.push({
+              id: e.id,
+              partial:
+                !lastServer ||
+                serverNow <= serverBefore ||
+                api?.logging_enabled === false ||
+                e.status === "error" ||
+                e.status === "cancelled" ||
+                (e.status === "completed" && !e.finished_at),
               start: localTime(e.started_at),
               end,
               tokens: e.completion_tokens ?? 0,
               done: e.status !== "running",
             });
           }
-          lastServer = api ? serverNow : 0;
+          lastServer = api && api.logging_enabled !== false ? serverNow : 0;
           if (previous && revision === d.revision) {
-            record(d.history, d.plan, previous, sample, session, requests);
-            save(d);
-          }
+            const before = previous;
+            let committedRevision: number | undefined;
+            await write(() => {
+              if (cancelled) return;
+              const latest = db().read(false);
+              if (latest.revision !== revision || !latest.plan.enabled) {
+                publish(latest);
+                return;
+              }
+              const h = latest.history;
+              // Never mutate a published snapshot, even on quota failure.
+              for (const date of new Set([day(before.t), day(sample.t)])) {
+                const row = h.days[date];
+                if (row)
+                  h.days[date] = {
+                    ...row,
+                    sum: { ...row.sum },
+                    run: { ...row.run },
+                  };
+              }
+              h.generation = { ...h.generation };
+              record(h, latest.plan, before, sample, session, requests);
+              if (h.last === sample.t) {
+                const updated = db().append(latest, before.t);
+                committedRevision = updated.revision;
+                publish(updated);
+              }
+            });
+            if (cancelled) return;
+            if (committedRevision !== undefined) {
+              revision = committedRevision;
+            } else if (usePower.getState().revision !== d.revision) {
+              previous = null;
+              lastServer = 0;
+              return;
+            }
+          } else revision = d.revision;
           previous = sample;
-          revision = d.revision;
           usePower.setState({
             sample,
             busy: requests.some((q) => !q.done),
             error: "",
           });
         } catch {
+          lastServer = 0;
           previous = null;
-          failed();
+          if (!cancelled) failed();
         } finally {
           if (!cancelled) timer = window.setTimeout(tick, 3000);
         }
@@ -189,13 +239,19 @@ export function EnergyCollector() {
         release = resolve;
       });
     };
-    if (navigator.locks) void navigator.locks.request(key, run).catch(failed);
-    else void run();
+    if (navigator.locks)
+      void navigator.locks
+        .request(key, { signal: controller.signal }, run)
+        .catch(() => {
+          if (!cancelled) failed();
+        });
+    else failed();
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
       release();
-      usePower.setState({ tracking: false, sample: null });
+      usePower.setState({ tracking: false, sample: null, busy: false });
     };
   }, [enabled]);
   return null;

@@ -414,9 +414,18 @@ export async function getInferenceStatus(
   return parseJsonOrThrow<InferenceStatusResponse>(response);
 }
 
-export async function getApiMonitor(): Promise<ApiMonitorResponse> {
-  const response = await authFetch("/api/inference/monitor");
-  return parseJsonOrThrow<ApiMonitorResponse>(response);
+// The energy sampler and Live monitor may poll in the same frame.
+// Share only in-flight reads. Never cache responses across completed requests.
+let monitorRead:Promise<ApiMonitorResponse>|undefined;
+export function getApiMonitor():Promise<ApiMonitorResponse>{
+ if(!monitorRead){
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),5000);
+ monitorRead=authFetch("/api/inference/monitor",{signal:controller.signal})
+ .then(response=>parseJsonOrThrow<ApiMonitorResponse>(response))
+ .finally(()=>{clearTimeout(timeout);monitorRead=undefined;});
+ }
+ return monitorRead;
 }
 
 export async function getApiMonitorEntry(

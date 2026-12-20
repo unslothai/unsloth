@@ -1426,6 +1426,7 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 }
 
 export function MonitorPage(): ReactElement {
+  const t=useT();
   useTimeFormat();
   const temperatureUnit = useTemperatureUnit();
   const [paused, setPaused] = useState(false);
@@ -1584,7 +1585,7 @@ export function MonitorPage(): ReactElement {
   });
   widgets.push({
     id: "electricity",
-    title: "Energy & cost",
+    title: t("electricity.title"),
     span: 4,
     element: <EnergyCard />,
   });

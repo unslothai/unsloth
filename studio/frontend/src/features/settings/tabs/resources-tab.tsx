@@ -766,7 +766,7 @@ export function ResourcesTab() {
         </div>
       </header>
 
-      <SettingsSection title="Electricity cost">
+      <SettingsSection title={t("electricity.title")}>
         <ElectricitySettings />
       </SettingsSection>
       <SettingsSection title={t("settings.resources.liveMonitor.title")}>

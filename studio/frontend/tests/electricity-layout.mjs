@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Run from studio/frontend after npm run build, with CHROMIUM pointing to Chrome/Edge.
+import { build } from "vite";
+import {
+  readFileSync,
+  readdirSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
+import assert from "node:assert/strict";
+
+const browser = process.env.CHROMIUM;
+assert(browser, "Set CHROMIUM to a Chromium executable");
+const assets = resolve("dist/assets");
+const css = readdirSync(assets).filter(
+  (name) =>
+    name.endsWith(".css") &&
+    (name.startsWith("index-") ||
+      readFileSync(join(assets, name), "utf8").includes(".energy-grid")),
+);
+assert(
+  css.some((name) => name.startsWith("index-")),
+  "Build Studio first",
+);
+const fixture = `
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {flushSync} from "react-dom";
+import {ElectricitySettings} from "./src/features/monitor/electricity-ui";
+import {en} from "./src/i18n/locales/en";
+import {ru} from "./src/i18n/locales/ru";
+const main=document.querySelector("main");
+const root=createRoot(main);
+const all=s=>[...main.querySelectorAll(s)];
+const check=(ok,name)=>{if(!ok)throw Error(name)};
+let count=0;
+try{
+ for(const lang of [en,ru]){
+  window.messages=lang.electricity;
+  flushSync(()=>root.render(React.createElement(ElectricitySettings,{key:lang===en?"en":"ru"})));
+  const click=text=>flushSync(()=>all("button").find(b=>b.textContent.trim()===text).click());
+  click("3");click("+ "+lang.electricity.zone);
+  check(all(".energy-row").length===7,"schedule");
+  click(lang.electricity.split);
+  check(all(".energy-row").length===8,"split");
+  flushSync(()=>all(".energy-row button[aria-label]")[0].click());
+  check(all(".energy-row").length===7,"undo");
+  main.querySelector("details").open=true;
+  click(lang.electricity.reset);
+  click(lang.electricity.cancel);
+  check(!main.querySelector("[role=alert]"),"cancel");
+  for(const zoom of [true,false])for(const scale of [.5,.8,1,1.25,1.5,2])
+   for(const width of (zoom?[320,360,400,480,600,788,960,1200]:[220,280,320,360,400,480,600,788])){
+    document.documentElement.style.setProperty("--ui-interface-scale",String(zoom?1:scale));
+    main.style.zoom=zoom?scale:1;
+    main.style.width=Math.floor(width/(zoom?scale:1))+"px";
+    const tag=[lang.electricity.title,zoom,scale,width].join("/");
+    check(main.scrollWidth<=main.clientWidth+1,tag+" main");
+    check(new Set(all(".energy-row button:not([aria-label])").map(b=>b.offsetLeft)).size===1,tag+" actions");
+    for(const el of all(".energy-grid,input,button,select")){
+      check(el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1,tag+" "+el.outerHTML.slice(0,120));
+    }
+    count++;
+   }
+ }
+ document.body.textContent="passed "+count;
+}catch(e){document.body.textContent=String(e)}
+`;
+const out = await build({
+  configFile: false,
+  logLevel: "error",
+  define: { "process.env.NODE_ENV": JSON.stringify("production") },
+  plugins: [
+    {
+      name: "electricity-fixture",
+      enforce: "pre",
+      resolveId(id) {
+        if (id === "test-entry" || id === resolve("test-entry"))
+          return resolve("test-entry.jsx");
+        if (
+          id === "@/i18n" ||
+          id.endsWith("/settings-dialog-store") ||
+          id === "./energy-collector"
+        )
+          return "\0" + id;
+      },
+      load(id) {
+        if (id === resolve("test-entry.jsx")) return fixture;
+        if (id === "\0@/i18n")
+          return 'export const useT=()=>k=>window.messages[k.split(".")[1]]';
+        if (id.endsWith("/settings-dialog-store"))
+          return "export const useSettingsDialogStore={}";
+        if (id === "\0./energy-collector")
+          return 'export const usePower=f=>f({revision:0,plan:{currency:"RUB",enabled:false,mode:"gpu",efficiency:100,extra:0,rates:["8.50"],slots:[{start:"00:00",zone:0}]}});export const removeDays=()=>{throw Error("unexpected deletion")};export const changePlan=()=>{}';
+      },
+    },
+  ],
+  build: {
+    write: false,
+    lib: { entry: "test-entry", name: "electricity", formats: ["iife"] },
+  },
+});
+const js = [out]
+  .flat()
+  .flatMap((x) => x.output)
+  .find((x) => x.type === "chunk").code;
+const dir = mkdtempSync(join(tmpdir(), "studio-electricity-"));
+try {
+  const file = join(dir, "test.html");
+  writeFileSync(
+    file,
+    '<!doctype html><html class="dark">' +
+      css
+        .map(
+          (x) =>
+            '<link rel="stylesheet" href="' +
+            pathToFileURL(join(assets, x)).href +
+            '">',
+        )
+        .join("") +
+      '<body><main class="settings-surface"></main><script>' +
+      js.replaceAll("</script", "<\\/script") +
+      "</script>",
+  );
+  const child = spawnSync(
+    browser,
+    [
+      "--headless=new",
+      "--disable-extensions",
+      "--no-first-run",
+      "--user-data-dir=" + join(dir, "profile"),
+      "--dump-dom",
+      pathToFileURL(file).href,
+    ],
+    {
+      encoding: "utf8",
+      timeout: 60000,
+      windowsHide: true,
+      maxBuffer: 16000000,
+    },
+  );
+  assert.equal(
+    child.status,
+    0,
+    child.error?.message ?? child.stderr.slice(-500),
+  );
+  assert.match(child.stdout.slice(-500), /passed 192/);
+  console.log("192 energy layout scenarios passed");
+} finally {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 300 });
+}

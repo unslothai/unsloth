@@ -1,0 +1,156 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+.energy-form {
+  container: tariffs / inline-size;
+  overflow-wrap: anywhere;
+}
+.energy-form :is(button, select, input:not([type="checkbox"])) {
+  min-height: max(2.4em, 32px);
+  max-width: 100%;
+  padding-block: .35em;
+}
+.energy-form button {
+  white-space: normal;
+}
+.energy-form input[type="date"],
+.energy-delete label {
+  min-width: 0;
+  max-width: 100%;
+}
+.energy-meter {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.energy-prices {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.energy-grid {
+  grid-template-columns: 1fr .8fr 1.5fr max-content max(2.4em, 32px);
+}
+.energy-row button {
+  padding-inline: .65em;
+}
+.energy-row button:last-child[aria-label] {
+  padding-inline: 0;
+}
+.energy-row input:focus-visible,
+.energy-row select:focus-visible {
+  outline-offset: -2px;
+}
+@container tariffs (width < 44em) {
+  .energy-meter {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .energy-prices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container tariffs (width < 35em) {
+  .energy-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .energy-head {
+    display: none;
+  }
+  .energy-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max(2.4em, 32px);
+    gap: .45em;
+    border-block-start: 1px solid var(--border);
+    padding-block: .55em;
+  }
+  .energy-row > span {
+    grid-column: 2 / -1;
+  }
+  .energy-row > span::before {
+    content: "→ ";
+  }
+  .energy-row button {
+    min-height: max(2.5em, 40px);
+  }
+}
+@container tariffs (width < 26em) {
+  .energy-row {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) max(2.4em, 32px);
+  }
+  .energy-row > :nth-child(3) {
+    grid-column: 1 / -1;
+  }
+  .energy-row > :nth-child(4) {
+    grid-column: 1 / 3;
+  }
+}
+@container tariffs (width < 22em) {
+  .energy-meter {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .energy-rate {
+    flex-direction: column;
+    align-items: stretch;
+    gap: .2em;
+  }
+  .energy-prices > div {
+    align-items: end;
+  }
+  .energy-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max(2.4em, 32px);
+  }
+}
+@container tariffs (width < 18em) {
+  .energy-row {
+    grid-template-columns: minmax(0, 1fr) max(2.4em, 32px);
+  }
+  .energy-row > :nth-child(4) {
+    grid-column: 1;
+  }
+  .energy-row > :nth-child(-n + 3) {
+    grid-column: 1 / -1;
+  }
+  .energy-row > span {
+    padding-inline: .5em;
+  }
+  .energy-delete {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .energy-delete input {
+    display: block;
+    width: 100%;
+  }
+}
+
+@container tariffs (width < 22em) {
+  .energy-rate > span {
+    min-width: 0;
+    white-space: normal;
+  }
+  .energy-prices > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max(2.4em, 32px);
+  }
+  .energy-prices input {
+    padding-inline: .4em;
+  }
+  .energy-delete {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .energy-delete input {
+    display: block;
+    width: 100%;
+    padding-inline: .2em;
+    font-size: min(1em, 8cqi);
+  }
+  .energy-delete button {
+    min-width: 0;
+    justify-self: stretch;
+  }
+}
+@container tariffs (width < 14em) {
+  .energy-prices > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .energy-prices button {
+    justify-self: end;
+  }
+  .energy-form button {
+    padding-inline: .3em;
+  }
+}
