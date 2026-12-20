@@ -66,6 +66,9 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
+    "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
+    "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
+    "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
     # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
     "c112k": {"ctx": 114688},
@@ -147,6 +150,16 @@ PROFILES = {
     },
     # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
     "igpu": {"igpu": True},
+    # Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on Windows Vulkan with 96 GB set aside in the BIOS:
+    # the iGPU reports 114507 MiB (carve-out + 16 GB shared) and Windows sees 32406 MiB of RAM.
+    "strix_win": {
+        "igpu": True,
+        "card": "AMD Radeon(TM) 8060S Graphics",
+        "total_mib": 114507,
+        "free_mib": 108777,
+        "ram_mib": 32406,
+        "avail_mib": 24576,
+    },
     # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
     "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
     "mainline_off": {"env": {"UNSLOTH_INKLING_DSPARK_MAINLINE": "0"}},
@@ -264,6 +277,10 @@ def cells(full = None):
         for gen in (3, 4):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
+    for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
+    for group in ("cuda-win", "rocm-linux", "rocm-win"):
+        add(group, "gemma4_26b_a4b_q4kxl", 24, 4, 32, "g26_ctx")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
@@ -369,6 +386,8 @@ def cells(full = None):
             for vram in (12, 16, 24):
                 for avail in range(13, 31):
                     add(group, model, vram, 4, avail + 5, avail = avail)
+    # Qwen4-35B-A3B on that Strix Halo (#24261 kept it in system RAM): the whole model stays on the GPU.
+    add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -574,7 +593,7 @@ def fake_gpu(cell):
     S = cell["vram_gb"]
     if vendor == "cpu" or not S:
         return vendor, None, 0, 0
-    total = S * 1024 - S * 5
+    total = PROFILES[cell["profile"]].get("total_mib", S * 1024 - S * 5)
     free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
     free = PROFILES[cell["profile"]].get("free_mib", free)
     width = PROFILES[cell["profile"]].get("width", 16)
@@ -582,7 +601,7 @@ def fake_gpu(cell):
         name, cc = CUDA_CARDS[S]
         spec = "%s|%d|%d|%s|595.99|13.2|%d|16|%d" % (name, total, free, cc, cell["gen"], width)
     else:
-        name = PROFILES[cell["profile"]].get("card", AMD_CARDS[S])
+        name = PROFILES[cell["profile"]].get("card") or AMD_CARDS[S]
         spec = "%s|%d|%d|0.0|0|0|%d|16|16" % (name, total, free, cell["gen"])
     return vendor, spec, total, free
 
@@ -760,6 +779,10 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
                         ModelConfig,
                         B,
                     )
+                    from utils import binary_scan as _bs
+
+                    # Forked cells inherit the group's scan cache: count only this cell's own maps.
+                    _bs.map_counts.clear()
                     if os.environ.get("LAUNCH_PLAN_PROFILE"):
                         import cProfile
 
@@ -768,6 +791,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
                         prof.dump_stats(out + ".prof")
                     else:
                         row = _run_cell(*args)
+                    row["scan_maps"] = dict(_bs.map_counts)
                     with open(out, "w") as f:
                         json.dump(row, f)
                 except BaseException as e:  # noqa: BLE001
@@ -863,8 +887,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.environ.pop("FAKE_GPU", None)
     cpus = PROFILES[cell["profile"]].get("cpus", 16)
     phys = PROFILES[cell["profile"]].get("phys", 8)
-    ram = int(cell["ram_gb"] * 1024) * MIB
-    avail = int(cell_avail_gb(cell) * 1024) * MIB
+    ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
+    avail = int(PROFILES[cell["profile"]].get("avail_mib", cell_avail_gb(cell) * 1024)) * MIB
 
     if torch is not None:
         if vendor == "cuda":
@@ -931,7 +955,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 free_mib = free,
                 is_igpu = bool(PROFILES[cell["profile"]].get("igpu")),
                 total_mib = total,
-                name = "AMD Radeon 780M Graphics"
+                name = PROFILES[cell["profile"]].get("card", "AMD Radeon 780M Graphics")
                 if PROFILES[cell["profile"]].get("igpu")
                 else PROFILES[cell["profile"]].get("card", AMD_CARDS[cell["vram_gb"]]),
                 type_known = True,

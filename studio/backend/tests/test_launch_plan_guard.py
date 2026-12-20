@@ -111,6 +111,18 @@ def test_every_cell_launches(plan):
     assert len(plan["results"]) == len(H.cells())
 
 
+def test_each_library_mapped_at_most_once_per_load(plan):
+    """binary_scan answers every marker a load asks of a file from one read of it."""
+    twice = [
+        f"{cid}: {path} x{n}"
+        for cid, row in sorted(plan["results"].items())
+        for path, n in sorted((row.get("scan_maps") or {}).items())
+        if n > 1
+    ]
+    _report(twice, "read a native library more than once")
+    assert any(row.get("scan_maps") for row in plan["results"].values()), "no scan was counted"
+
+
 def test_no_default_moe_cache_cpu_share(plan):
     """Opt-in (#22968) except the thin-link default; share 1 on PCIe 3 cut decode to 0.40-0.70x (#22404, #22522)."""
     bad = []
@@ -218,6 +230,10 @@ def test_launch_sanity(plan):
             bad.append(f"{cid}: {st} with n_max {n_max}")
         if "--moe-cache-cpu-share" in argv and "--moe-cache-mib" not in argv:
             bad.append(f"{cid}: CPU share without an expert cache")
+        # llama.cpp keeps only the last --fit-target and warns; an earlier pair is a planner leak.
+        n_ft = sum(1 for a in argv if a in ("--fit-target", "-fitt"))
+        if n_ft > 1:
+            bad.append(f"{cid}: {n_ft} --fit-target pairs (llama.cpp uses only the last)")
         ft = _int(_flag(argv, "--fit-target"))
         if ft is not None and (ft < 0 or (cell["vram_gb"] and ft >= cell["vram_gb"] * 1024 // 2)):
             bad.append(f"{cid}: --fit-target {ft} MiB on a {cell['vram_gb']} GB card")

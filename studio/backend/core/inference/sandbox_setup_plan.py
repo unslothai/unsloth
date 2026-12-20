@@ -376,6 +376,10 @@ def windows_builtin_container_update() -> tuple[str, str] | None:
     needed = BUILTIN_CONTAINER_MIN_UBR.get(build)
     if needed is None or ubr >= needed:
         return None
+    from .mxc_runtime import builtin_container_api_present
+
+    if builtin_container_api_present():  # Windows already has it, whatever the build table says
+        return None
     return f"{build}.{ubr}", f"{build}.{needed}"
 
 

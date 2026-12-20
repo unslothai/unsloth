@@ -33,6 +33,7 @@ from utils.llama_cpp_changelog import (
     unavailable_reason,
 )
 from utils.prebuilt import freshness_flow as _freshness_flow
+from utils import binary_scan
 from utils.prebuilt import single_flight
 from utils.prebuilt import update_flow as _flow
 from utils.prebuilt.llama_backend import (
@@ -141,10 +142,7 @@ def _resolve_prebuilt_for_host(*, force_refresh: bool = False) -> Optional[dict]
     )
 
 
-def _installed_build_number(binary: Optional[str]) -> Optional[int]:
-    """Best-effort build number from ``llama-server --version``. Current llama.cpp reports a semantic version then ``build NNNN``; older binaries put the build directly after ``version:``. A build <= 1 (setup's ``--depth 1`` source build, #12798) is recovered from the checkout's bNNNN tag; None when that fails, treated as unknown (offer update)."""
-    if not binary:
-        return None
+def _version_output(binary: str) -> Optional[str]:
     try:
         proc = subprocess.run(
             [binary, "--version"],
@@ -156,7 +154,21 @@ def _installed_build_number(binary: Optional[str]) -> Optional[int]:
         )
     except Exception:  # pragma: no cover - defensive
         return None
-    output = "\n".join((proc.stderr or "", proc.stdout or ""))
+    if proc.returncode != 0:
+        return None  # a failed run is retried, never kept
+    return "\n".join((proc.stderr or "", proc.stdout or ""))
+
+
+def _installed_build_number(binary: Optional[str]) -> Optional[int]:
+    """Best-effort build number from ``llama-server --version``. Current llama.cpp reports a semantic version then ``build NNNN``; older binaries put the build directly after ``version:``. A build <= 1 (setup's ``--depth 1`` source build, #12798) is recovered from the checkout's bNNNN tag; None when that fails, treated as unknown (offer update)."""
+    if not binary:
+        return None
+    # The --version text per binary version (About panel, update status): re-run only after an update.
+    output = binary_scan.probe(
+        binary, "llama_server_version", lambda: _version_output(binary), keep = bool
+    )
+    if not output:
+        return None
     m = re.search(r"version:[^\r\n]*\bbuild\s+(\d+)\b", output)
     if not m:
         m = re.search(r"version:\s*(\d+)\b(?!\.)", output)

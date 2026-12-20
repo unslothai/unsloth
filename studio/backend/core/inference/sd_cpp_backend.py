@@ -120,6 +120,7 @@ from core.inference.sd_cpp_engine import (
 )
 from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
+from utils import binary_scan
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.card_names import (
@@ -543,8 +544,33 @@ def classify_start_status(binary: str, returncode: int) -> Optional[tuple[str, s
     return None
 
 
+# A runnable verdict holds per binary version, bin-dir listing and env; the TTL bounds a host library
+# removed outside the bin dir. Unrunnable or flaky answers are never cached, so a repair is seen at once.
+_RUNNABLE_TTL_S = 300.0
+
+
 def _server_binary_runnable(binary: str) -> bool:
     """Probes runnability with the server's env before a multi-GB asset download; only OSError or exit 126/127/0xC0000135 means unrunnable."""
+    try:
+        bindir = os.stat(os.path.dirname(os.path.abspath(str(binary))) or ".")
+        extra = (
+            binary_scan.env_key(runtime_env(binary)),
+            (bindir.st_ino, bindir.st_mtime_ns, getattr(bindir, "st_ctime_ns", 0)),
+        )
+    except Exception:  # noqa: BLE001 - no cache key: probe live, as before
+        return _probe_server_binary_runnable(binary)[0]
+    return binary_scan.probe(
+        binary,
+        "sd_server_runnable",
+        lambda: _probe_server_binary_runnable(binary),
+        extra = extra,
+        ttl = _RUNNABLE_TTL_S,
+        keep = lambda verdict: verdict == (True, True),
+    )[0]
+
+
+def _probe_server_binary_runnable(binary: str) -> tuple[bool, bool]:
+    """(runnable, decisive): a flaky probe passes but is not evidence worth keeping."""
     import subprocess
 
     try:
@@ -559,9 +585,9 @@ def _server_binary_runnable(binary: str) -> bool:
     except OSError as exc:
         # cannot exec at all (wrong arch / no execute bit / missing loader)
         note_native_start_failure(NATIVE_FAILURE_EXEC, f"{os.path.basename(str(binary))}: {exc}")
-        return False
+        return False, True
     except Exception:  # noqa: BLE001 -- don't block on a flaky probe
-        return True
+        return True, False
     # Negative = signal death (e.g. SIGILL); Windows loader failures are large positive codes.
     failure = classify_start_status(binary, proc.returncode)
     if failure is not None:
@@ -570,7 +596,7 @@ def _server_binary_runnable(binary: str) -> bool:
         proc.returncode >= 0
         and proc.returncode not in (126, 127)
         and proc.returncode not in _WINDOWS_IMAGE_LOAD_FAILURE_STATUSES
-    )
+    ), True
 
 
 def _usable_or_discard_managed(binary: str) -> bool:
@@ -599,15 +625,12 @@ _HELP_TEXT_CACHE_MAX = 8
 _help_text_cache_lock = threading.Lock()
 
 
-def _help_cache_key(binary: str) -> Optional[tuple[str, int, int]]:
+def _help_cache_key(binary: str) -> Optional[tuple]:
     # A bare name is resolved by the spawn through PATH, not by stat; only explicit paths are cached.
     if not os.path.dirname(binary):
         return None
-    try:
-        st = os.stat(binary)
-    except (OSError, ValueError):
-        return None
-    return (os.path.abspath(binary), int(st.st_size), int(st.st_mtime_ns))
+    # (realpath, dev, ino, size, mtime_ns, ctime_ns): a same-size, same-mtime replace re-probes.
+    return binary_scan.file_identity(binary)
 
 
 def _sd_cpp_probe_output(binary: str, *args: str) -> Optional[str]:
@@ -2564,37 +2587,15 @@ def _superseded_legacy_server(binary: Optional[str], accelerator: str) -> bool:
         return False
 
 
-_ARCH_MARKER_CACHE: dict[tuple[str, int, int, str], bool] = {}
 _SD_CPP_LIBS = ("stable-diffusion.dll", "libstable-diffusion.so", "libstable-diffusion.dylib")
 
 
 def _file_carries_marker(path: str, marker: str) -> Optional[bool]:
-    try:
-        st = os.stat(path)
-        key = (str(path), int(st.st_size), int(st.st_mtime_ns), marker)
-    except OSError:
-        return None
-    hit = _ARCH_MARKER_CACHE.get(key)
-    if hit is not None:
-        return hit
-    needle = marker.encode()
-    chunk = 8 << 20
-    found = False
-    try:
-        with open(path, "rb") as fh:
-            tail = b""
-            while True:
-                block = fh.read(chunk)
-                if not block:
-                    break
-                if needle in tail + block:
-                    found = True
-                    break
-                tail = block[-(len(needle) - 1) :] if len(needle) > 1 else b""
-    except OSError:
-        return None
-    _ARCH_MARKER_CACHE[key] = found
-    return found
+    """None when the file is missing or unreadable; one cached read answers every registered marker."""
+    from core.inference.sd_cpp_cudnn import SD_CPP_FILE_GLOBS
+
+    found = binary_scan.contains_each_or_none(path, [marker.encode()], family = SD_CPP_FILE_GLOBS)
+    return None if found is None else found[0]
 
 
 def binary_carries_marker(
@@ -2657,6 +2658,26 @@ def _family_reads_vision(fam: Any) -> bool:
 
 # Marker of builds keeping reference alpha (e112ab5) and no centre-crop (78557f8/e012065).
 _REFERENCE_FIDELITY_MARKER = "error: allocate memory for channel promotion"
+
+
+def _register_sd_cpp_markers() -> None:
+    """Every family arch / edit marker joins the first read of an sd.cpp binary or its library."""
+    from core.inference import diffusion_families
+    from core.inference.sd_cpp_cudnn import SD_CPP_FILE_GLOBS
+
+    markers = {_REFERENCE_FIDELITY_MARKER}
+    for fam in getattr(diffusion_families, "_FAMILIES", ()):
+        for attr in ("sd_cpp_arch_marker", "sd_cpp_edit_marker"):
+            value = getattr(fam, attr, None)
+            if isinstance(value, str) and value:
+                markers.add(value)
+    binary_scan.register(SD_CPP_FILE_GLOBS, *(m.encode() for m in sorted(markers)))
+
+
+try:
+    _register_sd_cpp_markers()
+except Exception:  # noqa: BLE001 - registration only batches reads; each query still answers alone
+    pass
 
 
 def _native_condition_images(
