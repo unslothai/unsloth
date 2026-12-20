@@ -24136,7 +24136,7 @@ def _fit_result_to_room(
     session_id = None,
     reader = None,
 ):
-    """Only real results get readers. Fit probes must never write files."""
+    """Fit probes must never write files."""
     if not isinstance(text, str) or not text:
         return text
     if _request_result_room() is None:

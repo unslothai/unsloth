@@ -37,7 +37,6 @@ def write(
     *,
     locate_cut: bool = False,
 ) -> Optional[str]:
-    """Return the exported path, optionally annotated for the recovery prompt."""
     if not thread_id:
         return None
     path = path_for(thread_id)
