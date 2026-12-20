@@ -109,6 +109,39 @@ def test_the_cut_thought_is_cut_back_and_held_for_the_threads_next_request(monke
     assert cut_thought.take(THREAD) is None
 
 
+@pytest.mark.parametrize("tool_loop", [False, True])
+def test_explicit_context_error_during_a_thought(monkeypatch, persisted, tool_loop):
+    streams = [
+        [
+            _sse({"reasoning_content": _LONG_THOUGHT}),
+            'data: {"error":{"code":"context_length_exceeded","message":"context window exceeded"}}\n',
+        ]
+    ]
+    if tool_loop:
+        streams.append([_sse({"content": "Migration staged."}), _finish("stop"), _done()])
+    backend = _with_server_helpers(_make_backend(monkeypatch, streams, []), monkeypatch)
+    if tool_loop:
+        assert "Migration staged." in _content(_with_tools(backend))
+    else:
+        assert _plain(backend)[-1]["finish_reason"] == "length"
+        assert cut_thought.take(THREAD).close_marker == _TEMPLATE_CLOSE
+
+
+@pytest.mark.parametrize("run", [_plain, lambda backend: _with_tools(backend)])
+def test_kv_starvation_during_reasoning_stays_an_error(monkeypatch, persisted, run):
+    from core.inference.stream_errors import LlamaStreamError
+
+    streams = [
+        [
+            _sse({"reasoning_content": _LONG_THOUGHT}),
+            'data: {"error":{"message":"Context size has been exceeded."}}\n',
+        ]
+    ]
+    with pytest.raises(LlamaStreamError, match = "Context size"):
+        run(_make_backend(monkeypatch, streams, []))
+    assert cut_thought.take(THREAD) is None
+
+
 @pytest.mark.parametrize(
     "stream, kwargs",
     [
@@ -164,6 +197,31 @@ def test_a_tool_turn_the_window_cut_is_held_for_the_threads_next_request(monkeyp
     assert cut is not None and cut.close_marker == _TEMPLATE_CLOSE
     assert "Lower the reasoning effort" not in _content(events)
     assert [e["finish_reason"] for e in events if e.get("type") == "metadata"] == ["length"]
+
+
+@pytest.mark.parametrize(
+    "policy,degraded", [("checkpoint", False), ("rolling", False), ("checkpoint", True)]
+)
+def test_archivable_tool_chat_defers_to_reset_immediately(monkeypatch, persisted, policy, degraded):
+    payloads = []
+    backend = _with_server_helpers(
+        _make_backend(
+            monkeypatch,
+            [_thought_cut(3996), [_sse({"content": "Resumed."}), _finish("stop"), _done()]],
+            payloads,
+        ),
+        monkeypatch,
+    )
+    monkeypatch.setattr("core.inference.llama_cpp._can_reset_epoch", lambda *a, **kw: True)
+    monkeypatch.setattr("core.inference.llama_cpp._archive_is_degraded", lambda: degraded)
+    monkeypatch.setattr(backend, "count_chat_tokens", lambda *a, **kw: 100)
+    events = _with_tools(backend, context_overflow = "truncate_oldest", context_policy = policy)
+    if degraded or policy == "rolling":
+        assert len(payloads) == 2 and "Resumed." in _content(events)
+        return
+    assert len(payloads) == 1
+    assert events[-1]["finish_reason"] == "length"
+    assert cut_thought.take(THREAD).close_marker == _TEMPLATE_CLOSE
 
 
 def test_a_tool_turn_cut_across_retries_keeps_every_attempts_thought(monkeypatch, persisted):
@@ -302,7 +360,7 @@ def test_the_note_names_the_search_and_the_transcript(persisted, archived, tmp_p
     path = tmp_path / f"transcript-{THREAD}.md"
     assert note == (
         f"The previous model stopped thinking, so re-check via search_conversation or read the "
-        f"transcript at {path} and continue work."
+        f"transcript at {path} and continue work.\nOriginal request: Plan the migration"
     )
     transcript = path.read_text()
     assert "Plan the migration" in transcript
@@ -545,6 +603,19 @@ def test_the_route_reparses_and_archives_off_the_event_loop():
         for guard in guards
         for stmt in guard.body
     )
+
+
+def test_recent_cuts_share_a_memory_bound(persisted, monkeypatch):
+    monkeypatch.setattr(cut_thought, "_pending", {})
+    monkeypatch.setattr(cut_thought, "_taken", {})
+    monkeypatch.setattr(cut_thought, "_CACHE_BYTES", 4096, raising = False)
+    cut_thought.mark("done", "x" * 1600)
+    cut_thought.take("done")
+    cut_thought.mark("previous", "x" * 1600)
+    assert cut_thought.mark("newest", "x" * 1600)
+    assert cut_thought.recent("done") is None
+    assert cut_thought.take("previous") and cut_thought.take("newest")
+    assert not cut_thought.mark("huge", "x" * 4097)
 
 
 def test_expired_cuts_do_not_pile_up(persisted, monkeypatch):

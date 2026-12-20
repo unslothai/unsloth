@@ -2091,6 +2091,8 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
 FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
 # "0": a multi-image Z-Image request on one card goes back to one batched call of all its rows.
 ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
+# "0": a multi-image Qwen-Image-2.1 request under tensor parallel goes back to one batched call of all its rows.
+QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
 
 
 def _generation_chunks(
@@ -5960,15 +5962,44 @@ class _KeyPipe:
         return value
 
 
-def _zimage_rows_spread(pipe: Any) -> bool:
-    """Split placement or armed CFG-parallel router (the Z-Image CFG split arms on every one-card load, so not it)."""
+def _zimage_rows_spread(pipe: Any, guided: bool = True) -> bool:
+    """Split placement, or an armed CFG-parallel router on a guided call (its CFG split sends one branch per card).
+    An unguided batch on a router has no row split and the token split takes batch 1 only, so it stays on the first
+    card (Kaggle 2xT4 rb4 0.74x of N1): rows alone then token-split over both cards. The Z-Image CFG split arms on
+    every one-card load, so it is not a second card. Unreadable placement: True."""
     if pipe is None:
         return False
     try:
         from . import diffusion_multigpu as mg
-        return bool(mg.is_split(pipe) or mg._CFG_ROUTERS.get(pipe) is not None)
+        if mg.is_split(pipe):
+            return True
+        if mg._CFG_ROUTERS.get(pipe) is None:
+            return False
     except Exception:  # noqa: BLE001 - unknown placement: keep the batched call
         return True
+    return guided
+
+
+def _rows_guided(family: Any, guidance: Any) -> bool:
+    """Whether this call runs a negative branch per row (unknown family or guidance: True)."""
+    if guidance is None or family is None:
+        return True
+    try:
+        return bool(_negative_prompt_engaged(family, guidance))
+    except Exception:  # noqa: BLE001 - unknown guidance mode: guided
+        return True
+
+
+def _qwen21_rows_tp(pipe: Any) -> bool:
+    """Qwen-Image-2.1 under tensor parallel: every call already runs on both cards, so its rows lose nothing alone,
+    and a batched call was no faster per image (Kaggle 2xT4 Qwen-Image-2.1-Turbo rb4: 0.92x of N1). One-card and
+    CFG-replica loads keep the batched call (not measured). Unreadable: False, the batched call."""
+    try:
+        from .diffusion_tp2 import is_installed
+        transformer = getattr(pipe, "transformer", None)
+        return transformer is not None and bool(is_installed(transformer))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _zimage_rows_nvidia(pipe: Any) -> bool:
@@ -5976,7 +6007,9 @@ def _zimage_rows_nvidia(pipe: Any) -> bool:
     try:
         import torch
 
-        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+        from .rocm_bf16 import is_rocm_torch
+
+        if is_rocm_torch(torch) or not torch.cuda.is_available():
             return False
         transformer = getattr(pipe, "transformer", None)
         param = next(iter(transformer.parameters()), None) if transformer is not None else None
@@ -20495,7 +20528,7 @@ class DiffusionBackend:
 
                 # Chunks: all jobs in one forward unless batch_size caps it; OOM backoff halves a
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
-                rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)
+                rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
                 if rows_alone:
                     logger.info(
@@ -21801,29 +21834,49 @@ class DiffusionBackend:
                 private = True
         return prompt_key, private
 
-    def _flux3_rows_alone(self, state: Any) -> bool:
+    def _flux3_rows_alone(
+        self,
+        state: Any,
+        guidance: Any = None,
+    ) -> bool:
         """Multi-image FLUX.3 renders one image per call where ``request_batching`` is serial: batched rows there are
         no faster per image, compile a new batch size in the first such request, and differ from single renders.
         A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them.
-        Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only."""
+        Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only; and on one card plus a CFG
+        replica for unguided calls (:func:`_zimage_rows_spread`). Qwen-Image-2.1 under tensor parallel, unguided
+        (:func:`_qwen21_rows_tp`)."""
         family = getattr(state, "family", None)
-        zimage = getattr(family, "name", None) == "z-image"
-        if not (zimage or is_flux3_family(family)) or batch_idle_race.racing():
+        name = getattr(family, "name", None)
+        zimage = name == "z-image"
+        qwen21 = name == "qwen-image-2.1"
+        if not (zimage or qwen21 or is_flux3_family(family)) or batch_idle_race.racing():
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
-        if (
-            os.environ.get(ZIMAGE_ROWS_SERIAL_ENV if zimage else FLUX3_ROWS_SERIAL_ENV) or ""
-        ).strip().lower() in (
+        env = (
+            ZIMAGE_ROWS_SERIAL_ENV
+            if zimage
+            else QWEN21_ROWS_SERIAL_ENV
+            if qwen21
+            else FLUX3_ROWS_SERIAL_ENV
+        )
+        if (os.environ.get(env) or "").strip().lower() in (
             "0",
             "off",
             "false",
             "no",
         ):
             return False
+        pipe = getattr(state, "pipe", None)
         if zimage and (
-            not _zimage_rows_nvidia(getattr(state, "pipe", None))
-            or _zimage_rows_spread(getattr(state, "pipe", None))
+            not _zimage_rows_nvidia(pipe)
+            or _zimage_rows_spread(pipe, _rows_guided(family, guidance))
+        ):
+            return False
+        if qwen21 and (
+            not _zimage_rows_nvidia(pipe)
+            or not _qwen21_rows_tp(pipe)
+            or _rows_guided(family, guidance)
         ):
             return False
         try:
@@ -21835,7 +21888,10 @@ class DiffusionBackend:
     def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
         """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
         at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
-        instead of each image taking the token split alone. Not with guidance: its branches take the replica."""
+        instead of each image taking the token split alone. Not with guidance: its branches take the replica.
+        FLUX.3 only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows on one card."""
+        if not is_flux3_family(getattr(state, "family", None)):
+            return False
         try:
             if _negative_prompt_engaged(state.family, guidance):
                 return False

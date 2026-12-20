@@ -8,7 +8,6 @@ from __future__ import annotations
 import inspect
 import math
 import os
-import pathlib
 from pathlib import Path
 
 import pytest
@@ -676,14 +675,17 @@ def test_the_linked_library_names_are_read_once_per_binary_version(tmp_path, mon
     server.write_bytes(b"\0libllama-common.so.0\0" * 4)
     lib = tmp_path / "libllama-common.so.0"
     lib.write_bytes(b"lib")
+    from utils import binary_scan
+
+    binary_scan.clear()
     reads = []
-    real = pathlib.Path.read_bytes
+    real = open
 
-    def read_bytes(self):
-        reads.append(self.name)
-        return real(self)
+    def counting_open(path, *a, **k):
+        reads.append(os.path.basename(os.fspath(path)))
+        return real(path, *a, **k)
 
-    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(binary_scan, "open", counting_open, raising = False)
     for _ in range(3):
         assert lc._linked_llama_libs(server, tmp_path) == [lib]
     assert reads.count("llama-server") == 1
@@ -708,8 +710,7 @@ def test_a_missing_binary_fails_closed(tmp_path):
 def test_a_cached_probe_rereads_the_shared_library(tmp_path, monkeypatch):
     """Capability cache keys on the server only; a swapped libllama-common must re-probe."""
     binary = h.elf(tmp_path / "llama-server", b"libllama-common.so")
-    st = binary.stat()
-    key = (str(binary), st.st_mtime_ns, st.st_size)
+    key = B._probe_cache_key(str(binary))
     monkeypatch.setattr(B, "_exec_path_for_launch", staticmethod(lambda b: b))
     monkeypatch.setitem(
         B._capability_cache,
@@ -965,8 +966,19 @@ def test_the_one_slot_retry_reprices_the_reserve(tmp_path):
     assert retry.count("--fit-target") <= first.count("--fit-target")
 
 
-def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
+def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path, monkeypatch):
     """User --fit-target equal to the reserve stays theirs; retry drops only Studio's pair."""
+    # The spawn passes only the last pair; check the planned argv the retry rebuilds from.
+    planned = []
+    single = lc._single_fit_target_argv
+
+    def record(cmd):
+        out = single(cmd)
+        if cmd and str(cmd[0]) == "/fake/llama-server":
+            planned.append(list(cmd))
+        return out
+
+    monkeypatch.setattr(lc, "_single_fit_target_argv", record)
     (tmp_path / "plain").mkdir()
     backend, gguf = h.cuda_backend(tmp_path / "plain")
     plain = h.spawns(
@@ -979,6 +991,7 @@ def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
         dspark_draft_path = h.sidecar(tmp_path),
     )[0]
     reserved = str(h.margin(plain))
+    planned.clear()
     backend, gguf = h.cuda_backend(tmp_path)
     cmds = _one_slot_retry(
         h.slot_priced(backend),
@@ -987,8 +1000,11 @@ def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
         extra_args = ["--fit-target", reserved, "--fit-target", "1024"],
     )
     assert len(cmds) >= 2, [c[-6:] for c in cmds]
-    retry = h.fit_targets(cmds[1])
+    spawned = h.fit_targets(cmds[1])
+    assert len(spawned) == 1, spawned
+    retry = h.fit_targets(next(p for p in planned if single(p) == cmds[1]))
     assert retry[-3:-1] == [reserved, "1024"], retry
+    assert spawned == retry[-1:], (spawned, retry)
     assert FLOOR + 1024 <= int(retry[-1]) < FLOOR + 2 * 1024, retry
 
 

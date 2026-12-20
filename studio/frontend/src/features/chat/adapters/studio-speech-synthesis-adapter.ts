@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { takeReadSelection } from "../voice/read-aloud-selection";
 import { TTS_MAX_TOKENS } from "@/features/audio/audio-workspace-constants";
 import { authFetch } from "@/features/auth";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
@@ -694,7 +695,11 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
   ): SpeechSynthesisAdapter.Utterance {
     const routed = routeSpeech(spokenText);
     const voice = routed?.voice ?? null;
-    const text = markdownToSpeechText(stripSearchImageTokens(routed ? routed.text : spokenText));
+    // After routing: the reply picks the voice, the selection is what gets read.
+    const selected = takeReadSelection();
+    const text = markdownToSpeechText(
+      stripSearchImageTokens(selected ?? (routed ? routed.text : spokenText)),
+    );
     const subscribers = new Set<() => void>();
 
     const handleEnd = (

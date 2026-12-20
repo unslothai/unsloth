@@ -81,6 +81,7 @@ import {
   UNSLOTH_START_DOCS_URL,
   detailsFor,
 } from "../components/coding-agent-list";
+import { ClaudeDesktopCard } from "../components/claude-desktop-card";
 import { McpAccessSection } from "../components/mcp-access-section";
 import { SettingsSection } from "../components/settings-section";
 import {
@@ -1449,6 +1450,8 @@ export function AgentsTab() {
           {t("settings.agents.modelNote")}
         </p>
       </section>
+
+      <ClaudeDesktopCard />
 
       <SettingsSection
         title={t("settings.agents.options.title")}

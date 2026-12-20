@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Badge } from "@/components/ui/badge";
@@ -284,7 +285,7 @@ export function EngineInstall({
       )}
       {failed && (
         <details>
-          <summary>{t("managedEngines.details")}</summary>
+          <DisclosureSummary className="w-fit">{t("managedEngines.details")}</DisclosureSummary>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-ui-11">
             {engine.job.message}
           </pre>

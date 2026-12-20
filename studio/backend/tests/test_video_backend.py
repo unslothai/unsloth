@@ -586,6 +586,7 @@ class _FakeModularPipe:
     def __init__(self) -> None:
         self.scheduler = _FakeH3Scheduler()
         self.after_encode = None
+        self.on_decode = None
         self.forwards = 0
         self.decodes = 0
         self.load_kwargs = None
@@ -623,6 +624,8 @@ class _FakeModularPipe:
             self.forwards += 1
             self.scheduler.step(object(), 0, object())
         self.decodes += 1
+        if self.on_decode is not None:
+            self.on_decode()
         return {"videos": [[object() for _ in range(int(num_frames or 1))]], "audio": None}
 
 
@@ -1822,6 +1825,45 @@ def test_cancel_during_export_discards_clip(fake_runtime, monkeypatch):
     monkeypatch.setattr(VideoBackend, "_encode_mp4", staticmethod(_encode_and_cancel))
     with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         backend.generate(prompt = "a fox", steps = 4)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_stop_mid_denoise_skips_the_diffusers_decode(fake_runtime, monkeypatch, enabled):
+    # As in diffusers' Wan / LTX-2 pipelines: an interrupt only skips the remaining steps, then the decode still runs.
+    if enabled:
+        monkeypatch.delenv("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", "0")
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    pipe = backend._state.pipe
+    stop_at = {"step": 1}
+    accepted = []
+
+    def _finish(self, num_inference_steps, num_frames, callback_on_step_end):
+        for step in range(int(num_inference_steps or 1)):
+            if self._interrupt:
+                continue
+            if step == stop_at["step"]:
+                accepted.append(backend.cancel_generate())
+            callback_on_step_end(self, step, 0, {})
+        self.vae.decode(object())
+        return types.SimpleNamespace(
+            frames = [[object() for _ in range(int(num_frames or 1))]], audio = None
+        )
+
+    monkeypatch.setattr(_FakeWanPipeBase, "_finish", _finish)
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    assert accepted == [True]
+    assert pipe.vae.decodes == (0 if enabled else 1)
+    assert "decode" not in vars(pipe.vae)
+
+    # The next render decodes as before.
+    stop_at["step"] = None
+    before = pipe.vae.decodes
+    backend.generate(prompt = "a fox", steps = 4)
+    assert pipe.vae.decodes == before + 1
 
 
 def test_singleton():
@@ -6057,6 +6099,38 @@ def test_h3_modular_stop_before_more_work(fake_runtime, monkeypatch, enabled, wh
     backend.generate(prompt = "a fox", steps = 4)
     assert pipe.forwards == before + 4
     assert "set_timesteps" not in vars(pipe.scheduler)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("at", [1, 3])
+def test_h3_modular_stop_during_vae_decode(fake_runtime, monkeypatch, enabled, at):
+    monkeypatch.setenv("UNSLOTH_H3_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    pipe = _load_h3_modular(backend)
+    calls = []
+
+    def clip(index):
+        calls.append(index)
+        if len(calls) == at:
+            assert backend.cancel_generate()
+        return index
+
+    def decode():
+        for i in (1, 2, 3):
+            assert pipe.vae._decode_clip(i) == i
+        calls.append("audio")
+
+    pipe.vae = types.SimpleNamespace(_decode_clip = clip)
+    pipe.on_decode = decode
+    with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
+        backend.generate(prompt = "a fox", steps = 4)
+    complete = [1, 2, 3, "audio"]
+    assert calls == (complete[:at] if enabled else complete)
+    assert pipe.vae._decode_clip is clip
+
+    backend.generate(prompt = "a fox", steps = 4)
+    assert calls[-4:] == complete
+    assert pipe.vae._decode_clip is clip
 
 
 @pytest.mark.parametrize("steps", [1, 2, 8, 20])

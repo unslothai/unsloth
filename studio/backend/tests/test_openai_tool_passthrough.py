@@ -6726,6 +6726,7 @@ class TestGgufVisionToolRouting:
         date_line: str,
         messages = None,
         chat_template = None,
+        renders_late = None,
     ) -> list[dict]:
         """Run one non-tool GGUF completion with the current-date setting pinned."""
         import routes.inference as inf_mod
@@ -6751,6 +6752,8 @@ class TestGgufVisionToolRouting:
             chat_template = chat_template,
             chat_template_override = None,
         )
+        if renders_late is not None:
+            backend.renders_late_system_turns = lambda: renders_late
         monkeypatch.setattr(inf_mod, "get_llama_cpp_backend", lambda: backend)
         monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kwargs: date_line)
 
@@ -6773,6 +6776,61 @@ class TestGgufVisionToolRouting:
         assert self._drive_standard_gguf(monkeypatch, "") == [
             {"role": "system", "content": "original system\n\ndeveloper rules"},
             {"role": "user", "content": "hi"},
+        ]
+
+    _LATE_SYSTEM_HISTORY = [
+        {"role": "system", "content": "lead system"},
+        {"role": "developer", "content": "lead rules"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hey"},
+        {"role": "developer", "content": "summarize now"},
+    ]
+
+    def test_standard_gguf_keeps_a_late_system_turn_in_place(self, monkeypatch):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "The current date is 2026-08-15.",
+            messages = self._LATE_SYSTEM_HISTORY,
+            renders_late = True,
+        )
+        assert sent == [
+            {
+                "role": "system",
+                "content": "The current date is 2026-08-15.\n\nlead system\n\nlead rules",
+            },
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hey"},
+            {"role": "system", "content": "summarize now"},
+        ]
+
+    def test_standard_gguf_keeps_a_late_turn_behind_a_dropped_empty_reply(self, monkeypatch):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "",
+            messages = [
+                {"role": "system", "content": "A"},
+                {"role": "assistant", "content": ""},
+                {"role": "system", "content": "B"},
+                {"role": "user", "content": "q"},
+            ],
+            renders_late = True,
+        )
+        assert [m["content"] for m in sent if m["role"] == "system"] == ["A", "B"], sent
+
+    @pytest.mark.parametrize("renders_late", [False, None])
+    def test_standard_gguf_hoists_a_late_system_turn_the_template_drops(
+        self, monkeypatch, renders_late
+    ):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "",
+            messages = self._LATE_SYSTEM_HISTORY,
+            renders_late = renders_late,
+        )
+        assert sent == [
+            {"role": "system", "content": "lead system\n\nlead rules\n\nsummarize now"},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hey"},
         ]
 
     def test_standard_gguf_prefixes_the_current_date(self, monkeypatch):
@@ -6817,6 +6875,182 @@ class TestGgufVisionToolRouting:
             chat_template = chat_template,
         )
         assert sent == [{"role": "system", "content": system}, *history]
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "off",
+            "legacy",
+            "on",
+            "history",
+            "followup",
+            "strict",
+            "custom",
+            "override",
+            "other",
+            "disabled",
+            "api",
+        ],
+    )
+    def test_qwen4_vision_date_only_prompt(self, monkeypatch, case):
+        import routes.inference as inf_mod
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        date = "The current date is 2026-12-18." if case != "disabled" else ""
+        monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kw: date)
+        monkeypatch.setattr(inf_mod, "_request_has_api_key", lambda _request: case == "api")
+        model = LlamaCppBackend.__new__(LlamaCppBackend)
+        model._architecture = "qwen4exp"
+        model._model_identifier = "Qwen3.5" if case == "other" else "Qwen4-35B-A3B"
+        template = "{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}"
+        image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
+        text = {"type": "text", "text": "What color?"}
+        messages = [{"role": "user", "content": [text, image]}]
+        if case == "legacy":
+            messages = [{"role": "user", "content": text["text"]}]
+        if case == "history":
+            messages += [{"role": "assistant", "content": "Red"}, {"role": "user", "content": "Hi"}]
+        if case in ("followup", "strict"):
+            messages[:0] = [
+                {"role": "user", "content": "Say hi"},
+                {"role": "assistant", "content": "Hi"},
+            ]
+        if case == "strict":
+            template = (
+                "{% for m in messages[1:] %}{% if m.role == 'system' %}"
+                "{{ raise_exception('System must come first') }}{% endif %}{% endfor %}" + template
+            )
+        if case == "custom":
+            messages.insert(0, {"role": "developer", "content": "Use French."})
+
+        sent = []
+
+        def _generate(**kwargs):
+            sent.extend(kwargs["messages"])
+            yield "done"
+
+        self._run_gguf_case(
+            monkeypatch,
+            generate = _generate,
+            backend_kwargs = {
+                "is_vision": True,
+                "reasoning_always_on": False,
+                "chat_template": template,
+                "chat_template_override": template if case == "override" else None,
+                "gguf_path": None,
+                "_architecture": model._architecture,
+                "_is_qwen4_model": model._is_qwen4_model,
+                "_request_reasoning_kwargs": lambda enabled, *_: {
+                    "enable_thinking": enabled,
+                    "reasoning_effort": "high" if enabled else "off",
+                },
+            },
+            payload_kwargs = {
+                "messages": messages,
+                "enable_thinking": case == "on",
+                "image_base64": _RED_PNG_B64 if case == "legacy" else None,
+            },
+        )
+
+        if case in ("disabled", "api"):
+            assert sent[0]["role"] == "user"
+            return
+        expected = date
+        cue = "Provide only the requested answer, without a thinking process or thinking tags."
+        if case in ("off", "legacy"):
+            expected += "\n\n" + cue
+        elif case == "followup":
+            assert sent[1:3] == messages[:2]
+            assert sent[3] == {"role": "system", "content": cue}
+            assert sent[4]["role"] == "user"
+        elif case == "strict":
+            assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+        elif case == "custom":
+            expected += "\n\nUse French."
+        assert sent[0] == {"role": "system", "content": expected}
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("first", [False, True])
+    def test_qwen4_reuses_only_the_answered_image_prefix(self, monkeypatch, stream, first):
+        import routes.inference as inf_mod
+
+        date = "The current date is 2026-12-18."
+        monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kw: date)
+        template = "{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}"
+        sent = []
+        process = SimpleNamespace(pid = 12345)
+        metadata = _stop_metadata()
+
+        def generate(**kwargs):
+            sent.append(kwargs["messages"])
+            yield "Red"
+            yield metadata
+
+        def call(
+            messages,
+            thread = "image-thread",
+            **kwargs,
+        ):
+            self._run_gguf_case(
+                monkeypatch,
+                generate = generate,
+                backend_kwargs = {
+                    "is_vision": True,
+                    "reasoning_always_on": False,
+                    "chat_template": template,
+                    "chat_template_override": None,
+                    "gguf_path": "Qwen4.gguf",
+                    "_process": process,
+                    "_architecture": "qwen4exp",
+                    "_is_qwen4_model": lambda _: True,
+                    "_request_reasoning_kwargs": lambda *_: {
+                        "enable_thinking": False,
+                        "reasoning_effort": "off",
+                    },
+                },
+                payload_kwargs = {
+                    "messages": messages,
+                    "enable_thinking": False,
+                    "thread_id": thread,
+                    "stream": stream,
+                    **kwargs,
+                },
+            )
+            return sent[-1]
+
+        start = (
+            []
+            if first
+            else [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello"},
+            ]
+        )
+        image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
+        question = {"role": "user", "content": [{"type": "text", "text": "Color?"}, image]}
+        prompt = [*start, question]
+        answer = {"role": "assistant", "content": "Red"}
+        follow = {"role": "user", "content": "Explain in three steps."}
+        replay = [*prompt, answer, follow]
+        metadata["finish_reason"] = "length"
+        call(prompt, thread = "truncated")
+        metadata["finish_reason"] = "stop"
+        assert "thinking tags" not in str(call(replay, thread = "truncated"))
+        original = call(prompt)
+        assert "thinking tags" in str(original)
+        assert call(replay) == [*original, answer, follow]
+        assert call([*replay, answer, follow]) == [*original, answer, follow, answer, follow]
+        assert "thinking tags" not in str(call(replay, thread = "different"))
+        assert "thinking tags" not in str(call(replay, seed = 42))
+        assert "thinking tags" not in str(call([*prompt, {**answer, "content": "Edited"}, follow]))
+        assert "thinking tags" not in str(
+            call([*start, {**question, "name": "new"}, answer, follow])
+        )
+        with monkeypatch.context() as other:
+            other.setattr(inf_mod, "current_account_id", lambda: "different-account")
+            assert "thinking tags" not in str(call(replay))
+        process.pid += 1
+        assert "thinking tags" not in str(call(replay))
 
     @pytest.mark.parametrize(
         ("seed", "expected"),

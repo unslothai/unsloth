@@ -346,6 +346,40 @@ def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
     return context_length - min(requested, max(1, context_length // 4))
 
 
+# "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.
+MAX_PROMPT_SHARE_PERCENT = 90
+
+
+def prompt_trigger(window: int, percent: int) -> int:
+    return max(1, window * min(int(percent), MAX_PROMPT_SHARE_PERCENT) // 100)
+
+
+def context_length_for_prompt_budget(target: int, max_tokens: Optional[int]) -> int:
+    target = max(1, int(target))
+    if max_tokens is not None and 0 < max_tokens and 3 * max_tokens <= target:
+        length = target + max_tokens
+    else:
+        length = target * 4 // 3
+    while prompt_budget(length + 1, max_tokens) <= target:
+        length += 1
+    while length > 1 and prompt_budget(length, max_tokens) > target:
+        length -= 1
+    return length
+
+
+def local_fit_limits(
+    window: int, max_tokens: Optional[int], percent: Optional[int]
+) -> tuple[int, Optional[int]]:
+    """Keeps the real window as context_length when the reply reserve alone moves the trigger (refusal wording reads it)."""
+    if not percent or window <= 1:
+        return window, max_tokens
+    target = prompt_trigger(window, percent)
+    reserve = window - target
+    if reserve <= max(1, window // 4):
+        return window, reserve
+    return context_length_for_prompt_budget(target, None), None
+
+
 _RETRIEVAL_BUDGET_SHARE = 0.5
 
 # Small on purpose: missing the reserve is survivable, so this only rules out the stub-answer end.
