@@ -370,6 +370,7 @@ const PREFILL_REJECTING_PROVIDERS = new Set([
   "gemini",
   "mistral",
   "github_copilot",
+  "claude_agent",
 ]);
 
 export function rejectsAssistantPrefill(

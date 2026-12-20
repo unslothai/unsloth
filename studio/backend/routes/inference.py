@@ -4028,6 +4028,14 @@ def _request_has_api_key(request: Any) -> bool:
     return admitted_without_session(request)
 
 
+def _thread_is_saved(thread_id: str) -> bool:
+    try:
+        from storage.studio_db import chat_thread_has_messages
+        return chat_thread_has_messages(thread_id)
+    except Exception:
+        return False
+
+
 def _request_is_internal_workflow(request: Any) -> bool:
     """Matched against stored internal-key hashes, never a prefix, and fails closed on a storage error."""
     token = _request_api_key_token(request)
@@ -4179,9 +4187,11 @@ from core.inference.passthrough_healing import (
 )
 from core.inference.engine_specs import is_managed_engine
 from core.inference.providers import (
+    CLAUDE_AGENT_OFF,
     provider_heals_text_tool_calls,
     HOSTED_TOOL_NAMES,
     answers_decisions_only,
+    claude_agent_enabled,
     get_base_url,
     get_provider_info,
     hosted_only_tools,
@@ -28860,6 +28870,15 @@ def _refuse_decision_connection(provider_type: Optional[str], api_type: Optional
         )
 
 
+def _refuse_media_connection(provider_type: Optional[str], api_type: Optional[str]) -> None:
+    _refuse_decision_connection(provider_type, api_type)
+    if provider_type == "claude_agent":
+        raise HTTPException(
+            status_code = 400,
+            detail = "A Claude Agent connection answers chat only. Choose another connection here.",
+        )
+
+
 async def _external_tts_speech(body: AudioSpeechRequest, request: Request) -> Response:
     """Proxy CreateSpeech to a saved connection, so read-aloud skips the local model slot."""
     provider_id = (body.provider_id or "").strip()
@@ -28880,7 +28899,7 @@ async def _external_tts_speech(body: AudioSpeechRequest, request: Request) -> Re
     if config is None:
         raise HTTPException(status_code = 404, detail = f"Provider config not found: {provider_id}")
     account_access.require_connection_model_allowed(config, external_model)
-    _refuse_decision_connection(config["provider_type"], config.get("api_type"))
+    _refuse_media_connection(config["provider_type"], config.get("api_type"))
     if not config["is_enabled"]:
         raise HTTPException(
             status_code = 400, detail = f"Provider '{config['display_name']}' is disabled."
@@ -29216,7 +29235,7 @@ async def _external_stt_transcription(
     if config is None:
         raise HTTPException(status_code = 404, detail = f"Provider config not found: {provider_id}")
     account_access.require_connection_model_allowed(config, external_model)
-    _refuse_decision_connection(config["provider_type"], config.get("api_type"))
+    _refuse_media_connection(config["provider_type"], config.get("api_type"))
     if not config["is_enabled"]:
         raise HTTPException(
             status_code = 400,
@@ -34000,7 +34019,11 @@ async def _finish_external_compaction(
                         getattr(client, "provider_type", None),
                         getattr(client, "api_type", None),
                     ),
-                    thread_id = payload.thread_id,
+                    thread_id = (
+                        None
+                        if getattr(client, "provider_type", None) == "claude_agent"
+                        else payload.thread_id
+                    ),
                     # Past collect_summary's own timers, so a stall reads as timed out.
                     read_timeout = first_line_timeout + cloud_compaction.SUMMARY_IDLE_TIMEOUT_S,
                 ),
@@ -34412,16 +34435,28 @@ async def _proxy_to_external_provider(
             status_code = 400,
             detail = f"Unknown provider type: {provider_type}",
         )
+    if provider_type == "claude_agent":
+        if not claude_agent_enabled():
+            raise HTTPException(status_code = 403, detail = CLAUDE_AGENT_OFF)
+        if account_access.managed_account() or (
+            _request_has_api_key(request) and not _request_is_saved_credential_workflow(request)
+        ):
+            raise HTTPException(
+                status_code = 403,
+                detail = "Claude Agent is available only to the installation owner in the Studio UI.",
+            )
+        if payload.stream is not True:
+            raise HTTPException(status_code = 400, detail = "Claude Agent chat requires stream=true.")
     if not base_url:
         base_url = get_base_url(provider_type)
-    if not base_url:
+    if not base_url and provider_type != "claude_agent":
         raise HTTPException(
             status_code = 400,
             detail = f"Base URL is required for provider type: {provider_type}",
         )
     # Validate the proxy destination before the API key is decrypted, so a
     # refused target never sees a credential. A managed upstream is Unsloth's own loopback.
-    if managed is None:
+    if managed is None and provider_type != "claude_agent":
         try:
             base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
             if saved_provider_snapshot is None and await asyncio.to_thread(
@@ -35640,6 +35675,14 @@ async def _proxy_to_external_provider(
 
     cancel_event = _external_cancel_event(request)
     cancel_keys = tuple(key for key in (payload.cancel_id, payload.session_id) if key)
+    _claude_thread = (
+        payload.thread_id
+        if provider_type == "claude_agent"
+        and payload.thread_id
+        and not _request_has_api_key(request)
+        and await asyncio.to_thread(_thread_is_saved, payload.thread_id)
+        else None
+    )
 
     async def _watch_disconnect() -> None:
         # tool execution may emit no SSE lines for minutes, so poll for disconnects.
@@ -35674,7 +35717,7 @@ async def _proxy_to_external_provider(
             prompt_cache_ttl = payload.prompt_cache_ttl,
             fast_mode = payload.fast_mode,
             response_format = _extract_response_format(payload),
-            thread_id = payload.thread_id,
+            thread_id = _claude_thread if provider_type == "claude_agent" else payload.thread_id,
             prompt_progress = bool(payload.stream),
         )
         # A managed runtime that drops a reply still closes with [DONE]; it is cut short, not done.
@@ -35711,8 +35754,18 @@ async def _proxy_to_external_provider(
                 loaded_mcp_tools = mcp_restored_names(
                     chat_messages, external_studio_tools, _mcp_listing_window
                 )
-            gen = stream_with_studio_tools(
-                OAICompatTransport(
+            if provider_type == "claude_agent":
+                from core.inference.claude_agent_transport import ClaudeAgentTransport
+                _loop_transport = ClaudeAgentTransport(
+                    model = model,
+                    max_tokens = _external_max_tokens,
+                    reasoning_effort = payload.reasoning_effort,
+                    enable_thinking = payload.enable_thinking,
+                    message_fitter = _external_context_fitter if _fit_active else None,
+                    thread_id = _claude_thread,
+                )
+            else:
+                _loop_transport = OAICompatTransport(
                     client,
                     model = model,
                     continue_final_message = _continue_final_message(payload),
@@ -35726,7 +35779,9 @@ async def _proxy_to_external_provider(
                     native_tool_format = native,
                     thought_closers_for = thought_closers_for,
                     **_provider_kwargs,
-                ),
+                )
+            gen = stream_with_studio_tools(
+                _loop_transport,
                 run = ToolLoopRun(
                     messages = chat_messages,
                     session_id = payload.session_id,
@@ -35766,6 +35821,9 @@ async def _proxy_to_external_provider(
                 cancel_event = cancel_event,
                 mcp_image = _mcp_image,
             )
+            if provider_type == "claude_agent":
+                from core.inference.claude_agent_transport import close_after
+                gen = close_after(gen, _loop_transport)
         else:
             _sent_messages = chat_messages
             _heal_names = (
@@ -58621,7 +58679,7 @@ async def _external_image_generation(
     if config is None:
         raise HTTPException(status_code = 404, detail = f"Provider config not found: {provider_id}")
     account_access.require_connection_model_allowed(config, external_model)
-    _refuse_decision_connection(config["provider_type"], config.get("api_type"))
+    _refuse_media_connection(config["provider_type"], config.get("api_type"))
     if not config["is_enabled"]:
         raise HTTPException(
             status_code = 400,
