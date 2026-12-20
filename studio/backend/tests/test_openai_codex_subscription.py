@@ -2369,6 +2369,27 @@ def test_codex_manual_checkpoint_survives_tool_result(
     assert 1234 in priced
 
 
+@pytest.mark.parametrize("mode", ["rolling", "checkpoint"])
+def test_codex_retry_preserves_a_dominant_latest_turn(codex_chat, mode):
+    latest = "Find the winning score. " + "Jazz entry 42, score 97. " * 1100
+    first, retry = asyncio.run(
+        codex_chat(
+            messages = [
+                {"role": "user", "content": "Check the jazz category."},
+                {"role": "assistant", "content": "Draft scores. " * 600},
+                {"role": "user", "content": latest},
+            ],
+            overflow = True,
+            context_window = 128000,
+            context_overflow = "truncate_oldest",
+            compaction_mode = mode,
+        )
+    )
+    assert "Draft scores" in str(first["messages"])
+    assert "Draft scores" not in str(retry["messages"])
+    assert retry["messages"][-1]["content"] == latest
+
+
 def test_codex_chat_retries_a_refused_prompt_once(codex_chat):
     messages = [
         {"role": "user", "content": "Check the jazz category."},

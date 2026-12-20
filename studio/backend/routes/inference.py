@@ -34690,32 +34690,42 @@ async def _proxy_to_external_provider(
                     ):
                         yield messages, _effective_max_tokens(payload)
                         return
-                    threshold = payload.compaction_threshold if _codex_auto else None
-                    if refused is not None:
-                        threshold = max(1, before // 2)
-                        checkpoint_pass.clear()
-                    fit_payload = payload.model_copy(
-                        update = {
-                            "context_policy": payload.compaction_mode,
-                            "compact_context": manual,
-                            "compaction_threshold": threshold
-                            or _codex_window
-                            or _EXTERNAL_COMPACTION_THRESHOLD_MAX,
-                        }
+                    thresholds = (
+                        _overflow_retry_thresholds(before, _effective_max_tokens(payload))
+                        if refused is not None
+                        else [payload.compaction_threshold if _codex_auto else None]
                     )
-                    fitted, truncation, limit = await asyncio.to_thread(
-                        _fit_external_tool_turn,
-                        checkpoint_pass,
-                        messages,
-                        fit_payload,
-                        tools = tools,
-                        branch = chat_messages,
-                        tool_loop = bool(policy),
-                        can_reset = checkpoint and payload.tool_choice != "none",
-                        replays_manual = checkpoint,
-                        refits = refits,
-                        count_tokens = _external_token_counter(fit_payload, tools, codex_usage),
-                    )
+                    for threshold in thresholds:
+                        if refused is not None:
+                            checkpoint_pass.clear()
+                        fit_payload = payload.model_copy(
+                            update = {
+                                "context_policy": payload.compaction_mode,
+                                "compact_context": manual,
+                                "compaction_threshold": threshold
+                                or _codex_window
+                                or _EXTERNAL_COMPACTION_THRESHOLD_MAX,
+                            }
+                        )
+                        fitted, truncation, limit = await asyncio.to_thread(
+                            _fit_external_tool_turn,
+                            checkpoint_pass,
+                            copy.deepcopy(messages) if refused is not None else messages,
+                            fit_payload,
+                            tools = tools,
+                            branch = chat_messages,
+                            tool_loop = bool(policy),
+                            can_reset = checkpoint and payload.tool_choice != "none",
+                            replays_manual = checkpoint,
+                            refits = refits,
+                            count_tokens = _external_token_counter(fit_payload, tools, codex_usage),
+                        )
+                        if refused is None or (
+                            truncation
+                            and truncation.get("fits")
+                            and truncation.get("dropped_messages")
+                        ):
+                            break
                 else:
                     plan = await asyncio.to_thread(
                         _plan_external_compaction,
