@@ -3501,6 +3501,7 @@ export const sv = {
         detailedView: "Detaljerad vy",
         detailedViewDescription:
           "Visa belastning, temperatur och effekt för varje GPU i det flytande fönstret.",
+        cpuLoad: "CPU-belastning",
         gpuLoad: "GPU-belastning",
         temperature: "Temperatur",
         power: "Effekt",

@@ -66,6 +66,7 @@ test("CPU, GPU load and power take no warning level: a busy host is the normal c
   const load = floatingMonitor.match(/label=\{t\("settings\.resources\.liveMonitor\.gpuLoad"\)\}[\s\S]*?\/>/)?.[0];
   const power = floatingMonitor.match(/label=\{t\("settings\.resources\.liveMonitor\.power"\)\}[\s\S]*?\/>/)?.[0];
   const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
+  assert.ok(cpu?.includes('label={t("settings.resources.liveMonitor.cpuLoad")}'));
   for (const row of [load, power, cpu]) {
     assert.ok(row);
     assert.doesNotMatch(row, /level=/);

@@ -3574,6 +3574,7 @@ export const fa = {
         detailedView: "نمای جزئی",
         detailedViewDescription:
           "بار، دما و توان هر GPU در پنجرهٔ شناور نمایش داده شود.",
+        cpuLoad: "بار CPU",
         gpuLoad: "بار GPU",
         temperature: "دما",
         power: "توان",

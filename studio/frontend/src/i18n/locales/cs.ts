@@ -3604,6 +3604,7 @@ export const cs = {
         detailedView: "Podrobné zobrazení",
         detailedViewDescription:
           "Zobrazovat v plovoucím okně zatížení, teplotu a příkon každého GPU.",
+        cpuLoad: "Zatížení CPU",
         gpuLoad: "Zatížení GPU",
         temperature: "Teplota",
         power: "Příkon",

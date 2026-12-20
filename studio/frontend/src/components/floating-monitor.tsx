@@ -781,7 +781,7 @@ function FloatingMonitorPanel({
           >
             <MeterRow
               testId="floating-monitor-cpu"
-              label={t("settings.resources.liveMonitor.cpu")}
+              label={t("settings.resources.liveMonitor.cpuLoad")}
               hint={t("settings.resources.liveMonitor.cpuHint")}
               readout={cpuPercent === null ? "--" : `${Math.round(cpuPercent)}%`}
               percent={cpuPercent}

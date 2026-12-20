@@ -3421,6 +3421,7 @@ export const he = {
         detailedView: "תצוגה מפורטת",
         detailedViewDescription:
           "הצגת עומס, טמפרטורה וצריכת חשמל של כל GPU בחלון הצף.",
+        cpuLoad: "עומס CPU",
         gpuLoad: "עומס GPU",
         temperature: "טמפרטורה",
         power: "הספק",
