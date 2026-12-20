@@ -108,7 +108,7 @@ def _quit(allowed: bool) -> None:
 def _revoke(record: dict) -> bool:
     if record.get("key_id") is None:
         return True
-    key = desktop.profile_key()
+    key = desktop.profile_key(record)
     return bool(
         key and storage.revoke_matching_api_key(int(record["key_id"]), key, record.get("key_proof"))
     )

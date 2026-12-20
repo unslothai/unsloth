@@ -126,7 +126,9 @@ def state() -> dict:
     return _read(_paths()[2])
 
 
-def profile_key() -> Optional[str]:
+def profile_key(record: Optional[dict] = None) -> Optional[str]:
+    if record and record.get("pending_key"):
+        return record["pending_key"]
     return _read(_paths()[0]).get("inferenceGatewayApiKey")
 
 
@@ -165,7 +167,10 @@ def connect(
     previous = meta.get("appliedId")
     if previous == PROFILE_ID:
         previous = state().get("previous")
-    _write(state_path, {"previous": previous, "base": base, **record})
+    session = {"previous": previous, "base": base, **record}
+    managed = record.get("key_id") is not None
+    # A crash before the profile swap must still allow revoking the minted key.
+    _write(state_path, {**session, "pending_key": key} if managed else session)
     _write(
         profile,
         {
@@ -180,6 +185,8 @@ def connect(
             "inferenceStreamIdleTimeoutSec": 1800,
         },
     )
+    if managed:
+        _write(state_path, session)
     entries = [*_others(meta), {"id": PROFILE_ID, "name": "Unsloth"}]
     _write(meta_path, {**meta, "appliedId": PROFILE_ID, "entries": entries})
 

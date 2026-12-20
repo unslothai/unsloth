@@ -8719,7 +8719,7 @@ def _release_desktop_key(record: dict) -> bool:
     key_id = record.get("key_id")
     if key_id is None:
         return True
-    key = _claude_desktop.profile_key()
+    key = _claude_desktop.profile_key(record)
     if not key:
         return False
     if record.get("key_proof"):

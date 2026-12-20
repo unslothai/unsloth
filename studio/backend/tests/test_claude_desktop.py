@@ -467,6 +467,33 @@ def test_windows_quit_never_escalates_to_force(monkeypatch):
 DEAD = {"pid": 2**22 + 7, "started": 1.0}
 
 
+@pytest.mark.parametrize("replacing", [False, True])
+def test_recover_interrupted_profile_write(client, monkeypatch, replacing):
+    if replacing:
+        desktop.connect(BASE, "old", "old model", key_id = 3, studio = DEAD)
+        assert "old" not in desktop.state().values()
+    profile = desktop._paths()[0]
+    write = desktop._write
+
+    def interrupted(path, data):
+        if path == profile:
+            raise SystemExit
+        write(path, data)
+
+    revoked = []
+    monkeypatch.setattr(desktop, "_write", interrupted)
+    monkeypatch.setattr(
+        route.storage,
+        "revoke_matching_api_key",
+        lambda *args: revoked.append(args) or args == (9, "new", "proof"),
+    )
+    with pytest.raises(SystemExit):
+        desktop.connect(BASE, "new", "new model", key_id = 9, key_proof = "proof", owner = DEAD)
+    route.recover()
+    assert revoked == [(9, "new", "proof")]
+    assert not desktop.state() and not profile.exists()
+
+
 @pytest.mark.parametrize(
     "record,revoked",
     [
