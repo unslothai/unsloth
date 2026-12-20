@@ -6,18 +6,16 @@ import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 
 export const PROVIDER_ICONS_STORAGE_KEY = "unsloth_provider_custom_icons";
-/** Uploads are redrawn to this square, so a stored icon stays a few KB. */
 export const PROVIDER_ICON_PX = 64;
 export const PROVIDER_ICON_MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
-/** "none": the upload uncropped, as large as its box. */
+/** "none" = uncropped. */
 export type ProviderIconShape = "circle" | "rounded" | "none";
 type StoredShape = Exclude<ProviderIconShape, "circle">;
 
 interface ProviderIconsState {
   /** Connection id -> PNG data URL. */
   icons: Record<string, string>;
-  /** Circle, the default, is not stored. */
   shapes: Record<string, StoredShape>;
   setIcon: (providerId: string, dataUrl: string | null) => void;
   setShape: (providerId: string, shape: ProviderIconShape) => void;
@@ -93,7 +91,9 @@ syncAcrossWindows(useProviderIconsStore);
 export function useProviderIconShape(
   providerId: string | null | undefined,
 ): ProviderIconShape {
-  return useProviderIconsStore((s) => (providerId && s.shapes[providerId]) || "circle");
+  return useProviderIconsStore(
+    (s) => (providerId && s.shapes[providerId]) || "circle",
+  );
 }
 
 export function useProviderIcon(
@@ -104,7 +104,7 @@ export function useProviderIcon(
   );
 }
 
-/** Any image the browser decodes (PNG, JPEG, SVG, WebP, GIF), drawn centred into a transparent square. */
+/** Any decodable image, centred in a transparent square PNG. */
 export async function providerIconFromFile(file: File): Promise<string> {
   if (!file.type.startsWith("image/")) {
     throw new Error("Choose an image file.");

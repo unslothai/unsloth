@@ -32,11 +32,10 @@ interface ApiProviderLogoProps {
   title?: string;
   /** The connection's name: a type with no logo shows its first letter on a colour from it. */
   name?: string;
-  /** Connection id: an icon the user uploaded for it replaces the type's logo. */
+  /** Its uploaded icon replaces the type's logo. */
   providerId?: string | null;
-  /** Overrides the stored upload (the edit form's unsaved choice); null shows the type's logo. */
+  /** Unsaved form choice; null = the type's logo. */
   customSrc?: string | null;
-  /** Overrides the stored shape of an uploaded icon. */
   shape?: ProviderIconShape;
 }
 

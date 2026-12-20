@@ -38,7 +38,7 @@ export function UserAvatar({
   const label = initialsFromName(name);
   const storedShape = useUserProfileStore((s) => s.avatarShape);
   const resolved = shape ?? storedShape;
-  // Initials have no picture to leave uncropped, so they keep the circle.
+  // Initials have nothing to uncrop.
   const shapeClass = SHAPE[imageUrl || resolved !== "none" ? resolved : "circle"];
 
   if (imageUrl) {

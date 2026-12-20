@@ -709,7 +709,7 @@ export function ChatProvidersSettings({
     [providers, disabledProviders],
   );
   const storedIcon = useProviderIcon(editingProviderId);
-  // undefined: unchanged; null: back to the type's logo. Written on save, like the other fields.
+  // undefined = unchanged, null = default; written on save.
   const [iconDraft, setIconDraft] = useState<string | null | undefined>(undefined);
   const shownIcon = iconDraft === undefined ? (storedIcon ?? null) : iconDraft;
   const storedShape = useProviderIconShape(editingProviderId);
