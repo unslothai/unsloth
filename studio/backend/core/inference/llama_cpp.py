@@ -12808,9 +12808,39 @@ _QWEN4_PROMPT_GROUP_MAX_CTX = 32768
 
 # Default-on ROCm pins for one discrete RDNA3.0 / RDNA4 GPU (AMD APUs plan as "unified"): unslothai/llama.cpp#589
 # input batching (every model) and #680 MoE scale reduce (Gemma-4), both bit-exact; set only if the HIP library reads it.
+# Without ROCm torch (chat-only installs) the arch is unknown: on Linux one listed card of a measured model and size stands in.
 _HIP_INPUT_BATCH_SWITCH = "UNSLOTH_HIP_INPUT_BATCH"
 _CUDA_INPUT_BATCH_ENV = "GGML_CUDA_INPUT_BATCH"
 _HIP_PIN_ARCH_PREFIXES = ("gfx110", "gfx120")
+_HIP_PIN_CARD_MIB = {
+    "AMD Radeon RX 9060 XT": 16384,
+    "AMD Radeon RX 7900 XTX": 24576,
+    "AMD Radeon AI PRO R9700": 32768,
+}
+
+
+def _hip_listed_pin_card(listed, rows: list[dict]) -> bool:
+    # The discrete rows alone can hide a second device (e.g. an APU).
+    if not listed or len(listed) != 1 or listed[0][0] != "ROCm0" or len(rows) != 1:
+        return False
+    expected = _HIP_PIN_CARD_MIB.get(rows[0]["name"])
+    return expected is not None and abs(rows[0]["total_mib"] - expected) <= 512
+
+
+_HIP_PINS_LOGGED: set = set()
+
+
+def _log_hip_pins_once(added: Sequence[str]) -> None:
+    """One INFO line per pin set and process; later launches log at DEBUG."""
+    key = tuple(added)
+    once = key not in _HIP_PINS_LOGGED
+    _HIP_PINS_LOGGED.add(key)
+    (logger.info if once else logger.debug)(
+        "ROCm pins: %s (set %s=0 / %s=0 to keep the library default).",
+        ", ".join(f"{k}=1" for k in added),
+        _HIP_INPUT_BATCH_SWITCH,
+        _GEMMA_MOE_SCALE_REDUCE_ENV,
+    )
 
 
 def _hip_pin_arch_measured(arch: Optional[str]) -> bool:
@@ -12826,12 +12856,14 @@ def _hip_pin_env(
     single_gpu: bool,
     arch: Union[Optional[str], Callable[[], Optional[str]]],
     gemma4: bool,
+    listed: bool = False,
     lib_dir: Optional[Path] = None,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
     """``env`` plus the default-on ROCm pins this launch qualifies for, or None. ``arch`` is the one GPU's base gfx
-    target (a callable is only asked once the backend and device count qualify); unknown (no ROCm torch) adds
-    nothing. A value the user already set is left alone."""
+    target (a callable is only asked once the backend and device count qualify); without ROCm torch, ``listed``
+    (one measured card in this load's HIP inventory, Linux only) stands in for it. A value the user already set
+    is left alone."""
     if gpu_backend != "rocm" or not single_gpu:
         return None
     hip_libs = _GGML_GPU_LIB_GLOBS["hip"]
@@ -12849,7 +12881,18 @@ def _hip_pin_env(
         and _lib_reads_env(lib_dir, hip_libs, _CUDA_MOE_SCALE_REDUCE_ENV)
     ):
         added[_CUDA_MOE_SCALE_REDUCE_ENV] = "1"
-    if not added or not _hip_pin_arch_measured(arch() if callable(arch) else arch):
+    if not added:
+        return None
+    gfx = arch() if callable(arch) else arch
+    if gfx:
+        if not _hip_pin_arch_measured(gfx):
+            return None
+    elif not (
+        listed
+        and not any(k in env for k in ("GGML_BACKEND_PATH", "LD_PRELOAD", "GGML_CUDA_NO_PINNED"))
+        and not any(k.startswith("HSA_OVERRIDE_GFX_VERSION") for k in env)
+        and all(env.get(k) in (None, "0") for k in _HIP_ORDINAL_MASK_ENV)
+    ):
         return None
     return {**env, **added}
 
@@ -14567,10 +14610,13 @@ def _load_probe_memo_scope():
         getattr(_LOAD_PROBE_STATE, "metal_transient", None),
         getattr(_LOAD_PROBE_STATE, "logged", None),
         getattr(_LOAD_PROBE_STATE, "companion_listings", None),
+        getattr(_LOAD_PROBE_STATE, "hip_pin_cards", None),
     )
     _LOAD_PROBE_STATE.metal_transient = {}
     _LOAD_PROBE_STATE.logged = set()
     _LOAD_PROBE_STATE.companion_listings = {}
+    # HIP placement can precede _arm_load_probe_memo. Keep only eligibility, never a VRAM snapshot.
+    _LOAD_PROBE_STATE.hip_pin_cards = {}
     try:
         yield
     finally:
@@ -14580,6 +14626,7 @@ def _load_probe_memo_scope():
             _LOAD_PROBE_STATE.metal_transient,
             _LOAD_PROBE_STATE.logged,
             _LOAD_PROBE_STATE.companion_listings,
+            _LOAD_PROBE_STATE.hip_pin_cards,
         ) = prev
 
 
@@ -23847,6 +23894,9 @@ class LlamaCppBackend:
         listed = LlamaCppBackend._run_list_device_rows(binary)
         rows = LlamaCppBackend._hip_listed_discrete_rows(listed)
         _load_probe_memo_put("hip_list_devices", binary, [dict(row) for row in rows])
+        pins = getattr(_LOAD_PROBE_STATE, "hip_pin_cards", None)
+        if pins is not None and not display:
+            pins[binary] = _hip_listed_pin_card(listed, rows)
         # A failed probe is never cached; an APU-only listing is, else each poll respawns it.
         with _hip_inventory_lock:
             if listed is not None:
@@ -49960,18 +50010,21 @@ class LlamaCppBackend:
                                     0
                                 ]: self._rocm_arch_by_physical_id().get(_i),
                                 gemma4 = _is_gemma_mtp_name(model_identifier, model_path),
+                                listed = (
+                                    os.name != "nt"
+                                    and _pin_gpu_ids == [0]
+                                    and len(_detected_gpus) == 1
+                                    and (
+                                        getattr(_LOAD_PROBE_STATE, "hip_pin_cards", None) or {}
+                                    ).get(binary, False)
+                                ),
                                 lib_dir = _llama_lib_dir(binary) if binary else None,
                             )
                         )
                         if _hip_env is not None:
                             _hip_added = sorted(set(_hip_env) - set(_attempt_env))
                             _attempt_env = _hip_env
-                            logger.info(
-                                "ROCm pins: %s (set %s=0 / %s=0 to keep the library default).",
-                                ", ".join(f"{k}=1" for k in _hip_added),
-                                _HIP_INPUT_BATCH_SWITCH,
-                                _GEMMA_MOE_SCALE_REDUCE_ENV,
-                            )
+                            _log_hip_pins_once(_hip_added)
                         _ka_env = (
                             None
                             if _spawn_cpu_only or not _detected_gpus

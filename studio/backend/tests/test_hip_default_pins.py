@@ -138,6 +138,72 @@ def test_env_passthrough(tmp_path):
     assert out == {"HIP_VISIBLE_DEVICES": "0", "OTHER": "x", IB: "1", SR: "1"}
 
 
+def test_listed_card_requires_one_unfiltered_device():
+    listed = [("ROCm0", "AMD Radeon RX 9060 XT (16304 MiB, 16236 MiB free)")]
+    rows = lc.LlamaCppBackend._hip_listed_discrete_rows(listed)
+    assert lc._hip_listed_pin_card(listed, rows)
+    assert not lc._hip_listed_pin_card(listed + [("ROCm1", "APU")], rows)
+    assert not lc._hip_listed_pin_card([("ROCm1", listed[0][1])], rows)
+    assert not lc._hip_listed_pin_card(None, [])
+    assert not lc._hip_listed_pin_card(listed, [dict(rows[0], total_mib = 8192)])
+    assert not lc._hip_listed_pin_card(listed, [dict(rows[0], name = "AMD Radeon Graphics")])
+
+
+def test_listed_card_only_fills_a_missing_arch(tmp_path):
+    def pin(**kw):
+        return _pin(tmp_path, arch = lambda: None, listed = True, **kw)
+
+    assert pin() == {IB: "1", SR: "1"}
+    assert pin(gemma4 = False) == {IB: "1"}
+    assert pin(single_gpu = False) is None
+    assert pin(gpu_backend = "vulkan") is None
+    assert pin(keys = ()) is None
+    assert pin(keys = (IB,)) == {IB: "1"}
+    assert pin(env = {IB: "0"}) == {IB: "0", SR: "1"}
+    assert pin(switch_env = {"UNSLOTH_HIP_INPUT_BATCH": "0"}) == {SR: "1"}
+    assert pin(env = {"HIP_VISIBLE_DEVICES": "1"}) is None
+    assert pin(env = {"HSA_OVERRIDE_GFX_VERSION": "11.0.0"}) is None
+    assert _pin(tmp_path, arch = "gfx1151", listed = True) is None
+
+
+def test_listed_pin_is_local_to_one_load(monkeypatch):
+    import core.training.worker  # noqa: F401 - import before simulating a chat-only install
+
+    backend = lc.LlamaCppBackend
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(lc, "_HIP_ORDINAL_MASK_ENV", ("TEST_HIP_MASK",))
+    monkeypatch.setattr(lc, "_hip_inventory_cache", {})
+    monkeypatch.setenv("UNSLOTH_LLAMA_HIP_LIST_DEVICES", "1")
+    monkeypatch.setattr(backend, "_installed_ggml_backends", staticmethod(lambda b: {"hip"}))
+    listed = [("ROCm0", "AMD Radeon RX 7900 XTX (24560 MiB, 23100 MiB free)")]
+    monkeypatch.setattr(backend, "_run_list_device_rows", staticmethod(lambda b: listed))
+    with lc._load_probe_memo_scope():
+        assert backend.hip_device_inventory("server")
+        lc._arm_load_probe_memo()
+        assert lc._LOAD_PROBE_STATE.hip_pin_cards == {"server": True}
+    with lc._load_probe_memo_scope():
+        assert not lc._LOAD_PROBE_STATE.hip_pin_cards
+        listed.append(("ROCm1", "AMD Radeon Graphics (4096 MiB, 4000 MiB free)"))
+        backend.hip_device_inventory("server")
+        assert lc._LOAD_PROBE_STATE.hip_pin_cards == {"server": False}
+
+
+def test_listed_pin_cards_on_by_default():
+    with lc._load_probe_memo_scope():
+        assert lc._LOAD_PROBE_STATE.hip_pin_cards == {}
+
+
+def test_pins_logged_once(monkeypatch):
+    seen = []
+    monkeypatch.setattr(lc, "_HIP_PINS_LOGGED", set())
+    monkeypatch.setattr(lc.logger, "info", lambda *a, **k: seen.append("info"))
+    monkeypatch.setattr(lc.logger, "debug", lambda *a, **k: seen.append("debug"))
+    lc._log_hip_pins_once([IB, SR])
+    lc._log_hip_pins_once([IB, SR])
+    lc._log_hip_pins_once([IB])
+    assert seen == ["info", "debug", "info"]
+
+
 def test_launch_path_calls_it():
     # whitespace-free: the formatter splits the lambda over several lines
     src = re.sub(r"\s+", "", inspect.getsource(lc))
@@ -145,3 +211,6 @@ def test_launch_path_calls_it():
     # one GPU only, and the arch probe is deferred to a callable
     assert "len(_pin_gpu_ids)!=1" in src
     assert "arch=lambda_i=_pin_gpu_ids[0]:self._rocm_arch_by_physical_id().get(_i)" in src
+    # the listed fallback needs one unmasked GPU and this load's own inventory, with no opt-in switch
+    assert 'listed=(os.name!="nt"and_pin_gpu_ids==[0]andlen(_detected_gpus)==1' in src
+    assert "UNSLOTH_HIP_LISTED_FLAGS" not in src
