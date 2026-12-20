@@ -7914,6 +7914,7 @@ class _StreamingDisplayStrip:
         "_marked",
         "_mentions",
         "_args_checked",
+        "_pipe_checked",
         "_param_skips",
         "_fast_logged",
         "_hold_out",
@@ -7942,6 +7943,13 @@ class _StreamingDisplayStrip:
         if self._mentions is not None:
             self._mentions.names = self._names
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
+        self._pipe_checked = (
+            0
+            if _STREAM_NONCALL_MARKERS
+            and _STREAM_SCAN_FAST
+            and _stream_call_filter.STREAM_PIPE_CALLS
+            else -1
+        )
         self._param_skips = None
         self._fast_logged = False
         self._hold_out = None
@@ -8119,6 +8127,10 @@ class _StreamingDisplayStrip:
                 return text
         if self._mentions is not None and self._marked and self._mentions.unchanged(text):
             return text
+        if self._marked and self._pipe_checked >= 0:
+            self._pipe_checked = _stream_call_filter.pipe_text_until(self._pipe_checked, text)
+            if self._pipe_checked == len(text):
+                return text
         if self._hold_out is not None:
             if self._hold_clean(text):
                 return self._hold_out
