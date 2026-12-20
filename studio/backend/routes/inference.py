@@ -18702,7 +18702,6 @@ async def _override_gpu_ids_still_resolve(
             is_vulkan = LlamaCppBackend._is_vulkan_backend()
             device = get_device()
             if device == DeviceType.CPU and not is_vulkan:
-                # Torchless CUDA host: nvidia-smi's ids, as _resolve_gguf_gpu_ids_for_request (#22649).
                 torchless_ids = torchless_cuda_gpu_ids()
                 if torchless_ids is not None:
                     return (
@@ -18843,7 +18842,7 @@ async def _resolve_gguf_gpu_ids_for_request(
             torchless_cuda_gpu_ids,
         )
 
-        # Torchless, the parent-visible set (a torch count) is empty: check against nvidia-smi (#22649).
+        # Without torch the parent-visible set is empty (#22649).
         torchless_ids = await asyncio.to_thread(torchless_cuda_gpu_ids)
         if torchless_ids is not None:
             try:

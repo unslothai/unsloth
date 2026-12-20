@@ -9,9 +9,6 @@ import { normalizeDenseQuantSchemes } from "../src/lib/dense-quant-schemes.ts";
 import { normalizeReportedOffloadFitTiers } from "../src/lib/offload-fit-tiers.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-// #22649: a --no-torch install lists no torch GPU, so the GGUF picker (and the tensor
-// split sliders it gates) came from nowhere even with two NVIDIA cards llama.cpp can use.
-
 let snapshot: unknown = null;
 const hooks = loadWithStubs<typeof GpuHooks>(
   new URL("../src/hooks/use-gpu-info.ts", import.meta.url),
@@ -96,7 +93,6 @@ test("the torchless rows are never offered to torch-run engines", () => {
 });
 
 test("rows the backend does not mark pinnable stay hidden from the picker", () => {
-  // Beside a ROCm / XPU torch, nvidia-smi rows are not the ids a pick is checked against.
   for (const flag of [false, undefined]) {
     torchlessHost(flag);
     assert.deepEqual(hooks.useGpuDevices(), []);
@@ -105,7 +101,6 @@ test("rows the backend does not mark pinnable stay hidden from the picker", () =
 });
 
 test("a Vulkan-only card never shares an id with a torchless CUDA card", () => {
-  // A CUDA + Vulkan llama.cpp: the extra row's index is a Vulkan ordinal, here equal to a CUDA id.
   torchlessHost(true);
   const state = snapshot as { inference_gpu: Record<string, unknown> };
   state.inference_gpu = {
@@ -124,7 +119,6 @@ test("a Vulkan-only card never shares an id with a torchless CUDA card", () => {
       },
     ],
   };
-  // The memory fit of a model pinned to card 1 sums every row with that index.
   assert.deepEqual(
     hooks.useGpuDevices().map((d) => [d.index, d.name]),
     [

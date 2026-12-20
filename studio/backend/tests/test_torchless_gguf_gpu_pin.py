@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#22649: on a --no-torch install with a CUDA llama.cpp, the GGUF GPU picker and the manual
-tensor split it gates must come from nvidia-smi, the ids the launcher pins, since torch lists none."""
+"""#22649: GGUF GPU picks on a --no-torch install with a CUDA llama.cpp."""
 
 import asyncio
 from types import SimpleNamespace
@@ -25,7 +24,6 @@ def _torchless_host(
     is_rocm = False,
     llama_backend = "cuda",
 ):
-    """No torch GPU (or the given torch backend), a CUDA llama.cpp, and these nvidia-smi rows."""
     import utils.hardware as hardware
     import utils.hardware.amd as amd
     import utils.hardware.hardware as hw
@@ -105,7 +103,6 @@ def _system():
 
 
 def test_torchless_two_cards_are_pinnable_without_pci_bus_id(monkeypatch):
-    """The reported host: two NVIDIA cards, no torch, CUDA_DEVICE_ORDER unset."""
     _torchless_host(monkeypatch, _TWO_CARDS)
 
     gpu, inference_gpu = _system()
@@ -131,7 +128,6 @@ def test_torchless_single_card_is_pinnable(monkeypatch):
 
 
 def test_torchless_numeric_mask_still_needs_pci_bus_id(monkeypatch):
-    """A parent mask is re-read in CUDA's order, which only matches nvidia-smi's under PCI_BUS_ID."""
     _torchless_host(monkeypatch, _TWO_CARDS)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,0")
 
@@ -147,7 +143,6 @@ def test_torchless_numeric_mask_still_needs_pci_bus_id(monkeypatch):
 
 
 def test_rocm_torch_beside_a_cuda_llama_cpp_keeps_picks_off(monkeypatch):
-    """nvidia-smi rows would clash with ROCm torch's numbering: unchanged from #12251."""
     _torchless_host(monkeypatch, _TWO_CARDS[:1], device = "cuda", is_rocm = True)
 
     _, inference_gpu = _system()
@@ -237,7 +232,6 @@ def test_route_rejects_unknown_or_duplicate_torchless_ids(monkeypatch, ids, mess
 
 
 def test_saved_torchless_pin_still_resolves(monkeypatch):
-    """A saved per-model pick (API auto-switch) must not be dropped as unresolvable."""
     _torchless_host(monkeypatch, _TWO_CARDS)
     route = _route(monkeypatch)
 
@@ -246,7 +240,6 @@ def test_saved_torchless_pin_still_resolves(monkeypatch):
 
 
 def test_mig_host_offers_no_torchless_picks(monkeypatch):
-    """R570+ MIG: the launcher pins instance ordinals, which physical SMI rows do not name."""
     import utils.hardware.hardware as hw
     import utils.hardware.mig as mig
 
@@ -260,13 +253,11 @@ def test_mig_host_offers_no_torchless_picks(monkeypatch):
 
     assert hw.torchless_cuda_gpu_ids() is None
     _, inference_gpu = _system()
-    # Nothing to pick: the empty torch inventory stands, as before this change.
     assert not (inference_gpu.get("gguf_gpu_ids_supported") and inference_gpu["devices"])
 
 
 @pytest.mark.parametrize("listed", [{0}, None])
 def test_unanswered_mig_probe_offers_no_torchless_picks(monkeypatch, listed):
-    """visible_devices() is None for a failed or disabled probe too: MIG rows, or no listing, mean no picks."""
     import utils.hardware.hardware as hw
     import utils.hardware.nvidia as nvidia
 
@@ -279,9 +270,7 @@ def test_unanswered_mig_probe_offers_no_torchless_picks(monkeypatch, listed):
 @pytest.mark.parametrize(
     "mask, ids",
     [
-        # CUDA stops at a -1: GPU 1 stays hidden although it follows in the string.
         ("0,-1,1", [0]),
-        # A repeated id empties CUDA's visible set.
         ("0,0", None),
         ("1,0", [1, 0]),
     ],

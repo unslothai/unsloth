@@ -316,7 +316,7 @@ function toGpuDevices(
         diffusionPinnable: false,
       }));
   }
-  // Torchless CUDA host (#22649): torch lists no GPU, and nvidia-smi's rows are the ids a GGUF pick pins.
+  // Without torch, nvidia-smi's rows are the ids a GGUF pick pins (#22649).
   if (
     !forDiffusion &&
     inference?.gguf_gpu_ids_supported === true &&
@@ -324,7 +324,7 @@ function toGpuDevices(
     (data?.gpu?.devices ?? []).length === 0
   ) {
     return (inference.devices ?? [])
-      // A CUDA + Vulkan llama.cpp adds rows numbered by Vulkan, which can repeat a CUDA id.
+      // Vulkan-numbered rows can repeat a CUDA id.
       .filter(
         (d) => typeof d.index === "number" && d.index_kind === "physical",
       )
@@ -338,7 +338,6 @@ function toGpuDevices(
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
         unifiedMemory: d.unified_memory === true,
         pinnable: true,
-        // Diffusion runs on torch, which has no GPU here.
         diffusionPinnable: false,
       }));
   }

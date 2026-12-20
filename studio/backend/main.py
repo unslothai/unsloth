@@ -3105,7 +3105,7 @@ def _get_cached_system_gpu_info(
                 except Exception as e:
                     logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
-                # Beside a ROCm / XPU torch these are SMI row numbers, not the ids a pin uses; torchless, they are (#22649).
+                # SMI row numbers are pin ids only without torch (#22649).
                 inference_gpu_info = {
                     **cross_vendor_info,
                     "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")

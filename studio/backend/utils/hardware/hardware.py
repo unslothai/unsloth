@@ -8414,8 +8414,7 @@ def _smi_inference_device(
 
 
 def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict[str, Any]]:
-    """``launcher_orders_pci``: the rows are what an explicit pick pins, so an unmasked multi-GPU host
-    qualifies without PCI_BUS_ID in the parent: the launcher sets it on the child for every pick."""
+    """``launcher_orders_pci``: the launcher sets PCI_BUS_ID on the child, so the parent need not."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     from . import nvidia
@@ -8424,8 +8423,7 @@ def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict
     allowed = LlamaCppBackend._visible_devices_mask("CUDA_VISIBLE_DEVICES")
     mask_order: Optional[list[int]] = None
     if launcher_orders_pci and os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
-        # These ids become picks, so read the mask by CUDA's own rules (a -1 ends it, a repeat
-        # empties it), as resolve_requested_gpu_ids does, not as a plain set.
+        # CUDA's mask rules: a -1 ends it, a repeat empties it.
         mask_order = _get_parent_visible_gpu_spec().get("numeric_ids")
         allowed = set(mask_order) if mask_order is not None else None
     if allowed is None and os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
@@ -8474,8 +8472,7 @@ def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict
 
 
 def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
-    """A CUDA llama.cpp on an NVIDIA host whose torch sees no GPU (--no-torch, or a CPU build). nvidia-smi
-    ids are then the only GPU namespace, and an explicit GGUF pick is pinned by them under PCI_BUS_ID."""
+    """A CUDA llama.cpp on a host whose torch sees no GPU (--no-torch, or a CPU build)."""
     if IS_ROCM or get_device() != DeviceType.CPU:
         return False
     if llama_backend is None:
@@ -8486,12 +8483,12 @@ def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
             return False
     if llama_backend != "cuda":
         return False
-    # R570+ MIG: the launcher pins CUDA-device (instance) ordinals, not the physical cards SMI rows name.
+    # R570+ MIG pins instance ordinals, not the physical cards SMI rows name.
     try:
         from . import mig, nvidia
         if not mig.possible():
             return True
-        # visible_devices() is also None when the probe failed or is off, so ask the listing as well.
+        # visible_devices() is also None when the probe failed.
         return mig.visible_devices() is None and nvidia.get_mig_gpu_indices_or_none() == set()
     except Exception as e:
         logger.debug("MIG probe failed; not offering torchless GPU picks: %s", e)
@@ -8499,8 +8496,7 @@ def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
 
 
 def torchless_cuda_gpu_ids() -> Optional[list[int]]:
-    """The GPU ids a GGUF pick may name on a torchless CUDA host, in picker order; None elsewhere,
-    or when nvidia-smi cannot list them (a UUID / MIG mask, or no nvidia-smi)."""
+    """nvidia-smi ids a GGUF pick may name on a torchless CUDA host, else None."""
     if not torchless_cuda_llama_host():
         return None
     try:
@@ -8512,7 +8508,6 @@ def torchless_cuda_gpu_ids() -> Optional[list[int]]:
 
 
 def resolve_torchless_cuda_gpu_ids(gpu_ids: list[int], available: list[int]) -> list[int]:
-    """resolve_requested_gpu_ids for a torchless CUDA host, checked against nvidia-smi's ids (torch has none)."""
     requested = list(gpu_ids)
     if len(set(requested)) != len(requested):
         raise ValueError(
@@ -8556,8 +8551,7 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
         "parent_visible_gpu_ids": [],
         "devices": devices,
         "index_kind": "physical",
-        # Torchless, these rows are the only GPU ids there are, and the ones the launcher pins (#22649).
-        # Beside a ROCm or XPU torch they would clash with torch's numbering, so picks stay off there.
+        # Beside a ROCm / XPU torch these ids would clash with torch's numbering.
         "gguf_gpu_ids_supported": torchless,
     }
 
