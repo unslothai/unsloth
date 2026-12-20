@@ -4394,6 +4394,7 @@ def write_codex_config(
     *,
     lean: bool = False,
     recipe: bool = False,
+    app_server: bool = False,
 ) -> str:
     profile_name = _CODEX_LEAN_PROFILE if lean else _CODEX_PROFILE
     prompt = _CODEX_LEAN_PROMPT if lean else _CODEX_FALLBACK_PROMPT
@@ -4403,17 +4404,17 @@ def write_codex_config(
     home.mkdir(parents = True, exist_ok = True)
 
     config = home / "config.toml"
-    existing = config.read_text(encoding = "utf-8") if config.exists() else ""
-    merged = _merge_codex_config(existing, base)
-    if keep_mcp_servers:
-        source = _codex_user_home(home)
-        merged = _with_user_codex_mcp_servers(merged, home, source)
-        _link_codex_user_files(home, source)
-    if merged != existing:
-        config.write_text(merged, encoding = "utf-8")
-        typer.echo(f"Updated {config}")
+    if not app_server:
+        existing = config.read_text(encoding = "utf-8") if config.exists() else ""
+        merged = _merge_codex_config(existing, base)
+        if keep_mcp_servers:
+            source = _codex_user_home(home)
+            merged = _with_user_codex_mcp_servers(merged, home, source)
+            _link_codex_user_files(home, source)
+        if merged != existing:
+            config.write_text(merged, encoding = "utf-8")
+            typer.echo(f"Updated {config}")
 
-    # oss_provider here too: codex --oss picks the provider from it, and the profile layer must beat a user-set value ("ollama") in config.toml.
     profile_text = (
         f'oss_provider = "{_CODEX_PROFILE}"\n'
         f'model_provider = "{_CODEX_PROFILE}"\n'
@@ -4450,7 +4451,10 @@ def write_codex_config(
             settings["model_providers"].pop(_CODEX_PROFILE, None)
         if settings:
             profile_text += _codex_profile_settings(settings, _toml_loads()(profile_text))
-    profile = home / f"{profile_name}.config.toml"
+    # Codex app-server rejects --profile. Its separate home takes the settings at top level.
+    if app_server:
+        profile_text += "\n" + _codex_provider_table(base)
+    profile = config if app_server else home / f"{profile_name}.config.toml"
     if not profile.exists() or profile.read_text(encoding = "utf-8") != profile_text:
         profile.write_text(profile_text, encoding = "utf-8")
         typer.echo(f"Updated {profile}")
@@ -6309,7 +6313,8 @@ def _run(
             typer.echo(f"Unsloth is still running at {base}.")
             typer.echo("Stop it with: unsloth studio stop")
         return
-    _remember_start(base, entry)
+    if command[:2] != ["codex", "app-server"]:
+        _remember_start(base, entry)
     try:
         code = _launch(
             command,
@@ -6496,8 +6501,7 @@ def _temporary_agent_config(prefix: str):
         yield path
 
 
-# codex-subagent nests CODEX_HOME under <home>/parent, so it needs the short root too.
-_CODEX_SHORT_HOME_AGENTS = ("codex", "codex-subagent")
+_CODEX_SHORT_HOME_AGENTS = ("codex", "codex-subagent", "codex-app-server")
 
 
 def _ephemeral_session_parent(agent: str) -> Optional[Path]:
@@ -6694,7 +6698,6 @@ def _openclaw_provider(
     if window:
         window = int(window)
         provider_model["contextWindow"] = window
-        # Unset, OpenClaw caps every reply at 8192 (DEFAULT_MODEL_MAX_TOKENS) whatever the window.
         provider_model["maxTokens"] = _agent_output_limit(window, max_tokens)
     elif max_tokens:
         provider_model["maxTokens"] = max_tokens
@@ -7246,37 +7249,41 @@ def _set_hermes_provider(
     model: dict,
     request_body: Optional[dict] = None,
 ) -> None:
-    # Hermes only reads the key for a NAMED custom provider (a bare `provider: custom` ignores it), so register it under providers.*.
-    _subdict(config, "model").update(
+    settings = _subdict(config, "model")
+    managed = settings.get("provider") == f"custom:{_HERMES_PROVIDER}"
+    settings.update(
         provider = f"custom:{_HERMES_PROVIDER}",
         default = model["id"],
         api_mode = "openai",
     )
     window = model.get("context_length") or model.get("max_context_length")
-    if window:
-        window = int(window)
-        # A --persist home keeps what an earlier run pinned for another window.
-        _subdict(config, "compression").pop("threshold_tokens", None)
+    if window or (managed and settings.get("context_length")):
+        compression = _subdict(config, "compression")
+        compression.pop("threshold_tokens", None)
+        compression.pop("threshold", None)
+        settings.pop("context_length", None)
+        settings.pop("max_tokens", None)
+        if settings.get("ollama_num_ctx") == _HERMES_MIN_CONTEXT:
+            del settings["ollama_num_ctx"]
         stale = config.get("auxiliary")
         stale = stale.get("compression") if isinstance(stale, dict) else None
         if isinstance(stale, dict) and stale.get("context_length") == _HERMES_MIN_CONTEXT:
             del stale["context_length"]
-        # Hermes auto-detects context from GET /v1/models, but OpenAI's schema has no context field, so it can fall back to a 256k default that overflows a small local model. Pin the real window (top-level model.context_length is the highest-priority override) and compact at 90% of it (Hermes defaults to 50%).
+    if window:
+        window = int(window)
+        settings["context_length"] = max(window, _HERMES_MIN_CONTEXT)
+        output = opencode_output_limit(window)
+        settings["max_tokens"] = output
         if window >= _HERMES_MIN_CONTEXT:
-            _subdict(config, "model")["context_length"] = window
-            if config["model"].get("ollama_num_ctx") == _HERMES_MIN_CONTEXT:
-                del config["model"]["ollama_num_ctx"]
-            _subdict(config, "compression").update(enabled = True, threshold = 0.9)
+            compression.update(enabled = True, threshold = 0.9)
         else:
-            # Below Hermes' 64,000-token floor it refuses to initialize, so claim the floor and shrink the threshold so compaction still fires at 90% of the REAL window (the threshold is a fraction of the claimed context_length). The auxiliary override keeps the same floor check from rejecting the compression model mid-session.
-            _subdict(config, "model")["context_length"] = _HERMES_MIN_CONTEXT
-            # Current Hermes refuses a local server below its floor unless ollama_num_ctx claims it; context_length alone no longer passes.
-            _subdict(config, "model")["ollama_num_ctx"] = _HERMES_MIN_CONTEXT
+            # Hermes subtracts model.max_tokens before compaction. Reserve the
+            # artificial padding there, but only request the real output budget.
+            settings["max_tokens"] += _HERMES_MIN_CONTEXT - window
+            request_body = {**(request_body or {}), "max_tokens": output}
+            settings["ollama_num_ctx"] = _HERMES_MIN_CONTEXT
             threshold = round(0.9 * window / _HERMES_MIN_CONTEXT, 4)
-            # Hermes raises thresholds under 0.75 below 512K; threshold_tokens is the cap it still honors.
-            _subdict(config, "compression").update(
-                enabled = True, threshold = threshold, threshold_tokens = int(0.9 * window)
-            )
+            compression.update(enabled = True, threshold = threshold)
             auxiliary = _subdict(_subdict(config, "auxiliary"), "compression")
             auxiliary["context_length"] = _HERMES_MIN_CONTEXT
     providers = _subdict(config, "providers")
@@ -7594,6 +7601,72 @@ def _vibe_env(
     }
 
 
+def _pi_compaction_budget(window: int) -> dict:
+    if 0 < window < 8192:
+        typer.echo(
+            f"Warning: Pi reserves 4,096 tokens before sizing replies. At {window:,} tokens "
+            "replies may be limited to one token. Use at least --context-length 8192.",
+            err = True,
+        )
+    # Pi's default reserve is 16384. At or above it, write no override.
+    reserve = 4096 + min(window // 4, (window - 4096) // 2)
+    if window <= 4096 or reserve >= 16_384:
+        return {}
+    return {"reserveTokens": reserve, "keepRecentTokens": (window - 4096) // 4}
+
+
+def _pi_compaction(agent_dir: Path, model: dict) -> None:
+    budgets = _pi_compaction_budget(model.get("contextWindow") or 0)
+    manifest = agent_dir / ".unsloth-compaction.json"
+    if not budgets and not manifest.exists():
+        return
+    path = agent_dir / "settings.json"
+    settings = _read_json_object(path)
+    previous = _read_json_object(manifest)
+    if settings is None or previous is None:
+        return
+    before = json.dumps(settings, sort_keys = True)
+    compaction = settings.get("compaction", {})
+    if not isinstance(compaction, dict):
+        return
+    overrides = compaction.get("modelOverrides", {})
+    if not isinstance(overrides, dict):
+        return
+    for name, fields in previous.items():
+        current = overrides.get(name)
+        if isinstance(current, dict) and isinstance(fields, dict):
+            for field, value in fields.items():
+                if field in ("reserveTokens", "keepRecentTokens") and current.get(field) == value:
+                    del current[field]
+            if not current:
+                del overrides[name]
+    managed = {}
+    if budgets:
+        name = f"{_PI_PROVIDER}/{model['id']}"
+        current = overrides.get(name, {})
+        # Pi's model override would otherwise take precedence over project-wide settings.
+        project = _read_pi_user_json(Path.cwd() / ".pi" / "settings.json") or {}
+        project = project.get("compaction", {})
+        if isinstance(current, dict) and isinstance(project, dict):
+            added = {
+                key: value
+                for key, value in budgets.items()
+                if key not in current and key not in compaction and key not in project
+            }
+            if added:
+                managed[name] = added
+                overrides[name] = {**current, **added}
+                compaction["modelOverrides"] = overrides
+                settings["compaction"] = compaction
+    if json.dumps(settings, sort_keys = True) != before:
+        _write_private_json(path, settings)
+    if managed != previous:
+        if managed:
+            _write_private_json(manifest, managed)
+        else:
+            manifest.unlink(missing_ok = True)
+
+
 def write_pi_config(
     base: str,
     key: str,
@@ -7613,14 +7686,12 @@ def write_pi_config(
         )
         return
     before = json.dumps(config, sort_keys = True)
-    # Pi reads custom providers from $PI_CODING_AGENT_DIR/models.json; the key lives there, not in the env, matching openclaw/opencode.
     provider_model = {"id": model["id"]}
     if vision:
         provider_model["input"] = ["text", "image"]
     window = model.get("context_length") or model.get("max_context_length")
     if window:
         window = int(window)
-        # An unspecified model defaults to contextWindow 128000 / maxTokens 16384, far larger than a small Unsloth context, so Pi compacts too late and overflows the server. Pin the real window and a sane output cap, mirroring OpenCode.
         provider_model["contextWindow"] = window
         provider_model["maxTokens"] = _agent_output_limit(window, max_tokens)
     elif max_tokens:
@@ -7636,6 +7707,7 @@ def write_pi_config(
     if json.dumps(config, sort_keys = True) != before:
         _write_private_json(path, config)
         typer.echo(f"Updated {path}")
+    _pi_compaction(path.parent, provider_model)
 
 
 def _link_user_dir(source: Path, target: Path) -> bool:
@@ -8001,9 +8073,16 @@ def write_pi_subagent_config(
     request_body: Optional[dict] = None,
     vision: bool = False,
 ) -> None:
-    """Write private bootstrap data for the bundled Pi extension."""
     window = model.get("context_length") or model.get("max_context_length")
     window = int(window) if window else 32768
+    budgets = _pi_compaction_budget(window)
+    if budgets:
+        typer.echo(
+            "Pi subagents use your Pi settings. For this window, consider setting "
+            f"compaction.modelOverrides[\"unsloth-studio-subagent/{model['id']}\"] "
+            f"to {json.dumps(budgets)} in settings.json.",
+            err = True,
+        )
     _write_private_json(
         path,
         {
@@ -9371,11 +9450,17 @@ def codex(
     auto_route: bool = _AUTO_ROUTE_OPTION,
     app: bool = _CODEX_APP_OPTION,
 ):
-    """Point OpenAI Codex at the running Unsloth server and start it."""
-    # Route a leading `org/name` positional to --model; forward the rest to the agent.
+    """Start Codex with Unsloth. Pass app-server to serve Codex JSON-RPC over stdio."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     as_subagent = as_subagent or auto_route
     _check_app_flags(app, ctx.args, as_subagent)
+    app_server = ctx.args[:1] == ["app-server"]
+    if app_server:
+        stdio = ctx.args[1:] in ([], ["--listen", "stdio://"], ["--listen=stdio://"])
+        if as_subagent or yolo or not stdio:
+            _fail("Use `unsloth start codex app-server` for stdio without --yolo or subagents.")
+        if launch:
+            ctx.with_resource(contextlib.redirect_stdout(sys.stderr))
     if lean and (app or as_subagent):
         _fail(
             "--lean is for a local Codex CLI session and cannot be combined with --app, --as-subagent or --auto-route."
@@ -9493,16 +9578,18 @@ def codex(
             )
         return
     user_profile, args = _forwarded_codex_profile(ctx.args)
-    with _session_config("codex", launch, persist = persist) as home:
+    agent = "codex-app-server" if app_server else "codex"
+    with _session_config(agent, launch, persist = persist) as home:
         profile = write_codex_config(
             base,
             entry,
             home,
             codex_effort,
-            keep_mcp_servers = True,
+            keep_mcp_servers = not app_server,
             user_profile = user_profile,
             lean = lean,
             recipe = not launch,
+            app_server = app_server,
         )
         if lean and not launch:
             minimum = ".".join(map(str, _CODEX_LEAN_MIN_VERSION))
@@ -9510,14 +9597,18 @@ def codex(
                 f"Lean recipe requires Codex {minimum} or newer in the shell that runs it.",
                 err = True,
             )
-        command = [
-            "codex",
-            "--oss",
-            "--profile",
-            profile,
-            *_yolo_command_flags("codex", yolo),
-            *args,
-        ]
+        command = (
+            ["codex", "app-server", "--listen", "stdio://"]
+            if app_server
+            else [
+                "codex",
+                "--oss",
+                "--profile",
+                profile,
+                *_yolo_command_flags("codex", yolo),
+                *args,
+            ]
+        )
         env = {_CODEX_ENV_KEY: key, "CODEX_HOME": str(home)}
         _run(
             base,
@@ -9599,6 +9690,14 @@ def openclaw(
         launch = launch,
         server_options = server_options,
     )
+    window = entry.get("context_length") or entry.get("max_context_length")
+    if window and int(window) < 16384:
+        typer.echo(
+            f"Warning: OpenClaw's initial prompt and tools may exceed {entry['id']}'s "
+            f"{int(window):,}-token window before it can compact. Try a model that fits "
+            "at least 16,384 tokens.",
+            err = True,
+        )
     if app:
         return _add_app_provider(_openclaw_app_target(max_tokens), base, api_key, entry)
     openclaw_args = list(ctx.args)
@@ -9803,7 +9902,9 @@ def opencode(
                 v2 = opencode_v2,
                 auto_route = auto_route,
             )
-            # A project opencode.json outranks the session file and could field-merge its own agent.unsloth over ours. Pin ours in the inline overlay so it wins.
+            _subdict(inline_config, "provider")[_OPENCODE_PROVIDER] = {
+                "options": {"baseURL": f"{base}/v1"}
+            }
             agents = inline_config.setdefault("agent", {})
             agents[_SUBAGENT_NAME] = {
                 "description": (
@@ -9863,7 +9964,6 @@ def opencode(
     # opencode keeps sessions in ~/.local/share/opencode (never relocated), so resume already survives exit; reopen the last one by passing `opencode --continue` through.
     with _session_config("opencode", launch, persist = persist) as cfg:
         config_path = cfg / "opencode.json"
-        # OPENCODE_CONFIG is an overlay, loaded between the user's global and project configs, so this adds the Unsloth provider/model for the session without changing the user's default model. The key lives in the config, not the env.
         session_permission = write_opencode_config(
             base,
             key,
@@ -9874,13 +9974,15 @@ def opencode(
             request_body = server_options.request_body(),
             vision = _accepts_images(base, key, entry),
         )
-        # A project's own opencode.json outranks OPENCODE_CONFIG, so the session model pin would silently lose to a repo config; carry it in OPENCODE_CONFIG_CONTENT, which outranks project config, while the API key stays in the private file. Only the config fallback carries a permission: native --auto omits it (auto-approve asks, keep explicit denies) and a non-yolo session omits it too, honoring project rules. V1 filters are ordinary overlays, so scope that session to our provider; V2 turns filters into security policies where global/project rules intentionally win, so keep those policies intact and tell the user above that they must allow our provider. small_model is opencode's separate model for lightweight tasks; pin it to the session model too, or a user/project small_model on another (now filtered) provider would resolve a not-found error mid-session.
+        # Project config outranks the private file. Pin the endpoint inline and leave the key on disk.
         inline_config: dict = {
             "model": opencode_model,
             "small_model": opencode_model,
+            "provider": {_OPENCODE_PROVIDER: {"options": {"baseURL": f"{base}/v1"}}},
+            # V2 intersects allowlists. If Studio is blocked, fail instead of selecting a hosted model.
+            "enabled_providers": [_OPENCODE_PROVIDER],
         }
         if not opencode_v2:
-            inline_config["enabled_providers"] = [_OPENCODE_PROVIDER]
             inline_config["disabled_providers"] = []
         if session_permission:
             inline_config["permission"] = session_permission
