@@ -5859,21 +5859,10 @@ export function ChatPage({
                                 autoCompact={
                                   isExternalModel
                                     ? cloudCompactAt !== null
-                                      ? {
-                                          window: cloudTriggerWindow,
-                                          used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
-                                          connectionPercent: connectionAutoCompactPercent,
-                                          autoTrigger: cloudCompactionTrigger({
-                                            contextLength: cloudTriggerWindow,
-                                            autoCompactTokens: activeExternalProvider?.autoCompactTokens,
-                                          }),
-                                        }
+                                      ? { window: cloudTriggerWindow, connectionPercent: connectionAutoCompactPercent }
                                       : null
                                     : localCompactAt !== null
-                                      ? {
-                                          window: loadedContextLength ?? null,
-                                          used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
-                                        }
+                                      ? { window: loadedContextLength ?? null }
                                       : null
                                 }
                               />

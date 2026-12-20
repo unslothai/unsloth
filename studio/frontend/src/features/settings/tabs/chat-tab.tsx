@@ -771,6 +771,7 @@ export function ChatTab() {
               id="settings-auto-compact-at"
               className="w-64"
               showLabel={false}
+              showHelp={false}
               value={effectiveAutoCompactPercent(autoCompactPercent)}
               inherited={undefined}
               inheritedLabel={t("context.autoCompact.auto")}

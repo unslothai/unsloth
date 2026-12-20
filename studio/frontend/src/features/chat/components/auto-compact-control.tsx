@@ -12,10 +12,7 @@ import { Slider } from "@/components/ui/slider";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type FC, type ReactNode, useState } from "react";
-import {
-  formatTokenCount,
-  formatTokenCountFull,
-} from "../lib/context-usage-bar-state";
+import { formatTokenCount } from "../lib/context-usage-bar-state";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import {
   AUTO_COMPACT_PERCENT_DEFAULT,
@@ -24,7 +21,6 @@ import {
   AUTO_COMPACT_PERCENT_STEP,
   AUTO_COMPACT_PROMPT_SHARE_MAX,
   effectiveAutoCompactPercent,
-  localCompactionTrigger,
   normalizeAutoCompactPercent,
   promptTriggerTokens,
 } from "../utils/auto-compaction";
@@ -41,48 +37,35 @@ export const AutoCompactControl: FC<{
   /** Name of the unset option: "Auto", or "Default · 75%". */
   inheritedLabel: string;
   window?: number | null;
-  used?: number | null;
-  /** Where Auto compacts when nothing above it sets a percent. */
-  autoTrigger?: number | null;
   /** `final` is false while the slider drags and true once a value is chosen. */
   onChange: (percent: number | undefined, final: boolean) => void;
   footer?: ReactNode;
   className?: string;
   /** Off where the surrounding row already names the setting. */
   showLabel?: boolean;
+  /** Off where the surrounding row already describes the setting. */
+  showHelp?: boolean;
 }> = ({
   id,
   value,
   inherited,
   inheritedLabel,
   window,
-  used,
-  autoTrigger,
   onChange,
   footer,
   className,
   showLabel = true,
+  showHelp = true,
 }) => {
   const t = useT();
   // The dragged value, until release: a caller that saves only final values still moves the thumb.
   const [draft, setDraft] = useState<number | undefined>(undefined);
-  // Whether the "past it" notice showed when the drag began: held until release so the height never jumps.
-  const [pastAtDragStart, setPastAtDragStart] = useState(false);
   const selected = draft ?? value;
   const effective = selected ?? inherited;
   const sliderValue = Math.min(
     effective ?? AUTO_COMPACT_PERCENT_DEFAULT,
     AUTO_COMPACT_PROMPT_SHARE_MAX,
   );
-  const trigger =
-    window && window > 1
-      ? effective !== undefined
-        ? promptTriggerTokens(window, effective)
-        : (autoTrigger ?? null)
-      : null;
-  const livePast =
-    trigger !== null && typeof used === "number" && used >= trigger;
-  const past = draft === undefined ? livePast : pastAtDragStart;
   const choices: number[] = [...AUTO_COMPACT_PERCENT_PRESETS];
   if (selected !== undefined && !choices.includes(selected))
     choices.push(selected);
@@ -138,7 +121,6 @@ export const AutoCompactControl: FC<{
         step={AUTO_COMPACT_PERCENT_STEP}
         value={[sliderValue]}
         onValueChange={([percent]) => {
-          if (draft === undefined) setPastAtDragStart(livePast);
           setDraft(percent);
           onChange(percent, false);
         }}
@@ -153,14 +135,11 @@ export const AutoCompactControl: FC<{
             : label(percent)
         }
       />
-      <p className="text-xs leading-snug text-muted-foreground">
-        {trigger !== null
-          ? t("context.autoCompact.trigger", {
-              tokens: formatTokenCountFull(trigger),
-            })
-          : t("context.autoCompact.help")}
-        {past ? ` ${t("context.autoCompact.nextMessage")}` : ""}
-      </p>
+      {showHelp ? (
+        <p className="text-xs leading-snug text-balance text-muted-foreground">
+          {t("context.autoCompact.help")}
+        </p>
+      ) : null}
       {footer}
     </div>
   );
@@ -169,12 +148,9 @@ export const AutoCompactControl: FC<{
 /** The chat popover's control: this chat's own value over the connection's and the default. */
 export const ChatAutoCompact: FC<{
   window: number | null;
-  used: number | null;
   /** A cloud connection's own percent, between this chat's and the default. */
   connectionPercent?: number;
-  /** Where Auto compacts; a local chat derives it from the loaded window and Max tokens. */
-  autoTrigger?: number | null;
-}> = ({ window, used, connectionPercent, autoTrigger }) => {
+}> = ({ window, connectionPercent }) => {
   const t = useT();
   const own = useChatRuntimeStore((s) =>
     normalizeAutoCompactPercent(chatAutoCompactPercent(s, s.activeThreadId)),
@@ -182,7 +158,6 @@ export const ChatAutoCompact: FC<{
   const defaultPercent = useChatRuntimeStore((s) =>
     effectiveAutoCompactPercent(s.autoCompactPercent),
   );
-  const maxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
   const setOwn = useChatRuntimeStore((s) => s.setChatAutoCompactPercent);
   const setDefault = useChatRuntimeStore((s) => s.setAutoCompactPercent);
   const inherited = effectiveAutoCompactPercent(
@@ -206,12 +181,6 @@ export const ChatAutoCompact: FC<{
             })
       }
       window={window}
-      used={used}
-      autoTrigger={
-        autoTrigger !== undefined
-          ? autoTrigger
-          : localCompactionTrigger({ contextLength: window, maxTokens })
-      }
       onChange={(percent, final) => setOwn(percent ?? null, { persist: final })}
       footer={
         <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">

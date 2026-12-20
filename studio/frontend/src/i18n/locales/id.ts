@@ -1013,9 +1013,7 @@ export const id = {
       title: "Dipadatkan otomatis pada",
       auto: "Otomatis",
       inherited: "Default · {value}",
-      help: "Nilai lebih rendah memadatkan pesan lama lebih cepat.",
-      trigger: "Dipadatkan saat prompt mencapai {tokens} token.",
-      nextMessage: "Chat ini sudah melewatinya dan akan dipadatkan pada pesan berikutnya.",
+      help: "Nilai lebih rendah membuat chat lebih ringan. Pesan lama dipadatkan lebih cepat.",
       thisChat: "Hanya berlaku untuk chat ini.",
       useForNewChats: "Gunakan untuk chat baru",
     },
@@ -4171,7 +4169,7 @@ export const id = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search pemadatan padatkan konteks arsip cari",
       autoCompactAt: "Dipadatkan otomatis pada",
       autoCompactAtDescription:
-        "Seberapa penuh konteks sebelum chat dipadatkan, untuk chat tanpa pengaturan sendiri. Otomatis adalah 75% dari jendela.",
+        "Untuk chat tanpa pengaturan sendiri. Nilai lebih rendah membuat chat lebih ringan.",
       keepRunningWhenTabClosed: "Tetap berjalan setelah tab ditutup",
       keepRunningWhenTabClosedDescription:
         "Balasan, pencarian web, dan Riset Mendalam terus berjalan di server setelah tab ditutup. Nonaktifkan untuk menghentikannya.",

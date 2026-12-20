@@ -918,9 +918,7 @@ export const de = {
       title: "Automatische Komprimierung bei",
       auto: "Automatisch",
       inherited: "Standard · {value}",
-      help: "Niedriger komprimiert ältere Nachrichten früher.",
-      trigger: "Komprimiert, sobald der Prompt {tokens} Tokens erreicht.",
-      nextMessage: "Dieser Chat liegt bereits darüber und wird bei der nächsten Nachricht komprimiert.",
+      help: "Niedriger hält Chats schlanker. Ältere Nachrichten werden früher komprimiert.",
       thisChat: "Gilt nur für diesen Chat.",
       useForNewChats: "Für neue Chats verwenden",
     },
@@ -3971,7 +3969,7 @@ export const de = {
         "Komprimierung automatisch Kontext Fenster kürzen gleitend Prüfpunkt Reserve Archiv Abruf Suche compaction rolling checkpoint headroom archive retrieval rag",
       autoCompactAt: "Automatische Komprimierung bei",
       autoCompactAtDescription:
-        "Wie voll der Kontext wird, bevor ein Chat komprimiert wird, für Chats ohne eigene Einstellung. Automatisch sind 75% des Fensters.",
+        "Für Chats ohne eigene Einstellung. Niedriger hält Chats schlanker.",
       keepRunningWhenTabClosed: "Nach dem Schließen des Tabs weiterlaufen",
       keepRunningWhenTabClosedDescription:
         "Antworten, Websuche und Deep Research laufen auf dem Server weiter, wenn der Tab geschlossen wird. Ausschalten, um sie stattdessen zu stoppen.",

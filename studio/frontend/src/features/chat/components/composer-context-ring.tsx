@@ -10,9 +10,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
+import { useAuiState } from "@assistant-ui/react";
 import { type FC, createContext, useContext } from "react";
 import {
-  compactMarkPercent,
   formatTokenCount,
   getSeverityColor,
 } from "../lib/context-usage-bar-state";
@@ -33,7 +33,9 @@ export const ComposerContextMeterContext =
 export const ComposerContextRing: FC = () => {
   const t = useT();
   const meter = useContext(ComposerContextMeterContext);
-  if (!meter || !meter.total || meter.total <= 0 || meter.used === null)
+  // A new chat has nothing to measure yet; the ring appears with the first message.
+  const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
+  if (!hasMessages || !meter || !meter.total || meter.total <= 0 || meter.used === null)
     return null;
   const { used, total, compactAt } = meter;
   const percent = Math.min(100, (used / total) * 100);
@@ -54,7 +56,6 @@ export const ComposerContextRing: FC = () => {
           <UsageRing
             percent={percent}
             stroke={getSeverityColor(percent).stroke}
-            mark={compactMarkPercent(compactAt, total)}
           />
         </button>
       </TooltipTrigger>

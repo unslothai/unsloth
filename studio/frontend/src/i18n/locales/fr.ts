@@ -918,9 +918,7 @@ export const fr = {
       title: "Compactage auto à",
       auto: "Auto",
       inherited: "Par défaut · {value}",
-      help: "Plus bas compacte plus tôt les anciens messages.",
-      trigger: "Compacte dès que le prompt atteint {tokens} tokens.",
-      nextMessage: "Cette discussion a dépassé ce seuil et sera compactée au prochain message.",
+      help: "Plus bas allège les discussions. Les anciens messages sont compactés plus tôt.",
       thisChat: "S'applique uniquement à cette discussion.",
       useForNewChats: "Utiliser pour les nouvelles discussions",
     },
@@ -3968,7 +3966,7 @@ export const fr = {
         "compaction automatique contexte fenêtre tronquer glissante point de contrôle marge archive récupération recherche rolling checkpoint headroom retrieval rag",
       autoCompactAt: "Compactage auto à",
       autoCompactAtDescription:
-        "Niveau de remplissage du contexte avant compactage, pour les discussions sans réglage propre. Auto correspond à 75% de la fenêtre.",
+        "Pour les discussions sans réglage propre. Plus bas allège les discussions.",
       keepRunningWhenTabClosed: "Continuer après la fermeture de l’onglet",
       keepRunningWhenTabClosedDescription:
         "Les réponses, la recherche web et Deep Research continuent sur le serveur après la fermeture de l’onglet. Désactivez pour les arrêter à la place.",

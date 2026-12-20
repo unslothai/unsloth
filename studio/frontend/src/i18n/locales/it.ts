@@ -3749,7 +3749,7 @@ export const it = {
         "compattazione automatica contesto finestra troncare scorrevole checkpoint margine archivio recupero ricerca compaction rolling headroom archive retrieval rag",
       autoCompactAt: "Compattazione automatica a",
       autoCompactAtDescription:
-        "Quanto si riempie il contesto prima che una chat venga compattata, per le chat senza impostazione propria. Auto è il 75% della finestra.",
+        "Per le chat senza impostazione propria. Un valore più basso mantiene le chat più leggere.",
       keepRunningWhenTabClosed: "Continua dopo la chiusura della scheda",
       keepRunningWhenTabClosedDescription:
         "Risposte, ricerca web e Deep Research continuano sul server dopo la chiusura della scheda. Disattiva per fermarle invece.",
@@ -4584,9 +4584,7 @@ export const it = {
       title: "Compattazione automatica a",
       auto: "Auto",
       inherited: "Predefinito · {value}",
-      help: "Un valore più basso compatta prima i messaggi più vecchi.",
-      trigger: "Compatta quando il prompt raggiunge {tokens} token.",
-      nextMessage: "Questa chat ha già superato la soglia e verrà compattata al prossimo messaggio.",
+      help: "Un valore più basso mantiene le chat più leggere. I messaggi più vecchi vengono compattati prima.",
       thisChat: "Si applica solo a questa chat.",
       useForNewChats: "Usa per le nuove chat",
     },

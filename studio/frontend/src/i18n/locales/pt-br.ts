@@ -917,9 +917,7 @@ export const ptBR = {
       title: "Compacta automaticamente em",
       auto: "Automático",
       inherited: "Padrão · {value}",
-      help: "Valores menores compactam mensagens antigas mais cedo.",
-      trigger: "Compacta quando o prompt atinge {tokens} tokens.",
-      nextMessage: "Este chat já passou do limite e será compactado na próxima mensagem.",
+      help: "Valores menores deixam os chats mais leves. Mensagens antigas são compactadas mais cedo.",
       thisChat: "Aplica-se apenas a este chat.",
       useForNewChats: "Usar em novos chats",
     },
@@ -3940,7 +3938,7 @@ export const ptBR = {
         "compactação compactar automaticamente contexto janela truncar deslizante checkpoint margem arquivo recuperação busca compaction rolling headroom archive retrieval rag",
       autoCompactAt: "Compacta automaticamente em",
       autoCompactAtDescription:
-        "Quanto o contexto enche antes de um chat ser compactado, para chats sem configuração própria. Automático é 75% da janela.",
+        "Para chats sem configuração própria. Valores menores deixam os chats mais leves.",
       keepRunningWhenTabClosed: "Continuar após fechar a aba",
       keepRunningWhenTabClosedDescription:
         "Respostas, pesquisa na web e Deep Research continuam no servidor depois que a aba é fechada. Desative para pará-las.",

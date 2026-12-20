@@ -1021,9 +1021,7 @@ export const pl = {
       title: "Automatyczna kompresja przy",
       auto: "Automatycznie",
       inherited: "Domyślnie · {value}",
-      help: "Niższa wartość wcześniej kompaktuje starsze wiadomości.",
-      trigger: "Kompaktuje, gdy prompt osiągnie {tokens} tokenów.",
-      nextMessage: "Ten czat już przekroczył próg i zostanie skompaktowany przy następnej wiadomości.",
+      help: "Niższa wartość sprawia, że czaty są lżejsze. Starsze wiadomości są kompaktowane wcześniej.",
       thisChat: "Dotyczy tylko tego czatu.",
       useForNewChats: "Używaj dla nowych czatów",
     },
@@ -4209,7 +4207,7 @@ export const pl = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search kompaktowanie kontekst okno przycinanie archiwum wyszukiwanie",
       autoCompactAt: "Automatyczna kompresja przy",
       autoCompactAtDescription:
-        "Jak bardzo kontekst się zapełni, zanim czat zostanie skompaktowany, dla czatów bez własnego ustawienia. Automatycznie to 75% okna.",
+        "Dla czatów bez własnego ustawienia. Niższa wartość sprawia, że czaty są lżejsze.",
       keepRunningWhenTabClosed: "Kontynuuj po zamknięciu karty",
       keepRunningWhenTabClosedDescription:
         "Odpowiedzi, wyszukiwanie w sieci i Dogłębne badanie są kontynuowane na serwerze po zamknięciu karty. Wyłącz, aby je zamiast tego zatrzymywać.",

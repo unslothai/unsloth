@@ -915,9 +915,7 @@ export const zhCN = {
       title: "自动压缩阈值",
       auto: "自动",
       inherited: "默认 · {value}",
-      help: "数值越低，越早压缩较旧的消息。",
-      trigger: "提示达到 {tokens} 个 token 时压缩。",
-      nextMessage: "此聊天已超过阈值，将在下一条消息时压缩。",
+      help: "数值越低，聊天越轻量。较旧的消息会更早压缩。",
       thisChat: "仅适用于此聊天。",
       useForNewChats: "用于新聊天",
     },
@@ -3866,7 +3864,7 @@ export const zhCN = {
         "压缩 自动压缩 上下文 窗口 截断 滑动 检查点 余量 归档 检索 搜索 compaction rolling checkpoint headroom archive retrieval rag",
       autoCompactAt: "自动压缩阈值",
       autoCompactAtDescription:
-        "没有单独设置的聊天在压缩前上下文可填满的程度。自动为窗口的 75%。",
+        "适用于没有单独设置的聊天。数值越低，聊天越轻量。",
       keepRunningWhenTabClosed: "关闭标签页后继续运行",
       keepRunningWhenTabClosedDescription:
         "关闭标签页后，回复、网页搜索和 Deep Research 会继续在服务器上运行。关闭此项则改为停止它们。",

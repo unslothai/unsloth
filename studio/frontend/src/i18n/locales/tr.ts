@@ -1007,9 +1007,7 @@ export const tr = {
       title: "Otomatik sıkıştırma eşiği",
       auto: "Otomatik",
       inherited: "Varsayılan · {value}",
-      help: "Daha düşük değer eski mesajları daha erken sıkıştırır.",
-      trigger: "İstem {tokens} tokene ulaştığında sıkıştırır.",
-      nextMessage: "Bu sohbet eşiği geçti ve bir sonraki mesajda sıkıştırılacak.",
+      help: "Daha düşük değer sohbetleri daha hafif tutar. Eski mesajlar daha erken sıkıştırılır.",
       thisChat: "Yalnızca bu sohbete uygulanır.",
       useForNewChats: "Yeni sohbetler için kullan",
     },
@@ -4170,7 +4168,7 @@ export const tr = {
         "sıkıştırma sıkıştır otomatik sıkıştır bağlam penceresi kırp kayan kontrol noktası pay arşiv getirme hatırlama rag ara compaction context",
       autoCompactAt: "Otomatik sıkıştırma eşiği",
       autoCompactAtDescription:
-        "Kendi ayarı olmayan sohbetlerde, sohbet sıkıştırılmadan önce bağlamın ne kadar dolacağı. Otomatik, pencerenin %75'idir.",
+        "Kendi ayarı olmayan sohbetler için. Daha düşük değer sohbetleri daha hafif tutar.",
       keepRunningWhenTabClosed: "Sekme kapandıktan sonra çalışmaya devam et",
       keepRunningWhenTabClosedDescription:
         "Yanıtlar, web araması ve Derin Araştırma, sekme kapandıktan sonra sunucuda devam eder. Bunun yerine durdurmak için kapatın.",

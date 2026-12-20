@@ -1013,9 +1013,7 @@ export const vi = {
       title: "Tự động thu gọn tại",
       auto: "Tự động",
       inherited: "Mặc định · {value}",
-      help: "Giá trị thấp hơn sẽ thu gọn tin nhắn cũ sớm hơn.",
-      trigger: "Thu gọn khi lời nhắc đạt {tokens} token.",
-      nextMessage: "Cuộc trò chuyện này đã vượt ngưỡng và sẽ thu gọn ở tin nhắn tiếp theo.",
+      help: "Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn. Tin nhắn cũ được thu gọn sớm hơn.",
       thisChat: "Chỉ áp dụng cho cuộc trò chuyện này.",
       useForNewChats: "Dùng cho cuộc trò chuyện mới",
     },
@@ -4169,7 +4167,7 @@ export const vi = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search thu gọn ngữ cảnh cửa sổ cắt bớt lưu trữ truy xuất tìm kiếm",
       autoCompactAt: "Tự động thu gọn tại",
       autoCompactAtDescription:
-        "Mức đầy của ngữ cảnh trước khi thu gọn cuộc trò chuyện, cho các cuộc trò chuyện không có cài đặt riêng. Tự động là 75% cửa sổ.",
+        "Cho các cuộc trò chuyện không có cài đặt riêng. Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn.",
       keepRunningWhenTabClosed: "Tiếp tục chạy sau khi đóng thẻ",
       keepRunningWhenTabClosedDescription:
         "Câu trả lời, tìm kiếm trên web và Nghiên cứu chuyên sâu tiếp tục chạy trên máy chủ sau khi đóng thẻ. Tắt để dừng chúng thay vào đó.",

@@ -961,9 +961,7 @@ export const zhTW = {
       title: "自動壓縮門檻",
       auto: "自動",
       inherited: "預設 · {value}",
-      help: "數值越低，越早壓縮較舊的訊息。",
-      trigger: "提示達到 {tokens} 個 token 時壓縮。",
-      nextMessage: "此聊天已超過門檻，將在下一則訊息時壓縮。",
+      help: "數值越低，聊天越輕量。較舊的訊息會更早壓縮。",
       thisChat: "僅套用於此聊天。",
       useForNewChats: "用於新聊天",
     },
@@ -4001,7 +3999,7 @@ export const zhTW = {
         "壓縮 自動壓縮 上下文視窗 截斷 滾動 檢查點 餘裕 封存 擷取 回想 搜尋 compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
       autoCompactAt: "自動壓縮門檻",
       autoCompactAtDescription:
-        "沒有個別設定的聊天在壓縮前脈絡可填滿的程度。自動為視窗的 75%。",
+        "適用於沒有個別設定的聊天。數值越低，聊天越輕量。",
       keepRunningWhenTabClosed: "關閉分頁後繼續執行",
       keepRunningWhenTabClosedDescription:
         "關閉分頁後，回覆、網頁搜尋和深度研究會在伺服器上繼續進行。關閉此選項則會改為停止它們。",

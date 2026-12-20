@@ -1020,9 +1020,7 @@ export const es419 = {
       title: "Compactación automática a los",
       auto: "Automático",
       inherited: "Predeterminado · {value}",
-      help: "Un valor más bajo compacta antes los mensajes antiguos.",
-      trigger: "Compacta cuando el prompt llega a {tokens} tokens.",
-      nextMessage: "Este chat ya lo superó y se compactará con el próximo mensaje.",
+      help: "Un valor más bajo mantiene los chats más livianos. Los mensajes antiguos se compactan antes.",
       thisChat: "Se aplica solo a este chat.",
       useForNewChats: "Usar en chats nuevos",
     },
@@ -4218,7 +4216,7 @@ export const es419 = {
         "compactación compactar automáticamente contexto ventana truncar deslizante checkpoint margen archivo recuperación búsqueda compaction compact auto-compact context window truncate rolling headroom archive retrieval recall rag search",
       autoCompactAt: "Compactación automática a los",
       autoCompactAtDescription:
-        "Qué tan lleno se pone el contexto antes de compactar un chat, para chats sin configuración propia. Automático es el 75% de la ventana.",
+        "Para chats sin configuración propia. Un valor más bajo mantiene los chats más livianos.",
       keepRunningWhenTabClosed: "Seguir ejecutándose al cerrar la pestaña",
       keepRunningWhenTabClosedDescription:
         "Las respuestas, la búsqueda web y Deep Research siguen en el servidor después de cerrar la pestaña. Desactívalo para detenerlas.",

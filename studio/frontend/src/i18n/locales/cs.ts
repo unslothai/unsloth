@@ -1014,9 +1014,7 @@ export const cs = {
       title: "Automaticky zhušťovat při",
       auto: "Automaticky",
       inherited: "Výchozí · {value}",
-      help: "Nižší hodnota zhušťuje starší zprávy dříve.",
-      trigger: "Zhušťuje, jakmile výzva dosáhne {tokens} tokenů.",
-      nextMessage: "Tento chat už hranici překročil a zhustí se při další zprávě.",
+      help: "Nižší hodnota udrží chaty lehčí. Starší zprávy se zhustí dříve.",
       thisChat: "Platí jen pro tento chat.",
       useForNewChats: "Použít pro nové chaty",
     },
@@ -4187,7 +4185,7 @@ export const cs = {
         "komprimace komprimovat zhuštění kontextové okno zkrátit archiv vyhledávání compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
       autoCompactAt: "Automaticky zhušťovat při",
       autoCompactAtDescription:
-        "Jak moc se kontext zaplní, než se chat zhustí (pro chaty bez vlastního nastavení). Automaticky je 75 % okna.",
+        "Pro chaty bez vlastního nastavení. Nižší hodnota udrží chaty lehčí.",
       keepRunningWhenTabClosed: "Pokračovat i po zavření karty",
       keepRunningWhenTabClosedDescription:
         "Odpovědi, vyhledávání na webu a Hloubkový výzkum pokračují po zavření karty na serveru. Vypnutím je místo toho zastavíte.",

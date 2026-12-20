@@ -920,9 +920,7 @@ export const en = {
       title: "Auto-compact at",
       auto: "Auto",
       inherited: "Default · {value}",
-      help: "Lower compacts older messages sooner.",
-      trigger: "Compacts once the prompt reaches {tokens} tokens.",
-      nextMessage: "This chat is past it and compacts on the next message.",
+      help: "Lower keeps chats lighter. Older messages compact sooner.",
       thisChat: "Applies to this chat only.",
       useForNewChats: "Use for new chats",
     },
@@ -3944,7 +3942,7 @@ export const en = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search",
       autoCompactAt: "Auto-compact at",
       autoCompactAtDescription:
-        "How full the context gets before a chat compacts, for chats without their own setting. Auto is 75% of the window.",
+        "For chats without their own. Lower keeps chats lighter.",
       keepRunningWhenTabClosed: "Keep running after the tab closes",
       keepRunningWhenTabClosedDescription:
         "Replies, web search, and Deep Research keep going on the server after the tab closes. Turn off to stop them instead.",

@@ -953,9 +953,7 @@ export const he = {
       title: "דחיסה אוטומטית ב-",
       auto: "אוטומטי",
       inherited: "ברירת מחדל · {value}",
-      help: "ערך נמוך יותר דוחס הודעות ישנות מוקדם יותר.",
-      trigger: "נדחס כשההנחיה מגיעה ל-{tokens} טוקנים.",
-      nextMessage: "הצ'אט הזה כבר עבר את הסף וידחס בהודעה הבאה.",
+      help: "ערך נמוך יותר שומר על צ'אטים קלים יותר. הודעות ישנות נדחסות מוקדם יותר.",
       thisChat: "חל על הצ'אט הזה בלבד.",
       useForNewChats: "השתמש בצ'אטים חדשים",
     },
@@ -3997,7 +3995,7 @@ export const he = {
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search כיווץ קיצוץ הקשר חלון ארכיון אחזור חיפוש",
       autoCompactAt: "דחיסה אוטומטית ב-",
       autoCompactAtDescription:
-        "כמה מלא ההקשר לפני שצ'אט נדחס, עבור צ'אטים ללא הגדרה משלהם. אוטומטי הוא 75% מהחלון.",
+        "עבור צ'אטים ללא הגדרה משלהם. ערך נמוך יותר שומר על צ'אטים קלים יותר.",
       keepRunningWhenTabClosed: "להמשיך לרוץ אחרי סגירת הכרטיסייה",
       keepRunningWhenTabClosedDescription:
         "תשובות, חיפוש באינטרנט ו-Deep Research ממשיכים לרוץ בשרת אחרי שהכרטיסייה נסגרת. כבו כדי לעצור אותם במקום זאת.",

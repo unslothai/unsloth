@@ -1023,9 +1023,7 @@ export const nl = {
       title: "Automatisch comprimeren bij",
       auto: "Automatisch",
       inherited: "Standaard · {value}",
-      help: "Lager comprimeert oudere berichten eerder.",
-      trigger: "Comprimeert zodra de prompt {tokens} tokens bereikt.",
-      nextMessage: "Deze chat zit er al boven en wordt bij het volgende bericht gecomprimeerd.",
+      help: "Lager houdt chats lichter. Oudere berichten worden eerder gecomprimeerd.",
       thisChat: "Geldt alleen voor deze chat.",
       useForNewChats: "Gebruiken voor nieuwe chats",
     },
@@ -4211,7 +4209,7 @@ export const nl = {
         "comprimeren compressie automatisch comprimeren contextvenster afkappen doorlopend checkpoint ruimte archief ophalen terughalen rag zoeken compaction compact auto-compact context window truncate archive retrieval recall search",
       autoCompactAt: "Automatisch comprimeren bij",
       autoCompactAtDescription:
-        "Hoe vol de context raakt voordat een chat wordt gecomprimeerd, voor chats zonder eigen instelling. Automatisch is 75% van het venster.",
+        "Voor chats zonder eigen instelling. Lager houdt chats lichter.",
       keepRunningWhenTabClosed: "Doorgaan nadat het tabblad is gesloten",
       keepRunningWhenTabClosedDescription:
         "Antwoorden, zoeken op het web en Diepgaand onderzoek gaan door op de server nadat het tabblad is gesloten. Schakel dit uit om ze in plaats daarvan te stoppen.",
