@@ -13,6 +13,57 @@ use std::path::{Path, PathBuf};
 pub const PROBE_FLAG: &str = "--unsloth-webkit-probe";
 /// Set by AppRun to `host` or `bundled`.
 pub const MODE_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_MODE";
+/// Why AppRun picked [`MODE_ENV`]. Its stderr line says the same, but a launcher drops stderr.
+pub const REASON_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_REASON";
+static REASONS: [(&str, &str, bool); 11] = [
+    ("auto", "", false),
+    ("override", "UNSLOTH_APPIMAGE_WEBKIT=bundled is set", false),
+    (
+        "no-host-copy",
+        "this AppImage has no host-WebKitGTK copy",
+        false,
+    ),
+    (
+        "no-timeout",
+        "the host stack was not probed because `timeout` (coreutils) is missing; install it, \
+         or start with UNSLOTH_APPIMAGE_WEBKIT=host",
+        true,
+    ),
+    (
+        "no-tray-library",
+        "the host has no tray library; install libayatana-appindicator \
+         (libayatana-appindicator3-1 on Debian/Ubuntu)",
+        true,
+    ),
+    (
+        "no-audio-sink",
+        "the host GStreamer has no autoaudiosink; install GStreamer's good plugins \
+         (gst-plugins-good, gstreamer1.0-plugins-good)",
+        true,
+    ),
+    (
+        "probe-failed",
+        "the host GTK 3 / webkit2gtk-4.1 stack did not load; install webkit2gtk-4.1 2.54 or newer",
+        true,
+    ),
+    (
+        "probe-output",
+        "the host probe gave an unrecognized answer; start with UNSLOTH_APPIMAGE_WEBKIT=host \
+         to try the host stack",
+        true,
+    ),
+    (
+        "old-webkit",
+        "the host WebKitGTK is older than 2.54; update webkit2gtk-4.1",
+        true,
+    ),
+    (
+        "invalid-override",
+        "UNSLOTH_APPIMAGE_WEBKIT has an unknown value; use auto, host or bundled",
+        true,
+    ),
+    ("unknown", "the launcher gave no reason", false),
+];
 const APPIMAGE: &str = "APPIMAGE";
 /// No tray library: setup_tray would panic (libappindicator-sys dlopens one at startup).
 #[cfg(target_os = "linux")]
@@ -52,6 +103,31 @@ pub fn mode_label(env: impl Fn(&str) -> Option<OsString>) -> &'static str {
     } else {
         "host"
     }
+}
+
+fn reason(env: impl Fn(&str) -> Option<OsString>) -> &'static (&'static str, &'static str, bool) {
+    let code = env(REASON_ENV);
+    REASONS
+        .iter()
+        .find(|(name, _, _)| code.as_deref() == Some(name.as_ref()))
+        .unwrap_or(&REASONS[REASONS.len() - 1])
+}
+
+/// For diagnostics: never echoes the variable, so only AppRun's codes, `unknown` or `none`.
+pub fn reason_label(env: impl Fn(&str) -> Option<OsString>) -> &'static str {
+    if env(APPIMAGE).is_none() {
+        "none"
+    } else {
+        reason(env).0
+    }
+}
+
+pub fn bundled_reason(env: impl Fn(&str) -> Option<OsString>) -> Option<(&'static str, bool)> {
+    if !bundled_runtime(&env) {
+        return None;
+    }
+    let (_, text, actionable) = reason(env);
+    Some((text, *actionable))
 }
 
 /// The probe: `Some(exit code)` when argv is exactly `[exe, PROBE_FLAG]`. Runs before any
@@ -333,6 +409,69 @@ mod tests {
     fn the_gstreamer_webkit_loaded_is_found_on_disk() {
         let library_dir = gstreamer_library_dir().expect("WebKitGTK links GStreamer");
         assert!(library_dir.join("libgstreamer-1.0.so.0").exists());
+    }
+
+    #[test]
+    fn every_launcher_reason_code_has_a_label_and_a_bundled_explanation() {
+        let apprun = include_str!("../linux/appimage-apprun.sh");
+        let codes: Vec<&str> = apprun
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("unsloth_webkit_reason="))
+            .collect();
+        assert!(codes.len() >= 10, "{codes:?}");
+        for code in codes {
+            let vars = [(APPIMAGE, "/a"), (MODE_ENV, "bundled"), (REASON_ENV, code)];
+            assert_eq!(reason_label(env(&vars)), code);
+            let (text, _) = bundled_reason(env(&vars)).unwrap();
+            assert!(code == "auto" || !text.is_empty(), "{code}");
+        }
+    }
+
+    #[test]
+    fn the_reason_label_never_echoes_the_variable() {
+        assert_eq!(reason_label(env(&[(REASON_ENV, "override")])), "none");
+        for value in ["", "<script>", "no-tray-library\nx", "NO-TRAY-LIBRARY"] {
+            assert_eq!(
+                reason_label(env(&[(APPIMAGE, "/a"), (REASON_ENV, value)])),
+                "unknown",
+                "{value:?}"
+            );
+        }
+        assert_eq!(reason_label(env(&[(APPIMAGE, "/a")])), "unknown");
+    }
+
+    #[test]
+    fn only_a_bundled_appimage_explains_its_runtime() {
+        assert_eq!(
+            bundled_reason(env(&[(REASON_ENV, "no-tray-library")])),
+            None
+        );
+        assert_eq!(
+            bundled_reason(env(&[
+                (APPIMAGE, "/a"),
+                (MODE_ENV, "host"),
+                (REASON_ENV, "auto")
+            ])),
+            None
+        );
+        let bundled = |code| {
+            bundled_reason(env(&[
+                (APPIMAGE, "/a"),
+                (MODE_ENV, "bundled"),
+                (REASON_ENV, code),
+            ]))
+            .unwrap()
+        };
+        let (text, actionable) = bundled("no-tray-library");
+        assert!(
+            actionable && text.contains("libayatana-appindicator"),
+            "{text}"
+        );
+        let (text, actionable) = bundled("no-audio-sink");
+        assert!(actionable && text.contains("gst-plugins-good"), "{text}");
+        assert!(!bundled("override").1);
+        assert!(!bundled("no-host-copy").1);
+        assert!(!bundled("garbage").1);
     }
 
     #[test]

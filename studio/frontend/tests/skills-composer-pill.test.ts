@@ -40,8 +40,9 @@ test("unticking every skill keeps the pill; its X and the + menu switch Skills o
   const submenu = await read("../src/features/chat/plus-menu-submenus.tsx");
   assert.match(submenu, /<SkillsMenuBody onManage=\{onManage\} onEnable=\{\(\) => setSkillsOn\(true\)\} \/>/);
   assert.match(PILL, /<SkillsMenuBody\s+onManage=/);
-  assert.match(submenu, /\{skillsOn \? null : \([\s\S]{0,80}onSelect=\{\(\) => setSkillsOn\(true\)\}>\{t\("skills\.turnOn"\)\}/);
-  assert.match(submenu, /\{chatOn \? null : \([\s\S]{0,80}onSelect=\{\(\) => mcp\.setMcpEnabledForChat\(true\)\}>Turn on MCP</);
+  assert.match(PILL, /<DropdownMenuItem onSelect=\{\(\) => setSkillsOn\(!skillsOn\)\}>\s*<HugeiconsIcon icon=\{PowerIcon\} strokeWidth=\{2\} \/>\s*\{t\(skillsOn \? "skills\.turnOff" : "skills\.turnOn"\)\}/);
+  const MCP = await read("../src/features/chat/mcp-composer-button.tsx");
+  assert.match(MCP, /<DropdownMenuItem onSelect=\{\(\) => setMcpEnabledForChat\(!mcpEnabledForChat\)\}>\s*<HugeiconsIcon icon=\{PowerIcon\} strokeWidth=\{2\} \/>\s*\{mcpEnabledForChat \? "Turn off MCP" : "Turn on MCP"\}/);
   for (const source of [THREAD, SHARED]) {
     assert.match(source, /skills: <PlusSkillsSubmenu onManage=\{\(\) => afterPlusPanelCloses\(\(\) => setSkillsDialogOpen\(true\)\)\} \/>,/);
   }
@@ -63,6 +64,6 @@ test("an unset switch is pinned before a change can untick, delete or bulk-disab
 });
 
 test("skill @mentions are offered only while Skills is on, in both composers", () => {
-  assert.match(THREAD, /<SkillMentionPopover[\s\S]*?enabled=\{supportsTools && skillsSwitchOn\}/);
-  assert.match(SHARED, /useTextareaSkillMentions\(\{[\s\S]*?enabled: supportsTools && skillsSwitchOn,/);
+  assert.match(THREAD, /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,?\s*\)/);
+  assert.match(SHARED, /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,?\s*\)/);
 });

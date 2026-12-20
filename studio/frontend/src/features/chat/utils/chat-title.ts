@@ -619,7 +619,7 @@ export async function requestTitle(
 }
 
 export function normalizeTitle(raw: string): string | null {
-  let title = raw.split(/\r?\n/, 1)[0] ?? "";
+  let title = raw.trimStart().split(/\r?\n/, 1)[0] ?? "";
   title = title.replace(/^\s*title\s*:\s*/i, "");
   // U+200C (ZWNJ) is part of Persian spelling.
   title = title.replace(/[^\x20-\x7E\p{L}\p{M}\p{N}‌]+/gu, " ");

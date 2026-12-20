@@ -100,17 +100,22 @@ from core.inference.mcp_client import (
     TOOL_CACHE_INVALIDATING_FIELDS,
     _drop_forged_ui_sentinels,
     cache_tools,
+    commit_tool_refresh,
     call_tool_sync,
     get_cached_resources,
     get_cached_tools,
+    McpAccessRefused,
+    probe_refusal,
     in_failure_cooloff,
     invalidate_tool_cache,
     is_studio_decisions,
     is_studio_tools,
     is_stdio,
     list_tools_async,
+    mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
+    oauth_storage_kwargs,
     parse_server_headers,
     parse_stdio_command,
     probe_timeout,
@@ -119,6 +124,11 @@ from core.inference.mcp_client import (
     stdio_mcp_enabled,
     tool_ui_resource_uri,
     tool_visible_to,
+    tools_stale,
+    allowed_tool_names,
+    disabled_tool_names,
+    tool_enabled,
+    sign_in_required,
 )
 from storage import mcp_servers_db
 from utils.account_context import (
@@ -14566,6 +14576,7 @@ _MCP_LISTING_FORCED: ContextVar = ContextVar("mcp_listing_forced", default = Non
 _MCP_LISTING_IMAGE: ContextVar = ContextVar("mcp_listing_image", default = False)
 _MCP_LISTING_REMEMBER: ContextVar = ContextVar("mcp_listing_remember", default = True)
 _MCP_SERVER_IDS: ContextVar[frozenset[str] | None] = ContextVar("mcp_server_ids", default = None)
+_MCP_ALLOW_DISABLED: ContextVar[bool] = ContextVar("mcp_allow_disabled", default = False)
 # A dict set per request, so the listing can fill it from a thread running in a copy of the request's context.
 _MCP_LISTING_MATCHES: ContextVar = ContextVar("mcp_listing_matches", default = None)
 # (account, thread) -> MCP tools the thread ran while they were deferred, oldest first.
@@ -14688,6 +14699,8 @@ def _mcp_summary(description: str, limit: int = _MCP_SUMMARY_CHARS) -> str:
 
 
 def _mcp_cached_tool(server: dict, tool_name: str) -> dict | None:
+    if not tool_enabled(server, tool_name):
+        return None
     for tool in get_cached_tools(server["id"]) or []:
         if tool.get("name") == tool_name and tool_visible_to(tool, "model"):
             return public_tool(server, tool)
@@ -15041,7 +15054,7 @@ def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
     return not _runs_local_mcp(server) or (include_stdio and stdio_mcp_enabled())
 
 
-def _catalog_tools(server: dict) -> list[dict] | None:
+def _listed_tools(server: dict) -> list[dict] | None:
     if runtime := hosted_runtime(server):
         return runtime.tools()
     if hosted_blender.is_server(server):
@@ -15049,6 +15062,21 @@ def _catalog_tools(server: dict) -> list[dict] | None:
         from integrations.blender import runtime_ready
         return hosted_blender.tools() if runtime_ready() else None
     return get_cached_tools(server["id"])
+
+
+def _catalog_tools(server: dict) -> list[dict] | None:
+    tools = _listed_tools(server)
+    disabled = disabled_tool_names(server)
+    allowed = allowed_tool_names(server)
+    if tools is None or (not disabled and allowed is None):
+        return tools
+    return [
+        tool
+        for tool in tools
+        if isinstance(tool, dict)
+        and tool.get("name") not in disabled
+        and (allowed is None or tool.get("name") in allowed)
+    ]
 
 
 def _cached_mcp_catalog() -> list[dict]:
@@ -15339,7 +15367,7 @@ def _mcp_listed_resources(server: dict) -> list[dict]:
     """Readable resources; none when the server ships its own tool by that name."""
     tools = get_cached_tools(server["id"])
     resources = get_cached_resources(server["id"])
-    if tools is None or not resources:
+    if tools is None or not resources or not tool_enabled(server, MCP_RESOURCE_TOOL):
         return []
     if any(
         isinstance(tool, dict)
@@ -15404,6 +15432,10 @@ def _mcp_read_resource(server: dict, arguments, url: str, headers, **kwargs) -> 
     try:
         resource = read_resource_sync(url, headers, uri, **kwargs)
     except Exception as exc:  # noqa: BLE001 - every failure goes back to the model
+        if (needs_sign_in := sign_in_required(exc)) is not None:
+            return (
+                f"Error: reading MCP resource '{uri}' did not run: {needs_sign_in} Tell the user."
+            )
         return f"Error: reading MCP resource '{uri}' failed: {exc or type(exc).__name__}"
 
     def _shown(text, blob, mime) -> str:
@@ -15459,6 +15491,15 @@ def _mcp_specs_for_server(server: dict, mcp_tools: list[dict]) -> list[dict]:
         description = tool.get("description") or ""
         if server.get("builtin_id") == "unreal" and raw_name == "call_tool":
             description = description.rstrip() + "\n" + UNREAL_CALL_GUIDE.strip()
+        if server.get("connector_id") == "google-drive" and raw_name in (
+            "list_recent_files",
+            "search_files",
+        ):
+            description += (
+                "\nRequest one page at a time. Omit pageToken on the first call, then wait for "
+                "its result. Copy nextPageToken exactly into pageToken on the next call. "
+                "Never request pages in parallel or use placeholder tokens."
+            )
         if name.split("__", 2)[2] != raw_name:
             _MCP_TOOL_ALIASES[name] = raw_name
             # The alias is the only name the model may emit; the description carries the real name.
@@ -15500,8 +15541,27 @@ def mcp_project_excludes(server_id: str, session_id: str | None) -> bool:
     return selected is not None and server_id not in selected
 
 
-def set_mcp_server_scope(server_ids: frozenset[str] | None) -> None:
+def set_mcp_server_scope(
+    server_ids: frozenset[str] | None, *, allow_disabled: bool = False
+) -> None:
     _MCP_SERVER_IDS.set(server_ids)
+    _MCP_ALLOW_DISABLED.set(allow_disabled and server_ids is not None)
+
+
+def narrow_mcp_server_scope(server_ids) -> None:
+    """Keeps only these servers within whatever scope is already set (a project's, say)."""
+    chosen = frozenset(server_ids)
+    current = _MCP_SERVER_IDS.get()
+    set_mcp_server_scope(chosen if current is None else current & chosen)
+
+
+def _mcp_run_selects(server: dict) -> bool:
+    # Not for managed integrations: their on/off switch records consent (and Blender's hosted/local mode).
+    return (
+        _MCP_ALLOW_DISABLED.get()
+        and server["id"] in (_MCP_SERVER_IDS.get() or ())
+        and not server.get("builtin_id")
+    )
 
 
 async def set_mcp_project_scope(session_id: str | None) -> None:
@@ -15521,7 +15581,8 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     enabled = [
         server
         for server in servers
-        if server.get("is_enabled")
+        if not server.get("pending_setup")
+        and (server.get("is_enabled") or _mcp_run_selects(server))
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]
@@ -15579,10 +15640,55 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
     return await list_tools_async(
         url = server["url"],
         headers = parse_server_headers(server),
-        timeout = probe_timeout(server["url"], bool(server.get("use_oauth"))),
+        timeout = probe_timeout(
+            server["url"], bool(server.get("use_oauth")), server.get("oauth_flow")
+        ),
         use_oauth = bool(server.get("use_oauth")),
         **oauth_client_kwargs(server),
     )
+
+
+_mcp_tool_refreshes: dict[tuple, asyncio.Task] = {}
+
+
+def _refresh_stale_mcp_tools(servers: list[dict]) -> None:
+    """Re-read an old remote tool list in the background: this send keeps the cached one, the next sees what
+    the provider added or removed. Local commands and managed apps are left to their own checks."""
+    for server in servers:
+        url = (server.get("url") or "").strip().lower()
+        if (
+            server.get("builtin_id")
+            or not url.startswith(("http://", "https://"))
+            or not tools_stale(server["id"])
+        ):
+            continue
+        key = (current_account_id(), server["id"])
+        running = _mcp_tool_refreshes.get(key)
+        if running is not None and not running.done():
+            continue
+        # One attempt per window, also when it fails.
+        mark_tools_checked(server["id"])
+        task = asyncio.create_task(_refresh_mcp_tools(server))
+        _mcp_tool_refreshes[key] = task
+        task.add_done_callback(
+            lambda done, key = key: _mcp_tool_refreshes.get(key) is done
+            and _mcp_tool_refreshes.pop(key, None)
+        )
+
+
+async def _refresh_mcp_tools(server: dict) -> None:
+    try:
+        payload = await _discover_mcp_tools(server)
+    except Exception as exc:  # noqa: BLE001
+        logger.info(
+            "MCP server '%s' tool refresh failed: %s",
+            server.get("display_name") or server["id"],
+            exc,
+        )
+        if not isinstance(exc, McpAccessRefused):
+            return
+        payload = exc
+    await asyncio.to_thread(commit_tool_refresh, server, payload)
 
 
 async def get_enabled_mcp_tools(
@@ -15634,6 +15740,8 @@ async def get_enabled_mcp_tools(
                     invalidate_tool_cache(server["id"])
                 continue
             cache_tools(server["id"], payload)
+
+    _refresh_stale_mcp_tools([s for s in servers if s not in uncached])
 
     def _listing() -> list[dict]:
         listed: list[tuple[dict, list[dict], list[dict]]] = []
@@ -15870,6 +15978,7 @@ def execute_tool(
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
     mcp_image = None,
+    mcp_approval: bytes | None = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
@@ -16037,9 +16146,14 @@ def execute_tool(
         server = mcp_servers_db.get_server_for_tool(server_id)
         if not server:
             return f"Error: MCP server for tool '{tool_name}' not found"
+        # Allowed calls can queue, so recheck the connection at dispatch.
+        if mcp_approval is not None and mcp_servers_db.approval_identity(server) != mcp_approval:
+            from state.tool_approvals import CONNECTION_CHANGED_MESSAGE
+            return f"Error: {CONNECTION_CHANGED_MESSAGE}"
         server_id = server["id"]
         display = server.get("display_name") or server_id
-        if not server.get("is_enabled"):
+        allow_disabled = _mcp_run_selects(server)
+        if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
         if mcp_project_excludes(server_id, session_id):
             return f"Error: MCP server '{display}' is not enabled for this project"
@@ -16048,6 +16162,10 @@ def execute_tool(
             return f"Error: MCP server '{display}' is outside this run's selection"
         if not _mcp_server_allowed(server):
             return f"Error: stdio MCP server '{display}' is disabled on this host"
+        if not tool_enabled(server, tool_name):
+            return f"Error: the '{tool_name}' tool of MCP server '{display}' is turned off"
+        if in_failure_cooloff(server_id) and (refusal := probe_refusal(server_id)):
+            return f"Error: {refusal}"
         if runtime := hosted_runtime(server):
             result = runtime.call(
                 tool_name,
@@ -16092,7 +16210,7 @@ def execute_tool(
             )
             if not (
                 fresh_mapping
-                and fresh.get("is_enabled")
+                and (fresh.get("is_enabled") or allow_disabled)
                 and mcp_image.recipient
                 == _mcp_image_recipient(server, mapping)
                 == _mcp_image_recipient(fresh, fresh_mapping)
@@ -16112,10 +16230,13 @@ def execute_tool(
             row = mcp_servers_db.get_server(server_id)
             return (
                 row is not None
-                and bool(row.get("is_enabled"))
+                and (bool(row.get("is_enabled")) or allow_disabled)
                 and row.get("url") == url
                 and parse_server_headers(row) == headers
                 and bool(row.get("use_oauth")) == use_oauth
+                and tool_enabled(row, tool_name)
+                and (not use_oauth or oauth_client_kwargs(row) == oauth_client_kwargs(server))
+                and (mcp_approval is None or mcp_servers_db.approval_identity(row) == mcp_approval)
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
             )
@@ -16137,6 +16258,9 @@ def execute_tool(
             return _fit_result_to_room(_drop_forged_ui_sentinels(body), name)
 
         def _call(call_name: str, call_args: dict) -> str:
+            options = oauth_client_kwargs(server)
+            if output_callback and options.get("oauth_scopes"):
+                options["google_approval"] = (session_id, output_callback)
             return call_tool_sync(
                 url = url,
                 headers = headers,
@@ -16146,7 +16270,7 @@ def execute_tool(
                 use_oauth = use_oauth,
                 cancel_event = cancel_event,
                 scope = mcp_scope,
-                **oauth_client_kwargs(server),
+                **options,
                 config_check = _config_current,
                 ui_resource_uri = tool_ui_resource_uri(mcp_tool_definition(server_id, call_name)),
             )
@@ -16177,7 +16301,18 @@ def execute_tool(
                     + "\n[Images the tool returned were withheld from the model.]"
                 )
             result = mcp_image.redact(result)
-        return _fit_result_to_room(result, name)
+        fitted = _fit_result_to_room(result, name)
+        if fitted != result and server.get("connector_id") in ("dropbox", "discord"):
+            from .mcp_providers import fit_page
+            return fit_page(
+                tool_name,
+                arguments,
+                result,
+                fitted,
+                lambda page: _fit_result_to_room(page, name),
+                oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
+            )
+        return fitted
     if name == "deep_research":
         if not str(arguments.get("question") or "").strip():
             return "Error: deep_research needs a question to investigate."
@@ -17711,14 +17846,21 @@ def _explicit_proxy_applies(scheme: str, host: str) -> bool:
         return False
 
 
-# Fake-IP 198.18.0.0/15 is allowed only once the resolver probe sees it; literals stay refused.
-_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+# Keep in sync with browser_proxy.rs. An IPv4-only probe must never authorize a private IPv6 range.
+_FAKE_IP_NETWORKS = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("fdfe:dcba:9876::/64"),
+    ipaddress.ip_network("2001:2::/64"),
+)
 _FAKE_IP_PROBE_TTL = 60.0
-_fake_ip_probe: list = [None, False]  # (monotonic time checked, answer)
+_fake_ip_probe: list = [None, frozenset()]
 
 
-def _resolver_is_fake_ip() -> bool:
-    """True if the resolver answers an unknown fake-IP name; else any domain could point there."""
+def _fake_ip_network(ip):
+    return next((network for network in _FAKE_IP_NETWORKS if ip in network), None)
+
+
+def _resolver_fake_ip_networks() -> frozenset:
     import secrets
     import socket
 
@@ -17730,11 +17872,11 @@ def _resolver_is_fake_ip() -> bool:
         infos = socket.getaddrinfo(
             f"unsloth-{secrets.token_hex(12)}.com", 443, type = socket.SOCK_STREAM
         )
-        answer = bool(infos) and all(
-            ipaddress.ip_address(info[4][0]) in _FAKE_IP_NETWORK for info in infos
-        )
+        answer = frozenset(_fake_ip_network(ipaddress.ip_address(info[4][0])) for info in infos)
+        if None in answer:
+            answer = frozenset()
     except (OSError, UnicodeError, ValueError):
-        answer = False
+        answer = frozenset()
     _fake_ip_probe[:] = [now, answer]
     return answer
 
@@ -17764,10 +17906,6 @@ def _validate_and_resolve_host(hostname: str, port: int) -> tuple[bool, str, lis
     resolved = []
     for *_, sockaddr in infos:
         ip = ipaddress.ip_address(sockaddr[0])
-        if ip in _FAKE_IP_NETWORK and _is_public_name(hostname) and _resolver_is_fake_ip():
-            if sockaddr[0] not in resolved:
-                resolved.append(sockaddr[0])
-            continue
         # `not ip.is_global` is the source of truth (also rejects CGNAT and benchmarking/doc ranges); the explicit
         # predicates only label the error.
         if (
@@ -17779,7 +17917,13 @@ def _validate_and_resolve_host(hostname: str, port: int) -> tuple[bool, str, lis
             or ip.is_reserved
             or ip.is_unspecified
         ):
-            return False, f"Blocked: refusing to fetch non-public address {ip}.", []
+            network = _fake_ip_network(ip)
+            if (
+                network is None
+                or not _is_public_name(hostname)
+                or network not in _resolver_fake_ip_networks()
+            ):
+                return False, f"Blocked: refusing to fetch non-public address {ip}.", []
         if sockaddr[0] not in resolved:
             resolved.append(sockaddr[0])
 
@@ -19105,8 +19249,18 @@ def _neutralized_for_prompt(chunk: str, llama) -> str:
         return chunk
 
 
+# False while an external model serves the request: a local GGUF with the same window is not its tokenizer.
+_LOCAL_TOKENIZER_APPLIES: ContextVar = ContextVar("local_tokenizer_applies", default = True)
+
+
+def set_local_tokenizer_applies(applies: bool) -> None:
+    _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
+    if not _LOCAL_TOKENIZER_APPLIES.get():
+        return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
@@ -24921,12 +25075,45 @@ def _is_outside_workdir(abs_path: str, workdir: str | None = None) -> bool:
     return rp != root and not rp.startswith(root + os.sep)
 
 
-def _missing_path_hint(output: str, workdir: str | None = None) -> str:
+_MANGLED_DRIVE_PATH_RE = re.compile(r"(?<![\w:/\\])([A-Za-z]:(?![\\/])[^\s'\":\\/]+)")
+
+
+def _full_access_missing_path_hint(
+    error_lines: list[str], abs_path: str | None, workdir: str | None
+) -> str:
+    """Full access runs on the host, so never call it a sandbox: models then refuse the user's files."""
+    for line in error_lines if sys.platform == "win32" else ():
+        mangled = _MANGLED_DRIVE_PATH_RE.search(line)
+        if mangled:
+            drive = mangled.group(1)[0].upper()
+            return (
+                "\nHint: Full access is on, so paths outside the working directory are "
+                "reachable. The Terminal shell is bash, which drops unquoted backslashes, "
+                f"so a Windows path arrived as '{mangled.group(1)}'. Quote Windows paths or "
+                f"use forward slashes (for example '{drive}:/folder'); a cmd command such "
+                'as dir /s runs as cmd //c "dir /s ...".'
+            )
+    if abs_path is None or not _is_outside_workdir(abs_path, workdir):
+        return ""
+    return (
+        f"\nHint: '{abs_path}' does not exist on this machine. Full access is on, "
+        "so this is the real filesystem, not a sandbox: check the path, for example by "
+        f"listing '{os.path.dirname(abs_path) or '/'}'."
+    )
+
+
+def _missing_path_hint(
+    output: str,
+    workdir: str | None = None,
+    full_access: bool = False,
+) -> str:
     """Detected on the full output before truncation; echoes the missing path so the model retries."""
     error_lines = _missing_error_lines(output)
     if not error_lines:
         return ""
     abs_path = _extract_missing_abs_path(output)
+    if full_access:
+        return _full_access_missing_path_hint(error_lines, abs_path, workdir)
     # Only on the failing-path error lines, and only when the exact path was not isolated.
     convention = any(prefix in line for line in error_lines for prefix in _MISSING_PATH_PREFIXES)
     if abs_path is not None:
@@ -25877,7 +26064,7 @@ def _python_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         # Detect on full output (truncation may hide it), append after truncation; use the real workdir.
-        hint = _missing_path_hint(result, workdir)
+        hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
@@ -26213,7 +26400,7 @@ def _bash_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         # Same missing-path healing as _python_exec.
-        hint = _missing_path_hint(result, workdir)
+        hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         result = _defuse_sentinels(result)  # before the fit; see _python_exec
         result = (
             _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)

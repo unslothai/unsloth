@@ -33,11 +33,14 @@ const speechCatalogs = new Map<
   { fetchedAt: number; catalog: Promise<readonly ConnectionSpeechModel[]> }
 >();
 
-function speechCatalog(
+// A shared connection's models are the owner's grant, which can change without updatedAt.
+export const speechCatalogKey = (connection: ExternalProviderConfig) =>
+  `${connection.id}:${connection.updatedAt}:${connection.hasApiKey}:${connection.sharedByOwner}:${connection.baseUrl}:${connection.sharedByOwner ? connection.models.join(",") : ""}`;
+
+export function speechCatalog(
   connection: ExternalProviderConfig,
 ): Promise<readonly ConnectionSpeechModel[]> {
-  // A shared connection's models are the owner's grant, which can change without updatedAt.
-  const key = `${connection.id}:${connection.updatedAt}:${connection.hasApiKey}:${connection.sharedByOwner}:${connection.baseUrl}:${connection.sharedByOwner ? connection.models.join(",") : ""}`;
+  const key = speechCatalogKey(connection);
   const cached = speechCatalogs.get(key);
   if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) return cached.catalog;
   const catalog = fetchOpenAISpeechModels(connection.id).catch(() => {

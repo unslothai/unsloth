@@ -43,6 +43,7 @@ export interface ComposerReasoning {
   setEnabled: (next: boolean) => void;
   supportsPreserve: boolean;
   supportsFast: boolean;
+  codexFast: boolean;
   fast: boolean;
   setFast: (next: boolean) => void;
   preserve: boolean;
@@ -105,7 +106,7 @@ export function useComposerReasoning(
     (s) => s.connectionsEnabled,
   );
   const providers = useExternalProvidersStore((s) => s.providers);
-  const fast = useChatRuntimeStore((s) => s.params.fastMode === true);
+
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
 
   // Recorded so they survive the other pane's load.
@@ -248,13 +249,18 @@ export function useComposerReasoning(
     if (next) turnOn();
     else turnOff();
   };
+  const codexFast = provider?.providerType === "openai_codex";
+  const fast = useChatRuntimeStore((s) =>
+    codexFast ? s.codexFastMode : s.params.fastMode === true,
+  );
   const supportsFast =
     !pane &&
     provider != null &&
     providerSupportsFastMode(provider.providerType, externalSelection?.modelId);
   const setFast = (next: boolean) => {
     const store = useChatRuntimeStore.getState();
-    store.setParams({ ...store.params, fastMode: next });
+    if (codexFast) store.setCodexFastMode(next);
+    else store.setParams({ ...store.params, fastMode: next });
   };
   const setPreserve = (next: boolean) => {
     if (next && externalSelection === null) {
@@ -291,6 +297,7 @@ export function useComposerReasoning(
     enabled,
     setEnabled,
     supportsPreserve: !pane && supportsPreserve,
+    codexFast,
     supportsFast,
     fast,
     setFast,

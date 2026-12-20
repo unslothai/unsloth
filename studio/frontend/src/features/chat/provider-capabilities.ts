@@ -3,6 +3,7 @@
 
 import {
   REMOTE_UNSLOTH_PROVIDER_TYPE,
+  getProviderModelCapabilities,
   isVertexBaseUrl,
   normalizeProviderMaxOutputTokens,
   providerModelSupportsStudioTools,
@@ -508,8 +509,13 @@ export function providerSupportsFastMode(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
 ): boolean {
-  if (providerType !== "anthropic") return false;
   if (!modelId) return false;
+  if (providerType === "openai_codex") {
+    const planFast = getProviderModelCapabilities("openai_codex")?.[modelId]?.fast;
+    if (typeof planFast === "boolean") return planFast;
+    return /^gpt-\d/.test(modelId) && !/-(mini|nano|spark)(-|$)/.test(modelId);
+  }
+  if (providerType !== "anthropic") return false;
   // Family boundary required so ids like "claude-opus-4-70" do not match.
   return ANTHROPIC_FAST_MODE_MODEL_PREFIXES.some(
     (prefix) => modelId === prefix || modelId.startsWith(`${prefix}-`),

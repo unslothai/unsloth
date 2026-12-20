@@ -51,7 +51,7 @@ def _sqrt(x):
 
 
 def _f32(value):
-    return torch.tensor(value, dtype = torch.float32).item()
+    return torch.tensor(value, dtype = torch.float32, device = "cpu").item()
 
 
 def _fp16_round_trip(x):

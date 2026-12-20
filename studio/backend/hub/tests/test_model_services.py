@@ -137,15 +137,63 @@ def _shared_setup_6(entry, monkeypatch, tmp_path):
     )
 
 
-def _shared_setup_7(monkeypatch, tmp_path, written):
+# Model downloads are pinned to an immutable 40-hex revision (#16047, #16422).
+_COMMIT = "c" * 40
+
+
+def _pinned_hub(
+    monkeypatch,
+    tmp_path,
+    files,
+    *,
+    calls = None,
+    ref = None,
+):
+    """Real huggingface_hub over a temporary hub cache; only the network transfer is faked.
+
+    The fake transfer writes the requested files at their sizes into snapshots/<revision>,
+    which is what _pinned_snapshot_download verifies and publishes. ``ref`` seeds refs/main,
+    the commit a metadata-less retry resumes. Returns the snapshot directory for _COMMIT."""
+    import huggingface_hub
+    from fnmatch import fnmatch
+    from huggingface_hub import constants
+    from hub.utils.snapshot_reuse import repo_cache_dir
+
+    hub = tmp_path / "hub"
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(hub))
+
+    def _transfer(**kwargs):
+        if calls is not None:
+            calls.append(kwargs)
+        repo_dir = repo_cache_dir(kwargs.get("repo_type") or "model", kwargs["repo_id"], hub)
+        snapshot = repo_dir / "snapshots" / kwargs["revision"]
+        snapshot.mkdir(parents = True, exist_ok = True)
+        allow = kwargs.get("allow_patterns")
+        for name, size in files.items():
+            if allow is None or any(fnmatch(name, pattern) for pattern in allow):
+                (snapshot / name).write_bytes(b"x" * size)
+        return str(snapshot)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _transfer)
+    if ref is not None:
+        refs = repo_cache_dir("model", "Org/Model", hub) / "refs"
+        refs.mkdir(parents = True, exist_ok = True)
+        (refs / "main").write_text(ref)
+    return repo_cache_dir("model", "Org/Model", hub) / "snapshots" / _COMMIT
+
+
+def _shared_setup_7(
+    monkeypatch,
+    tmp_path,
+    written,
+    files,
+    *,
+    ref = None,
+):
     monkeypatch.setattr(
-        download_manifest, "write_manifest", lambda *args: written.append(args) or True
+        download_manifest, "write_manifest", lambda *args, **_kwargs: written.append(args) or True
     )
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(snapshot_download = lambda **_kwargs: str(tmp_path)),
-    )
+    return _pinned_hub(monkeypatch, tmp_path, files, ref = ref)
 
 
 def _shared_setup_8(monkeypatch, snapshot_calls, tmp_path):
@@ -360,6 +408,7 @@ def _download_body(**over) -> SimpleNamespace:
         "use_xet": False,
         "scope_id": None,
         "files": None,
+        "engram_precision": None,
     }
     body.update(over)
     return SimpleNamespace(**body)
@@ -3254,11 +3303,12 @@ def test_download_gguf_variant_purges_only_main_quant_hashes(monkeypatch, tmp_pa
         hf_download,
         "_model_info_with_retry",
         lambda *_args, **_kwargs: SimpleNamespace(
+            sha = _COMMIT,
             siblings = [
                 _sibling("model-Q4_K_M.gguf", 10, "q4-main"),
                 _sibling("model-Q8_0.gguf", 20, "q8-main"),
                 _sibling("mmproj-F16.gguf", 5, "shared-mmproj"),
-            ]
+            ],
         ),
     )
     monkeypatch.setattr(
@@ -3271,9 +3321,16 @@ def test_download_gguf_variant_purges_only_main_quant_hashes(monkeypatch, tmp_pa
     )
     monkeypatch.setattr(download_manifest, "clear_cancel_marker", lambda *_args: None)
     monkeypatch.setattr(
-        download_manifest, "write_manifest", lambda *args: written.append(args) or True
+        download_manifest, "write_manifest", lambda *args, **_kwargs: written.append(args) or True
     )
-    _shared_setup_8(monkeypatch, snapshot_calls, tmp_path)
+    _pinned_hub(
+        monkeypatch,
+        tmp_path,
+        {"model-Q4_K_M.gguf": 10, "model-Q8_0.gguf": 20, "mmproj-F16.gguf": 5},
+        calls = snapshot_calls,
+    )
+    # The real metadata fetch records the commit the GGUF plan resolved against.
+    monkeypatch.setitem(hf_download._RESOLVED_COMMITS, "Org/Vision", _COMMIT)
 
     hf_download._download_gguf_variant("Org/Vision", "Q4_K_M", None, "http")
 
@@ -3289,7 +3346,11 @@ def test_download_gguf_variant_purges_only_main_quant_hashes(monkeypatch, tmp_pa
     ]
     assert [file.path for file in written[0][3]] == ["model-Q4_K_M.gguf", "mmproj-F16.gguf"]
     assert snapshot_calls[0]["allow_patterns"] == ["model-Q4_K_M.gguf", "mmproj-F16.gguf"]
-    assert verified == [("model", "Org/Vision", "Q4_K_M", str(tmp_path))]
+    assert snapshot_calls[0]["revision"] == _COMMIT
+    snapshot = Path(verified[0][3])
+    assert verified == [("model", "Org/Vision", "Q4_K_M", str(snapshot))]
+    assert snapshot.name == _COMMIT
+    assert sorted(p.name for p in snapshot.iterdir()) == ["mmproj-F16.gguf", "model-Q4_K_M.gguf"]
 
 
 def test_download_gguf_variant_manifest_resume_purges_only_main_quant_hashes(monkeypatch, tmp_path):
@@ -3317,6 +3378,9 @@ def test_download_gguf_variant_manifest_resume_purges_only_main_quant_hashes(mon
             ),
         ),
         transport = "http",
+        # The resume pins the revision the original attempt planned from.
+        commit_hash = _COMMIT,
+        metadata_derived = True,
     )
     monkeypatch.setattr(
         hf_download,
@@ -3331,7 +3395,13 @@ def test_download_gguf_variant_manifest_resume_purges_only_main_quant_hashes(mon
         lambda *args, **kwargs: prepare_calls.append((args, kwargs)) or 0,
     )
     monkeypatch.setattr(hf_download, "_verify_completed_download", lambda *_args, **_kwargs: None)
-    _shared_setup_8(monkeypatch, snapshot_calls, tmp_path)
+    monkeypatch.setattr(download_manifest, "write_manifest", lambda *_args, **_kwargs: True)
+    _pinned_hub(
+        monkeypatch,
+        tmp_path,
+        {"model-Q4_K_M.gguf": 10, "model-Q8_0.gguf": 20, "mmproj-F16.gguf": 5},
+        calls = snapshot_calls,
+    )
 
     hf_download._download_gguf_variant("Org/Vision", "Q4_K_M", None, "http")
 
@@ -3346,6 +3416,7 @@ def test_download_gguf_variant_manifest_resume_purges_only_main_quant_hashes(mon
         )
     ]
     assert snapshot_calls[0]["allow_patterns"] == ["model-Q4_K_M.gguf", "mmproj-F16.gguf"]
+    assert snapshot_calls[0]["revision"] == _COMMIT
 
 
 def test_download_snapshot_recovers_manifest_after_metadata_fallback(monkeypatch, tmp_path):
@@ -3365,7 +3436,8 @@ def test_download_snapshot_recovers_manifest_after_metadata_fallback(monkeypatch
     monkeypatch.setattr(
         download_manifest, "clear_cancel_marker", lambda *args: cleared.append(args)
     )
-    _shared_setup_7(monkeypatch, tmp_path, written)
+    # Without metadata the worker resumes the revision refs/main already names.
+    snapshot = _shared_setup_7(monkeypatch, tmp_path, written, {"config.json": 12}, ref = _COMMIT)
 
     hf_download._download_snapshot("Org/Model", None, "http")
 
@@ -3373,7 +3445,7 @@ def test_download_snapshot_recovers_manifest_after_metadata_fallback(monkeypatch
     assert cleared == [("model", "Org/Model", None)]
     assert written[0][0:3] == ("model", "Org/Model", None)
     assert written[0][3][0].path == "config.json"
-    assert verified == [("model", "Org/Model", None, str(tmp_path))]
+    assert verified == [("model", "Org/Model", None, str(snapshot))]
 
 
 def test_download_dataset_continues_without_metadata_manifest(monkeypatch, tmp_path):
@@ -3410,7 +3482,8 @@ def test_download_dataset_continues_without_metadata_manifest(monkeypatch, tmp_p
             "repo_id": "Org/Data",
             "token": False,
             "repo_type": "dataset",
-            "max_workers": 1,
+            # HTTP fans out only where a killed partial resumes (#15781).
+            "max_workers": hf_download._file_workers("http"),
             "tqdm_class": None,
         }
     ]
@@ -3605,11 +3678,8 @@ def test_download_snapshot_fails_when_metadata_unavailable_and_partial_remains(
     monkeypatch.setattr(
         hf_cache_state, "has_active_incomplete_blobs", lambda *_args, **_kwargs: True
     )
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(snapshot_download = lambda **_kwargs: str(tmp_path)),
-    )
+    # refs/main names the revision to resume, so the transfer runs and the post-download check decides.
+    _pinned_hub(monkeypatch, tmp_path, {"config.json": 12}, ref = _COMMIT)
 
     with pytest.raises(SystemExit) as excinfo:
         hf_download._download_snapshot("Org/Model", None, "http")
@@ -6433,10 +6503,11 @@ def _patch_variant_delete_side_effects(monkeypatch, hub_cache = None):
         lambda *_args, **_kwargs: False,
     )
     if hub_cache is not None:
-        monkeypatch.setattr(
-            "utils.hf_cache_settings.get_hf_cache_paths",
-            lambda: SimpleNamespace(hub_cache = hub_cache),
+        from utils.hf_cache_settings import HuggingFaceCachePaths
+        paths = HuggingFaceCachePaths(
+            hub_cache.parent, hub_cache, hub_cache.parent / "xet", "studio"
         )
+        monkeypatch.setattr("utils.hf_cache_settings.get_hf_cache_paths", lambda: paths)
 
 
 def test_snapshot_progress_filters_stale_blobs(monkeypatch, tmp_path):
@@ -6947,19 +7018,19 @@ def test_download_snapshot_writes_manifest_for_xet(monkeypatch, tmp_path):
         hf_download,
         "_model_info_with_retry",
         lambda *_args, **_kwargs: SimpleNamespace(
-            siblings = [SimpleNamespace(rfilename = "config.json", size = 12)]
+            sha = _COMMIT, siblings = [SimpleNamespace(rfilename = "config.json", size = 12)]
         ),
     )
     _shared_setup_3(monkeypatch, verified)
     monkeypatch.setattr(download_manifest, "clear_cancel_marker", lambda *_args: None)
-    _shared_setup_7(monkeypatch, tmp_path, written)
+    snapshot = _shared_setup_7(monkeypatch, tmp_path, written, {"config.json": 12})
 
     hf_download._download_snapshot("Org/Model", None, "xet")
 
     assert written, "XET snapshot download must still record a manifest"
     assert written[0][0:3] == ("model", "Org/Model", None)
     assert written[0][3][0].path == "config.json"
-    assert verified == [("model", "Org/Model", None, str(tmp_path))]
+    assert verified == [("model", "Org/Model", None, str(snapshot))]
 
 
 def test_download_gguf_variant_writes_manifest_for_xet(monkeypatch, tmp_path):
@@ -6970,19 +7041,20 @@ def test_download_gguf_variant_writes_manifest_for_xet(monkeypatch, tmp_path):
         hf_download,
         "_model_info_with_retry",
         lambda *_args, **_kwargs: SimpleNamespace(
-            siblings = [_sibling("model-Q4_K_M.gguf", 10, "main")]
+            sha = _COMMIT, siblings = [_sibling("model-Q4_K_M.gguf", 10, "main")]
         ),
     )
     _shared_setup_3(monkeypatch, verified)
     monkeypatch.setattr(download_manifest, "clear_cancel_marker", lambda *_args: None)
-    _shared_setup_7(monkeypatch, tmp_path, written)
+    snapshot = _shared_setup_7(monkeypatch, tmp_path, written, {"model-Q4_K_M.gguf": 10})
+    monkeypatch.setitem(hf_download._RESOLVED_COMMITS, "Org/Model", _COMMIT)
 
     hf_download._download_gguf_variant("Org/Model", "Q4_K_M", None, "xet")
 
     assert written, "XET GGUF variant download must still record a manifest"
     assert written[0][0:3] == ("model", "Org/Model", "Q4_K_M")
     assert written[0][3][0].path == "model-Q4_K_M.gguf"
-    assert verified == [("model", "Org/Model", "Q4_K_M", str(tmp_path))]
+    assert verified == [("model", "Org/Model", "Q4_K_M", str(snapshot))]
 
 
 def test_download_dataset_writes_manifest_for_xet(monkeypatch, tmp_path):

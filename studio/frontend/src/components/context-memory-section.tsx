@@ -58,9 +58,11 @@ export function ContextMemorySection({
   const unavailableReason =
     snapshot?.status === "settings_disabled"
       ? t("context.memorySettingsDisabled")
-      : snapshot?.status === "missing_thread"
-        ? t("context.memoryUnsaved")
-        : undefined;
+      : snapshot?.status === "project_disabled"
+        ? t("context.memoryProjectDisabled")
+        : snapshot?.status === "missing_thread"
+          ? t("context.memoryUnsaved")
+          : undefined;
   const controlDisabled =
     disabled || saving || refreshing || !!unavailableReason;
   const memoryLabel = t("context.memoryLabel");

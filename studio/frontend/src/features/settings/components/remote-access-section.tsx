@@ -22,7 +22,9 @@ import {
   updateRemoteAccessAutoStart,
 } from "@/features/settings/api/remote-access";
 import {
+  type RemoteAccessAction,
   type RemoteAccessStatus,
+  remoteAccessAction,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -31,6 +33,7 @@ import {
   remoteAccessStopDisconnectsOrigin,
 } from "@/features/settings/api/remote-access-state";
 import { isTauri } from "@/lib/api-base";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
@@ -52,6 +55,12 @@ const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   error: "Error",
 };
 
+const ACTION_LABEL: Record<RemoteAccessAction, string> = {
+  start: "Start",
+  retry: "Retry",
+  stop: "Stop",
+};
+
 const OWNER_LABEL: Record<
   Exclude<RemoteAccessStatus["managedBy"], null>,
   string
@@ -71,7 +80,13 @@ function stateDotClass(state?: RemoteAccessStatus["state"]): string {
   return state === "error" ? "bg-red-500" : "bg-muted-foreground";
 }
 
-function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
+function AccessStatus({
+  status,
+  inline = false,
+}: {
+  status: RemoteAccessStatus | null;
+  inline?: boolean;
+}) {
   const owner = status?.managedBy ? OWNER_LABEL[status.managedBy] : null;
   return (
     <output
@@ -79,7 +94,12 @@ function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
       aria-live="polite"
     >
       <span
-        className={cn("size-2 rounded-full", stateDotClass(status?.state))}
+        className={cn(
+          "size-2 rounded-full",
+          // Beside the inline title the heading font sets its caps high: lift the dot onto their centre.
+          inline && "relative -top-[0.0625em]",
+          stateDotClass(status?.state),
+        )}
       />
       {status ? STATE_LABEL[status.state] : "Unavailable"}
       {owner ? ` · ${owner}` : ""}
@@ -149,6 +169,7 @@ function RemoteUrlPanel({
   compact: boolean;
   highlight?: boolean;
 }) {
+  const t = useT();
   if (!status?.url) {
     return null;
   }
@@ -162,14 +183,14 @@ function RemoteUrlPanel({
         ) : null}
         <UrlPill url={status.url} />
         <SettingsRow
-          label="Allow tool calls"
+          label={t("settings.remoteLan.allowToolCalls")}
           description="Let tool calls run while this URL is on. They can run code on this computer."
         >
           <Switch
             checked={status.allowTools}
             disabled={busy}
             onCheckedChange={(tools) => onAllow({ tools })}
-            aria-label="Allow tool calls"
+            aria-label={t("settings.remoteLan.allowToolCalls")}
           />
         </SettingsRow>
         <SettingsRow
@@ -354,11 +375,8 @@ export function RemoteAccessSection({
     status?.blockReason ?? null,
     isTauri,
   );
-  const stopAction =
-    status?.canStop === true ||
-    status?.state === "starting" ||
-    status?.state === "online" ||
-    status?.state === "stopping";
+  const primaryAction = remoteAccessAction(status);
+  const stopAction = primaryAction === "stop";
   const actionDisabled =
     busy !== null || (stopAction ? !status?.canStop : !status?.canStart);
   const actionLabel =
@@ -366,9 +384,7 @@ export function RemoteAccessSection({
       ? "Starting…"
       : busy === "stop"
         ? "Stopping…"
-        : stopAction
-          ? "Stop"
-          : "Start";
+        : ACTION_LABEL[primaryAction];
 
   const action = (
     <Button
@@ -436,7 +452,7 @@ export function RemoteAccessSection({
         <div className="flex items-center justify-between gap-x-4 gap-y-2 py-2.5">
           <h2 className="settings-heading flex min-w-0 items-center gap-2 text-base font-semibold font-heading">
             {title}
-            <AccessStatus status={status} />
+            <AccessStatus status={status} inline={true} />
           </h2>
           {actions}
         </div>

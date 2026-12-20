@@ -3289,6 +3289,197 @@ def test_a_correction_is_not_buried_by_the_increments_that_follow_it():
     assert items[-1] == "Add feature 7"
 
 
+@pytest.mark.parametrize("position", [2, 3, 16])
+def test_checkpoint_keeps_a_change_of_plan_across_repeated_resets(position):
+    original = "Use the 2024 dataset for all charts in the report."
+    change = "Change of plan. Use 2026 instead from now on."
+    requests = [original, "Show all totals in dollars."]
+    requests.extend(f"Prepare chart {n} for the next department." for n in range(1, 40))
+    requests.insert(position - 1, change)
+    dropped = 0
+    for turn in (17, 28, 39):
+        messages = _user_turns(*requests[: turn - 1])
+        for reply in messages[1::2]:
+            reply["content"] = "Chart data. " * 120
+        messages.append({"role": "user", "content": "Which year belongs in the header?"})
+        fitted, meta = _fit(messages, context_length = 4096, max_tokens = 512, sticky_dropped = dropped)
+        assert meta["checkpoint_started"] and meta["fits"]
+        dropped = meta["dropped_messages"]
+        items = checkpoint._block_items(fitted[0]["content"])
+        assert len(items) <= 8
+        if position == turn - 1:
+            # The last complete turn is still in the live history.
+            assert fitted[1]["content"] == change
+        else:
+            assert items.index(original) < items.index(change)
+        assert items[-1] == requests[turn - 3]
+
+
+@pytest.mark.parametrize(
+    ("opening", "change", "task"),
+    [
+        ("Use 2024 for all charts.", "2023.", "Make chart {} for the next department."),
+        ("Use 2024.", "Use 2023.", "Use blue labels for the chart in section {}."),
+        ("Reply in German.", "En español, por favor.", "Calcula el total de la fila {}."),
+        ("按季度汇总。", "只看月度数据。", "请处理第{}个部门的销售数据。"),
+    ],
+)
+def test_repeated_followups_leave_room_for_distinct_instructions(opening, change, task):
+    requests = [opening, "Use a table."]
+    requests.extend(task.format(i) for i in range(10))
+    requests.append(change)
+    requests.extend(task.format(i) for i in range(10, 40))
+    items = carried_forward_items(_user_turns(*requests), max_items = 8)
+    assert len(items) == 8
+    assert items.index(opening) < items.index(change)
+    assert items[-1] == requests[-1]
+
+
+def test_an_unrelated_mention_of_instead_gets_no_special_priority():
+    example = "Explain the word 'instead' in the introduction."
+    fresh = ["Audit all incoming orders.", "Find missing receipts.", "Export totals."]
+    requests = ["Review the invoices.", "Use EUR.", example, *fresh]
+    assert carried_forward_items(_user_turns(*requests), max_items = 5) == [*requests[:2], *fresh]
+
+
+@pytest.mark.parametrize("distance", range(5))
+def test_recent_change_survives_a_followup_on_the_same_topic(distance):
+    opening = ["Use 2024 for the report.", "Round totals to dollars."]
+    other = ["Check spelling.", "Fix pagination.", "Audit refunds.", "Sort rows.", "Export CSV."]
+    update = ["Use 2026 for the report.", "Generate the report."]
+    recent = other[: 5 - distance] + update + other[5 - distance :]
+    items = carried_forward_items(_user_turns(*opening, *recent), max_items = 8)
+    assert items == opening + recent[-6:]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Include citations.", "Include the appendix."),
+        ("Use 2026.", "Use blue labels."),
+        ("Use German.", "Use metric."),
+        ("Document the PATH variable.", "Document the path variable."),
+        ("Use 2026 for the report.", "Use dollars for the report."),
+    ],
+)
+def test_independent_requests_keep_their_order_under_tight_caps(first, second):
+    messages = _user_turns(
+        "Write the report in French.",
+        "Use a table.",
+        "Actually use Spanish.",
+        "Correction: write it in German.",
+        first,
+        second,
+    )
+    assert carried_forward_items(messages, max_items = 1) == [second]
+    assert carried_forward_items(messages, max_items = 2) == [first, second]
+    assert carried_forward_items(messages, max_tokens = 2, estimate_message = lambda _: 1) == [
+        first,
+        second,
+    ]
+
+
+@pytest.mark.parametrize(("old", "new"), [("2024", "2026"), ("German", "French")])
+def test_independent_constraints_in_the_same_sentence_pattern_survive(old, new):
+    opening = [f"Use {old} for the report.", "Use a table."]
+    recent = [
+        "Check spelling.",
+        "Fix pagination.",
+        "Sort rows.",
+        f"Use {new} for the report.",
+        "Use dollars for the report.",
+        "Use blue for the report.",
+        "Generate the report.",
+    ]
+    assert carried_forward_items(_user_turns(*opening, *recent)) == opening + recent[-6:]
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [f"Exclude invoices dated {month}." for month in ("January", "February", "March")],
+        [f"Do not include invoice {n}." for n in range(1, 4)],
+        [f"Always redact account {n}." for n in range(1, 4)],
+        [f"Invoice {n} cannot be used." for n in range(1, 4)],
+        [f"Ne partagez pas la facture {n}." for n in range(1, 4)],
+        [f"Rechnung {n} nicht teilen." for n in range(1, 4)],
+        [f"不要分享第{n}张发票。" for n in range(1, 4)],
+        *(
+            [f"Invoice {n} is {form}." for n in range(1, 4)]
+            for form in ("excluded", "required", "forbidden", "removed", "restricted")
+        ),
+    ],
+)
+def test_cumulative_rules_keep_their_priority_over_older_requests(rules):
+    opening = ["Include all invoices.", "Use a table."]
+    recent = ["Check spelling.", "Fix pagination.", "Sort rows.", *rules, "Generate the report."]
+    assert carried_forward_items(_user_turns(*opening, *recent)) == opening + recent[1:]
+
+
+def test_repeated_followups_do_not_displace_multiple_changes():
+    changes = ["Report year 2026.", "Write all text in French."]
+    messages = ["Use 2024.", "Use dollars.", *changes]
+    for i in range(12):
+        messages.extend([f"Prepare chart {i} for marketing.", f"Summarize invoice {i} in dollars."])
+    assert carried_forward_items(_user_turns(*messages), max_items = 6) == [
+        *messages[:4],
+        *messages[-2:],
+    ]
+
+
+def test_exact_copies_cannot_restore_deferred_followups():
+    changes = ["Use 2024.", "Use dollars.", "Report year 2026."]
+    charts = ["Plot May.", "Plot June.", "Plot July."]
+    items = carried_forward_items(_user_turns(*changes, *charts, *charts), max_items = 4)
+    assert items == [*changes, charts[-1]]
+
+
+def test_repeating_the_newest_request_does_not_spend_its_budget_twice():
+    opening = ["Draft the report.", "Use EUR."]
+    newest = "Export a single PDF with a full list of supporting documents and a table of contents."
+    expected = [*opening, newest]
+    budget = sum(estimate_message_tokens({"role": "user", "content": text}) for text in expected)
+    assert carried_forward_items(_user_turns(*expected, newest), max_tokens = budget) == expected
+
+
+def test_refitting_a_checkpoint_without_fresh_requests_keeps_its_newest_request():
+    prior = ["Original task.", "Add tables.", "Actually use 2026 instead.", "Export the report."]
+    assert checkpoint._recap(
+        prior, max_tokens = 40, max_items = 8, carried = len(prior), estimate_message = lambda _: 32
+    ) == [prior[-1]]
+
+
+def test_the_opening_task_survives_two_long_pastes_that_cannot_fit_together():
+    task, detail = "Build a CLI that syncs invoices to S3.", "Use click."
+    first, second = ("Traceback A. " * 40).strip(), ("Traceback B. " * 40).strip()
+    items = carried_forward_items(
+        _user_turns(task, detail, first, second),
+        max_tokens = 5,
+        estimate_message = lambda message: 3 if message["content"] in (first, second) else 1,
+    )
+    assert items == [task, detail, second]
+
+
+def test_a_late_correction_survives_merging_a_full_checkpoint():
+    change = "Use Celsius instead."
+    prior = ["Use Fahrenheit.", "Round to integers.", change, "Plot May.", "Plot June."]
+    fresh = ["Plot July.", "Plot August."]
+    items = checkpoint._recap(prior + fresh, max_tokens = 4096, max_items = 3, carried = len(prior))
+    assert change in items
+    assert items[-1] == fresh[-1]
+
+
+def test_retry_without_the_opening_defers_repeats_across_both_blocks():
+    prior = ["Use 2024.", "EUR.", "Use 2026 instead."]
+    prior.extend(f"Plot sales for {month}." for month in ("May", "June", "July"))
+    fresh = [f"Plot sales for {month}." for month in ("September", "November", "December")]
+    fresh.append("Generate the report.")
+    items = checkpoint._recap(prior + fresh, max_tokens = 66, max_items = 8, carried = len(prior))
+    assert prior[0] not in items
+    assert prior[2] in items
+    assert items[-2:] == fresh[-2:]
+
+
 def test_the_opening_task_survives_a_long_run_of_increments_with_no_correction():
     """reserve_oldest covers a session that states the task once then sends only increments; the
     pair must not regress, since newest-first alone carries no task statement."""

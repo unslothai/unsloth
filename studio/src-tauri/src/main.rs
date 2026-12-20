@@ -21,9 +21,11 @@ mod debian_update;
 mod desktop_auth;
 mod desktop_backend_owner;
 mod desktop_port;
+mod desktop_port_setting;
 mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
+mod elevated_file_picker;
 mod gpu_rendering;
 mod install;
 #[cfg(target_os = "linux")]
@@ -1102,12 +1104,11 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
                 settings.hardware_acceleration_policy(),
                 webkit2gtk::HardwareAccelerationPolicy::Never
             );
-            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
-                settings.set_enable_smooth_scrolling(false);
-            }
             // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
             let launch = handle.state::<gpu_rendering::LaunchState>();
-            if policy_never {
+            // 2.54+ keeps the policy at ALWAYS when only the variable turns compositing off (#23920).
+            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
+                settings.set_enable_smooth_scrolling(false);
                 launch.note_compositing_off();
             }
             if policy_never && launch.note_cpu_painting() {
@@ -2357,6 +2358,7 @@ fn main() {
     // Read before the webview starts: a changed setting applies on the next launch.
     let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
     let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
+    desktop_port::init_launch_saved_port(config_dir.as_deref());
 
     // A supervised GPU launch (see linux_gpu_supervisor) learns that from inherited state.
     #[cfg(target_os = "linux")]
@@ -2479,6 +2481,19 @@ fn main() {
             "AppImage WebKitGTK runtime: {}; WebKitGTK {major}.{minor}.{micro}",
             appimage_webkit::mode_label(|name| std::env::var_os(name))
         );
+        if let Some((reason, actionable)) =
+            appimage_webkit::bundled_reason(|name| std::env::var_os(name))
+        {
+            let line = format!(
+                "AppImage runs on its bundled Ubuntu 22.04 WebKitGTK and libsoup, not the host's: \
+                 {reason}"
+            );
+            if actionable {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     if appimage_webkit::host_lacks_audio_sink() {
@@ -2591,6 +2606,7 @@ fn main() {
         .manage(gpu_launch)
         .manage(spellcheck_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
+        .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
         .manage(browser_webview::new_browser_views())
@@ -2705,6 +2721,9 @@ fn main() {
             native_file_dialogs::open_native_chat_import_batch_file,
             native_file_dialogs::release_native_chat_import_batch,
             native_file_dialogs::pick_native_training_config,
+            elevated_file_picker::desktop_file_picker_elevated,
+            elevated_file_picker::pick_elevated_files,
+            elevated_file_picker::read_elevated_file,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,
@@ -2728,6 +2747,8 @@ fn main() {
             relaunch_to_apply_gpu_rendering,
             spellcheck_language::get_spellcheck_language,
             spellcheck_language::set_spellcheck_language,
+            desktop_port_setting::get_desktop_port,
+            desktop_port_setting::set_desktop_port,
             renderer_ready,
             clear_in_app_relaunch,
             reveal_main_window,

@@ -816,7 +816,7 @@ jobs:
             mv "${plugins[$index]}" "$hidden/$index/"
           done
           python3 tests/studio/appimage_portability_smoke.py
-          grep -F 'runtime=bundled (reason: probe exit 4)' "$APPIMAGE_SMOKE_ART_DIR/app-stdout.log"
+          grep -F 'runtime=bundled (reason: probe exit 4, no GStreamer autoaudiosink' "$APPIMAGE_SMOKE_ART_DIR/app-stdout.log"
           for index in "${!plugins[@]}"; do
             mv "$hidden/$index/libgstautodetect.so" "${plugins[$index]}"
           done

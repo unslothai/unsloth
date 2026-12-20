@@ -327,6 +327,9 @@ def _name_tables() -> dict[str, object]:
         "install.ps1": _name_table_ps(_INSTALL_PS1),
         "studio/setup.ps1": _name_table_ps(_SETUP_PS1),
         "studio/install_python_stack.py": list(stack_mod._WIN_GPU_NAME_ARCH_TABLE),
+        "studio/install_llama_prebuilt.py": _name_table_py_literal(
+            _PREBUILT_PY, "_WIN_GPU_NAME_ARCH_TABLE"
+        ),
         # The backend's copy decides whether a Windows adapter without AdapterFamily can be repaired.
         "studio/backend/utils/hardware/hardware.py": _name_table_py_literal(
             PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py",
@@ -542,6 +545,7 @@ _REGISTERED_TABLE_FILES = {
     "studio/setup.sh",
     "studio/setup.ps1",
     "studio/install_python_stack.py",
+    "studio/install_llama_prebuilt.py",
     "studio/backend/utils/hardware/hardware.py",
     "tests/_zoo_rocm_spoof.py",
 }

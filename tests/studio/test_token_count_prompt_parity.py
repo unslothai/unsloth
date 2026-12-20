@@ -113,13 +113,20 @@ const state: any = {
   // The browser panel's agent store (#13372): off by default, as in agent-store.ts. The count
   // and the request both call browserAgentToolsForTurn(), so parity holds either way.
   browserAgent: { enabled: false, historyAccess: "ask" },
+  // The characters store (#24104), empty as in characters/store.ts: no scene casts an assistant,
+  // so assistantMcpServerIds() answers undefined and the count carries no MCP server scope.
+  characters: { characters: {}, scenes: {} },
 };
 
 const useChatRuntimeStore: any = { getState: () => state };
 const useBrowserAgentStore: any = { getState: () => state.browserAgent };
+const useCharactersStore: any = { getState: () => state.characters };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// The composer's Create image switch (#23782), off as on a fresh install. The count and the
+// request both read useCreateImageStore for localMediaToolsForTurn, so parity holds either way.
+const useCreateImageStore: any = { getState: () => ({ enabled: false }) };
 // No global system prompt, as on a fresh install; the count and the request both read it.
 const useGlobalSystemPromptStore: any = {
   getState: () => ({ systemPrompt: "", systemVariables: "" }),
@@ -460,3 +467,31 @@ def test_the_count_sends_the_thread_id_at_top_level_even_with_rag_off(thread_id,
     assert (
         out.get("threadId") == expected
     ), "the archive tool and its nudge are gated on the top-level thread id"
+
+
+def test_the_count_sends_the_mcp_servers_an_assistant_chat_is_limited_to():
+    """An assistant that picks its MCP servers narrows the chat's tools (#24104); a count that
+    left the scope out would price every enabled server's tool schemas."""
+    assistant = (
+        "{ characters: { characters: { ada: { assistant: { mcpTools: true, "
+        'mcpServers: ["srv-a"] } } }, scenes: { "thread-a": { cast: [{ characterId: "ada" }] } } } }'
+    )
+    out = _run(
+        textwrap.dedent(
+            f"""
+            // @ts-nocheck
+            import {{ buildLocalTokenCountExtras, seed }} from "./harness.ts";
+            seed({TOOLS_ON_RAG_OFF});
+            seed({{ mcpEnabledForChat: true }});
+            const plain = await buildLocalTokenCountExtras("thread-a");
+            seed({assistant});
+            const scoped = await buildLocalTokenCountExtras("thread-a");
+            const other = await buildLocalTokenCountExtras("thread-b");
+            console.log(JSON.stringify({{ plain, scoped, other }}));
+            """
+        )
+    )
+    assert "mcp_server_ids" not in out["plain"], "an ordinary chat is not narrowed"
+    assert out["scoped"].get("mcp_enabled") is True
+    assert out["scoped"].get("mcp_server_ids") == ["srv-a"]
+    assert "mcp_server_ids" not in out["other"], "the scope belongs to the assistant's thread only"

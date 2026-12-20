@@ -90,6 +90,22 @@ export function remoteAccessPollDelay(
     : 5000;
 }
 
+export type RemoteAccessAction = "start" | "retry" | "stop";
+
+export function remoteAccessAction(
+  status: RemoteAccessStatus | null,
+): RemoteAccessAction {
+  if (
+    status?.canStop === true ||
+    status?.state === "starting" ||
+    status?.state === "online" ||
+    status?.state === "stopping"
+  ) {
+    return "stop";
+  }
+  return status?.state === "error" ? "retry" : "start";
+}
+
 function isLoopbackOrigin(origin: string): boolean {
   try {
     return isLoopbackHost(normalizeHost(new URL(origin).hostname));

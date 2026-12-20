@@ -477,7 +477,10 @@ def _llama_row_orders(rows, config):
         if not heads or rows % (2 * heads):
             continue
         index = (
-            torch.arange(rows).reshape(heads, 2, rows // heads // 2).transpose(1, 2).reshape(rows)
+            torch.arange(rows, device = "cpu")
+            .reshape(heads, 2, rows // heads // 2)
+            .transpose(1, 2)
+            .reshape(rows)
         )
         orders.append(index)
     return orders
@@ -680,7 +683,8 @@ def _llama3_rope_factors(params, theta, dim):
     low = params.get("low_freq_factor", 1.0)
     high = params.get("high_freq_factor", 4.0)
     old_context = params.get("original_max_position_embeddings", 8192)
-    freqs = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype = torch.float32) / dim))
+    # On the CPU like the stored rope_freqs they are compared with, whatever the default device.
+    freqs = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype = torch.float32, device = "cpu") / dim))
     factors = []
     for freq in freqs:
         wavelen = 2 * math.pi / freq
@@ -691,7 +695,7 @@ def _llama3_rope_factors(params, theta, dim):
         else:
             smooth = (old_context / wavelen - low) / (high - low)
             factors.append(1 / ((1 - smooth) / factor + smooth))
-    return torch.tensor(factors, dtype = torch.float32)
+    return torch.tensor(factors, dtype = torch.float32, device = "cpu")
 
 
 def _read_f32_tensor(layout, info):
@@ -1142,7 +1146,8 @@ def _write_rotary_tensor(
     if order is not None:
         order = order.cpu()
         inverse = torch.empty_like(order)
-        inverse[order] = torch.arange(rows, dtype = order.dtype)
+        # Named devices: under torch.set_default_device("cuda") a bare factory call lands on the card.
+        inverse[order] = torch.arange(rows, dtype = order.dtype, device = order.device)
         del order
     base = dst.tell()
     with _float32_math(device):

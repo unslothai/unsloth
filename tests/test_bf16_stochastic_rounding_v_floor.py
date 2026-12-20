@@ -13,6 +13,7 @@ import sys
 import textwrap
 
 import pytest
+from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
 
@@ -133,7 +134,7 @@ def test_one_pass_kernel_unfloored_is_unchanged_interpreted(tmp_path):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "requires CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
 def test_one_pass_kernel_floors_like_the_reference_cuda(tmp_path):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("bfloat16 Triton kernels need sm80+")

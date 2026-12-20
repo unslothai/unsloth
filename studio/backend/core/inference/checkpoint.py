@@ -28,6 +28,7 @@ searchable history that is gone), and needs `search_conversation` to be offerabl
 
 from __future__ import annotations
 
+import calendar
 import os
 import re
 from collections.abc import Callable
@@ -59,6 +60,25 @@ MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_CHECKPOINT_MAX_FRACTION", "0.10"))
 # bounded so an epoch that dropped 200 turns cannot yield 40 long-superseded instructions
 MAX_ITEMS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_ITEMS", "8"))
+
+_CALENDAR_SERIES = {
+    name.casefold(): kind
+    for kind, names in (("month", calendar.month_name), ("weekday", calendar.day_name))
+    for name in names
+    if name
+}
+# Each value in a restriction or inclusion can remain binding, even in a long series.
+_CUMULATIVE_RULE = re.compile(
+    r"\b(?:always|never|must|not|no|nor|none|only|cannot|without|except|kept|hidden|banned|"
+    r"(?:exclud|omit|skip|avoid|includ|requir|keep|retain|redact|allow|den[iy]|forb[ai]d|ignor|"
+    r"prohibit|restrict|limit|block|remov|delet|drop|hide|mask)\w*)\b"
+    r"|n['’]t\b"
+    # Common negations elsewhere; CJK has no word boundaries.
+    r"|\b(?:ne|pas|jamais|sans|aucun\w*|nicht|kein\w*|nie|ohne|nunca|sin|ningun\w*|non|mai|senza|"
+    r"não|nao|nem|sem|niet|geen|nooit|не|нет|без|никогда|ни)\b"
+    r"|[不别別勿禁没沒无無只仅僅않없말금]|ない|なし",
+    re.IGNORECASE,
+)
 
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
@@ -192,17 +212,62 @@ def _pick(
     if not unit:
         return _walk(plain)
 
-    def _reserved_order() -> list[int]:
-        """Pair goes behind the newest takeable turn; behind an oversize turn it would jump usable turns."""
-        held = set(unit)
-        rest = [index for index in plain if index not in held]
-        newest = next((index for index in rest if _takeable(index)), None)
-        if newest is None:
-            return spend + rest
-        at = rest.index(newest) + 1
-        return rest[:at] + spend + rest[at:]
+    def _recent_first(indices: list[int], newest: list[int]) -> list[int]:
+        """Defer older variants only after three requests vary the same number or calendar label."""
+        order = [i for i in indices if _takeable(i)]
+        if len(newest) + len(order) < 3:
+            return order
 
-    chosen = _walk(_reserved_order())
+        # Each sample is the newest request of its kind. Remember the first
+        # alternative per position. A pair alone could be independent rules.
+        samples: list[tuple[list[str], dict[int, tuple[str, str]]]] = []
+        deferred: set[str] = set()
+        for index in newest + order:
+            text = entries[index][0]
+            if _CUMULATIVE_RULE.search(text):
+                continue
+            # Split out numbers even in scripts without spaces.
+            words = re.findall(r"\d+|[^\d\s]+", text.casefold())
+            if len(words) < 2:
+                continue
+            for sample, alternatives in samples:
+                if len(sample) != len(words):
+                    continue
+                changes = [i for i, (a, b) in enumerate(zip(sample, words)) if a != b]
+                if not changes:
+                    break
+                if len(changes) != 1 or (len(words) == 2 and changes[0] == 0):
+                    continue
+                pos = changes[0]
+                # Matching wording alone can group independent rules about language, color and units.
+                a, b = sample[pos], words[pos]
+                if not (a.isdecimal() and b.isdecimal()):
+                    kind = _CALENDAR_SERIES.get(a.rstrip(".,!?"))
+                    if not kind or kind != _CALENDAR_SERIES.get(b.rstrip(".,!?")):
+                        continue
+                value, earlier = alternatives.setdefault(pos, (words[pos], text))
+                if words[pos] != value:
+                    deferred.update((earlier, text))
+                break
+            else:
+                if len(samples) < max_items:
+                    samples.append((words, {}))
+
+        # Stable partition preserves recency and lets _walk backfill spare slots.
+        return sorted(order, key = lambda i: entries[i][0] in deferred)
+
+    # A repeated request costs one slot and one token charge, just as in _walk.
+    latest = set(newest_position.values())
+
+    def _after(index: int) -> list[int]:
+        # On retry, rank fresh and carried requests together so repeats spanning both still count.
+        return _recent_first([i for i in plain if i > index and i in latest], [])
+
+    recent = _after(unit[-1])
+    if reserve_leading:
+        # The newest fresh request can complete a series in the prior block.
+        spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
+    chosen = _walk(recent[:1] + spend + recent[1:])
     if len(unit) < 2:
         return chosen
     opening_text = _item(unit[0])[0]
@@ -215,7 +280,7 @@ def _pick(
         # Missing units over budget: opening is usually the only fit; dropping it buys nothing.
         return chosen
     # Whole or nothing: half a unit carries the abandoned request without its correction.
-    return _walk([index for index in plain if index != unit[0]]) or chosen
+    return _walk(_after(unit[0])) or chosen
 
 
 def _select_items(
@@ -259,7 +324,7 @@ def carried_forward_items(
     max_items: int = MAX_ITEMS,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> list[str]:
-    """Newest-first walk, no length floor (a floor left chats with empty blocks); returns oldest first."""
+    """Prefer recent requests, deferring repeated follow-ups. Return oldest first."""
     if not evicted or max_tokens <= 0 or max_items <= 0:
         return []
     return _select_items(

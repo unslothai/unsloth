@@ -38,6 +38,11 @@ _ROW_SPLIT = {
         "str",
         "cat",
     ),
+    "Krea2Pipeline.encode_prompt": (
+        ("Krea2Pipeline.get_text_hidden_states",),
+        "str",
+        "cat",
+    ),
     "ZImagePipeline._encode_prompt": ((), "list", "cat"),
     "QwenImagePipeline.encode_prompt": (
         ("QwenImagePipeline._get_qwen_prompt_embeds",),

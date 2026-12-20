@@ -40,6 +40,7 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "rag_scope",
         "use_adapter",
         "image_generator",
+        "create_image_server",
         "run_tools_locally",
     }
 )
@@ -146,6 +147,8 @@ def relay_sse_line(
     changed = False
     for event in events:
         if event.pop("browser_action", None) is not None:
+            changed = True
+        if event.pop("google_approval", None) is not None:
             changed = True
         result = event.get("result")
         if isinstance(result, str) and MCP_UI_SENTINEL in result:

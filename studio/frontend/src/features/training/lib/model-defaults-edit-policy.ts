@@ -14,6 +14,7 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "loraAlpha",
   "loraDropout",
   "loraVariant",
+  "loraPlusRatio",
   "batchSize",
   "gradientAccumulation",
   "weightDecay",

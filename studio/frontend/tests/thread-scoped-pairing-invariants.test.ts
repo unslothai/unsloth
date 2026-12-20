@@ -580,7 +580,7 @@ test("a model's recommendation does not overwrite the chat's sampling", () => {
 // Think mode must apply its params even when the chat pins sampling.
 test("toggling Think applies its params even in a chat that pins sampling", () => {
   const qwen = readText("../src/features/chat/utils/qwen-params.ts");
-  assert.match(qwen, /store\.setParams\(\{ \.\.\.store\.params, \.\.\.params \}\);/);
+  assert.match(qwen, /store\.setParams\(\{ \.\.\.store\.params, \.\.\.params \}, \{ fromThinkingMode: true \}\);/);
   assert.doesNotMatch(
     qwen,
     /fromModelDefaults/,
