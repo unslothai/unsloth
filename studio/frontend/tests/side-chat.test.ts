@@ -6,7 +6,6 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { sideChatHistory } from "../src/features/chat/lib/side-chat.ts";
-import { registerSideChatContext, sideChatContext } from "../src/features/chat/side-chat-context.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const text = (role: string, value: string) => ({ role, content: [{ type: "text", text: value }] });
@@ -32,21 +31,21 @@ test("the side chat's context is the main chat's text, newest first within its b
   assert.deepEqual(sideChatHistory(messages, "second answer".length), []);
 });
 
-test("context is read when the side chat sends, under its local and saved ids, and only while it is mounted", () => {
-  let main = [{ role: "user" as const, content: "early" }];
-  const stop = registerSideChatContext(["__LOCALID_side", "side-1"], () => main);
-  main = [{ role: "user" as const, content: "later" }];
-  assert.deepEqual(sideChatContext("side-1"), [{ role: "user", content: "later" }]);
-  assert.deepEqual(sideChatContext("__LOCALID_side"), [{ role: "user", content: "later" }]);
-  assert.deepEqual(sideChatContext("main-thread"), []);
-  assert.deepEqual(sideChatContext(null), []);
-  stop();
-  assert.deepEqual(sideChatContext("side-1"), []);
+test("context is the owning chat's, read once at the send, before the run awaits anything", () => {
+  const panel = read("../src/features/chat/components/side-chat.tsx");
+  // Only its own chat's messages: a reader for chat A gives nothing while chat B is shown.
+  assert.match(panel, /useBrowserStore\.getState\(\)\.chat === chat\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
+  assert.match(panel, /sideContext=\{readContext\}/);
+  const adapter = read("../src/features/chat/api/chat-adapter.ts");
+  const run = adapter.slice(adapter.indexOf("export function createOpenAIStreamAdapter"));
+  const snapshot = run.indexOf("const sideContext = options.sideContext?.() ?? [];");
+  assert.ok(snapshot > 0 && snapshot < run.indexOf("await "), "snapshot before the first await");
+  assert.match(run, /if \(sideContext\.length > 0\) outboundMessages = \[\.\.\.sideContext, \.\.\.outboundMessages\];/);
 });
 
 test("the side chat is a full chat that is never saved and never takes over the chat on screen", () => {
   const panel = read("../src/features/chat/components/side-chat.tsx");
-  assert.match(panel, /<ChatRuntimeProvider\s+modelType="base"\s+detached=\{true\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}\s*>/);
+  assert.match(panel, /<ChatRuntimeProvider\s+modelType="base"\s+detached=\{true\}\s+sideContext=\{readContext\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}\s*>/);
   assert.match(panel, /<Thread hideWelcome=\{true\} \/>/);
   // The panel sits in the main chat's runtime, which cannot nest another: the side chat runs beside it.
   assert.match(panel, /\{slot \? createPortal\(<SideChatView active=\{active\} \/>, slot\) : null\}/);
@@ -68,8 +67,6 @@ test("the side chat is a full chat that is never saved and never takes over the 
   // Only useShownThreadId reads the active chat; every view asks it for the chat it shows.
   assert.equal(thread.match(/useChatRuntimeStore\(\((s|state)\) => (s|state)\.activeThreadId\)/g)?.length, 1);
 
-  const adapter = read("../src/features/chat/api/chat-adapter.ts");
-  assert.match(adapter, /const sideContext = sideChatContext\(resolvedThreadId\);\s*if \(sideContext\.length > 0\) outboundMessages = \[\.\.\.sideContext, \.\.\.outboundMessages\];/);
 });
 
 test("a side chat's tool output is filed and read under one scope apart from the main chat's", () => {

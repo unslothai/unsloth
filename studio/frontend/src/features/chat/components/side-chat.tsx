@@ -13,7 +13,6 @@ import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { sideChatHistory } from "../lib/side-chat";
 import { ChatActiveContext, ChatRuntimeProvider } from "../runtime-provider";
-import { registerSideChatContext } from "../side-chat-context";
 import { trackThreadScroll } from "../thread-scroll-flag";
 
 type MessageLike = { role: string; content: readonly unknown[] };
@@ -42,19 +41,9 @@ export function useSideChatRunning(chat: string): boolean {
   return useSideChatRunningStore((state) => state.running[chat] === true);
 }
 
-/** Sends the main chat ahead of each side question, and reports when the side chat is answering. */
+/** Reports when the side chat is answering. */
 function SideChatLink({ chat }: { chat: string }) {
-  const ids = useAuiState(({ threadListItem }) =>
-    [threadListItem.id, threadListItem.remoteId].filter(Boolean).join("\u0000"),
-  );
   const running = useAuiState(({ thread }) => thread.isRunning);
-  useEffect(
-    () =>
-      registerSideChatContext(ids.split("\u0000"), () =>
-        sideChatHistory(mainThreadMessages()),
-      ),
-    [ids],
-  );
   useEffect(() => {
     useSideChatRunningStore.setState((state) => ({
       running: { ...state.running, [chat]: running },
@@ -140,10 +129,19 @@ function SideChatView({ active }: { active: boolean }) {
  *  context it does not show. Lives while its tab is open, even with the panel closed. */
 function SideChatInstance({ chat, active }: { chat: string; active: boolean }) {
   const slot = useSideChatSlots((state) => state.slots[chat]);
+  // Bound to its own chat: only that chat's messages are context, never whichever chat is shown.
+  const readContext = useCallback(
+    () =>
+      useBrowserStore.getState().chat === chat
+        ? sideChatHistory(mainThreadMessages())
+        : [],
+    [chat],
+  );
   return (
     <ChatRuntimeProvider
       modelType="base"
       detached={true}
+      sideContext={readContext}
       syncActiveThreadId={false}
       listThreads={false}
     >
@@ -173,7 +171,9 @@ export function SideChatHost({ active }: { active: boolean }) {
       {keys
         ? keys
             .split("\u0000")
-            .map((chat) => <SideChatInstance key={chat} chat={chat} active={active} />)
+            .map((chat) => (
+              <SideChatInstance key={chat} chat={chat} active={active} />
+            ))
         : null}
     </>
   );

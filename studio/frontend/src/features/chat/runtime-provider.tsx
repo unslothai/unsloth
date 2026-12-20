@@ -3485,6 +3485,7 @@ function useRuntimeHook(
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
   detached = false,
+  sideContext?: SideContextReader,
 ): ReturnType<typeof useLocalRuntime> {
   const adapters = useStudioRuntimeAdapters(
     modelType,
@@ -3501,9 +3502,10 @@ function useRuntimeHook(
           modelType,
           pairId,
           ...(detached ? { toolScope: SIDE_CHAT_TOOL_SCOPE } : {}),
+          sideContext,
         }),
       ),
-    [modelType, pairId, detached],
+    [modelType, pairId, detached, sideContext],
   );
   return useLocalRuntime(persistedChatAdapter, { adapters });
 }
@@ -3516,6 +3518,7 @@ function createRuntimeHook(
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
   detached = false,
+  sideContext?: SideContextReader,
 ) {
   return function useConfiguredRuntimeHook(): ReturnType<
     typeof useLocalRuntime
@@ -3528,6 +3531,7 @@ function createRuntimeHook(
       backgroundedRef,
       newThreadSwitchStateRef,
       detached,
+      sideContext,
     );
   };
 }
@@ -4803,6 +4807,8 @@ export function useInComparePane(): boolean {
 // A side chat: a second, never-saved chat beside the one on screen, which stays the active chat.
 const DetachedChatContext = createContext(false);
 
+type SideContextReader = () => { role: "user" | "assistant"; content: string }[];
+
 export function useInDetachedChat(): boolean {
   return useContext(DetachedChatContext);
 }
@@ -4823,6 +4829,7 @@ export function ChatRuntimeProvider({
   listThreads = true,
   backgrounded = false,
   detached = false,
+  sideContext,
   onInitialHistoryReady,
   onCompactionCountChange,
 }: {
@@ -4837,6 +4844,8 @@ export function ChatRuntimeProvider({
   backgrounded?: boolean;
   /** Leaves the active chat, its settings and context usage to the chat on screen. */
   detached?: boolean;
+  /** A detached chat's context, read when each of its turns is sent; stable per chat. */
+  sideContext?: SideContextReader;
   onInitialHistoryReady?: () => void;
   onCompactionCountChange?: (threadId: string, count: number) => void;
 }): ReactElement {
@@ -4864,8 +4873,9 @@ export function ChatRuntimeProvider({
         backgroundedRef,
         newThreadSwitchStateRef,
         detached,
+        sideContext,
       ),
-    [initialThreadId, modelType, onInitialHistoryReady, pairId, detached],
+    [initialThreadId, modelType, onInitialHistoryReady, pairId, detached, sideContext],
   );
   const runtime = useRemoteThreadListRuntime({
     runtimeHook,

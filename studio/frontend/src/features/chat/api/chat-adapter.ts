@@ -163,7 +163,6 @@ import {
   releasePreStreamRunForThreadIds,
   releasePreStreamRunReservation,
 } from "../utils/pre-stream-run-reservation";
-import { sideChatContext } from "../side-chat-context";
 import { readThreadCreationClaim } from "../utils/chat-thread-creation-claim";
 import { boundedMcpServerIds, withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
 import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context-usage";
@@ -733,6 +732,8 @@ type OpenAIStreamAdapterOptions = {
   pairId?: string;
   /** Overrides the pane scope tool output is filed under; must match the cards' ToolPaneScopeContext. */
   toolScope?: string;
+  /** A side chat's main chat so far, sent ahead of its own turns and never shown in it. */
+  sideContext?: () => { role: "user" | "assistant"; content: string }[];
 };
 
 export const sentAudioNames = new Map<string, string>();
@@ -5175,6 +5176,8 @@ export function createOpenAIStreamAdapter(
       // Before the first await: a pick made while this send is admitted is newer than its model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
+      // At the send, before any await: a switch to another chat meanwhile must not change whose context it is.
+      const sideContext = options.sideContext?.() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -6081,8 +6084,6 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
-      // A side chat answers with the main chat as context, which its own thread does not show.
-      const sideContext = sideChatContext(resolvedThreadId);
       if (sideContext.length > 0) outboundMessages = [...sideContext, ...outboundMessages];
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
