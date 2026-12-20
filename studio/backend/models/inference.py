@@ -2675,6 +2675,18 @@ class LlamaFlagCatalogResponse(BaseModel):
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
+    kv_cache_context_total: Optional[int] = Field(
+        None, description = "GGUF KV capacity across all slots, in tokens. May include padding."
+    )
+    kv_cache_unified: Optional[bool] = Field(
+        None, description = "Whether parallel GGUF requests share the KV pool."
+    )
+    vram_fit_context_length: Optional[int] = Field(
+        None, description = "Load-time estimate of the context fitting in GPU or Metal memory."
+    )
+    context_sizing_reason: Optional[str] = Field(
+        None, description = "How the GGUF load and parallel slots determine the served window."
+    )
     load_in_flight: bool = Field(
         False,
         description = "A chat load is pending or running, without exposing its model or account.",
@@ -4045,6 +4057,13 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
         description = "Conversation messages in OpenAI chat form",
     )
     max_tokens: Optional[int] = Field(None, ge = 1)
+    reserve_output_tokens: Optional[int] = Field(
+        None,
+        ge = 0,
+        strict = True,
+        description = "Include available_output_tokens and fits_context for this reply budget, "
+        "including reasoning. Checks the rendered prompt without generating.",
+    )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = None
     context_policy: Optional[Literal["checkpoint", "rolling"]] = None
     compaction_headroom_ratio: Optional[float] = Field(None, ge = 0.0, le = 0.9)
