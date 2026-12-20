@@ -201,6 +201,9 @@ def test_auto_ctx_cap_scope(hip_apu, monkeypatch):
     hip_apu["unified"] = set()
     assert lc._windows_hip_apu_auto_ctx_cap("x") is None
     hip_apu["unified"] = {0}
+    assert lc._windows_hip_apu_auto_ctx_cap("x", gpu_ids = [1]) is None
+    assert lc._windows_hip_apu_auto_ctx_cap("x", gpu_ids = [0, 1]) == 262144
+    assert lc._windows_hip_apu_auto_ctx_cap("x", gpu_ids = []) == 262144
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert lc._windows_hip_apu_auto_ctx_cap("x") is None
 
@@ -233,12 +236,24 @@ def _auto_ctx(
 
 # The cap is None on this Linux test host; patch it to exercise the load-path wiring.
 def _cap_to(monkeypatch, cap):
-    monkeypatch.setattr(lc, "_windows_hip_apu_auto_ctx_cap", lambda binary, env = None: cap)
+    seen = []
+
+    def _cap(
+        binary,
+        env = None,
+        gpu_ids = None,
+    ):
+        seen.append(gpu_ids)
+        return cap
+
+    monkeypatch.setattr(lc, "_windows_hip_apu_auto_ctx_cap", _cap)
+    return seen
 
 
 def test_auto_plan_stops_at_the_cap(tmp_path, monkeypatch):
-    _cap_to(monkeypatch, 262144)
+    seen = _cap_to(monkeypatch, 262144)
     assert _auto_ctx(tmp_path, monkeypatch) == 262144
+    assert seen and seen[0] == [0]
 
 
 def test_auto_plan_without_the_cap_goes_higher(tmp_path, monkeypatch):

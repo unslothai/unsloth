@@ -14413,7 +14413,9 @@ _WINDOWS_HIP_APU_AUTO_CTX = 262144
 
 
 def _windows_hip_apu_auto_ctx_cap(
-    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+    binary: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+    gpu_ids: Optional[list[int]] = None,
 ) -> Optional[int]:
     if sys.platform != "win32":
         return None
@@ -14435,7 +14437,8 @@ def _windows_hip_apu_auto_ctx_cap(
             return None
         if "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
             return None
-        if not LlamaCppBackend._rocm_unified_memory_gpu_ids():
+        unified = set(LlamaCppBackend._rocm_unified_memory_gpu_ids() or ())
+        if not unified or (gpu_ids and unified.isdisjoint(gpu_ids)):
             return None
     except Exception:
         return None
@@ -38429,7 +38432,9 @@ class LlamaCppBackend:
                     # An OOM recovery never plans a bigger Auto context than the load that crashed.
                     _oom_ctx_cap = self._gpu_oom_ctx_cap(intent) if requested_ctx <= 0 else None
                     _apu_ctx_cap = (
-                        _windows_hip_apu_auto_ctx_cap(binary) if requested_ctx <= 0 else None
+                        _windows_hip_apu_auto_ctx_cap(binary, gpu_ids = [idx for idx, _free in gpus])
+                        if requested_ctx <= 0
+                        else None
                     )
                     if _apu_ctx_cap and (effective_ctx <= 0 or effective_ctx > _apu_ctx_cap):
                         logger.info(
