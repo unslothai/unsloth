@@ -14187,6 +14187,27 @@ def _spill_mtp_cache_win_cuda_enabled(env: Optional[Mapping[str, str]] = None) -
     return _moe_switch(_SPILL_MTP_CACHE_WIN_CUDA_ENV, env) != "off"
 
 
+# The all_moe drafter/cache trade on Windows CUDA (same scope, link gate and #24633 pin guard as Linux); 0 here or
+# UNSLOTH_SPILL_MTP_CACHE_CROSS_OS=0 keeps the drafter. Measurements: #24724.
+_SPILL_MTP_CACHE_WIN_ALL_ENV = "UNSLOTH_SPILL_MTP_CACHE_WIN_ALL"
+
+
+def _spill_mtp_cache_win_all_enabled(
+    architecture: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Whether a Windows CUDA all_moe spill (NemoChonk) may drop Auto MTP for the expert cache (on unless set to 0)."""
+    return (
+        architecture in _SPILL_MTP_CACHE_DEFAULT_ARCHS
+        and _moe_switch(_SPILL_MTP_CACHE_WIN_ALL_ENV, env) != "off"
+        and _spill_mtp_cache_win_cuda_enabled(env)
+    )
+
+
+# After that drop the Auto spill ubatch raise stays off: at 2048 it cut context 71% below the MTP plan, while the
+# default ubatch keeps more context than MTP. 1 runs the raise again.
+_SPILL_MTP_CACHE_WIN_UBATCH_ENV = "UNSLOTH_SPILL_MTP_CACHE_WIN_UBATCH"
+
+
 def _spill_mtp_cache_default_scope(
     architecture: Optional[str], detected_gpus, total_by_idx: Optional[Mapping[int, float]]
 ) -> bool:
@@ -38688,6 +38709,7 @@ class LlamaCppBackend:
                 _gemma_resident_draft_ub = None
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
+                _win_all_moe_mtp_dropped = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
@@ -44263,6 +44285,12 @@ class LlamaCppBackend:
                                 and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
                                 and _spill_mtp_cache_win_cuda_enabled()
                             )
+                            or (
+                                sys.platform == "win32"
+                                and _spill_mtp_cache_win_all_enabled(
+                                    getattr(self, "_architecture", None)
+                                )
+                            )
                         )
                         and self._moe_cache_auto_eligible(
                             caps = server_caps,
@@ -44322,6 +44350,7 @@ class LlamaCppBackend:
                             _gemma_mtp_dropped_win_cuda = _gm_blocks
                         if _gm_blocks and _gm_all_moe:
                             _gemma_mtp_dropped_for_cache = True
+                            _win_all_moe_mtp_dropped = sys.platform == "win32"
                             _mtp_reserves_gpu = False
                             _mtp_kv_unsized = False
                             _mtp_gpu_bytes_remain = False
@@ -44373,6 +44402,18 @@ class LlamaCppBackend:
                     if _dsv41_expert_first and _spill_n_ubatch == 2048:
                         _spill_n_ubatch = 1024
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
+                    if (
+                        _win_all_moe_mtp_dropped
+                        and _moe_ub_switch == "auto"
+                        and _spill_n_ubatch != n_ubatch
+                        and _moe_switch(_SPILL_MTP_CACHE_WIN_UBATCH_ENV) != "on"
+                    ):
+                        logger.info(
+                            "MoE experts are offloaded to system RAM; keeping --ubatch-size for the "
+                            "context after dropping the MTP drafter for --moe-cache-mib (%s=1 raises it).",
+                            _SPILL_MTP_CACHE_WIN_UBATCH_ENV,
+                        )
+                        _moe_ub_switch = "off"
                     if _spill_n_ubatch != n_ubatch and _moe_ub_switch != "off":
                         _share_before = (
                             _moe_resident_share_now() if _moe_ub_switch == "auto" else None
