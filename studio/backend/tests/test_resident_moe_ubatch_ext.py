@@ -258,3 +258,23 @@ def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp
     for sat_model in ("qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl", "inkling2_mini_q4kxl_dspark"):
         sat_cid = f"cuda-win|{sat_model}|v110|g4|r64|spark_win"
         assert H.flag(on[sat_cid][0]["argv"], "-ub", "--ubatch-size") is None, on[sat_cid][1]
+
+
+def test_spark_win_gemma4_raise_log_names_the_ext_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAUNCH_PLAN_LOG_LEVEL", "INFO")
+    cell = dict(
+        id = "cuda-win|gemma4_26b_a4b_q4kxl|v110|g4|r64|spark_win",
+        group = "cuda-win",
+        model = "gemma4_26b_a4b_q4kxl",
+        vram_gb = 110,
+        gen = 4,
+        ram_gb = 64,
+        profile = "spark_win",
+    )
+    _run_harness_cells(tmp_path, "cuda-win", [cell], {})
+    (log_path,) = tmp_path.glob("run_*/studio.log")
+    log = log_path.read_text(encoding = "utf-8")
+    assert f"admitted by default on this integrated GPU ({SWITCH}=0 turns it off)" in log, log[
+        -2000:
+    ]
+    assert "AMD APU" not in log

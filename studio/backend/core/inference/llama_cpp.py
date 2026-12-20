@@ -44265,7 +44265,16 @@ class LlamaCppBackend:
                                 _effective_ubatch,
                                 _res_cost_mib,
                             )
-                            if _res_by_opt_in:
+                            if _res_by_opt_in and (_res_ext_arch or _res_integrated_cuda):
+                                logger.info(
+                                    "%s on GPU: the raise is admitted %s.",
+                                    _res_label,
+                                    f"by default on this integrated GPU ({_RESIDENT_MOE_UBATCH_EXT_ENV}=0 "
+                                    "turns it off)"
+                                    if _res_ext_default
+                                    else f"by {_RESIDENT_MOE_UBATCH_EXT_ENV}=1",
+                                )
+                            elif _res_by_opt_in:
                                 logger.info(
                                     "%s on GPU: the raise is admitted %s (%s).",
                                     _res_label,
