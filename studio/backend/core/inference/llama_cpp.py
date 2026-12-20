@@ -810,6 +810,7 @@ class _StreamingJsonData:
 
     def __init__(self):
         self.prefix = ""
+        self.after_header = False
         self.opener = ""
         self.closer = ""
         self.depth = 0
@@ -817,30 +818,48 @@ class _StreamingJsonData:
         self.escaped = False
 
     def _start(self, text: str) -> int:
-        # Require an ordinary first key. Decode escapes so e.g. na\u006de is still a call key.
+        # Step past complete scalar fields ({"v":1,"rows":[...); keys are decoded (na\u006de)
+        # and any malformed field is left to the classifier's recovery.
+        self.after_header = False
+        if not text.startswith("{"):
+            return -1
+        decoder = json.JSONDecoder()
         i = 1
-        while i < len(text) and text[i] in " \t\r\n":
+        while i < len(text):
+            while i < len(text) and text[i] in " \t\r\n":
+                i += 1
+            if not text.startswith('"', i):
+                return -1
+            try:
+                key, i = decoder.raw_decode(text, i)
+            except ValueError:
+                return -1
+            if key in ("name", "function"):
+                return -1
+            while i < len(text) and text[i] in " \t\r\n":
+                i += 1
+            if not text.startswith(":", i):
+                return -1
             i += 1
-        if not text.startswith("{") or not text.startswith('"', i):
-            return -1
-        try:
-            key, i = json.JSONDecoder().raw_decode(text, i)
-        except ValueError:
-            return -1
-        if key in ("name", "function"):
-            return -1
-        while i < len(text) and text[i] in " \t\r\n":
+            while i < len(text) and text[i] in " \t\r\n":
+                i += 1
+            if i == len(text):
+                return -1
+            if text[i] in "[{":
+                self.opener = text[i]
+                self.closer = "]" if text[i] == "[" else "}"
+                return i
+            try:
+                _, i = decoder.raw_decode(text, i)
+            except ValueError:
+                return -1
+            while i < len(text) and text[i] in " \t\r\n":
+                i += 1
+            if not text.startswith(",", i):
+                return -1
+            self.after_header = True
             i += 1
-        if not text.startswith(":", i):
-            return -1
-        i += 1
-        while i < len(text) and text[i] in " \t\r\n":
-            i += 1
-        if i == len(text) or text[i] not in "[{":
-            return -1
-        self.opener = text[i]
-        self.closer = "]" if text[i] == "[" else "}"
-        return i
+        return -1
 
     def incomplete(self, text: str) -> bool:
         i = len(self.prefix)
@@ -60042,7 +60061,7 @@ class LlamaCppBackend:
                     chain = strip_llama3_leading_sentinels(chain[end + 1 :].lstrip()).lstrip(
                         " \t\n\r;"
                     )
-            # Inside the first non-call value, no top-level name or function is possible
+            # Inside the first container after ordinary scalars no call key is possible
             # yet. The closing chunk, later fields, chains and final flush use the full strip.
             if (
                 _json_data is not None
@@ -60050,8 +60069,13 @@ class LlamaCppBackend:
                 and len(probe) >= _MAX_BARE_JSON_BUFFER
                 and _json_data.incomplete(probe)
             ):
-                return cleaned
-            kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
+                if not _json_data.after_header:
+                    return cleaned
+                # Preserve the pending-key hold even on mismatched delimiters.
+                # It counts both bracket types, while the name scan counts just one.
+                kept = answer
+            else:
+                kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
             if kept == answer:
                 if not at_end and len(probe) >= _MAX_BARE_JSON_BUFFER:
                     # Past the cap a later name or function key can still make the open object a call.
