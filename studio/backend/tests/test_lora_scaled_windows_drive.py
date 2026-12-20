@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""#22638: llama.cpp splits every --lora-scaled / --control-vector-scaled item on each ':'
+(common/arg.cpp), so a Windows drive letter is refused with "lora-scaled format: FNAME:SCALE"."""
+
+import pytest
+
+from core.inference.llama_cpp import LlamaCppBackend
+from core.inference.llama_server_args import drive_free_scaled_adapter_argv
+
+_CWD = r"C:\Program Files\Unsloth"
+_LORA = r"C:\Users\User\.unsloth\studio\loras\example.gguf"
+
+
+def _llama_cpp_split(value: str) -> list[list[str]]:
+    """llama.cpp's parse: comma list, then string_split on every ':' (must give two parts)."""
+    return [item.split(":") for item in value.split(",")]
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (
+            ["--lora-scaled", _LORA + ":0.25"],
+            ["--lora-scaled", r"\Users\User\.unsloth\studio\loras\example.gguf:0.25"],
+        ),
+        (
+            ["--lora-scaled=" + _LORA + ":0.25"],
+            [r"--lora-scaled=\Users\User\.unsloth\studio\loras\example.gguf:0.25"],
+        ),
+        (
+            ["--control-vector-scaled", r"c:\cv\happy.gguf:-1.5e0,c:\cv\calm.gguf:0.8"],
+            ["--control-vector-scaled", r"\cv\happy.gguf:-1.5e0,\cv\calm.gguf:0.8"],
+        ),
+        # The older two-token form: the path is the next token, the scale the one after.
+        (
+            ["--lora-scaled", r"C:\a.gguf", "0.5"],
+            ["--lora-scaled", r"\a.gguf", "0.5"],
+        ),
+        # A drive-relative path keeps resolving against the same cwd.
+        (["--lora-scaled", r"C:loras\a.gguf:1"], ["--lora-scaled", r"loras\a.gguf:1"]),
+    ],
+)
+def test_same_drive_scaled_adapters_drop_the_drive_letter(argv, expected):
+    fixed, elsewhere = drive_free_scaled_adapter_argv(argv, _CWD)
+
+    assert fixed == expected
+    assert elsewhere == []
+    value = fixed[1] if len(fixed) > 1 else fixed[0].partition("=")[2]
+    if len(fixed) < 3:
+        assert all(len(parts) == 2 for parts in _llama_cpp_split(value))
+
+
+def test_unrelated_args_and_paths_without_a_drive_are_untouched():
+    argv = [
+        "-m",
+        r"C:\models\base.gguf",
+        "--lora",
+        r"C:\loras\plain.gguf",
+        "--lora-scaled",
+        r"\\server\share\a.gguf:0.5",
+        "--control-vector-scaled",
+        "relative/cv.gguf:2",
+        "--mmproj",
+        r"C:\models\mmproj.gguf",
+    ]
+
+    assert drive_free_scaled_adapter_argv(argv, _CWD) == (argv, [])
+
+
+def test_another_drive_is_reported_not_rewritten():
+    argv = ["--lora-scaled", r"D:\loras\a.gguf:0.25,C:\loras\b.gguf:0.5"]
+
+    fixed, elsewhere = drive_free_scaled_adapter_argv(argv, _CWD)
+
+    assert fixed == ["--lora-scaled", r"D:\loras\a.gguf:0.25,\loras\b.gguf:0.5"]
+    assert elsewhere == [r"D:\loras\a.gguf"]
+
+
+def test_drive_letters_compare_case_insensitively():
+    fixed, elsewhere = drive_free_scaled_adapter_argv(["--lora-scaled", r"c:\a.gguf:1"], r"C:\x")
+
+    assert (fixed, elsewhere) == (["--lora-scaled", r"\a.gguf:1"], [])
+
+
+def test_a_cwd_without_a_drive_letter_rewrites_nothing():
+    """A UNC cwd has no drive a rooted path could resolve against."""
+    argv = ["--lora-scaled", _LORA + ":0.25"]
+
+    assert drive_free_scaled_adapter_argv(argv, r"\\server\share\studio") == (argv, [_LORA])
+
+
+def test_backend_hook_warns_about_another_drive(monkeypatch):
+    import core.inference.llama_cpp as llama_cpp
+
+    warnings = []
+    monkeypatch.setattr(llama_cpp.logger, "warning", lambda msg, *args: warnings.append(msg % args))
+    argv = ["llama-server", "--lora-scaled", r"D:\loras\a.gguf:0.25"]
+
+    fixed = LlamaCppBackend._drive_free_scaled_adapters(argv, _CWD)
+
+    assert fixed == argv
+    (warning,) = warnings
+    assert r"D:\loras\a.gguf" in warning
+    assert "(C:)" in warning
+
+
+def test_backend_hook_rewrites_the_reported_command():
+    argv = ["llama-server", "-m", r"C:\models\gemma.gguf", "--lora-scaled", _LORA + ":0.25"]
+
+    fixed = LlamaCppBackend._drive_free_scaled_adapters(argv, _CWD)
+
+    assert fixed[:3] == argv[:3]
+    assert fixed[3:] == ["--lora-scaled", r"\Users\User\.unsloth\studio\loras\example.gguf:0.25"]
+
+
+def test_rejected_drive_letter_explains_itself():
+    text = LlamaCppBackend._classify_start_failure_text(
+        'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE\n',
+        r"C:\models\gemma.gguf",
+        None,
+        extra_args = ["--lora-scaled", r"D:\loras\a.gguf:0.25"],
+    )
+
+    assert "rejected the value for '--lora-scaled'" in text
+    assert "Windows drive letter" in text
+    assert "--lora" in text
+
+
+def test_other_rejected_scaled_values_keep_the_plain_message():
+    text = LlamaCppBackend._classify_start_failure_text(
+        'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE\n',
+        "/models/gemma.gguf",
+        None,
+        extra_args = ["--lora-scaled", "/loras/a.gguf"],
+    )
+
+    assert "Fix it in the extra arguments for this model." in text
+    assert "drive letter" not in text

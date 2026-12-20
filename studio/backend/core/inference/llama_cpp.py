@@ -33585,6 +33585,24 @@ class LlamaCppBackend:
                     _flag_name(str(token)) == _failed_flag for token in extra_args
                 )
             if _owned_by_user:
+                from core.inference.llama_server_args import (
+                    _DRIVE_LETTER_RE,
+                    _SCALED_ADAPTER_FLAGS,
+                    owner_only_path_args,
+                )
+
+                # The spawn already dropped a same-drive letter, so what is left is another drive (#22638).
+                if _failed_flag in _SCALED_ADAPTER_FLAGS and any(
+                    flag == _failed_flag and _DRIVE_LETTER_RE.match(value)
+                    for flag, value in owner_only_path_args(extra_args)
+                ):
+                    return (
+                        f"llama-server rejected the value for '{_arg}'{_tail}. llama.cpp "
+                        f"splits this value at every ':', so it cannot read a Windows "
+                        f"drive letter. Unsloth passes a file on its own drive without "
+                        f"one; move the file to that drive, or use --lora for a scale "
+                        f"of 1.0."
+                    )
                 return (
                     f"llama-server rejected the value for '{_arg}'{_tail}. Fix it in "
                     f"the extra arguments for this model."
@@ -35906,6 +35924,9 @@ class LlamaCppBackend:
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
         self._kill_process()
         cmd = self._device_fit_target_argv(cmd, env, child_gpu_physical_ids, user_args)
+        if sys.platform == "win32":
+            # This Popen inherits Studio's cwd, as _spawn_and_wait's does by default.
+            cmd = self._drive_free_scaled_adapters(cmd, None)
         self._child_gpu_physical_ids = child_gpu_physical_ids
         self._launched_argv = list(cmd)
 
@@ -50122,6 +50143,8 @@ class LlamaCppBackend:
                                 _hip_auto[1][_LM_BATCH_ENV],
                                 _GEMMA_HIP_AUTO_SWITCH,
                             )
+                        if sys.platform == "win32":
+                            _spawn_argv = self._drive_free_scaled_adapters(_spawn_argv, _spawn_cwd)
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -55316,6 +55339,29 @@ class LlamaCppBackend:
             return tuple((sp.stat().st_size, sp.stat().st_mtime_ns) for sp in paths)
         except OSError:
             return None
+
+    @staticmethod
+    def _drive_free_scaled_adapters(argv: list, cwd: Optional[str]) -> list:
+        """Windows: llama.cpp cannot parse a drive letter in --lora-scaled / --control-vector-scaled
+        (#22638), so a file on the child's drive is passed drive-relative; one elsewhere is warned."""
+        import ntpath
+
+        from core.inference.llama_server_args import drive_free_scaled_adapter_argv
+
+        try:
+            fixed, elsewhere = drive_free_scaled_adapter_argv([str(a) for a in argv], cwd)
+        except Exception as e:
+            logger.debug("Could not rewrite scaled adapter paths: %s", e)
+            return argv
+        if elsewhere:
+            logger.warning(
+                "llama.cpp splits --lora-scaled / --control-vector-scaled values at every ':', so "
+                "it cannot read a drive letter there, and these files are not on Unsloth's drive "
+                "(%s): %s. Move them to that drive, or use --lora (scale 1.0).",
+                ntpath.splitdrive(cwd or os.getcwd())[0] or "unknown",
+                ", ".join(elsewhere),
+            )
+        return fixed
 
     _SIDECAR_WEIGHT_FLAGS = (
         "--mmproj",
