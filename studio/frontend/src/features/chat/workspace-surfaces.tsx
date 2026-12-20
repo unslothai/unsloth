@@ -32,7 +32,6 @@ import { ResearchActivityPanel } from "./components/research-activity-panel";
 import {
   MainThreadBridge,
   SideChatPanel,
-  useSideChatAvailable,
   useSideChatRunning,
 } from "./components/side-chat";
 import {
@@ -97,9 +96,10 @@ registerSurface("side", {
   icon: BubbleChatIcon,
   title: "browser.surfaces.side",
   description: "browser.surfaces.sideDescription",
-  empty: "browser.surfaces.sideEmpty",
+  empty: "browser.surfaces.sideDescription",
   shortcut: "openSidePanelSideChat",
-  useTarget: () => (useSideChatAvailable() ? SIDE : null),
+  // The side chat brings its own composer, which picks and loads models like the main one.
+  useTarget: () => SIDE,
   component: SideChatPanel,
 });
 
@@ -151,11 +151,7 @@ function WorkspaceShortcuts() {
     openView(FILES),
     viewShortcut(useChatHasFiles()),
   );
-  useShortcut(
-    "openSidePanelSideChat",
-    openView(SIDE),
-    viewShortcut(useSideChatAvailable()),
-  );
+  useShortcut("openSidePanelSideChat", openView(SIDE), viewShortcut(true));
   return null;
 }
 

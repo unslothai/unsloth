@@ -2332,6 +2332,7 @@ function createStudioDbAdapter(
   projectId?: string | null,
   listThreads = true,
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
+  detached = false,
 ): unstable_RemoteThreadListAdapter {
   return {
     async fetch(remoteId: string) {
@@ -2381,7 +2382,8 @@ function createStudioDbAdapter(
       // Tracked, not awaited: assistant-ui withholds the first message until this resolves.
       const claim = readThreadCreationClaim(threadId);
       const runtimeStateAtInit = useChatRuntimeStore.getState();
-      const incognitoAtInit = claim ? claim.incognito : runtimeStateAtInit.incognito;
+      // A side chat is never saved, whatever the Temporary toggle says for the chat beside it.
+      const incognitoAtInit = detached || (claim ? claim.incognito : runtimeStateAtInit.incognito);
       const modelIdAtInit = claim
         ? claim.modelId
         : (runtimeStateAtInit.params.checkpoint ?? "");
@@ -4791,6 +4793,15 @@ export function useInComparePane(): boolean {
   return useContext(ComparePaneContext);
 }
 
+// A side chat: a second, never-saved chat beside the one on screen, which stays the active chat.
+const DetachedChatContext = createContext(false);
+
+export function useInDetachedChat(): boolean {
+  return useContext(DetachedChatContext);
+}
+
+const SIDE_TOOL_SCOPE = toolPaneScope("base", "\u0000side");
+
 export function ChatRuntimeProvider({
   children,
   modelType = "base",
@@ -4801,6 +4812,7 @@ export function ChatRuntimeProvider({
   syncActiveThreadId = true,
   listThreads = true,
   backgrounded = false,
+  detached = false,
   onInitialHistoryReady,
   onCompactionCountChange,
 }: {
@@ -4813,13 +4825,17 @@ export function ChatRuntimeProvider({
   syncActiveThreadId?: boolean;
   listThreads?: boolean;
   backgrounded?: boolean;
+  /** Leaves the active chat, its settings and context usage to the chat on screen. */
+  detached?: boolean;
   onInitialHistoryReady?: () => void;
   onCompactionCountChange?: (threadId: string, count: number) => void;
 }): ReactElement {
+  const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;
   const signalReady = useAppShellReadySignal();
-  // A ref so the memo never sees it change and rebuild the runtime.
-  const backgroundedRef = useRef(backgrounded);
-  backgroundedRef.current = backgrounded;
+  // A ref so the memo never sees it change and rebuild the runtime. A side chat publishes like a
+  // hidden pane: never as the active chat.
+  const backgroundedRef = useRef(backgrounded || detached);
+  backgroundedRef.current = backgrounded || detached;
   const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({
     activeNonce: null,
     hasSwitched: false,
@@ -4842,7 +4858,7 @@ export function ChatRuntimeProvider({
   );
   const runtime = useRemoteThreadListRuntime({
     runtimeHook,
-    adapter: createStudioDbAdapter(modelType, pairId, projectId, listThreads, newThreadSwitchStateRef),
+    adapter: createStudioDbAdapter(modelType, pairId, projectId, listThreads, newThreadSwitchStateRef, detached),
   });
   const signalFailedInitialSwitchReady = useCallback(() => {
     if (onInitialHistoryReady) {
@@ -4864,47 +4880,26 @@ export function ChatRuntimeProvider({
       {/* Pane identity for the tool-output store maps: the adapter prefixes its keys with this scope so
           concurrent panes with colliding tool ids cannot bleed output into each other's cards. */}
       <ChatProjectScopeContext.Provider value={projectId ?? null}>
-      <ToolPaneScopeContext.Provider value={toolPaneScope(modelType, pairId)}>
-        <ComparePaneContext.Provider value={Boolean(pairId)}>
-        <NewThreadIdRegistrar />
-        <ActiveThreadSync
-          enabled={
-            modelType === "base" &&
-            !pairId &&
-            !newThreadNonce &&
-            !initialThreadId &&
-            !backgrounded
-          }
-        />
+      <ToolPaneScopeContext.Provider value={detached ? SIDE_TOOL_SCOPE : toolPaneScope(modelType, pairId)}>
+        <ComparePaneContext.Provider value={Boolean(pairId) || detached}>
+        <DetachedChatContext.Provider value={detached}>
+        {detached ? null : <NewThreadIdRegistrar />}
+        <ActiveThreadSync enabled={ownsActiveChat && !newThreadNonce && !initialThreadId} />
         {/* Compare clears activeThreadId on the way in and this view is hidden rather than unmounted, so
             nothing puts it back: the nonce is unchanged so ThreadNewChatSwitch returns, and
             ActiveThreadSync is off while a nonce is present. ThreadScopedSettingsSync is NOT
             nonce-gated, so the chat came back detached, with no title or context usage. */}
-        <NonceThreadResumeRestore
-          enabled={
-            modelType === "base" &&
-            !pairId &&
-            !!newThreadNonce &&
-            !initialThreadId &&
-            !backgrounded
-          }
-        />
-        <ThreadScopedSettingsSync
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
-        <ActiveBranchRegistrar
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
-        <ThreadContextUsageRecount
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
+        <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
+        <ThreadScopedSettingsSync enabled={ownsActiveChat} />
+        <ActiveBranchRegistrar enabled={ownsActiveChat} />
+        <ThreadContextUsageRecount enabled={ownsActiveChat} />
         {onCompactionCountChange ? (
           <CompactionCountRegistrar onCountChange={onCompactionCountChange} />
         ) : null}
         <ThreadBackendAutosave
           modelType={modelType}
           pairId={pairId}
-          backgrounded={backgrounded}
+          backgrounded={backgrounded || detached}
           newThreadSwitchStateRef={newThreadSwitchStateRef}
         />
         <CancelRegistrar />
@@ -4930,6 +4925,7 @@ export function ChatRuntimeProvider({
         <NewChatNonceContext.Provider value={initialThreadId ? null : newThreadNonce ?? null}>
           {children}
         </NewChatNonceContext.Provider>
+        </DetachedChatContext.Provider>
         </ComparePaneContext.Provider>
       </ToolPaneScopeContext.Provider>
       </ChatProjectScopeContext.Provider>
