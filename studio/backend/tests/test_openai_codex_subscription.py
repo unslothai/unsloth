@@ -2321,6 +2321,40 @@ def test_codex_chat_fits_the_subscription_window(codex_chat, monkeypatch, tools,
         assert "42" in result["content"]
 
 
+def test_codex_manual_checkpoint_survives_tool_result(
+    codex_chat, monkeypatch, rag_home, rag_conn, stub_embeddings
+):
+    from core.inference import studio_tool_loop
+    from .test_external_conversation_archive import _persist
+
+    thread = "codex-manual-checkpoint"
+    messages = [
+        {"role": "user", "content": "Which category is next?"},
+        {"role": "assistant", "content": "Jazz is next."},
+        {"role": "user", "content": "Calculate 6 times 7 using Python."},
+    ]
+    _persist(thread, messages)
+    monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *args, **kwargs: "42")
+    first, followup = asyncio.run(
+        codex_chat(
+            messages = messages,
+            thread_id = thread,
+            compact_context = True,
+            context_overflow = "truncate_oldest",
+            compaction_mode = "checkpoint",
+            context_window = 128000,
+            expected_window = 128000,
+            enable_tools = True,
+            enabled_tools = ["python"],
+            permission_mode = "off",
+        )
+    )
+    assert messages[1] not in first["messages"]
+    assert messages[1] not in followup["messages"]
+    assert followup["messages"][:-2] == first["messages"]
+    assert followup["messages"][-1]["content"] == "42"
+
+
 def test_codex_chat_retries_a_refused_prompt_once(codex_chat):
     messages = [
         {"role": "user", "content": "Check the jazz category."},
