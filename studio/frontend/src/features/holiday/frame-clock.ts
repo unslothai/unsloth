@@ -81,6 +81,25 @@ const subscribers = new Set<Frame>();
 let raf = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let last = 0;
+// When the wake-up timer last fired. A rAF stamped before it was not held for a vsync: the frame started at once,
+// stamped with the last vsync (headless and software-composited Chromium). There the stamp always reads early, so
+// every draw cost a second, empty frame; on such a clock (`stale`) the draw follows the timer itself, with no lead.
+let timerAt = Number.NEGATIVE_INFINITY;
+let stale = false;
+// Set when the timer already stepped the CSS animations for the coming draw. A time set on an animation inside a
+// rAF callback makes Blink run one more main frame after it (a commit for nothing); set in the timer's task, it
+// lands in the draw's own frame. Only on a stale clock, where that frame is sure to draw.
+let stepped = false;
+
+function stepSafely(now: number): void {
+  try {
+    stepLocked(now);
+  } catch (err) {
+    setTimeout(() => {
+      throw err;
+    });
+  }
+}
 
 function schedule(now: number): void {
   const frameMs = holidayFrameMs();
@@ -95,22 +114,33 @@ function schedule(now: number): void {
   timer = setTimeout(() => {
     timer = undefined;
     if (subscribers.size > 0 && !raf) {
+      timerAt = performance.now();
+      if (stale) {
+        stepSafely(timerAt);
+        stepped = true;
+      }
       raf = requestAnimationFrame(tick);
     }
   }, wait);
 }
 
-function tick(now: number): void {
+function tick(stamp: number): void {
   const frameMs = holidayFrameMs();
   raf = 0;
+  if (!stale && stamp < timerAt) {
+    stale = true;
+    early = 0;
+  }
+  const now = stale ? Math.max(stamp, performance.now()) : stamp;
   const vsync = now - prevTick;
   const chained = wokeEarly;
   prevTick = now;
   wokeEarly = now - last < frameMs - 1;
   if (!wokeEarly) {
-    if (chained && vsync < MAX_VSYNC_MS) {
+    // On a stale clock there is no vsync to wake ahead of: the lead stays 0.
+    if (!stale && chained && vsync < MAX_VSYNC_MS) {
       early = Math.max(0, frameMs - 1 - (now - last) + vsync / 2);
-    } else if (now - last >= frameMs * 1.5 - 1) {
+    } else if (!stale && now - last >= frameMs * 1.5 - 1) {
       early = START_EARLY_MS;
     }
     last = now;
@@ -125,14 +155,11 @@ function tick(now: number): void {
       }
     }
   }
-  if (!wokeEarly && subscribers.size > 0) {
-    try {
-      stepLocked(now);
-    } catch (err) {
-      setTimeout(() => {
-        throw err;
-      });
+  if (!wokeEarly) {
+    if (!stepped && subscribers.size > 0) {
+      stepSafely(now);
     }
+    stepped = false;
   }
   // From the clock, not the vsync: the draws and the dispatch delay come off the sleep.
   schedule(performance.now());
@@ -150,6 +177,9 @@ export function onHolidayFrame(frame: Frame): () => void {
       raf = 0;
       clearTimeout(timer);
       timer = undefined;
+      timerAt = Number.NEGATIVE_INFINITY;
+      stale = false;
+      stepped = false;
       releaseLocked();
     }
   };

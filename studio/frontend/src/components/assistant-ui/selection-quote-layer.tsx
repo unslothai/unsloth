@@ -49,12 +49,6 @@ const PAD = 5;
 
 type Picked = { text: string; range: Range };
 
-function elementOf(node: Node): Element | null {
-  return node.nodeType === Node.ELEMENT_NODE
-    ? (node as Element)
-    : node.parentElement;
-}
-
 export function pickReplySelection(
   viewport: Element,
   selection: Selection | null,
@@ -63,29 +57,40 @@ export function pickReplySelection(
     return null;
   }
   const selected = selection.getRangeAt(0);
-  const range = selected.cloneRange();
-  const start = elementOf(range.startContainer);
-  const reply = start?.closest(REPLY_SELECTOR);
-  if (!start || !reply || !viewport.contains(reply)) {
+  // A whole-paragraph selection ends inside the next block, often a tool row's button.
+  const texts = selectedTextNodes(selected).filter(
+    (text) => !text.parentElement?.closest(EDITABLE_SELECTOR),
+  );
+  const first = texts[0];
+  const last = texts.at(-1);
+  const reply = first?.parentElement?.closest(REPLY_SELECTOR);
+  if (
+    !first ||
+    !last ||
+    !reply ||
+    !viewport.contains(reply) ||
+    !reply.contains(last)
+  ) {
     return null;
   }
-  const end = elementOf(range.endContainer);
-  if (!end || !reply.contains(end)) {
-    // A triple click ends at offset 0 of the next block, which may be the next row.
-    if (range.endOffset !== 0) {
-      return null;
-    }
-    range.setEnd(reply, reply.childNodes.length);
-    // Only the boundary itself may lie past the reply, not later messages.
-    if (range.toString().trim() !== selected.toString().trim()) {
-      return null;
-    }
-  }
-  if (start.closest(EDITABLE_SELECTOR) || end?.closest(EDITABLE_SELECTOR)) {
-    return null;
+  const range = document.createRange();
+  range.setStart(
+    first,
+    first === selected.startContainer ? selected.startOffset : 0,
+  );
+  range.setEnd(
+    last,
+    last === selected.endContainer ? selected.endOffset : last.length,
+  );
+  if (
+    range.compareBoundaryPoints(Range.START_TO_START, selected) !== 0 ||
+    range.compareBoundaryPoints(Range.END_TO_END, selected) !== 0
+  ) {
+    selection.removeAllRanges();
+    selection.addRange(range);
   }
   const text = normalizeQuoteText(selection.toString());
-  return text ? { text, range } : null;
+  return text ? { text, range: range.cloneRange() } : null;
 }
 
 function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
@@ -96,20 +101,31 @@ function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
   );
 }
 
-// Not range.getClientRects(): a triple-click range also reports the next block's element box.
-function textRects(range: Range): DOMRect[] {
+function selectedTextNodes(range: Range): Text[] {
   const common = range.commonAncestorContainer;
-  const root = common.nodeType === Node.TEXT_NODE ? common.parentNode : common;
-  if (!root) {
-    return [];
+  if (common.nodeType === Node.TEXT_NODE) {
+    return (common as Text).data.trim() ? [common as Text] : [];
   }
-  const rects: DOMRect[] = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  const walker = document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text;
-    if (!(range.intersectsNode(text) && text.data.trim())) {
-      continue;
+    if (
+      range.intersectsNode(text) &&
+      text.data.trim() &&
+      !(text === range.endContainer && range.endOffset === 0) &&
+      !(text === range.startContainer && range.startOffset >= text.length)
+    ) {
+      texts.push(text);
     }
+  }
+  return texts;
+}
+
+// Not range.getClientRects(): a triple-click range also reports the next block's element box.
+function textRects(range: Range): DOMRect[] {
+  const rects: DOMRect[] = [];
+  for (const text of selectedTextNodes(range)) {
     const piece = document.createRange();
     piece.selectNodeContents(text);
     if (text === range.startContainer) {
@@ -143,12 +159,7 @@ function markBox(range: Range, viewport: HTMLElement): Box | null {
   };
 }
 
-function place(
-  el: HTMLElement,
-  anchor: DOMRect,
-  bounds: DOMRect,
-  x: number,
-): void {
+function place(el: HTMLElement, anchor: DOMRect, bounds: DOMRect): void {
   const width = el.offsetWidth;
   const height = el.offsetHeight;
   let top = anchor.top - height - GAP;
@@ -156,7 +167,7 @@ function place(
     top = anchor.bottom + GAP;
   }
   const left = Math.min(
-    Math.max(x - width / 2, GAP),
+    Math.max(anchor.left, GAP),
     window.innerWidth - width - GAP,
   );
   el.style.left = `${Math.round(left)}px`;
@@ -170,7 +181,6 @@ export const SelectionQuoteLayer: FC<{
   const t = useT();
   const [picked, setPicked] = useState<Picked | null>(null);
   const [, setFrame] = useState(0);
-  const releaseXRef = useRef<number | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const quotes = useSelectionQuotes(
@@ -209,6 +219,19 @@ export const SelectionQuoteLayer: FC<{
     }
   }, [editingId]);
 
+  const threadKeyRef = useRef(threadKey);
+  threadKeyRef.current = threadKey;
+  // An editor left open by a thread switch or a page change would reopen, focused, on return.
+  useEffect(
+    () => () => {
+      const store = useSelectionQuotes.getState();
+      if (store.editing?.threadKey === threadKey) {
+        store.openEditor(null);
+      }
+    },
+    [threadKey],
+  );
+
   const closeEditor = useCallback(() => {
     const store = useSelectionQuotes.getState();
     const open = store.editing;
@@ -242,17 +265,18 @@ export const SelectionQuoteLayer: FC<{
         return;
       }
       saveRef.current();
-      pointerActive = true;
-      releaseXRef.current = null;
+      // Only a press in this thread can make a selection here; a click in Settings or another pane
+      // must not re-offer an older selection left in the chat behind it.
+      pointerActive =
+        target instanceof Node &&
+        Boolean(viewportRef.current?.contains(target));
       setPicked(null);
     };
-    const onPointerUp = (event: PointerEvent) => {
+    const onPointerUp = () => {
       if (!pointerActive) {
         return;
       }
       pointerActive = false;
-      releaseXRef.current =
-        event.pointerType === "mouse" ? event.clientX : null;
       // After the browser settles a double or triple click's selection.
       window.clearTimeout(timer);
       timer = window.setTimeout(evaluate, 0);
@@ -277,7 +301,11 @@ export const SelectionQuoteLayer: FC<{
         return;
       }
       setPicked(null);
-      if (useSelectionQuotes.getState().editing) {
+      // Only this thread's open editor owns Escape; other dialogs and panes keep theirs.
+      if (
+        useSelectionQuotes.getState().editing?.threadKey ===
+        threadKeyRef.current
+      ) {
         event.stopPropagation();
         closeRef.current();
       }
@@ -354,17 +382,18 @@ export const SelectionQuoteLayer: FC<{
     if (!el || !range || !bounds) {
       return;
     }
-    const rects = range.getClientRects();
-    const first = rects[0] ?? range.getBoundingClientRect();
-    const visible = isVisibleIn(range.getBoundingClientRect(), bounds);
+    const first = textRects(range)[0] ?? range.getBoundingClientRect();
+    // Hidden while something covers the passage (Settings, a dialog, another pane).
+    const hit = document.elementFromPoint(
+      first.left + 1,
+      first.top + first.height / 2,
+    );
+    const visible =
+      isVisibleIn(range.getBoundingClientRect(), bounds) &&
+      Boolean(hit && viewportRef.current?.contains(hit));
     el.style.visibility = visible ? "visible" : "hidden";
     if (visible) {
-      place(
-        el,
-        first,
-        bounds,
-        releaseXRef.current ?? first.left + first.width / 2,
-      );
+      place(el, first, bounds);
     }
   });
 
@@ -477,7 +506,7 @@ export const SelectionQuoteLayer: FC<{
               role="toolbar"
               aria-label={t("chatComposer.quotes.toolbar")}
               className={cn(
-                "unsloth-selection-toolbar fixed z-50 flex h-11 items-center rounded-full px-1 text-ui-15",
+                "unsloth-selection-toolbar fixed z-50 flex h-10 items-center rounded-full px-1 text-sm",
                 SURFACE,
               )}
               style={{ left: 0, top: 0, visibility: "hidden" }}
@@ -487,7 +516,7 @@ export const SelectionQuoteLayer: FC<{
             >
               <button
                 type="button"
-                className="flex h-9 cursor-pointer items-center whitespace-nowrap rounded-full px-3 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
+                className="flex h-8 cursor-pointer items-center whitespace-nowrap rounded-full px-2.5 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
                 onClick={addToChat}
               >
                 {t("chatComposer.quotes.addToChat")}
@@ -496,12 +525,12 @@ export const SelectionQuoteLayer: FC<{
                 <>
                   <span
                     aria-hidden={true}
-                    className="mx-0.5 h-5 w-px bg-border dark:bg-neutral-600"
+                    className="mx-0.5 h-4 w-px bg-border dark:bg-neutral-600"
                   />
                   <button
                     type="button"
                     data-ask-in-side-chat=""
-                    className="flex h-9 cursor-pointer items-center whitespace-nowrap rounded-full px-3 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
+                    className="flex h-8 cursor-pointer items-center whitespace-nowrap rounded-full px-2.5 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
                     onClick={askInSideChat}
                   >
                     {t("chatComposer.quotes.askInSideChat")}
@@ -512,13 +541,13 @@ export const SelectionQuoteLayer: FC<{
                 <>
                   <span
                     aria-hidden={true}
-                    className="mx-0.5 h-5 w-px bg-border dark:bg-neutral-600"
+                    className="mx-0.5 h-4 w-px bg-border dark:bg-neutral-600"
                   />
                   <button
                     type="button"
                     aria-label={t("messageActions.readAloud")}
                     title={t("messageActions.readAloud")}
-                    className="flex size-9 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
+                    className="flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
                     onClick={readAloud}
                   >
                     <HugeiconsIcon

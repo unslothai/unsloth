@@ -347,6 +347,9 @@
       "_SPEC_KIND_CAPABILITY": {
         "kind": "assign"
       },
+      "_STREAM_JSON_DATA": {
+        "kind": "assign"
+      },
       "_SWA_CACHE": {
         "kind": "assign"
       },
@@ -355,6 +358,9 @@
       },
       "_SWA_PATTERN_SOURCE_RE": {
         "kind": "assign"
+      },
+      "_StreamingJsonData": {
+        "kind": "class"
       },
       "_TARGET_KV_EXCLUDES_NEXTN_ARCHS": {
         "kind": "assign"

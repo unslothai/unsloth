@@ -25,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { CustomIconPicker } from "@/components/custom-icon-picker";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Label } from "@/components/ui/label";
@@ -58,6 +59,12 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import {
+  type ProviderIconShape,
+  useProviderIcon,
+  useProviderIconShape,
+  useProviderIconsStore,
+} from "./stores/provider-icons-store";
 import { useIsAccountOwner, useLoginMode } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -695,6 +702,13 @@ export function ChatProvidersSettings({
     () => [...providers, ...disabledProviders],
     [providers, disabledProviders],
   );
+  const storedIcon = useProviderIcon(editingProviderId);
+  // undefined = unchanged, null = default; written on save.
+  const [iconDraft, setIconDraft] = useState<string | null | undefined>(undefined);
+  const shownIcon = iconDraft === undefined ? (storedIcon ?? null) : iconDraft;
+  const storedShape = useProviderIconShape(editingProviderId);
+  const [shapeDraft, setShapeDraft] = useState<ProviderIconShape | undefined>(undefined);
+  const shownShape = shapeDraft ?? storedShape;
   const editingProvider = editingProviderId
     ? allProviders.find((provider) => provider.id === editingProviderId)
     : undefined;
@@ -980,6 +994,8 @@ export function ChatProvidersSettings({
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
     setEditingProviderId(null);
+    setIconDraft(undefined);
+    setShapeDraft(undefined);
     setApiKey("");
 
     setClearApiKeyRequested(false);
@@ -1615,6 +1631,8 @@ export function ChatProvidersSettings({
         provider,
       ]);
       void refreshProviderModelCatalogs([provider]);
+      if (iconDraft) useProviderIconsStore.getState().setIcon(created.id, iconDraft);
+      if (shapeDraft) useProviderIconsStore.getState().setShape(created.id, shapeDraft);
       resetForm();
         setPage("list");
       toast.success(
@@ -1848,6 +1866,10 @@ export function ChatProvidersSettings({
       void refreshProviderModelCatalogs([editedProvider]);
       // The key or endpoint may have changed, so the old answer no longer stands.
       useConnectionChecksStore.getState().clearCheck(editingProviderId);
+      if (iconDraft !== undefined) {
+        useProviderIconsStore.getState().setIcon(editingProviderId, iconDraft);
+      }
+      if (shapeDraft) useProviderIconsStore.getState().setShape(editingProviderId, shapeDraft);
       toast.success("Connection updated.");
       resetForm();
         setPage("list");
@@ -1954,6 +1976,8 @@ export function ChatProvidersSettings({
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
     setEditingProviderId(provider.id);
+    setIconDraft(undefined);
+    setShapeDraft(undefined);
     setPage("form");
     setProviderType(provider.providerType);
     setCustomProviderName(
@@ -2141,6 +2165,7 @@ export function ChatProvidersSettings({
     try {
       await deleteProviderConfig(providerId);
       removeExternalProviderApiKey(providerId);
+      useProviderIconsStore.getState().forget(providerId);
       useConnectionChecksStore.getState().clearCheck(providerId);
       const store = useExternalProvidersStore.getState();
       if (store.disabledProviders.some((provider) => provider.id === providerId)) {
@@ -2661,7 +2686,25 @@ export function ChatProvidersSettings({
         <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-3">
           <section>
             <div>
-              <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-center gap-4 pt-3 pb-4 @max-[520px]:grid-cols-1">
+                <div className="flex min-w-0 items-center gap-4">
+                  {providerType ? (
+                    <CustomIconPicker
+                      src={shownIcon}
+                      shape={shownShape}
+                      onSrc={setIconDraft}
+                      onShape={setShapeDraft}
+                      label="Change connection icon"
+                      fallback={
+                        <ApiProviderLogo
+                          providerType={providerType}
+                          name={customProviderName || editingProvider?.name || selectedProviderLabel || undefined}
+                          customSrc={null}
+                          className="size-10"
+                        />
+                      }
+                    />
+                  ) : null}
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <Label
                     htmlFor="provider-preset"
@@ -2673,13 +2716,14 @@ export function ChatProvidersSettings({
                     A provider or your own server.
                   </p>
                 </div>
+                </div>
                 <Select
                   value={connectionPickerValue(providerType)}
                   onValueChange={chooseProviderType}
                 >
                   <SelectTrigger
                     id="provider-preset"
-                    className="mt-[var(--ui-title-cap-inset)] h-9 w-full text-sm @max-[520px]:mt-0"
+                    className="h-9 w-full text-sm"
                     disabled={editingProviderId != null}
                   >
                     <SelectValue placeholder="Choose a connection" />

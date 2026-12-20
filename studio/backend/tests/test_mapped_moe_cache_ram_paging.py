@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mapped --moe-cache-mib auto must price all routed experts in host RAM to avoid disk paging; a host that
-cannot hold them gets a fixed 2048 MiB cache where RAM holds the plain mapped load. The fixed cache is opt-in
-(UNSLOTH_MOE_CACHE_LOWRAM_FIXED=1); unset keeps auto, which won on cards with spare VRAM."""
+"""Mapped --moe-cache-mib auto vs a fixed size on hosts whose RAM cannot hold every routed expert."""
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -289,16 +288,11 @@ def test_low_ram_host_gets_a_fixed_moe_cache_instead_of_auto(
     assert cmd.count("--moe-cache-mib") == 1, cmd
 
 
-@pytest.mark.parametrize("switch", [None, "0"])
 @pytest.mark.parametrize("avail_gib, total_gib, rocm", [(13, 15, True), (16, 20, False)])
 def test_lowram_fixed_switch_off_restores_moe_cache_auto(
-    tmp_path, _moe_cache_host, monkeypatch, avail_gib, total_gib, rocm, switch
+    tmp_path, _moe_cache_host, monkeypatch, avail_gib, total_gib, rocm
 ):
-    # Unset is the default: auto, as before #23584.
-    if switch is None:
-        monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
-    else:
-        monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, switch)
+    monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "0")
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -338,3 +332,284 @@ def test_lowram_fixed_switch_off_restores_the_plain_shortfall_warning(tmp_path, 
     backend.probe_server_capabilities = lambda _binary = None: {}
     cmd = ["llama-server", "-m", str(tmp_path / "model.gguf"), "--moe-cache-mib", "auto"]
     assert backend._launch_host_shortfall_message(cmd, [(0, 15_800)], avail_mib = 13 * 1024) is None
+
+
+def _default_cache(tmp_path, monkeypatch, avail_gib, total_gib, rocm):
+    monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
+    _backend, cmd = _low_ram_spilled_moe(
+        tmp_path,
+        monkeypatch,
+        avail_mib = avail_gib * 1024,
+        total_mib = total_gib * 1024,
+        rocm = rocm,
+        **_QWEN4_IQ3,
+    )
+    assert cmd.count("--moe-cache-mib") <= 1, cmd
+    return _flag(cmd, "--moe-cache-mib"), cmd
+
+
+def test_default_rocm_keeps_2048_where_ram_leaves_no_room_for_more(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    value, cmd = _default_cache(tmp_path, monkeypatch, 13, 15, True)
+    assert value == "2048", cmd
+
+
+def test_default_rocm_sizes_the_fixed_cache_to_the_ram_left(tmp_path, _moe_cache_host, monkeypatch):
+    sizes = []
+    for avail_gib, total_gib in ((13, 15), (15, 18), (16, 20)):
+        value, cmd = _default_cache(tmp_path, monkeypatch, avail_gib, total_gib, True)
+        assert value is not None and value != "auto", cmd
+        assert int(value) % lc._MOE_CACHE_LOWRAM_STEP_MIB == 0, cmd
+        sizes.append(int(value))
+    assert sizes[0] == 2048 and sizes[0] < sizes[1] < sizes[2], sizes
+    assert sizes[2] < int(13.5 * 1024), sizes
+    value, cmd = _default_cache(tmp_path, monkeypatch, 17, 20, True)
+    assert value == "auto", cmd
+
+
+def test_default_cuda_sizes_to_the_experts_ram_holds(tmp_path, _moe_cache_host, monkeypatch):
+    plans = []
+    for avail_gib, total_gib in ((12, 15), (13, 15), (14, 17), (15, 18), (16, 20), (17, 20)):
+        value, cmd = _default_cache(tmp_path, monkeypatch, avail_gib, total_gib, False)
+        assert value is not None, cmd
+        rocm = _default_cache(tmp_path, monkeypatch, avail_gib, total_gib, True)[0]
+        plans.append((avail_gib, value, rocm))
+    sizes = [int(v) for _a, v, _r in plans if v != "auto"]
+    assert sizes and sizes[0] >= 2048 and sizes == sorted(sizes), plans
+    assert all(int(v) % lc._MOE_CACHE_LOWRAM_STEP_MIB == 0 for v in map(str, sizes)), plans
+    assert all(int(v) >= int(r) for _a, v, r in plans if v != "auto" and r != "auto"), plans
+    first_auto = next(i for i, (_a, v, _r) in enumerate(plans) if v == "auto")
+    assert all(v == "auto" for _a, v, _r in plans[first_auto:]), plans
+    assert any(v == "auto" and r != "auto" for _a, v, r in plans), plans
+
+
+def test_cuda_keeps_auto_only_within_the_short_share(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.setattr(lc, "_MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC", 0.0)
+    value, cmd = _default_cache(tmp_path, monkeypatch, 13, 15, False)
+    assert value not in (None, "auto"), cmd
+    monkeypatch.setattr(lc, "_MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC", 0.10)
+    value, cmd = _default_cache(tmp_path, monkeypatch, 13, 15, False)
+    assert value == "auto", cmd
+    monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "1")
+    _backend, cmd = _low_ram_spilled_moe(
+        tmp_path, monkeypatch, avail_mib = 13 * 1024, total_mib = 15 * 1024, rocm = False, **_QWEN4_IQ3
+    )
+    assert _flag(cmd, "--moe-cache-mib") == "2048", cmd
+    assert _default_cache(tmp_path, monkeypatch, 13, 15, True)[0] not in (None, "auto"), cmd
+
+
+def test_sized_cache_is_the_launch_owned_flag_a_retry_drops(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
+    backend, cmd = _low_ram_spilled_moe(
+        tmp_path,
+        monkeypatch,
+        avail_mib = 16 * 1024,
+        total_mib = 20 * 1024,
+        rocm = True,
+        **_QWEN4_IQ3,
+    )
+    size = _flag(cmd, "--moe-cache-mib")
+    assert size not in (None, "auto", "2048"), cmd
+    assert backend._moe_cache_flags[:2] == ["--moe-cache-mib", size]
+    assert _flag(backend._drop_moe_cache(cmd), "--moe-cache-mib") is None
+
+
+def test_default_does_not_price_every_expert_in_the_shortfall_warning(tmp_path, monkeypatch):
+    monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
+    backend = object.__new__(LlamaCppBackend)
+    backend._get_gguf_size_bytes = lambda _path: int(18.0 * GIB)
+    backend._gguf_tensor_scan = lambda _path: ("gemma4", {}, int(13.75 * GIB))
+    backend.probe_server_capabilities = lambda _binary = None: {}
+    cmd = ["llama-server", "-m", str(tmp_path / "model.gguf"), "--moe-cache-mib", "auto"]
+    assert backend._launch_host_shortfall_message(cmd, [(0, 15_800)], avail_mib = 13 * 1024) is None
+
+
+def _fits_below(limit_bytes):
+    return lambda host_bytes: host_bytes <= limit_bytes
+
+
+@pytest.mark.parametrize(
+    "short_gib, ram_gib, expected",
+    [
+        (None, 100, 2048),
+        (8, 8, 2048),
+        (8, 10.2, 2048),
+        (8, 12.5, 4608),
+        (8, 12.6, 4608),
+        # Capped at the experts the fit keeps on the card (20 - 8 = 12 GiB).
+        (8, 40, 12288),
+        # Under 2 GiB of experts left on the card: the floor.
+        (18.5, 40, 2048),
+    ],
+)
+def test_lowram_fixed_mib_takes_the_largest_cache_ram_holds(short_gib, ram_gib, expected):
+    short = None if short_gib is None else short_gib * GIB
+    got = lc._moe_cache_lowram_fixed_mib(int(20 * GIB), short, _fits_below(int(ram_gib * GIB)))
+    assert got == expected
+
+
+def test_lowram_fixed_mib_without_experts_is_the_floor():
+    assert lc._moe_cache_lowram_fixed_mib(0, 1.0, lambda _b: True) == 2048
+
+
+_QWEN4_Q4 = dict(_QWEN4_IQ3, size_gib = 34, expert_gib = 20.4)
+_GEMMA4 = dict(
+    arch = "gemma4", model_identifier = "unsloth/gemma-4-26B-A4B-it-GGUF", size_gib = 18, expert_gib = 13.75
+)
+_CARDS = {12: (11_800, 12_288), 16: (15_800, 16_304), 24: (23_800, 24_564)}
+_SHORT_RE = re.compile(r"(-?\d+\.\d)% short")
+
+
+def _sweep_launch(
+    tmp_path,
+    monkeypatch,
+    model,
+    card_gb,
+    avail_gib,
+    rocm,
+    total_gib = None,
+    extra_args = None,
+):
+    monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
+    calls = []
+    real = getattr(lc._moe_cache_lowram_fixed_mib, "__wrapped__", lc._moe_cache_lowram_fixed_mib)
+
+    def spy(expert_bytes, short, holds, **kw):
+        got = real(expert_bytes, short, holds, **kw)
+        calls.append((expert_bytes, short, holds, got))
+        return got
+
+    spy.__wrapped__ = real
+    monkeypatch.setattr(lc, "_moe_cache_lowram_fixed_mib", spy)
+    vram_mib, vram_total_mib = _CARDS[card_gb]
+    lines = []
+    real_logger = lc.logger
+
+    class _Recorder:
+        def __getattr__(self, attr):
+            return getattr(real_logger, attr)
+
+        def info(self, msg, *args, **kw):
+            lines.append(str(msg) % args if args else str(msg))
+            return real_logger.info(msg, *args, **kw)
+
+    monkeypatch.setattr(lc, "logger", _Recorder())
+    try:
+        _backend, cmd = _low_ram_spilled_moe(
+            tmp_path,
+            monkeypatch,
+            avail_mib = int(avail_gib * 1024),
+            total_mib = int((avail_gib + 5 if total_gib is None else total_gib) * 1024),
+            vram_mib = vram_mib,
+            vram_total_mib = vram_total_mib,
+            rocm = rocm,
+            extra_args = extra_args,
+            **model,
+        )
+    finally:
+        monkeypatch.setattr(lc, "logger", real_logger)
+    assert cmd.count("--moe-cache-mib") <= 1, cmd
+    m = next(filter(None, (_SHORT_RE.search(line) for line in lines if "MoE cache" in line)), None)
+    return _flag(cmd, "--moe-cache-mib"), (float(m.group(1)) if m else None), calls
+
+
+_SWEEP = [
+    (name, model, card, rocm)
+    for name, model in (("q4kxl", _QWEN4_Q4), ("iq3xxs", _QWEN4_IQ3), ("gemma4", _GEMMA4))
+    for card in (12, 16, 24)
+    for rocm in (False, True)
+]
+
+
+@pytest.mark.parametrize(
+    "name, model, card, rocm",
+    _SWEEP,
+    ids = [f"{n}-v{c}-{'rocm' if r else 'cuda'}" for n, _m, c, r in _SWEEP],
+)
+def test_lowram_sweep_never_returns_the_flat_2048_problem(
+    tmp_path, _moe_cache_host, monkeypatch, name, model, card, rocm
+):
+    floor, step = lc._MOE_CACHE_LOWRAM_FIXED_MIB, lc._MOE_CACHE_LOWRAM_STEP_MIB
+    band = 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
+    seen = []
+    for avail_gib in range(13, 31):
+        value, short, calls = _sweep_launch(tmp_path, monkeypatch, model, card, avail_gib, rocm)
+        seen.append((avail_gib, value, short))
+        if short is not None and short <= band and not rocm:
+            assert value == "auto", seen
+        if value in (None, "auto"):
+            continue
+        assert int(value) >= floor and int(value) % step == 0, seen
+        if not rocm:
+            assert short is not None and short > band, seen
+        for expert_bytes, host_short, holds, got in calls:
+            if host_short is None:
+                continue
+            host0 = int(min(expert_bytes, max(0.0, float(host_short))))
+            ceiling = (expert_bytes - host0) // MIB // step * step
+            if got < ceiling:
+                assert not holds(min(expert_bytes, host0 + (got + step) * MIB)), (
+                    avail_gib,
+                    got,
+                    seen,
+                )
+        if int(value) == floor:
+            assert calls, seen
+            for expert_bytes, host_short, holds, _got in calls:
+                if host_short is None:
+                    continue
+                host0 = int(min(expert_bytes, max(0.0, float(host_short))))
+                assert not holds(min(expert_bytes, host0 + (floor + step) * MIB)), (avail_gib, seen)
+
+
+def test_23584_collapse_host_is_short_and_keeps_its_fixed_cache(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    # #23584 host: 3.7% short by the CUDA measure, yet auto paged there, so ROCm takes no auto band.
+    value, short, _calls = _sweep_launch(
+        tmp_path, monkeypatch, _QWEN4_IQ3, 16, 13, True, total_gib = 15
+    )
+    assert short is not None and 0 < short <= 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC, short
+    assert value == "2048", value
+
+
+def test_cuda_sized_cache_leaves_room_for_a_named_prompt_cache(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    plain = _sweep_launch(tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False)[0]
+    named = _sweep_launch(
+        tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False, extra_args = ["--cache-ram", "1024"]
+    )[0]
+    assert plain not in (None, "auto") and named not in (None, "auto"), (plain, named)
+    assert int(named) <= int(plain) - 1024, (plain, named)
+
+
+def test_cuda_auto_band_counts_a_named_prompt_cache(tmp_path, _moe_cache_host, monkeypatch):
+    plain, plain_short, _calls = _sweep_launch(
+        tmp_path, monkeypatch, _QWEN4_IQ3, 16, 13, False, total_gib = 15
+    )
+    named, named_short, _calls = _sweep_launch(
+        tmp_path,
+        monkeypatch,
+        _QWEN4_IQ3,
+        16,
+        13,
+        False,
+        total_gib = 15,
+        extra_args = ["--cache-ram", "1024"],
+    )
+    band = 100 * lc._MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC
+    assert plain == "auto" and plain_short is not None and plain_short <= band, (plain, plain_short)
+    assert named not in (None, "auto") and named_short > band, (named, named_short)
+
+
+def test_cuda_sized_cache_leaves_room_for_host_kv(tmp_path, _moe_cache_host, monkeypatch):
+    # --no-kv-offload puts the whole KV cache in host RAM: the fit keeps that much more of the experts
+    # on the card, so the RAM left for the expert cache does not grow.
+    plain = _sweep_launch(tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False)[0]
+    host_kv = _sweep_launch(
+        tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False, extra_args = ["--no-kv-offload"]
+    )[0]
+    assert plain not in (None, "auto") and host_kv not in (None, "auto"), (plain, host_kv)
+    assert int(host_kv) <= int(plain), (plain, host_kv)

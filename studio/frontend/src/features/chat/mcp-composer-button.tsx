@@ -804,6 +804,7 @@ export function useMcpMenu({
           <ConnectorLogo
             connectorId={entry?.id}
             name={server.display_name}
+            serverId={server.id}
             className="size-[calc(16px*var(--ui-space-scale,1))]"
           />
         ),
