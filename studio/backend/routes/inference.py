@@ -7496,6 +7496,7 @@ from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SR
 # the old literal search. Kept out of the helper source the XML strip tests extract.
 from core.inference.tool_call_parser import _STREAM_SCAN_FAST
 from core.inference.tool_call_parser import _STREAM_TAG_MENTIONS, _StreamTagMentions
+from core.inference import stream_call_filter as _stream_call_filter
 from core.inference.tool_call_parser import (
     _DEEPSEEK_TOOL_PREFIX,
     _STREAM_NAMED_CALL,
@@ -7921,6 +7922,8 @@ class _StreamingDisplayStrip:
         self._gemma_from = 0
         self._marked = False
         self._mentions = _StreamTagMentions() if _STREAM_TAG_MENTIONS else None
+        if self._mentions is not None:
+            self._mentions.names = self._names
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
         self._param_skips = None
         self._fast_logged = False
@@ -7977,14 +7980,25 @@ class _StreamingDisplayStrip:
                 return True
         if self._param_skips is None and text.find("</param", start) >= 0:
             self._param_skips = 0
-        pending = _DISPLAY_GEMMA_STREAM_RE.search(text, gemma_from)
-        if pending is not None:
-            if pending.end() < len(text):
+        # The name gate reads the named expression; UNSLOTH_STUDIO_STREAM_NAMED_CALL=0 keeps the legacy one.
+        if (
+            _stream_call_filter.STREAM_CALL_NAME
+            and _DISPLAY_GEMMA_STREAM_RE is _DISPLAY_GEMMA_NAMED_RE
+        ):
+            hit, self._gemma_from = _stream_call_filter.display_gemma_call_hit(
+                text, gemma_from, self._names
+            )
+            if hit:
                 return True
-            self._gemma_from = pending.start()
         else:
-            tail = _DISPLAY_GEMMA_TAIL_RE.search(text, max(gemma_from, len(text.rstrip()) - 4))
-            self._gemma_from = tail.start() if tail is not None else len(text)
+            pending = _DISPLAY_GEMMA_STREAM_RE.search(text, gemma_from)
+            if pending is not None:
+                if pending.end() < len(text):
+                    return True
+                self._gemma_from = pending.start()
+            else:
+                tail = _DISPLAY_GEMMA_TAIL_RE.search(text, max(gemma_from, len(text.rstrip()) - 4))
+                self._gemma_from = tail.start() if tail is not None else len(text)
         if not self._fast_logged and (
             self._param_skips is not None
             or text.find("<function", start) >= 0

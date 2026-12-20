@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 # Qwen/Hermes, Qwen3.5 XML and Gemma 4 live in core.tool_healing; this module adds the rest
 from core import tool_healing as _tool_healing
+from core.inference import stream_call_filter as _stream_call_filter
 from core.inference.relaxed_json import relaxed_allowed_at, relaxed_json_object, relaxed_object_end
 
 # Shared with tool_healing so every markerless parse path applies the same guard; wrapped and marker forms are unaffected.
@@ -1709,13 +1710,31 @@ _MENTION_CALL = re.compile(r"call(?<!\wcall)\s*(?=:|\Z)")
 class _StreamTagMentions:
     """Unchanged only while all triggers sit inside completed mentions; closed spans stay closed."""
 
-    __slots__ = ("seen", "resume", "checks", "misses", "hits")
+    __slots__ = ("seen", "resume", "checks", "misses", "hits", "names")
 
     def __init__(self):
         self.seen = self.checks = self.misses = self.hits = 0
         self.resume = -1
+        self.names = None
 
     def _clean(self, text: str, start: int) -> bool:
+        if _stream_call_filter.STREAM_CALL_NAME:
+            ok, next_resume = _stream_call_filter.mention_clean_fast(
+                text,
+                start,
+                self.names,
+                overlap = _PLAIN_ARGS_OVERLAP,
+                function_pos = _stream_function_pos,
+                args_may_promote = _args_prefix_may_promote,
+            )
+            if not ok:
+                return False
+            self.resume = next_resume
+            self.hits += 1
+            if self.hits == 1:
+                import logging
+                logging.getLogger(__name__).debug("Studio stream tag mentions: incremental hits=1")
+            return True
         if any(text.find(s, start) >= 0 for s in _MENTION_TRIGGERS):
             return False
         # A Gemma colon can follow arbitrarily much whitespace. Keep a pending word in range.
@@ -1918,6 +1937,8 @@ class StreamingMarkupStripper:
         self._open_scanned = 0
         # Length and both end samples of the last buffer, never the buffer itself: see ``_note``
         self._mentions = _StreamTagMentions() if _STREAM_TAG_MENTIONS else None
+        if self._mentions is not None:
+            self._mentions.names = self._enabled_tool_names
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
         self._seen_len = -1
         self._seen_head = ""
