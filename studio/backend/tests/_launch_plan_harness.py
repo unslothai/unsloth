@@ -251,7 +251,13 @@ PROFILES = {
     "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
     "mmfloor_q8": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "q8"}},
     "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
-    "mmfloor_noq8": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",)},
+    # No smaller projector quant in the folder (neither Q8_0 nor Q4_K_M).
+    "mmfloor_noq8": {
+        "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
+    },
+    # UNSLOTH_MMPROJ_SMALL_SIBLING (smaller projector quant before the CPU projector), off-matrix cells.
+    "mmsib_off": {"env": {"UNSLOTH_MMPROJ_SMALL_SIBLING": "0"}},
+    "mmsib_noq4": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",)},
     "mmfloor_user": {"extra_args": ("--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf")},
     "x4_used512_mmoff": {
         "width": 4,

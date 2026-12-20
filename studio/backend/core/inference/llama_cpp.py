@@ -8726,6 +8726,77 @@ def _mmproj_q8_sibling(projector: Optional[str]) -> Optional[str]:
     return None
 
 
+# =0 keeps the stock plan: CPU projector, Q8_0 only for the drafter floor.
+_MMPROJ_SMALL_SIBLING_ENV = "UNSLOTH_MMPROJ_SMALL_SIBLING"
+_MMPROJ_SMALL_SIBLING_TAGS = ("q4_k_m", "q8_0")
+_MMPROJ_SIBLING_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0|q4_k_m)$", re.IGNORECASE)
+
+
+def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_MMPROJ_SMALL_SIBLING_ENV) or "")
+    return raw.strip().lower() not in ("0", "off", "false", "no", "none")
+
+
+def _mmproj_sibling_stem(name: str) -> str:
+    stem = Path(name).name.lower()
+    if stem.endswith(".gguf"):
+        stem = stem[: -len(".gguf")]
+    return _MMPROJ_SIBLING_TAG_RE.sub("", stem)
+
+
+def _pick_mmproj_small_siblings(candidates: Iterable[str], projector: Optional[str]) -> list[str]:
+    """Smaller quants of ``projector`` among ``candidates`` (same name but the precision tag), in
+    ladder order (Q4_K_M, then Q8_0); none at or above the projector's own rung."""
+    if not projector:
+        return []
+    name = Path(projector).name.lower()
+    if "mmproj" not in name:
+        return []
+    own = next(
+        (i for i, t in enumerate(_MMPROJ_SMALL_SIBLING_TAGS) if name.endswith(t + ".gguf")),
+        len(_MMPROJ_SMALL_SIBLING_TAGS),
+    )
+    stem = _mmproj_sibling_stem(name)
+    names = [
+        str(c)
+        for c in candidates
+        if "/" not in str(c).replace("\\", "/")
+        and "mmproj" in Path(c).name.lower()
+        and _mmproj_sibling_stem(c) == stem
+    ]
+    out: list[str] = []
+    for tag in _MMPROJ_SMALL_SIBLING_TAGS[:own]:
+        out += sorted(c for c in names if Path(c).name.lower().endswith(tag + ".gguf"))
+    return out
+
+
+def _mmproj_small_siblings(
+    projector: Optional[str], extra: Iterable[Optional[str]] = ()
+) -> list[str]:
+    """Non-empty smaller projector quants beside ``projector`` (plus ``extra`` fetched paths), in
+    ladder order."""
+    if not projector:
+        return []
+    found: dict[str, str] = {}
+    try:
+        parent = Path(projector).parent
+        for pick in _pick_mmproj_small_siblings((p.name for p in parent.iterdir()), projector):
+            if (parent / pick).is_file() and (parent / pick).stat().st_size > 0:
+                found.setdefault(pick.lower(), str(parent / pick))
+    except OSError:
+        pass
+    for e in extra:
+        if not e:
+            continue
+        try:
+            if Path(e).is_file() and Path(e).stat().st_size > 0:
+                found.setdefault(Path(e).name.lower(), str(e))
+        except OSError:
+            continue
+    order = _pick_mmproj_small_siblings(list(found), projector)
+    return [found[n] for n in order]
+
+
 def _auto_dflash_mode() -> str:
     """``"on"`` (always), ``"off"`` (never) or ``"spill"`` (unset: only a predicted CUDA spill)."""
     raw = str(os.environ.get(_AUTO_DFLASH_ENV) or "").strip().lower()
@@ -19598,6 +19669,57 @@ class LlamaCppBackend:
             return resident
         except Exception as exc:  # noqa: BLE001
             logger.debug("Auto DFlash residency prediction failed: %s", exc)
+            return False
+
+    def _mmproj_vram_tight(
+        self,
+        model_path: Optional[str],
+        *,
+        mmproj_path: Optional[str],
+        draft_paths: Iterable[Optional[str]] = (),
+        binary: Optional[str] = None,
+        gpu_ids: Optional[Iterable[int]] = None,
+        extra_args: Optional[list[str]] = None,
+    ) -> bool:
+        """Whether model + drafters + projector (with its encoder allowance) and a small KV floor
+        come near free GPU VRAM, so a smaller projector quant is worth fetching before the plan."""
+        if not model_path or not mmproj_path:
+            return False
+        try:
+            free = self._get_gpu_free_memory(binary, for_llama_server = True)
+            poll = getattr(getattr(self, "_process", None), "poll", None)
+            if callable(poll) and poll() is None:
+                own = getattr(self, "_planned_vram_mib", None) or {}
+                free = [(i, f + int(own.get(i, 0))) for i, f in free]
+            if gpu_ids is not None:
+                wanted = {int(i) for i in gpu_ids}
+                free = [g for g in free if g[0] in wanted] or free
+            free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
+            if free_bytes <= 0:
+                return False
+            size = self._get_gguf_size_bytes(model_path)
+            host = _host_pinned_input_bytes(
+                self._gguf_tensor_scan(model_path),
+                extra_args,
+                os.environ,
+                lazy_mode = "off",
+                host_forced = self._host_forced_table_archs(binary),
+            )
+            proj = Path(mmproj_path).stat().st_size if Path(mmproj_path).is_file() else 0
+            if proj <= 0:
+                return False
+            device = (
+                max(0, size - max(0, int(host or 0)))
+                + int(proj * self._MMPROJ_VRAM_SAFETY)
+                + _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
+                + self._CUDA_CONTEXT_RESERVE_BYTES
+            )
+            for d in draft_paths:
+                if d and Path(d).is_file():
+                    device += Path(d).stat().st_size
+            return device * _AUTO_DFLASH_SPILL_MARGIN > free_bytes
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Projector VRAM prediction failed: %s", exc)
             return False
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
@@ -37602,6 +37724,7 @@ class LlamaCppBackend:
             self._dflash_retry_needed = False
             model_path = _preflight_model_path
             _mmproj_q8_fetched: Optional[str] = None
+            _mmproj_small_fetched: Optional[str] = None
             try:
                 if hf_repo:
                     # Scope HF_HUB_OFFLINE to the download block only when DNS is dead.
@@ -37696,6 +37819,52 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
+                        # Never for a user --mmproj.
+                        _mm_drafter_floor_fetch = bool(
+                            _spec_canon == "auto"
+                            and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
+                            and not _extra_args_set_spec_type(extra_args)
+                            and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
+                        )
+                        if (
+                            is_vision
+                            and mmproj_path
+                            and model_path
+                            and _mmproj_small_sibling_enabled()
+                            and not extra_args_disable_mmproj(extra_args)
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                            and not _mmproj_small_siblings(mmproj_path)[:1]
+                            and (
+                                _mm_drafter_floor_fetch
+                                or self._mmproj_vram_tight(
+                                    model_path,
+                                    mmproj_path = mmproj_path,
+                                    draft_paths = (
+                                        mtp_draft_path,
+                                        dspark_draft_path,
+                                        dflash_draft_path,
+                                    ),
+                                    binary = binary,
+                                    gpu_ids = gpu_ids,
+                                    extra_args = extra_args,
+                                )
+                            )
+                        ):
+                            _small_for = mmproj_path
+                            try:
+                                _mmproj_small_fetched = self._download_companion_gguf(
+                                    hf_repo = hf_repo,
+                                    hf_token = hf_token,
+                                    pick = lambda names, _p = _small_for: next(
+                                        iter(_pick_mmproj_small_siblings(names, _p)), None
+                                    ),
+                                    label = "smaller mmproj",
+                                    cancel_event = download_cancel_event,
+                                    near_path = model_path,
+                                )
+                            except Exception as exc:  # noqa: BLE001 - optional companion
+                                logger.debug("Smaller projector fetch failed: %s", exc)
+                                _mmproj_small_fetched = None
                         # Q8_0 projector for the drafter-floor plan; never for a user --mmproj.
                         if (
                             is_vision
@@ -37708,6 +37877,11 @@ class LlamaCppBackend:
                             and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
                             and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                             and not _mmproj_q8_sibling(mmproj_path)
+                            and not _mmproj_small_fetched
+                            and not (
+                                _mmproj_small_sibling_enabled()
+                                and _mmproj_small_siblings(mmproj_path)
+                            )
                         ):
                             _q8_for = mmproj_path
                             try:
@@ -40243,6 +40417,62 @@ class LlamaCppBackend:
                                 - int(mmproj_size * (self._MMPROJ_VRAM_SAFETY - 1.0)),
                                 _mm_discrete,
                             )
+                        _mm_small_orig: Optional[tuple] = None
+                        if (
+                            _mm_needs_fit
+                            and not tensor_parallel
+                            and _mmproj_small_sibling_enabled()
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                        ):
+                            _mm_proj_reserve = mmproj_size + int(
+                                mmproj_size * (self._MMPROJ_VRAM_SAFETY - 1.0)
+                            )
+                            for _mm_sib in _mmproj_small_siblings(
+                                launch_mmproj_path, (_mmproj_small_fetched, _mmproj_q8_fetched)
+                            ):
+                                _mm_sib_bytes = self._mmproj_vram_bytes(_mm_sib)
+                                if not 0 < _mm_sib_bytes < mmproj_size:
+                                    continue
+                                _mm_need_sib = (
+                                    _mm_need
+                                    - _mm_proj_reserve
+                                    + _mm_sib_bytes
+                                    + int(_mm_sib_bytes * (self._MMPROJ_VRAM_SAFETY - 1.0))
+                                )
+                                _sib_needs_fit = _mm_probe_needs_fit(
+                                    _mm_need_sib, _mm_budgeted_gpus
+                                )
+                                if (
+                                    not _sib_needs_fit
+                                    and _mm_discrete
+                                    and _layer_min_gpus <= len(_mm_discrete)
+                                ):
+                                    _sib_needs_fit = _mm_probe_needs_fit(
+                                        _mm_need_sib, _mm_discrete
+                                    ) and not _mm_probe_needs_fit(
+                                        _mm_need - _mm_proj_reserve, _mm_discrete
+                                    )
+                                if _sib_needs_fit:
+                                    continue
+                                logger.info(
+                                    "Auto: using the smaller vision projector %s (%.1f GB) instead "
+                                    "of %s (%.1f GB), which does not fit in VRAM beside the model "
+                                    "at %d context, so image encoding stays on the GPU (%s=0 runs "
+                                    "the projector on the CPU instead).",
+                                    Path(_mm_sib).name,
+                                    _mm_sib_bytes / 1e9,
+                                    Path(launch_mmproj_path).name,
+                                    mmproj_size / 1e9,
+                                    _mm_floor_ctx,
+                                    _MMPROJ_SMALL_SIBLING_ENV,
+                                )
+                                _mm_small_orig = (launch_mmproj_path, mmproj_size, model_size)
+                                model_size += _mm_sib_bytes - mmproj_size
+                                mmproj_size = _mm_sib_bytes
+                                launch_mmproj_path = _mm_sib
+                                _mm_need = _mm_need_sib
+                                _mm_needs_fit = False
+                                break
                         if _mm_needs_fit:
                             if tensor_parallel:
                                 # Held, not applied here: layer-split numbers would misprice a tensor load. The tensor downgrade below needs this verdict.
@@ -40374,20 +40604,36 @@ class LlamaCppBackend:
                                 return False
 
                             if not _mm_keeps_drafter(mmproj_size) and _mm_keeps_drafter(0):
-                                _mm_q8 = (
-                                    (_mmproj_q8_fetched or _mmproj_q8_sibling(launch_mmproj_path))
-                                    if _mmproj_q8_mode(_mm_df_mode)
-                                    and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
-                                    else None
-                                )
-                                _mm_q8_bytes = self._mmproj_vram_bytes(_mm_q8) if _mm_q8 else 0
+                                _mm_q8_ladder: list[str] = []
                                 if (
-                                    _mm_q8
-                                    and 0 < _mm_q8_bytes < mmproj_size
-                                    and _mm_keeps_drafter(_mm_q8_bytes)
+                                    _mmproj_q8_mode(_mm_df_mode)
+                                    and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
                                 ):
+                                    if _mmproj_small_sibling_enabled():
+                                        _mm_q8_ladder = _mmproj_small_siblings(
+                                            launch_mmproj_path,
+                                            (_mmproj_small_fetched, _mmproj_q8_fetched),
+                                        )
+                                    else:
+                                        _mm_q8_ladder = [
+                                            p
+                                            for p in (
+                                                _mmproj_q8_fetched
+                                                or _mmproj_q8_sibling(launch_mmproj_path),
+                                            )
+                                            if p
+                                        ]
+                                _mm_q8, _mm_q8_bytes = None, 0
+                                for _mm_cand in _mm_q8_ladder:
+                                    _mm_cand_bytes = self._mmproj_vram_bytes(_mm_cand)
+                                    if 0 < _mm_cand_bytes < mmproj_size and _mm_keeps_drafter(
+                                        _mm_cand_bytes
+                                    ):
+                                        _mm_q8, _mm_q8_bytes = _mm_cand, _mm_cand_bytes
+                                        break
+                                if _mm_q8:
                                     logger.info(
-                                        "Auto: using the Q8_0 vision projector %s (%.1f GB) instead "
+                                        "Auto: using the smaller vision projector %s (%.1f GB) instead "
                                         "of %s (%.1f GB) so the %s fits beside it (%s=0 keeps the "
                                         "stock projector and drops the drafter).",
                                         Path(_mm_q8).name,
@@ -40410,6 +40656,9 @@ class LlamaCppBackend:
                                         _mm_df_kind,
                                         _MMPROJ_DRAFTER_FLOOR_ENV,
                                     )
+                                    if _mm_small_orig is not None:
+                                        # The CPU runs the projector the plan started from.
+                                        launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
                                     _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
                     # An OOM recovery adds no drafter the crashed load did not run.
