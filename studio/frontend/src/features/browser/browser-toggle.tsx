@@ -34,8 +34,6 @@ function openNewTab(layout: Layout) {
   if (layout === "fullView") state.setFullView(true);
 }
 
-/** The chat header's side panel button: a click opens the panel as it was left, hovering offers new tabs and views.
- *  Hidden while the panel is open, unless `hideWhenOpen` is false: a project's overlay may not be showing it. */
 export function BrowserToggleButton({
   active = true,
   hideWhenOpen = true,
@@ -67,7 +65,6 @@ export function BrowserToggleButton({
     useBrowserStore.getState().openPanel();
   };
   const openRunSettings = usePanelRunSettings((state) => state.open);
-  // Back to the page last open in this chat, else a fresh tab to type one into.
   const showBrowser = () => {
     clearTimer();
     restore.current = null;

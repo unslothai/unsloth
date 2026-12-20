@@ -259,7 +259,6 @@ function OpenResearchToggle() {
   );
 }
 
-/** Browser pages and the editor preview, under the Open menu's tile list. */
 function MoreMenuItems() {
   const t = useT();
   const shortcut = useShortcutLabel("toggleEditorPreview");

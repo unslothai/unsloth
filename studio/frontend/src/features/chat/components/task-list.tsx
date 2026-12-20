@@ -133,7 +133,6 @@ function HeaderAction({
   );
 }
 
-/** Copy and Save for the checklist, as Markdown task items. */
 function PlanActions({ items }: { items: readonly TaskItem[] }) {
   const t = useT();
   const [copied, setCopied] = useState(false);

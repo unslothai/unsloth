@@ -31,7 +31,6 @@ export type SuggestionPage = {
 const MAX_TABS = 3;
 const MAX_TOTAL = 8;
 
-/** The address without its scheme or leading www, as people type it. */
 export function bareUrl(url: string): string {
   return url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^www\./i, "");
 }
@@ -40,7 +39,6 @@ function tokens(query: string): string[] {
   return query.toLowerCase().split(/\s+/).filter(Boolean);
 }
 
-/** Higher is better; null when some word of the query is in neither the title nor the address. */
 function score(words: string[], title: string, url: string): number | null {
   const haystackTitle = title.toLowerCase();
   const haystackUrl = bareUrl(url).toLowerCase();
@@ -58,8 +56,6 @@ function score(words: string[], title: string, url: string): number | null {
   );
 }
 
-/** What the new tab's search offers while typing: open tabs, the typed address or search, then pages
- *  from bookmarks and history, best match first, each address once. */
 export function addressSuggestions(
   query: string,
   {
@@ -128,7 +124,6 @@ export function addressSuggestions(
   return out;
 }
 
-/** The query's words in `text`, for bolding: [plain, match, plain, ...]. */
 export function splitMatches(text: string, query: string): string[] {
   const words = tokens(query).map((word) =>
     word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),

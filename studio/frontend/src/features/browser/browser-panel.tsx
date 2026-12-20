@@ -439,7 +439,6 @@ function useTabTitle() {
   };
 }
 
-/** Right-clicking + offers the panel's other kinds of tab, not only a page. */
 function NewTabContextMenu({ children }: { children: ReactNode }) {
   const t = useT();
   const newTabShortcut = useShortcutLabel("newBrowserTab");
@@ -831,7 +830,6 @@ function TabStrip({
         onClick={floatable ? closeOrFloatBrowser : closePanel}
         className={STRIP_BUTTON}
       >
-        {/* The same glyph as the header button that opened it, at the same corner. */}
         <HugeiconsIcon icon={chatOnRight ? PanelLeftIcon : PanelRightIcon} strokeWidth={1.75} className="size-icon" />
       </IconButton>
     </div>
@@ -850,7 +848,6 @@ function AddressBar({
   /** Shown in place of the site button. */
   leading?: ReactNode;
   actions?: ReactNode;
-  /** The empty tab's centred search; the toolbar's bar is hidden there and leaves focus to it. */
   hero?: boolean;
 }) {
   const t = useT();
@@ -970,7 +967,6 @@ function AddressBar({
               if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestions.length > 0) {
                 event.preventDefault();
                 const step = event.key === "ArrowDown" ? 1 : -1;
-                // -1 is the typed text itself, between the last row and the first.
                 setPicked((at) => {
                   const next = at + step;
                   return next < -1 ? suggestions.length - 1 : next >= suggestions.length ? -1 : next;
@@ -1059,7 +1055,6 @@ function Matched({ text, query, className }: { text: string; query: string; clas
   );
 }
 
-/** The new tab's search suggestions: open tabs, the typed search or address, then saved and visited pages. */
 function AddressSuggestionList({
   query,
   suggestions,
@@ -2789,7 +2784,6 @@ export const BrowserPanel = memo(function BrowserPanel({
   };
   const fileTab = activeEntry?.kind === "file";
   // Studio's own views bring their own header; the address bar is for pages.
-  // The empty tab draws its own large search in place of the toolbar.
   const surfaceShown = activeEntry?.kind === "surface" || activeEntry?.kind === "newtab";
   const floatingFileControls = activeEntry?.kind === "file" && !usesBrowserChrome(activeEntry);
   const documentShown = fileTab || Boolean(activeTab?.documentType);

@@ -9554,7 +9554,6 @@ const CopyButton: FC = () => {
   );
 };
 
-/** A side chat's reply, added to the main chat's next message as a quote (t3code's "Bring back"). */
 const SendToMainChatButton: FC = () => {
   const t = useT();
   const aui = useAui();

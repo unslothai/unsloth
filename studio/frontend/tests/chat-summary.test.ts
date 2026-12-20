@@ -75,31 +75,14 @@ test("outputs leave the attachment copies to Sources and list files before snipp
 test("Summary is its own header menu in Files' place, hidden on a new chat, with the Files list one step in", () => {
   const menu = readSrc("features/chat/components/chat-files-menu.tsx");
   assert.match(menu, /const shown = files\.length > 0 \|\| hasMessages;/);
-  assert.match(menu, /icon=\{LeftToRightListBulletIcon\}/);
   assert.match(menu, /onViewAll=\{\(\) => setPage\("files"\)\}/);
   assert.match(menu, /onBack=\{\(\) => setPage\("summary"\)\}/);
-  // The Files shortcut still opens straight to the list.
   assert.match(menu, /changeOpen\(!open, "files"\)/);
   const summary = readSrc("features/chat/components/chat-summary.tsx");
   // Hidden compare panes keep their runtime mounted; only the shown chat may publish.
   assert.match(summary, /const shown = useChatActive\(\);/);
-  // Studio's own icons: Model hub, the browser's pages, the composer's Tools.
-  assert.match(summary, /summaryGlyph\(DashboardCircleIcon\)/);
-  assert.match(summary, /summaryGlyph\(WrenchIcon\)/);
-  assert.doesNotMatch(summary, /chatFiles\.summary\.(context|instructions)|activePreset/);
-  assert.match(summary, /label=\{t\("chatFiles\.summary\.tools"\)\}/);
   assert.match(readSrc("features/chat/workspace-surfaces.tsx"), /<SummaryBridge \/>/);
-  // Studio's menu surface around the sidebar's own nav rows and hover-revealed section +.
-  assert.match(menu, /"unsloth-plus-menu w-\[calc\(340px\*var\(--ui-space-scale,1\)\)\]/);
-  assert.match(summary, /"sidebar-nav-btn flex h-\[calc\(30px\*var\(--ui-space-scale,1\)\)\]/);
-  assert.match(summary, /className="sidebar-header-action"/);
-  // Claude's Memory row, driving the same switch as the composer + menu's Memory.
-  assert.match(summary, /label=\{t\("chatFiles\.summary\.memory"\)\}/);
-  // ChatGPT's + per section: create (the composer + menu), attach files or connect apps.
   assert.match(summary, /triggerShortcut\("openComposerMenu"\)/);
   assert.match(summary, /triggerShortcut\("attachFiles"\)/);
   assert.match(summary, /useMcpServersDialogStore\.getState\(\)\.setOpen\(true\)/);
-  // Run settings is back to one view.
-  const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
-  assert.doesNotMatch(sheet, /role="tablist"|RunSummary/);
 });

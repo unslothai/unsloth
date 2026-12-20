@@ -715,7 +715,6 @@ function ChatFilesContents({
   onViewChange: (view: ChatFilesView) => void;
   search: RefObject<HTMLInputElement | null>;
   panel?: boolean;
-  /** In the header's Summary: back to its first page. */
   onBack?: () => void;
 }) {
   const t = useT();
@@ -1076,7 +1075,6 @@ function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: Ju
   );
 }
 
-/** The Outputs rows of the Summary page: the newest files, then the way into the full list. */
 function SummaryOutputs({
   files,
   onJump,
@@ -1103,10 +1101,6 @@ function SummaryOutputs({
   );
 }
 
-/**
- * The header's Summary: what the chat made, what it read and what it runs on, with the chat's
- * full Files list one step in. Not shown for a new chat, which has none of these yet.
- */
 export function ChatFilesMenu() {
   const t = useT();
   const files = useChatFiles((state) => state.files);

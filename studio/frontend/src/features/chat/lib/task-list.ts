@@ -97,7 +97,6 @@ export function taskProgress(items: readonly TaskItem[]) {
   };
 }
 
-/** The checklist as Markdown task items, for copying or saving the Plan tab. */
 export function taskListMarkdown(items: readonly TaskItem[], title: string): string {
   const lines = items.map((item) => {
     const mark = item.status === "completed" ? "x" : " ";

@@ -62,7 +62,6 @@ export const usePanelRunning = create<{ running: boolean }>(() => ({
   running: false,
 }));
 
-/** Opens the chat's run settings, which live beside the panel rather than in it. Set by the chat feature. */
 export const usePanelRunSettings = create<{ open: (() => void) | null }>(() => ({
   open: null,
 }));

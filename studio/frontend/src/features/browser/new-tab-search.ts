@@ -3,7 +3,6 @@
 
 import { type ComponentType, createContext } from "react";
 
-/** The panel's address bar drawn large on an empty tab; provided by the panel so the page needn't import it. */
 export const NewTabSearchContext = createContext<ComponentType<{
   tabId: string;
 }> | null>(null);

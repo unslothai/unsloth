@@ -18,8 +18,6 @@ import { useT } from "@/i18n";
 import { openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
-// The icons Studio already uses for these: the Model hub nav row, the browser's pages, the composer's
-// attach, Tools and MCP.
 import {
   Attachment01Icon,
   Brain03Icon,
@@ -51,12 +49,10 @@ const useSummaryStore = create<{ sources: SummarySource[]; hasMessages: boolean 
   hasMessages: false,
 }));
 
-/** A new chat has nothing to summarise, so the header shows no Summary button for it. */
 export function useChatHasMessages(): boolean {
   return useSummaryStore((state) => state.hasMessages);
 }
 
-/** Publishes the shown chat's sources for the header's Summary, which renders outside the thread. */
 export function SummaryBridge() {
   // Settled messages only, as the Files bridge: a streamed token must not rescan.
   const settled = useAuiState(({ thread }) => (thread.isRunning ? null : thread.messages));
@@ -76,8 +72,6 @@ export function SummaryBridge() {
 
 export const SUMMARY_PREVIEW_ROWS = 5;
 
-// The sidebar's own pieces: nav rows (sidebar-nav-btn), section labels that collapse with a chevron,
-// a + that shows on hover (sidebar-header-action), and its "No projects yet" line for an empty one.
 export const SUMMARY_ROW =
   "sidebar-nav-btn flex h-[calc(30px*var(--ui-space-scale,1))] w-full min-w-0 cursor-pointer items-center gap-[calc(8.5px*var(--ui-space-scale,1))] rounded-full pl-3 pr-3 text-start text-ui-14p5 leading-ui-19 tracking-nav font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 export const SUMMARY_ICON = "size-icon shrink-0";
@@ -119,7 +113,6 @@ function AddButton({
   );
 }
 
-/** A sidebar section: its label collapses the rows (remembered), its + appears on hover. */
 export function SummarySection({
   id,
   label,
@@ -130,7 +123,6 @@ export function SummarySection({
   id: string;
   label: string;
   add?: ReactNode;
-  /** Shown in place of rows, as the sidebar's "No projects yet". */
   empty?: string | null;
   children?: ReactNode;
 }) {
@@ -146,7 +138,6 @@ export function SummarySection({
     }
   };
   return (
-    // A hairline between sections, as between the run settings sections.
     <section
       data-summary-section={id}
       className="[&+&]:mt-[calc(10px*var(--ui-space-scale,1))] [&+&]:border-t [&+&]:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] [&+&]:pt-[calc(10px*var(--ui-space-scale,1))] dark:[&+&]:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
@@ -219,7 +210,6 @@ export function SummaryRow({
           {body}
         </button>
       ) : (
-        // Information only, as Claude's folder row: no hover pill to promise a click.
         <div data-summary-row={data} className={cn(SUMMARY_ROW, "cursor-default hover:!bg-transparent")}>
           {body}
         </div>
@@ -232,7 +222,6 @@ export const summaryGlyph = (icon: IconSvgElement) => (
   <HugeiconsIcon icon={icon} strokeWidth={1.75} className={SUMMARY_ICON} />
 );
 
-/** The sidebar's "More" row, closing a list that has more than it shows. */
 export function SummaryViewAll({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <SummaryRow
@@ -325,7 +314,6 @@ function SourcesSection({ onJump, onClose }: { onJump: (messageId: string) => vo
   );
 }
 
-/** Claude's Memory row, on Studio's own switch: the composer + menu's Memory toggle. */
 function MemoryRow() {
   const t = useT();
   const incognito = useChatRuntimeStore((state) => state.incognito);
@@ -340,7 +328,6 @@ function MemoryRow() {
   useEffect(() => {
     if (incognito) return;
     let cancelled = false;
-    // Mounted with the menu, so each open re-reads it.
     void requestLearnedMemory(query)
       .then((result) => {
         if (!cancelled) setMemory(result);
@@ -451,10 +438,6 @@ function ConnectorsSection({ onClose }: { onClose: () => void }) {
   );
 }
 
-/**
- * The header Summary's first page, after ChatGPT's (Outputs, Sources, each with a +) and Claude's
- * (Environment, Connectors). `outputs` rows come from the Files list, which owns opening them.
- */
 export function ChatSummaryPage({
   outputs,
   onJump,

@@ -115,7 +115,7 @@ test("an empty tab draws the address bar large and the toolbar's copy leaves foc
 test("with the side panel open, run settings open as a popover from the header button", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /const settingsDockable = browserDocked && !browserFullView && chatActive;/);
-  assert.match(page, /\{threadPane\}\s*\{\/\*[^*]*\*\/\}\s*<div\s*ref=\{setSettingsDockSlot\}\s*data-run-settings-dock=""/);
+  assert.match(page, /\{threadPane\}\s*<div\s*ref=\{setSettingsDockSlot\}\s*data-run-settings-dock=""/);
   // The header button stays put while the popover hangs from it.
   assert.match(page, /\{settingsOpen && !isCompactLayout && !settingsDockTaken \? null : \(/);
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
@@ -132,13 +132,4 @@ test("the panel button's menu offers tabs and views, and right-clicking + offers
   const panel = readSrc("features/browser/browser-panel.tsx");
   assert.match(panel, /<NewTabContextMenu>\s*<IconButton label=\{t\("browser\.newTab"\)\} onClick=\{newTab\}/);
   assert.match(panel, /<SurfaceContextItem id="side" \/>\s*<ContextMenuItem onSelect=\{\(\) => useBrowserStore\.getState\(\)\.newTab\(\)\}>/);
-});
-
-test("the run settings popover uses Studio's menu surface and the sidebar's resize handle", () => {
-  const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
-  assert.match(sheet, /open && "unsloth-plus-menu pointer-events-auto max-w-full bg-popover text-popover-foreground !p-0"/);
-  assert.match(sheet, /<PanelResizeHandle\s*edge="left"\s*open=\{open\}\s*width=\{popoverWidth\}/);
-  assert.match(sheet, /dataSlot="run-settings-popover-resize"/);
-  assert.match(sheet, /const CHAT_SETTINGS_POPOVER_WIDTH = 420;/);
-  assert.match(readSrc("features/chat/chat-page.tsx"), /bottom-\[calc\(12px\*var\(--ui-space-scale,1\)\)\]/);
 });

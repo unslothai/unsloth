@@ -1075,7 +1075,6 @@ const SingleContent = memo(function SingleContent({
               ) : null}
             </Suspense>
             {threadPane}
-            {/* With the side panel open, run settings hang here from the header button as a popover. */}
             <div
               ref={setSettingsDockSlot}
               data-run-settings-dock=""
@@ -5698,7 +5697,6 @@ export function ChatPage({
             {view.mode === "single" && (
               <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
             )}
-            {/* Hidden while open: the panel's own corner button takes over, as the side panel's does. */}
             {settingsOpen && !isCompactLayout && !settingsDockTaken ? null : (
             <Tooltip>
               <TooltipPrimitive.Trigger asChild={true}>
@@ -5768,7 +5766,6 @@ export function ChatPage({
                 </TooltipContent>
               </Tooltip>
             ) : null}
-            {/* At the window edge, open run settings carry it in their header instead, as ChatGPT does. */}
             {panelToggleInSettings ? null : panelToggle}
           </div>
         </div>

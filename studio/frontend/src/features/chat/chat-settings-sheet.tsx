@@ -468,7 +468,6 @@ function CollapsibleSection({
 interface ChatSettingsPanelProps {
   open: boolean;
   onOpenChange?: (open: boolean) => void;
-  /** The chat header's side panel button, which moves here while the panel is open at the window edge. */
   panelToggle?: ReactNode;
   modelConfig?: ReactNode;
   /** Rendered last, collapsed by default. */
@@ -591,7 +590,6 @@ export function ChatSettingsPanel({
       aside.style.removeProperty("--run-settings-scrollbar");
     };
   }, [open, isCompact, dockSlot]);
-  // The popover closes on a press outside it (its header button toggles it itself) or on Escape.
   useEffect(() => {
     if (!open || isCompact || !dockSlot) return;
     const outside = (event: PointerEvent) => {
@@ -610,7 +608,6 @@ export function ChatSettingsPanel({
       document.removeEventListener("keydown", escape);
     };
   }, [open, isCompact, dockSlot, onOpenChange]);
-  // Docked beside the side panel it is off the window's edge, so the corner and caption strip ignore it.
   useEffect(() => {
     if (!open || isCompact || dockSlot) return;
     return watchChatSettingsInset(
@@ -1281,8 +1278,6 @@ export function ChatSettingsPanel({
         <span className="flex h-[var(--studio-chat-control-height,34px)] flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
           {t("runSettings.title")}
         </span>
-        {/* The header's toggle moves here while open, at the panel's corner, as the side panel's does. */}
-        {/* A popover leaves the header button in place, so it needs no toggle of its own. */}
         {isCompact || dockSlot ? null : (
           <Tooltip key={open ? "open" : "closed"}>
             <TooltipPrimitive.Trigger asChild={true}>
@@ -1324,8 +1319,7 @@ export function ChatSettingsPanel({
       <div
         className={cn(
           "px-[calc(18px*var(--ui-space-scale,1))] pt-3",
-          // The scrollbar's width comes off the right, so both sides match the header's whether or not it shows.
-          dockSlot &&
+                dockSlot &&
             "!pl-[calc(26px*var(--ui-space-scale,1))] !pr-[max(0px,calc(26px*var(--ui-space-scale,1)-var(--run-settings-scrollbar,0px)))] pb-4",
         )}
       >
@@ -1919,8 +1913,6 @@ export function ChatSettingsPanel({
       className={cn(
         "relative z-50 shrink-0 font-heading",
         open ? "w-(--chat-settings-width)" : "w-0 overflow-hidden",
-        // Beside an open side panel it is a popover from the header button, in Studio's menu surface
-        // (unsloth-plus-menu: its corner, shadow and dark card), with its own padding kept.
         dockSlot
           ? open && "unsloth-plus-menu pointer-events-auto max-w-full bg-popover text-popover-foreground !p-0"
           : "bg-panel-surface text-panel-surface-fg",
@@ -1937,7 +1929,6 @@ export function ChatSettingsPanel({
       }
     >
       {open && dockSlot ? (
-        // The sidebar's own handle: the popover grows leftward from under the header button.
         <PanelResizeHandle
           edge="left"
           open={open}
@@ -1965,7 +1956,6 @@ export function ChatSettingsPanel({
           expandHint={t("shell.resize.expand")}
           dragHint={t("shell.resize.drag")}
           dataSlot="run-settings-popover-resize"
-          // Inside the rounded corners, so the line never runs past the card.
           className="top-[calc(18px*var(--ui-space-scale,1))] bottom-[calc(18px*var(--ui-space-scale,1))]"
         />
       ) : null}

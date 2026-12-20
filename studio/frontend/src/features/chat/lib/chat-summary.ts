@@ -9,7 +9,6 @@ export type SummarySource =
       id: string;
       messageId: string;
       name: string;
-      /** First image part, for a thumbnail. */
       image: string | null;
     }
   | {
@@ -48,7 +47,6 @@ function firstImage(content: unknown): string | null {
   return null;
 }
 
-/** What the chat read: the user's attachments and the web pages its answers cite, newest first. */
 export function threadSources(messages: readonly MessageLike[]): SummarySource[] {
   const sources: SummarySource[] = [];
   const seen = new Set<string>();
@@ -89,12 +87,10 @@ export function threadSources(messages: readonly MessageLike[]): SummarySource[]
   return sources.reverse();
 }
 
-/** The server's copy of a user's attachment, which Sources already lists. */
 export function isAttachmentCopy(file: ChatFile): boolean {
   return Boolean(file.sandbox?.name.startsWith(ATTACHMENTS_DIR));
 }
 
-/** What the chat made, newest first; snippets after files, and the user's own uploads left to Sources. */
 export function summaryOutputs(files: readonly ChatFile[]): ChatFile[] {
   const kept = files.filter((file) => !isAttachmentCopy(file));
   const named = kept.filter((file) => file.messageId !== null).reverse();

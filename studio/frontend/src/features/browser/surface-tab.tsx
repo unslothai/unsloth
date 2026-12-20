@@ -47,7 +47,6 @@ type TileBase = {
   id: OpenTileId;
   icon: IconSvgElement;
   label: string;
-  /** A Studio view, whose target depends on the chat on screen; absent for run settings. */
   view?: SurfaceView;
   run?: () => void;
   hint?: string;
@@ -56,7 +55,6 @@ type TileBase = {
 
 type TileInfo = TileBase & {
   hint: string;
-  /** Null while the chat has nothing for it. */
   open: (() => void) | null;
 };
 
@@ -96,7 +94,6 @@ function ViewTarget({
   });
 }
 
-/** Resolves a tile against the chat on screen: each view's own hook runs in its own component. */
 function Resolved({ base, tabId, children }: { base: TileBase; tabId: string; children: (tile: TileInfo) => ReactNode }) {
   if (base.view) return <ViewTarget base={base} view={base.view} tabId={tabId}>{children}</ViewTarget>;
   return <>{children({ ...base, hint: base.hint ?? base.label, open: base.run ?? null })}</>;
@@ -123,7 +120,6 @@ function Tile({ tile }: { tile: TileInfo }) {
   );
 }
 
-/** A tile while customizing: a check to show or hide it, a handle to drag it into place. */
 function EditTile({
   tile,
   shown,
@@ -197,7 +193,6 @@ function TileMenuRow({ tile, shown }: { tile: TileInfo; shown: boolean }) {
         aria-label={`${label}: ${tile.label}`}
         aria-pressed={shown}
         title={label}
-        // The row opens the view; the pin only shows or hides its tile.
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation();
@@ -216,7 +211,6 @@ function TileMenuRow({ tile, shown }: { tile: TileInfo; shown: boolean }) {
   );
 }
 
-/** The new tab's Open grid. The reader picks which tiles show and their order (the "..." menu, or Customize). */
 export function SurfaceLaunchers({
   tabId,
   title,
@@ -292,7 +286,6 @@ export function SurfaceLaunchers({
           className="grid grid-cols-2 gap-2 @md/browser:grid-cols-3"
           onDragOver={(event) => event.preventDefault()}
           onDrop={() => {
-            // Dropped past the last tile.
             if (dragged) useOpenTilesStore.getState().move(dragged, null);
             setDragged(null);
           }}
@@ -369,7 +362,6 @@ function ContextShortcut({ id }: { id: ShortcutId }) {
   return label ? <ContextMenuShortcut className="text-ui-11">{label}</ContextMenuShortcut> : null;
 }
 
-/** One Studio view in a right-click menu; left out while the chat has nothing for it. */
 export function SurfaceContextItem({ id }: { id: SurfaceId }) {
   const view = useSurfaceViews((state) => state.views[id]);
   return view ? <SurfaceContextRow view={view} /> : null;
@@ -387,7 +379,6 @@ export function SurfaceMenuItems() {
   );
 }
 
-/** A Studio view's header, as the research panel draws its own. */
 export function SurfaceHeader({
   icon,
   title,

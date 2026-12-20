@@ -5,7 +5,6 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 type PanelPrefs = {
-  /** A deep research run opens its tab in the side panel when it starts; its card in the chat still opens it either way. */
   openResearchOnStart: boolean;
   setOpenResearchOnStart: (on: boolean) => void;
 };

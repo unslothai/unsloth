@@ -30,7 +30,6 @@ export function MainThreadBridge() {
     if (!shown) return;
     mainThreadMessages = () =>
       aui.thread().getState().messages as readonly MessageLike[];
-    // A side chat's reply lands in this composer's quote chips (its key is the thread list item).
     setMainChat({
       chat: () => useBrowserStore.getState().chat,
       composerKey: () => aui.threadListItem().getState().id,

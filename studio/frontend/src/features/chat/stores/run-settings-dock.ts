@@ -3,7 +3,6 @@
 
 import { create } from "zustand";
 
-/** Where the run settings dock while the side panel is open beside the chat: between the two, not past the panel. */
 export const useRunSettingsDock = create<{ slot: HTMLElement | null }>(() => ({
   slot: null,
 }));

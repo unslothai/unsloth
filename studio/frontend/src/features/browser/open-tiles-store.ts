@@ -5,7 +5,6 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { SURFACE_ORDER, type SurfaceId } from "./surfaces";
 
-/** The new tab's Open tiles: run settings and the Studio views. */
 export type OpenTileId = "runSettings" | SurfaceId;
 
 export const DEFAULT_TILE_ORDER: readonly OpenTileId[] = [
@@ -18,7 +17,6 @@ type OpenTilesState = {
   order: OpenTileId[] | null;
   hidden: OpenTileId[];
   setShown: (id: OpenTileId, shown: boolean) => void;
-  /** Moves `id` to where `before` is, or to the end. */
   move: (id: OpenTileId, before: OpenTileId | null) => void;
   reset: () => void;
 };
@@ -49,7 +47,6 @@ export const useOpenTilesStore = create<OpenTilesState>()(
   ),
 );
 
-/** `available` in the reader's order: ones they placed first, any others after in default order. */
 export function arrangeTiles(
   available: readonly OpenTileId[],
   order: readonly OpenTileId[] | null,
