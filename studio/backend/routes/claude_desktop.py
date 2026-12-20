@@ -59,9 +59,15 @@ def _base(request: Request) -> str:
 
 def _model() -> Optional[dict]:
     from core.inference import model_slots
-    from routes.inference import _slot_model_objects
+    from routes.inference import _slot_model_objects, _status_is_embedding, get_llama_cpp_backend
 
-    for entry in model_slots.in_slot(None, _slot_model_objects) or ():
+    def primary_models():
+        llama = get_llama_cpp_backend()
+        if llama.is_loaded and _status_is_embedding(llama):
+            return []
+        return _slot_model_objects()
+
+    for entry in model_slots.in_slot(None, primary_models) or ():
         if entry.get("device") == "npu":
             continue
         if entry.get("id") and entry.get("task") is None and not entry.get("connection"):

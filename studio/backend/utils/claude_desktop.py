@@ -210,6 +210,10 @@ def disconnect(expected_digest: Optional[str] = None) -> dict:
     else:
         with contextlib.suppress(FileNotFoundError):
             _retry(meta_path.unlink)
+    if record.get("key_id") is not None and not record.get("pending_key"):
+        key = profile_key()
+        if key:
+            _write(state_path, {**record, "pending_key": key})
     for path in (profile, state_path):
         with contextlib.suppress(FileNotFoundError):
             _retry(path.unlink)

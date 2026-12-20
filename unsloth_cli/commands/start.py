@@ -8681,8 +8681,10 @@ def _quit_claude_desktop() -> bool:
         _fail(str(exc))
 
 
-def _served_identity(base: str, key: str, model_id: str) -> tuple:
+def _served_identity(base: str, key: str, model_id: str) -> Optional[tuple]:
     status = _inference_status(base, key, model_id)
+    if status.get("is_embedding"):
+        return None
     return tuple(
         status.get(field) for field in ("active_model", "model_identifier", "gguf_variant")
     )
@@ -8691,6 +8693,8 @@ def _served_identity(base: str, key: str, model_id: str) -> tuple:
 def _desktop_would_use(base: str, key: str, model_id: str) -> bool:
     mine = _served_identity(base, key, model_id)
     routed = _served_identity(base, key, _claude_desktop.MODEL_NAME)
+    if mine is None or routed is None:
+        return False
     if any(mine) and any(routed):
         return mine == routed
     return any(

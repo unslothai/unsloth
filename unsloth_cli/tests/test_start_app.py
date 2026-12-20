@@ -1681,6 +1681,12 @@ def test_claude_app_does_not_delete_a_reused_id(studio, claude_desktop, prefix):
     assert start._claude_desktop.state()["key_id"] == 3
 
 
+def test_claude_app_rejects_a_primary_embedding_model(monkeypatch):
+    status = {"active_model": "embedding", "is_embedding": True}
+    monkeypatch.setattr(start, "_inference_status", lambda *_: status)
+    assert not start._desktop_would_use(BASE, "key", "embedding")
+
+
 def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_desktop, monkeypatch):
     from types import SimpleNamespace
 

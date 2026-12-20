@@ -467,6 +467,25 @@ def test_windows_quit_never_escalates_to_force(monkeypatch):
 DEAD = {"pid": 2**22 + 7, "started": 1.0}
 
 
+def test_recover_interrupted_state_removal(client, monkeypatch):
+    desktop.connect(BASE, "key", "model", key_id = 9, owner = DEAD)
+    profile, _, state = desktop._paths()
+    unlink = type(state).unlink
+
+    def interrupted(path, *args, **kwargs):
+        if path == state:
+            raise PermissionError
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(state), "unlink", interrupted)
+        with pytest.raises(PermissionError):
+            route.recover()
+    assert not profile.exists() and state.exists()
+    route.recover()
+    assert not state.exists()
+
+
 @pytest.mark.parametrize("replacing", [False, True])
 def test_recover_interrupted_profile_write(client, monkeypatch, replacing):
     if replacing:
@@ -575,9 +594,24 @@ def test_an_npu_model_is_never_offered_to_claude_desktop(monkeypatch, listed, pi
     monkeypatch.setitem(
         sys.modules,
         "routes.inference",
-        SimpleNamespace(_slot_model_objects = lambda: listed),
+        SimpleNamespace(
+            _slot_model_objects = lambda: listed,
+            get_llama_cpp_backend = lambda: SimpleNamespace(is_loaded = False),
+            _status_is_embedding = lambda _: False,
+        ),
     )
     assert (route._model() or {}).get("id") == picked
+
+
+def test_desktop_does_not_offer_embedding_only_gguf(monkeypatch):
+    from routes import inference
+
+    resident = SimpleNamespace(is_loaded = True, is_embedding_gguf = True)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: resident)
+    monkeypatch.setattr(
+        inference, "_slot_model_objects", lambda: [{"id": "embedding", "context_length": 8192}]
+    )
+    assert route._model() is None
 
 
 def test_a_model_kept_next_to_an_empty_main_slot_is_not_offered(monkeypatch):
@@ -589,6 +623,8 @@ def test_a_model_kept_next_to_an_empty_main_slot_is_not_offered(monkeypatch):
         "routes.inference",
         SimpleNamespace(
             _openai_model_objects = lambda: [kept],
+            get_llama_cpp_backend = lambda: SimpleNamespace(is_loaded = False),
+            _status_is_embedding = lambda _: False,
             _slot_model_objects = lambda: [] if model_slots.routed_slot.get() is None else [kept],
         ),
     )
