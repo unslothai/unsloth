@@ -8015,6 +8015,30 @@ def test_chat_count_tokens_collapses_system_turns(monkeypatch):
     assert "Unsloth prompt." in systems[0].get("content", "")
 
 
+@pytest.mark.parametrize("renders_late", [True, False])
+def test_chat_count_tokens_places_a_late_system_turn_like_generation(monkeypatch, renders_late):
+    _switched, counted = _count_tokens_backend(monkeypatch, count = 13)
+    counted_backend = inference_route.get_llama_cpp_backend()
+    counted_backend.renders_late_system_turns = lambda: renders_late
+    payload = _count_request(
+        [
+            {"role": "system", "content": "Runtime rules."},
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "system", "content": "Summarize now."},
+        ]
+    )
+    asyncio.run(inference_route.chat_count_tokens(payload, "tester"))
+    roles = [m.get("role") for m in counted.get("messages") or []]
+    contents = [m.get("content") for m in counted.get("messages") or []]
+    if renders_late:
+        assert roles == ["system", "user", "assistant", "system"]
+        assert "Summarize now." not in contents[0] and contents[-1] == "Summarize now."
+    else:
+        assert roles == ["system", "user", "assistant"]
+        assert "Runtime rules." in contents[0] and "Summarize now." in contents[0]
+
+
 @pytest.mark.parametrize(
     ("reasoning_style", "fields", "expected"),
     [

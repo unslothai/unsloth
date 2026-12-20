@@ -16322,6 +16322,46 @@ class LlamaCppBackend:
             id(getattr(self, "_chat_template_override", None)),
         )
 
+    def renders_late_system_turns(self) -> bool:
+        """Probed once per server: True when the template renders a system turn after the first reply.
+
+        Qwen3.5 and gpt-oss templates silently drop such turns, so callers hoist them there instead."""
+        key = self._empty_think_probe_key()
+        cached = getattr(self, "_late_system_probe", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        marker = "Studio late system probe."
+        messages = [
+            {"role": "system", "content": "Studio probe system."},
+            {"role": "user", "content": "Studio probe question."},
+            {"role": "assistant", "content": "Studio probe answer."},
+            {"role": "system", "content": marker},
+            {"role": "user", "content": "Studio probe follow-up."},
+        ]
+        try:
+            with httpx.Client(
+                timeout = 10,
+                headers = self._auth_headers,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            ) as client:
+                r = client.post(f"{self.base_url}/apply-template", json = {"messages": messages})
+        except Exception:  # noqa: BLE001 -- unanswered: hoist this request, probe again next time
+            return False
+        if r.status_code in (408, 429) or r.status_code >= 502:
+            return False
+        try:
+            prompt = r.json().get("prompt") if r.status_code == 200 else None
+        except ValueError:
+            prompt = None
+        # A refused render is the template's answer too, so it is cached like a missing marker.
+        result = (
+            isinstance(prompt, str)
+            and prompt.find(marker) > prompt.find("Studio probe answer.") >= 0
+        )
+        self._late_system_probe = (key, result)
+        return result
+
     def _empty_think_replays_with_preserve(self) -> bool:
         """Probed once per server: generation prompt + answer prefixes the next render only when kept."""
         key = self._empty_think_probe_key()

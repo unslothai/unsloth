@@ -79,7 +79,6 @@ from routes.inference import (
     _proxy_to_external_provider,
     _SameTaskStreamingResponse,
     _OPENAI_COMPAT_STREAM_STALL_TIMEOUT_ENV,
-    _apply_ordered_system_messages,
     _set_or_prepend_system_message,
     _strip_provider_synthetic_tool_history,
     _tool_results_in_call_order,
@@ -6727,6 +6726,7 @@ class TestGgufVisionToolRouting:
         date_line: str,
         messages = None,
         chat_template = None,
+        renders_late = None,
     ) -> list[dict]:
         """Run one non-tool GGUF completion with the current-date setting pinned."""
         import routes.inference as inf_mod
@@ -6752,6 +6752,8 @@ class TestGgufVisionToolRouting:
             chat_template = chat_template,
             chat_template_override = None,
         )
+        if renders_late is not None:
+            backend.renders_late_system_turns = lambda: renders_late
         monkeypatch.setattr(inf_mod, "get_llama_cpp_backend", lambda: backend)
         monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kwargs: date_line)
 
@@ -6774,6 +6776,47 @@ class TestGgufVisionToolRouting:
         assert self._drive_standard_gguf(monkeypatch, "") == [
             {"role": "system", "content": "original system\n\ndeveloper rules"},
             {"role": "user", "content": "hi"},
+        ]
+
+    _LATE_SYSTEM_HISTORY = [
+        {"role": "system", "content": "lead system"},
+        {"role": "developer", "content": "lead rules"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hey"},
+        {"role": "developer", "content": "summarize now"},
+    ]
+
+    def test_standard_gguf_keeps_a_late_system_turn_in_place(self, monkeypatch):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "The current date is 2026-08-15.",
+            messages = self._LATE_SYSTEM_HISTORY,
+            renders_late = True,
+        )
+        assert sent == [
+            {
+                "role": "system",
+                "content": "The current date is 2026-08-15.\n\nlead system\n\nlead rules",
+            },
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hey"},
+            {"role": "system", "content": "summarize now"},
+        ]
+
+    @pytest.mark.parametrize("renders_late", [False, None])
+    def test_standard_gguf_hoists_a_late_system_turn_the_template_drops(
+        self, monkeypatch, renders_late
+    ):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "",
+            messages = self._LATE_SYSTEM_HISTORY,
+            renders_late = renders_late,
+        )
+        assert sent == [
+            {"role": "system", "content": "lead system\n\nlead rules\n\nsummarize now"},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hey"},
         ]
 
     def test_standard_gguf_prefixes_the_current_date(self, monkeypatch):
@@ -11283,88 +11326,6 @@ class TestGgufChatHistoryAlternation:
             {"role": "user", "name": "alice", "content": "hi"},
             {"role": "assistant", "name": "researcher", "content": "hello"},
             {"role": "user", "content": "again"},
-        ]
-
-    def test_non_leading_and_trailing_system_messages_preserve_order(self):
-        req = ChatCompletionRequest.model_validate(
-            {
-                "model": "default",
-                "messages": [
-                    {"role": "system", "content": "hey sys"},
-                    {"role": "assistant", "content": "hey"},
-                    {"role": "assistant", "content": "hey222222222"},
-                    {
-                        "role": "system",
-                        "content": "hi, pause your current discussion to summarize it in one reply",
-                    },
-                ],
-            }
-        )
-        out, _ = _openai_messages_for_gguf_chat(req, is_vision = False)
-        system_prompt, _, _ = _extract_content_parts(req.messages)
-        ordered = _apply_ordered_system_messages(out, system_prompt, apply_date = False)
-        assert ordered == [
-            {"role": "system", "content": "hey sys"},
-            {"role": "assistant", "content": "hey"},
-            {"role": "assistant", "content": "hey222222222"},
-            {
-                "role": "system",
-                "content": "hi, pause your current discussion to summarize it in one reply",
-            },
-        ]
-
-    def test_single_mid_conversation_system_message_preserves_order(self):
-        req = ChatCompletionRequest.model_validate(
-            {
-                "model": "default",
-                "messages": [
-                    {"role": "user", "content": "hi"},
-                    {"role": "system", "content": "respond in french"},
-                    {"role": "user", "content": "how are you?"},
-                ],
-            }
-        )
-        out, _ = _openai_messages_for_gguf_chat(req, is_vision = False)
-        system_prompt, _, _ = _extract_content_parts(req.messages)
-        ordered = _apply_ordered_system_messages(out, system_prompt, apply_date = False)
-        assert ordered == [
-            {"role": "user", "content": "hi"},
-            {"role": "system", "content": "respond in french"},
-            {"role": "user", "content": "how are you?"},
-        ]
-
-    def test_leading_only_and_no_system_still_normalize_with_system_prompt(self):
-        leading = [
-            {"role": "system", "name": "supervisor", "content": "be brief"},
-            {"role": "user", "content": "hi"},
-        ]
-        assert _apply_ordered_system_messages(
-            leading, "Today is Monday.\n\nbe brief", apply_date = False
-        ) == [
-            {"role": "system", "name": "supervisor", "content": "Today is Monday.\n\nbe brief"},
-            {"role": "user", "content": "hi"},
-        ]
-
-        no_sys = [{"role": "user", "content": "hi"}]
-        assert _apply_ordered_system_messages(no_sys, "Default system", apply_date = False) == [
-            {"role": "system", "content": "Default system"},
-            {"role": "user", "content": "hi"},
-        ]
-
-        trailing_with_recovery = [
-            {"role": "system", "content": "base"},
-            {"role": "user", "content": "hi"},
-            {"role": "system", "content": "depth 0"},
-        ]
-        assert _apply_ordered_system_messages(
-            trailing_with_recovery,
-            "base\n\ndepth 0",
-            apply_date = False,
-            cut_recovery_text = "finish concisely",
-        ) == [
-            {"role": "system", "content": "base\n\nfinish concisely"},
-            {"role": "user", "content": "hi"},
-            {"role": "system", "content": "depth 0"},
         ]
 
 
