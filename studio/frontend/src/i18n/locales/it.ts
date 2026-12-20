@@ -2793,6 +2793,7 @@ export const it = {
       avatarShape: "Forma dell'avatar",
       avatarShapeCircle: "Circolare",
       avatarShapeRounded: "Arrotondata",
+      avatarShapeNone: "Nessuna",
       greetingSloth: "Saluto",
       greetingSlothDescription: "Mostra il saluto nelle nuove chat.",
       greetingDefault: "Predefinito",
@@ -3617,6 +3618,17 @@ export const it = {
       title: "Chat",
       description:
         "Personalizza il comportamento della chat su questo dispositivo.",
+      modelPickerSize: {
+        title: "Selettore di modelli",
+        reset: "Reimposta",
+        auto: "Automatico",
+        width: "Larghezza",
+        widthDescription: "Quanto si apre largo il selettore di modelli. Automatico segue la finestra.",
+        height: "Altezza",
+        heightDescription: "Quanto si aprono alti l'elenco dei modelli e le impostazioni di esecuzione. Automatico segue la finestra.",
+        scale: "Dimensione degli elementi",
+        scaleDescription: "Testo, icone e spaziature nel selettore di modelli.",
+      },
       modelSelection: {
         title: "Impostazioni di selezione del modello",
         expandQuantizations: "Espandi le quantizzazioni",
