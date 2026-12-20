@@ -611,7 +611,9 @@ def _recover_cut_thought(payload) -> Optional[tuple[str, bool, bool]]:
     from core.inference import compaction_transcript
 
     transcript = compaction_transcript.write(
-        thread_id, [message.model_dump(exclude_none = True) for message in messages]
+        thread_id,
+        [message.model_dump(exclude_none = True) for message in messages],
+        locate_cut = True,
     )
     note = cut_thought.note(searchable, transcript)
     if resuming:
@@ -39483,7 +39485,8 @@ async def produce_openai_chat_completions(
                     compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                     compaction_percent = _request_compaction_percent(payload),
                     compact_context = getattr(payload, "compact_context", None) is True,
-                    record_cut_thought = _cut_recovery is None and _cut_thought_recoverable(payload),
+                    record_cut_thought = _cut_thought_recoverable(payload),
+                    recovering_thought = bool(_cut_recovery and _cut_recovery[2]),
                 )
 
             _tool_admission_mode = "chat_tool_stream" if payload.stream else "chat_tool_nonstream"
@@ -40432,8 +40435,8 @@ async def produce_openai_chat_completions(
                 # Tell the epoch gate tools are withheld; it cannot see that from process policy.
                 tools_withheld = _tool_loop_unusable,
                 chat_template_kwargs = _extra_chat_template_kwargs(payload),
-                # Once per thread: a recovery whose own thought is cut ends as before.
-                record_cut_thought = _cut_recovery is None,
+                record_cut_thought = _cut_thought_recoverable(payload),
+                recovering_thought = bool(_cut_recovery and _cut_recovery[2]),
                 stream_answer = bool(payload.stream),
             )
 
@@ -41432,8 +41435,6 @@ async def produce_openai_chat_completions(
         thought = (_sf_resumed_reasoning if _sf_reply["first"] else "") + reasoning
         if (
             not _sf_model_info.get("is_mlx")
-            # Once per thread: a recovery whose own thought is cut ends as before.
-            or _cut_recovery is not None
             or _wants_multiple_choices(payload)
             # The text must be the last turn's: exactly one turn end after it, none before any turn.
             or _sf_reply["ends"] != (1 if _sf_reply["turns"] else 0)
@@ -41453,7 +41454,9 @@ async def produce_openai_chat_completions(
             return
         from core.inference import cut_thought
 
-        if cut_thought.mark(payload.thread_id, thought):
+        if cut_thought.mark(
+            payload.thread_id, thought, continuing = bool(_cut_recovery and _cut_recovery[2])
+        ):
             logger.info("MLX thought cut by the context window; the thread's next request compacts")
 
     def _new_sf_reasoning_extractor(think_provenance = None):
