@@ -30,7 +30,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 MIB = 1024**2
 GIB = 1024**3
 
-# Verbatim r14.2 refusal from outputs/o1r141_1219/gpu4090/job141/out/runs/B/B000_c2_A_r0.log:48-54.
+# Verbatim llama.cpp r14.2 system-memory fit refusal.
 R142_SYSMEM_REFUSAL = [
     "0.01.479.518 E common_fit_check_shortfall: the model does not fit at this context size: "
     "system memory: this placement needs 31308 MiB (KV cache, compute buffers, weights) of "
@@ -114,9 +114,7 @@ def _qwen4_24g_plan(
 def test_c2_22_6_gib_host_keeps_mmap_when_20_4_gib_experts_exceed_avail_ram(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, spec
 ):
-    # At 22.6 GiB available RAM (row 172 c2), 20.4 GiB of pinned experts + server + 2 GiB headroom
-    # = 23.4 GiB > 22.6 GiB, so Studio must keep mmap (--moe-cache-mib rides mmap) rather than emit
-    # --load-mode none and trigger r14.2's 31,308 MiB unmapped-weight fit refusal.
+    # 20.4 GiB pinned experts + server + headroom exceed 22.6 GiB available: stay on mmap.
     _backend, cmd = _qwen4_24g_plan(
         tmp_path,
         monkeypatch,
