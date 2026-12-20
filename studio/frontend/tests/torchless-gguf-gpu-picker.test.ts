@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type * as GpuHooks from "../src/hooks/use-gpu-info.ts";
 import { pinnableGpuContext } from "../src/hooks/gpu-selection.ts";
+import { resolveFreeGpuCapacityGb } from "../src/hooks/gpu-vram.ts";
 import { normalizeDenseQuantSchemes } from "../src/lib/dense-quant-schemes.ts";
 import { normalizeReportedOffloadFitTiers } from "../src/lib/offload-fit-tiers.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -119,13 +120,27 @@ test("a Vulkan-only card never shares an id with a torchless CUDA card", () => {
       },
     ],
   };
+  const devices = hooks.useGpuDevices();
+  assert.deepEqual(pinnableGpuContext(devices, false, true).ids, [0, 1]);
   assert.deepEqual(
-    hooks.useGpuDevices().map((d) => [d.index, d.name]),
-    [
-      [0, "NVIDIA GeForce RTX 5060 Ti"],
-      [1, "NVIDIA GeForce RTX 4070 Ti SUPER"],
-    ],
+    devices.filter((d) => d.index === 1).map((d) => d.name),
+    ["NVIDIA GeForce RTX 4070 Ti SUPER"],
   );
+  const freeGb = (pinnedGpuIds: number[] | null) =>
+    resolveFreeGpuCapacityGb({
+      devices,
+      pinnedGpuIds,
+      budgetFraction: 1,
+      unifiedMemory: false,
+      unifiedPoolReportedAsGpuMemory: false,
+      usableSystemRamGb: 46,
+      systemRamReserveDeficitGb: 0,
+      systemRamAvailableKnown: true,
+    });
+  // Unpinned, llama.cpp also fills the Vulkan card; a pick of id 1 never counts it.
+  assert.equal(freeGb(null).known, true);
+  assert.ok(freeGb(null).gb > freeGb([0, 1]).gb + 20);
+  assert.ok(freeGb([1]).gb <= 14);
 });
 
 test("a torch GPU inventory still wins over the inference rows", () => {
