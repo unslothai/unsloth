@@ -69,10 +69,8 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
     // A call left without a result once its turn ended was stopped or lost: not still running.
     if (pending && !live) return;
     items.push({
-      id:
-        typeof part.toolCallId === "string"
-          ? part.toolCallId
-          : `${message.id}:${index}`,
+      // Local tool ids ("call_0") restart each turn: only with the message do they name one call.
+      id: `${message.id}:${typeof part.toolCallId === "string" ? part.toolCallId : index}`,
       messageId: message.id,
       tool: part.toolName,
       detail: detailOf(part.args),

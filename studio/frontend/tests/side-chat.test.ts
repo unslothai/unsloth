@@ -35,17 +35,18 @@ test("context is the owning chat's, read once at the send, before the run awaits
   const panel = read("../src/features/chat/components/side-chat.tsx");
   // Only its own chat's messages: a reader for chat A gives nothing while chat B is shown.
   assert.match(panel, /useBrowserStore\.getState\(\)\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
-  assert.match(panel, /sideContext=\{readContext\}/);
+  assert.match(panel, /const side = useMemo\(\s*\(\) => \(\{ context: readContext, chat: \(\) => chatRef\.current \}\),\s*\[readContext\],?\s*\);/);
+  assert.match(panel, /side=\{side\}/);
   const adapter = read("../src/features/chat/api/chat-adapter.ts");
   const run = adapter.slice(adapter.indexOf("export function createOpenAIStreamAdapter"));
-  const snapshot = run.indexOf("const sideContext = options.sideContext?.() ?? [];");
+  const snapshot = run.indexOf("const sideContext = options.side?.context() ?? [];");
   assert.ok(snapshot > 0 && snapshot < run.indexOf("await "), "snapshot before the first await");
   assert.match(run, /if \(sideContext\.length > 0\) outboundMessages = \[\.\.\.sideContext, \.\.\.outboundMessages\];/);
 });
 
 test("the side chat is a full chat that is never saved and never takes over the chat on screen", () => {
   const panel = read("../src/features/chat/components/side-chat.tsx");
-  assert.match(panel, /<ChatRuntimeProvider\s+modelType="base"\s+detached=\{true\}\s+sideContext=\{readContext\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}\s*>/);
+  assert.match(panel, /<ChatRuntimeProvider\s+modelType="base"\s+detached=\{true\}\s+side=\{side\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}\s*>/);
   assert.match(panel, /<Thread hideWelcome=\{true\} \/>/);
   // The panel sits in the main chat's runtime, which cannot nest another: the side chat runs beside it.
   assert.match(panel, /\{slot \? createPortal\(<SideChatView active=\{active\} \/>, slot\) : null\}/);
@@ -98,4 +99,9 @@ test("a side chat survives its chat being saved: keyed by its tab, with a contex
   assert.match(panel, /<SideChatInstance key=\{tabId\} chat=\{chat\} active=\{active\} \/>/);
   assert.match(panel, /chatRef\.current = chat;/);
   assert.match(panel, /useBrowserStore\.getState\(\)\.chat === chatRef\.current/);
+});
+
+test("a side chat's browser actions open in the panel of the chat it sits beside", () => {
+  const adapter = read("../src/features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /: options\.side\s*\? options\.side\.chat\(\)/);
 });

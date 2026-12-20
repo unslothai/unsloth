@@ -732,8 +732,12 @@ type OpenAIStreamAdapterOptions = {
   pairId?: string;
   /** Overrides the pane scope tool output is filed under; must match the cards' ToolPaneScopeContext. */
   toolScope?: string;
-  /** A side chat's main chat so far, sent ahead of its own turns and never shown in it. */
-  sideContext?: () => { role: "user" | "assistant"; content: string }[];
+  /** A side chat: its main chat so far, sent ahead of its own turns and never shown in it, and that
+   *  chat's browser key, so browser actions land in the panel it is shown in. */
+  side?: {
+    context: () => { role: "user" | "assistant"; content: string }[];
+    chat: () => string;
+  };
 };
 
 export const sentAudioNames = new Map<string, string>();
@@ -5177,7 +5181,7 @@ export function createOpenAIStreamAdapter(
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
       // At the send, before any await: a switch to another chat meanwhile must not change whose context it is.
-      const sideContext = options.sideContext?.() ?? [];
+      const sideContext = options.side?.context() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -6372,7 +6376,9 @@ export function createOpenAIStreamAdapter(
       // A new chat's browser is the one on screen as it sends; a switch mid-run must not move it.
       const browserChat = options.pairId
         ? `compare:${options.pairId}`
-        : threadKey === "__default"
+        : options.side
+          ? options.side.chat()
+          : threadKey === "__default"
           ? shownBrowserChat()
           : undefined;
       // A first turn files its handles under "__default" and autosave re-keys them mid-run, so resolve per use.

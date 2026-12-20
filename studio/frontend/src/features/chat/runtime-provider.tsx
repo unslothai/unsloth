@@ -3485,7 +3485,7 @@ function useRuntimeHook(
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
   detached = false,
-  sideContext?: SideContextReader,
+  side?: SideChatBinding,
 ): ReturnType<typeof useLocalRuntime> {
   const adapters = useStudioRuntimeAdapters(
     modelType,
@@ -3502,10 +3502,10 @@ function useRuntimeHook(
           modelType,
           pairId,
           ...(detached ? { toolScope: SIDE_CHAT_TOOL_SCOPE } : {}),
-          sideContext,
+          side,
         }),
       ),
-    [modelType, pairId, detached, sideContext],
+    [modelType, pairId, detached, side],
   );
   return useLocalRuntime(persistedChatAdapter, { adapters });
 }
@@ -3518,7 +3518,7 @@ function createRuntimeHook(
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
   detached = false,
-  sideContext?: SideContextReader,
+  side?: SideChatBinding,
 ) {
   return function useConfiguredRuntimeHook(): ReturnType<
     typeof useLocalRuntime
@@ -3531,7 +3531,7 @@ function createRuntimeHook(
       backgroundedRef,
       newThreadSwitchStateRef,
       detached,
-      sideContext,
+      side,
     );
   };
 }
@@ -4807,7 +4807,11 @@ export function useInComparePane(): boolean {
 // A side chat: a second, never-saved chat beside the one on screen, which stays the active chat.
 const DetachedChatContext = createContext(false);
 
-type SideContextReader = () => { role: "user" | "assistant"; content: string }[];
+/** A side chat's ties to the chat it sits beside: that chat's turns as context, and its key for browser actions. */
+type SideChatBinding = {
+  context: () => { role: "user" | "assistant"; content: string }[];
+  chat: () => string;
+};
 
 export function useInDetachedChat(): boolean {
   return useContext(DetachedChatContext);
@@ -4829,7 +4833,7 @@ export function ChatRuntimeProvider({
   listThreads = true,
   backgrounded = false,
   detached = false,
-  sideContext,
+  side,
   onInitialHistoryReady,
   onCompactionCountChange,
 }: {
@@ -4844,8 +4848,8 @@ export function ChatRuntimeProvider({
   backgrounded?: boolean;
   /** Leaves the active chat, its settings and context usage to the chat on screen. */
   detached?: boolean;
-  /** A detached chat's context, read when each of its turns is sent; stable per chat. */
-  sideContext?: SideContextReader;
+  /** A detached chat's ties to the chat it sits beside; stable per side chat. */
+  side?: SideChatBinding;
   onInitialHistoryReady?: () => void;
   onCompactionCountChange?: (threadId: string, count: number) => void;
 }): ReactElement {
@@ -4873,9 +4877,9 @@ export function ChatRuntimeProvider({
         backgroundedRef,
         newThreadSwitchStateRef,
         detached,
-        sideContext,
+        side,
       ),
-    [initialThreadId, modelType, onInitialHistoryReady, pairId, detached, sideContext],
+    [initialThreadId, modelType, onInitialHistoryReady, pairId, detached, side],
   );
   const runtime = useRemoteThreadListRuntime({
     runtimeHook,

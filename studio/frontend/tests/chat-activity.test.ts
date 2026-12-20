@@ -21,8 +21,8 @@ test("each tool call is one entry with a short detail; checklist updates are lef
     { id: "m2", content: [tool("c2", "update_todos", { todos: [] }, "Task list updated"), tool("c3", "python", { code: "1/0" }, "Error: ZeroDivisionError")] },
   ];
   assert.deepEqual(chatToolActivity(messages), [
-    { id: "c1", messageId: "m1", tool: "web_search", detail: "llama sizes", state: "done" },
-    { id: "c3", messageId: "m2", tool: "python", detail: "1/0", state: "failed" },
+    { id: "m1:c1", messageId: "m1", tool: "web_search", detail: "llama sizes", state: "done" },
+    { id: "m2:c3", messageId: "m2", tool: "python", detail: "1/0", state: "failed" },
   ]);
 });
 
@@ -44,4 +44,12 @@ test("running work leads, finished work follows newest first, and cleared entrie
   const { running, finished } = arrangeActivity(items, new Set(["a"]));
   assert.deepEqual(running.map((item) => item.id), ["b"]);
   assert.deepEqual(finished.map((item) => item.id), ["d", "c"]);
+});
+
+test("a tool id the next turn reuses is a new entry, so clearing the old one does not hide it", () => {
+  const first = { id: "m1", content: [tool("call_0", "python", { code: "a" }, "ok")] };
+  const second = { id: "m2", content: [tool("call_0", "python", { code: "b" }, "ok")] };
+  const items = chatToolActivity([first, second]);
+  assert.deepEqual(items.map((item) => item.id), ["m1:call_0", "m2:call_0"]);
+  assert.deepEqual(arrangeActivity(items, new Set(["m1:call_0"])).finished.map((item) => item.detail), ["b"]);
 });

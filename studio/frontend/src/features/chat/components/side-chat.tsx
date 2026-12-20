@@ -8,7 +8,7 @@ import { useT } from "@/i18n";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { MessageCirclePlusIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { sideChatHistory } from "../lib/side-chat";
@@ -140,11 +140,15 @@ function SideChatInstance({ chat, active }: { chat: string; active: boolean }) {
         : [],
     [],
   );
+  const side = useMemo(
+    () => ({ context: readContext, chat: () => chatRef.current }),
+    [readContext],
+  );
   return (
     <ChatRuntimeProvider
       modelType="base"
       detached={true}
-      sideContext={readContext}
+      side={side}
       syncActiveThreadId={false}
       listThreads={false}
     >
