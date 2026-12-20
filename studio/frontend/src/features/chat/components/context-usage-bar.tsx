@@ -486,7 +486,8 @@ export const ContextUsageBar: FC<
         align="end"
         sideOffset={8}
         aria-label={t("context.title")}
-        className="dropdown-surface w-80 gap-3 rounded-lg px-4"
+        // The shell clips and an inner box scrolls, so a scrollbar never squares the rounded corners.
+        className="dropdown-surface w-80 gap-0 overflow-hidden rounded-lg p-0"
         onPointerEnter={() => clearTimeout(hoverTimer.current)}
         onPointerLeave={() => hoverIntent(false)}
         onOpenAutoFocus={(event) => {
@@ -497,7 +498,9 @@ export const ContextUsageBar: FC<
           restoreTriggerFocus.current = false;
         }}
       >
-        {renderPanel(renderUsage)}
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain p-4">
+          {renderPanel(renderUsage)}
+        </div>
       </PopoverContent>
     </Popover>
   );

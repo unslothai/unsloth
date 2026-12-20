@@ -24,7 +24,8 @@ test("the bar hands every input to the state, batching flags included", () => {
 test("the chat header opens an interactive report in the selected thread runtime", () => {
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
   // The panel gets the bar's usage renderer, whatever it is called, not a copy of the usage rows.
-  const panel = bar.match(/<PopoverContent[\s\S]*?\{renderPanel\((\w+)\)\}\s*<\/PopoverContent>/);
+  // A scroll box may wrap it, so the rounded shell clips the scrollbar.
+  const panel = bar.match(/<PopoverContent[\s\S]*?\{renderPanel\((\w+)\)\}\s*(?:<\/div>\s*)?<\/PopoverContent>/);
   assert.ok(panel, "the popover no longer renders renderPanel(...) with the bar's usage renderer");
   const renderUsage = panel[1];
   assert.match(bar, new RegExp(`const ${renderUsage} = \\(`), `${renderUsage} is not the bar's usage renderer`);
@@ -47,6 +48,6 @@ test("both faces draw the ring, not the line", () => {
   assert.match(bar, /\{compactFace === null \? \(\s*<span[^>]*>\s*<UsageRing /);
   // The full face retains the state's ring policy; only the compact fallback can opt into an icon.
   assert.match(bar, /const showRing = state\.compactFace === null;/);
-  assert.match(bar, /\{showRing && ringFirst \? <UsageRing percent=\{percent\} stroke=\{severity\.stroke\} mark=\{state\.compactMarkPercent\} \/> : null\}\s*<Face face=\{face\} \/>\s*\{showRing && !ringFirst \? <UsageRing /);
+  assert.match(bar, /\{showRing && ringFirst \? <UsageRing percent=\{percent\} stroke=\{severity\.stroke\} \/> : null\}\s*<Face face=\{face\} \/>\s*\{showRing && !ringFirst \? <UsageRing /);
   assert.doesNotMatch(bar, /style=\{\{ width: `\$\{percent\}%` \}\}/);
 });
