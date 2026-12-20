@@ -11,7 +11,7 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 register("./thread-sampling-resolver.mjs", import.meta.url);
-const { describePlacement, loadedPlacementFrom, placementChip } = await import(
+const { describePlacement, loadedPlacementFrom, placementChip, placementPool, placementResident } = await import(
   "../src/features/chat/lib/partial-offload.ts"
 );
 const { en } = await import("../src/i18n/locales/en.ts");
@@ -116,7 +116,63 @@ test("the chip sits beside the composer's model picker and hides for API models,
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /<LoadedPlacementChip \/>\s*<ComposerModelPicker side=\{menuSide\} \/>/);
   const chip = readSrc("features/chat/components/loaded-placement-chip.tsx");
-  assert.match(chip, /if \(placement === null \|\| external \|\| loading\) return null;/);
+  assert.match(chip, /if \(placement === null \|\| loading \|\| isExternalModelId\(checkpoint\)\) return null;/);
+  assert.match(chip, /if \(!placementResident\(loadedModels, checkpoint, variant\)\) return null;/);
   assert.match(chip, /if \(!gpu\.available && !appleSilicon\) return null;/);
   assert.match(chip, /copyToClipboard\(chip\.summary\)/);
+});
+
+test("the chip shows only while the selected model is still loaded", () => {
+  const path = "/models/unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_K_M.gguf";
+  assert.equal(placementResident([{ id: path, quant: null, checkpoint: path }], path, null), true);
+  // Idle unload empties the loaded list but keeps the pick and the placement snapshot.
+  assert.equal(placementResident([], path, null), false);
+  // Another resident (Keep multiple models loaded) does not vouch for the selected one.
+  assert.equal(placementResident([{ id: "unsloth/gemma-3-270m-it-GGUF", quant: "Q8_0" }], path, null), false);
+  // A hub pick served as its quant-qualified copy still counts.
+  assert.equal(
+    placementResident(
+      [{ id: "unsloth/Qwen3-0.6B-GGUF:Q4_K_M", quant: "Q4_K_M", checkpoint: "unsloth/Qwen3-0.6B-GGUF:Q4_K_M" }],
+      "unsloth/Qwen3-0.6B-GGUF",
+      "Q4_K_M",
+    ),
+    true,
+  );
+  assert.equal(placementResident([{ id: path }], "", null), false);
+});
+
+const device = (index: number, extra: Record<string, unknown> = {}) => ({
+  index,
+  indexKind: "physical" as const,
+  name: `GPU ${index}`,
+  memoryTotalGb: 24,
+  memoryFreeGb: 20,
+  sharedMemory: false,
+  pinnable: true,
+  diffusionPinnable: true,
+  ...extra,
+});
+
+test("one memory figure only when every GPU holding the model shares host memory", () => {
+  const apu = device(0, { unifiedMemory: true, memoryTotalGb: 4 });
+  const discrete = device(1);
+  const pool = (devices: ReturnType<typeof device>[], ids: number[] | null) =>
+    placementPool({ appleSilicon: false, devices, loadedGpuIds: ids, loadedGpuIndexKind: ids ? "physical" : null });
+  // A ROCm APU beside a discrete card: a load pinned to the card keeps VRAM and RAM apart.
+  assert.equal(pool([apu, discrete], [1]), null);
+  // Unpinned on that host, the model may span both: still apart.
+  assert.equal(pool([apu, discrete], null), null);
+  // Pinned to the APU, or an APU-only host: one pool.
+  assert.equal(pool([apu, discrete], [0]), "shared");
+  assert.equal(pool([apu], null), "shared");
+  assert.equal(pool([device(0, { sharedMemory: true })], null), "shared");
+  // A pinned id this device list lacks, or no list yet: unknown, so the figures stay apart.
+  assert.equal(pool([apu], [3]), null);
+  assert.equal(pool([], null), null);
+  // Apple Silicon is one pool whatever the list says.
+  assert.equal(placementPool({ appleSilicon: true, devices: [], loadedGpuIds: null, loadedGpuIndexKind: null }), "unified");
+  // The pool reaches the readout: 12 GiB on the card and 5 GiB on the host stay two figures.
+  const split = { offloaded: 20, total: 31, overflowLayers: null, gpuWeightsMib: 12288, hostWeightsMib: 5120, expertCacheMib: null };
+  assert.equal(describePlacement(split, t, pool([apu, discrete], [1])).memory, "12 GiB in VRAM · 5.0 GiB in RAM");
+  assert.equal(describePlacement(split, t, pool([apu], null)).memory, "17 GiB in shared memory");
 });

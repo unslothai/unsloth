@@ -5,6 +5,9 @@ import { formatGiB } from "../../../lib/memory/format";
 import type { Translate } from "./generation-progress";
 import type { LoadedPlacement } from "../stores/chat-runtime-store";
 import { cpuFallbackMessage } from "../utils/mmproj-fallback";
+import { sharesHostMemory } from "../../../hooks/gpu-vram";
+import type { GpuIndexKind, SystemGpuDevice } from "../../../hooks/gpu-selection";
+import { modelIdsMatch, servedCheckpoint } from "../../hub/lib/model-identity";
 
 // React-free so node:test can import it.
 
@@ -308,4 +311,41 @@ export function placementChip(
     memory,
     summary: [layers, memory].filter((part) => part !== null).join(" · "),
   };
+}
+
+/** The placement snapshot outlives the weights when idle unload frees them (the status sync keeps the pick and
+ *  the snapshot then), so the chip shows only while the server still lists the selected model as loaded. */
+export function placementResident(
+  loaded: readonly { id: string; quant?: string | null; checkpoint?: string }[],
+  checkpoint: string,
+  variant: string | null | undefined,
+): boolean {
+  if (!checkpoint) return false;
+  const served = servedCheckpoint(loaded, checkpoint, variant);
+  return loaded.some(
+    (m) => modelIdsMatch(m.checkpoint ?? m.id, served) || modelIdsMatch(m.id, served),
+  );
+}
+
+/** One figure only when every GPU holding the model shares host memory: a ROCm APU beside a discrete card makes
+ *  the host "unified" for fit verdicts, but a load on the discrete card has VRAM and RAM apart. Unknown residency
+ *  (no device list, or a pinned id this list lacks) keeps the figures apart. */
+export function placementPool({
+  appleSilicon,
+  devices,
+  loadedGpuIds,
+  loadedGpuIndexKind,
+}: {
+  appleSilicon: boolean;
+  devices: readonly SystemGpuDevice[];
+  loadedGpuIds: readonly number[] | null;
+  loadedGpuIndexKind: GpuIndexKind | null;
+}): PlacementPool | null {
+  if (appleSilicon) return "unified";
+  const pinned = loadedGpuIds !== null && loadedGpuIds.length > 0 ? loadedGpuIds : null;
+  const resident = pinned
+    ? devices.filter((d) => d.indexKind === loadedGpuIndexKind && pinned.includes(d.index))
+    : devices;
+  if (resident.length === 0 || (pinned !== null && resident.length !== pinned.length)) return null;
+  return resident.every(sharesHostMemory) ? "shared" : null;
 }

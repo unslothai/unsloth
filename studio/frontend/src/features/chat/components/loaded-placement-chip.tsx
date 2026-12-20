@@ -10,13 +10,17 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
-import { useInferenceGpuInfo } from "@/hooks/use-gpu-info";
+import { useGpuDevices, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
 import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { isExternalModelId } from "../external-providers";
-import { placementChip, type PlacementPool } from "../lib/partial-offload";
+import {
+  placementChip,
+  placementPool,
+  placementResident,
+} from "../lib/partial-offload";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 
 /** Where the loaded GGUF's weights landed, for as long as it stays loaded (#24609). The load toast says it once;
@@ -24,21 +28,20 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 export function LoadedPlacementChip() {
   const t = useT();
   const placement = useChatRuntimeStore((s) => s.loadedPlacement);
-  const external = useChatRuntimeStore((s) =>
-    isExternalModelId(s.params.checkpoint),
-  );
+  const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
+  const variant = useChatRuntimeStore((s) => s.activeGgufVariant);
+  const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   const loading = useChatRuntimeStore((s) => s.modelLoading);
+  const loadedGpuIds = useChatRuntimeStore((s) => s.loadedGpuIds);
+  const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
   const gpu = useInferenceGpuInfo(placement !== null);
+  const devices = useGpuDevices();
+  if (placement === null || loading || isExternalModelId(checkpoint)) return null;
+  if (!placementResident(loadedModels, checkpoint, variant)) return null;
   // Without a GPU, "all layers on the CPU" is the only placement there is, not news.
-  if (placement === null || external || loading) return null;
   if (!gpu.available && !appleSilicon) return null;
-  // The same pool the memory estimate names: "unified" on Apple Silicon, "shared" on other one-pool machines.
-  const pool: PlacementPool | null = appleSilicon
-    ? "unified"
-    : gpu.unifiedMemory || gpu.sharedMemory
-      ? "shared"
-      : null;
+  const pool = placementPool({ appleSilicon, devices, loadedGpuIds, loadedGpuIndexKind });
   const chip = placementChip(placement, t, pool);
   if (chip === null) return null;
   const title = t("generationStats.placement.title");
