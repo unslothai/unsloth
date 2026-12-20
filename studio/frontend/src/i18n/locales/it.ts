@@ -3527,7 +3527,7 @@ export const it = {
         usagePrompt: "Poi, in {agent}, digita:",
         copyUsagePrompt: "Copia il prompt d'uso del subagente",
         defaultPrompt:
-          "Avvia un agente locale per implementare questa funzione.",
+          "Chiedi a un agente locale di spiegare come funziona questa funzione.",
         opencodePrompt: "@unsloth trova la causa di questo test che non passa",
       },
       quickstart: {

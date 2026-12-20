@@ -3740,7 +3740,7 @@ export const es = {
         copySetupCommand: "Copiar el comando de configuración del subagente",
         usagePrompt: "Luego, en {agent}, escribe:",
         copyUsagePrompt: "Copiar el prompt de uso del subagente",
-        defaultPrompt: "Crea un agente local para implementar esta función.",
+        defaultPrompt: "Pide a un agente local que explique cómo funciona esta función.",
         opencodePrompt: "@unsloth encuentra la causa de este fallo en las pruebas",
       },
       quickstart: {

@@ -3955,7 +3955,7 @@ export const cs = {
         copySetupCommand: "Kopírovat příkaz pro nastavení subagenta",
         usagePrompt: "Pak v agentovi {agent} napište:",
         copyUsagePrompt: "Kopírovat prompt pro použití subagenta",
-        defaultPrompt: "Spusť místního agenta, který implementuje tuto funkci.",
+        defaultPrompt: "Požádej místního agenta o vysvětlení této funkce.",
         opencodePrompt: "@unsloth najdi příčinu tohoto selhání testu",
       },
       quickstart: {

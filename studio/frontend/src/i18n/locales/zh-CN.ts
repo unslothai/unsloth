@@ -3656,7 +3656,7 @@ export const zhCN = {
         copySetupCommand: "复制子智能体配置命令",
         usagePrompt: "然后在 {agent} 中输入：",
         copyUsagePrompt: "复制子智能体调用提示词",
-        defaultPrompt: "启动一个本地智能体来实现这个函数。",
+        defaultPrompt: "请让本地智能体解释这个函数的工作原理。",
         opencodePrompt: "@unsloth 找出这个测试失败的原因",
       },
       quickstart: {

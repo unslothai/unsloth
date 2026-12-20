@@ -3746,7 +3746,7 @@ export const fr = {
         copySetupCommand: "Copier la commande de configuration du sous-agent",
         usagePrompt: "Ensuite, dans {agent}, tapez :",
         copyUsagePrompt: "Copier le prompt d'utilisation du sous-agent",
-        defaultPrompt: "Lance un agent local pour implémenter cette fonction.",
+        defaultPrompt: "Demande à un agent local d’expliquer cette fonction.",
         opencodePrompt: "@unsloth trouve la cause de cet échec de test",
       },
       quickstart: {

@@ -3940,7 +3940,7 @@ export const id = {
         usagePrompt: "Lalu di {agent}, ketik:",
         copyUsagePrompt: "Salin prompt penggunaan subagen",
         defaultPrompt:
-          "Jalankan agen lokal untuk mengimplementasikan fungsi ini.",
+          "Minta agen lokal menjelaskan cara kerja fungsi ini.",
         opencodePrompt: "@unsloth temukan penyebab kegagalan tes ini",
       },
       quickstart: {

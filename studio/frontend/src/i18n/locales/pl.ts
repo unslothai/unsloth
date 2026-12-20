@@ -3976,7 +3976,7 @@ export const pl = {
         usagePrompt: "Następnie w {agent} wpisz:",
         copyUsagePrompt: "Kopiuj prompt użycia podagenta",
         defaultPrompt:
-          "Uruchom lokalnego agenta, aby zaimplementował tę funkcję.",
+          "Poproś lokalnego agenta o wyjaśnienie działania tej funkcji.",
         opencodePrompt: "@unsloth znajdź przyczynę niepowodzenia tego testu",
       },
       quickstart: {

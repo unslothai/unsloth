@@ -3709,7 +3709,7 @@ export const ar = {
         copySetupCommand: "نسخ أمر إعداد الوكيل الفرعي",
         usagePrompt: "ثم اكتب في {agent}:",
         copyUsagePrompt: "نسخ موجّه استخدام الوكيل الفرعي",
-        defaultPrompt: "شغّل وكيلًا محليًا لتنفيذ هذه الدالة.",
+        defaultPrompt: "اطلب من وكيل محلي شرح كيفية عمل هذه الدالة.",
         opencodePrompt: "@unsloth ابحث عن سبب فشل هذا الاختبار",
       },
       quickstart: {

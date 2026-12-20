@@ -3714,7 +3714,7 @@ export const hi = {
         copySetupCommand: "सबएजेंट सेटअप कमांड कॉपी करें",
         usagePrompt: "फिर {agent} में यह टाइप करें:",
         copyUsagePrompt: "सबएजेंट उपयोग प्रॉम्प्ट कॉपी करें",
-        defaultPrompt: "इस फ़ंक्शन को लागू करने के लिए एक लोकल एजेंट चलाओ।",
+        defaultPrompt: "किसी स्थानीय एजेंट से इस फ़ंक्शन का काम समझाने के लिए कहें।",
         opencodePrompt: "@unsloth इस टेस्ट के फेल होने की वजह ढूंढो",
       },
       quickstart: {

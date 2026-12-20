@@ -3778,7 +3778,7 @@ export const zhTW = {
         copySetupCommand: "複製子代理程式設定指令",
         usagePrompt: "接著在 {agent} 中輸入：",
         copyUsagePrompt: "複製子代理程式使用提示詞",
-        defaultPrompt: "派出一個本機代理程式來實作這個函式。",
+        defaultPrompt: "請讓本機代理程式說明這個函式的運作方式。",
         opencodePrompt: "@unsloth 找出這個測試失敗的原因",
       },
       quickstart: {

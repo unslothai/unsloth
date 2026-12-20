@@ -3936,7 +3936,7 @@ export const vi = {
         copySetupCommand: "Sao chép lệnh thiết lập tác tử phụ",
         usagePrompt: "Sau đó trong {agent}, nhập:",
         copyUsagePrompt: "Sao chép lời nhắc sử dụng tác tử phụ",
-        defaultPrompt: "Tạo một tác tử cục bộ để triển khai hàm này.",
+        defaultPrompt: "Yêu cầu một tác tử cục bộ giải thích cách hoạt động của hàm này.",
         opencodePrompt:
           "@unsloth tìm nguyên nhân khiến bài kiểm thử này thất bại",
       },

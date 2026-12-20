@@ -3982,7 +3982,7 @@ export const es419 = {
         copySetupCommand: "Copiar el comando de configuración del subagente",
         usagePrompt: "Luego, en {agent}, escribe:",
         copyUsagePrompt: "Copiar el prompt de uso del subagente",
-        defaultPrompt: "Inicia un agente local para implementar esta función.",
+        defaultPrompt: "Pídele a un agente local que explique cómo funciona esta función.",
         opencodePrompt:
           "@unsloth encuentra la causa de esta falla en la prueba",
       },

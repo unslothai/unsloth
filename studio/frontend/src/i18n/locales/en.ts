@@ -3729,7 +3729,7 @@ export const en = {
         copySetupCommand: "Copy subagent setup command",
         usagePrompt: "Then in {agent}, type:",
         copyUsagePrompt: "Copy subagent usage prompt",
-        defaultPrompt: "Spawn a local agent to implement this function.",
+        defaultPrompt: "Ask a local agent to explain how this function works.",
         opencodePrompt: "@unsloth find the cause of this test failure",
       },
       quickstart: {

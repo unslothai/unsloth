@@ -3770,7 +3770,7 @@ export const he = {
         copySetupCommand: "העתק פקודת הגדרת תת-סוכן",
         usagePrompt: "לאחר מכן ב-{agent}, הקלד:",
         copyUsagePrompt: "העתק פרומפט שימוש בתת-סוכן",
-        defaultPrompt: "הפעל סוכן מקומי כדי לממש את הפונקציה הזו.",
+        defaultPrompt: "בקש מסוכן מקומי להסביר כיצד הפונקציה הזו עובדת.",
         opencodePrompt: "@unsloth מצא את הסיבה לכישלון הבדיקה הזו",
       },
       quickstart: {

@@ -3977,7 +3977,7 @@ export const nl = {
         usagePrompt: "Typ daarna in {agent}:",
         copyUsagePrompt: "Gebruiksprompt voor subagent kopiëren",
         defaultPrompt:
-          "Start een lokale agent om deze functie te implementeren.",
+          "Vraag een lokale agent om uit te leggen hoe deze functie werkt.",
         opencodePrompt: "@unsloth zoek de oorzaak van deze mislukte test",
       },
       quickstart: {

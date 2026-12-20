@@ -3749,7 +3749,7 @@ export const de = {
         usagePrompt: "Geben Sie dann in {agent} Folgendes ein:",
         copyUsagePrompt: "Nutzungs-Prompt für den Subagenten kopieren",
         defaultPrompt:
-          "Starte einen lokalen Agenten, um diese Funktion zu implementieren.",
+          "Bitte einen lokalen Agenten, diese Funktion zu erklären.",
         opencodePrompt: "@unsloth finde die Ursache dieses Testfehlers",
       },
       quickstart: {

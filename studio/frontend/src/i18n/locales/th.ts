@@ -3809,7 +3809,7 @@ export const th = {
         copySetupCommand: "คัดลอกคำสั่งตั้งค่าเอเจนต์ย่อย",
         usagePrompt: "จากนั้นใน {agent} ให้พิมพ์:",
         copyUsagePrompt: "คัดลอกพรอมต์การใช้งานเอเจนต์ย่อย",
-        defaultPrompt: "สร้างเอเจนต์ภายในเครื่องเพื่อเขียนฟังก์ชันนี้",
+        defaultPrompt: "ขอให้เอเจนต์ในเครื่องอธิบายการทำงานของฟังก์ชันนี้",
         opencodePrompt: "@unsloth หาสาเหตุที่การทดสอบนี้ล้มเหลว",
       },
       quickstart: {

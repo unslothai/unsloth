@@ -3858,7 +3858,7 @@ export const sv = {
         usagePrompt: "Skriv sedan i {agent}:",
         copyUsagePrompt: "Kopiera uppmaning för underagent",
         defaultPrompt:
-          "Starta en lokal agent för att implementera denna funktion.",
+          "Be en lokal agent förklara hur funktionen fungerar.",
         opencodePrompt: "@unsloth hitta orsaken till det här testfelet",
       },
       quickstart: {

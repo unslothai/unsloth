@@ -3935,7 +3935,7 @@ export const tr = {
         copySetupCommand: "Alt ajan kurulum komutunu kopyala",
         usagePrompt: "Ardından {agent} içinde şunu yazın:",
         copyUsagePrompt: "Alt ajan kullanım istemini kopyala",
-        defaultPrompt: "Bu fonksiyonu uygulamak için yerel bir ajan başlat.",
+        defaultPrompt: "Yerel bir ajandan bu fonksiyonun nasıl çalıştığını açıklamasını iste.",
         opencodePrompt: "@unsloth bu test hatasının nedenini bul",
       },
       quickstart: {

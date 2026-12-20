@@ -3676,7 +3676,7 @@ export const ja = {
         usagePrompt: "続いて {agent} で次のように入力します:",
         copyUsagePrompt: "サブエージェントの利用プロンプトをコピー",
         defaultPrompt:
-          "ローカルエージェントを起動して、この関数を実装してください。",
+          "ローカルエージェントにこの関数の仕組みを説明してもらってください。",
         opencodePrompt: "@unsloth このテスト失敗の原因を調べて",
       },
       quickstart: {

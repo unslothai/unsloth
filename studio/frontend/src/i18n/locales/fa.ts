@@ -3922,7 +3922,7 @@ export const fa = {
         copySetupCommand: "کپی فرمان راه‌اندازی زیرعامل",
         usagePrompt: "سپس در {agent} تایپ کنید:",
         copyUsagePrompt: "کپی پرامپت استفاده از زیرعامل",
-        defaultPrompt: "یک عامل محلی ایجاد کن تا این تابع را پیاده‌سازی کند.",
+        defaultPrompt: "از یک عامل محلی بخواه نحوه کار این تابع را توضیح دهد.",
         opencodePrompt: "@unsloth علت شکست این تست را پیدا کن",
       },
       quickstart: {

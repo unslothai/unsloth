@@ -3723,7 +3723,7 @@ export const ptBR = {
         copySetupCommand: "Copiar comando de configuração do subagente",
         usagePrompt: "Depois, no {agent}, digite:",
         copyUsagePrompt: "Copiar prompt de uso do subagente",
-        defaultPrompt: "Crie um agente local para implementar esta função.",
+        defaultPrompt: "Peça a um agente local que explique como esta função funciona.",
         opencodePrompt: "@unsloth encontre a causa desta falha de teste",
       },
       quickstart: {
