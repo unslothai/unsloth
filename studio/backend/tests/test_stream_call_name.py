@@ -21,6 +21,17 @@ from routes.inference import _StreamingDisplayStrip, _strip_tool_xml_for_display
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _NAMES = {"web_search", "read_file"}
 
+# The engagement tests measure the fast paths, which these kill switches turn off; parity tests still run.
+_needs_named_call = pytest.mark.skipif(
+    not parser._STREAM_SCAN_FAST
+    or inference._DISPLAY_GEMMA_STREAM_RE is not inference._DISPLAY_GEMMA_NAMED_RE,
+    reason = "UNSLOTH_STUDIO_STREAM_SCAN_FAST=0 or UNSLOTH_STUDIO_STREAM_NAMED_CALL=0",
+)
+_needs_tag_mentions = pytest.mark.skipif(
+    not parser._STREAM_TAG_MENTIONS,
+    reason = "UNSLOTH_STUDIO_STREAM_SCAN_FAST=0 or UNSLOTH_STUDIO_STREAM_TAG_MENTIONS=0",
+)
+
 _RUST_PROSE = (
     "In Rust struct literals we write `AssistantToolCall` fields like:\n"
     "```rust\n"
@@ -35,7 +46,7 @@ _RUST_PROSE = (
 _MENTION_DOC_PROSE = (
     "Gemma 4 wraps tool invocations in `<|tool_call>` and `<tool_call|>` tags, while Qwen uses `<tool_call>`.\n"
     "In prose, `#include <functional>`, `</functions>`, `<thinking>notes</thinking>`, `COMMAND [ARGS]`, "
-    "`unlisted_fn[ARGS]`, and `call: AssistantToolCall { id: 1 }` or `call: dict` are ordinary text.\n"
+    "`[ARGS]` alone, and `call: AssistantToolCall { id: 1 }` or `call: dict` are ordinary text.\n"
     "Even with 25 inline code spans like `x0`, `x1`, `x2`, `x3`, `x4`, `x5`, `x6`, `x7`, `x8`, `x9`, "
     "`y0`, `y1`, `y2`, `y3`, `y4`, `y5`, `y6`, `y7`, `y8`, `y9` the stream stays incremental. "
 )
@@ -80,6 +91,7 @@ def test_stream_call_name_default_on_and_kill_switches(env, expected):
     assert out.stdout.strip() == str(expected)
 
 
+@_needs_named_call
 def test_unpromotable_struct_literal_skips_full_rescan(monkeypatch):
     monkeypatch.setattr(stream_call_filter, "STREAM_CALL_NAME", True)
     full_calls = []
@@ -100,6 +112,7 @@ def test_unpromotable_struct_literal_skips_full_rescan(monkeypatch):
         assert full_calls == []
 
 
+@_needs_tag_mentions
 def test_mentions_with_noncall_prose_stay_incremental_past_16_backticks(monkeypatch):
     monkeypatch.setattr(stream_call_filter, "STREAM_CALL_NAME", True)
     text = _MENTION_DOC_PROSE * 3
@@ -198,4 +211,65 @@ def test_call_split_one_char_per_token_matches_disabled_gate(monkeypatch, names,
             gen.strip(transcript[:c])
             disp.strip(transcript[:c])
         outputs[enabled] = [(disp.strip(transcript[:c]), gen.strip(transcript[:c])) for c in cuts]
+    assert outputs[True] == outputs[False]
+
+
+def _mention_lines(n):
+    return "".join(
+        f"Line {i} names `<tool_call>` and `</tool_call>`, then plain words.\n" for i in range(n)
+    )
+
+
+@_needs_tag_mentions
+def test_mention_refresh_reads_only_unsettled_lines(monkeypatch):
+    text = _mention_lines(60)
+    cuts = range(1, len(text) + 1, 3)
+    monkeypatch.setattr(stream_call_filter, "STREAM_CALL_NAME", False)
+    off = parser.StreamingMarkupStripper(_NAMES)
+    expected = [off.strip(text[:cut]) for cut in cuts]
+
+    monkeypatch.setattr(stream_call_filter, "STREAM_CALL_NAME", True)
+    seen = []
+    orig = parser._tool_healing.tag_mention_spans
+
+    def spy(chunk):
+        seen.append(len(chunk))
+        return orig(chunk)
+
+    gen = parser.StreamingMarkupStripper(_NAMES)
+    monkeypatch.setattr(parser._tool_healing, "tag_mention_spans", spy)
+    got = [gen.strip(text[:cut]) for cut in cuts]
+    monkeypatch.setattr(parser._tool_healing, "tag_mention_spans", orig)
+    assert got == expected
+    assert gen._mentions.local.usable
+    assert gen._mentions.local.floor > len(text) - 200
+    # Every refresh reads a couple of lines; longer reads are the full strips of a half-typed tag.
+    assert gen._mentions.checks > 50
+    assert sum(1 for n in seen if n < 300) >= gen._mentions.checks
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        'unlisted_fn[ARGS]{"a": "x\n',
+        "<function=web_search>\n",
+        "<tool_call>\n",
+        '[TOOL_CALLS]web_search[ARGS]{"q": "a\n',
+    ],
+)
+@pytest.mark.parametrize("names", [None, _NAMES])
+def test_open_call_in_a_settled_line_falls_back_to_whole_buffer(monkeypatch, opener, names):
+    """A call opened on an earlier line can swallow a later mention, so the bounded refresh must not run."""
+    transcript = (
+        _mention_lines(3) + opener + "inside `<tool_call>` arg\n" + _mention_lines(2) + '"}'
+    )
+    outputs = {}
+    for enabled in (False, True):
+        monkeypatch.setattr(stream_call_filter, "STREAM_CALL_NAME", enabled)
+        gen = parser.StreamingMarkupStripper(names)
+        disp = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = names)
+        outputs[enabled] = [
+            (disp.strip(transcript[:c]), gen.strip(transcript[:c]))
+            for c in range(1, len(transcript) + 1)
+        ]
     assert outputs[True] == outputs[False]

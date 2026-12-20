@@ -1710,12 +1710,16 @@ _MENTION_CALL = re.compile(r"call(?<!\wcall)\s*(?=:|\Z)")
 class _StreamTagMentions:
     """Unchanged only while all triggers sit inside completed mentions; closed spans stay closed."""
 
-    __slots__ = ("seen", "resume", "checks", "misses", "hits", "names")
+    __slots__ = ("seen", "resume", "checks", "misses", "hits", "names", "local")
 
     def __init__(self):
         self.seen = self.checks = self.misses = self.hits = 0
         self.resume = -1
         self.names = None
+        # Settled-prefix state for the bounded span refresh, or None for the whole-buffer one.
+        self.local = (
+            _stream_call_filter.MentionFloor() if _stream_call_filter.STREAM_CALL_NAME else None
+        )
 
     def _clean(self, text: str, start: int) -> bool:
         if _stream_call_filter.STREAM_CALL_NAME:
@@ -1725,7 +1729,6 @@ class _StreamTagMentions:
                 self.names,
                 overlap = _PLAIN_ARGS_OVERLAP,
                 function_pos = _stream_function_pos,
-                args_may_promote = _args_prefix_may_promote,
             )
             if not ok:
                 return False
@@ -1754,12 +1757,18 @@ class _StreamTagMentions:
         old, self.seen = self.seen, len(text)
         if self.resume >= 0 and self._clean(text, self.resume):
             return True
+        local = self.local
+        if local is not None and self.resume >= 0:
+            # Everything before the last clean resume was clean: settle whole lines up to it.
+            local.advance(text, self.resume)
         self.resume = -1
         # 16 misses in a row (real markup) stop all checks; a new mention needs a new backtick.
         if self.misses >= 16 or text.find("`", old) < 0:
             return False
         self.checks += 1
         self.misses += 1
+        if local is not None and local.usable:
+            return self._unchanged_from_floor(text, local)
         spans = _tool_healing.tag_mention_spans(text)
         if not spans or _BLOCKED_BODY_MASK in text:
             return False
@@ -1773,6 +1782,32 @@ class _StreamTagMentions:
         if not self._clean("".join(parts), 0):
             return False
         self.resume = max(prev, self.resume)
+        self.misses = 0
+        return True
+
+    def _unchanged_from_floor(self, text: str, local) -> bool:
+        """The whole-buffer refresh restricted to the lines after ``local.floor``.
+
+        Mentions are line-local and the settled lines hold no call opener once their mentions are blanked
+        (``MentionFloor.advance`` checks), so no call span from them reaches a later mention.
+        """
+        floor = local.floor
+        sub = text[floor:]
+        spans = [(lo + floor, hi + floor) for lo, hi in _tool_healing.tag_mention_spans(sub)]
+        local.spans = spans
+        if not (spans or local.settled_spans) or _BLOCKED_BODY_MASK in text:
+            return False
+        parts = [text[:floor]]
+        prev = floor
+        for lo, hi in spans:
+            parts.append(text[prev:lo])
+            parts.append(" " * (hi - lo))
+            prev = hi
+        parts.append(text[prev:])
+        if not self._clean("".join(parts), floor):
+            return False
+        last = spans[-1][1] if spans else local.settled_end
+        self.resume = max(last, self.resume)
         self.misses = 0
         return True
 
