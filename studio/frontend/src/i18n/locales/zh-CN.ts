@@ -2927,6 +2927,7 @@ export const zhCN = {
       avatarShape: "头像形状",
       avatarShapeCircle: "圆形",
       avatarShapeRounded: "圆角矩形",
+      avatarShapeNone: "无",
       greetingSloth: "问候语",
       greetingSlothDescription: "在新聊天中显示问候语。",
       greetingDefault: "默认",

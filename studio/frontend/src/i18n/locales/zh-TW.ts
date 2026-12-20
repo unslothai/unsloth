@@ -3026,6 +3026,7 @@ export const zhTW = {
       avatarShape: "頭像形狀",
       avatarShapeCircle: "圓形",
       avatarShapeRounded: "圓角",
+      avatarShapeNone: "無",
       greetingSloth: "問候語",
       greetingSlothDescription: "在新聊天中顯示問候語。",
       greetingDefault: "預設",

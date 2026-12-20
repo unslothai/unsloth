@@ -2945,6 +2945,7 @@ export const ko = {
       avatarShape: "프로필 사진 모양",
       avatarShapeCircle: "원형",
       avatarShapeRounded: "둥근 모서리",
+      avatarShapeNone: "없음",
       chooseSloth: "또는 나무늘보를 선택하세요",
       nameSaved: "프로필 이름이 저장되었습니다",
       namePersistErrorTitle: "프로필 이름을 저장할 수 없습니다",

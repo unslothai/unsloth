@@ -5341,7 +5341,7 @@ class PersonalizationProfile(BaseModel):
     displayName: str = Field("", max_length = 200)
     nickname: str = Field("", max_length = 200)
     avatarDataUrl: Optional[str] = Field(None, max_length = MAX_AVATAR_DATA_URL_BYTES)
-    avatarShape: Literal["circle", "rounded"] = "circle"
+    avatarShape: Literal["circle", "rounded", "none"] = "circle"
     showGreetingSloth: bool = True
     greetingStyle: Literal["text", "image"] = "text"
     greetingIcon: Literal["sloth", "custom", "none"] = "sloth"

@@ -2998,6 +2998,7 @@ export const de = {
       avatarShape: "Form des Profilbilds",
       avatarShapeCircle: "Kreis",
       avatarShapeRounded: "Abgerundet",
+      avatarShapeNone: "Keiner",
       chooseSloth: "Oder wählen Sie ein Faultier",
       nameSaved: "Profilname gespeichert",
       namePersistErrorTitle: "Profilname konnte nicht gespeichert werden",

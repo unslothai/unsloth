@@ -5,7 +5,8 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { GreetingIcon, GreetingStyle } from "../greeting";
 
-export type AvatarShape = "circle" | "rounded";
+/** "none": the picture uncropped on a transparent box, as large as the box allows. */
+export type AvatarShape = "circle" | "rounded" | "none";
 export const PROFILE_TEXT_MAX_LENGTH = 200;
 
 export interface UserProfileState {

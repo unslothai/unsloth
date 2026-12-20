@@ -2985,6 +2985,7 @@ export const en = {
       avatarShape: "Avatar shape",
       avatarShapeCircle: "Circle",
       avatarShapeRounded: "Rounded",
+      avatarShapeNone: "None",
       greetingSloth: "Greeting",
       greetingSlothDescription: "Show the greeting on new chats.",
       greetingDefault: "Default",

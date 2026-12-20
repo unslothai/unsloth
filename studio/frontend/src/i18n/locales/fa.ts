@@ -3143,6 +3143,7 @@ export const fa = {
       avatarShape: "شکل آواتار",
       avatarShapeCircle: "دایره",
       avatarShapeRounded: "گوشه‌گرد",
+      avatarShapeNone: "هیچ",
       greetingSloth: "خوشامدگویی",
       greetingSlothDescription: "نمایش خوشامدگویی در گفتگوهای جدید.",
       greetingDefault: "پیش‌فرض",

@@ -3190,6 +3190,7 @@ export const pl = {
       avatarShape: "Kształt awatara",
       avatarShapeCircle: "Koło",
       avatarShapeRounded: "Zaokrąglony",
+      avatarShapeNone: "Brak",
       greetingSloth: "Powitanie",
       greetingSlothDescription: "Pokazuj powitanie w nowych czatach.",
       greetingDefault: "Domyślne",

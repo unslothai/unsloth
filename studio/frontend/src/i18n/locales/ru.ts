@@ -2975,6 +2975,7 @@ export const ru = {
       avatarShape: "Форма фото профиля",
       avatarShapeCircle: "Круг",
       avatarShapeRounded: "Скруглённый",
+      avatarShapeNone: "Без формы",
       chooseSloth: "Или выберите ленивца",
       nameSaved: "Имя профиля сохранено",
       namePersistErrorTitle: "Не удалось сохранить имя профиля",

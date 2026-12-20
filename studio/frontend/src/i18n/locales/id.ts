@@ -3155,6 +3155,7 @@ export const id = {
       avatarShape: "Bentuk avatar",
       avatarShapeCircle: "Lingkaran",
       avatarShapeRounded: "Membulat",
+      avatarShapeNone: "Tidak ada",
       greetingSloth: "Sapaan",
       greetingSlothDescription: "Tampilkan sapaan di chat baru.",
       greetingDefault: "Bawaan",

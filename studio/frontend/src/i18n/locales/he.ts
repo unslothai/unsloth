@@ -3015,6 +3015,7 @@ export const he = {
       avatarShape: "צורת תמונת פרופיל",
       avatarShapeCircle: "עיגול",
       avatarShapeRounded: "פינות מעוגלות",
+      avatarShapeNone: "ללא",
       greetingSloth: "ברכה",
       greetingSlothDescription: "הצגת הברכה בצ'אטים חדשים.",
       greetingDefault: "ברירת מחדל",

@@ -2991,6 +2991,7 @@ export const es = {
       avatarShape: "Forma de la foto de perfil",
       avatarShapeCircle: "Círculo",
       avatarShapeRounded: "Redondeada",
+      avatarShapeNone: "Ninguna",
       chooseSloth: "O elige un perezoso",
       nameSaved: "Nombre de perfil guardado",
       namePersistErrorTitle: "No se pudo guardar el nombre de perfil",

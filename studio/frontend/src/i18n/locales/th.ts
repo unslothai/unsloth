@@ -3048,6 +3048,7 @@ export const th = {
       avatarShape: "รูปร่างอวาตาร์",
       avatarShapeCircle: "วงกลม",
       avatarShapeRounded: "มุมมน",
+      avatarShapeNone: "ไม่มี",
       greetingSloth: "คำทักทาย",
       greetingSlothDescription: "แสดงคำทักทายในแชทใหม่",
       greetingDefault: "ค่าเริ่มต้น",

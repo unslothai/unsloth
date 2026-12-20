@@ -2969,6 +2969,7 @@ export const hi = {
       avatarShape: "प्रोफ़ाइल चित्र की आकृति",
       avatarShapeCircle: "वृत्त",
       avatarShapeRounded: "गोल किनारे",
+      avatarShapeNone: "कोई नहीं",
       chooseSloth: "या एक स्लॉथ चुनें",
       nameSaved: "प्रोफ़ाइल नाम सहेजा गया",
       namePersistErrorTitle: "प्रोफ़ाइल नाम सहेजा नहीं जा सका",

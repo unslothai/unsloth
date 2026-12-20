@@ -3194,6 +3194,7 @@ export const es419 = {
       avatarShape: "Forma del avatar",
       avatarShapeCircle: "Círculo",
       avatarShapeRounded: "Redondeada",
+      avatarShapeNone: "Ninguna",
       greetingSloth: "Saludo",
       greetingSlothDescription: "Mostrar el saludo en los chats nuevos.",
       greetingDefault: "Predeterminado",

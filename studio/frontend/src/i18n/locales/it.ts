@@ -2793,6 +2793,7 @@ export const it = {
       avatarShape: "Forma dell'avatar",
       avatarShapeCircle: "Circolare",
       avatarShapeRounded: "Arrotondata",
+      avatarShapeNone: "Nessuna",
       greetingSloth: "Saluto",
       greetingSlothDescription: "Mostra il saluto nelle nuove chat.",
       greetingDefault: "Predefinito",

@@ -2964,6 +2964,7 @@ export const ar = {
       avatarShape: "شكل صورة الملف الشخصي",
       avatarShapeCircle: "دائري",
       avatarShapeRounded: "مستدير الحواف",
+      avatarShapeNone: "بلا",
       chooseSloth: "أو اختر كسلانًا",
       nameSaved: "تم حفظ اسم الملف الشخصي",
       namePersistErrorTitle: "تعذّر حفظ اسم الملف الشخصي",

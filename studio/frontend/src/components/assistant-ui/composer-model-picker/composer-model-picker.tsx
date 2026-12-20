@@ -822,12 +822,17 @@ function opticalStyle(id: string | undefined): CSSProperties | undefined {
   return k ? { scale: String(k) } : undefined;
 }
 
-function providerLogo(providerType: string, name?: string): ReactNode {
+function providerLogo(
+  providerType: string,
+  name?: string,
+  providerId?: string,
+): ReactNode {
   return (
     <span className="flex shrink-0" style={opticalStyle(providerType)}>
       <ApiProviderLogo
         providerType={providerType}
         name={name}
+        providerId={providerId}
         className="size-[calc(15px*var(--ui-space-scale,1))]"
       />
     </span>
@@ -937,7 +942,7 @@ export function RecordedModelMark({
     <RowMark
       row={
         isExternalModelId(modelId)
-          ? { kind: "external", providerType, providerName }
+          ? { kind: "external", id: modelId, providerType, providerName }
           : { kind: "loaded", id: modelId, label }
       }
     />
@@ -960,6 +965,7 @@ function RowMark({ row }: { row?: RowMarkRow }) {
         <ApiProviderLogo
           providerType={row.providerType}
           name={row.providerName}
+          providerId={parseExternalModelId(row.id)?.providerId}
           className={size}
         />
       </span>
@@ -3057,7 +3063,7 @@ export function ComposerModelPicker({
         brand: true,
         movable: true,
         logo: providerLogoPath(m.providerType),
-        icon: providerLogo(m.providerType, m.providerName),
+        icon: providerLogo(m.providerType, m.providerName, m.providerId),
       });
     }
     const logos = new Map<string, number>();

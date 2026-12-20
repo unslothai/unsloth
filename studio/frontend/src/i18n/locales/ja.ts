@@ -2935,6 +2935,7 @@ export const ja = {
       avatarShape: "プロフィール写真の形状",
       avatarShapeCircle: "円形",
       avatarShapeRounded: "角丸",
+      avatarShapeNone: "なし",
       greetingSloth: "あいさつ",
       greetingSlothDescription: "新しいチャットにあいさつを表示します。",
       greetingDefault: "デフォルト",

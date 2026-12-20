@@ -2997,6 +2997,7 @@ export const fr = {
       avatarShape: "Forme de l'avatar",
       avatarShapeCircle: "Cercle",
       avatarShapeRounded: "Arrondi",
+      avatarShapeNone: "Aucune",
       chooseSloth: "Ou choisissez un paresseux",
       nameSaved: "Nom de profil enregistré",
       namePersistErrorTitle: "Impossible d'enregistrer le nom de profil",

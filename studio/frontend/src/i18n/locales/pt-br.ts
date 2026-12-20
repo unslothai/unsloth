@@ -2981,6 +2981,7 @@ export const ptBR = {
       avatarShape: "Formato da foto de perfil",
       avatarShapeCircle: "Círculo",
       avatarShapeRounded: "Arredondado",
+      avatarShapeNone: "Nenhuma",
       greetingSloth: "Saudação",
       greetingSlothDescription: "Mostrar a saudação nas novas conversas.",
       greetingDefault: "Padrão",

@@ -3094,6 +3094,7 @@ export const sv = {
       avatarShape: "Avatarform",
       avatarShapeCircle: "Cirkel",
       avatarShapeRounded: "Avrundad",
+      avatarShapeNone: "Ingen",
       greetingSloth: "Hälsning",
       greetingSlothDescription: "Visa hälsningen i nya chattar.",
       greetingDefault: "Standard",

@@ -3173,6 +3173,7 @@ export const cs = {
       avatarShape: "Tvar avataru",
       avatarShapeCircle: "Kruh",
       avatarShapeRounded: "Zaoblený",
+      avatarShapeNone: "Žádný",
       greetingSloth: "Pozdrav",
       greetingSlothDescription: "Zobrazovat pozdrav v nových chatech.",
       greetingDefault: "Výchozí",

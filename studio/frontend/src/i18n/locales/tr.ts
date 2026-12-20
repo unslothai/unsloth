@@ -3151,6 +3151,7 @@ export const tr = {
       avatarShape: "Avatar şekli",
       avatarShapeCircle: "Daire",
       avatarShapeRounded: "Yuvarlatılmış",
+      avatarShapeNone: "Yok",
       greetingSloth: "Karşılama",
       greetingSlothDescription: "Yeni sohbetlerde karşılamayı gösterin.",
       greetingDefault: "Varsayılan",

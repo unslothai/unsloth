@@ -3181,6 +3181,7 @@ export const uk = {
       avatarShape: "Форма аватара",
       avatarShapeCircle: "Коло",
       avatarShapeRounded: "Заокруглена",
+      avatarShapeNone: "Без форми",
       greetingSloth: "Привітання",
       greetingSlothDescription: "Показувати привітання в нових чатах.",
       greetingDefault: "За замовчуванням",

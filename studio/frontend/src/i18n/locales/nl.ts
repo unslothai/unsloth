@@ -3193,6 +3193,7 @@ export const nl = {
       avatarShape: "Avatarvorm",
       avatarShapeCircle: "Cirkel",
       avatarShapeRounded: "Afgerond",
+      avatarShapeNone: "Geen",
       greetingSloth: "Begroeting",
       greetingSlothDescription: "De begroeting tonen bij nieuwe chats.",
       greetingDefault: "Standaard",

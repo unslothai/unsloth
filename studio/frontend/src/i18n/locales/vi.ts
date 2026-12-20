@@ -3160,6 +3160,7 @@ export const vi = {
       avatarShape: "Hình dạng ảnh đại diện",
       avatarShapeCircle: "Hình tròn",
       avatarShapeRounded: "Bo góc",
+      avatarShapeNone: "Không",
       greetingSloth: "Lời chào",
       greetingSlothDescription: "Hiển thị lời chào trong cuộc trò chuyện mới.",
       greetingDefault: "Mặc định",
