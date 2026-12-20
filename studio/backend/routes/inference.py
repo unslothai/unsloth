@@ -38752,10 +38752,10 @@ async def produce_openai_chat_completions(
         system_prompt, chat_messages, extracted_image_b64 = _extract_content_parts(
             payload.messages, keep_tool_images = True
         )
-    _keep_late_system = using_gguf and await _keeps_late_system_turns_async(
-        payload.messages, llama_backend
+    _keep_late_system = (
+        await _late_system_lead_async(payload.messages, llama_backend) if using_gguf else None
     )
-    if _keep_late_system:
+    if _keep_late_system is not None:
         system_prompt = _leading_system_prompt(payload.messages)
     if using_gguf and not _has_system_turn(payload.messages):
         # Ollama applies a Modelfile SYSTEM only when the request has no system turn of its own.
@@ -50747,8 +50747,8 @@ async def chat_count_tokens(
     if not _takes_passthrough:
         openai_messages = _coalesce_consecutive_user_turns(openai_messages)
     _system_prompt, _, _ = await _extract_content_parts_async(payload.messages)
-    _keep_late_system = await _keeps_late_system_turns_async(payload.messages, llama_backend)
-    if _keep_late_system:
+    _keep_late_system = await _late_system_lead_async(payload.messages, llama_backend)
+    if _keep_late_system is not None:
         _system_prompt = _leading_system_prompt(payload.messages)
     if not _has_system_turn(payload.messages):
         _system_prompt = await asyncio.to_thread(_resident_ollama_system_prompt, llama_backend)
@@ -51910,18 +51910,20 @@ def _has_late_system_turn(messages) -> bool:
     return any(_is_system_turn(m) for m in messages[_leading_system_count(messages) :])
 
 
-def _keeps_late_system_turns(messages, llama_backend) -> bool:
-    """A system turn sent after the conversation began stays in place when the template renders it (#24554)."""
+def _late_system_lead(messages, llama_backend) -> Optional[int]:
+    """The client's leading system-turn count when later system turns stay in place (#24554), else None."""
     if not _has_late_system_turn(messages):
-        return False
+        return None
     probe = getattr(llama_backend, "renders_late_system_turns", None)
-    return bool(probe()) if callable(probe) else False
+    if not (callable(probe) and probe()):
+        return None
+    return _leading_system_count(messages)
 
 
-async def _keeps_late_system_turns_async(messages, llama_backend) -> bool:
+async def _late_system_lead_async(messages, llama_backend) -> Optional[int]:
     if not _has_late_system_turn(messages):
-        return False
-    return await asyncio.to_thread(_keeps_late_system_turns, messages, llama_backend)
+        return None
+    return await asyncio.to_thread(_late_system_lead, messages, llama_backend)
 
 
 def _leading_system_prompt(messages) -> str:
@@ -51929,13 +51931,15 @@ def _leading_system_prompt(messages) -> str:
 
 
 def _place_system_prompt(
-    messages: Optional[list[dict]], system_prompt: str, keep_late: bool
+    messages: Optional[list[dict]], system_prompt: str, lead: Optional[int]
 ) -> list[dict]:
-    """With keep_late the prompt replaces only the leading system turns; later ones stay put."""
-    if not keep_late:
+    """With a lead the prompt replaces only the client's leading system turns; later ones stay put.
+
+    The client's count, not the normalized one: dropping an empty assistant turn can make a late turn adjacent."""
+    if lead is None:
         return _set_or_prepend_system_message(messages, system_prompt)
     messages = messages or []
-    lead = _leading_system_count(messages)
+    lead = min(lead, _leading_system_count(messages))
     late = [
         {**m, "role": "system"} if m.get("role") == "developer" else dict(m)
         for m in messages[lead:]
@@ -55435,8 +55439,8 @@ def _build_openai_passthrough_body(
         payload, vision = bool(getattr(llama_backend, "is_vision", False))
     )
     system_prompt, _, _ = _extract_content_parts(payload.messages)
-    keep_late = _keeps_late_system_turns(payload.messages, llama_backend)
-    if keep_late:
+    keep_late = _late_system_lead(payload.messages, llama_backend)
+    if keep_late is not None:
         system_prompt = _leading_system_prompt(payload.messages)
     if llama_backend is not None and not _has_system_turn(payload.messages):
         system_prompt = _resident_ollama_system_prompt(llama_backend)

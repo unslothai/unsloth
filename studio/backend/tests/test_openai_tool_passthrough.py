@@ -6803,6 +6803,20 @@ class TestGgufVisionToolRouting:
             {"role": "system", "content": "summarize now"},
         ]
 
+    def test_standard_gguf_keeps_a_late_turn_behind_a_dropped_empty_reply(self, monkeypatch):
+        sent = self._drive_standard_gguf(
+            monkeypatch,
+            "",
+            messages = [
+                {"role": "system", "content": "A"},
+                {"role": "assistant", "content": ""},
+                {"role": "system", "content": "B"},
+                {"role": "user", "content": "q"},
+            ],
+            renders_late = True,
+        )
+        assert [m["content"] for m in sent if m["role"] == "system"] == ["A", "B"], sent
+
     @pytest.mark.parametrize("renders_late", [False, None])
     def test_standard_gguf_hoists_a_late_system_turn_the_template_drops(
         self, monkeypatch, renders_late

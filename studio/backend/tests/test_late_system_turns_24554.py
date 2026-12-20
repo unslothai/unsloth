@@ -83,17 +83,27 @@ def test_place_system_prompt_keeps_only_leading_turns_merged():
         {"role": "developer", "content": "late"},
         {"role": "user", "content": "q2"},
     ]
-    assert inference_route._place_system_prompt(messages, "a\n\nb", True) == [
+    assert inference_route._place_system_prompt(messages, "a\n\nb", 2) == [
         {"role": "system", "content": "a\n\nb"},
         {"role": "user", "content": "q"},
         {"role": "system", "content": "late"},
         {"role": "user", "content": "q2"},
     ]
-    assert inference_route._place_system_prompt(messages, "all", False) == [
+    assert inference_route._place_system_prompt(messages, "all", None) == [
         {"role": "system", "content": "all"},
         {"role": "user", "content": "q"},
         {"role": "user", "content": "q2"},
     ]
+
+
+def test_a_late_turn_made_adjacent_by_normalization_is_kept():
+    # The client sent [system A, assistant "", system B, user q]; the empty assistant is dropped before placement.
+    normalized = [
+        {"role": "system", "content": "A"},
+        {"role": "system", "content": "B"},
+        {"role": "user", "content": "q"},
+    ]
+    assert inference_route._place_system_prompt(normalized, "A", 1) == normalized
 
 
 def test_late_system_turn_detection():
@@ -102,7 +112,7 @@ def test_late_system_turn_detection():
     assert not inference_route._has_late_system_turn(lead_only)
     assert inference_route._has_late_system_turn(late)
     no_probe = object()
-    assert inference_route._keeps_late_system_turns(late, no_probe) is False
+    assert inference_route._late_system_lead(late, no_probe) is None
 
 
 def test_nudge_appends_to_the_leading_system_turn_only():
