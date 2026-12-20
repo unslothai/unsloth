@@ -919,6 +919,7 @@ export const ja = {
       help: "低いほどチャットが軽くなります。古いメッセージが早く圧縮されます。",
       untilCompact: "自動圧縮まで {tokens}",
       compactsNext: "次のメッセージで圧縮されます",
+      compact: "圧縮",
       appliesTo: "適用範囲",
       thisChat: "このチャットのみ",
       useForNewChats: "このモデルで常に",

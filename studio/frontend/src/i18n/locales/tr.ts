@@ -1010,6 +1010,7 @@ export const tr = {
       help: "Daha düşük değer sohbetleri daha hafif tutar. Eski mesajlar daha erken sıkıştırılır.",
       untilCompact: "Otomatik sıkıştırmaya {tokens}",
       compactsNext: "Sonraki mesajda sıkıştırılır",
+      compact: "Sıkıştır",
       appliesTo: "Uygulanacağı yer",
       thisChat: "Yalnızca bu sohbet",
       useForNewChats: "Bu model için her zaman",

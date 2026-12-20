@@ -956,6 +956,7 @@ export const he = {
       help: "ערך נמוך יותר שומר על צ'אטים קלים יותר. הודעות ישנות נדחסות מוקדם יותר.",
       untilCompact: "{tokens} עד לדחיסה אוטומטית",
       compactsNext: "יידחס בהודעה הבאה",
+      compact: "כווץ",
       appliesTo: "חל על",
       thisChat: "הצ'אט הזה בלבד",
       useForNewChats: "תמיד עבור מודל זה",

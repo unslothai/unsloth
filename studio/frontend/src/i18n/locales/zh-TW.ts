@@ -964,6 +964,7 @@ export const zhTW = {
       help: "數值越低，聊天越輕量。較舊的訊息會更早壓縮。",
       untilCompact: "距自動壓縮還剩 {tokens}",
       compactsNext: "將在下一則訊息時壓縮",
+      compact: "壓縮",
       appliesTo: "套用範圍",
       thisChat: "僅此聊天",
       useForNewChats: "此模型一律使用",

@@ -973,6 +973,7 @@ export const sv = {
       help: "Lägre håller chattar lättare. Äldre meddelanden komprimeras tidigare.",
       untilCompact: "{tokens} kvar till automatisk komprimering",
       compactsNext: "Komprimeras vid nästa meddelande",
+      compact: "Komprimera",
       appliesTo: "Gäller för",
       thisChat: "Bara den här chatten",
       useForNewChats: "Alltid för den här modellen",

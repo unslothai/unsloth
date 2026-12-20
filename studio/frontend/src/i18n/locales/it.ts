@@ -4587,6 +4587,7 @@ export const it = {
       help: "Un valore più basso mantiene le chat più leggere. I messaggi più vecchi vengono compattati prima.",
       untilCompact: "{tokens} alla compattazione automatica",
       compactsNext: "Compattazione al prossimo messaggio",
+      compact: "Compatta",
       appliesTo: "Si applica a",
       thisChat: "Solo questa chat",
       useForNewChats: "Sempre per questo modello",

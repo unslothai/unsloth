@@ -921,6 +921,7 @@ export const fr = {
       help: "Plus bas allège les discussions. Les anciens messages sont compactés plus tôt.",
       untilCompact: "{tokens} avant le compactage auto",
       compactsNext: "Compactage au prochain message",
+      compact: "Compacter",
       appliesTo: "S'applique à",
       thisChat: "Cette discussion uniquement",
       useForNewChats: "Toujours pour ce modèle",

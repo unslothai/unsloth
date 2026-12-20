@@ -1024,6 +1024,7 @@ export const pl = {
       help: "Niższa wartość sprawia, że czaty są lżejsze. Starsze wiadomości są kompaktowane wcześniej.",
       untilCompact: "{tokens} do automatycznej kompresji",
       compactsNext: "Kompresja przy następnej wiadomości",
+      compact: "Kompaktuj",
       appliesTo: "Dotyczy",
       thisChat: "Tylko tego czatu",
       useForNewChats: "Zawsze dla tego modelu",

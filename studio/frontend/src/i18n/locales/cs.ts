@@ -1017,6 +1017,7 @@ export const cs = {
       help: "Nižší hodnota udrží chaty lehčí. Starší zprávy se zhustí dříve.",
       untilCompact: "{tokens} do automatického zhuštění",
       compactsNext: "Zhustí se při další zprávě",
+      compact: "Zkomprimovat",
       appliesTo: "Platí pro",
       thisChat: "Jen tento chat",
       useForNewChats: "Vždy pro tento model",

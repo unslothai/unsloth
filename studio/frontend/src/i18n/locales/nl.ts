@@ -1026,6 +1026,7 @@ export const nl = {
       help: "Lager houdt chats lichter. Oudere berichten worden eerder gecomprimeerd.",
       untilCompact: "{tokens} tot automatisch comprimeren",
       compactsNext: "Wordt bij het volgende bericht gecomprimeerd",
+      compact: "Comprimeren",
       appliesTo: "Geldt voor",
       thisChat: "Alleen deze chat",
       useForNewChats: "Altijd voor dit model",

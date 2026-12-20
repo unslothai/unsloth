@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -260,16 +261,17 @@ export const ChatAutoCompact: FC<{
                   })
                 : t("context.autoCompact.compactsNext")}
             </span>
-            <button
+            <Button
               type="button"
+              variant="secondary"
               disabled={compactPending || !threadId || !hasMessages}
               onClick={() => {
                 if (threadId) requestCompactionNow(threadId);
               }}
-              className="shrink-0 cursor-pointer rounded-lg bg-[rgb(0_0_0_/_0.05)] px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50 disabled:hover:bg-[rgb(0_0_0_/_0.05)] disabled:hover:text-muted-foreground dark:bg-[rgb(255_255_255_/_0.06)] dark:disabled:hover:bg-[rgb(255_255_255_/_0.06)]"
+              className="h-7 shrink-0 rounded-lg px-3.5 text-xs font-medium"
             >
-              {t("chatMenu.compact")}
-            </button>
+              {t("context.autoCompact.compact")}
+            </Button>
           </div>
         ) : null
       }

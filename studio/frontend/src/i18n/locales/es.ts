@@ -921,6 +921,7 @@ export const es = {
       help: "Un valor más bajo mantiene los chats más ligeros. Los mensajes antiguos se compactan antes.",
       untilCompact: "{tokens} hasta la compactación automática",
       compactsNext: "Se compacta con el siguiente mensaje",
+      compact: "Compactar",
       appliesTo: "Se aplica a",
       thisChat: "Solo este chat",
       useForNewChats: "Siempre para este modelo",

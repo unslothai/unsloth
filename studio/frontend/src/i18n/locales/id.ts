@@ -1016,6 +1016,7 @@ export const id = {
       help: "Nilai lebih rendah membuat chat lebih ringan. Pesan lama dipadatkan lebih cepat.",
       untilCompact: "{tokens} lagi hingga dipadatkan otomatis",
       compactsNext: "Dipadatkan pada pesan berikutnya",
+      compact: "Padatkan",
       appliesTo: "Berlaku untuk",
       thisChat: "Hanya chat ini",
       useForNewChats: "Selalu untuk model ini",

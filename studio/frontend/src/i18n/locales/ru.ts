@@ -920,6 +920,7 @@ export const ru = {
       help: "Чем ниже, тем легче чаты. Старые сообщения сжимаются раньше.",
       untilCompact: "{tokens} до автосжатия",
       compactsNext: "Сжатие при следующем сообщении",
+      compact: "Сжать",
       appliesTo: "Применять к",
       thisChat: "Только этот чат",
       useForNewChats: "Всегда для этой модели",

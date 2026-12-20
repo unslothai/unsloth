@@ -920,6 +920,7 @@ export const ptBR = {
       help: "Valores menores deixam os chats mais leves. Mensagens antigas são compactadas mais cedo.",
       untilCompact: "{tokens} até a compactação automática",
       compactsNext: "Compacta na próxima mensagem",
+      compact: "Compactar",
       appliesTo: "Aplica-se a",
       thisChat: "Somente este chat",
       useForNewChats: "Sempre para este modelo",

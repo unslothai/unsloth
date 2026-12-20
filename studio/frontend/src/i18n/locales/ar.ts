@@ -919,6 +919,7 @@ export const ar = {
       help: "القيمة الأقل تبقي المحادثات أخف. تُضغط الرسائل الأقدم أسرع.",
       untilCompact: "{tokens} حتى الضغط التلقائي",
       compactsNext: "يُضغط مع الرسالة التالية",
+      compact: "ضغط",
       appliesTo: "ينطبق على",
       thisChat: "هذه المحادثة فقط",
       useForNewChats: "في كل مرة لهذا النموذج",
