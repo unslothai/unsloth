@@ -170,6 +170,7 @@ def test_the_off_message_points_at_the_toggle():
 
 
 def test_the_installer_targets_studio_python_with_constraints(monkeypatch, tmp_path):
+    monkeypatch.setattr(claude_agent_runtime, "time", SimpleNamespace(monotonic = lambda: 212.0007))
     calls = []
     installed = {"done": False}
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
@@ -561,7 +562,6 @@ def test_only_a_saved_studio_ui_chat_keeps_a_claude_session(
     monkeypatch, claude_agent_row, via_api_key, saved, sent
 ):
     from core.inference.external_provider import ExternalProviderClient
-    from models.inference import ChatCompletionRequest
     from storage import studio_db
 
     inference = claude_agent_row
@@ -576,9 +576,41 @@ def test_only_a_saved_studio_ui_chat_keeps_a_claude_session(
         yield "data: [DONE]"
 
     monkeypatch.setattr(ExternalProviderClient, "stream_chat_completion", fake)
+    _stream_chat(inference, thread_id = "t1")
+    assert seen["thread_id"] == sent
+
+
+@pytest.mark.parametrize("mode", ["rolling", "checkpoint"])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_claude_tools_respect_auto_compaction(monkeypatch, claude_agent_row, mode, enabled):
+    from core.inference.claude_agent_transport import ClaudeAgentTransport
+
+    monkeypatch.setenv(ENV, "1")
+    sent = []
+
+    async def stream(self, *, messages, tools, **kwargs):
+        if self._fitter:
+            messages, _, _ = await self._fitter(messages)
+        sent.append((messages[-1]["content"], self._fitter is not None))
+        yield "data: [DONE]"
+
+    monkeypatch.setattr(ClaudeAgentTransport, "stream", stream)
+    limits = dict(context_overflow = "truncate_oldest", compaction_threshold = 8192) if enabled else {}
+    _stream_chat(
+        claude_agent_row,
+        enable_tools = True,
+        enabled_tools = ["web_search"],
+        compaction_mode = mode,
+        **limits,
+    )
+    assert sent == [("hi", enabled)]
+
+
+def _stream_chat(inference, **fields):
+    from models.inference import ChatCompletionRequest
 
     class Request:
-        headers = {}
+        headers = {"X-Unsloth-Events": "1"}
         state = SimpleNamespace(skip_api_monitor = True)
         url = SimpleNamespace(path = "/v1/chat/completions")
         scope = {}
@@ -591,7 +623,7 @@ def test_only_a_saved_studio_ui_chat_keeps_a_claude_session(
         provider_id = "c" * 16,
         external_model = "opus",
         stream = True,
-        thread_id = "t1",
+        **fields,
     )
     token = bind_account(OWNER)
     try:
@@ -605,7 +637,6 @@ def test_only_a_saved_studio_ui_chat_keeps_a_claude_session(
         asyncio.run(run())
     finally:
         reset_account(token)
-    assert seen["thread_id"] == sent
 
 
 def test_a_scheduled_run_with_claude_agent_off_fails_with_the_reason(monkeypatch):

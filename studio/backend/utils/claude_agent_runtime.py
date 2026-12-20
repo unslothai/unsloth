@@ -91,7 +91,7 @@ def ensure_claude_agent_sdk():
         for name in ("UV_OFFLINE", "UV_NO_INDEX", "PIP_NO_INDEX")
     ):
         raise _failure("Studio is in offline mode, so it cannot download the Claude Agent SDK.")
-    deadline = time.monotonic() + _INSTALL_SECONDS
+    started = time.monotonic()
     try:
         with FileLock(
             str(Path(sys.prefix) / ".unsloth-claude-agent-install.lock"), timeout = _INSTALL_SECONDS
@@ -130,7 +130,7 @@ def ensure_claude_agent_sdk():
                 ]
                 env = {key: value for key, value in os.environ.items() if key in _INSTALL_ENV_KEYS}
                 env["PIP_CONFIG_FILE"] = os.devnull
-                remaining = deadline - time.monotonic()
+                remaining = _INSTALL_SECONDS - (time.monotonic() - started)
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(command, _INSTALL_SECONDS)
                 subprocess.run(

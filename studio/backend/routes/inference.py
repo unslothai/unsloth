@@ -35573,7 +35573,7 @@ async def _proxy_to_external_provider(
                     max_tokens = _external_max_tokens,
                     reasoning_effort = payload.reasoning_effort,
                     enable_thinking = payload.enable_thinking,
-                    message_fitter = _external_context_fitter,
+                    message_fitter = _external_context_fitter if _fit_active else None,
                     thread_id = _claude_thread,
                 )
             else:
