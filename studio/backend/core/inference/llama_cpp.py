@@ -13478,6 +13478,53 @@ def _skip_rocm_mapped_experts_copy(cmd: Sequence[str], env: dict, planned: bool)
     return True
 
 
+# unslothai/llama.cpp#777 (in r14.2): NemoChonk routes each MoE layer from the stream read before the token mixer,
+# so with this set the expert cache lookup is built first and the fills of missed experts overlap the mixer. Only
+# the graph order changes: same tensors, same cache, same compute buffers, same greedy text. RTX 5090 Studio argv:
+# MTP n2 d0 +9.3%, chat +9.8%, d16k +9.0%, no MTP +6..+9%, prompts unchanged (small-batch graphs only).
+_NEMOCHONK_MOE_PREFETCH_ENV = "LLAMA_NEMOCHONK_MOE_PREFETCH"
+_NEMOCHONK_MOE_PREFETCH_SWITCH = "UNSLOTH_NEMOCHONK_MOE_PREFETCH"
+
+
+def _nemochonk_moe_prefetch(
+    cmd: Sequence[str],
+    env: dict,
+    *,
+    architecture: Optional[str],
+    binary: Optional[str] = None,
+    backend: Optional[str] = None,
+    n_gpus: Optional[int] = None,
+) -> bool:
+    """Set LLAMA_NEMOCHONK_MOE_PREFETCH=1 for a NemoChonk launch with --moe-cache-mib on a single CUDA GPU whose
+    libllama reads it. Any value the user set, an empty one included, stays. UNSLOTH_NEMOCHONK_MOE_PREFETCH=off
+    disables it; =on skips the backend and GPU-count gates (the build check stays)."""
+    switch = _moe_switch(_NEMOCHONK_MOE_PREFETCH_SWITCH)
+    if switch == "off" or architecture != "nemochonk" or _NEMOCHONK_MOE_PREFETCH_ENV in env:
+        return False
+    if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+        return False
+    if switch != "on" and (backend not in (None, "cuda") or (n_gpus is not None and n_gpus > 1)):
+        return False
+    binary = binary or (cmd[0] if cmd else None)
+    if not binary:
+        return False
+    try:
+        if not _lib_reads_env(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _NEMOCHONK_MOE_PREFETCH_ENV
+        ):
+            return False
+    except Exception as exc:  # noqa: BLE001 -- unknown build: leave llama.cpp's default
+        logger.debug("NemoChonk MoE prefetch build probe failed: %s", exc)
+        return False
+    env[_NEMOCHONK_MOE_PREFETCH_ENV] = "1"
+    logger.info(
+        "NemoChonk: launching with %s=1 (expert cache fills overlap the token mixer; same output). %s=off to skip.",
+        _NEMOCHONK_MOE_PREFETCH_ENV,
+        _NEMOCHONK_MOE_PREFETCH_SWITCH,
+    )
+    return True
+
+
 def _argv_locks_pages(cmd: Sequence[str]) -> bool:
     """Whether the launch page-locks the weights (--mlock, or a last-wins --load-mode with mlock)."""
     locked = False
@@ -36419,6 +36466,18 @@ class LlamaCppBackend:
         _skip_rocm_mapped_experts_copy(
             cmd, env, bool(getattr(self, "_moe_cache_on_rocm_mmap", False))
         )
+        if getattr(self, "_architecture", None) == "nemochonk":
+            try:
+                _nc_backend = self._mtp_draft_gpu_backend(cmd[0] if cmd else None)
+            except Exception:  # noqa: BLE001 -- unknown backend: the prefetch gate stays closed
+                _nc_backend = "unknown"
+            _nemochonk_moe_prefetch(
+                cmd,
+                env,
+                architecture = self._architecture,
+                backend = _nc_backend,
+                n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
+            )
         self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
