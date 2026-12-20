@@ -25,10 +25,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { CustomIconPicker } from "@/components/custom-icon-picker";
 import { Input } from "@/components/ui/input";
-import { SegmentedPill } from "@/components/segmented-control";
-import { TrashIcon } from "@/lib/hugeicons-derived";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Slider } from "@/components/ui/slider";
 import { Label } from "@/components/ui/label";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -49,9 +47,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { openExternalLink } from "@/lib/open-link";
 import {
   ArrowUpRight01Icon,
-  Edit03Icon,
-  ImageIcon,
-  Upload01Icon,
   Refresh01Icon,
   ViewIcon,
   ViewOffSlashIcon,
@@ -62,11 +57,10 @@ import {
   ArrowLeftIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
   type ProviderIconShape,
-  providerIconFromFile,
   useProviderIcon,
   useProviderIconShape,
   useProviderIconsStore,
@@ -715,8 +709,6 @@ export function ChatProvidersSettings({
   const storedShape = useProviderIconShape(editingProviderId);
   const [shapeDraft, setShapeDraft] = useState<ProviderIconShape | undefined>(undefined);
   const shownShape = shapeDraft ?? storedShape;
-  const iconShapePillId = useId();
-  const iconInputRef = useRef<HTMLInputElement>(null);
   const editingProvider = editingProviderId
     ? allProviders.find((provider) => provider.id === editingProviderId)
     : undefined;
@@ -2697,111 +2689,21 @@ export function ChatProvidersSettings({
               <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-center gap-4 pt-3 pb-4 @max-[520px]:grid-cols-1">
                 <div className="flex min-w-0 items-center gap-4">
                   {providerType ? (
-                    <div className="relative shrink-0">
-                      <input
-                        ref={iconInputRef}
-                        type="file"
-                        accept="image/*"
-                        className="sr-only"
-                        tabIndex={-1}
-                        aria-hidden={true}
-                        onChange={(event) => {
-                          const file = event.target.files?.[0];
-                          event.target.value = "";
-                          if (!file) return;
-                          providerIconFromFile(file).then(setIconDraft, (error: unknown) =>
-                            toast.error(error instanceof Error ? error.message : "That image could not be read."),
-                          );
-                        }}
-                      />
-                      <button
-                        type="button"
-                        data-provider-icon-preview=""
-                        aria-label="Change connection icon"
-                        onClick={() => iconInputRef.current?.click()}
-                        className={cn(
-                          "group relative grid size-10 place-items-center overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                          shownShape === "rounded"
-                            ? "rounded-[22%]"
-                            : shownShape === "none" && shownIcon
-                              ? "rounded-none"
-                              : "rounded-full",
-                        )}
-                      >
+                    <CustomIconPicker
+                      src={shownIcon}
+                      shape={shownShape}
+                      onSrc={setIconDraft}
+                      onShape={setShapeDraft}
+                      label="Change connection icon"
+                      fallback={
                         <ApiProviderLogo
                           providerType={providerType}
                           name={customProviderName || editingProvider?.name || selectedProviderLabel || undefined}
-                          customSrc={shownIcon}
-                          shape={shownShape}
+                          customSrc={null}
                           className="size-10"
                         />
-                        <span className="absolute inset-0 grid place-items-center rounded-[inherit] bg-black/45 opacity-0 transition-opacity group-hover:opacity-100 any-pointer-coarse:opacity-100">
-                          <HugeiconsIcon icon={ImageIcon} className="size-4 text-white" strokeWidth={2} />
-                        </span>
-                      </button>
-                      <Popover>
-                        <PopoverTrigger asChild={true}>
-                          <button
-                            type="button"
-                            aria-label="Icon options"
-                            title="Icon options"
-                            className="absolute top-[85.36%] left-[85.36%] flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]"
-                          >
-                            <HugeiconsIcon icon={Edit03Icon} className="size-2.5" strokeWidth={2} />
-                          </button>
-                        </PopoverTrigger>
-                        <PopoverContent align="start" sideOffset={10} className="w-auto gap-4 p-4">
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="whitespace-nowrap text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
-                              Icon shape
-                            </span>
-                            <div className="hub-tab-toggle flex h-8 shrink-0 items-center rounded-full">
-                              {(["circle", "rounded", "none"] as const).map((shape) => (
-                                <button
-                                  key={shape}
-                                  type="button"
-                                  onClick={() => setShapeDraft(shape)}
-                                  aria-pressed={shownShape === shape}
-                                  className={cn(
-                                    "relative inline-flex h-8 items-center justify-center rounded-full px-3.5 text-ui-13 font-medium transition-colors",
-                                    shownShape === shape
-                                      ? "text-foreground"
-                                      : "text-muted-foreground hover:text-foreground",
-                                  )}
-                                >
-                                  {shownShape === shape && (
-                                    <SegmentedPill group={`${iconShapePillId}-icon-shape`} />
-                                  )}
-                                  {shape === "circle" ? "Circle" : shape === "rounded" ? "Rounded" : "None"}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              onClick={() => iconInputRef.current?.click()}
-                              className="w-fit gap-2 rounded-full text-sm"
-                            >
-                              <HugeiconsIcon icon={Upload01Icon} className="size-4" strokeWidth={2} />
-                              Upload image
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              onClick={() => setIconDraft(null)}
-                              disabled={shownIcon === null}
-                              aria-label="Use the default icon"
-                              title="Use the default icon"
-                              className="size-9 shrink-0 rounded-full p-0 text-muted-foreground"
-                            >
-                              <HugeiconsIcon icon={TrashIcon} className="size-4" strokeWidth={2} />
-                            </Button>
-                          </div>
-                        </PopoverContent>
-                      </Popover>
-                    </div>
+                      }
+                    />
                   ) : null}
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <Label

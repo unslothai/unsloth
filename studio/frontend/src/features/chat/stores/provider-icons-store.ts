@@ -13,6 +13,16 @@ export const PROVIDER_ICON_MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 export type ProviderIconShape = "circle" | "rounded" | "none";
 type StoredShape = Exclude<ProviderIconShape, "circle">;
 
+export const CUSTOM_ICON_SHAPE_CLASS: Record<ProviderIconShape, string> = {
+  circle: "rounded-full object-cover",
+  rounded: "rounded-[22%] object-cover",
+  none: "object-contain",
+};
+
+export function appIconKey(serverId: string): string {
+  return `mcp:${serverId}`;
+}
+
 interface ProviderIconsState {
   /** Connection id -> PNG data URL. */
   icons: Record<string, string>;

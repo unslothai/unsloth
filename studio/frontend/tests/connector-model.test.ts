@@ -406,7 +406,7 @@ test("only an example turned on counts as a use: not the whole enabled set, not 
 
 test("every app page's header tile has the same 10px corners, Google Workspace included", () => {
   for (const file of ["features/connectors/google-workspace.tsx", "features/connectors/connector-connect.tsx", "features/connectors/connector-detail.tsx"]) {
-    assert.match(readSrc(file), /flex size-12 shrink-0 items-center justify-center rounded-\[10px\] border/, file);
+    assert.match(readSrc(file), /flex size-(?:12 shrink-0|full) items-center justify-center rounded-\[10px\] border/, file);
   }
 });
 

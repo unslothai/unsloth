@@ -17,6 +17,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { submitDropboxCode, type ConnectorAuth, type ConnectorEntry } from "./api";
+import { CustomIconPicker } from "@/components/custom-icon-picker";
+import {
+  type ProviderIconShape,
+  appIconKey,
+  useProviderIcon,
+  useProviderIconShape,
+} from "@/features/chat/stores/provider-icons-store";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
 import {
   canParseUrl, completeConnectorUrl, connectorClientReady, parseSlackCredentials, slackAppSetup, slackPermissionsChanged,
@@ -32,6 +39,9 @@ export interface ConnectValues {
   clientId: string;
   clientSecret: string;
   slackPermissions?: SlackPermission[];
+  /** undefined = unchanged, null = default. */
+  icon?: string | null;
+  iconShape?: ProviderIconShape;
 }
 
 export function SecretInput({ id, value, placeholder, token, onChange }: {
@@ -208,6 +218,12 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     clientSecret: "",
     slackPermissions: entry?.slack_scopes ? editing?.slack_permissions ?? [] : undefined,
   }));
+  const iconKey = editing ? appIconKey(editing.id) : null;
+  const storedIcon = useProviderIcon(iconKey);
+  const storedShape = useProviderIconShape(iconKey);
+  const [iconDraft, setIconDraft] = useState<string | null | undefined>(undefined);
+  const [shapeDraft, setShapeDraft] = useState<ProviderIconShape | undefined>(undefined);
+  const shownIcon = iconDraft === undefined ? (storedIcon ?? null) : iconDraft;
   const [slackAppOpened, setSlackAppOpened] = useState(false);
   const [urlTouched, setUrlTouched] = useState(false);
   const [advancedToggled, setShowAdvanced] = useState(Boolean(editing?.oauth_client_id));
@@ -295,17 +311,29 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
         className="flex w-full max-w-[calc(640px*var(--ui-space-scale,1))] flex-col gap-5"
         onSubmit={(event) => {
           event.preventDefault();
-          if (canSubmit) onConnect(custom ? { ...values, url } : values);
+          const icon = { icon: iconDraft, iconShape: shapeDraft };
+          if (canSubmit) onConnect(custom ? { ...values, url, ...icon } : { ...values, ...icon });
         }}
       >
         <div className="flex items-start gap-3.5">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
-            {entry ? (
-              <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-6" />
-            ) : (
-              <HugeiconsIcon icon={ConnectorPlugIcon} className="size-6 text-muted-foreground" />
-            )}
-          </span>
+          <CustomIconPicker
+            src={shownIcon}
+            shape={shapeDraft ?? storedShape}
+            onSrc={setIconDraft}
+            onShape={setShapeDraft}
+            label="Change app icon"
+            className="size-12"
+            fallbackClassName="rounded-[10px]"
+            fallback={
+              <span className="flex size-full items-center justify-center rounded-[10px] border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+                {entry ? (
+                  <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-6" />
+                ) : (
+                  <HugeiconsIcon icon={ConnectorPlugIcon} className="size-6 text-muted-foreground" />
+                )}
+              </span>
+            }
+          />
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="font-heading text-xl font-semibold [overflow-wrap:anywhere]">{title}</h1>
             <p className="text-sm leading-relaxed text-muted-foreground">
