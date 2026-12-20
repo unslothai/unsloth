@@ -83,18 +83,19 @@ def release_index(tmp_path, monkeypatch):
     return index
 
 
+def _sh_functions(*names: str) -> str:
+    source = INSTALL_SH.read_text(encoding = "utf-8")
+    found = [re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source) for name in names]
+    assert all(found), names
+    return "\n".join(m.group(0) for m in found)
+
+
 def _sh_pin(
     tmp_path: Path,
     version: str,
     wrapper: str = "",
 ) -> subprocess.CompletedProcess:
-    source = INSTALL_SH.read_text(encoding = "utf-8")
-    functions = "\n".join(
-        m.group(0)
-        for name in ("_pinned_zoo_floor", "_pin_unsloth_version")
-        if (m := re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source))
-    )
-    assert functions.count("() {") == 2
+    functions = _sh_functions("_pin_fetch_failed", "_pinned_zoo_floor", "_pin_unsloth_version")
     values = {
         "_VENV_PY": Path(sys.executable).as_posix(),
         "_PIN_VERSION": version,
@@ -154,7 +155,48 @@ def test_sh_refuses_a_release_the_index_lacks(release_index, tmp_path):
     result = _sh_pin(tmp_path, "2026.10.99")
 
     assert result.returncode == 1
-    assert "unsloth 2026.10.99 is not on your package index" in result.stderr
+    # An unreachable index fails the same way, so the message must not name a cause.
+    assert "Could not fetch unsloth 2026.10.99; the error above says why" in result.stderr
+    assert "not on your package index" not in result.stderr
+    assert not list(tmp_path.glob("unsloth-pin.*"))
+
+
+@needs_sh
+def test_sh_interrupted_fetch_leaves_no_download_behind(tmp_path):
+    """Ctrl-C ends the script inside the fetch, so only the exit cleanup can remove its directory."""
+    init = re.search(
+        r"(?ms)^# Clear inherited cleanup targets.*?^trap '_on_install_signal 143' TERM$",
+        INSTALL_SH.read_text(encoding = "utf-8"),
+    )
+    assert init is not None
+    marker = shlex.quote((tmp_path / "marker.json").as_posix())
+    script = tmp_path / "interrupt.sh"
+    script.write_text(
+        "set -e\n"
+        + _sh_functions(
+            "_cleanup_install_temporaries",
+            "_on_install_exit",
+            "_on_install_signal",
+            "_pin_unsloth_version",
+        )
+        + "\n_restore_studio_venv_replacement() { :; }\n_restore_uv_cache_marker() { :; }\n"
+        + init.group(0)
+        + f"\n_PIN_VERSION=2026.10.6\n_VENV_PY=python\n_UNSLOTH_FEED_CEILING_MARKER={marker}\n"
+        + 'run_install_cmd_retry() { ls -d "$TMPDIR"/unsloth-pin.*; kill -TERM $$; }\n'
+        + "_pin_unsloth_version\n",
+        encoding = "utf-8",
+    )
+    result = subprocess.run(
+        ["sh", str(script)],
+        capture_output = True,
+        text = True,
+        timeout = 60,
+        env = dict(os.environ, TMPDIR = tmp_path.as_posix()),
+    )
+
+    assert result.returncode == 143, result.stderr
+    assert "unsloth-pin." in result.stdout
+    assert not list(tmp_path.glob("unsloth-pin.*"))
 
 
 @needs_uv
@@ -399,14 +441,11 @@ def test_desktop_gate_and_installers_agree_on_the_pin_marker():
 def test_apple_silicon_overrides_come_from_the_pinned_release(tmp_path, pin, expected):
     """The bootstrap copies the installed wheel's overrides into UV_OVERRIDE before the pin runs;
     taken from the newest release they would impose its dependency pins on the older one."""
-    source = INSTALL_SH.read_text(encoding = "utf-8")
-    match = re.search(r"(?ms)^_bootstrap_packaged_mlx_override\(\) \{.*?^\}", source)
-    assert match is not None
     args_file = tmp_path / "args.txt"
     script = tmp_path / "bootstrap.sh"
     script.write_text(
         "set -e\n"
-        + match.group(0)
+        + _sh_functions("_bootstrap_packaged_mlx_override")
         + "\nOS=macos\n_ARCH=arm64\nSKIP_TORCH=false\nPACKAGE_NAME=unsloth\n"
         + f"_PIN_VERSION={shlex.quote(pin)}\n_VENV_PY={shlex.quote(Path(sys.executable).as_posix())}\n"
         + "unset UV_OVERRIDE _OVERRIDES_FILE\nC_WARN=\n"
@@ -420,6 +459,35 @@ def test_apple_silicon_overrides_come_from_the_pinned_release(tmp_path, pin, exp
     assert result.returncode == 0, result.stderr
     args = args_file.read_text(encoding = "utf-8").split()
     assert args[args.index("--") + 1 :] == [expected]
+
+
+@needs_sh
+@pytest.mark.parametrize("pin", ["2026.10.99", ""])
+def test_apple_silicon_names_the_pinned_release_it_could_not_fetch(tmp_path, pin):
+    """The bootstrap fetches the pinned release first, so a missing one stops the install there."""
+    script = tmp_path / "bootstrap.sh"
+    script.write_text(
+        "set -e\n"
+        + _sh_functions("_pin_fetch_failed", "_bootstrap_packaged_mlx_override")
+        + "\nOS=macos\n_ARCH=arm64\nSKIP_TORCH=false\nPACKAGE_NAME=unsloth\nC_ERR=\n"
+        + f"_PIN_VERSION={shlex.quote(pin)}\n_VENV_PY=python\nunset UV_OVERRIDE _OVERRIDES_FILE\n"
+        + 'substep() { printf "%s\\n" "$1" >&2; }\ntauri_log() { :; }\n'
+        + "run_install_cmd_retry() { return 2; }\n"
+        + "_bootstrap_packaged_mlx_override\necho continued\n",
+        encoding = "utf-8",
+    )
+    result = subprocess.run(["sh", str(script)], capture_output = True, text = True, timeout = 60)
+
+    assert result.returncode == 2
+    assert "continued" not in result.stdout
+    assert ("Could not fetch unsloth 2026.10.99" in result.stderr) == bool(pin)
+    assert ("Could not fetch" in result.stderr) == bool(pin)
+
+
+def test_ps1_reports_a_failed_fetch_without_naming_a_cause():
+    ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
+    assert "Could not fetch unsloth $PinVersion; the error above says why" in ps1
+    assert "not on your package index" not in ps1
 
 
 @needs_uv

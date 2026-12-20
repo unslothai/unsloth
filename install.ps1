@@ -10724,7 +10724,7 @@ print(*pair)
     }
     # --version (#24367): the release's own wheel names the unsloth-zoo it shipped with as its floor.
     # Twin of install.sh's _pinned_zoo_floor: that floor ("" when it names none), or $null when the
-    # index has no such release.
+    # release could not be fetched.
     function Get-PinnedZooFloor {
         param([string]$Version)
         $floorCode = @'
@@ -10774,9 +10774,10 @@ for dist in distributions(path=[sys.argv[1]]):
         Remove-Item -LiteralPath (Join-Path $VenvDir "unsloth_feed_ceiling.json") -Force -ErrorAction SilentlyContinue
         $_pinnedZoo = Get-PinnedZooFloor -Version $PinVersion
         if ($null -eq $_pinnedZoo) {
-            Write-TauriLog "ERROR" "unsloth $PinVersion is not available"
-            Write-StudioLine "[ERROR] unsloth $PinVersion is not on your package index. Releases: https://pypi.org/project/unsloth/#history" -ForegroundColor Red
-            return (Exit-InstallFailure "unsloth $PinVersion is not on your package index.")
+            # The release may not exist, or the index may be unreachable: the command's own output above says which.
+            Write-TauriLog "ERROR" "Could not fetch unsloth $PinVersion"
+            Write-StudioLine "[ERROR] Could not fetch unsloth $PinVersion; the error above says why. Releases: https://pypi.org/project/unsloth/#history" -ForegroundColor Red
+            return (Exit-InstallFailure "Could not fetch unsloth $PinVersion.")
         }
         $_unslothReleaseInstallSpec = "unsloth==$PinVersion"
         $_unslothDesktopInstallSpec = $_unslothReleaseInstallSpec

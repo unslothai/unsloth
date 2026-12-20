@@ -1352,6 +1352,7 @@ _cleanup_install_temporaries() {
     [ -n "${_UNSLOTH_TORCH_OVERRIDES:-}" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES" 2>/dev/null || true
     # The pinned uv path's cleanup runs only on return; a Ctrl-C would leave staging files on PATH.
     [ -n "${_UIP_WORK:-}" ] && rm -rf "$_UIP_WORK" 2>/dev/null || true
+    [ -n "${_PIN_FETCH_DIR:-}" ] && rm -rf "$_PIN_FETCH_DIR" 2>/dev/null || true
     [ -n "${_UIP_STAGE:-}" ] && rm -f "$_UIP_STAGE" 2>/dev/null || true
     [ -n "${_UIP_STAGE2:-}" ] && rm -f "$_UIP_STAGE2" 2>/dev/null || true
     [ -n "${_ROCM_TAG_MEMO_DIR:-}" ] && rm -rf "$_ROCM_TAG_MEMO_DIR" 2>/dev/null || true
@@ -1401,6 +1402,7 @@ _UV_INSTALL_NAME_TOOL_SHIM_DIR=""
 _UV_VENV_CAPTURE_DIR=""
 _UNSLOTH_TORCH_OVERRIDES=""
 _UIP_WORK=""
+_PIN_FETCH_DIR=""
 _UIP_STAGE=""
 _UIP_STAGE2=""
 _ROCM_TAG_MEMO_DIR=""
@@ -7892,6 +7894,12 @@ fi
 tauri_log "STEP" "Installing PyTorch"
 _VENV_PY="$VENV_DIR/bin/python"
 
+# The release may not exist, or the index may be unreachable: the command's own output above says which.
+_pin_fetch_failed() {
+    tauri_log "ERROR" "Could not fetch unsloth $_PIN_VERSION"
+    substep "[ERROR] Could not fetch unsloth $_PIN_VERSION; the error above says why. Releases: https://pypi.org/project/unsloth/#history" "$C_ERR"
+}
+
 _bootstrap_packaged_mlx_override() {
     [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || return 0
     [ "$SKIP_TORCH" = false ] || return 0
@@ -7904,7 +7912,11 @@ _bootstrap_packaged_mlx_override() {
     [ -n "${_PIN_VERSION:-}" ] && _bmo_pkg="unsloth==$_PIN_VERSION"
     run_install_cmd_retry "prepare Apple Silicon dependencies" \
         uv pip install --python "$_VENV_PY" --no-deps \
-        --upgrade-package "$PACKAGE_NAME" -- "$_bmo_pkg"
+        --upgrade-package "$PACKAGE_NAME" -- "$_bmo_pkg" || {
+        _bmo_rc=$?
+        [ -z "${_PIN_VERSION:-}" ] || _pin_fetch_failed
+        return "$_bmo_rc"
+    }
 
     _PACKAGED_MLX_OVERRIDES=$("$_VENV_PY" -I -c "
 import importlib.resources
@@ -8195,17 +8207,18 @@ _UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"
 _pin_unsloth_version() {
     rm -f "$_UNSLOTH_FEED_CEILING_MARKER"
     _puv_rc=0
-    _puv_dir=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-pin.XXXXXX") || _puv_rc=1
+    # Global, so _cleanup_install_temporaries removes it on Ctrl-C.
+    _PIN_FETCH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-pin.XXXXXX") || _puv_rc=1
     # Fetched like every install: cache repair, retries, and PyPI when a mirror lacks X yet.
     [ "$_puv_rc" -ne 0 ] || run_install_cmd_retry "fetch unsloth $_PIN_VERSION" \
-        uv pip install --python "$_VENV_PY" --no-deps --target "$_puv_dir" "unsloth==$_PIN_VERSION" \
+        uv pip install --python "$_VENV_PY" --no-deps --target "$_PIN_FETCH_DIR" "unsloth==$_PIN_VERSION" \
         || _puv_rc=$?
     _puv_zoo=""
-    [ "$_puv_rc" -ne 0 ] || _puv_zoo=$(_pinned_zoo_floor "$_puv_dir") || _puv_zoo=""
-    [ -z "${_puv_dir:-}" ] || rm -rf "$_puv_dir"
+    [ "$_puv_rc" -ne 0 ] || _puv_zoo=$(_pinned_zoo_floor "$_PIN_FETCH_DIR") || _puv_zoo=""
+    [ -z "${_PIN_FETCH_DIR:-}" ] || rm -rf "$_PIN_FETCH_DIR"
+    _PIN_FETCH_DIR=""
     if [ "$_puv_rc" -ne 0 ]; then
-        tauri_log "ERROR" "unsloth $_PIN_VERSION is not available"
-        substep "[ERROR] unsloth $_PIN_VERSION is not on your package index. Releases: https://pypi.org/project/unsloth/#history" "$C_ERR"
+        _pin_fetch_failed
         return 1
     fi
     _unsloth_release_install_spec="unsloth==$_PIN_VERSION"
