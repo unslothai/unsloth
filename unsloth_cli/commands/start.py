@@ -8104,7 +8104,7 @@ def write_pi_subagent_config(
 def _dsh_compaction(executable: str, profile: str, home: Optional[Path], policy: dict) -> str:
     import yaml
 
-    # Web agents isolate compaction inside presets. dsh replaces a preset whole, including !!js nodes.
+    # dsh replaces a preset whole, so !!js nodes must survive: compose and serialize, don't load.
     env = _probe_env(DSH_TELEMETRY_DISABLED = "1")
     if home is not None:
         env["DSH_HOME"] = _agent_config_path(home, [executable])
