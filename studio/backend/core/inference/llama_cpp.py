@@ -7086,6 +7086,22 @@ def _small_smt_host_threads(extra_args: Optional[Iterable[str]] = None) -> Optio
     return int(logical)
 
 
+_GGUF_WHOLE_CPU_QUOTA_ENV = "UNSLOTH_GGUF_WHOLE_CPU_QUOTA"
+
+
+def _gguf_v1_cpu_quota_cap_on(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Default on; ``UNSLOTH_GGUF_WHOLE_CPU_QUOTA=0`` restores the uncapped thread default."""
+    raw = (os.environ if env is None else env).get(_GGUF_WHOLE_CPU_QUOTA_ENV, "")
+    return str(raw).strip().lower() not in ("0", "off", "false", "no")
+
+
+def _whole_cpu_quota_threads(quota: float) -> int:
+    """Workers for a fractional CPU quota: whole CPUs, plus one partly funded worker unless flooring gives up at
+    most 2.5% of the whole CPUs' budget (2.02 -> 2, 2.5 -> 3, 0.5 -> 1)."""
+    whole = max(1, int(quota))
+    return whole + int(quota > whole * 1.025)
+
+
 def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) -> Optional[int]:
     """Thread count for a launch that sets none, only on a restricted host (llama.cpp ignores the affinity mask and
     cgroup quota and would oversubscribe); None keeps llama.cpp's default, as does an explicit -C / --cpu-mask."""
@@ -7105,7 +7121,22 @@ def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) 
     args = [str(arg) for arg in extra_args] if extra_args else []
     if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
         return None
-    return _spilled_decode_threads()
+    threads = _spilled_decode_threads()
+    # The explicit --threads bypasses llama.cpp's own quota cap, so a cgroup v1 CFS quota (this cgroup or a parent)
+    # tightens it: a v1 cpuset leaving 8 CPUs visible under a 2-CPU quota measured 6.5-34.6x slower decode with 8.
+    if (
+        threads is not None
+        and _gguf_v1_cpu_quota_cap_on()
+        and not _extra_args_set_any_flag(args, _THREAD_OVERRIDE_FLAGS)
+    ):
+        try:
+            from utils.cpu_threads import _cgroup_v1_cpu_quota
+            quota = _cgroup_v1_cpu_quota()
+        except Exception:
+            quota = None
+        if quota is not None and quota > 0:
+            threads = min(threads, _whole_cpu_quota_threads(quota))
+    return threads
 
 
 def _strip_flag_pairs(args: Iterable[str], flags: frozenset[str]) -> list[str]:
