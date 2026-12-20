@@ -39,7 +39,7 @@ export interface ConnectValues {
   clientId: string;
   clientSecret: string;
   slackPermissions?: SlackPermission[];
-  /** Unsaved icon choice: undefined = unchanged, null = default. */
+  /** undefined = unchanged, null = default. */
   icon?: string | null;
   iconShape?: ProviderIconShape;
 }

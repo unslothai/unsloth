@@ -30,7 +30,6 @@ const SHAPES: { value: ProviderIconShape; label: string }[] = [
   { value: "none", label: "None" },
 ];
 
-/** Profile-picture style: click to upload, the pencil sets the shape or removes the upload. */
 export function CustomIconPicker({
   src,
   shape,
@@ -45,7 +44,6 @@ export function CustomIconPicker({
   shape: ProviderIconShape;
   onSrc: (src: string | null) => void;
   onShape: (shape: ProviderIconShape) => void;
-  /** Shown while nothing is uploaded. */
   fallback: ReactNode;
   label: string;
   className?: string;

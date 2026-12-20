@@ -287,7 +287,6 @@ export function ConnectorLogo({ connectorId, name, className, serverId }: {
   connectorId?: string | null;
   name: string;
   className?: string;
-  /** A saved app: an icon uploaded for it replaces the logo. */
   serverId?: string | null;
 }) {
   const custom = useCustomAppIcon(serverId);

@@ -19,7 +19,6 @@ export const CUSTOM_ICON_SHAPE_CLASS: Record<ProviderIconShape, string> = {
   none: "object-contain",
 };
 
-/** Connected apps share the store with model connections under their own prefix. */
 export function appIconKey(serverId: string): string {
   return `mcp:${serverId}`;
 }
