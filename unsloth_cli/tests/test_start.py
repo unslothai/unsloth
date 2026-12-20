@@ -10776,12 +10776,26 @@ def test_antigravity_no_launch_replays_the_inferred_local_checkpoint(fake_studio
     assert load_targets == [local_path, local_path]
 
 
-def test_vibe_subagent_keeps_cloud_model_and_uses_local_context(fake_studio, monkeypatch, tmp_path):
+@pytest.mark.parametrize("source", ["unrestricted", "file", "env"])
+def test_vibe_subagent_keeps_cloud_model_and_uses_local_context(
+    fake_studio, monkeypatch, tmp_path, source
+):
     fake_studio.state["models"] = [{**MODEL, "context_length": 40960, "max_context_length": 131072}]
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path))
+    monkeypatch.delenv("VIBE_ALLOWED_MODELS", raising = False)
+    if source != "unrestricted":
+        (tmp_path / "config.toml").write_text('allowed_models = ["cloud-*"]')
+    if source == "env":
+        monkeypatch.setenv("VIBE_ALLOWED_MODELS", '["parent"]')
     monkeypatch.setenv("VIBE_ACTIVE_MODEL", "cloud")
     monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/vibe")
     env = _capture_launch(monkeypatch, ["vibe", "--as-subagent", "--persist"])["env"]
-    assert env["VIBE_ACTIVE_MODEL"] == "cloud" and "VIBE_ALLOWED_MODELS" not in env
+    assert env["VIBE_ACTIVE_MODEL"] == "cloud"
+    if source == "unrestricted":
+        assert "VIBE_ALLOWED_MODELS" not in env
+    else:
+        parent = "parent" if source == "env" else "cloud-*"
+        assert json.loads(env["VIBE_ALLOWED_MODELS"]) == [parent, "re:" + re.escape(MODEL["id"])]
     path = tmp_path / "agents" / "vibe-subagent"
     assert json.loads(env["VIBE_AGENT_PATHS"]) == [str(path)]
     profile = (path / "unsloth.toml").read_text()

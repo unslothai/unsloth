@@ -7551,6 +7551,23 @@ def write_hermes_config(
         typer.echo(f"Updated {path}")
 
 
+def _vibe_parent_filter() -> list:
+    path = Path(os.getenv("VIBE_HOME") or "~/.vibe").expanduser() / "config.toml"
+    try:
+        if raw := os.getenv("VIBE_ALLOWED_MODELS"):
+            allowed = json.loads(raw)
+        elif path.is_file():
+            config = _load_app_config(path, path.read_text(encoding = "utf-8"))
+            allowed = (config or {}).get("allowed_models", [])
+        else:
+            return []
+    except (OSError, ValueError):
+        _fail("Cannot read Vibe's allowed_models. Check VIBE_ALLOWED_MODELS and config.toml.")
+    if not isinstance(allowed, list) or not all(isinstance(item, str) for item in allowed):
+        _fail("Vibe's allowed_models must be a list of model name patterns.")
+    return allowed
+
+
 def _vibe_env(
     base: str,
     model: dict,
@@ -7596,9 +7613,11 @@ def _vibe_env(
         "VIBE_ENABLE_AUTO_UPDATE": "false",
         "VIBE_ENABLE_NOTIFICATIONS": "false",
     }
+    allowed = [] if agent_dir is None else _vibe_parent_filter()
+    if agent_dir is None or allowed:
+        env["VIBE_ALLOWED_MODELS"] = json.dumps([*allowed, "re:" + re.escape(model["id"])])
     if agent_dir is None:
         env["VIBE_ACTIVE_MODEL"] = _VIBE_MODEL_ALIAS
-        env["VIBE_ALLOWED_MODELS"] = json.dumps(["re:" + re.escape(model["id"])])
     else:
         env["VIBE_AGENT_PATHS"] = json.dumps([_agent_config_path(agent_dir, ["vibe"])])
     return env
