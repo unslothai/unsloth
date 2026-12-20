@@ -3772,6 +3772,8 @@ export const en = {
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming:
+        "Your message wasn't saved in time, so this reply is running in streaming mode and won't survive closing the tab.",
       groups: {
         replies: { title: "Replies" },
         thinkingTools: { title: "Thinking and tools" },

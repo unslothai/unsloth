@@ -8014,7 +8014,7 @@ export function createOpenAIStreamAdapter(
                       // The user message never persisted in time; say so
                       // instead of silently dropping durability.
                       toast.warning(
-                        "Your message wasn't saved in time, so this reply is running in streaming mode and won't survive closing the tab.",
+                        translate("settings.chat.notSavedStreaming"),
                       );
                     }
                     generationDecision = "legacy";
