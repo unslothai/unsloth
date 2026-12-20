@@ -4771,7 +4771,7 @@ function Install-UnslothStudio {
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
         $patterns = @(
-            # Not cache damage: uv 0.14+ rejects AMD's "amdclang++" console script (#24546); no cache clean fixes it.
+            # Not cache damage: uv 0.14+ rejects AMD's "amdclang++" console script (#24546), so no cache clean or retry helps.
             '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid(?![^\r\n]*Invalid entry point name)|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
         )
         $names = @(foreach ($pattern in $patterns) {
@@ -4815,7 +4815,6 @@ function Install-UnslothStudio {
             $script:LastInstallOutput = ""
             $code = Invoke-InstallCommand -Command $Command -Label $Label -NoMirror:($attempt -lt $maxAttempts)
             if ($code -eq 0) { return 0 }
-            # A wheel uv rejects outright is not transient: retrying and cleaning its cache cannot help.
             if ($script:LastInstallOutput -match 'Invalid entry point name') {
                 substep "uv rejected a wheel's console script (Invalid entry point name): uv 0.14.0 and newer refuse AMD's ROCm wheels. Re-run with network access so Studio can fetch its own pinned uv, or put a uv 0.13.x first on PATH." "Yellow"
                 return $code
@@ -6484,7 +6483,6 @@ exit 0
     # The floor before that. A host that cannot download keeps a uv between the two, as install.sh
     # does with UV_OFFLINE_MIN_VERSION: an offline install makes no TLS connections.
     $UvOfflineMinVersion = "0.8.16"
-    # First uv that rejects AMD's "amdclang++" console script (astral-sh/uv#23558, no opt-out; #24546).
     $UvCapVersion = "0.14.0"
 
     # Profile aliases/functions outrank PATH, so resolve a real executable. $null means none.
@@ -6549,7 +6547,6 @@ exit 0
         $found = $Matches[1]
         $pre = if ($Matches.ContainsKey(2)) { $Matches[2] } else { "" }
         try {
-            # A prerelease of the cap counts as the cap.
             if ($Below -and [version]$found -ge [version]$Below) { return $false }
             if ([version]$found -gt [version]$Minimum -or
                 ([version]$found -eq [version]$Minimum -and -not $pre)) {

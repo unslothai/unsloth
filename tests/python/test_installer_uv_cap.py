@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""uv 0.14+ rejects AMD's amdclang++ console script (#24546); the installers leave such a uv alone."""
-
 from __future__ import annotations
 
 import os
@@ -85,7 +83,6 @@ def test_both_shells_name_the_same_cap():
     }
     assert caps == {"0.14.0"}
     pinned = re.search(r'^UV_PINNED_VERSION="([^"]+)"$', INSTALL_SH, re.M).group(1)
-    # The pinned uv has to be below the cap, or the fallback refuses the very uv it installs.
     assert tuple(map(int, pinned.split("."))) < (0, 14, 0)
 
 
@@ -326,7 +323,6 @@ def _ps1_selection(
         "    $script:UvPathTooNew = $null\n",
         "    if ($script:StudioPrivateUvStale -or -not (Test-UvVersionOk)) {",
     )
-    # install.ps1 joins PATH with ';', Windows' separator; this pwsh runs on POSIX.
     block = block.replace(';$env:PATH"', '$([IO.Path]::PathSeparator)$env:PATH"')
     consts = "\n".join(
         re.search(rf"^    \${name} = .*$", INSTALL_PS1, re.M).group(0)
@@ -335,7 +331,6 @@ def _ps1_selection(
     mine = _astral_uv(tmp_path / "bin", path_uv_version)
     studio = tmp_path / "studio"
     if private_version:
-        # uv.exe is what install.ps1 checks by path; POSIX command lookup finds the bare name.
         _astral_uv(studio / "uv", private_version, name = "uv.exe")
         _astral_uv(studio / "uv", private_version)
     script = f"""

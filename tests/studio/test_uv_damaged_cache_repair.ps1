@@ -71,7 +71,6 @@ $unreadable = (@(
 $script:Cleans.Clear()
 Check "repairs cached archives uv cannot read" (Repair-UvDamagedWheels -Output $unreadable -Cleaned @{})
 Check "cleans exactly alpha-pkg" ($script:Cleans.Count -eq 1 -and $script:Cleans[0] -eq 'cache clean alpha-pkg')
-# Verbatim from #24546: uv 0.14+ rejects AMD's amdclang++ console script, which is not cache damage.
 $entryPoint = (@(
         'error: Failed to install: rocm_sdk_core-7.13.0-py3-none-linux_x86_64.whl (rocm-sdk-core==7.13.0)',
         '  cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "amdclang++"'

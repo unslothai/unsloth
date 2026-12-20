@@ -2884,7 +2884,6 @@ _SETUP_UV_TOO_OLD=""
 # install.sh's UV_MIN_VERSION, for its reason: below it uv's bundled roots still trust the
 # compromised emSign CAs.
 _SETUP_UV_MIN_VERSION="0.13.4"
-# install.sh's UV_CAP_VERSION: the first uv that rejects AMD's "amdclang++" console script (#24546).
 _SETUP_UV_CAP_VERSION="0.14.0"
 _SETUP_UV_TOO_NEW=""
 _SETUP_UV_PRIVATE_DIR=""
@@ -2897,7 +2896,6 @@ _setup_uv_mark_too_new() {
     _SETUP_UV_TOO_NEW="$1"
     [ -n "${STUDIO_HOME:-}" ] || return 0
     _SETUP_UV_PRIVATE_DIR="$STUDIO_HOME/uv"
-    # Unmanaged: astral's installer (the fallback) then edits no profile and writes no receipt.
     export UV_UNMANAGED_INSTALL="$_SETUP_UV_PRIVATE_DIR"
 }
 
@@ -3088,7 +3086,6 @@ elif {
     if [ "$_SETUP_UV_PINNED_OK" = true ]; then
         :
     elif [ -n "$_SETUP_UV_PRIVATE_DIR" ]; then
-        # astral's installer wrote to Studio's dir (UV_UNMANAGED_INSTALL); ~/.local/bin may hold the newer uv.
         [ ! -x "$_SETUP_UV_PRIVATE_DIR/uv" ] || export PATH="$_SETUP_UV_PRIVATE_DIR:$PATH"
     else
         export PATH="$HOME/.local/bin:$PATH"

@@ -66,7 +66,6 @@ error: Failed to install: alpha_pkg-1.0-py3-none-any.whl (alpha-pkg==1.0)
 EOF
 [ "$(_uv_damaged_wheels "$WORK/unreadable.log" | tr '\n' ' ')" = "alpha-pkg " ]
 check "names packages whose cached archive cannot be read" $?
-# Verbatim from #24546: uv 0.14+ rejects AMD's amdclang++ console script, which is not cache damage.
 cat > "$WORK/entrypoint.log" <<'EOF'
 error: Failed to install: rocm_sdk_core-7.13.0-py3-none-linux_x86_64.whl (rocm-sdk-core==7.13.0)
   cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "amdclang++"

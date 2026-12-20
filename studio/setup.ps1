@@ -7389,7 +7389,6 @@ function Find-InstalledUv {
 # the Windows installer accepts. Below 0.13.4 uv's bundled roots still trust the compromised
 # emSign CAs.
 $SetupUvMinVersion = "0.13.4"
-# install.ps1's UvCapVersion: the first uv that rejects AMD's "amdclang++" console script (#24546).
 $SetupUvCapVersion = "0.14.0"
 $script:SetupUvTooNew = $null
 $script:SetupUvPrivateDir = $null
@@ -7406,7 +7405,6 @@ function Set-SetupUvTooNew {
     $script:SetupUvTooNew = $Path
     if (-not $StudioHome) { return }
     $script:SetupUvPrivateDir = Join-Path $StudioHome "uv"
-    # Unmanaged: the pinned install then leaves the user PATH alone.
     $env:UV_UNMANAGED_INSTALL = $script:SetupUvPrivateDir
 }
 
