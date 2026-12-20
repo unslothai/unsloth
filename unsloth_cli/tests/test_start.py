@@ -1105,6 +1105,7 @@ def test_write_codex_subagent_bridge_keeps_parent_credentials_out(tmp_path, monk
         "api_key": "private-token",
         "codex_home": str(tmp_path / "child"),
         "bypass_permissions": False,
+        "sandbox": "read-only",
     }
     # POSIX mode bits: Windows reports 0o666 for any writable file, whatever the open mode.
     assert os.name == "nt" or path.stat().st_mode & 0o077 == 0
@@ -2012,6 +2013,7 @@ def test_connect_claude_as_subagent_preserves_cloud_parent(fake_studio, tmp_path
         "UNSLOTH_CLAUDE_SUBAGENT_API_KEY": "sk-unsloth-feedfacefeedface",
         "UNSLOTH_CLAUDE_SUBAGENT_MODEL": MODEL["id"] + ":UD-Q4_K_XL",
         "UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS": "0",
+        "UNSLOTH_CLAUDE_SUBAGENT_SANDBOX": "read-only",
         "UNSLOTH_CLAUDE_SUBAGENT_CONTEXT_WINDOW": str(MODEL["context_length"]),
         start._CLAUDE_SUBAGENT_SETTINGS_ENV: str(settings_path),
     }
@@ -3557,6 +3559,45 @@ def test_codex_carries_mcp_servers_with_multiline_values(fake_studio, tmp_path, 
         "notes": {"command": "notes", "args": ["--banner", "[welcome]\nhi"]},
         "docs": {"url": "http://d/mcp"},
     }
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["exec", "--sandbox", "read-only"],
+        ["-sread-only"],
+        ["--sandbox=read-only"],
+        ["-c", 'sandbox_mode="read-only"'],
+        ["--config=sandbox_mode=read-only"],
+    ],
+)
+def test_parent_sandbox_caps_worker_permissions(args):
+    assert start._worker_sandbox("codex", args, "workspace-write", True, True, False) == "read-only"
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+@pytest.mark.parametrize("restricted", [True, False])
+def test_worker_sandbox_override(fake_studio, tmp_path, monkeypatch, agent, restricted):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "user-codex"))
+    args = [agent, "--no-launch", "--as-subagent", "--subagent-sandbox", "workspace-write"]
+    if restricted:
+        if agent == "codex":
+            args += ["exec", "--sandbox", "read-only"]
+        else:
+            args += ["--permission-mode=plan", "--disallowedTools=Grep,Bash(git push:*)"]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    home = tmp_path / "agents" / f"{agent}-subagent"
+    if agent == "codex":
+        sandbox = json.loads((home / "subagent.json").read_text())["sandbox"]
+    else:
+        mcp = json.loads((home / "unsloth-local-agent" / ".mcp.json").read_text())
+        env = mcp["mcpServers"]["unsloth"]["env"]
+        sandbox = env["UNSLOTH_CLAUDE_SUBAGENT_SANDBOX"]
+        if restricted:
+            settings = json.loads(Path(env[start._CLAUDE_SUBAGENT_SETTINGS_ENV]).read_text())
+            assert settings["permissions"]["deny"] == ["Grep", "Bash(git push:*)"]
+    assert sandbox == ("read-only" if restricted else "workspace-write")
 
 
 def test_connect_codex_as_subagent_preserves_cloud_parent(fake_studio, tmp_path, monkeypatch):

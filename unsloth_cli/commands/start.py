@@ -611,6 +611,13 @@ _AS_SUBAGENT_OPTION = typer.Option(
     rich_help_panel = _PANEL_SESSION,
     help = "Keep the coding agent's current model and add Unsloth as a local subagent.",
 )
+_SUBAGENT_SANDBOX_OPTION = typer.Option(
+    None,
+    "--subagent-sandbox",
+    rich_help_panel = _PANEL_SESSION,
+    help = "Local worker permissions. --as-subagent defaults to read-only. --auto-route permits "
+    "workspace edits. Claude enforces this through its tool permissions.",
+)
 _SHARE_PROVIDERS_OPTION = typer.Option(
     False,
     "--share-providers/--no-share-providers",
@@ -3853,20 +3860,26 @@ def _claude_flags(model_id: str, settings: Optional[str] = None) -> list:
     return [_DYNAMIC_SECTIONS_FLAG, *settings_flags]
 
 
-def _claude_forwarded_tools(args: list[str]) -> Optional[list[str]]:
+def _claude_forwarded_tools(args: list[str], *, denied = False) -> Optional[list[str]]:
+    flags = ("--disallowedTools", "--disallowed-tools") if denied else ("--tools",)
     tools = None
     for index, arg in enumerate(args):
         if arg == "--":
             break
-        if arg.startswith("--tools="):
-            tools = arg.partition("=")[2].replace(",", " ").split()
-        elif arg == "--tools":
+        if arg.partition("=")[0] not in flags:
+            continue
+        if "=" in arg:
+            values = [arg.partition("=")[2]]
+        else:
             values = []
             for value in args[index + 1 :]:
                 if value.startswith("-"):
                     break
-                values.extend(value.replace(",", " ").split())
-            tools = values
+                values.append(value)
+        if denied:
+            tools = (tools or []) + re.split(r"[,\s]+(?![^()]*\))", " ".join(values))
+        else:
+            tools = " ".join(values).replace(",", " ").split()
     return tools
 
 
@@ -4465,6 +4478,58 @@ def write_codex_config(
     return profile_name
 
 
+def _worker_sandbox(agent, args, requested, as_subagent, auto_route, yolo):
+    if not as_subagent:
+        if requested:
+            _fail("--subagent-sandbox requires --as-subagent or --auto-route.")
+        return None
+    args = args[: args.index("--")] if "--" in args else args
+    mode = requested or ("bypass" if yolo else "workspace-write" if auto_route else "read-only")
+    if mode == "read-only":
+        return mode
+    if agent == "claude":
+        for i, arg in enumerate(args):
+            if arg.partition("=")[0] == "--permission-mode":
+                value = arg.partition("=")[2] or (args[i + 1] if i + 1 < len(args) else "")
+                if value not in ("acceptEdits", "bypassPermissions"):
+                    return "read-only"
+                if value == "acceptEdits":
+                    mode = "workspace-write"
+    else:
+        for i, arg in enumerate(args):
+            if arg in ("-s", "--sandbox", "-c", "--config") and i + 1 < len(args):
+                arg = args[i + 1]
+            elif arg.startswith(("-s", "-c")):
+                arg = arg[2:].lstrip("=")
+            elif arg.startswith(("--sandbox=", "--config=")):
+                arg = arg.partition("=")[2]
+            else:
+                continue
+            value = re.sub(r"^sandbox_mode\s*=\s*", "", arg).strip("'\"")
+            if value == "read-only":
+                return "read-only"
+            if value == "workspace-write":
+                mode = value
+        home = _codex_source_home()
+        config = home / "config.toml"
+        settings = {}
+        if config.exists():
+            loads = _toml_loads()
+            if not loads:
+                return "read-only"
+            try:
+                settings = loads(config.read_text(encoding = "utf-8-sig"))
+            except (OSError, ValueError):
+                return "read-only"
+        profile = _forwarded_codex_profile(args)[0] or settings.get("profile")
+        if profile:
+            settings.update(settings.get("profiles", {}).get(profile, {}))
+            settings.update(_codex_user_profile(home, profile))
+        if settings.get("sandbox_mode") == "read-only":
+            return "read-only"
+    return mode
+
+
 def write_codex_subagent_bridge(
     base: str,
     key: str,
@@ -4472,6 +4537,7 @@ def write_codex_subagent_bridge(
     home: Path,
     *,
     yolo: bool,
+    sandbox: str = "read-only",
     reasoning_effort: Optional[str] = None,
     auto_route: bool = False,
 ) -> Path:
@@ -4485,6 +4551,7 @@ def write_codex_subagent_bridge(
             "api_key": key,
             "codex_home": str(child_home),
             "bypass_permissions": yolo,
+            "sandbox": sandbox,
             **({"auto_route": True} if auto_route else {}),
         },
     )
@@ -5017,7 +5084,11 @@ def _claude_hook(gate: Path, exec_form: bool = True) -> dict:
     }
 
 
-def write_claude_subagent_plugin(path: Path, server_env: dict) -> Path:
+def write_claude_subagent_plugin(
+    path: Path,
+    server_env: dict,
+    permissions = None,
+) -> Path:
     """Write a session plugin that exposes the local Claude child through MCP."""
     plugin = path / "unsloth-local-agent"
     command = sys.executable
@@ -5036,7 +5107,8 @@ def write_claude_subagent_plugin(path: Path, server_env: dict) -> Path:
         local_env = _claude_local_env(base, key, entry)
         if "CLAUDE_CODE_EXTRA_BODY" in server_env:
             local_env["CLAUDE_CODE_EXTRA_BODY"] = server_env["CLAUDE_CODE_EXTRA_BODY"]
-        settings = _write_claude_settings(plugin, model_id, local_env)
+        user = {"permissions": permissions} if permissions else None
+        settings = _write_claude_settings(plugin, model_id, local_env, user)
         mcp_env[_CLAUDE_SUBAGENT_SETTINGS_ENV] = str(settings)
     if _wsl_windows_executable(["claude"]):
         command = "wsl.exe"
@@ -9509,6 +9581,7 @@ def claude(
     lean: bool = _LEAN_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     auto_route: bool = _AUTO_ROUTE_OPTION,
+    subagent_sandbox: Optional[Literal["read-only", "workspace-write"]] = _SUBAGENT_SANDBOX_OPTION,
     app: bool = _CLAUDE_APP_OPTION,
 ):
     """Point Claude Code at the running Unsloth server and start it."""
@@ -9530,6 +9603,7 @@ def claude(
     if auto_route and _wsl_windows_executable(["claude"]):
         _fail("--auto-route needs claude installed inside WSL, not the Windows claude.")
     as_subagent = as_subagent or auto_route
+    sandbox = _worker_sandbox("claude", ctx.args, subagent_sandbox, as_subagent, auto_route, yolo)
     if lean and as_subagent:
         _fail(
             "--lean is for a local Claude Code session and cannot be combined with --as-subagent or --auto-route."
@@ -9634,8 +9708,11 @@ def claude(
             "UNSLOTH_CLAUDE_SUBAGENT_BASE_URL": base,
             "UNSLOTH_CLAUDE_SUBAGENT_API_KEY": key,
             "UNSLOTH_CLAUDE_SUBAGENT_MODEL": subagent_model["id"],
-            "UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS": "1" if yolo else "0",
+            "UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS": "1" if sandbox == "bypass" else "0",
+            "UNSLOTH_CLAUDE_SUBAGENT_SANDBOX": sandbox,
         }
+        if forwarded_tools is not None:
+            server_env["UNSLOTH_CLAUDE_SUBAGENT_TOOLS"] = ",".join(forwarded_tools)
         if window:
             server_env["UNSLOTH_CLAUDE_SUBAGENT_CONTEXT_WINDOW"] = str(int(window))
         if server_options.request_body():
@@ -9643,7 +9720,18 @@ def claude(
         if auto_route:
             server_env[_CLAUDE_SUBAGENT_AUTO_ROUTE_ENV] = "1"
         with _session_config("claude-subagent", launch, persist = persist) as config:
-            plugin = write_claude_subagent_plugin(config, server_env)
+            settings, _ = _forwarded_claude_settings(ctx.args)
+            if settings is None:
+                _fail("Could not read --settings to apply the parent permissions to the worker.")
+            permissions = settings.get("permissions", {})
+            if permissions.get("defaultMode") not in (None, "acceptEdits", "bypassPermissions"):
+                server_env["UNSLOTH_CLAUDE_SUBAGENT_SANDBOX"] = "read-only"
+                server_env["UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS"] = "0"
+            restrictions = {k: permissions[k] for k in ("ask", "deny") if k in permissions}
+            blocked = _claude_forwarded_tools(ctx.args, denied = True)
+            if blocked:
+                restrictions.setdefault("deny", []).extend(blocked)
+            plugin = write_claude_subagent_plugin(config, server_env, restrictions)
             command = [
                 "claude",
                 "--plugin-dir",
@@ -9738,11 +9826,13 @@ def codex(
     lean: bool = _LEAN_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     auto_route: bool = _AUTO_ROUTE_OPTION,
+    subagent_sandbox: Optional[Literal["read-only", "workspace-write"]] = _SUBAGENT_SANDBOX_OPTION,
     app: bool = _CODEX_APP_OPTION,
 ):
     """Start Codex with Unsloth. Pass app-server to serve Codex JSON-RPC over stdio."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     as_subagent = as_subagent or auto_route
+    sandbox = _worker_sandbox("codex", ctx.args, subagent_sandbox, as_subagent, auto_route, yolo)
     _check_app_flags(app, ctx.args, as_subagent)
     app_server = ctx.args[:1] == ["app-server"]
     if app_server:
@@ -9819,7 +9909,8 @@ def codex(
                 key,
                 subagent_model,
                 home,
-                yolo = yolo,
+                yolo = sandbox == "bypass",
+                sandbox = sandbox,
                 reasoning_effort = codex_effort,
                 auto_route = auto_route,
             )
