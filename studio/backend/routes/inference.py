@@ -611,7 +611,9 @@ def _recover_cut_thought(payload) -> Optional[tuple[str, bool, bool]]:
     from core.inference import compaction_transcript
 
     transcript = compaction_transcript.write(
-        thread_id, [message.model_dump(exclude_none = True) for message in messages]
+        thread_id,
+        [message.model_dump(exclude_none = True) for message in messages],
+        locate_cut = True,
     )
     note = cut_thought.note(searchable, transcript)
     if resuming:
@@ -39483,7 +39485,8 @@ async def produce_openai_chat_completions(
                     compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                     compaction_percent = _request_compaction_percent(payload),
                     compact_context = getattr(payload, "compact_context", None) is True,
-                    record_cut_thought = _cut_recovery is None and _cut_thought_recoverable(payload),
+                    record_cut_thought = _cut_thought_recoverable(payload),
+                    recovering_thought = bool(_cut_recovery and _cut_recovery[2]),
                 )
 
             _tool_admission_mode = "chat_tool_stream" if payload.stream else "chat_tool_nonstream"
@@ -39635,6 +39638,7 @@ async def produce_openai_chat_completions(
                     _stream_usage = None
                     _stream_timings = None
                     _stream_finish = None
+                    checkpoint = None
                     approval_flush_pending = False
 
                     def _release_held_mention():
@@ -39804,6 +39808,7 @@ async def produce_openai_chat_completions(
                             _stream_usage = event.get("usage")
                             _stream_timings = event.get("timings")
                             _stream_finish = event.get("finish_reason")
+                            checkpoint = event.get("reasoning_checkpoint")
                             continue
 
                         if event["type"] == "client_tool_calls":
@@ -39880,19 +39885,15 @@ async def produce_openai_chat_completions(
                     for chunk in _release_held_mention() + _flush_reasoning_extractor():
                         yield chunk
 
-                    final_chunk = ChatCompletionChunk(
-                        id = completion_id,
-                        created = created,
-                        model = model_name,
-                        choices = [
-                            ChunkChoice(
-                                delta = ChoiceDelta(),
-                                finish_reason = _clamp_finish_reason(_stream_finish),
-                            )
-                        ],
+                    yield _chat_final_chunk(
+                        completion_id,
+                        created,
+                        model_name,
+                        _clamp_finish_reason(_stream_finish),
+                        {"reasoning_checkpoint": checkpoint}
+                        if _ui_events and checkpoint is not None
+                        else None,
                     )
-                    # finish_reason chunk must precede the usage chunk and [DONE] for OpenAI clients.
-                    yield f"data: {final_chunk.model_dump_json(exclude_none = True)}\n\n"
                     usage_line = _openai_stream_usage_chunk(
                         payload,
                         completion_id,
@@ -40432,8 +40433,8 @@ async def produce_openai_chat_completions(
                 # Tell the epoch gate tools are withheld; it cannot see that from process policy.
                 tools_withheld = _tool_loop_unusable,
                 chat_template_kwargs = _extra_chat_template_kwargs(payload),
-                # Once per thread: a recovery whose own thought is cut ends as before.
-                record_cut_thought = _cut_recovery is None,
+                record_cut_thought = _cut_thought_recoverable(payload),
+                recovering_thought = bool(_cut_recovery and _cut_recovery[2]),
                 stream_answer = bool(payload.stream),
             )
 
@@ -40491,6 +40492,7 @@ async def produce_openai_chat_completions(
                     _stream_usage = None
                     _stream_timings = None
                     _stream_finish = None
+                    checkpoint = None
                     while True:
                         if cancel_event.is_set():
                             mark_current_response_failed()
@@ -40524,6 +40526,7 @@ async def produce_openai_chat_completions(
                                 _stream_usage = cumulative.get("usage")
                                 _stream_timings = cumulative.get("timings")
                                 _stream_finish = cumulative.get("finish_reason")
+                                checkpoint = cumulative.get("reasoning_checkpoint")
                             elif cumulative.get("type") == "quote_cut":
                                 if _ui_events:
                                     yield _quote_cut_sse_chunk(completion_id, model_name)
@@ -40577,20 +40580,15 @@ async def produce_openai_chat_completions(
                     if _image_prefix and _stream_finish == "stop" and not cancel_event.is_set():
                         remember_image_answer(_image_prefix, prev_text)
 
-                    # Final chunk
-                    final_chunk = ChatCompletionChunk(
-                        id = completion_id,
-                        created = created,
-                        model = model_name,
-                        choices = [
-                            ChunkChoice(
-                                delta = ChoiceDelta(),
-                                finish_reason = _clamp_finish_reason(_stream_finish),
-                            )
-                        ],
+                    yield _chat_final_chunk(
+                        completion_id,
+                        created,
+                        model_name,
+                        _clamp_finish_reason(_stream_finish),
+                        {"reasoning_checkpoint": checkpoint}
+                        if _ui_events and checkpoint is not None
+                        else None,
                     )
-                    # finish_reason chunk must precede the usage chunk and [DONE].
-                    yield f"data: {final_chunk.model_dump_json(exclude_none = True)}\n\n"
                     usage_line = _openai_stream_usage_chunk(
                         payload,
                         completion_id,
@@ -41424,7 +41422,9 @@ async def produce_openai_chat_completions(
         _sf_reply["ends"] += 1
         _sf_reply["turns"] += 1
 
-    def _sf_mark_cut_thought(reasoning: str, visible: str, stats, cancelled: bool) -> None:
+    def _sf_mark_cut_thought(
+        reasoning: str, visible: str, stats, cancelled: bool
+    ) -> Optional[bool]:
         """Hold an MLX thought the window cut, with no answer, whole (the parent has no MLX tokenizer)."""
         usage = (stats or {}).get("usage") or {}
         spent = (stats or {}).get("turn_completion_tokens") or usage.get("completion_tokens") or 0
@@ -41432,8 +41432,6 @@ async def produce_openai_chat_completions(
         thought = (_sf_resumed_reasoning if _sf_reply["first"] else "") + reasoning
         if (
             not _sf_model_info.get("is_mlx")
-            # Once per thread: a recovery whose own thought is cut ends as before.
-            or _cut_recovery is not None
             or _wants_multiple_choices(payload)
             # The text must be the last turn's: exactly one turn end after it, none before any turn.
             or _sf_reply["ends"] != (1 if _sf_reply["turns"] else 0)
@@ -41453,8 +41451,9 @@ async def produce_openai_chat_completions(
             return
         from core.inference import cut_thought
 
-        if cut_thought.mark(payload.thread_id, thought):
-            logger.info("MLX thought cut by the context window; the thread's next request compacts")
+        continuing = bool(_cut_recovery and _cut_recovery[2])
+        saved = cut_thought.mark(payload.thread_id, thought, continuing = continuing)
+        return saved if saved or continuing else None
 
     def _new_sf_reasoning_extractor(think_provenance = None):
         prefilled, parse = _sf_reasoning_prefilled, _sf_parse_think
@@ -41974,10 +41973,11 @@ async def produce_openai_chat_completions(
                 _stats = _sf_stats_holder.get("stats")
                 # The last turn's budget decides: an earlier capped turn does not truncate this answer.
                 _sf_finish = "stop" if cancel_event.is_set() else _stats_finish_reason(_stats)
+                checkpoint = None
                 if _sf_client_calls and not cancel_event.is_set():
                     _sf_finish = "tool_calls"
                 else:
-                    _sf_mark_cut_thought(
+                    checkpoint = _sf_mark_cut_thought(
                         _sf_reply["reasoning"], _sf_reply["visible"], _stats, cancel_event.is_set()
                     )
                 yield _chat_final_chunk(
@@ -41985,7 +41985,9 @@ async def produce_openai_chat_completions(
                     created,
                     model_name,
                     _sf_finish,
-                    _stopping_word_fields(
+                    {"reasoning_checkpoint": checkpoint}
+                    if _ui_events and checkpoint is not None
+                    else _stopping_word_fields(
                         _sf_reports_stop and not cancel_event.is_set(), _stats, _sf_finish
                     ),
                 )
