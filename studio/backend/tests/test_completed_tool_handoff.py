@@ -95,14 +95,15 @@ def _pair(name, cid, result):
     ]
 
 
-def test_older_receipts_stay_paired_bounded_and_idempotent():
+@pytest.mark.parametrize("tool", ["terminal", "background_task"])
+def test_older_receipts_stay_paired_bounded_and_idempotent(tool):
     from core.inference import llama_cpp
     from core.inference.completed_tools import with_tool_receipts
 
     history = [
         {"role": "user", "content": "Correct the credits."},
         *_pair("edit_file", "e1", "Changed song.md. R17."),
-        *_pair("terminal", "t1", "FAIL: one artist missing"),
+        *_pair(tool, "t1", "FAIL: one artist missing"),
         {"role": "assistant", "content": "note " * 4000},
         {"role": "user", "content": "Correct the credits."},
         {"role": "assistant", "content": "Checking."},
