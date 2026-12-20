@@ -175,6 +175,10 @@ class ClaudeAgentTransport:
         self._effort = reasoning_effort
         self._enable_thinking = enable_thinking
         self._fitter = message_fitter
+        self._thread = str(thread_id) if thread_id else None
+        self._reset_attempt()
+
+    def _reset_attempt(self) -> None:
         self._sdk: Any = None
         self._client: Any = None
         self._pump: Optional[asyncio.Future] = None
@@ -191,7 +195,6 @@ class ClaudeAgentTransport:
         self._ok = False
         self._completion_id = f"chatcmpl-{uuid.uuid4().hex}"
         self._created = int(time.time())
-        self._thread = str(thread_id) if thread_id else None
         self._claimed = False
         self._launch: dict[str, Any] = {}
         self._output_cap: Optional[str] = None
@@ -288,6 +291,7 @@ class ClaudeAgentTransport:
         finally:
             if not self._ok:
                 await self.aclose()
+                self._reset_attempt()
 
     def _fresh(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         count, last = self._seen

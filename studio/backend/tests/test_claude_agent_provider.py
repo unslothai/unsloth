@@ -1296,6 +1296,28 @@ def _loop(transport, max_calls = 25):
     return asyncio.run(run())
 
 
+@pytest.mark.parametrize("after_tool", [False, True])
+def test_studio_loop_retries_with_a_fresh_client(monkeypatch, tmp_path, executed, after_tool):
+    monkeypatch.setattr(loop_mod, "_PROVIDER_RETRY_BASE_S", 0)
+    tool = _tool_turn([("toolu_1", "get_time", {"city": "Paris"})])
+    sdk = _install(
+        monkeypatch,
+        tmp_path,
+        turns = [
+            (tool if after_tool else []) + [_result(is_error = True, api_error_status = 503)],
+            ([] if after_tool else tool) + [_text("Paris is at noon."), _result()],
+        ],
+    )
+    lines = _loop(ClaudeAgentTransport(model = "haiku", thread_id = "t1"))
+
+    assert len(sdk.clients) == 2
+    assert all(client.disconnected for client in sdk.clients)
+    assert executed == [("get_time", {"city": "Paris"})]
+    assert "Paris is at noon." in _content(lines)
+    if after_tool:
+        assert "RESULT<get_time:Paris>" in str(sdk.clients[1].sent)
+
+
 def test_studio_loop_runs_claude_tool_calls(monkeypatch, tmp_path, executed):
     sdk = _install(
         monkeypatch,
