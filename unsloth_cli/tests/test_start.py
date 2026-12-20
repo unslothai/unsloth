@@ -7382,6 +7382,17 @@ def test_write_openclaw_config_corrupt_left_alone(tmp_path, capsys):
     assert "couldn't parse" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("window", [8192, 16384])
+def test_openclaw_warns_if_the_initial_prompt_may_not_fit(fake_studio, tmp_path, window):
+    fake_studio.state["models"] = [dict(MODEL, context_length = window)]
+    result = CliRunner().invoke(start.start_app, ["openclaw", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert ("OpenClaw's initial prompt" in result.output) == (window < 16384)
+    path = tmp_path / "agents" / "openclaw" / "openclaw.json"
+    provider = json.loads(path.read_text(encoding = "utf-8"))["models"]["providers"]["unsloth"]
+    assert provider["models"][0]["contextWindow"] == window
+
+
 def test_connect_openclaw_no_launch(fake_studio, tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
@@ -8352,15 +8363,15 @@ def test_write_hermes_config_fresh(hermes_config):
 def test_write_hermes_config_small_window_claims_floor(hermes_config):
     yaml = pytest.importorskip("yaml")
     small = {"id": "unsloth/Qwen3-1.7B-GGUF", "context_length": 40960}
-    start.write_hermes_config(BASE, small, hermes_config)
+    start.write_hermes_config(BASE, small, hermes_config, request_body = {"top_p": 0.8})
     config = yaml.safe_load(hermes_config.read_text())
-    # 0.5625 = 0.9 * 40960 / 65536: 90% of the real window.
     assert config["model"]["context_length"] == 65536
-    assert config["compression"] == {
-        "enabled": True,
-        "threshold": 0.5625,
-        "threshold_tokens": 36864,
+    assert config["model"]["context_length"] - config["model"]["max_tokens"] == 30720
+    assert config["providers"]["unsloth-studio"]["extra_body"] == {
+        "top_p": 0.8,
+        "max_tokens": 10240,
     }
+    assert config["compression"] == {"enabled": True, "threshold": 0.5625}
     assert config["auxiliary"]["compression"]["context_length"] == 65536
     assert config["model"]["ollama_num_ctx"] == 65536
 
@@ -8404,9 +8415,15 @@ def test_write_hermes_config_large_window_drops_claimed_num_ctx(hermes_config):
 def test_hermes_unknown_window_does_not_inherit_previous_model(hermes_config, window):
     yaml = pytest.importorskip("yaml")
     start.write_hermes_config(BASE, {"id": "old", "context_length": window}, hermes_config)
+    old = yaml.safe_load(hermes_config.read_text())
+    assert old["model"]["context_length"] - old["model"]["max_tokens"] == window - min(
+        window // 4, 32000
+    )
     start.write_hermes_config(BASE, {"id": "new"}, hermes_config)
     config = yaml.safe_load(hermes_config.read_text())
     assert "context_length" not in config["model"]
+    assert "max_tokens" not in config["model"]
+    assert "extra_body" not in config["providers"]["unsloth-studio"]
     assert "ollama_num_ctx" not in config["model"]
     assert "threshold_tokens" not in config.get("compression", {})
     assert "threshold" not in config.get("compression", {})

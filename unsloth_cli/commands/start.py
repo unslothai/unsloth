@@ -6698,7 +6698,6 @@ def _openclaw_provider(
     if window:
         window = int(window)
         provider_model["contextWindow"] = window
-        # Unset, OpenClaw caps every reply at 8192 (DEFAULT_MODEL_MAX_TOKENS) whatever the window.
         provider_model["maxTokens"] = _agent_output_limit(window, max_tokens)
     elif max_tokens:
         provider_model["maxTokens"] = max_tokens
@@ -7259,11 +7258,11 @@ def _set_hermes_provider(
     )
     window = model.get("context_length") or model.get("max_context_length")
     if window or (managed and settings.get("context_length")):
-        # A persisted home can switch to a model whose window Studio doesn't report.
         compression = _subdict(config, "compression")
         compression.pop("threshold_tokens", None)
         compression.pop("threshold", None)
         settings.pop("context_length", None)
+        settings.pop("max_tokens", None)
         if settings.get("ollama_num_ctx") == _HERMES_MIN_CONTEXT:
             del settings["ollama_num_ctx"]
         stale = config.get("auxiliary")
@@ -7273,16 +7272,18 @@ def _set_hermes_provider(
     if window:
         window = int(window)
         settings["context_length"] = max(window, _HERMES_MIN_CONTEXT)
+        output = opencode_output_limit(window)
+        settings["max_tokens"] = output
         if window >= _HERMES_MIN_CONTEXT:
             compression.update(enabled = True, threshold = 0.9)
         else:
-            # Hermes checks the floor on both local and compression models.
+            # Hermes subtracts model.max_tokens before compaction. Reserve the
+            # artificial padding there, but only request the real output budget.
+            settings["max_tokens"] += _HERMES_MIN_CONTEXT - window
+            request_body = {**(request_body or {}), "max_tokens": output}
             settings["ollama_num_ctx"] = _HERMES_MIN_CONTEXT
             threshold = round(0.9 * window / _HERMES_MIN_CONTEXT, 4)
-            # Hermes raises thresholds under 0.75 below 512K; threshold_tokens is the cap it still honors.
-            compression.update(
-                enabled = True, threshold = threshold, threshold_tokens = int(0.9 * window)
-            )
+            compression.update(enabled = True, threshold = threshold)
             auxiliary = _subdict(_subdict(config, "auxiliary"), "compression")
             auxiliary["context_length"] = _HERMES_MIN_CONTEXT
     providers = _subdict(config, "providers")
@@ -9689,6 +9690,14 @@ def openclaw(
         launch = launch,
         server_options = server_options,
     )
+    window = entry.get("context_length") or entry.get("max_context_length")
+    if window and int(window) < 16384:
+        typer.echo(
+            f"Warning: OpenClaw's initial prompt and tools may exceed {entry['id']}'s "
+            f"{int(window):,}-token window before it can compact. Try a model that fits "
+            "at least 16,384 tokens.",
+            err = True,
+        )
     if app:
         return _add_app_provider(_openclaw_app_target(max_tokens), base, api_key, entry)
     openclaw_args = list(ctx.args)
