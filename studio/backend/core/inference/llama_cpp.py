@@ -26368,6 +26368,67 @@ class LlamaCppBackend:
 
     _rocm_pin_past_share = False
 
+    # Steps of the search for the free RAM a refused pinned MoE load needed.
+    _PIN_RAM_NEEDED_STEP_MIB = 64
+
+    @staticmethod
+    def _pinned_moe_ram_message(free_mib: int, needed_mib: int) -> str:
+        """The user's notice for a spilled MoE load kept memory-mapped for want of free RAM."""
+        return (
+            f"Loaded in slower mode: {free_mib / 1024:.1f} GB of RAM free, about "
+            f"{math.ceil(needed_mib / 102.4) / 10:.1f} GB needed to keep the model's experts in RAM. "
+            "Close other programs and reload for full speed."
+        )
+
+    def _pinned_moe_ram_notice(
+        self, probes: Iterable[tuple[Mapping[str, Any], int]]
+    ) -> Optional[str]:
+        """The notice for a pinned MoE load refused for RAM, or None when more free RAM would not
+        have admitted it (the share-of-total rule, or a check that does not read free RAM), or
+        only with more free than closing programs leaves: the Windows pin rule's keep-free share.
+
+        Re-runs the refused checks with more RAM free, so the figure is what they would admit, not
+        an estimate of the load: the smallest free RAM, to the search step, at which one keeps."""
+        try:
+            free = self._available_system_memory_mib()
+            total = self._host_memory_capacity_mib()
+            if not free or not total or free >= total:
+                return None
+            probes = list(probes)
+            saved = self._rocm_pin_past_share
+
+            def keeps(avail: int) -> bool:
+                try:
+                    return any(
+                        self._pinned_load_mode_keeps(
+                            {**kwargs, "avail_mib": int(avail)}, growth, announce = False
+                        )
+                        for kwargs, growth in probes
+                    )
+                finally:
+                    self._rocm_pin_past_share = saved
+
+            # The live verdict must reproduce, and the RAM closing programs can free must admit the pin.
+            reachable = int(total * (1 - _WIN_MOE_PIN_FREE_FRAC))
+            if free >= reachable or keeps(free) or not keeps(reachable):
+                return None
+            lo, hi = int(free), reachable
+            while hi - lo > self._PIN_RAM_NEEDED_STEP_MIB:
+                mid = (lo + hi) // 2
+                if keeps(mid):
+                    hi = mid
+                else:
+                    lo = mid
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"Load mode: RAM notice for the refused pinned load unpriced ({e})")
+            return None
+        logger.info(
+            "Load mode: the pinned load needs about %.1f GB of RAM free; %.1f GB is free.",
+            hi / 1024,
+            free / 1024,
+        )
+        return self._pinned_moe_ram_message(free, hi)
+
     # Only ever reassigned, so the shared default is safe; the --cache-ram pair this launch sized.
     _sized_cache_ram_flags: list[str] = []
 
@@ -37535,6 +37596,9 @@ class LlamaCppBackend:
                 _pin_refused = False
                 _rocm_pin_for_cache_only = False
                 _pin_for_cache_kwargs: Optional[dict] = None
+                # The pinned checks this load failed for RAM, re-run at more free RAM for the notice.
+                _pin_ram_probes: list[tuple[dict, int]] = []
+                _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
                 _moe_cache_on_mmap_rocm = False
@@ -45043,17 +45107,18 @@ class LlamaCppBackend:
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                         )
                         self._rocm_pin_past_share = False
+                        _plain_pin_growth = self._llama_server_growth_bytes(
+                            _growth_cache,
+                            _fit_load_mode_kwargs["kv_cache_bytes"]
+                            + _fit_load_mode_kwargs["mtp_bytes"]
+                            + _ckpt_host_bytes,
+                        )
                         if not self._pinned_load_mode_keeps(
-                            _fit_load_mode_kwargs,
-                            self._llama_server_growth_bytes(
-                                _growth_cache,
-                                _fit_load_mode_kwargs["kv_cache_bytes"]
-                                + _fit_load_mode_kwargs["mtp_bytes"]
-                                + _ckpt_host_bytes,
-                            ),
+                            _fit_load_mode_kwargs, _plain_pin_growth
                         ):
                             _fit_load_mode = None
                             _pin_refused = True
+                            _pin_ram_probes.append((dict(_fit_load_mode_kwargs), _plain_pin_growth))
                         elif not self._rocm_pin_past_share:
                             self._fit_derived_load_mode(**_fit_load_mode_kwargs)
                         _rocm_pin_for_cache_only = self._rocm_pin_past_share
@@ -45611,6 +45676,16 @@ class LlamaCppBackend:
                                 * 100
                             ),
                         )
+                    if _pin_for_cache_kwargs is not None and _fit_load_mode != self._FIT_LOAD_MODE:
+                        # Evaluated and refused: the pin the expert cache would have paid for.
+                        _pin_ram_probes.append((dict(_pin_for_cache_kwargs), _cache_growth_floor))
+                    if (
+                        _moe_cache_candidate
+                        and _pin_refused
+                        and _fit_load_mode != self._FIT_LOAD_MODE
+                        and _pin_ram_probes
+                    ):
+                        _pin_ram_notice = self._pinned_moe_ram_notice(_pin_ram_probes)
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # The cache the full raise counted on is not added: residency decides again, except
                         # for weak-link CPU experts (prefill gains, decode flat), which keep the raise that fits.
@@ -47715,6 +47790,14 @@ class LlamaCppBackend:
                     )
                     _fit_load_mode = None
                 _resolved_load_mode = load_mode or _fit_load_mode
+                if (
+                    _pin_ram_notice
+                    and not load_mode
+                    and _resolved_load_mode != self._FIT_LOAD_MODE
+                    and not memory_env_selects_load_mode(_fit_load_mode_env_view)
+                    and not extra_args_select_load_mode(_mem_extras)
+                ):
+                    self._record_load_warning(_pin_ram_notice)
                 _load_mode_managed, _mem_extras = apply_load_mode_policy(
                     _mem_extras,
                     supports_load_mode = load_mode_support(server_caps),
