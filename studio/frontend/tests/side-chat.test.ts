@@ -47,11 +47,10 @@ test("context is read when the side chat sends, under its local and saved ids, a
 test("the side chat is a full chat that is never saved and never takes over the chat on screen", () => {
   const panel = read("../src/features/chat/components/side-chat.tsx");
   assert.match(panel, /<ChatRuntimeProvider\s+modelType="base"\s+detached=\{true\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}\s*>/);
-  assert.match(panel, /<ChatActiveContext\.Provider value=\{false\}>/);
   assert.match(panel, /<Thread hideWelcome=\{true\} \/>/);
   // The panel sits in the main chat's runtime, which cannot nest another: the side chat runs beside it.
-  assert.match(panel, /\{slot \? createPortal\(<SideChatView \/>, slot\) : null\}/);
-  assert.match(read("../src/features/chat/chat-page.tsx"), /\) : null\}\s*<SideChatHost \/>\s*<\/LibraryAttachmentTargetContext\.Provider>/);
+  assert.match(panel, /\{slot \? createPortal\(<SideChatView active=\{active\} \/>, slot\) : null\}/);
+  assert.match(read("../src/features/chat/chat-page.tsx"), /\) : null\}\s*<SideChatHost active=\{active\} \/>\s*<\/LibraryAttachmentTargetContext\.Provider>/);
 
   const provider = read("../src/features/chat/runtime-provider.tsx");
   assert.match(provider, /const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;/);
@@ -71,4 +70,28 @@ test("the side chat is a full chat that is never saved and never takes over the 
 
   const adapter = read("../src/features/chat/api/chat-adapter.ts");
   assert.match(adapter, /const sideContext = sideChatContext\(resolvedThreadId\);\s*if \(sideContext\.length > 0\) outboundMessages = \[\.\.\.sideContext, \.\.\.outboundMessages\];/);
+});
+
+test("a side chat's tool output is filed and read under one scope apart from the main chat's", () => {
+  const provider = read("../src/features/chat/runtime-provider.tsx");
+  assert.match(provider, /value=\{detached \? SIDE_CHAT_TOOL_SCOPE : toolPaneScope\(modelType, pairId\)\}/);
+  assert.match(provider, /\.\.\.\(detached \? \{ toolScope: SIDE_CHAT_TOOL_SCOPE \} : \{\}\)/);
+  const adapter = read("../src/features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /options\.toolScope \?\? toolPaneScope\(options\.modelType, options\.pairId\)/);
+});
+
+test("a side chat stays active for its own controls while window chords stay with the main chat", () => {
+  const panel = read("../src/features/chat/components/side-chat.tsx");
+  assert.match(panel, /<ChatActiveContext\.Provider value=\{active\}>/);
+  assert.match(read("../src/features/chat/chat-page.tsx"), /<SideChatHost active=\{active\} \/>/);
+  const provider = read("../src/features/chat/runtime-provider.tsx");
+  assert.match(provider, /return useContext\(ChatActiveContext\) && !useContext\(DetachedChatContext\);/);
+  const thread = read("../src/components/assistant-ui/thread.tsx");
+  // Click-driven controls keep the page's active state; only chords use the owner flag.
+  assert.match(thread, /const dictationEntryDisabled = !chatActive;/);
+  for (const id of ["startDictation", "attachFiles", "openComposerMenu", "stopGeneration"]) {
+    assert.match(thread, new RegExp(`useShortcut\\(\\s*"${id}",[\\s\\S]*?enabled: shortcutsActive`));
+  }
+  assert.match(read("../src/components/assistant-ui/tool-confirmation-controls.tsx"), /const chatActive = useChatShortcutsActive\(\);/);
+  assert.match(read("../src/components/assistant-ui/voice-shortcuts.tsx"), /const active = useChatShortcutsActive\(\);/);
 });

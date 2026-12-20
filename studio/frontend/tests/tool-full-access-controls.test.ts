@@ -84,6 +84,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       },
       "@/features/chat": {
         useChatActive: () => true,
+        useChatShortcutsActive: () => true,
         useChatNavigationStore: (selector: (s: unknown) => unknown) => selector({ selectionActive: false }),
       },
     },

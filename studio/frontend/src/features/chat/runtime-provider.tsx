@@ -172,7 +172,7 @@ import {
 } from "./stores/research-run-store";
 import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
 import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
-import { ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
+import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
 import {
@@ -3484,6 +3484,7 @@ function useRuntimeHook(
   onInitialHistoryReady?: () => void,
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
+  detached = false,
 ): ReturnType<typeof useLocalRuntime> {
   const adapters = useStudioRuntimeAdapters(
     modelType,
@@ -3496,9 +3497,13 @@ function useRuntimeHook(
   const persistedChatAdapter = useMemo(
     () =>
       createPersistedRunAdapter(
-        createOpenAIStreamAdapter({ modelType, pairId }),
+        createOpenAIStreamAdapter({
+          modelType,
+          pairId,
+          ...(detached ? { toolScope: SIDE_CHAT_TOOL_SCOPE } : {}),
+        }),
       ),
-    [modelType, pairId],
+    [modelType, pairId, detached],
   );
   return useLocalRuntime(persistedChatAdapter, { adapters });
 }
@@ -3510,6 +3515,7 @@ function createRuntimeHook(
   onInitialHistoryReady?: () => void,
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
+  detached = false,
 ) {
   return function useConfiguredRuntimeHook(): ReturnType<
     typeof useLocalRuntime
@@ -3521,6 +3527,7 @@ function createRuntimeHook(
       onInitialHistoryReady,
       backgroundedRef,
       newThreadSwitchStateRef,
+      detached,
     );
   };
 }
@@ -4800,7 +4807,10 @@ export function useInDetachedChat(): boolean {
   return useContext(DetachedChatContext);
 }
 
-const SIDE_TOOL_SCOPE = toolPaneScope("base", "\u0000side");
+/** Window chords go to the main chat only; a side chat keeps its clicks (dictation, the library picker). */
+export function useChatShortcutsActive(): boolean {
+  return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
+}
 
 export function ChatRuntimeProvider({
   children,
@@ -4853,8 +4863,9 @@ export function ChatRuntimeProvider({
         onInitialHistoryReady,
         backgroundedRef,
         newThreadSwitchStateRef,
+        detached,
       ),
-    [initialThreadId, modelType, onInitialHistoryReady, pairId],
+    [initialThreadId, modelType, onInitialHistoryReady, pairId, detached],
   );
   const runtime = useRemoteThreadListRuntime({
     runtimeHook,
@@ -4880,7 +4891,7 @@ export function ChatRuntimeProvider({
       {/* Pane identity for the tool-output store maps: the adapter prefixes its keys with this scope so
           concurrent panes with colliding tool ids cannot bleed output into each other's cards. */}
       <ChatProjectScopeContext.Provider value={projectId ?? null}>
-      <ToolPaneScopeContext.Provider value={detached ? SIDE_TOOL_SCOPE : toolPaneScope(modelType, pairId)}>
+      <ToolPaneScopeContext.Provider value={detached ? SIDE_CHAT_TOOL_SCOPE : toolPaneScope(modelType, pairId)}>
         <ComparePaneContext.Provider value={Boolean(pairId) || detached}>
         <DetachedChatContext.Provider value={detached}>
         {detached ? null : <NewThreadIdRegistrar />}

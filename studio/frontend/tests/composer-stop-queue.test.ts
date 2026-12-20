@@ -48,6 +48,6 @@ test("the stop shortcut still works while the draft hides the Stop button", asyn
   const source = await composerSource();
   assert.match(
     source,
-    /useShortcut\(\s*"stopGeneration",[\s\S]*?enabled: chatActive && \(threadRunning \|\| isResearchActive\)/,
+    /useShortcut\(\s*"stopGeneration",[\s\S]*?enabled: shortcutsActive && \(threadRunning \|\| isResearchActive\)/,
   );
 });

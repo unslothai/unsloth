@@ -731,6 +731,8 @@ type RunMessage = RunMessages[number];
 type OpenAIStreamAdapterOptions = {
   modelType?: ModelType;
   pairId?: string;
+  /** Overrides the pane scope tool output is filed under; must match the cards' ToolPaneScopeContext. */
+  toolScope?: string;
 };
 
 export const sentAudioNames = new Map<string, string>();
@@ -5546,7 +5548,7 @@ export function createOpenAIStreamAdapter(
       // Local tool ids ("call_0") repeat across turns and panes, so scope by pane and thread
       // (unstable_threadId only, matching the reader's remoteId).
       const toolOutputPaneScope = toolThreadScope(
-        toolPaneScope(options.modelType, options.pairId),
+        options.toolScope ?? toolPaneScope(options.modelType, options.pairId),
         unstable_threadId,
       );
       const scopedToolOutputKey = (id: string) =>

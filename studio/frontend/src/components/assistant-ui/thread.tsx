@@ -193,6 +193,7 @@ import {
   useChatAudioUpload,
   useInComparePane,
   useInDetachedChat,
+  useChatShortcutsActive,
   refreshSkillsCatalog,
   stopRecoveredRun,
   pythonToolRunsInStudio,
@@ -4368,6 +4369,7 @@ const Composer: FC<{
   const composerIdentity = threadListItemId ?? "";
   composerIdentityRef.current = composerIdentity;
   const chatActive = useChatActive();
+  const shortcutsActive = useChatShortcutsActive();
   // assistant-ui's Escape cancels the run and prevents the key, which would block declining a tool request.
   // Only when decline would take that Escape: its card is keyboard-ready on this screen (not parked in a
   // background chat, where Escape would then stop nothing), and not once rebound.
@@ -6029,7 +6031,7 @@ const Composer: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       startDictation();
     },
-    { enabled: chatActive },
+    { enabled: shortcutsActive },
   );
   useShortcut(
     "sendMessage",
@@ -6045,7 +6047,7 @@ const Composer: FC<{
       formRef.current?.requestSubmit();
     },
     {
-      enabled: chatActive && !disabled,
+      enabled: shortcutsActive && !disabled,
       // The model picker popover keeps the composer foreground; other text fields keep this chord.
       skipInTextFields: true,
       textFieldException: COMPOSER_INPUT_SELECTOR,
@@ -6069,7 +6071,7 @@ const Composer: FC<{
     [],
   );
   const followUpShortcutOptions = {
-    enabled: chatActive && !disabled,
+    enabled: shortcutsActive && !disabled,
     skipInTextFields: true,
     textFieldException: COMPOSER_INPUT_SELECTOR,
   };
@@ -7458,6 +7460,7 @@ const ComposerToolsMenu: FC<{
   // the chat pane is hidden rather than unmounted, so the chords gate on it
   // being the visible tab; a window listener does not care about `inert`.
   const chatActive = useChatActive();
+  const shortcutsActive = useChatShortcutsActive();
   const attachShortcut = useShortcutLabel("attachFiles");
   useShortcut(
     "attachFiles",
@@ -7466,7 +7469,7 @@ const ComposerToolsMenu: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       pickAttachment();
     },
-    { enabled: chatActive && composerCanAddAttachments },
+    { enabled: shortcutsActive && composerCanAddAttachments },
   );
   // Exports are storage-backed; temporary chats intentionally never write there.
   const messageCount = useAuiState(({ thread }) => thread.messages.length);
@@ -7586,7 +7589,7 @@ const ComposerToolsMenu: FC<{
       if (!isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) return;
       setPlusMenuOpen(true);
     },
-    { enabled: chatActive },
+    { enabled: shortcutsActive },
   );
 
   const runPromptList = useCallback(
@@ -8250,6 +8253,7 @@ const ComposerRightControls: FC<{
   };
   const aui = useAui();
   const chatActive = useChatActive();
+  const shortcutsActive = useChatShortcutsActive();
   const threadRunning = useAuiState(({ thread }) => thread.isRunning);
   const controlsRef = useRef<HTMLDivElement>(null);
   // Claimed only while foreground: Compare keeps this composer mounted and inert behind its own.
@@ -8263,7 +8267,7 @@ const ComposerRightControls: FC<{
       if (composer.getState().canCancel) composer.cancel();
     },
     {
-      enabled: chatActive && (threadRunning || isResearchActive),
+      enabled: shortcutsActive && (threadRunning || isResearchActive),
       claims: () =>
         controlsRef.current !== null &&
         !controlsRef.current.closest('[aria-hidden="true"], [inert]'),

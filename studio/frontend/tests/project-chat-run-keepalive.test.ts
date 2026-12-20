@@ -243,7 +243,7 @@ test("every active-thread publication stands down while backgrounded", () => {
   // Refs avoid memo deps: a new hook identity would rebuild the runtime.
   assert.match(
     provider,
-    /createRuntimeHook\(\s*modelType,\s*pairId,\s*initialThreadId,\s*onInitialHistoryReady,\s*backgroundedRef,\s*newThreadSwitchStateRef,\s*\),\s*\[initialThreadId, modelType, onInitialHistoryReady, pairId\],/,
+    /createRuntimeHook\(\s*modelType,\s*pairId,\s*initialThreadId,\s*onInitialHistoryReady,\s*backgroundedRef,\s*newThreadSwitchStateRef,\s*detached,\s*\),\s*\[initialThreadId, modelType, onInitialHistoryReady, pairId, detached\],/,
   );
 });
 

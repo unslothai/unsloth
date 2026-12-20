@@ -119,10 +119,10 @@ export function SideChatPanel() {
   );
 }
 
-function SideChatView() {
+function SideChatView({ active }: { active: boolean }) {
   return (
-    // The main chat keeps the window's chat shortcuts; this one answers to clicks and its own fields.
-    <ChatActiveContext.Provider value={false}>
+    // Active with the Chat page; window chords still go to the main chat (useChatShortcutsActive).
+    <ChatActiveContext.Provider value={active}>
       <div
         ref={trackThreadScroll}
         data-thread-scroll-host=""
@@ -138,7 +138,7 @@ function SideChatView() {
 
 /** One chat's side chat: a second, temporary chat that is never saved and sends the main chat as
  *  context it does not show. Lives while its tab is open, even with the panel closed. */
-function SideChatInstance({ chat }: { chat: string }) {
+function SideChatInstance({ chat, active }: { chat: string; active: boolean }) {
   const slot = useSideChatSlots((state) => state.slots[chat]);
   return (
     <ChatRuntimeProvider
@@ -148,7 +148,7 @@ function SideChatInstance({ chat }: { chat: string }) {
       listThreads={false}
     >
       <SideChatLink chat={chat} />
-      {slot ? createPortal(<SideChatView />, slot) : null}
+      {slot ? createPortal(<SideChatView active={active} />, slot) : null}
     </ChatRuntimeProvider>
   );
 }
@@ -166,14 +166,14 @@ const sideChatKeys = (state: ReturnType<typeof useBrowserStore.getState>) =>
   ].join("\u0000");
 
 /** Mounted beside the main chat's runtime: a side chat for every chat with a Side chat tab open. */
-export function SideChatHost() {
+export function SideChatHost({ active }: { active: boolean }) {
   const keys = useBrowserStore(sideChatKeys);
   return (
     <>
       {keys
         ? keys
             .split("\u0000")
-            .map((chat) => <SideChatInstance key={chat} chat={chat} />)
+            .map((chat) => <SideChatInstance key={chat} chat={chat} active={active} />)
         : null}
     </>
   );

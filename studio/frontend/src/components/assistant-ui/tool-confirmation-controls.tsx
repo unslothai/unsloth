@@ -36,7 +36,7 @@ import type {
   ToolCallMessagePartStatus,
 } from "@assistant-ui/react";
 import { useCallback, useEffect, useState } from "react";
-import { useChatActive, useChatNavigationStore } from "@/features/chat";
+import { useChatNavigationStore, useChatShortcutsActive } from "@/features/chat";
 
 /** Shown only when the adapter registered a backend-gated pending call for this card. */
 export function ToolConfirmationControls({
@@ -166,7 +166,7 @@ export function ToolConfirmationControls({
 
   // Chords only while this card asks and the chat is visible; with a second request parked, both
   // cards fall back to buttons.
-  const chatActive = useChatActive();
+  const chatActive = useChatShortcutsActive();
   const soleRequest = useChatRuntimeStore(
     (s) => Object.keys(s.toolConfirmations).length === 1,
   );
