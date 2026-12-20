@@ -10611,9 +10611,8 @@ def _gemma_shared_assistant(path, caps, args, env) -> bool:
         return False
 
 
-# The shared-KV Gemma assistant never runs more than one row per slot through its context
-# (no prompt catch-up), yet --fit sizes its compute buffer at the target's ubatch (896 MiB
-# on a 16 GB card, 3 MiB used). "0" / "off" keeps the target's ubatch.
+# The shared-KV Gemma assistant runs at most one row per slot (no prompt catch-up), yet --fit
+# sizes its compute buffer at the target's ubatch. "0" / "off" keeps the target's ubatch.
 _GEMMA_SHARED_MTP_UBATCH_ENV = "UNSLOTH_GEMMA_SHARED_MTP_UBATCH"
 
 
@@ -48401,7 +48400,6 @@ class LlamaCppBackend:
                     )
                     if _block_ub and _block_ub < _named_batch_sizes(_launch_args)[1]:
                         spec_flags.extend(["--spec-draft-n-ubatch", str(_block_ub)])
-                # The shared-KV Gemma assistant drafts one row per slot, so --fit sizes it at that, not the target's ubatch.
                 if (
                     self._speculative_type == "draft-mtp"
                     and "--model-draft" in spec_flags
