@@ -161,6 +161,7 @@ from core.inference.llama_server_args import (
     _LAYER_OFFLOAD_FLAGS,
     _MOE_OFFLOAD_FLAGS,
     _PARALLEL_FLAGS,
+    _SCALE_RE,
     _SPLIT_MODE_FLAGS,
     _TENSOR_SPLIT_FLAGS,
     _effective_tensor_parallel,
@@ -56467,11 +56468,8 @@ class LlamaCppBackend:
                     head, colon, tail = item.rpartition(":")
                     if not (colon and head):
                         continue
-                    try:
-                        float(tail)
-                    except ValueError:
-                        continue
-                    candidates.append(head)
+                    if _SCALE_RE.match(tail):
+                        candidates.append(head)
             for cand in candidates:
                 if cand not in files:
                     files.append(cand)
