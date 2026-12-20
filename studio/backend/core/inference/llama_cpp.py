@@ -49826,7 +49826,7 @@ class LlamaCppBackend:
 
                 # One-shot --fit off retry (fit aborts on some ROCm), never when fit was requested or passed in extras. Argv launched; text-only retry strips --mmproj.
                 _last_spawn_cmd = list(cmd)
-                # The child env of the attempt that spawned _last_spawn_cmd (pins included), keyed by that argv.
+                # (argv, child env) of the last _spawn_and_wait spawn.
                 _last_spawn_env: Optional[tuple[list, dict]] = None
                 _spawn_cwd: Optional[str] = None
                 # An inherited LLAMA_ARG_FIT=off belongs to the user, and the flip would override it on the CLI.
@@ -52895,6 +52895,8 @@ class LlamaCppBackend:
                         and (_projector_msg or _projector_memory or _signal_mmproj_guess)
                     ):
                         _vision_gpu_cmd = list(_last_spawn_cmd)
+                        # Snapshot before the CPU-projector retry overwrites it.
+                        _vision_gpu_env = _last_spawn_env
                         _cpu_projector_cmd = None
                         if not _projector_msg and _paravirtual_mmproj_pinnable(server_caps):
                             _cpu_projector_cmd = self._with_mmproj_offload_disabled(
@@ -53023,18 +53025,15 @@ class LlamaCppBackend:
                             _last_spawn_cmd = list(cmd)
                             self._is_vision = False
                             self._mmproj_has_audio = False
-                            # A confirmed projector failure (format or GPU memory) keeps the vision attempt's env: the plan
-                            # was priced with its switches (compact QSA indexer, causal seqs, in-place MoE reduce), and
-                            # without them llama.cpp allocates what the fit never counted. A bare signal crash may be a
-                            # switch's fault, so that retry stays on the base env.
+                            # A confirmed projector failure keeps the vision attempt's env: the plan was priced with its
+                            # switches. A bare signal crash may be a switch's fault, so it retries from the base env.
                             _retry_env = (
-                                _last_spawn_env[1]
+                                _vision_gpu_env[1]
                                 if (_projector_msg or _projector_memory)
-                                and _last_spawn_env is not None
-                                and _last_spawn_env[0] == _vision_gpu_cmd
+                                and _vision_gpu_env is not None
+                                and _vision_gpu_env[0] == _vision_gpu_cmd
                                 else env
                             )
-                            # The stopgap is reapplied here when the retry spawns from the base env.
                             _textonly_env = (
                                 _cuda_fa_compact_off_env(
                                     _retry_env,
