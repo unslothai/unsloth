@@ -1170,7 +1170,6 @@ def test_fa_q8_inline_needs_the_lib_to_read_it(tmp_path):
 def test_fa_q8_inline_kill_switch(inline_lib, value):
     switch = {"UNSLOTH_GEMMA_FA_Q8_INLINE": value}
     assert _inline(GEMMA_CMD, lib_dir = inline_lib, switch = switch) == GEMMA
-    # The split-D switch does not carry INLINE with it.
     split_off = {"UNSLOTH_GEMMA_Q8_SPLIT_D": value}
     assert _inline(GEMMA_CMD, lib_dir = inline_lib, switch = split_off) == {**MASK, **INLINE}
 
