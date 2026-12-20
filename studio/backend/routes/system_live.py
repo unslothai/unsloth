@@ -216,31 +216,39 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
     return None
 
 
-def _lhm_sample() -> tuple[Optional[float], Optional[float]]:
+def _lhm_sample() -> tuple[Optional[float], Optional[float], Optional[float]]:
     """Read an optional Windows CPU reader sample, in Celsius and package watts."""
     import mmap
     import struct
 
     try:
         with mmap.mmap(
-            -1, 24, tagname = r"Local\UnslothLhmCpuV2", access = mmap.ACCESS_READ
+            -1, 32, tagname = r"Local\UnslothLhmCpuV3", access = mmap.ACCESS_READ
         ) as shared:
-            stamp, temp, watts = struct.unpack("<qdd", shared[:])
+            stamp, temp, watts, ppt = struct.unpack("<qddd", shared[:])
             if shared[:8] == struct.pack("<q", stamp) and 0 <= time.time() - stamp <= 8:
                 return (
                     round(temp, 1) if 0 < temp < 130 else None,
                     round(watts, 1) if 0 <= watts < 10000 else None,
+                    round(ppt, 1) if 1 <= ppt < 10000 else None,
                 )
     except (OSError, ValueError, struct.error):
         pass
-    return None, None
+    return None, None, None
 
 
-def cpu_telemetry() -> tuple[Optional[float], Optional[float]]:
-    """One coherent sample for the floating monitor. Never infer watts from load."""
+def default_tdp_w(name: Optional[str]) -> Optional[int]:
+    # https://www.amd.com/en/products/processors/desktops/ryzen/5000-series/amd-ryzen-9-5900x.html
+    if re.fullmatch(r"AMD Ryzen 9 5900X(?: 12-Core Processor)?", " ".join((name or "").split()), re.I):
+        return 105
+    return None
+
+
+def cpu_telemetry() -> tuple[Optional[float], Optional[float], Optional[float]]:
+    """One coherent sample of temperature, package draw and reported PPT."""
     if sys.platform == "win32":
         return _lhm_sample()
-    return _cached_cpu_temperature(), None
+    return _cached_cpu_temperature(), None, None
 
 
 def cpu_temperature_c() -> Optional[float]:

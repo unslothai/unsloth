@@ -33,6 +33,7 @@ export function MeterRow({
   hint,
   readout,
   percent,
+  marker,
   level = "ok",
   compact = false,
   children,
@@ -44,6 +45,7 @@ export function MeterRow({
   hint?: string;
   readout: string;
   percent?: number | null;
+  marker?: number | null;
   level?: UsageLevel;
   compact?: boolean;
   children?: ReactNode;
@@ -66,12 +68,22 @@ export function MeterRow({
         </span>
       </div>
       {percent !== undefined && (
-        <Progress
-          value={Math.max(0, Math.min(100, percent ?? 0))}
-          aria-label={label}
-          className={compact ? "h-1" : "h-1.5"}
-          indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
-        />
+        <div className="relative">
+          <Progress
+            value={Math.max(0, Math.min(100, percent ?? 0))}
+            aria-label={label}
+            aria-valuetext={marker !== undefined ? readout : undefined}
+            className={compact ? "h-1" : "h-1.5"}
+            indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
+          />
+          {marker != null && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-0.5 h-2 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-1 ring-background"
+              style={{ left: `${marker}%` }}
+            />
+          )}
+        </div>
       )}
       {children}
       {footer && (

@@ -85,7 +85,7 @@ test("a card's name shows once: its readings sit under it with the VRAM row", ()
 
 test("bars come in two sizes, GPU rows the thinner, and each is named for assistive tech", () => {
   const meter = readSrc("components/monitor-memory.tsx");
-  assert.match(meter, /aria-label=\{label\}\s+className=\{compact \? "h-1" : "h-1\.5"\}/);
+  assert.match(meter, /aria-label=\{label\}\s+aria-valuetext=\{marker !== undefined \? readout : undefined\}\s+className=\{compact \? "h-1" : "h-1\.5"\}/);
   assert.doesNotMatch(floatingMonitor, /<Progress|className="h-1 /);
   const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
   assert.doesNotMatch(cpu ?? "", /compact/);

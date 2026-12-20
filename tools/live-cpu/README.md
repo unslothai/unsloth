@@ -12,6 +12,8 @@ Obtain LibreHardwareMonitor.zip from the official v0.9.6 release (SHA256 086d9f1
 
 Start Studio, then manually run CpuReader.exe from the destination directory. Hardware access may require administrator privileges for the reader alone. Review the source and verify the dependencies before running. The reader exits after Desktop has been absent for about 90 seconds or when stop.flag exists alongside the executable.
 
-The local session mapping contains a little-endian Unix timestamp (signed 64-bit seconds), degrees Celsius and watts (two doubles). Missing sensors use NaN. Samples older than eight seconds are ignored. These readings are informational and can be spoofed by other processes in the session. No power budget is estimated from TDP.
+The local session mapping contains a little-endian Unix timestamp (signed 64-bit seconds), degrees Celsius and package and PPT watts (three doubles total, V3). Missing sensors use NaN. Samples older than eight seconds are ignored. These readings are informational and can be spoofed by other processes in the session. Only explicit watt-valued PPT limit sensors set the power budget. When unavailable the display uses 150% of rated TDP as a visual scale, never as an inferred limit. A tick marks TDP when within range. Only the fill is capped. Without either reference the reading is text only.
+
+The only verified factory rating in this example is [AMD Ryzen 9 5900X](https://www.amd.com/en/products/processors/desktops/ryzen/5000-series/amd-ryzen-9-5900x.html) at 105 W. Similar model names do not inherit that value.
 
 Run python tools/live-cpu/test_cpu.py to test sample handling without Windows hardware.

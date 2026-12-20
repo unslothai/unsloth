@@ -534,7 +534,7 @@ from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
-from routes.system_live import cpu_telemetry, router as system_live_router
+from routes.system_live import cpu_name, cpu_telemetry, default_tdp_w, router as system_live_router
 from routes.preview import router as preview_router
 from routes.editor_preview import (
     FRAME_UPLOAD_PATH,
@@ -3491,7 +3491,7 @@ def get_system_info(
     from importlib.metadata import PackageNotFoundError, version as pkg_version
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
-    cpu_temp, cpu_watts = cpu_telemetry()
+    cpu_temp, cpu_watts, cpu_ppt = cpu_telemetry()
 
     return {
         "memory_refreshed": refresh_memory,
@@ -3506,6 +3506,8 @@ def get_system_info(
             "usage_percent": _cpu_usage_percent(),
             "temperature_c": cpu_temp,
             "power_draw_w": cpu_watts,
+            "ppt_w": cpu_ppt,
+            "tdp_w": default_tdp_w(cpu_name()) if cpu_watts is not None else None,
             "frequency_mhz": cpu_freq_mhz,
         },
         "memory": {
