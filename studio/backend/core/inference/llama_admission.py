@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-backend concurrency limit with a cancellable queue for llama-server."""
 
 from __future__ import annotations
 
@@ -544,11 +543,10 @@ class LlamaAdmissionReservation:
 
 
 class LlamaAdmissionQueue:
-    """A fixed pool of generation slots for one llama-server, FIFO within each priority.
+    """
 
     The pool mirrors llama-server's own ``--parallel`` slots: ``capacity`` slot ids are each either
-    free or held by exactly one caller. Background jobs yield to at most three newer
-    interactive requests while queued. This bounds only the callers
+    free or held by exactly one caller. This bounds only the callers
     that reserve: chat completions and messages do, while /v1/completions, Unsloth's own chat
     endpoint and RAG captioning all reach llama-server directly, so it is not a global cap.
 
@@ -718,7 +716,6 @@ class LlamaAdmissionQueue:
                 tokens = cost,
                 bypasses_left = 3 if background else 0,
             )
-            # Bound overtaking per job, even when interactive traffic never stops.
             position = len(self._waiters)
             if not background:
                 for older in reversed(self._waiters):

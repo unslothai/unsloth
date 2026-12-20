@@ -26833,7 +26833,6 @@ class LlamaCppBackend:
     def _sized_cache_ram_mib(
         self, fit_kwargs: Mapping[str, Any], state_bytes: int
     ) -> Optional[int]:
-        """Fit saved states beside the load. None keeps the default."""
         mib = 1024 * 1024
         avail = self._host_ram_budget_mib()
 
@@ -46920,7 +46919,6 @@ class LlamaCppBackend:
                             _cache_fit, _saved_state + _title_bytes
                         )
                         if _pin_cache_ram_cap and _moe_cache_on_mmap:
-                            # Admitted at the smallest prompt cache: grow it while RAM holds the mapped load.
                             _lo, _hi = (
                                 0,
                                 int(

@@ -2662,7 +2662,6 @@ def _openai_llama_admission_reserve(
             if payload is not None
             else None
         )
-    # reserve() binds a waiter to the running loop, so it must stay on the loop.
     reservation = get_llama_admission_queue(key).reserve(
         capacity = capacity,
         config = config,

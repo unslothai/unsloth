@@ -891,7 +891,6 @@ class ApiMonitor:
                 )
             if prompt_tokens is not None:
                 entry.prompt_tokens = prompt_tokens
-                # OpenAI counts cache hits inside the prompt total, Anthropic counts them separately.
                 if type(included_cache_hits) is int and 0 <= included_cache_hits <= prompt_tokens:
                     entry.cached_prompt_tokens = included_cache_hits
             if completion_tokens is not None:
