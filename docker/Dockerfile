@@ -128,18 +128,12 @@ RUN set -eux \
         "timm>=1.0.11" "addict" "structlog"
 
 # vLLM: required by Unsloth's GRPO path (fast_inference=True). A SECOND uv pass so
-# torch 2.11.0 settles first; with torch held, uv picks the newest compatible vLLM
-# (0.20+ pins torch 2.11.0). PyPI ships x86_64 + aarch64 wheels since 0.17. amd64
+# torch 2.11.0 settles first. PyPI ships x86_64 + aarch64 wheels since 0.17. amd64
 # failures abort, arm64 is fail-soft (aarch64 kernels validated on Spark, not CI).
 # https://docs.vllm.ai/en/latest/getting_started/installation/gpu/
 # https://wheels.vllm.ai/nightly
-#
-# vLLM is pinned exactly, like uv: an unpinned `vllm` silently moves the image
-# whenever a release lands, and every vLLM release narrows the transformers range
-# the sidecars below are verified against. 0.26.0 (2026-07-25) is the newest
-# release whose torch pin is 2.11.0 (0.27.0 pins torch 2.13.0), so it is also what
-# the unpinned resolve picked on every build since. Bump it on purpose, together
-# with the torch pin above, and check the sidecar verification log on that build.
+# vLLM is pinned exactly: each release moves the transformers range the sidecars
+# below are verified against. 0.26.0 is the newest pinning torch 2.11.0; bump both together.
 ARG INSTALL_VLLM=auto
 ARG VLLM_VERSION=0.26.0
 RUN set -eux \
@@ -277,17 +271,9 @@ RUN set -eux \
 # vllm.transformers_utils.config is the gate because it is the vLLM module that
 # reads the transformers API, it reproduces BOTH failures, and it imports without
 # a GPU (the build host has none, so `import unsloth` cannot be used here).
-# Each sidecar also carries its own `kernels` (hub kernels), resolved through the
-# transformers kernels extra (`hub-kernels` on 4.x) so it is the release that
-# transformers version was built against. The base stack's kernels follows the base
-# transformers (5.25+ requires kernels>=0.19.1), and kernels>=0.15 refuses a
-# LayerRepository without a revision or version, which the module-level kernel
-# mapping of transformers <=5.12 builds: under the base kernels every sidecar from
-# 5.3.0 to 5.12.x dies at `import transformers` with "ValueError: Either a revision
-# or a version must be specified.", which is how 5.5.0 and 5.10.2 were dropped
-# and the build died once the base transformers moved to 5.27.1 (#24582). Without
-# vLLM the same import of transformers' hub_kernels module is the gate.
-#
+# Each sidecar ships the `kernels` its transformers extra resolves: the base kernels
+# (>=0.15) rejects the revision-less LayerRepository that transformers <=5.12 builds at
+# import (#24582). Without vLLM, importing transformers' hub_kernels is the gate.
 # Deriving the kept set instead of hardcoding it means a later vLLM bump that
 # widens or narrows the supported range re-tunes the image by itself. The lowest
 # survivor is recorded as the selection FLOOR read by unsloth_nb_compat.

@@ -189,10 +189,7 @@ def test_without_vllm_the_gate_still_imports_transformers_hub_kernels(sidecar_bl
 
 
 def test_each_sidecar_carries_its_matched_hub_kernels(sidecar_block: str):
-    # The base stack's kernels follows the base transformers (5.25+ requires
-    # kernels>=0.19.1), and kernels>=0.15 rejects the revision-less
-    # LayerRepository entries transformers<=5.12 builds at import time (#24582).
-    # Each sidecar must therefore resolve and ship its own kernels release.
+    # The base kernels rejects transformers<=5.12's revision-less LayerRepository (#24582).
     assert (
         '"transformers[kernels,hub-kernels]==${TFV}"' in sidecar_block
     ), "the pin resolve must include the kernels extra (hub-kernels on 4.x)"
