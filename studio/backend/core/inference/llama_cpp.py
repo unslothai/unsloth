@@ -21031,6 +21031,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _windows_hip_apu_shared_cap_free_mib() -> Optional[int]:
+        """Free MiB under the HIP shared cap (dedicated + share x shared), less usage by all processes."""
         if sys.platform != "win32":
             return None
         share = _windows_hip_shared_cap_share()
