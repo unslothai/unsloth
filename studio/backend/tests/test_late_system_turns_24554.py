@@ -6,7 +6,6 @@ import routes.inference as inference_route
 from core.inference import llama_cpp as llama_cpp_mod
 from core.inference.llama_cpp import LlamaCppBackend
 
-# In-place rendering (Qwen3 / Qwen4 / Gemma 4 / Llama 3) versus Qwen3.5 / gpt-oss, which skip later system turns.
 KEEPS = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
 DROPS = (
     "{% for m in messages %}{% if loop.first or m.role != 'system' %}"
@@ -97,7 +96,6 @@ def test_place_system_prompt_keeps_only_leading_turns_merged():
 
 
 def test_a_late_turn_made_adjacent_by_normalization_is_kept():
-    # The client sent [system A, assistant "", system B, user q]; the empty assistant is dropped before placement.
     normalized = [
         {"role": "system", "content": "A"},
         {"role": "system", "content": "B"},
@@ -131,7 +129,6 @@ def test_nudge_appends_to_the_leading_system_turn_only():
     [(2, "A\n\nC", "A\n\nC\n\ntools"), (0, "date", "date\n\ntools")],
 )
 def test_a_second_placement_replaces_the_merged_prefix(lead, first, second):
-    # The tool path places the prompt again after the standard placement.
     late = [{"role": "system", "content": "B"}, {"role": "user", "content": "q"}]
     head = [{"role": "system", "content": "A"}, {"role": "system", "content": "C"}][:lead]
     placed = inference_route._place_system_prompt([*head, *late], first, lead)

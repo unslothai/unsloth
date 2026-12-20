@@ -16323,9 +16323,6 @@ class LlamaCppBackend:
         )
 
     def renders_late_system_turns(self) -> bool:
-        """Probed once per server: True when the template renders a system turn after the first reply.
-
-        Qwen3.5 and gpt-oss templates silently drop such turns, so callers hoist them there instead."""
         key = self._empty_think_probe_key()
         cached = getattr(self, "_late_system_probe", None)
         if cached is not None and cached[0] == key:
@@ -16346,7 +16343,7 @@ class LlamaCppBackend:
                 verify = _local_ssl_context(),
             ) as client:
                 r = client.post(f"{self.base_url}/apply-template", json = {"messages": messages})
-        except Exception:  # noqa: BLE001 -- unanswered: hoist this request, probe again next time
+        except Exception:  # noqa: BLE001 -- unanswered: not cached, probe again next time
             return False
         if r.status_code in (408, 429) or r.status_code >= 502:
             return False
@@ -16354,7 +16351,6 @@ class LlamaCppBackend:
             prompt = r.json().get("prompt") if r.status_code == 200 else None
         except ValueError:
             prompt = None
-        # A refused render is the template's answer too, so it is cached like a missing marker.
         result = (
             isinstance(prompt, str)
             and prompt.find(marker) > prompt.find("Studio probe answer.") >= 0

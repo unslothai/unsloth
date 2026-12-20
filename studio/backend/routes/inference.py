@@ -49962,7 +49962,6 @@ def _append_to_system_message(messages: list[dict], addition: str) -> list[dict]
     if not addition:
         return messages
     copied = [dict(msg) for msg in messages]
-    # Leading turns only: a system turn kept later in the conversation is not the prompt.
     for msg in copied[: _leading_system_count(copied)]:
         content = msg.get("content", "")
         if isinstance(content, str):
@@ -51914,7 +51913,6 @@ def _has_late_system_turn(messages) -> bool:
 
 
 def _late_system_lead(messages, llama_backend) -> Optional[int]:
-    """The client's leading system-turn count when later system turns stay in place (#24554), else None."""
     if not _has_late_system_turn(messages):
         return None
     probe = getattr(llama_backend, "renders_late_system_turns", None)
@@ -51941,9 +51939,7 @@ def _leading_system_prompt(messages) -> str:
 def _place_system_prompt(
     messages: Optional[list[dict]], system_prompt: str, lead: Optional[int]
 ) -> list[dict]:
-    """With a lead the prompt replaces only the client's leading system turns; later ones stay put.
-
-    The client's count, not the normalized one: dropping an empty assistant turn can make a late turn adjacent."""
+    """`lead` must be the client's count: dropping an empty assistant turn can make a late turn look leading."""
     if lead is None:
         return _set_or_prepend_system_message(messages, system_prompt)
     messages = messages or []
