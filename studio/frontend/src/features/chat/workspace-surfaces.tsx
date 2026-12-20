@@ -11,9 +11,9 @@ import { usePanelRunning } from "@/features/browser/surfaces";
 import { useShortcut } from "@/features/settings";
 import {
   Activity01Icon,
-  BubbleChatIcon,
   CheckListIcon,
   FolderLibraryIcon,
+  MessageCirclePlusIcon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect } from "react";
@@ -93,7 +93,7 @@ registerSurface("research", {
 const SIDE = { surface: "side" } as const;
 
 registerSurface("side", {
-  icon: BubbleChatIcon,
+  icon: MessageCirclePlusIcon,
   title: "browser.surfaces.side",
   description: "browser.surfaces.sideDescription",
   empty: "browser.surfaces.sideDescription",

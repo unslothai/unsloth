@@ -6,7 +6,7 @@ import { useBrowserStore } from "@/features/browser";
 import { currentEntry } from "@/features/browser/store";
 import { useT } from "@/i18n";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { BubbleChatAddIcon } from "@hugeicons/core-free-icons";
+import { MessageCirclePlusIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
@@ -78,7 +78,7 @@ function SideChatEmpty() {
   return (
     <div className="pointer-events-none absolute inset-x-0 top-0 bottom-40 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center">
       <HugeiconsIcon
-        icon={BubbleChatAddIcon}
+        icon={MessageCirclePlusIcon}
         strokeWidth={1.75}
         className="mb-1 size-7 text-muted-foreground"
       />
