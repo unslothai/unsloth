@@ -102,6 +102,10 @@ RUN python -m venv ${VENV} && ${VENV}/bin/pip install -U "pip>=26.2.2" wheel set
 # Ampere/Ada/Hopper users can `pip install flash-attn` at deploy time.
 ARG UNSLOTH_REF=main
 ARG UNSLOTH_ZOO_REF=main
+# uv is pinned exactly, and only bumped on purpose: every uv release can add a
+# value-taking flag, and unsloth_pip_shim.py --unsloth-selfcheck-value-flags fails the
+# build until the shim learns it (uv 0.13.17's --tls-ca-store broke every publish).
+# Keep it in step with docker/Dockerfile.rocm; docker-uv-pin-check.yml tries the newest uv.
 RUN set -eux \
  && case "${TARGETARCH:-amd64}" in \
         amd64) UNSLOTH_EXTRA="huggingface"; XFORMERS_PIN="xformers==0.0.35" ;; \
@@ -109,7 +113,7 @@ RUN set -eux \
         *)     echo "ERROR: unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac \
  && echo ">> TARGETARCH=${TARGETARCH:-amd64}, unsloth extra=[${UNSLOTH_EXTRA}], xformers=[${XFORMERS_PIN}]" \
- && ${VENV}/bin/pip install "uv>=0.13.4" \
+ && ${VENV}/bin/pip install "uv==0.13.17" \
  && ${VENV}/bin/uv pip install \
         --python ${VENV}/bin/python \
         --index-strategy unsafe-best-match \
