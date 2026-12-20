@@ -10755,8 +10755,8 @@ for dist in distributions(path=[sys.argv[1]]):
         $ErrorActionPreference = "Continue"
         try {
             New-Item -ItemType Directory -Path $_pzfDir -Force | Out-Null
-            # Fetched like every install, so a mirror that has not synced the release yet falls back to PyPI.
-            $fetchExit = Invoke-InstallCommand -Label "fetch unsloth $Version" { & $script:UvExe pip install --python $VenvPython --no-deps --target $_pzfDir $_pzfSpec }
+            # Fetched like every install: cache repair, retries, and PyPI when a mirror lacks the release yet.
+            $fetchExit = Invoke-InstallCommandRetry -Label "fetch unsloth $Version" { & $script:UvExe pip install --python $VenvPython --no-deps --target $_pzfDir $_pzfSpec }
             if ($fetchExit -ne 0) { return $null }
             [System.IO.File]::WriteAllText($floorScript, $floorCode, (New-Object System.Text.UTF8Encoding($false)))
             $floor = & $VenvPython -I $floorScript $_pzfDir 2>$null

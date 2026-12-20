@@ -8196,8 +8196,8 @@ _pin_unsloth_version() {
     rm -f "$_UNSLOTH_FEED_CEILING_MARKER"
     _puv_rc=0
     _puv_dir=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-pin.XXXXXX") || _puv_rc=1
-    # Fetched like every install, so a mirror that has not synced X yet falls back to PyPI.
-    [ "$_puv_rc" -ne 0 ] || run_install_cmd "fetch unsloth $_PIN_VERSION" \
+    # Fetched like every install: cache repair, retries, and PyPI when a mirror lacks X yet.
+    [ "$_puv_rc" -ne 0 ] || run_install_cmd_retry "fetch unsloth $_PIN_VERSION" \
         uv pip install --python "$_VENV_PY" --no-deps --target "$_puv_dir" "unsloth==$_PIN_VERSION" \
         || _puv_rc=$?
     _puv_zoo=""

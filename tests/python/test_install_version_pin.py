@@ -112,10 +112,10 @@ def _sh_pin(
         + "\n"
         + "\n".join(f"{k}={shlex.quote(v)}" for k, v in values.items())
         + '\nsubstep() { printf "%s\\n" "$1" >&2; }\ntauri_log() { :; }\n'
-        # install.sh's run_install_cmd (mirror recovery included) stands in here; it must be what fetches.
+        # install.sh's run_install_cmd_retry (cache repair + mirror recovery) stands in here; it must fetch.
         + (
             wrapper
-            or 'run_install_cmd() { printf "%s\\n" "$1" >&2; shift; "$@" > /dev/null 2>&1; }\n'
+            or 'run_install_cmd_retry() { printf "%s\\n" "$1" >&2; shift; "$@" > /dev/null 2>&1; }\n'
         )
         + "_pin_unsloth_version || exit 1\n"
         + 'printf "%s\\n" "$_unsloth_release_install_spec" "$_unsloth_desktop_install_spec" '
@@ -160,7 +160,7 @@ def test_sh_refuses_a_release_the_index_lacks(release_index, tmp_path):
 @needs_uv
 @needs_sh
 def test_sh_pin_survives_a_mirror_without_the_release(release_index, tmp_path, monkeypatch):
-    """A mirror that has not synced X fails the first fetch; run_install_cmd's PyPI fallback must
+    """A mirror that has not synced X fails the first fetch; run_install_cmd_retry's PyPI fallback must
     still find it, so the fetch cannot bypass that wrapper."""
     stale = tmp_path / "stale-mirror"
     stale.mkdir()
@@ -171,7 +171,7 @@ def test_sh_pin_survives_a_mirror_without_the_release(release_index, tmp_path, m
     real_config = os.environ["UV_CONFIG_FILE"]
     monkeypatch.setenv("UV_CONFIG_FILE", str(stale_config))
     wrapper = (
-        'run_install_cmd() { shift; "$@" > /dev/null 2>&1 '
+        'run_install_cmd_retry() { shift; "$@" > /dev/null 2>&1 '
         f'|| UV_CONFIG_FILE={shlex.quote(real_config)} "$@" > /dev/null 2>&1; }}\n'
     )
 
@@ -182,7 +182,7 @@ def test_sh_pin_survives_a_mirror_without_the_release(release_index, tmp_path, m
 
 
 def _ps1_floor(version: str, wrapper: str = "") -> str:
-    """Invoke-InstallCommand (mirror recovery included) is stubbed to run the fetch it is handed."""
+    """Invoke-InstallCommandRetry (cache repair + mirror recovery) is stubbed to run the fetch it is handed."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     match = re.search(r"(?ms)^    function Get-PinnedZooFloor \{.*?^    \}", source)
     assert match is not None
@@ -193,7 +193,7 @@ def _ps1_floor(version: str, wrapper: str = "") -> str:
         + f"\n$VenvPython = {quote(sys.executable)}\n$script:UvExe = {quote(shutil.which('uv'))}\n"
         + (
             wrapper
-            or "function Invoke-InstallCommand { param([ScriptBlock]$Command, [string]$Label, [switch]$NoMirror)\n"
+            or "function Invoke-InstallCommandRetry { param([ScriptBlock]$Command, [string]$Label)\n"
             + "    $null = & $Command 2>&1; return $LASTEXITCODE }\n"
         )
         + f"$r = Get-PinnedZooFloor -Version {quote(version)}\n"
@@ -395,7 +395,7 @@ def test_ps1_pin_survives_a_mirror_without_the_release(release_index, tmp_path, 
     real_config = os.environ["UV_CONFIG_FILE"].replace("'", "''")
     monkeypatch.setenv("UV_CONFIG_FILE", str(stale_config))
     wrapper = (
-        "function Invoke-InstallCommand { param([ScriptBlock]$Command, [string]$Label, [switch]$NoMirror)\n"
+        "function Invoke-InstallCommandRetry { param([ScriptBlock]$Command, [string]$Label)\n"
         + "    $null = & $Command 2>&1; if ($LASTEXITCODE -eq 0) { return 0 }\n"
         + f"    $env:UV_CONFIG_FILE = '{real_config}'; $null = & $Command 2>&1; return $LASTEXITCODE }}\n"
     )
