@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux gfx1151 (Strix Halo) keeps the ROCm llama.cpp prebuilt when /dev/kfd is usable."""
-
 from __future__ import annotations
 
 import importlib
@@ -97,7 +95,6 @@ def test_unmeasured_linux_apus_still_take_vulkan(gfx):
 
 
 def test_without_kfd_access_linux_strix_halo_takes_vulkan(monkeypatch):
-    # Not in the render group, or no amdkfd: the HIP bundle cannot start, Vulkan can.
     monkeypatch.setattr(ilp, "_kfd_usable", lambda: False)
     assert _routes_to_vulkan(_host()) is True
 

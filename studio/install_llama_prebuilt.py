@@ -10730,7 +10730,7 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
     """True when every AMD GPU here is an integrated part Vulkan serves better.
 
     A preference, not a fallback: unlike _should_auto_vulkan_for_amd_windows these archs
-    have a working HIP prebuilt, just slower. Linux gfx1151 keeps it (_linux_apu_keeps_rocm).
+    have a working HIP prebuilt, just slower.
     Every guard that fallback applies is applied here for the same reasons, over every
     PHYSICAL gfx so a masked-off discrete card is not moved.
     """
@@ -10753,7 +10753,6 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
 
 
 def _linux_apu_keeps_rocm(host: HostInfo, targets: list) -> bool:
-    """Linux gfx1151 stays on the ROCm bundle when its runtime can open /dev/kfd; UNSLOTH_LINUX_APU_ROCM=0 opts out."""
     if not host.is_linux:
         return False
     raw = (os.environ.get("UNSLOTH_LINUX_APU_ROCM") or "").strip().lower()
