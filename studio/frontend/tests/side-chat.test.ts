@@ -162,3 +162,11 @@ test("Plan and Activity show nothing from the single chat hidden behind Compare"
   const activity = read("../src/features/chat/components/activity.tsx");
   assert.match(activity, /const shown = useChatActive\(\);\s*useEffect\(\(\) => \{\s*useToolActivityStore\.setState\(\{\s*items: shown \? \(JSON\.parse\(serialized\) as ToolActivity\[\]\) : \[\],\s*\}\);\s*\}, \[serialized, shown\]\);/);
 });
+
+test("Ctrl+Tab in a side chat cycles the panel's tabs, not the main chat", () => {
+  const panel = read("../src/features/browser/browser-panel.tsx");
+  // The side chat's React events bubble through the chat page, so the chord is caught on the DOM.
+  assert.match(panel, /section\.addEventListener\("keydown", cycle\);/);
+  assert.match(panel, /if \(!event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey \|\| event\.key !== "Tab"\) return;[\s\S]*?event\.preventDefault\(\);/);
+  assert.doesNotMatch(panel, /onKeyDown=\{\(event\) => \{[\s\S]{0,600}event\.key === "Tab" && tabs\.length > 1/);
+});

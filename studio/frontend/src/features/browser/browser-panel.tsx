@@ -2533,6 +2533,25 @@ export const BrowserPanel = memo(function BrowserPanel({
   const tabTitle = useTabTitle();
   const [pageElement, setPageElement] = useState<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
+  // Ctrl+Tab cycles the panel's tabs while focus is here; elsewhere it stays the chat switcher.
+  // A DOM listener, not onKeyDown: a side chat portals into its tab, so its React events bubble
+  // through the chat page instead of this section.
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    const cycle = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.metaKey || event.altKey || event.key !== "Tab") return;
+      const state = useBrowserStore.getState();
+      const shown = chatTabs(state);
+      if (shown.length < 2) return;
+      event.preventDefault();
+      const at = shown.findIndex((tab) => tab.id === state.activeTabId);
+      const next = shown[(at + (event.shiftKey ? -1 : 1) + shown.length) % shown.length];
+      if (next) state.activateTab(next.id);
+    };
+    section.addEventListener("keydown", cycle);
+    return () => section.removeEventListener("keydown", cycle);
+  }, []);
   // Zoom keys, Ctrl+wheel and the View menu zoom the page, not the interface, while focus or the pointer is here.
   useEffect(() => {
     if (!active) return;
@@ -2604,13 +2623,6 @@ export const BrowserPanel = memo(function BrowserPanel({
         ) {
           event.preventDefault();
           useBrowserStore.getState().bookmarkPage();
-        }
-        // Ctrl+Tab cycles the panel's tabs while focus is here; elsewhere it stays the chat switcher.
-        if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab" && tabs.length > 1) {
-          event.preventDefault();
-          const at = tabs.findIndex((tab) => tab.id === activeTabId);
-          const next = tabs[(at + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length];
-          if (next) useBrowserStore.getState().activateTab(next.id);
         }
       }}
       className={cn(
