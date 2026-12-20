@@ -6551,6 +6551,15 @@ def _build_tool_action_nudge(
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
+    if memory_tip and any(
+        "lookup" in (tool["function"].get("parameters") or {}).get("properties", {})
+        for tool in tools
+        if isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "update_memory"
+    ):
+        memory_tip = (
+            "Some saved facts did not fit. Use update_memory with scope and lookup to read a "
+            "missing fact if needed. Only change durable facts the user states, corrects or forgets."
+        )
     if not (has_web or has_code or has_artifact or has_research or has_skills):
         return memory_tip
     model_size_b = _extract_model_size_b(model_name)

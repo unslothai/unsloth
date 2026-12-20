@@ -330,6 +330,7 @@ def _fit_context(messages, **kwargs):
         requested_policy = None
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
+    recovering_thought = kwargs.pop("recovering_thought", False)
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     sticky_exchanges = kwargs.pop("sticky_exchanges", None)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
@@ -411,6 +412,7 @@ def _fit_context(messages, **kwargs):
                 retain_tool_receipts = retain_tool_receipts,
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
+                recovering_thought = recovering_thought,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
@@ -59464,6 +59466,7 @@ class LlamaCppBackend:
                     sticky_manual = _sticky_manual,
                     **_recap,
                     force_reset = compact_context,
+                    recovering_thought = recovering_thought,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     archive_health = _archive_health,
@@ -59886,11 +59889,15 @@ class LlamaCppBackend:
         cancel_event = None,
         prompt_tokens: Optional[int] = None,
         recoverable: bool = False,
+        auto_resume: bool = True,
     ) -> Optional[int]:
         if (
             recoverable
             and not continue_final_message
-            and os.environ.get("UNSLOTH_CHECKPOINT_REASONING") == "unlimited"
+            and os.environ.get(
+                "UNSLOTH_CHECKPOINT_REASONING", "unlimited" if auto_resume else "auto"
+            )
+            == "unlimited"
             and (max_tokens is None or max_tokens >= (self._effective_context_length or 0))
             and not _archive_write_failed()
         ):
@@ -60928,6 +60935,7 @@ class LlamaCppBackend:
                         sticky_manual = _iteration_sticky_manual,
                         **_recap,
                         force_reset = _iteration_force_reset,
+                        recovering_thought = recovering_thought,
                         archive_health = _archive_health,
                         **_compaction_fit_kwargs(
                             context_policy, compaction_headroom_ratio, compaction_percent
@@ -61423,6 +61431,8 @@ class LlamaCppBackend:
                         and not _edit_draft
                         and _request_uses_checkpoint(context_policy)
                     ),
+                    auto_resume = requested_choice == "auto"
+                    and _length_continuations < _MAX_LENGTH_CONTINUATIONS,
                 )
                 if _budget is not None:
                     payload["thinking_budget_tokens"] = _budget
@@ -62234,6 +62244,7 @@ class LlamaCppBackend:
                             and not (
                                 _preflight_succeeded
                                 and _iteration_can_reset
+                                and not (tool_controller.history or _auto or _mcp_auto)
                                 and _edit_draft is None
                                 and record_cut_thought
                                 and thread_id
@@ -62270,12 +62281,28 @@ class LlamaCppBackend:
                                 payload.get("max_tokens") or 0
                             )
                             _cap_left_l = _loop_budget_left(_spent_l)
+                            pins = ()
+                            if tool_controller.history or _auto or _mcp_auto:
+                                task = next(
+                                    (
+                                        m
+                                        for m in reversed(conversation)
+                                        if m.get("role") == "user"
+                                        and m.get("content") != _continue_after_length_message()
+                                    ),
+                                    None,
+                                )
+                                result = next(
+                                    (m for m in reversed(conversation) if m.get("role") == "tool"),
+                                    None,
+                                )
+                                pins = (task, result, _cand_l[-2])
                             _fits_l = _cap_left_l != 0 and _loop_continuation_fits(
                                 _cand_l, safe_tools, _reasoning_kw
                             )
                             if _cap_left_l != 0 and not _fits_l:
                                 _evicted_l = _evict_until_it_fits(
-                                    _cand_l, safe_tools, _reasoning_kw
+                                    _cand_l, safe_tools, _reasoning_kw, protect = set(map(id, pins))
                                 )
                                 if _evicted_l is not None and _loop_continuation_fits(
                                     _evicted_l, safe_tools, _reasoning_kw
@@ -62293,6 +62320,7 @@ class LlamaCppBackend:
                                 _length_continuations -= 1
                             else:
                                 conversation[:] = _cand_l
+                                _retry_pins = pins
                                 _thought_before_retries = _join_thoughts(
                                     _thought_before_retries, _resumed_reasoning + reasoning_accum
                                 )

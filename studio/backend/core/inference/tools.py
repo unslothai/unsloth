@@ -16045,7 +16045,11 @@ def execute_tool(
         return _fit_result_to_room(result, name)
     if name == "update_memory":
         from core.chat_memory import execute
-        return execute(arguments, thread_id)
+
+        result = execute(arguments, thread_id)
+        if "lookup" in arguments and not _model_text_fits(result):
+            return "Error: Memory result does not fit."
+        return result
 
     if is_computer_tool(name):
         return execute_computer_tool(

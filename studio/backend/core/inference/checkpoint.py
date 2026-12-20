@@ -643,7 +643,12 @@ def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, di
     return list(zip(span, copies))
 
 
-def _with_turns(messages: list[dict], kept: list[dict], spans: list[tuple[int, ...]]) -> list[dict]:
+def _with_turns(
+    messages: list[dict],
+    kept: list[dict],
+    spans: list[tuple[int, ...]],
+    gap: str = _OMITTED_TOOL_EXCHANGE,
+) -> list[dict]:
     """Copies: the originals still count as compacted, so the boundary keeps the reset's depth."""
     order = {id(message): index for index, message in enumerate(messages)}
     rows: list[tuple[int, int, dict]] = []
@@ -661,7 +666,7 @@ def _with_turns(messages: list[dict], kept: list[dict], spans: list[tuple[int, .
     for _, _, message in sorted(rows, key = lambda row: row[:2]):
         if out and out[-1].get("role") == "user" and message.get("role") == "user":
             # Strict chat templates reject adjacent user turns.
-            out.append({"role": "assistant", "content": _OMITTED_TOOL_EXCHANGE})
+            out.append({"role": "assistant", "content": gap})
         out.append(message)
     return out
 
@@ -683,6 +688,7 @@ def fit_checkpoint_context(
     # Spent only on the turn in progress a reset holds, so the next tool call does not reset and re-prefill it again.
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
+    recovering_thought: bool = False,
     sticky_manual: bool = False,
     sticky_exchanges: Optional[int] = None,
     # The request as the client sent it, when ``messages`` is a tool loop's conversation.
@@ -725,7 +731,12 @@ def fit_checkpoint_context(
         with_block: bool = True,
     ) -> tuple[list[dict], str]:
         if spans:
-            kept = _with_turns(messages, kept, spans)
+            gap = (
+                "[Reasoning interrupted by the context limit.]"
+                if recovering_thought and force_reset
+                else _OMITTED_TOOL_EXCHANGE
+            )
+            kept = _with_turns(messages, kept, spans, gap)
         if not with_block:
             return _without_block(kept), ""
         alive = {id(message) for message in kept}
@@ -770,6 +781,20 @@ def fit_checkpoint_context(
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
+        if recovering_thought and force_reset and not restate:
+            users = (i for i in reversed(range(len(messages))) if messages[i].get("role") == "user")
+            note = next(users, None)
+            task = next(users, None)
+            if task is not None:
+                text = messages[task].get("content")
+                if (
+                    isinstance(text, str)
+                    and text
+                    and len(text) <= 16 * line
+                    and text not in _text_of(messages[note])
+                    and all(m is not messages[task] for m in kept)
+                ):
+                    spans = [(task,)]
         settled = (projected, block, tokens, 0)
         chosen: list[tuple[int, ...]] = []
         # Each turn on its own: an oversized previous reply must not cost the screenshot its place.

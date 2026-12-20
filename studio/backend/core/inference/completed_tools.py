@@ -80,7 +80,12 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
         if len(body) > 384:
             spill = body.rfind(".unsloth_tool_output/")
             tail = body[spill : spill + 160] if 192 <= spill < len(body) - 160 else body[-160:]
-            body = body[:192] + "\n[excerpt omitted]\n" + tail
+            head = body[:192]
+            if kind == "background_task" and body.startswith("Task "):
+                state = body.find("\nState: ")
+                if state > 112:
+                    head = body[:112] + "..." + body[state : state + 77]
+            body = head + "\n[excerpt omitted]\n" + tail
         groups.append(
             {
                 u: {"role": "user", "content": question["content"]},

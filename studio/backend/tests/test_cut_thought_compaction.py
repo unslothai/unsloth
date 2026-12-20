@@ -564,13 +564,17 @@ def test_saved_checkpoint_leaves_reasoning_to_the_model(monkeypatch, persisted, 
     monkeypatch.setattr(llama_cpp, "_archive_write_failed", lambda: False)
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
     automatic = {2048: 974, 4096: 2972, 8192: 6069}[width]
+    monkeypatch.delenv("UNSLOTH_CHECKPOINT_REASONING", raising = False)
     for policy, mode, limit, expected in [
+        ("checkpoint", None, None, None),
+        ("checkpoint", None, 125, 125),
         ("checkpoint", "auto", None, automatic),
         ("checkpoint", "unlimited", None, None),
         ("checkpoint", "unlimited", 125, 125),
         ("rolling", "unlimited", None, automatic),
     ]:
-        monkeypatch.setenv("UNSLOTH_CHECKPOINT_REASONING", mode)
+        if mode:
+            monkeypatch.setenv("UNSLOTH_CHECKPOINT_REASONING", mode)
         payloads = []
         backend = _make_backend(
             monkeypatch, [[_sse({"content": "Done"}), _finish("stop"), _done()]], payloads
@@ -584,6 +588,85 @@ def test_saved_checkpoint_leaves_reasoning_to_the_model(monkeypatch, persisted, 
             thinking_budget_tokens = limit,
         )
         assert payloads[0].get("thinking_budget_tokens") == expected
+
+
+@pytest.mark.parametrize("cuts", [1, 2])
+def test_cut_after_search_resumes_in_place(monkeypatch, persisted, cuts):
+    import test_llama_cpp_tool_loop as loop
+    from core.inference import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
+    monkeypatch.setattr(llama_cpp, "_archive_write_failed", lambda: False)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.delenv("UNSLOTH_CHECKPOINT_REASONING", raising = False)
+    calls = loop._record_tool_calls(monkeypatch, "The migration is due tomorrow.")
+    sent = []
+    backend = _make_backend(
+        monkeypatch,
+        [
+            [loop._tool_call_sse("web_search", {"query": "migration"}, "first"), _done()],
+            *[
+                [
+                    _sse({"reasoning_content": f"Checking the deadline, step {i}."}),
+                    _finish("length"),
+                    _usage(3900),
+                    _done(),
+                ]
+                for i in range(cuts)
+            ],
+            [_sse({"content": "Done"}), _finish("stop"), _done()],
+        ],
+        sent,
+    )
+    monkeypatch.setattr(backend, "count_chat_tokens", lambda *a, **kw: 100)
+    events = _with_tools(
+        backend,
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+    )
+    assert [e["text"] for e in events if e["type"] == "content"][-1] == "Done"
+    assert len(calls) == 1
+    assert "thinking_budget_tokens" not in sent[1]
+    assert "due tomorrow" in str(sent[-1]["messages"])
+    assert "Plan the migration" in str(sent[-1]["messages"])
+    assert cut_thought.take(THREAD) is None
+
+
+def test_reset_restores_long_request_without_the_cut_reasoning(monkeypatch, persisted, archived):
+    from core.inference import llama_cpp
+    from routes import inference
+
+    payload = _continuation()
+    task = "Retain the existing CLI.\n" + "\n".join(f"Check invoice {i}." for i in range(60))
+    payload.messages[0].content = task
+    _marked(_LONG_THOUGHT)
+    _, _, resuming = inference._recover_cut_thought(payload)
+    _, messages, _ = inference._extract_content_parts(payload.messages)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
+    monkeypatch.setattr(
+        llama_cpp, "_archive_and_recall", lambda rows, *a, **kw: dict(conversation = rows, counts = {})
+    )
+    sent = []
+    backend = _make_backend(
+        monkeypatch, [[_sse({"content": "Done"}), _finish("stop"), _done()]], sent
+    )
+    backend._effective_context_length = 2048
+    monkeypatch.setattr(backend, "count_chat_tokens", lambda rows, *a, **kw: len(str(rows)) // 4)
+    events = list(
+        backend.generate_chat_completion(
+            messages = messages,
+            thread_id = THREAD,
+            context_overflow = payload.context_overflow,
+            compact_context = payload.compact_context,
+            recovering_thought = resuming,
+            context_policy = "checkpoint",
+        )
+    )
+    assert any(event.get("checkpoint_started") for event in events)
+    fitted = sent[0]["messages"]
+    assert [m["role"] for m in fitted] == ["user", "assistant", "user"]
+    assert fitted[0]["content"] == task and "reasoning_content" not in fitted[1]
 
 
 @pytest.mark.parametrize("run", [_plain, _with_tools])
