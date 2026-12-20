@@ -580,6 +580,7 @@ class ClaudeAgentTransport:
     async def _read(self, cancel_event: threading.Event | None) -> AsyncIterator[str]:
         sdk = self._sdk
         thinking = False
+        finish_reason = None
         usage: dict[str, Any] = {}
         error = None
         rate_limit = None
@@ -610,7 +611,13 @@ class ClaudeAgentTransport:
                     if kind == "message_start":
                         usage = dict((event.get("message") or {}).get("usage") or {})
                         calls = []
+                        finish_reason = None
                     elif kind == "message_delta":
+                        reason = (event.get("delta") or {}).get("stop_reason")
+                        if reason in ("max_tokens", "model_context_window_exceeded"):
+                            finish_reason = "length"
+                        elif reason == "refusal":
+                            finish_reason = "content_filter"
                         usage.update(
                             {k: v for k, v in (event.get("usage") or {}).items() if v is not None}
                         )
@@ -631,6 +638,11 @@ class ClaudeAgentTransport:
                             self._reply.append(delta["text"])
                             yield self._chunk({"content": delta["text"]})
                     elif kind == "message_stop" and calls:
+                        if finish_reason or error == "max_output_tokens":
+                            if thinking:
+                                yield self._chunk({"content": "</think>"})
+                            finish_reason = finish_reason or "length"
+                            break
                         runnable = []
                         for call in calls:
                             if self._tools_open and self._valid(call[1], call[2]):
@@ -669,12 +681,8 @@ class ClaudeAgentTransport:
                             )
                         self._waiting = [call[0] for call in runnable]
                         self._ok = True
-                        yield self._chunk({}, "tool_calls")
-                        usage_line = _build_usage_chunk(self._completion_id, "anthropic", usage)
-                        if usage_line:
-                            yield usage_line
-                        yield _DONE
-                        return
+                        finish_reason = "tool_calls"
+                        break
                 elif isinstance(message, sdk.AssistantMessage):
                     if message.parent_tool_use_id is not None:
                         continue
@@ -698,7 +706,7 @@ class ClaudeAgentTransport:
                     self._turn_open = False
                     if thinking:
                         yield self._chunk({"content": "</think>"})
-                    truncated = error == "max_output_tokens"
+                    truncated = finish_reason == "length" or error == "max_output_tokens"
                     failed = (
                         message.is_error
                         or message.subtype != "success"
@@ -717,14 +725,17 @@ class ClaudeAgentTransport:
                         return
                     self._ok = True
                     self._completed = True
-                    yield self._chunk(
-                        {}, "length" if truncated or message.stop_reason == "max_tokens" else "stop"
-                    )
-                    usage_line = _build_usage_chunk(self._completion_id, "anthropic", usage)
-                    if usage_line:
-                        yield usage_line
-                    yield _DONE
-                    return
+                    if truncated or message.stop_reason in (
+                        "max_tokens",
+                        "model_context_window_exceeded",
+                    ):
+                        finish_reason = "length"
+                    break
+            yield self._chunk({}, finish_reason or "stop")
+            usage_line = _build_usage_chunk(self._completion_id, "anthropic", usage)
+            if usage_line:
+                yield usage_line
+            yield _DONE
         finally:
             if watcher is not None:
                 watcher.cancel()

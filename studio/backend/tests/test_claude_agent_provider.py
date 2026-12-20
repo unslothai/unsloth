@@ -270,12 +270,24 @@ def _result(**fields):
     return ("ResultMessage", {**base, **fields})
 
 
-def _tool_turn(calls, text = ""):
+def _tool_turn(
+    calls,
+    text = "",
+    stop_reason = "tool_use",
+):
     steps = [_event({"type": "message_start", "message": {"usage": {"input_tokens": 9}}})]
     if text:
         steps.append(_text(text))
     steps += [_assistant(_ToolUse(i, f"mcp__studio__{name}", args)) for i, name, args in calls]
-    steps.append(_event({"type": "message_delta", "usage": {"output_tokens": 4}}))
+    steps.append(
+        _event(
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason},
+                "usage": {"output_tokens": 4},
+            }
+        )
+    )
     steps.append(_event({"type": "message_stop"}))
     steps += [("call", i, f"mcp__studio__{name}", args) for i, name, args in calls]
     return steps
@@ -995,6 +1007,27 @@ def test_mcp_tools_the_search_can_load_are_registered_at_launch(monkeypatch, tmp
     registered = [t.name for t in sdk.clients[0].options.mcp_servers["studio"]["tools"]]
     assert registered.count("get_time") == 1
     assert "mcp_tool_search" in registered and len(registered) == 4
+
+
+@pytest.mark.parametrize(
+    "reason, finish",
+    [
+        ("max_tokens", "length"),
+        ("model_context_window_exceeded", "length"),
+        ("refusal", "content_filter"),
+    ],
+)
+def test_truncated_response_does_not_release_a_complete_tool(monkeypatch, tmp_path, reason, finish):
+    turn = _tool_turn(
+        [("toolu_1", "get_time", {"city": "Paris"})], text = "Checking.", stop_reason = reason
+    )
+    sdk = _install(monkeypatch, tmp_path, turns = [turn + [_result(stop_reason = reason)]])
+    transport = ClaudeAgentTransport(model = "haiku")
+    lines = asyncio.run(_round(transport, [{"role": "user", "content": "Time?"}]))
+    assert _calls(lines) == []
+    assert _finishes(lines)[-1] == finish
+    assert _content(lines) == "Checking."
+    assert sdk.clients[0].disconnected
 
 
 def test_tool_round_trip_keeps_one_session(monkeypatch, tmp_path):

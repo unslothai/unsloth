@@ -103,6 +103,27 @@ test("a Claude Agent chat is titled locally, never by another Claude Code run", 
   assert.equal((await buildShortRequest(claude, "hola", ""))?.model, claude);
 });
 
+test("an explicit rewrite can use Claude Agent even when automatic titles cannot", async (t) => {
+  providers.saveExternalProviders([connection("claude", "claude_agent")] as never);
+  const model = providers.buildExternalModelId("claude", "opus");
+  const { useChatRuntimeStore: store } = await vite.ssrLoadModule(
+    "/src/features/chat/stores/chat-runtime-store.ts",
+  );
+  const { enhancePrompt } = await vite.ssrLoadModule("/src/features/chat/prompt-enhance.ts");
+  const { params } = store.getState();
+  t.after(() => store.setState({ params }));
+  store.setState({ params: { ...params, checkpoint: model } });
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    assert.equal(request.model, model);
+    assert.match(request.messages[1].content, /<draft>\s*Send it\s*<\/draft>/);
+    const chunk = { choices: [{ delta: { content: "Please send it." }, finish_reason: "stop" }] };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+  });
+  const text = await enhancePrompt("Send it", "Be polite", new AbortController().signal, () => {});
+  assert.equal(text, "Please send it.");
+});
+
 const STATUS_MODELS = [
   { id: "opus", display_name: "Opus 5.5", alias: true },
   { id: "fable", display_name: "Fable 5.1", alias: true },
