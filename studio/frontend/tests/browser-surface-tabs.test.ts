@@ -93,7 +93,9 @@ test("the header's corner button opens the side panel and run settings sit where
   const toggle = readSrc("features/browser/browser-toggle.tsx");
   assert.match(toggle, /useBrowserStore\.getState\(\)\.openPanel\(\);/);
   assert.match(toggle, /onClick=\{\(\) => showPanel\(\)\}/);
-  assert.match(toggle, /icon=\{PanelRightIcon\}/);
+  // The run settings panel's old pair: open with the aligned-right layout, close with the panel glyph.
+  assert.match(toggle, /icon=\{panelOnLeft \? LayoutAlignLeftIcon : LayoutAlignRightIcon\}/);
+  assert.match(readSrc("features/browser/browser-panel.tsx"), /icon=\{chatOnRight \? PanelLeftIcon : PanelRightIcon\}/);
 });
 
 test("the panel keeps a way to the run settings", () => {
@@ -102,7 +104,8 @@ test("the panel keeps a way to the run settings", () => {
     /usePanelRunSettings\.setState\(\{\s*open: \(\) => \{[\s\S]*?setSettingsPanelOpen\(true\);/,
   );
   assert.match(readSrc("features/browser/surface-tab.tsx"), /id: "runSettings",[\s\S]*?label: t\("browser\.surfaces\.runSettings"\),[\s\S]*?run: openRunSettings,/);
-  assert.match(readSrc("features/browser/browser-toggle.tsx"), /openRunSettings\(\);[\s\S]*?\{t\("browser\.surfaces\.runSettings"\)\}/);
+  // Not in the button's hover menu: the run settings button sits right beside it.
+  assert.doesNotMatch(readSrc("features/browser/browser-toggle.tsx"), /runSettings/);
 });
 
 test("an empty tab draws the address bar large and the toolbar's copy leaves focus to it", () => {
@@ -139,4 +142,18 @@ test("only the active blank tab's search takes a focus request", () => {
     readSrc("features/browser/browser-panel.tsx"),
     /if \(hero && tab && useBrowserStore\.getState\(\)\.activeTabId !== tab\.id\) return;\s*handledFocusSequence = focusSequence;/,
   );
+});
+
+test("the panel's content fades in as its width opens, never after an empty column", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(page, /panel\.resize\([\s\S]{0,200}?\);\s*\/\/[^\n]*\n\s*if \(showContextPanel\) setIsArtifactSurfaceVisible\(true\);/);
+  assert.doesNotMatch(page, /ARTIFACT_SURFACE_POP_DELAY_MS/);
+});
+
+test("the panel button keeps its place as the panel or run settings open", () => {
+  const inset = "var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1)";
+  assert.ok(readSrc("features/chat/chat-page.tsx").includes("pr-[calc(2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset"));
+  assert.ok(readSrc("features/browser/browser-panel.tsx").includes(`pr-[calc(${inset}+var(--studio-chat-header-right-inset`));
+  assert.ok(readSrc("features/browser/browser-panel.tsx").includes("pt-[calc(2*var(--studio-chat-header-padding-top,11px)+var(--studio-chat-control-height,33px)-var(--studio-chat-header-height,48px))]"));
+  assert.ok(readSrc("features/chat/chat-settings-sheet.tsx").includes(`pr-[calc(${inset})]`));
 });

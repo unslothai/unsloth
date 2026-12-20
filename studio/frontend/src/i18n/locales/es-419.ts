@@ -8111,6 +8111,7 @@ export const es419 = {
     quotes: {
       toolbar: "Acciones del texto seleccionado",
       addToChat: "Agregar al chat",
+      askInSideChat: "Preguntar en el chat lateral",
       commentPlaceholder: "Agrega un comentario opcional…",
       remove: "Quitar cita",
       removeAll: "Quitar todo",

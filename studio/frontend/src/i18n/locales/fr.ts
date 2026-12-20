@@ -7702,6 +7702,7 @@ export const fr = {
     quotes: {
       toolbar: "Actions sur le texte sélectionné",
       addToChat: "Ajouter au chat",
+      askInSideChat: "Demander dans le chat latéral",
       commentPlaceholder: "Ajouter un commentaire facultatif…",
       remove: "Retirer la citation",
       removeAll: "Tout retirer",

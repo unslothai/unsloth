@@ -8013,6 +8013,7 @@ export const vi = {
     quotes: {
       toolbar: "Thao tác với văn bản đã chọn",
       addToChat: "Thêm vào cuộc trò chuyện",
+      askInSideChat: "Hỏi trong trò chuyện phụ",
       commentPlaceholder: "Thêm bình luận (không bắt buộc)…",
       remove: "Xóa trích dẫn",
       removeAll: "Xóa tất cả",

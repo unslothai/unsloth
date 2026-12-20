@@ -7855,6 +7855,7 @@ export const sv = {
     quotes: {
       toolbar: "Åtgärder för markerad text",
       addToChat: "Lägg till i chatten",
+      askInSideChat: "Fråga i sidochatt",
       commentPlaceholder: "Lägg till en valfri kommentar…",
       remove: "Ta bort citat",
       removeAll: "Ta bort alla",

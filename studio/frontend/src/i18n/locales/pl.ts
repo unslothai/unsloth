@@ -8070,6 +8070,7 @@ export const pl = {
     quotes: {
       toolbar: "Działania na zaznaczonym tekście",
       addToChat: "Dodaj do czatu",
+      askInSideChat: "Zapytaj w czacie bocznym",
       commentPlaceholder: "Dodaj opcjonalny komentarz…",
       remove: "Usuń cytat",
       removeAll: "Usuń wszystkie",

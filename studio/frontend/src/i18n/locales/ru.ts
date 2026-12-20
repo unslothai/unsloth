@@ -7641,6 +7641,7 @@ export const ru = {
     quotes: {
       toolbar: "Действия с выделенным текстом",
       addToChat: "Добавить в чат",
+      askInSideChat: "Спросить в боковом чате",
       commentPlaceholder: "Добавьте комментарий (необязательно)…",
       remove: "Удалить цитату",
       removeAll: "Удалить все",

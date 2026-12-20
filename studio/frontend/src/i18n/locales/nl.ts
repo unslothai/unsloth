@@ -8073,6 +8073,7 @@ export const nl = {
     quotes: {
       toolbar: "Acties voor geselecteerde tekst",
       addToChat: "Toevoegen aan chat",
+      askInSideChat: "Vragen in zijchat",
       commentPlaceholder: "Voeg een optionele opmerking toe…",
       remove: "Citaat verwijderen",
       removeAll: "Alles verwijderen",

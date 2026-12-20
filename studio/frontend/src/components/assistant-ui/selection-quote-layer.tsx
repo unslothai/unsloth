@@ -4,7 +4,6 @@
 import "@/i18n/en/surfaces";
 
 import { useAui } from "@assistant-ui/react";
-import { MessageAdd01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type FC,
@@ -23,7 +22,10 @@ import {
   Mark,
   SURFACE,
 } from "@/features/browser/annotate-parts";
+import { browserPanelAvailable, useBrowserStore } from "@/features/browser";
 import { normalizeQuoteText } from "@/features/chat/quotes/quote-prompt";
+import { useInDetachedChat } from "@/features/chat/runtime-provider";
+import { queueSideChatQuote } from "@/features/chat/side-chat-return";
 import {
   EMPTY_QUOTES,
   liveQuoteRange,
@@ -393,6 +395,18 @@ export const SelectionQuoteLayer: FC<{
     setPicked(null);
   }, [aui, picked]);
 
+  const inSideChat = useInDetachedChat();
+  const askInSideChat = useCallback(() => {
+    if (!picked) {
+      return;
+    }
+    const browser = useBrowserStore.getState();
+    queueSideChatQuote(browser.chat, picked.text);
+    browser.openSurface({ surface: "side" });
+    document.getSelection()?.removeAllRanges();
+    setPicked(null);
+  }, [picked]);
+
   const addToChat = useCallback(() => {
     if (!picked) {
       return;
@@ -473,16 +487,27 @@ export const SelectionQuoteLayer: FC<{
             >
               <button
                 type="button"
-                className="flex h-9 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-3 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
+                className="flex h-9 cursor-pointer items-center whitespace-nowrap rounded-full px-3 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
                 onClick={addToChat}
               >
-                <HugeiconsIcon
-                  icon={MessageAdd01Icon}
-                  strokeWidth={2}
-                  className="size-4.5"
-                />
                 {t("chatComposer.quotes.addToChat")}
               </button>
+              {!inSideChat && browserPanelAvailable() ? (
+                <>
+                  <span
+                    aria-hidden={true}
+                    className="mx-0.5 h-5 w-px bg-border dark:bg-neutral-600"
+                  />
+                  <button
+                    type="button"
+                    data-ask-in-side-chat=""
+                    className="flex h-9 cursor-pointer items-center whitespace-nowrap rounded-full px-3 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
+                    onClick={askInSideChat}
+                  >
+                    {t("chatComposer.quotes.askInSideChat")}
+                  </button>
+                </>
+              ) : null}
               {ttsEnabled ? (
                 <>
                   <span
@@ -499,7 +524,7 @@ export const SelectionQuoteLayer: FC<{
                     <HugeiconsIcon
                       icon={ReadAloudIcon}
                       strokeWidth={1.75}
-                      className="size-4.5"
+                      className="size-4"
                     />
                   </button>
                 </>

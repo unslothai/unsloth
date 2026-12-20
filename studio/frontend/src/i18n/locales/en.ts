@@ -7675,6 +7675,7 @@ export const en = {
     quotes: {
       toolbar: "Selected text actions",
       addToChat: "Add to chat",
+      askInSideChat: "Ask in side chat",
       commentPlaceholder: "Add an optional comment…",
       remove: "Remove quote",
       removeAll: "Remove all",

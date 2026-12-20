@@ -7691,6 +7691,7 @@ export const de = {
     quotes: {
       toolbar: "Aktionen für markierten Text",
       addToChat: "Zum Chat hinzufügen",
+      askInSideChat: "Im Nebenchat fragen",
       commentPlaceholder: "Optionalen Kommentar hinzufügen…",
       remove: "Zitat entfernen",
       removeAll: "Alle entfernen",

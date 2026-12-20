@@ -8036,6 +8036,7 @@ export const cs = {
     quotes: {
       toolbar: "Akce s vybraným textem",
       addToChat: "Přidat do chatu",
+      askInSideChat: "Zeptat se ve vedlejším chatu",
       commentPlaceholder: "Přidejte volitelný komentář…",
       remove: "Odebrat citaci",
       removeAll: "Odebrat vše",

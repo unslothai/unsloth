@@ -62,7 +62,8 @@ test("run settings shows one toggle at a time: the header's while shut, the pane
   assert.ok(
     headerClasses.has("pt-[var(--studio-chat-header-padding-top,11px)]"),
   );
-  assert.ok(headerClasses.has("pr-[18px]"));
+  // The chat header's right inset (scrollbar gutter + 2px), so its corner buttons do not move as it opens.
+  assert.ok(headerClasses.has("pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1))]"));
 });
 
 test("settings chrome hover shapes: round dialog close, rounded-square cog", async () => {

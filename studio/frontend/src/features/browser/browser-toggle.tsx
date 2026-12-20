@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,12 +13,13 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
-import { InternetIcon, PanelRightIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { InternetIcon, LayoutAlignLeftIcon, LayoutAlignRightIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { toggleEditorPreviewTab } from "./editor-preview-tab";
+import { useBrowserPrefsStore } from "./prefs-store";
 import { SurfaceMenuItems } from "./surface-tab";
-import { usePanelRunSettings, usePanelRunning } from "./surfaces";
+import { usePanelRunning } from "./surfaces";
 import { chatTabs, currentEntry, useBrowserStore } from "./store";
 
 // Long enough that passing over the button, or crossing the gap to the menu, doesn't toggle it.
@@ -47,6 +47,7 @@ export function BrowserToggleButton({
   const panelOpen = useBrowserStore((state) => state.open);
   // The floating window leaves the header free, so the button stays there.
   const open = useBrowserStore((state) => state.open && !state.floating);
+  const panelOnLeft = useBrowserPrefsStore((state) => state.chatSide === "right");
   const newTabShortcut = useShortcutLabel("newBrowserTab");
   const [menuOpen, setMenuOpen] = useState(false);
   const timer = useRef<number | null>(null);
@@ -64,7 +65,6 @@ export function BrowserToggleButton({
     setMenuOpen(false);
     useBrowserStore.getState().openPanel();
   };
-  const openRunSettings = usePanelRunSettings((state) => state.open);
   const showBrowser = () => {
     clearTimer();
     restore.current = null;
@@ -156,7 +156,7 @@ export function BrowserToggleButton({
           onClick={() => showPanel()}
           className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white"
         >
-          <HugeiconsIcon icon={PanelRightIcon} strokeWidth={1.75} className="size-icon" />
+          <HugeiconsIcon icon={panelOnLeft ? LayoutAlignLeftIcon : LayoutAlignRightIcon} strokeWidth={1.75} className="size-icon" />
           {running ? (
             <span
               data-panel-running=""
@@ -187,18 +187,6 @@ export function BrowserToggleButton({
           <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-icon" />
           {t("browser.title")}
         </DropdownMenuItem>
-        {openRunSettings ? (
-          <DropdownMenuItem
-            onSelect={() => {
-              clearTimer();
-              restore.current = null;
-              openRunSettings();
-            }}
-          >
-            <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-icon" />
-            {t("browser.surfaces.runSettings")}
-          </DropdownMenuItem>
-        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

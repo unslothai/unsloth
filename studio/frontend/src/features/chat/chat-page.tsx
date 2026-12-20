@@ -727,7 +727,6 @@ function markInstantLayout(surface: HTMLElement | null): void {
       viewport.scrollHeight > viewport.clientHeight + 2 * rowReachPx(window.innerHeight),
   );
 }
-const ARTIFACT_SURFACE_POP_DELAY_MS = 150;
 
 const SingleContent = memo(function SingleContent({
   threadId,
@@ -874,13 +873,10 @@ const SingleContent = memo(function SingleContent({
             ? (artifactPanelWidthRef.current ?? defaultPanelSizeRef.current)
             : "0%",
         );
+        // With the width, not after it: a delay showed an empty column while the panel slid open.
+        if (showContextPanel) setIsArtifactSurfaceVisible(true);
       });
     });
-    const surfaceTimerId = showContextPanel
-      ? window.setTimeout(() => {
-          setIsArtifactSurfaceVisible(true);
-        }, ARTIFACT_SURFACE_POP_DELAY_MS)
-      : 0;
     const timeoutId = window.setTimeout(() => {
       setIsArtifactLayoutAnimating(false);
       if (!showContextPanel) {
@@ -891,9 +887,6 @@ const SingleContent = memo(function SingleContent({
       window.cancelAnimationFrame(prepFrameId);
       if (resizeFrameId) {
         window.cancelAnimationFrame(resizeFrameId);
-      }
-      if (surfaceTimerId) {
-        window.clearTimeout(surfaceTimerId);
       }
       window.clearTimeout(timeoutId);
     };
@@ -5526,7 +5519,7 @@ export function ChatPage({
         <div
           data-side-panel-inset=""
           className={cn(
-            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
             isMobile
               ? "pl-12"
               : pinned

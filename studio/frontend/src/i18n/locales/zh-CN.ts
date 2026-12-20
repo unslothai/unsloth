@@ -7492,6 +7492,7 @@ export const zhCN = {
     quotes: {
       toolbar: "所选文本操作",
       addToChat: "添加到聊天",
+      askInSideChat: "在侧边聊天中提问",
       commentPlaceholder: "添加备注（可选）…",
       remove: "移除引用",
       removeAll: "全部移除",

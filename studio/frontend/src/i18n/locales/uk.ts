@@ -8059,6 +8059,7 @@ export const uk = {
     quotes: {
       toolbar: "Дії з виділеним текстом",
       addToChat: "Додати до чату",
+      askInSideChat: "Запитати в бічному чаті",
       commentPlaceholder: "Додайте коментар (необов’язково)…",
       remove: "Вилучити цитату",
       removeAll: "Вилучити все",

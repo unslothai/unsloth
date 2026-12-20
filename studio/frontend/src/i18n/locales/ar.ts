@@ -7612,6 +7612,7 @@ export const ar = {
     quotes: {
       toolbar: "إجراءات النص المحدد",
       addToChat: "إضافة إلى الدردشة",
+      askInSideChat: "اسأل في الدردشة الجانبية",
       commentPlaceholder: "أضف تعليقًا اختياريًا…",
       remove: "إزالة الاقتباس",
       removeAll: "إزالة الكل",

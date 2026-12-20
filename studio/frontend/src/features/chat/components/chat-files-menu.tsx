@@ -65,9 +65,9 @@ import {
   Cancel01Icon,
   Download01Icon,
   FilterMailIcon,
-  LeftToRightListBulletIcon,
+  LayoutAlignRightIcon,
+  ListIcon,
   Search01Icon,
-  SidebarRightIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
@@ -504,7 +504,7 @@ function OpenInPanelButton({ onOpened }: { onOpened: () => void }) {
           className={CHAT_FILE_ICON_BUTTON}
         >
           <HugeiconsIcon
-            icon={SidebarRightIcon}
+            icon={LayoutAlignRightIcon}
             strokeWidth={1.75}
             className="size-4"
           />
@@ -1063,10 +1063,11 @@ function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: Ju
             <RowThumb key={file.messageId} file={file} />
           </span>
         ) : (
-          <ChatFileIcon file={file} className={cn(SUMMARY_ICON, "text-current")} />
+          <ChatFileIcon file={file} className={SUMMARY_ICON} />
         )
       }
-      label={file.name}
+      // As the Files list writes it: folder and extension dimmed, the same file icon.
+      label={<FileName file={file} query="" />}
       onClick={open}
     />
   );
@@ -1090,10 +1091,12 @@ function SummaryOutputs({
       {outputs.slice(0, SUMMARY_PREVIEW_ROWS).map((file) => (
         <SummaryFileRow key={file.id} file={file} onJump={onJump} onOpened={onOpened} />
       ))}
-      <SummaryViewAll
-        label={t("chatFiles.summary.viewAll", { count: files.length })}
-        onClick={onViewAll}
-      />
+      {files.length > Math.min(outputs.length, SUMMARY_PREVIEW_ROWS) ? (
+        <SummaryViewAll
+          label={t("chatFiles.summary.viewAll", { count: files.length })}
+          onClick={onViewAll}
+        />
+      ) : null}
     </>
   );
 }
@@ -1153,7 +1156,7 @@ export function ChatFilesMenu() {
               }}
             >
               <HugeiconsIcon
-                icon={LeftToRightListBulletIcon}
+                icon={ListIcon}
                 strokeWidth={1.75}
                 className="size-icon"
               />
@@ -1221,10 +1224,6 @@ export function ChatFilesMenu() {
               ) : null
             }
             onJump={(messageId) => jump(messageId)}
-            onOpenSettings={() => {
-              setOpen(false);
-              useChatRuntimeStore.getState().setSettingsPanelOpen(true);
-            }}
             onClose={() => setOpen(false)}
           />
         )}

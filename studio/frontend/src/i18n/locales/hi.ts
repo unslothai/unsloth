@@ -7622,6 +7622,7 @@ export const hi = {
     quotes: {
       toolbar: "चुने गए टेक्स्ट की कार्रवाइयाँ",
       addToChat: "चैट में जोड़ें",
+      askInSideChat: "साइड चैट में पूछें",
       commentPlaceholder: "वैकल्पिक टिप्पणी जोड़ें…",
       remove: "उद्धरण हटाएँ",
       removeAll: "सभी हटाएँ",

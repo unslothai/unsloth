@@ -7545,6 +7545,7 @@ export const ja = {
     quotes: {
       toolbar: "選択したテキストの操作",
       addToChat: "チャットに追加",
+      askInSideChat: "サイドチャットで質問",
       commentPlaceholder: "コメントを追加（任意）…",
       remove: "引用を削除",
       removeAll: "すべて削除",

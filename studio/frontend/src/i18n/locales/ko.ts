@@ -7583,6 +7583,7 @@ export const ko = {
     quotes: {
       toolbar: "선택한 텍스트 작업",
       addToChat: "채팅에 추가",
+      askInSideChat: "사이드 채팅에서 묻기",
       commentPlaceholder: "선택 사항으로 댓글 추가…",
       remove: "인용 삭제",
       removeAll: "모두 삭제",

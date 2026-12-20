@@ -8017,6 +8017,7 @@ export const id = {
     quotes: {
       toolbar: "Tindakan teks terpilih",
       addToChat: "Tambahkan ke chat",
+      askInSideChat: "Tanyakan di chat samping",
       commentPlaceholder: "Tambahkan komentar opsional…",
       remove: "Hapus kutipan",
       removeAll: "Hapus semua",

@@ -7668,6 +7668,7 @@ export const zhTW = {
     quotes: {
       toolbar: "所選文字操作",
       addToChat: "加入聊天",
+      askInSideChat: "在側邊聊天中提問",
       commentPlaceholder: "新增備註（選填）…",
       remove: "移除引用",
       removeAll: "全部移除",

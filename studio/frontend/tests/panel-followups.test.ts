@@ -10,7 +10,9 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 registerBundlerResolver();
 const { taskListMarkdown } = await import("../src/features/chat/lib/task-list.ts");
 const { useSelectionQuotes } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
-const { sendToMainChat, setMainChat } = await import("../src/features/chat/side-chat-return.ts");
+const { queueSideChatQuote, sendToMainChat, setMainChat, takeSideChatQuotes } = await import(
+  "../src/features/chat/side-chat-return.ts"
+);
 
 const readSrc = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 
@@ -54,4 +56,13 @@ test("deep research opens in the panel on start only while the new tab's switch 
     store,
     /if \(usePanelPrefs\.getState\(\)\.openResearchOnStart\) \{\s*useResearchRunStore\.getState\(\)\.openPanel\(run\.id\);/,
   );
+});
+
+test("Ask in side chat hands a selection to that chat's side chat once", () => {
+  queueSideChatQuote("chat-a", "  grew 12%  ");
+  queueSideChatQuote("chat-b", "other chat");
+  assert.deepEqual(takeSideChatQuotes("chat-a"), ["grew 12%"]);
+  // A duplicated side chat tab finds nothing left to quote.
+  assert.deepEqual(takeSideChatQuotes("chat-a"), []);
+  assert.deepEqual(takeSideChatQuotes("chat-b"), ["other chat"]);
 });

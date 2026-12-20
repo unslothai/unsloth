@@ -8013,6 +8013,7 @@ export const tr = {
     quotes: {
       toolbar: "Seçili metin işlemleri",
       addToChat: "Sohbete ekle",
+      askInSideChat: "Yan sohbette sor",
       commentPlaceholder: "İsteğe bağlı bir yorum ekleyin…",
       remove: "Alıntıyı kaldır",
       removeAll: "Tümünü kaldır",

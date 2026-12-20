@@ -7733,6 +7733,7 @@ export const th = {
     quotes: {
       toolbar: "การทำงานกับข้อความที่เลือก",
       addToChat: "เพิ่มในแชท",
+      askInSideChat: "ถามในแชทข้าง",
       commentPlaceholder: "เพิ่มความคิดเห็น (ไม่บังคับ)…",
       remove: "นำคำอ้างอิงออก",
       removeAll: "นำออกทั้งหมด",

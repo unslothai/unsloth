@@ -7688,6 +7688,7 @@ export const es = {
     quotes: {
       toolbar: "Acciones del texto seleccionado",
       addToChat: "Añadir al chat",
+      askInSideChat: "Preguntar en el chat lateral",
       commentPlaceholder: "Añade un comentario opcional…",
       remove: "Quitar cita",
       removeAll: "Quitar todo",

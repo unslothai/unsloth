@@ -7987,6 +7987,7 @@ export const fa = {
     quotes: {
       toolbar: "کارهای متن انتخاب‌شده",
       addToChat: "افزودن به گفتگو",
+      askInSideChat: "پرسیدن در گفتگوی کناری",
       commentPlaceholder: "یک توضیح اختیاری بنویسید…",
       remove: "حذف نقل قول",
       removeAll: "حذف همه",

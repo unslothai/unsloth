@@ -21,13 +21,14 @@ import { useAuiState } from "@assistant-ui/react";
 import {
   Attachment01Icon,
   Brain03Icon,
-  DashboardCircleIcon,
   InternetIcon,
   McpServerIcon,
+  SparklesIcon,
   MoreHorizontalIcon,
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { WrenchIcon } from "@/lib/wrench-icon";
+import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type ReactNode, useEffect, useState } from "react";
@@ -377,7 +378,10 @@ function MemoryRow() {
 
 type Tool = "search" | "code" | "mcp" | "research";
 
-function EnvironmentSection({ onOpenSettings }: { onOpenSettings: () => void }) {
+function EnvironmentSection({ onClose }: { onClose: () => void }) {
+  // Each row opens where that thing is changed: the composer's model picker and its + menu.
+  const pickModel = () => afterClose(onClose, () => triggerShortcut("openModelPicker"));
+  const pickTools = () => afterClose(onClose, () => triggerShortcut("openComposerMenu"));
   const t = useT();
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const variant = useChatRuntimeStore((state) => state.activeGgufVariant);
@@ -397,10 +401,23 @@ function EnvironmentSection({ onOpenSettings }: { onOpenSettings: () => void }) 
   return (
     <SummarySection id="environment" label={t("chatFiles.summary.environment")}>
       <SummaryRow
-        icon={summaryGlyph(DashboardCircleIcon)}
+        // The maker's logo as the model picker shows it, else the sparkles Studio gives models.
+        icon={
+          checkpoint ? (
+            <span className="grid size-icon shrink-0 place-items-center">
+              <LoadedModelMark
+                modelId={checkpoint}
+                label={compareModelDisplayName(checkpoint)}
+                fallback={summaryGlyph(SparklesIcon)}
+              />
+            </span>
+          ) : (
+            summaryGlyph(SparklesIcon)
+          )
+        }
         label={checkpoint ? compareModelDisplayName(checkpoint) : t("chatFiles.summary.noModel")}
         meta={checkpoint ? variant : null}
-        onClick={onOpenSettings}
+        onClick={pickModel}
       />
       {project ? <SummaryRow icon={summaryGlyph(ProjectIcon)} label={project} data="project" /> : null}
       <MemoryRow />
@@ -412,7 +429,7 @@ function EnvironmentSection({ onOpenSettings }: { onOpenSettings: () => void }) 
             ? tools.map((tool) => t(`chatFiles.summary.${tool}`)).join(", ")
             : t("chatFiles.summary.toolsOff")
         }
-        onClick={onOpenSettings}
+        onClick={pickTools}
       />
     </SummarySection>
   );
@@ -439,12 +456,10 @@ function ConnectorsSection({ onClose }: { onClose: () => void }) {
 export function ChatSummaryPage({
   outputs,
   onJump,
-  onOpenSettings,
   onClose,
 }: {
   outputs: ReactNode;
   onJump: (messageId: string) => void;
-  onOpenSettings: () => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -460,7 +475,7 @@ export function ChatSummaryPage({
         {outputs}
       </SummarySection>
       <SourcesSection onJump={onJump} onClose={onClose} />
-      <EnvironmentSection onOpenSettings={onOpenSettings} />
+      <EnvironmentSection onClose={onClose} />
       <ConnectorsSection onClose={onClose} />
     </div>
   );

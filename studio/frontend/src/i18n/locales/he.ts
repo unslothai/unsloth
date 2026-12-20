@@ -7701,6 +7701,7 @@ export const he = {
     quotes: {
       toolbar: "פעולות לטקסט שנבחר",
       addToChat: "הוספה לצ׳אט",
+      askInSideChat: "שאל בצ'אט צד",
       commentPlaceholder: "הוסיפו הערה (לא חובה)…",
       remove: "הסרת הציטוט",
       removeAll: "הסרת הכול",

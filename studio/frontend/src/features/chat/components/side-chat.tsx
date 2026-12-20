@@ -14,7 +14,13 @@ import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { sideChatHistory } from "../lib/side-chat";
 import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
-import { SideChatOriginContext, setMainChat } from "../side-chat-return";
+import { useSelectionQuotes } from "../quotes/selection-quotes-store";
+import {
+  SideChatOriginContext,
+  setMainChat,
+  takeSideChatQuotes,
+  useSideChatInbox,
+} from "../side-chat-return";
 import { trackThreadScroll } from "../thread-scroll-flag";
 
 type MessageLike = { role: string; content: readonly unknown[] };
@@ -68,6 +74,18 @@ function SideChatLink({ tabId, chat }: { tabId: string; chat: string }) {
       }),
     [tabId],
   );
+  return null;
+}
+
+/** Quotes a selection sent here with Ask in side chat into this side chat's composer. */
+function SideChatInboxReader({ chat }: { chat: string }) {
+  const aui = useAui();
+  const waiting = useSideChatInbox((state) => (state.byChat[chat]?.length ?? 0) > 0);
+  useEffect(() => {
+    if (!waiting) return;
+    const key = aui.threadListItem().getState().id;
+    for (const text of takeSideChatQuotes(chat)) useSelectionQuotes.getState().add(key, text, null);
+  }, [aui, chat, waiting]);
   return null;
 }
 
@@ -182,6 +200,7 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
       listThreads={false}
     >
       <SideChatLink tabId={tabId} chat={chat} />
+      <SideChatInboxReader chat={chat} />
       <SideChatOriginContext.Provider value={origin}>
         {slot ? createPortal(<SideChatView active={active} />, slot) : null}
       </SideChatOriginContext.Provider>

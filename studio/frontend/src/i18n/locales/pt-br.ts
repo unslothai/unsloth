@@ -7642,6 +7642,7 @@ export const ptBR = {
     quotes: {
       toolbar: "Ações do texto selecionado",
       addToChat: "Adicionar ao chat",
+      askInSideChat: "Perguntar no chat lateral",
       commentPlaceholder: "Adicione um comentário opcional…",
       remove: "Remover citação",
       removeAll: "Remover tudo",
