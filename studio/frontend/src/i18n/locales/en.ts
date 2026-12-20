@@ -3777,6 +3777,14 @@ export const en = {
         description:
           "Arguments after the Unsloth flags are forwarded to the agent itself, so native commands like resume still work:",
       },
+      claudeDesktop: {
+        description:
+          "Use your loaded model in the Claude Desktop app. Connecting restarts Claude.",
+        disconnect: "Disconnect",
+        quitBody:
+          "It has to quit to switch. Anything you haven't sent will be lost.",
+        quitTitle: "Claude Desktop is open",
+      },
       dryRun: {
         title: "Preview without launching",
         description:

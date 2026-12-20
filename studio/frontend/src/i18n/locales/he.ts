@@ -3820,6 +3820,14 @@ export const he = {
         description:
           "ארגומנטים לאחר דגלי Unsloth מועברים ישירות אל הסוכן עצמו, כך שפקודות מקוריות כמו resume ממשיכות לעבוד:",
       },
+      claudeDesktop: {
+        description:
+          "השתמשו במודל הטעון באפליקציית Claude Desktop. החיבור מפעיל מחדש את Claude.",
+        disconnect: "התנתקות",
+        quitBody:
+          "צריך לסגור אותו כדי להחליף. כל מה שלא שלחת יאבד.",
+        quitTitle: "Claude Desktop פתוח",
+      },
       dryRun: {
         title: "תצוגה מקדימה ללא הפעלה",
         description:

@@ -3825,6 +3825,14 @@ export const zhTW = {
         description:
           "Unsloth 旗標之後的參數會轉送給代理程式本身，因此 resume 等原生指令仍可正常使用：",
       },
+      claudeDesktop: {
+        description:
+          "在 Claude Desktop 應用程式中使用已載入的模型。連線時會重新啟動 Claude。",
+        disconnect: "中斷連線",
+        quitBody:
+          "切換前需要結束它。尚未傳送的內容將會遺失。",
+        quitTitle: "Claude Desktop 已開啟",
+      },
       dryRun: {
         title: "預覽而不啟動",
         description:

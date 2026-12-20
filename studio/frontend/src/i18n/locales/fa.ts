@@ -3973,6 +3973,14 @@ export const fa = {
         description:
           "آرگومان‌هایی که پس از پرچم‌های Unsloth می‌آیند به خود عامل ارسال می‌شوند، بنابراین دستورهای بومی مانند resume همچنان کار می‌کنند:",
       },
+      claudeDesktop: {
+        description:
+          "از مدل بارگذاری‌شده در برنامه Claude Desktop استفاده کنید. اتصال باعث راه‌اندازی مجدد Claude می‌شود.",
+        disconnect: "قطع اتصال",
+        quitBody:
+          "برای جابه‌جایی باید بسته شود. هر چیزی که نفرستاده‌اید از بین می‌رود.",
+        quitTitle: "Claude Desktop باز است",
+      },
       dryRun: {
         title: "پیش‌نمایش بدون راه‌اندازی",
         description:

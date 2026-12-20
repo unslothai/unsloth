@@ -33,6 +33,7 @@ import click
 import typer
 from typer.core import TyperCommand
 
+from studio.backend.utils import claude_desktop as _claude_desktop
 from studio.backend.utils.coding_agents import (
     deepseek_harness_executables_on_path,
     is_deepseek_harness_executable,
@@ -231,15 +232,7 @@ _OPENCODE_OUTPUT_TOKEN_MAX = 32_000
 _CLAUDE_COMPACT_OUTPUT_RESERVE = 20_000
 # Claude Code 2.1.307-2.1.309 compact one token past window - min(max output, 20k) - 3k, in the TUI and -p alike.
 _CLAUDE_COMPACT_BUFFER = 3_000
-# claude 2.1 ignores a smaller CLAUDE_CODE_AUTO_COMPACT_WINDOW and warns about it on every launch.
-_CLAUDE_MIN_AUTO_COMPACT_WINDOW = 100_000
-# Headroom in case the agent's token estimate runs low: 10% of the window, capped at 32_768.
-_CLAUDE_COMPACT_HEADROOM_MAX = 32_768
-
-
-def claude_autocompact_pct(window: int) -> str:
-    headroom = min(window // 10, _CLAUDE_COMPACT_HEADROOM_MAX)
-    return str((window - headroom) * 100 // window)
+claude_autocompact_pct = _claude_desktop.claude_autocompact_pct
 
 
 _OPENCODE_OUTPUT_TOKEN_MAX_ENV = "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"
@@ -653,6 +646,15 @@ _CODEX_APP_OPTION = typer.Option(
         "Switch the Codex desktop app to Unsloth instead of starting the CLI, open it, and "
         "switch it back when this command exits or Unsloth stops (the app only offers one "
         "provider's models at a time)."
+    ),
+)
+_CLAUDE_APP_OPTION = typer.Option(
+    False,
+    "--app",
+    rich_help_panel = _PANEL_SESSION,
+    help = (
+        "Switch the Claude Desktop app to Unsloth instead of starting Claude Code, open it, "
+        "and switch it back when this command exits or Unsloth stops."
     ),
 )
 
@@ -3899,26 +3901,14 @@ def _claude_local_env(
         "ANTHROPIC_BASE_URL": base,
         "ANTHROPIC_AUTH_TOKEN": key,
         "ANTHROPIC_MODEL": model_id,
-        "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
-        # Per-tool countdown reminders change the system prefix on local models.
-        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+        **_claude_desktop.CACHE_ENV,
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
         "CLAUDE_CODE_NO_FLICKER": "1",
     }
     window = entry.get("context_length") or entry.get("max_context_length")
     if window:
-        # claude assumes 200k for a model id it does not recognize, and clamps AUTO_COMPACT_WINDOW to [100k, that]. MAX_CONTEXT_TOKENS sets the window itself.
-        env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(int(window))
-        # Blank, not omitted, below the floor so an inherited value cannot apply; MAX_CONTEXT_TOKENS still bounds compaction there.
-        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = (
-            str(int(window)) if int(window) >= _CLAUDE_MIN_AUTO_COMPACT_WINDOW else ""
-        )
-        env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = claude_autocompact_pct(int(window))
-        # claude reserves min(max output, 20k) + 3k before compacting, so its 32k default output would take 20k of a 32k window; above 20k the cap gains no room.
-        output = opencode_output_limit(int(window))
-        if output < _CLAUDE_COMPACT_OUTPUT_RESERVE:
-            env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(output)
+        env.update(_claude_desktop.context_env(int(window)))
     if extra_body:
         env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(extra_body)
     return env
@@ -8397,13 +8387,29 @@ def _same_app_config(path: Path, text: str, other: str) -> bool:
         return False
 
 
-def _revoke_app_key(base: str, key_id: object) -> bool:
+def _revoke_app_key(
+    base: str,
+    key_id: object,
+    *,
+    expected_key: Optional[str] = None,
+    created_at: Optional[str] = None,
+) -> bool:
     if not is_loopback_url(base) or not verify_studio_identity(base):
         return False
     token = _studio_token()
     if token is None:
         return False
     try:
+        if expected_key is not None:
+            listed = _http_json("GET", f"{base}/api/auth/api-keys", token).get("api_keys", [])
+            prefix = expected_key[len("sk-unsloth-") :][:8]
+            if len(prefix) != 8 or not any(
+                row.get("id") == key_id
+                and row.get("key_prefix") == prefix
+                and (created_at is None or row.get("created_at") == created_at)
+                for row in listed
+            ):
+                return False
         _http_json("DELETE", f"{base}/api/auth/api-keys/{int(key_id)}", token)
     except urllib.error.HTTPError as exc:
         return exc.code == 404
@@ -8673,7 +8679,7 @@ def _hold_codex_app(base: str) -> None:
         raise KeyboardInterrupt
 
     previous = {}
-    for name in ("SIGTERM", "SIGHUP"):
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
         if hasattr(signal, name):
             previous[getattr(signal, name)] = signal.signal(getattr(signal, name), stop)
     try:
@@ -8735,6 +8741,180 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
                 typer.echo("Switched the Codex app back; restart it if a window is still open.")
                 for note in notes:
                     typer.echo(note)
+        finally:
+            signal.signal(signal.SIGINT, previous_sigint)
+
+
+def _quit_claude_desktop() -> bool:
+    try:
+        if _claude_desktop.pids():
+            if not sys.stdin.isatty():
+                _fail(
+                    "Claude Desktop is open. Quit it before running this command non-interactively."
+                )
+            if not typer.confirm("Claude Desktop is open. Quit it to continue?", default = True):
+                _fail("Left Claude Desktop as is.")
+            return _claude_desktop.quit_app()
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        _fail(str(exc))
+
+
+def _served_identity(base: str, key: str, model_id: str) -> Optional[tuple]:
+    status = _inference_status(base, key, model_id)
+    if status.get("is_embedding"):
+        return None
+    return tuple(
+        status.get(field) for field in ("active_model", "model_identifier", "gguf_variant")
+    )
+
+
+def _desktop_would_use(base: str, key: str, model_id: str) -> bool:
+    mine = _served_identity(base, key, model_id)
+    routed = _served_identity(base, key, _claude_desktop.MODEL_NAME)
+    if mine is None or routed is None:
+        return False
+    if any(mine) and any(routed):
+        return mine == routed
+    return any(
+        m.get("primary") is True and m.get("loaded") is not False and m.get("id") == model_id
+        for m in _loaded_models(base, key)
+    )
+
+
+def _refuse_a_live_desktop_owner() -> dict:
+    record = _claude_desktop.state()
+    if _codex_app_owner_alive(record.get("owner")):
+        _fail(
+            "Claude Desktop is already on Unsloth for another `unsloth start claude --app` "
+            f"(PID {record['owner']['pid']}). Stop that one first."
+        )
+    return record
+
+
+def _desktop_auth_storage():
+    import studio.backend.core  # noqa: F401  puts studio/backend on sys.path
+    from studio.backend.auth import storage
+    return storage
+
+
+def _release_desktop_key(record: dict) -> bool:
+    key_id = record.get("key_id")
+    if key_id is None:
+        return True
+    key = _claude_desktop.profile_key(record)
+    if not key:
+        return False
+    if record.get("key_proof"):
+        return _desktop_auth_storage().revoke_matching_api_key(
+            int(key_id), key, record["key_proof"]
+        )
+    return _revoke_app_key(
+        record.get("base", ""), key_id, expected_key = key, created_at = record.get("key_created_at")
+    )
+
+
+def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
+    window = int(entry.get("context_length") or entry.get("max_context_length") or 0)
+    if entry.get("connection") or window <= 0:
+        _fail("Claude Desktop needs a loaded local model with a known context length.")
+    if not _desktop_would_use(base, key, entry["id"]):
+        _fail(
+            f"Could not verify that {entry['id']} is the main model in Unsloth. "
+            "Load it as the main model and retry with a key that can read model status."
+        )
+    if not is_loopback_url(base) and not explicit_key:
+        _fail(
+            f"{base} isn't on this machine. --app saves the key in Claude Desktop's profile, so "
+            "pass the key for that server with --api-key."
+        )
+    _refuse_a_live_desktop_owner()
+    key, key_id, created_at = explicit_key, None, None
+    if key is None:
+        token = _studio_token() if verify_studio_identity(base) else None
+        if token is None:
+            _fail(
+                "Couldn't create an API key for Claude Desktop automatically. Create one in "
+                "Unsloth → Settings → API and pass it with --api-key."
+            )
+        answer = _http_json(
+            "POST",
+            f"{base}/api/auth/api-keys",
+            token,
+            {"name": _claude_desktop.KEY_NAME, "access": "inference"},
+            error = "Couldn't create an API key",
+        )
+        key, key_id = answer["key"], answer["api_key"]["id"]
+        created_at = answer["api_key"].get("created_at")
+
+    proof = None
+
+    def revoke_session_key() -> None:
+        if key_id is None or _revoke_app_key(base, key_id, expected_key = key, created_at = created_at):
+            return
+        if not _desktop_auth_storage().revoke_matching_api_key(int(key_id), key, proof):
+            _fail("Could not revoke the Claude Desktop key. Check Unsloth → Settings → API.")
+
+    try:
+        if key_id is not None:
+            proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
+        if not _quit_claude_desktop():
+            _fail("Claude Desktop didn't quit. Quit it and re-run.")
+        previous = _refuse_a_live_desktop_owner()
+        if not _release_desktop_key(previous):
+            _fail(
+                "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
+            )
+        _claude_desktop.connect(
+            base,
+            key,
+            entry["id"],
+            expected = previous,
+            key_id = key_id,
+            key_created_at = created_at,
+            key_proof = proof,
+            owner = _codex_app_owner(),
+        )
+        _claude_desktop.open_app(window)
+    except BaseException as exc:
+        try:
+            current = _claude_desktop.state()
+            if (current.get("owner") or {}).get("pid") == os.getpid():
+                with contextlib.suppress(OSError):
+                    _claude_desktop.disconnect(_claude_desktop._session_digest(current))
+        finally:
+            revoke_session_key()
+        _shutdown_auto_served()
+        if isinstance(exc, OSError):
+            _fail(f"Couldn't switch Claude Desktop: {exc}")
+        raise
+    try:
+        typer.echo(
+            f"Claude Desktop is on {entry['id']} from Unsloth at {base} until this command exits "
+            "(Ctrl+C). If this command is killed instead, run it again or use Disconnect in "
+            "Unsloth → Settings → Agents to switch the app back."
+        )
+        _hold_codex_app(base)
+    finally:
+        # A second Ctrl+C must not cut the switch back short.
+        previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            try:
+                revoke_session_key()
+                current = _claude_desktop.state()
+                if (current.get("owner") or {}).get("pid") == os.getpid():
+                    if _claude_desktop.restore_when_closed(current):
+                        typer.echo(
+                            "Switched Claude Desktop back; open it again to use your usual Claude."
+                        )
+                    else:
+                        typer.echo(
+                            "Claude Desktop is still open. Your previous profile will be restored when it quits."
+                        )
+            except OSError as exc:
+                _fail(f"Could not restore Claude Desktop. Retry disconnect: {exc}")
+            finally:
+                _shutdown_auto_served()
         finally:
             signal.signal(signal.SIGINT, previous_sigint)
 
@@ -9209,10 +9389,24 @@ def claude(
     lean: bool = _LEAN_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     auto_route: bool = _AUTO_ROUTE_OPTION,
+    app: bool = _CLAUDE_APP_OPTION,
 ):
     """Point Claude Code at the running Unsloth server and start it."""
     # Route a leading `org/name` positional to --model; forward the rest to the agent.
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
+    _check_app_flags(app, ctx.args, as_subagent or auto_route)
+    if app:
+        if not launch or yolo or lean:
+            _fail("--app cannot be combined with --no-launch, --yolo or --lean.")
+        if not _claude_desktop.installed():
+            _fail(
+                "Claude Desktop wasn't found on this computer. Install it from "
+                "https://claude.ai/download and re-run."
+            )
+        error = _claude_desktop.policy_error()
+        if error:
+            _fail(error)
+        _refuse_a_live_desktop_owner()
     # The route gate is a hook the Windows claude cannot run from WSL, so its own tools would stay on.
     if auto_route and _wsl_windows_executable(["claude"]):
         _fail("--auto-route needs claude installed inside WSL, not the Windows claude.")
@@ -9283,7 +9477,7 @@ def claude(
         )
 
     context_check = None
-    if max_seq_length > 0 and not as_subagent:
+    if max_seq_length > 0 and not as_subagent and not app:
         # Before the load, which would evict the resident model only for this to refuse.
         context_check = _early_context_check(
             model,
@@ -9293,7 +9487,7 @@ def claude(
                 loaded = False,
             ),
         )
-    _require_agent_for_launch("claude", install_hint, launch)
+    _require_agent_for_launch("claude", install_hint, launch and not app)
     server_options = ServerOptions(
         enable_tools = enable_tools,
         tool_call_healing = tool_call_healing,
@@ -9306,7 +9500,7 @@ def claude(
         min_p = min_p,
         repetition_penalty = repetition_penalty,
         presence_penalty = presence_penalty,
-        carried = _ALL_REQUEST_FIELDS,
+        carried = frozenset() if app else _ALL_REQUEST_FIELDS,
     )
     base, key, entry = _connect(
         api_key,
@@ -9325,11 +9519,13 @@ def claude(
     try:
         if not entry.get("connection"):
             _require_gguf_for_agent(_CLAUDE_GGUF_AGENT, base, key, entry["id"])
-        if not as_subagent:
+        if not as_subagent and not app:
             check_context(entry)
     except BaseException:
         _shutdown_auto_served()
         raise
+    if app:
+        return _claude_app_session(base, key, api_key if key == api_key else None, entry)
     model_id = entry["id"]
     if as_subagent:
         subagent_id = (

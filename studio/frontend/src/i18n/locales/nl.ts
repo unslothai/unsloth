@@ -4029,6 +4029,14 @@ export const nl = {
         description:
           "Argumenten na de Unsloth-flags worden doorgestuurd naar de agent zelf, zodat eigen opdrachten zoals resume blijven werken:",
       },
+      claudeDesktop: {
+        description:
+          "Gebruik je geladen model in de Claude Desktop-app. Bij verbinden wordt Claude opnieuw gestart.",
+        disconnect: "Verbinding verbreken",
+        quitBody:
+          "Het moet afsluiten om te wisselen. Alles wat je niet hebt verzonden gaat verloren.",
+        quitTitle: "Claude Desktop is geopend",
+      },
       dryRun: {
         title: "Voorbeeld zonder starten",
         description:

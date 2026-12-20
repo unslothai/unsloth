@@ -4036,6 +4036,14 @@ export const es419 = {
         description:
           "Los argumentos que van después de las opciones de Unsloth se reenvían al propio agente, así que los comandos nativos como resume siguen funcionando:",
       },
+      claudeDesktop: {
+        description:
+          "Usa tu modelo cargado en la app Claude Desktop. Al conectar, Claude se reinicia.",
+        disconnect: "Desconectar",
+        quitBody:
+          "Tiene que cerrarse para cambiar. Se perderá todo lo que no hayas enviado.",
+        quitTitle: "Claude Desktop está abierto",
+      },
       dryRun: {
         title: "Vista previa sin iniciar",
         description:

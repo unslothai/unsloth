@@ -3758,6 +3758,14 @@ export const ar = {
         description:
           "الوسائط التي تأتي بعد رايات Unsloth تُمرَّر إلى الوكيل نفسه، لذا تظل أوامره الأصلية مثل resume تعمل:",
       },
+      claudeDesktop: {
+        description:
+          "استخدم النموذج المحمّل في تطبيق Claude Desktop. يؤدي الاتصال إلى إعادة تشغيل Claude.",
+        disconnect: "قطع الاتصال",
+        quitBody:
+          "يجب إغلاقه للتبديل. ستفقد أي شيء لم ترسله.",
+        quitTitle: "Claude Desktop مفتوح",
+      },
       dryRun: {
         title: "المعاينة دون تشغيل",
         description:

@@ -4027,6 +4027,14 @@ export const pl = {
         description:
           "Argumenty po flagach Unsloth są przekazywane do samego agenta, więc natywne polecenia, takie jak resume, nadal działają:",
       },
+      claudeDesktop: {
+        description:
+          "Używaj załadowanego modelu w aplikacji Claude Desktop. Połączenie uruchamia Claude ponownie.",
+        disconnect: "Rozłącz",
+        quitBody:
+          "Aby przełączyć, musi zostać zamknięty. Wszystko, czego nie wysłano, zostanie utracone.",
+        quitTitle: "Claude Desktop jest otwarty",
+      },
       dryRun: {
         title: "Podgląd bez uruchamiania",
         description:
