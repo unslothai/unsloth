@@ -221,7 +221,6 @@ import {
   type ChatModelSwitchTarget,
 } from "./components/chat-model-notice-switch";
 import { LiveContextUsageBar } from "./components/live-context-usage-bar";
-import { ComposerContextMeterContext } from "./components/composer-context-ring";
 import { resolveModelCatalogEntry } from "./model-catalog";
 import {
   AUTO_COMPACT_PERCENT_DEFAULT,
@@ -3496,19 +3495,6 @@ export function ChatPage({
           percent: chatAutoCompactPercentInEffect,
         })
       : null;
-  const composerContextMeter = useMemo(
-    () => ({
-      used:
-        contextUsage?.recountedTokens ??
-        contextUsage?.contextTokens ??
-        contextUsage?.totalTokens ??
-        null,
-      total: isExternalModel ? cloudContextWindow : (loadedContextLength ?? null),
-      compactAt: isExternalModel ? cloudCompactAt : localCompactAt,
-      estimated: contextUsage?.estimated,
-    }),
-    [contextUsage, isExternalModel, cloudContextWindow, loadedContextLength, cloudCompactAt, localCompactAt],
-  );
   const memoryCompactionPercent =
     isExternalModel && autoCompactEnabled
       ? (chatAutoCompactPercentInEffect ?? AUTO_COMPACT_PERCENT_DEFAULT)
@@ -5919,7 +5905,6 @@ export function ChatPage({
                         contextMeterHost,
                       )}
                       <ChatFilesBridge />
-                      <ComposerContextMeterContext.Provider value={composerContextMeter}>
                       {baseView.mode === "project" ? (
                         <ProjectLanding
                           key={baseView.projectId}
@@ -5937,7 +5922,6 @@ export function ChatPage({
                           <SingleContent threadId={baseView.threadId} />
                         </>
                       )}
-                      </ComposerContextMeterContext.Provider>
                     </NativeAttachmentOwnerScopeContext.Provider>
                   </NativeAttachmentTargetContext.Provider>
                 </NativeAttachmentDragContext.Provider>
