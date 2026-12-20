@@ -64,7 +64,7 @@ def _capture(root):
             )
         )
     rows = h.run_group("cuda-linux", cells, str(models), str(root), jobs = 1)
-    (root / "plans.json").write_text(json.dumps(rows))
+    (root / "plans.json").write_text(json.dumps(rows), encoding = "utf-8")
 
 
 if __name__ == "__main__":
