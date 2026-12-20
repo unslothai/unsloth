@@ -81,6 +81,7 @@ function load(
       "../search-images/search-images": {
         stripSearchImageTokens: (text: string) => text,
       },
+      "../voice/early-read-aloud": { currentEarlyReadFeed: () => undefined },
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },

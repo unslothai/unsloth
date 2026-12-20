@@ -65,6 +65,7 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
       "../../settings/api/openai-model-catalog": modelCatalog,
       "@/lib/format-fastapi-error": formatError,
       "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
+      "../voice/early-read-aloud": { currentEarlyReadFeed: () => undefined },
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": linuxVoice,
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },

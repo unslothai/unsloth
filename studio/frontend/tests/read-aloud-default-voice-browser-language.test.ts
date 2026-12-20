@@ -57,6 +57,7 @@ function speakWith(
         "../../settings/api/openai-model-catalog": {},
         "@/lib/format-fastapi-error": {},
         "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
+        "../voice/early-read-aloud": { currentEarlyReadFeed: () => undefined },
         "../voice/speech-text": {},
         "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
         "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },

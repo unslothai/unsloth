@@ -23,6 +23,7 @@ import { canProbeLinuxVoice, linuxVoiceAvailable, speakLinuxVoice } from "../voi
 import { ensureSpeechModel, SpeechModelNotLoadedError } from "../voice/speech-model-loader";
 import { type SpeechVoiceOverride, routeSpeech, speechIsAutomatic } from "../voice/speech-routing";
 import { planTtsChunk } from "../voice/tts-chunk-plan";
+import { currentEarlyReadFeed, runEarlyReadAudio } from "../voice/early-read-aloud";
 
 /** "default" resolves to the platform's default voice; undefined lets the browser pick. */
 export function findTtsVoice(
@@ -351,11 +352,15 @@ export async function generateStudioTtsAudio(
   signal?: AbortSignal,
   voiceId?: string,
   speechModel?: { path: string; variant?: string; automatic: boolean },
+  expectedLoadedModel?: string,
 ): Promise<string> {
   const ttsStudioVoiceId = voiceId || useVoiceSettingsStore.getState().ttsStudioVoiceId;
   const model = speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
+  if (expectedLoadedModel && model !== expectedLoadedModel) {
+    throw new Error("The speech model changed during early read aloud; load it again before the next reply.");
+  }
   // Read after the load: a voice picked meanwhile applies.
   const settings = useVoiceSettingsStore.getState();
   if (model && !speechModel && model !== settings.ttsStudioLastModel) {
@@ -671,6 +676,33 @@ function speakWithBackendAudio(
   };
 }
 
+// Browser playback for a live session. It keeps normal rate/volume and guarantees
+// cancellation settles even if a paused Audio element never emits an ended event.
+function playEarlyAudio(url: string, signal: AbortSignal): Promise<void> {
+  const { ttsVolume, ttsRate } = useVoiceSettingsStore.getState();
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) { resolve(); return; }
+    const audio = new Audio(url);
+    audio.volume = ttsVolume;
+    audio.playbackRate = ttsRate;
+    let ended = false;
+    const finish = (error?: unknown) => {
+      if (ended) return;
+      ended = true;
+      signal.removeEventListener("abort", stop);
+      audio.pause();
+      audio.removeAttribute("src");
+      if (error) reject(error); else resolve();
+    };
+    const stop = () => finish();
+    signal.addEventListener("abort", stop, { once: true });
+    audio.addEventListener("ended", () => finish(), { once: true });
+    audio.addEventListener("error", () => finish(new Error("Audio playback failed.")), { once: true });
+    audio.addEventListener("loadedmetadata", () => { audio.playbackRate = ttsRate; }, { once: true });
+    try { void audio.play().catch(finish); } catch (error) { finish(error); }
+  });
+}
+
 export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
   static systemVoicesSupported(): boolean {
     return (
@@ -745,6 +777,41 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         };
       },
     };
+    const earlyFeed = currentEarlyReadFeed();
+    if (earlyFeed) {
+      // Only a global, automatic Studio read is in the first experiment. Never
+      // play an unfinished reply via a different or character-routed engine.
+      if (!automatic || routed || ttsEngine !== "studio") {
+        cancelImpl = () => {};
+        handleEnd("finished");
+        return res;
+      }
+      earlyFeed.accept();
+      const savedVoiceId = useVoiceSettingsStore.getState().ttsStudioVoiceId;
+      let namedModel: string | null = null;
+      const session = runEarlyReadAudio(earlyFeed, {
+        generate: async (chunk, signal) => {
+          if (!namedModel) {
+            namedModel = await resolveReadAloudModel(Boolean(savedVoiceId), signal);
+          }
+          if (!namedModel || signal.aborted) throw new Error("Early read aloud requires an already loaded speech model.");
+          if (useVoiceSettingsStore.getState().ttsStudioVoiceId !== savedVoiceId) {
+            throw new Error("The saved voice changed during early read aloud.");
+          }
+          return generateStudioTtsAudio(chunk, signal, savedVoiceId, undefined, namedModel);
+        },
+        play: playEarlyAudio,
+        release: releaseTtsAudioUrl,
+        markRunning: () => {
+          if (res.status.type === "ended") return;
+          res.status = { type: "running" };
+          for (const handler of subscribers) handler();
+        },
+        end: handleEnd,
+      });
+      cancelImpl = session.cancel;
+      return res;
+    }
     if (!text.trim()) {
       cancelImpl = () => {};
       handleEnd("finished");
