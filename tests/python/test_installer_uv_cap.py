@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from unsloth_pwsh_runner import run_pwsh
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -349,7 +350,7 @@ $script:StudioPrivateUvStale = $false
 "exe=$($script:UvExe)"
 """
     env = {"HOME": str(tmp_path), "PATH": f"{mine.parent}:{BASE_PATH}"}
-    out = subprocess.run(
+    out = run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
         check = True,
         capture_output = True,
