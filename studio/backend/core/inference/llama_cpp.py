@@ -12897,11 +12897,7 @@ def _hip_pin_env(
     return {**env, **added}
 
 
-# GGML_HIP_HC_PROMPT_FUSE=1 fuses the Qwen4 (qwen4exp) prompt hyper-connection post, RMS norm and q8_1 quantization on HIP
-# RDNA GPUs whose MMQ runs on WMMA. Qwen4-35B-A3B UD-Q4_K_XL, Studio Auto MTP-3, decode flat, greedy text identical:
-# RDNA4 R9700 (gfx1201) prompt +5.0% at 8K, +4.4% at 32K (A/A 0.22%); RDNA3.5 Radeon 8060S (gfx1151, Strix Halo APU, plans
-# as "unified") prompt +7.2% at 8K, +5.2% at 32K (A/A 1.3% / 0.3%). Other RDNA archs are not measured and stay off.
-# Set only when the HIP library reads the variable; a user value wins; UNSLOTH_HIP_HC_PROMPT_FUSE=0 keeps the library default.
+# Qwen4 prompt hyper-connection fusion on HIP: only gfx1201 / gfx1151 were measured faster (#24667); others stay off.
 _HIP_HC_PROMPT_FUSE_SWITCH = "UNSLOTH_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ENV = "GGML_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ARCHS = frozenset({"gfx1151", "gfx1201"})
@@ -12917,8 +12913,8 @@ def _hip_hc_prompt_fuse_env(
     lib_dir: Optional[Path] = None,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
-    """``env`` plus GGML_HIP_HC_PROMPT_FUSE=1 for a Qwen4 launch on one measured RDNA GPU, or None. ``arch`` (a
-    callable is only asked once everything else qualifies) is that GPU's gfx target; APUs plan as "unified"."""
+    """``env`` plus GGML_HIP_HC_PROMPT_FUSE=1 for a Qwen4 launch on one measured RDNA GPU, or None; a callable
+    ``arch`` is only asked once everything else qualifies."""
     if (
         not qwen4
         or gpu_backend not in ("rocm", "unified")

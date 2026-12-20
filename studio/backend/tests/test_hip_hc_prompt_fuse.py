@@ -83,7 +83,7 @@ def test_unmeasured_archs_stay_off(tmp_path, arch):
 def test_other_models_stay_off(tmp_path):
     asked = []
     assert _fuse(tmp_path, qwen4 = False, arch = lambda: asked.append(1) or "gfx1201") is None
-    assert not asked  # the arch probe (torch) is never touched for other models
+    assert not asked
 
 
 @pytest.mark.parametrize("backend", ["cuda", "vulkan", "metal", "sycl"])
@@ -94,7 +94,6 @@ def test_only_hip(tmp_path, backend):
 
 
 def test_strix_halo_apu(tmp_path):
-    # gfx1151 (Radeon 8060S) plans as "unified"; a "rocm" plan of the same arch qualifies too
     assert _fuse(tmp_path, gpu_backend = "unified", arch = "gfx1151") == {HC: "1"}
     assert _fuse(tmp_path, gpu_backend = "rocm", arch = lambda: "gfx1151") == {HC: "1"}
     assert _fuse(tmp_path, gpu_backend = "unified", arch = "gfx1150") is None
@@ -112,7 +111,7 @@ def test_library_must_read_the_variable(tmp_path):
     asked = []
     assert _fuse(tmp_path, keys = (), arch = lambda: asked.append(1) or "gfx1201") is None
     assert _fuse(tmp_path, keys = ("GGML_CUDA_HC_PROMPT_FUSE",)) is None
-    assert not asked  # a library without the marker never triggers the torch arch probe
+    assert not asked
     assert _fuse(tmp_path, lib_name = "libggml-cuda.so") is None
     assert (
         lc._hip_hc_prompt_fuse_env(
@@ -152,7 +151,6 @@ def test_env_passthrough(tmp_path):
 
 
 def test_launch_path_calls_it():
-    # whitespace-free: the formatter splits the lambda over several lines
     src = re.sub(r"\s+", "", inspect.getsource(lc))
     assert src.count("else_hip_hc_prompt_fuse_env(") == 1
     i = src.index("else_hip_hc_prompt_fuse_env(")
@@ -160,7 +158,6 @@ def test_launch_path_calls_it():
     assert "qwen4=self._is_qwen4_model(model_path)" in call
     assert "arch=lambda_i=_pin_gpu_ids[0]:self._rocm_arch_by_physical_id().get(_i)" in call
     assert "single_gpu=_fit_devices==1" in call
-    # same single-GPU guard as the default-on ROCm pins, and it runs after them
     assert (
         "if_spawn_cpu_onlyornot_detected_gpusorlen(_pin_gpu_ids)!=1else_hip_hc_prompt_fuse_env("
         in src
