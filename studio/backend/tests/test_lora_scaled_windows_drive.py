@@ -138,3 +138,66 @@ def test_other_rejected_scaled_values_keep_the_plain_message():
 
     assert "Fix it in the extra arguments for this model." in text
     assert "drive letter" not in text
+
+
+def test_same_drive_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_path):
+    """The spawn makes it loadable, so the memory plan must count its bytes (it skipped them)."""
+    import core.inference.llama_cpp as llama_cpp
+
+    adapter = tmp_path / "a.gguf"
+    adapter.write_bytes(b"x" * 4096)
+    win_path = "C:" + str(adapter)
+    monkeypatch.setattr(llama_cpp.sys, "platform", "win32")
+    monkeypatch.setattr(llama_cpp.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
+    real_stat = llama_cpp.os.stat
+    monkeypatch.setattr(
+        llama_cpp.os, "stat", lambda p, *a, **k: real_stat(p[2:] if p == win_path else p, *a, **k)
+    )
+
+    args = ["--lora-scaled", win_path + ":0.5"]
+    assert llama_cpp._sidecar_adapter_paths(args) == [win_path]
+    assert llama_cpp._sidecar_adapter_bytes(args) == 4096
+    # Another drive stays unloadable, so it is still not charged.
+    assert llama_cpp._sidecar_adapter_paths(["--lora-scaled", r"D:\x\a.gguf:0.5"]) == []
+
+
+def test_off_windows_sizing_is_unchanged(monkeypatch):
+    import core.inference.llama_cpp as llama_cpp
+    monkeypatch.setattr(llama_cpp.sys, "platform", "linux")
+    assert llama_cpp._sidecar_adapter_paths(["--lora-scaled", r"C:\x\a.gguf:0.5"]) == []
+
+
+@pytest.mark.parametrize("value", [r"C:\loras\a.gguf", r"C:\loras\a.gguf:bad"])
+def test_same_drive_scale_error_keeps_the_plain_hint(monkeypatch, value):
+    """The drive letter was dropped at spawn, so llama.cpp failed on the scale, not the drive."""
+    import core.inference.llama_server_args as server_args
+
+    monkeypatch.setattr(server_args.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
+    text = LlamaCppBackend._classify_start_failure_text(
+        'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE\n',
+        r"C:\models\gemma.gguf",
+        None,
+        extra_args = ["--lora-scaled", value],
+    )
+
+    assert "Fix it in the extra arguments for this model." in text
+    assert "drive letter" not in text
+
+
+def test_drive_advice_follows_the_rejected_flag_only(monkeypatch):
+    import core.inference.llama_server_args as server_args
+
+    monkeypatch.setattr(server_args.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
+    text = LlamaCppBackend._classify_start_failure_text(
+        'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE\n',
+        r"C:\models\gemma.gguf",
+        None,
+        extra_args = [
+            "--lora-scaled",
+            r"C:\loras\a.gguf:bad",
+            "--control-vector-scaled",
+            r"D:\cv\b.gguf:1",
+        ],
+    )
+
+    assert "drive letter" not in text

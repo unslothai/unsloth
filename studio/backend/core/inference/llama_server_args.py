@@ -227,6 +227,18 @@ def _drive_free_adapter_item(item: str, cwd_drive: str) -> tuple[str, Optional[s
     return path[2:] + sep + scale, None
 
 
+def same_drive_scaled_item(item: str, cwd: Optional[str] = None) -> Optional[str]:
+    """The file of a FNAME:SCALE item that drive_free_scaled_adapter_argv makes loadable: a drive-lettered
+    path on the child's drive with a numeric scale. None for anything else. Sizing reads the file here."""
+    import ntpath
+
+    path, sep, scale = item.rpartition(":")
+    if not sep or not _SCALE_RE.match(scale) or not _DRIVE_LETTER_RE.match(path):
+        return None
+    cwd_drive = ntpath.splitdrive(cwd or os.getcwd())[0]
+    return path if len(cwd_drive) == 2 and path[:2].upper() == cwd_drive.upper() else None
+
+
 def drive_free_scaled_adapter_argv(
     argv: list[str], cwd: Optional[str] = None
 ) -> tuple[list[str], list[str]]:

@@ -10459,6 +10459,15 @@ def _sidecar_adapter_paths(extra_args: Optional[Iterable[str]]) -> list[str]:
                 paths.append(entry)
                 priced += 1
                 continue
+            if sys.platform == "win32":
+                from core.inference.llama_server_args import same_drive_scaled_item
+
+                # The spawn drops this drive letter (#22638), so the child loads the file: charge it.
+                same_drive = same_drive_scaled_item(entry)
+                if same_drive is not None:
+                    paths.append(same_drive)
+                    priced += 1
+                    continue
             # Upstream demands exactly 2 parts, so a bare or drive-lettered path throws.
             head, colon, tail = entry.partition(":")
             if not (colon and head) or ":" in tail:
@@ -33586,15 +33595,17 @@ class LlamaCppBackend:
                 )
             if _owned_by_user:
                 from core.inference.llama_server_args import (
-                    _DRIVE_LETTER_RE,
                     _SCALED_ADAPTER_FLAGS,
+                    drive_free_scaled_adapter_argv,
                     owner_only_path_args,
                 )
 
-                # The spawn already dropped a same-drive letter, so what is left is another drive (#22638).
+                # Only a drive letter the spawn could not drop (another drive) earns this advice (#22638);
+                # a same-drive file failing on its scale keeps the plain hint below.
                 if _failed_flag in _SCALED_ADAPTER_FLAGS and any(
-                    flag == _failed_flag and _DRIVE_LETTER_RE.match(value)
+                    drive_free_scaled_adapter_argv([flag, value])[1]
                     for flag, value in owner_only_path_args(extra_args)
+                    if flag == _failed_flag
                 ):
                     return (
                         f"llama-server rejected the value for '{_arg}'{_tail}. llama.cpp "
