@@ -38015,14 +38015,18 @@ class LlamaCppBackend:
                     if any(_commit_fit_by_idx.values()):
                         _commit_gap_mib = max(_commit_fit_by_idx.values())
                         _windows_commit_gap_mib = _commit_gap_mib
-                        self._windows_commit_gap_plan = {
-                            _idx: (
-                                int(_gap),
-                                int(LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(_idx, 0)),
-                            )
-                            for _idx, _gap in _commit_fit_by_idx.items()
-                            if _gap
-                        }
+                        # #489 caps only a load whose devices are all integrated; a discrete
+                        # card's commit gap (_cap_windows_discrete_commit_rows) stays as is.
+                        _igpu_ids = LlamaCppBackend._integrated_cuda_gpu_ids() or set()
+                        if all(int(_idx) in _igpu_ids for _idx in _commit_fit_by_idx):
+                            self._windows_commit_gap_plan = {
+                                _idx: (
+                                    int(_gap),
+                                    int(LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(_idx, 0)),
+                                )
+                                for _idx, _gap in _commit_fit_by_idx.items()
+                                if _gap
+                            }
                         # Clamp the slider's margin at the floor first, then add the gap outside
                         # it: a 100% slider's negative delta must not eat into the commit gap.
                         _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
@@ -48837,7 +48841,7 @@ class LlamaCppBackend:
                 # that is left, and unmapped host-side weights are charged to that commit too, so
                 # any spill the fitter places is over it; mapped weights are file backed.
                 _commit_bound_spill = bool(
-                    _windows_commit_gap_mib
+                    self._windows_commit_gap_plan
                     and _placed_by_fitter
                     and fit_is_effectively_on(cmd, env)
                     and _windows_igpu_spill_maps_enabled()
@@ -57059,7 +57063,8 @@ class LlamaCppBackend:
         # Studio appends margins (paging headroom, sidecar reserve) after the integrity pair;
         # llama.cpp takes the last and warns on the rest, so only the last reaches the child.
         cmd = _single_fit_target_argv(cmd)
-        cmd = self._unified_cap_fit_target_argv(cmd, env)
+        if not (_extra_args_device(user_args, {"--fit-target", "-fitt"}) or "").strip():
+            cmd = self._unified_cap_fit_target_argv(cmd, env, child_ids)
         try:
             binary = str(cmd[0]) if cmd else ""
             hip_child = bool(binary) and _bundled_hip_backend(str(_llama_lib_dir(binary)))
@@ -57099,7 +57104,12 @@ class LlamaCppBackend:
             )
         return out
 
-    def _unified_cap_fit_target_argv(self, cmd: list[str], env: Mapping[str, str]) -> list[str]:
+    def _unified_cap_fit_target_argv(
+        self,
+        cmd: list[str],
+        env: Mapping[str, str],
+        child_ids: Optional[Sequence[int]] = None,
+    ) -> list[str]:
         """Drops the part of the Windows commit gap a capping fitter already subtracts.
 
         The gap (driver free less commit, #20086) tells a fitter that reads the driver's free memory
@@ -57109,7 +57119,7 @@ class LlamaCppBackend:
         the fitter's whole reading (55019 MiB) and the load was refused. The fitter keeps what
         Studio meant, driver free - margin, less the input layer it also holds back."""
         plan = getattr(self, "_windows_commit_gap_plan", None) or {}
-        if len(plan) != 1:
+        if len(plan) != 1 or (child_ids and not set(int(i) for i in child_ids) <= set(plan)):
             return cmd
         ((gap_mib, commit_free_mib),) = plan.values()
         if gap_mib <= 0 or commit_free_mib <= 0:

@@ -125,3 +125,22 @@ def test_marker_and_kill_switch(monkeypatch, tmp_path):
     plain.write_bytes(b"\0fit ladder v1\0")
     monkeypatch.delenv(L._FIT_UNIFIED_CAP_AWARE_ENV)
     assert not L._fitter_caps_unified_free(str(plain))
+
+
+def test_child_on_a_device_outside_the_plan_keeps_the_gap(monkeypatch):
+    cmd = _cmd()
+    b = _backend(monkeypatch)
+    assert b._unified_cap_fit_target_argv(cmd, {}, child_ids = (1,)) == cmd
+    assert b._unified_cap_fit_target_argv(cmd, {}, child_ids = (0, 1)) == cmd
+    out = b._unified_cap_fit_target_argv(cmd, {}, child_ids = (0,))
+    assert out[out.index("--fit-target") + 1] == "4807"
+
+
+def test_user_fit_target_is_kept(monkeypatch):
+    b = _backend(monkeypatch)
+    b._gpu_oom_recovery = None
+    cmd = _cmd("--load-mode", "none", "--fit-target", "8192")
+    out = b._device_fit_target_argv(cmd, {}, (0,), ["--fit-target", "8192", "--load-mode", "none"])
+    assert out[out.index("--fit-target") + 1] == "8192"
+    out = b._device_fit_target_argv(_cmd(), {}, (0,), [])
+    assert out[out.index("--fit-target") + 1] == "4807"
