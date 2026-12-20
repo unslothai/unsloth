@@ -12588,7 +12588,6 @@ def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
 
 
 def _argv_moe_cache_enabled(cmd: Sequence[str]) -> bool:
-    """Whether the last --moe-cache-mib in cmd enables an expert cache (``auto`` or a positive MiB)."""
     args = [str(a) for a in cmd]
     value = None
     for i, raw in enumerate(args):
@@ -12991,8 +12990,7 @@ _QWEN4_PROMPT_GROUPS_ENV = "UNSLOTH_QWEN4_PROMPT_GROUPS"
 # UD-Q4_K_XL MTP / DFlash Linux plans; UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 widens it, =0 keeps 2048.
 _MOE_PROMPT_GROUP_DRAFTS = frozenset({"draft-mtp", "draft-dflash"})
 _MOE_PROMPT_GROUP_BATCH_ENV = "UNSLOTH_MOE_PROMPT_GROUP_BATCH"
-# llama.cpp groups prompt ubatches for any expert cache (common_fit_apply_lm_batch needs only moe_cache_size > 0).
-# Default on only for the measured mmap Auto plan (#24687); =1 opens sized / other mmap caches, =0 keeps 2048.
+# llama.cpp groups prompt ubatches for any expert cache; default on only for the measured mmap Auto plan (#24687).
 _MOE_PROMPT_GROUP_SIZED_MMAP_ENV = "UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP"
 _QWEN4_PROMPT_GROUP_UBATCH = 1536
 _QWEN4_PROMPT_GROUP_BATCH = 3072
@@ -13136,8 +13134,7 @@ def _qwen4_prompt_group_batch(
     """``--batch-size 3072`` for a single-GPU CUDA launch at -ub 1536 with flash attention, the pinned Auto expert
     cache and at least 3072 context, or []. By default only Qwen4 UD-Q4_K_XL MTP / DFlash plans on Linux (the
     UD-IQ3_XXS MTP plan keeps its own rule below); any model, plan and OS with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1, and
-    =0 turns it off. Those Qwen4 plans also take the mmap Auto expert cache by default; sized and other mmap caches
-    only with UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP=1 (=0 keeps the pinned rule alone). Any named batch or ubatch wins."""
+    =0 turns it off. Mmap Auto cache also defaults on; other mmap caches need UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP=1."""
     try:
         ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)

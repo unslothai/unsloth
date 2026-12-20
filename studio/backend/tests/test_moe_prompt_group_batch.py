@@ -3,9 +3,7 @@
 
 """--batch-size 3072 for single-GPU CUDA pinned Auto expert-cache launches at -ub 1536, so layer-major prompt groups
 engage. Default on for Qwen4 UD-Q4_K_XL MTP / DFlash plans on Linux (12 GB MTP, 24 GB DFlash); other models, plans
-and Windows only with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1; =0 keeps 2048. The 12 GB Qwen4 IQ3 rule is unchanged.
-The same Qwen4 plans on the mmap Auto expert cache (low-RAM hosts) also take it by default; sized and other mmap caches
-only with UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP=1."""
+and Windows only with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1."""
 
 from __future__ import annotations
 
@@ -265,7 +263,6 @@ def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
 
 _SIZED_MMAP_SWITCH = "UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP"
 
-# The measured mmap Auto plan (RTX 4090, 21 GB available RAM, Qwen4 UD-Q4_K_XL + DFlash, no --load-mode none).
 _CMD_4090_Q4_DFLASH_MMAP = [
     "--parallel",
     "2",
@@ -301,7 +298,6 @@ def test_measured_mmap_plan_default_on(extra):
     cmd = [*_CMD_4090_Q4_DFLASH_MMAP, *extra]
     assert _call(cmd) == _PAIR
     assert _call(cmd, switch_env = _sized_mmap("1")) == _PAIR
-    # MTP shares #24656's draft scope.
     assert _call([*cmd, "--spec-type", "draft-mtp"]) == _PAIR
 
 
@@ -310,7 +306,6 @@ def test_mmap_kill_switches(val):
     assert _call(_CMD_4090_Q4_DFLASH_MMAP, switch_env = {_SIZED_MMAP_SWITCH: val}) == []
     assert _call(_CMD_4090_Q4_DFLASH_MMAP, switch_env = {_SWITCH: val}) == []
     assert _call(_CMD_4090_Q4_DFLASH_MMAP, switch_env = {_SWITCH: val, _SIZED_MMAP_SWITCH: "1"}) == []
-    # The pinned #24656 plan keeps its own default under SIZED_MMAP=0.
     assert _call(_CMD_4090_Q4_DFLASH, switch_env = {_SIZED_MMAP_SWITCH: val}) == _PAIR
 
 
@@ -331,7 +326,6 @@ def test_unmeasured_sized_and_mmap_plans_stay_opt_in(cmd, kw, measured_q4):
     assert _call(cmd, switch = "1", **kw) == []
     both = {_SIZED_MMAP_SWITCH: "1", _SWITCH: "1"}
     assert _call(cmd, switch_env = both, **kw) == _PAIR
-    # SIZED_MMAP=1 alone opens them inside #24656's default model / draft / OS scope only.
     assert _call(cmd, switch_env = _sized_mmap("1"), **kw) == (_PAIR if measured_q4 else [])
     assert _call(cmd, switch_env = {_SIZED_MMAP_SWITCH: "1", _SWITCH: "0"}, **kw) == []
 
@@ -382,12 +376,10 @@ def test_iq3_rule_keeps_its_pinned_scope_under_sized_mmap():
     assert lc._qwen4_prompt_group_batch(mmap_iq3, {}, switch_env = _sized_mmap("1"), **kw) == []
 
 
-# Golden cells the mmap default moves from b=- to b=3072 (Linux CUDA 24 GB, Qwen4 UD-Q4_K_XL DFlash, mmap Auto cache).
 _MMAP_MOVED_CELLS = (
     "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r26|avail21",
     "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r27|avail22",
 )
-# Sized-cache and Windows mmap neighbours that stay at the default batch unless UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP=1.
 _SIZED_CELL = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r24|auto"
 _WIN_MMAP_CELL = "cuda-win|qwen4_35b_a3b_q4kxl|v24|g4|r26|avail21"
 _NO_CACHE_CELL = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r16|auto"
@@ -448,7 +440,6 @@ def test_mmap_kill_switches_restore_previous_plans_end_to_end(tmp_path, switch_e
 
 
 def test_sized_mmap_opt_in_end_to_end(tmp_path):
-    """UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP=1 moves the sized cell too; the no-cache cell and Windows stay put."""
     golden = _golden()
     cells = (_SIZED_CELL, _WIN_MMAP_CELL, _NO_CACHE_CELL)
     got = _run_cells(tmp_path, cells, {_SIZED_MMAP_SWITCH: "1"})
