@@ -214,5 +214,9 @@ def test_spawn_env_is_a_copy(tmp_path):
     # A CPU-only spawn keeps only the host-side rows; another model gets None (the caller keeps its env).
     out = backend._pin_opt_in_spawn_env(cmd, base, (0,), cpu_only = True)
     assert set(out) - set(base) == {"LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"}
+    # The text-only retry passes no cpu_only: a CPU device selection or an empty GPU set reads as CPU.
+    for argv, gpus in ((cmd + ["--device", "none"], (0,)), (cmd, ())):
+        out = backend._pin_opt_in_spawn_env(argv, base, gpus)
+        assert set(out) - set(base) == {"LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"}
     backend._architecture = "qwen35"
     assert backend._pin_opt_in_spawn_env(cmd, base, (0,)) is None

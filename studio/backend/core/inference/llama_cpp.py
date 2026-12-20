@@ -36805,12 +36805,16 @@ class LlamaCppBackend:
         env: Mapping[str, str],
         child_gpu_physical_ids: Optional[tuple[int, ...]],
         *,
-        cpu_only: bool = False,
+        cpu_only: Optional[bool] = None,
     ) -> Optional[dict]:
         """A copy of ``env`` with the measured pin opt-ins for this spawn, or None when no row applies."""
         _arch = getattr(self, "_architecture", None)
         if not cmd or not any(_arch in row.archs for row in _PIN_OPT_INS):
             return None
+        if cpu_only is None:
+            cpu_only = _device_selection_is_cpu(cmd, env) or (
+                child_gpu_physical_ids is not None and not child_gpu_physical_ids
+            )
 
         def _pin_backend() -> str:
             if cpu_only:
