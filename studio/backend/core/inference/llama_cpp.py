@@ -14400,23 +14400,14 @@ def _report_live_llama_timings(callback, chunk) -> None:
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
-# Windows HIP on an AMD APU: WDDM refuses the first submission (PAL result -5, then a sticky
-# hipErrorLaunchFailure) once the adapter's Shared Usage would pass about two thirds of the DirectX
-# SharedSystemMemory, while hipMalloc still succeeds and free reads as total. Measured on a gfx1151
-# Strix Halo (Windows 11, 512 MiB BIOS carve-out, SharedSystemMemory 104159 MiB): every launch peaking
-# at <= 67819 MiB Shared Usage ran, every one reaching 69262 MiB failed, whichever process held it.
-# Vulkan is not affected. UNSLOTH_WINDOWS_HIP_SHARED_CAP: "off" disables, a share in (0, 1] replaces 0.64.
+# WDDM fails HIP launches once a Windows APU's Shared Usage passes ~2/3 of SharedSystemMemory
+# (gfx1151: 67819 MiB ran, 69262 MiB failed). Vulkan is unaffected.
 _WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
 _WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
 
 
-# The shared-memory cap above prices what Studio's plan counts, but Windows also keeps the pinned
-# ROCm_Host input buffers (the KQ mask, Inkling's distance rows: up to 6 B x n_ctx x ubatch) and the
-# drafter / projector buffers resident, so a plan inside it can still pass the ceiling. Measured safe
-# on that host with Studio's own argv: Qwen4-35B-A3B at 262144 (fails at 1048576), NemoChonk at 294912
-# (fails at 327680), Inkling-2-Mini at 819200 (fails at 851968). Auto on Windows HIP over a unified APU
-# therefore stops at 262144; an explicit context is never capped. UNSLOTH_WINDOWS_HIP_APU_AUTO_CTX:
-# "off" disables, a positive integer replaces 262144.
+# Pinned ROCm_Host and drafter/projector buffers sit outside the share cap, so a plan inside it
+# can still fail: Auto stops at 262144 (Qwen4-35B-A3B ran there, failed at 1048576).
 _WINDOWS_HIP_APU_AUTO_CTX_ENV = "UNSLOTH_WINDOWS_HIP_APU_AUTO_CTX"
 _WINDOWS_HIP_APU_AUTO_CTX = 262144
 
@@ -14424,7 +14415,6 @@ _WINDOWS_HIP_APU_AUTO_CTX = 262144
 def _windows_hip_apu_auto_ctx_cap(
     binary: Optional[str], env: Optional[Mapping[str, str]] = None
 ) -> Optional[int]:
-    """Auto context ceiling for a HIP llama-server over a unified-memory APU on Windows; None elsewhere."""
     if sys.platform != "win32":
         return None
     raw = (
@@ -14453,7 +14443,6 @@ def _windows_hip_apu_auto_ctx_cap(
 
 
 def _windows_hip_shared_cap_share(env: Optional[Mapping[str, str]] = None) -> Optional[float]:
-    """Share of SharedSystemMemory a Windows HIP APU may keep resident; None when switched off."""
     raw = (
         ((os.environ if env is None else env).get(_WINDOWS_HIP_SHARED_CAP_ENV) or "")
         .strip()
@@ -21037,14 +21026,11 @@ class LlamaCppBackend:
         LlamaCppBackend._WINDOWS_APU_CARVE_OUT_FREE = (time.monotonic(), generation, answer)
         return answer
 
-    # (monotonic time, residency generation, MiB): same ~4 s counter read as the carve-out.
     _WINDOWS_HIP_SHARED_CAP_FREE: Optional[tuple[float, int, Optional[int]]] = None
 
     @staticmethod
     def _windows_hip_apu_shared_cap_free_mib() -> Optional[int]:
-        """MiB a HIP launch on the only AMD APU on Windows can still make resident: registry dedicated
-        plus share x SharedSystemMemory, less the adapter's dedicated + shared usage (every process
-        counts). None off Windows, when switched off, or when a reading is missing or ambiguous."""
+        """Free MiB under the HIP shared cap (dedicated + share x shared), less usage by all processes."""
         if sys.platform != "win32":
             return None
         share = _windows_hip_shared_cap_share()
@@ -23787,7 +23773,6 @@ class LlamaCppBackend:
                             or LlamaCppBackend._linux_apu_carve_out_free_mib()
                         )
                         raw_mib = min(raw_mib, avail + (carve_out_mib or 0))
-                    # WDDM residency ceiling for HIP, below both readings above on a large APU.
                     shared_cap_mib = LlamaCppBackend._windows_hip_apu_shared_cap_free_mib()
                     if shared_cap_mib is not None and raw_mib > shared_cap_mib:
                         logger.info(

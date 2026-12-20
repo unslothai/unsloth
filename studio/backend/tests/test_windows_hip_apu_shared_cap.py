@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows HIP on a Strix Halo (gfx1151, 512 MiB BIOS carve-out, 128 GB): HIP reads 100575 MiB free
-and Auto planned Inkling-2-Mini / NemoChonk / Qwen4-35B-A3B at -c 1048576, but WDDM refuses the first
-submission (PAL result -5, a sticky "unspecified launch failure") once the adapter's Shared Usage
-passes about two thirds of SharedSystemMemory (104159 MiB here). The torch probe now plans to that."""
-
 from __future__ import annotations
 
 import sys
@@ -73,12 +68,11 @@ def test_share_parser(monkeypatch):
 def test_cap_is_dedicated_plus_share_of_shared_less_usage(win_apu):
     got = LlamaCppBackend._windows_hip_apu_shared_cap_free_mib()
     assert abs(got - _cap()) <= 1
-    # The measured ceiling: every passing launch peaked at <= 67819 MiB of Shared Usage.
     assert got + IDLE_USED <= 67_819
 
 
 def test_other_processes_usage_counts(win_apu):
-    win_apu["used"] = 24_000 * MIB  # a second server holding ~24 GB made 524288 fail too
+    win_apu["used"] = 24_000 * MIB
     assert abs(LlamaCppBackend._windows_hip_apu_shared_cap_free_mib() - _cap(24_000)) <= 1
 
 
@@ -137,7 +131,6 @@ def test_torch_probe_unchanged_without_a_cap(monkeypatch):
 
 
 def test_torch_probe_keeps_a_lower_reading(monkeypatch):
-    # A cap above the free reading never raises it.
     rows = _probe(monkeypatch, 200_000)
     assert rows == [(0, lc._apply_igpu_host_reserve_mib(HIP_FREE, True), 0)]
 
@@ -161,7 +154,6 @@ def test_registry_reads_shared_system_memory(monkeypatch):
     got = hw._windows_amd_adapter_records_by_luid()
     assert got[0x14CF5]["shared_memory_bytes"] == SHARED * MIB
     assert got[0x14CF5]["dedicated_memory_bytes"] == DEDICATED * MIB
-    # A zero or unreadable value is no reading.
     rec["SharedSystemMemory"] = 0
     monkeypatch.setitem(
         sys.modules, "winreg", t7072._fake_winreg({"{bbbbbbbb-0000-0000-0000-000000000000}": rec})
@@ -239,7 +231,7 @@ def _auto_ctx(
     return int(cmd[cmd.index("-c") + 1])
 
 
-# The load path on this (Linux) test host: the scope is covered above, the wiring here.
+# The cap is None on this Linux test host; patch it to exercise the load-path wiring.
 def _cap_to(monkeypatch, cap):
     monkeypatch.setattr(lc, "_windows_hip_apu_auto_ctx_cap", lambda binary, env = None: cap)
 
