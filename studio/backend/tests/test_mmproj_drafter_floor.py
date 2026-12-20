@@ -177,9 +177,10 @@ def _plan(plans, group, vram, profile):
     return plans[f"{group}|muse_glimmer_q4kxl|v{vram}|g4|r64|{profile}"]
 
 
-def test_default_is_q8_projector_with_dflash_on_24gb_linux(muse_plans):
+def test_default_is_smaller_projector_with_dflash_on_24gb_linux(muse_plans):
+    # UNSLOTH_MMPROJ_SMALL_SIBLING (default on) takes the Q4_K_M projector before the Q8_0 one.
     argv, summ, reason = _plan(muse_plans, "cuda-linux", 24, "auto")
-    assert "mmproj=mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf" in summ
+    assert "mmproj=mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf" in summ
     assert "spec=dflash" in summ and reason is None
     assert "--no-mmproj-offload" not in argv
     assert argv == _plan(muse_plans, "cuda-linux", 24, "mmfloor_q8")[0]
@@ -207,7 +208,8 @@ def test_no_q8_file_or_user_mmproj_pins_projector_to_cpu(muse_plans, profile):
     assert argv == _plan(muse_plans, "cuda-linux", 24, "mmfloor")[0]
 
 
-@pytest.mark.parametrize("group, vram", [("cuda-linux", 32), ("cuda-win", 24), ("cuda-win", 32)])
+# cuda-win 24 GB: the BF16 projector misses the 8K floor there, see test_mmproj_small_sibling.py.
+@pytest.mark.parametrize("group, vram", [("cuda-linux", 32), ("cuda-win", 32)])
 @pytest.mark.parametrize(
     "profile", ["auto", "mmfloor", "mmfloor_noq8", "mmfloor_user", "mmfloor_q8"]
 )
