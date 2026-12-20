@@ -37,6 +37,7 @@ import type {
 } from "@assistant-ui/react";
 import { useCallback, useEffect, useState } from "react";
 import { useChatActive, useChatNavigationStore } from "@/features/chat";
+import { useRemotePlainChat } from "@/features/chat/remote-plain-chat";
 
 /** Shown only when the adapter registered a backend-gated pending call for this card. */
 export function ToolConfirmationControls({
@@ -83,6 +84,7 @@ export function ToolConfirmationControls({
       (s.alwaysAllowToolsBySession.get(autoAllowKey)?.has(toolName) ?? false),
   );
   const t = useT();
+  const remotePlainChat = useRemotePlainChat();
 
   const [fullAccessOpen, setFullAccessOpen] = useState(false);
   const [decided, setDecided] = useState(false);
@@ -102,7 +104,9 @@ export function ToolConfirmationControls({
     confirmation.toolName === toolName &&
     result === undefined &&
     status?.type === "running";
-  const showControls = awaiting && !decided;
+  // A paired hub's parked approvals aren't this client's to answer in plain
+  // chat mode; showing them would let a remote click (or an auto-allow) run tools.
+  const showControls = awaiting && !decided && !remotePlainChat;
 
   const resolve = useCallback(
     async (decision: "allow" | "deny", alsoAlways = false, fullAccess = false, alwaysApp = "") => {

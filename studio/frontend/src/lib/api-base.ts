@@ -1,3 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: add normalized remote API targets while preserving local loopback routing.
+// Modified 2026-11-27: expose target generations for stale async response fencing.
+
+import type { ApiTarget } from './api-target.ts'
+
 let apiBase = ''
 
 function detectTauri(): boolean {
@@ -19,15 +26,61 @@ if (isTauri) {
 }
 
 const initialApiBase = apiBase
+const initialApiTarget: ApiTarget = { kind: 'local', port: 0 }
+let apiTarget: ApiTarget = initialApiTarget
+let apiTargetGeneration = 0
+const apiTargetListeners = new Set<() => void>()
+
+/** Lets UI state follow a live target mutation that does not reload the page. */
+export function subscribeApiTarget(listener: () => void): () => void {
+  apiTargetListeners.add(listener)
+  return () => {
+    apiTargetListeners.delete(listener)
+  }
+}
+
+function publishApiTarget() {
+  apiTargetGeneration += 1
+  for (const listener of apiTargetListeners) listener()
+}
 
 const LOOPBACK_BASE_PORT = /^https?:\/\/127\.0\.0\.1:(\d+)$/
 
 export function resetApiBase() {
+  if (apiBase === initialApiBase && apiTarget.kind === 'local' && apiTarget.port === 0) return
   apiBase = initialApiBase
+  apiTarget = initialApiTarget
+  publishApiTarget()
 }
 
 export function setApiBase(port: number) {
-  apiBase = `http://127.0.0.1:${port}`
+  const nextBase = `http://127.0.0.1:${port}`
+  // A repeated server-port event is not a target switch; publishing it would
+  // trip generation fences for work still aimed at the same destination.
+  if (apiBase === nextBase && apiTarget.kind === 'local' && apiTarget.port === port) return
+  apiBase = nextBase
+  apiTarget = { kind: 'local', port }
+  publishApiTarget()
+}
+
+/** Applies a remote base already normalized by api-target; keeps this leaf module import-free. */
+export function applyRemoteApiBase(profileId: string, baseUrl: string) {
+  if (!profileId.trim()) {
+    throw new Error('A remote API target requires a profile ID')
+  }
+  if (apiBase === baseUrl && apiTarget.kind === 'remote' && apiTarget.profileId === profileId && apiTarget.baseUrl === baseUrl) return
+  apiBase = baseUrl
+  apiTarget = { kind: 'remote', profileId, baseUrl }
+  publishApiTarget()
+}
+
+export function getApiTarget(): ApiTarget {
+  return apiTarget
+}
+
+/** Changes on every successful target mutation, including a return to an earlier profile. */
+export function getApiTargetGeneration(): number {
+  return apiTargetGeneration
 }
 
 export function getApiBase(): string {

@@ -31,6 +31,8 @@ const {
   followChatGenerationRun,
   supportsChatGenerationRuns,
 } = await import("../src/features/chat/api/chat-generation-api.ts");
+const { resetApiBase } = await import("../src/lib/api-base.ts");
+const { setRemoteApiBase } = await import("../src/lib/api-target.ts");
 
 test("durable admission ignores detach but still observes explicit Stop", () => {
   const detached = new AbortController();
@@ -421,6 +423,22 @@ test("an ambiguous create retries the same run instead of starting generation tw
   assert.equal(created.id, "run-1");
   assert.equal(bodies.length, 2);
   assert.equal(JSON.parse(bodies[0]).runId, JSON.parse(bodies[1]).runId);
+});
+
+test("a create retry never follows the user to another chat target", async () => {
+  resetApiBase();
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    setRemoteApiBase("office", "https://studio.example.com");
+    throw new TypeError("network reset");
+  }) as typeof fetch;
+  try {
+    await assert.rejects(createChatGenerationRun(createInput()), /chat target changed/);
+    assert.equal(calls, 1, "the armed payload was retried against the new target");
+  } finally {
+    resetApiBase();
+  }
 });
 
 test("Stop cancels the server run while an event reconnect is delayed", async () => {

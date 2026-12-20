@@ -17,6 +17,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import type { SyntheticEvent } from "react";
 import "./create-image.css";
 import { ejectCreateImage, turnOnCreateImage } from "./create-image-ready";
+import { useRemotePlainChat } from "./remote-plain-chat";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   useCreateImagePickerStore,
@@ -24,13 +25,17 @@ import {
 } from "./stores/create-image-store";
 
 function useCreateImageDisabled(): boolean {
-  return useChatRuntimeStore(
+  const remotePlainChat = useRemotePlainChat();
+  const modelCannotCreateImage = useChatRuntimeStore(
     (s) =>
       !!s.params.checkpoint &&
       !s.modelLoading &&
       !s.supportsTools &&
       !s.supportsBuiltinImageGeneration,
   );
+  // Create image now covers hosted generation and resident image/video tools alike;
+  // a remote hub in plain-chat mode may arm neither.
+  return remotePlainChat || modelCannotCreateImage;
 }
 
 const stop = (event: SyntheticEvent) => {
@@ -66,6 +71,7 @@ export function CreateImageEject() {
 
 export function CreateImageMenuItem() {
   const t = useT();
+  const remotePlainChat = useRemotePlainChat();
   const disabled = useCreateImageDisabled();
   const enabled = useCreateImageStore((s) => s.enabled);
   const hosted = useChatRuntimeStore((s) => s.supportsBuiltinImageGeneration);
@@ -95,8 +101,10 @@ export function CreateImageMenuItem() {
       <PlusItemText
         label={t("settings.chat.menu.createImage")}
         description={
-          disabled
-            ? "Needs a model with tool calling"
+          remotePlainChat
+            ? "Chat only while connected to a hub"
+            : disabled
+              ? "Needs a model with tool calling"
             : on
               ? hosted
                 ? plusOffText("Create image")

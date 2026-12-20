@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: keep password logins on the selected hub without following redirects.
 
 import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
@@ -123,6 +124,7 @@ export async function loginWithPassword(
 ): Promise<TokenResponse> {
   const response = await fetch(apiUrl("/api/auth/login"), {
     method: "POST",
+    redirect: "manual",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       username: normalizeAccountUsername(username),

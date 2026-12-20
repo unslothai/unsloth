@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: force execution-capable fields off for remote plain-chat payloads.
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import {
@@ -74,8 +75,75 @@ import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides"
 import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
+import type { ApiTarget } from "@/lib/api-target";
 
 import { getSkillsSnapshot, settleSkillsForText } from "./skills-api";
+
+/**
+ * Requests that can execute code, touch files, or use a tool loop. Remote mode is plain
+ * model chat for this slice, so none of these may reach a hub even if a toggle stayed on.
+ * `enabled_tools` is deliberately absent: it is not deleted but pinned to an empty list
+ * below, because an omitted allowlist resolves to the hub's full tool catalog.
+ * `max_tool_calls_per_message` is likewise pinned (to 0) rather than deleted, and
+ * `tool_choice` is pinned to "none": those two are the hub's own kill switches, and
+ * without them the hub re-adds tools around the empty allowlist — conversation recall
+ * for an archived thread, and the chat-memory tools for a thread with saved memory.
+ */
+const REMOTE_CHAT_EXECUTION_FIELDS = [
+  "mcp_enabled",
+  "mcp_server_ids",
+  "mcp_image",
+  "image_generator",
+  "create_image_server",
+  "rag_scope",
+  "deep_research_armed",
+  "permission_mode",
+  "sandbox_level",
+  "bypass_permissions",
+  "confirm_tool_calls",
+  "tool_call_timeout",
+  "auto_heal_tool_calls",
+  "nudge_tool_calls",
+  "deduplicate_tool_calls",
+  "run_tools_locally",
+  "background_tool_calls",
+  "session_id",
+  "sandbox_attachments",
+  "openai_code_exec_container_id",
+  "anthropic_code_exec_container_id",
+  "studio_tool_history",
+] as const;
+
+/**
+ * The common outgoing-payload guard: local mode is returned untouched, remote mode loses
+ * every execution-capable field while keeping model, messages, and stream settings.
+ * The allowlist is pinned empty rather than removed: on the hub, an omitted
+ * `enabled_tools` selects every built-in tool, and a hub launched with `--enable-tools`
+ * lets that CLI policy outrank `enable_tools: false` — only an explicit empty list is
+ * the backend's hard-off contract, so plain chat holds whatever the hub's policy is.
+ * The empty list alone is not the whole contract, though: the hub appends
+ * `search_conversation` for archived threads "regardless of allowlist" and offers the
+ * chat-memory tools whenever the thread has saved memory, and both paths stand down
+ * only for the hub's documented kill switches — `tool_choice: "none"` (which also
+ * withdraws the memory offer) and a per-message tool-call budget of 0. Pin both.
+ */
+export function applyRemoteChatToolPolicy<T>(
+  payload: T,
+  target: ApiTarget | null | undefined,
+): T {
+  if (!target || target.kind !== "remote") return payload;
+  const guarded: Record<string, unknown> = {
+    ...(payload as Record<string, unknown>),
+    enable_tools: false,
+    enabled_tools: [],
+    tool_choice: "none",
+    max_tool_calls_per_message: 0,
+  };
+  for (const field of REMOTE_CHAT_EXECUTION_FIELDS) {
+    delete guarded[field];
+  }
+  return guarded as T;
+}
 
 const skillsForTools = () =>
   useSkillsSwitchStore.getState().on === false ? [] : getSkillsSnapshot().skills;
@@ -117,7 +185,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
-import { apiUrl } from "@/lib/api-base";
+import { apiUrl, getApiTarget, getApiTargetGeneration } from "@/lib/api-base";
 import {
   type McpUiToolResult,
   extractMcpUiEnvelope,
@@ -5312,6 +5380,18 @@ export function createOpenAIStreamAdapter(
         researchQuestion: string,
         transitionSignal: AbortSignal = abortSignal,
       ) {
+        // The handoff came from one destination's stream. Plain chat never
+        // creates a research run, and a switch during preparation must not
+        // redirect the creation to the new target.
+        if (getApiTarget().kind === "remote") {
+          throw new Error("Deep research is unavailable while this hub is in plain chat mode.");
+        }
+        const researchTargetGeneration = getApiTargetGeneration();
+        const assertResearchTarget = () => {
+          if (getApiTargetGeneration() !== researchTargetGeneration || getApiTarget().kind === "remote") {
+            throw new Error("The chat target changed while Deep research was starting; send again.");
+          }
+        };
         if (runtime.modelLoading) {
           toast.info("Waiting for model to finish loading…");
           try {
@@ -5462,6 +5542,7 @@ export function createOpenAIStreamAdapter(
               : {}),
             createdAt: userMessage.createdAt?.getTime?.() ?? Date.now(),
           });
+          assertResearchTarget();
           const createdRun = await createResearchRun({
             threadId: resolvedThreadId,
             userMessageId: userMessage.id,
@@ -5561,7 +5642,7 @@ export function createOpenAIStreamAdapter(
       const activeThreadIdAtRunStart =
         useChatRuntimeStore.getState().activeThreadId ?? null;
       const pendingImageEditReferenceForRun = runtime.pendingImageEditReference;
-      const selectedImageEditReference =
+      let selectedImageEditReference =
         (pendingImageEditReferenceForRun?.threadId ?? null) ===
         resolvedThreadKey
           ? pendingImageEditReferenceForRun
@@ -5829,7 +5910,27 @@ export function createOpenAIStreamAdapter(
       let createImageGenerator: string | null = null;
       // A hosted image model keeps its own image_generation. Deep Research runs its own tools, so it wins.
       // A queued turn sent with Create image off stays off, and turning it off before the turn runs wins too.
+      const remotePlainChat = getApiTarget().kind === "remote";
+      if (remotePlainChat && selectedImageEditReference) {
+        // Plain chat cannot render an edit, but it must not block the text turn
+        // either: drop the stale reference instead of failing the send.
+        clearSelectedImageEditReference();
+        selectedImageEditReference = null;
+      }
+      // Create image setup can create or enable an MCP server, so its writes stay
+      // bound to the exact target generation that authorized them. A profile
+      // switch during any setup read turns the feature off for this turn rather
+      // than letting a later callback spend the write on the new destination.
+      const createImageTargetGeneration = getApiTargetGeneration();
+      const createImageTargetCurrent = () =>
+        getApiTargetGeneration() === createImageTargetGeneration &&
+        getApiTarget().kind !== "remote";
+      const createImageTargetChanged = Object.assign(
+        new Error("The chat target changed during Create image setup."),
+        { code: "create-image-target-changed" },
+      );
       let createImageEnabled =
+        !remotePlainChat &&
         (queuedRunSettings?.createImageEnabled ?? true) &&
         useCreateImageStore.getState().enabled &&
         !deepResearchArmed;
@@ -5848,30 +5949,46 @@ export function createOpenAIStreamAdapter(
       };
       if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
         createImageGenerator = await createImageGeneratorForTurn();
-        // An Eject during the read wins.
-        if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
+        // An Eject or a target switch during the read wins.
+        if (!createImageTargetCurrent()) {
+          createImageEnabled = false;
+          createImageGenerator = null;
+        } else if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
         else if (!createImageGenerator) createImageHasNoModel();
       } else if (createImageOn) {
-        if ((await createImageModelReady()) === false) {
+        const modelReady = await createImageModelReady();
+        if (!createImageTargetCurrent()) {
+          createImageEnabled = false;
+        } else if (modelReady === false) {
           // An Eject during the read wins here too, or a resident video model would still be offered.
           if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
           else createImageHasNoModel();
         } else {
           try {
+            const guarded = <T,>(call: () => Promise<T>): Promise<T> => {
+              if (!createImageTargetCurrent()) throw createImageTargetChanged;
+              return call();
+            };
             createImageServerId = await ensureUnslothToolsServer({
-              list: () => listMcpServers(),
-              create: (payload) => createMcpServer(payload),
-              enable: (id) => updateMcpServer(id, { isEnabled: true }),
+              list: () => guarded(() => listMcpServers()),
+              create: (payload) => guarded(() => createMcpServer(payload)),
+              enable: (id) => guarded(() => updateMcpServer(id, { isEnabled: true })),
             });
           } catch (error) {
-            toast.error("Couldn't turn on the built-in MCP server for Create image", {
-              description: error instanceof Error ? error.message : String(error),
-            });
-            clearSelectedImageEditReference();
-            throw error;
+            // The MCP setup is single-flight, so the refusal may carry another
+            // pane's sentinel rather than this turn's.
+            if ((error as { code?: unknown } | null)?.code !== "create-image-target-changed") {
+              toast.error("Couldn't turn on the built-in MCP server for Create image", {
+                description: error instanceof Error ? error.message : String(error),
+              });
+              clearSelectedImageEditReference();
+              throw error;
+            }
+            createImageEnabled = false;
+            createImageServerId = null;
           }
-          // An Eject during the setup wins too.
-          if (!useCreateImageStore.getState().enabled) {
+          // An Eject or a target switch during the setup wins too.
+          if (!createImageTargetCurrent() || !useCreateImageStore.getState().enabled) {
             createImageEnabled = false;
             createImageServerId = null;
           }
@@ -5888,6 +6005,7 @@ export function createOpenAIStreamAdapter(
 
       // An image edit renders on its own turn without turning the global switch on.
       const imageGenerationEnabledForThisTurn =
+        !remotePlainChat &&
         (createImageEnabled || selectedImageEditReference !== null) &&
         hostedImageGenerationForThisTurn &&
         !deepResearchArmed;
@@ -5919,7 +6037,8 @@ export function createOpenAIStreamAdapter(
           ),
       );
       const codeExecEnabledForThisTurn = Boolean(
-        externalProvider &&
+        !remotePlainChat &&
+          externalProvider &&
           externalSelection &&
           codeToolsEnabled &&
           !geminiImageModeForThisTurn &&
@@ -6083,6 +6202,12 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
+      if (selectedImageEditReference && getApiTarget().kind === "remote") {
+        // The target switched while this turn was being prepared; the edit
+        // reference belongs to the old destination, not the plain-chat hub.
+        clearSelectedImageEditReference();
+        selectedImageEditReference = null;
+      }
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
           selectedImageEditReference,
@@ -6510,21 +6635,28 @@ export function createOpenAIStreamAdapter(
           };
 
           const result = await generateAudio(
-            {
-              model: params.checkpoint,
-              messages: outboundMessages,
-              // Same run in both registries, or the stop-chats prompt counts it twice.
-              ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
-              stream: false,
-              temperature: params.temperature,
-              top_p: params.topP,
-              max_tokens: params.maxTokens,
-              top_k: params.topK,
-              min_p: params.minP,
-              repetition_penalty: params.repetitionPenalty,
-              presence_penalty: params.presencePenalty,
-              ...(useAdapter === undefined ? {} : { use_adapter: useAdapter }),
-            },
+            // This branch builds its own completions body, so it passes the
+            // same remote guard as every other built body: with no tool
+            // fields at all, a tools-on hub would apply its own policy and
+            // select the full catalog for a speech request.
+            applyRemoteChatToolPolicy(
+              {
+                model: params.checkpoint,
+                messages: outboundMessages,
+                // Same run in both registries, or the stop-chats prompt counts it twice.
+                ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
+                stream: false,
+                temperature: params.temperature,
+                top_p: params.topP,
+                max_tokens: params.maxTokens,
+                top_k: params.topK,
+                min_p: params.minP,
+                repetition_penalty: params.repetitionPenalty,
+                presence_penalty: params.presencePenalty,
+                ...(useAdapter === undefined ? {} : { use_adapter: useAdapter }),
+              },
+              getApiTarget(),
+            ),
             runSignal,
             // A speech model would read the user's line or a turn instruction aloud as the reply.
             { requireText: Boolean(characterRun) },
@@ -7498,7 +7630,7 @@ export function createOpenAIStreamAdapter(
             // Per-thread container reuse; empty falls back to container_auto. Anthropic has its own key.
             let openaiCodeExecContainerId: string | null = null;
             let anthropicCodeExecContainerId: string | null = null;
-            if (codeExecEnabledForThisTurn && resolvedThreadId) {
+            if (codeExecEnabledForThisTurn && resolvedThreadId && getApiTarget().kind !== "remote") {
               try {
                 // Read at build time; container selection can change while waiting for model load.
                 const thread = await getStoredChatThread(resolvedThreadId);
@@ -7575,6 +7707,7 @@ export function createOpenAIStreamAdapter(
                 const ttl = externalProvider.openaiContainerTtlMinutes;
                 const ttlToUse = typeof ttl === "number" && ttl >= 1 ? ttl : 20;
                 try {
+                  if (getApiTarget().kind === "remote") throw new Error("plain chat");
                   const created = await createOpenAIContainer(
                     {
                       providerId: externalProvider.id,
@@ -7974,8 +8107,9 @@ export function createOpenAIStreamAdapter(
           try {
             let requestPayload: OpenAIChatCompletionsRequest;
             try {
-              requestPayload = await buildRequestPayload(
-                retriedWithRefreshedKey,
+              requestPayload = applyRemoteChatToolPolicy(
+                await buildRequestPayload(retriedWithRefreshedKey),
+                getApiTarget(),
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               if (createImageGenerator) {
@@ -7988,6 +8122,9 @@ export function createOpenAIStreamAdapter(
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
               }
+              // The remote plain-chat policy runs last, after every transform above:
+              // for a remote target nothing may re-open tool execution behind it.
+              requestPayload = applyRemoteChatToolPolicy(requestPayload, getApiTarget());
             } catch (error) {
               clearSelectedImageEditReference();
               throw error;
@@ -8024,17 +8161,31 @@ export function createOpenAIStreamAdapter(
                     provisional: true,
                   });
                   try {
+                    // Build the research envelope before the final guard: the settings read can
+                    // await, and a target switch during it must not outrun plain-chat policy.
+                    const researchSettings =
+                      deepResearchArmed && getApiTarget().kind !== "remote"
+                        ? await deepResearchRunSettings(
+                            runtime, resolvedThreadId!, readThreadRecord,
+                          )
+                        : undefined;
+                    // The target may have switched while skills/containers/autosave/admission
+                    // awaited; re-guard for the destination this durable send actually uses.
+                    const durablePayload = applyRemoteChatToolPolicy(
+                      requestPayload,
+                      getApiTarget(),
+                    );
                     generationRun = await createChatGenerationRunUntilAbort(
                       {
                         runId: cancelId,
                         threadId: resolvedThreadId!,
                         userMessageId: generationUserMessage!.id,
                         assistantMessageId: unstable_assistantMessageId!,
-                        requestPayload,
-                        ...(deepResearchArmed
-                          ? { researchSettings: await deepResearchRunSettings(
-                              runtime, resolvedThreadId!, readThreadRecord,
-                            ) }
+                        requestPayload: durablePayload,
+                        // The envelope follows the guarded payload, never the pre-guard flag:
+                        // remote plain chat strips deep_research_armed, so it sends no handoff.
+                        ...(researchSettings && durablePayload.deep_research_armed
+                          ? { researchSettings }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
                         ...tabCloseRunFields(
@@ -8142,11 +8293,17 @@ export function createOpenAIStreamAdapter(
               }
             };
             // The window lets a length-stop tell user Max Tokens from the backend's stand-in for Max.
+            // The legacy stream resolves its destination here; re-guard after every await so a
+            // switch to a remote hub cannot send a locally armed payload.
+            const legacyPayload = applyRemoteChatToolPolicy(
+              requestPayload,
+              getApiTarget(),
+            );
             const sourceStream =
               generationDecision === "durable"
                 ? durableStream()
                 : streamChatCompletions(
-                    requestPayload,
+                    legacyPayload,
                     runSignal,
                     servedContextLength,
                     kvCacheHint,

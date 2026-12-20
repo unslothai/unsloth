@@ -45,6 +45,7 @@ import {
   useRef,
 } from "react";
 import { toast } from "sonner";
+import { getApiTarget } from "@/lib/api-base";
 import { useBrowserAgentStore } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { StudioDictationAdapter } from "./adapters/studio-dictation-adapter";
@@ -1779,7 +1780,9 @@ function scheduleGenerationRecovery(
       }
       const settled = nextMetadata.generationSettled === true;
       // A completed snapshot can precede the hidden tool replay; keep it unsettled until research binds it.
-      pendingHandoff = settled && (status === "completed" || status === "failed") &&
+      // Plain chat follows a hub's runs passively; it never creates the research
+      // run a hub-local tab armed, so recovery settles the reply instead.
+      pendingHandoff = getApiTarget().kind !== "remote" && settled && (status === "completed" || status === "failed") &&
         !!run.requestPayload.research_handoff && !run.cancelRequested && !stopped;
       if (pendingHandoff) nextMetadata.generationSettled = false;
       await commit(
@@ -1827,7 +1830,7 @@ function scheduleGenerationRecovery(
               }
             }
             // Re-arm parked approvals only while the run can still be answered.
-            if (!isTerminalChatGenerationRun(update.run)) {
+            if (!isTerminalChatGenerationRun(update.run) && getApiTarget().kind !== "remote") {
               // Not awaited: awaiting holds /events closed, and /events marks the run attended.
               seededApprovals = toolRecovery.armSeededApprovals(
                 update.run.requestPayload?.session_id,
@@ -2040,6 +2043,7 @@ function scheduleGenerationRecovery(
         followStalled = true;
       }
       if (
+        getApiTarget().kind !== "remote" &&
         researchQuestion !== null &&
         !followStalled && !stopped &&
         // The successful tool marker precedes the model's acknowledgement, which can fail.

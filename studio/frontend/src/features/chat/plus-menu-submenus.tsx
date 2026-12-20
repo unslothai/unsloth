@@ -14,11 +14,11 @@ import { SkillsMenuBody, useSkillsSwitch } from "./skills-composer-button";
 const SUB_WIDTH = "w-[calc(232px*var(--ui-space-scale,1))]";
 
 /** Its dialog lives with the host: the panel unmounts on close. */
-export function PlusSkillsSubmenu({ onManage }: { onManage: () => void }) {
+export function PlusSkillsSubmenu({ onManage, disabled }: { onManage: () => void; disabled?: boolean }) {
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
   return (
     <DropdownMenuSub onOpenChange={(open) => open && refreshSkillsCatalog()}>
-      <DropdownMenuSubTrigger className={skillsOn ? "text-primary font-medium" : undefined}>
+      <DropdownMenuSubTrigger disabled={disabled} className={skillsOn ? "text-primary font-medium" : undefined}>
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
         <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
       </DropdownMenuSubTrigger>

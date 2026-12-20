@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: verify keyless MLX routing uses the Custom transport.
 
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
@@ -33,6 +34,75 @@ test("Responses survives provider requests and cache while legacy cache defaults
   assert.equal(providers.loadExternalProviders()[0].apiType, "responses");
   providers.saveExternalProviders([config]);
   assert.equal(providers.loadExternalProviders()[0].apiType, "chat_completions");
+});
+
+test("MLX routes keyless chat through the existing Custom transport", async () => {
+  const routing = await vite.ssrLoadModule("/src/features/chat/utils/chat-title.ts");
+  const fields = await routing.buildExternalRoutingFields({
+    provider: {
+      id: "mac-mlx",
+      providerType: "mlx",
+      name: "MLX",
+      baseUrl: "http://localhost:11234/v1",
+      models: ["mlx-community/Qwen3-8B-4bit"],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    modelId: "mlx-community/Qwen3-8B-4bit",
+    apiKey: "",
+  });
+
+  assert.equal(fields.provider_type, "custom");
+  assert.equal(fields.external_model, "mlx-community/Qwen3-8B-4bit");
+  assert.equal("encrypted_api_key" in fields, false);
+});
+
+test("managed Studio registration uses the mesh API and skips empty-key encryption", async () => {
+  const api = await vite.ssrLoadModule("/src/features/chat/api/providers-api.ts");
+  const calls: {
+    url: string;
+    body: { display_name: string; models: string[]; encrypted_api_key: string | null };
+  }[] = [];
+  const previous = globalThis.fetch;
+  globalThis.fetch = (async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    return Response.json({ id: "studio-node:node1", provider_id: "node1", health: "healthy" });
+  }) as typeof fetch;
+  try {
+    await api.registerMeshNode({
+      displayName: "Remote Studio",
+      baseUrl: "http://studio:8888/v1",
+      models: ["qwen3"],
+      apiKey: "",
+    });
+  } finally {
+    globalThis.fetch = previous;
+  }
+
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/mesh\/nodes\/register$/);
+  assert.equal(calls[0].body.display_name, "Remote Studio");
+  assert.deepEqual(calls[0].body.models, ["qwen3"]);
+  assert.equal(calls[0].body.encrypted_api_key, null);
+});
+
+test("managed Studio lifecycle calls the node-scoped route", async () => {
+  const api = await vite.ssrLoadModule("/src/features/chat/api/providers-api.ts");
+  const calls: { url: string; body: { model: string } }[] = [];
+  const previous = globalThis.fetch;
+  globalThis.fetch = (async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    return Response.json({ success: true, model: "qwen3" });
+  }) as typeof fetch;
+  try {
+    await api.manageMeshModel("studio-node:node1", "load", "qwen3");
+  } finally {
+    globalThis.fetch = previous;
+  }
+
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/mesh\/nodes\/studio-node%3Anode1\/models\/load$/);
+  assert.deepEqual(calls[0].body, { model: "qwen3" });
 });
 
 test("extra header drafts round-trip and reject reserved names", async () => {

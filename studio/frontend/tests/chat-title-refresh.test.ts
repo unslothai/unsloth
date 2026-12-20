@@ -118,6 +118,22 @@ test("a refresh is as cheap as the automatic title, with its own prompt", async 
   );
 });
 
+test("a title request withdraws the tool catalog, not just the tools flag", async () => {
+  const automatic = await buildTitleRequest(LOCAL, "User: hi");
+  const refresh = await buildTitleRefreshRequest(LOCAL, "User: hi");
+  // enable_tools:false alone is not off: a hub launched with --enable-tools lets
+  // that policy outrank the flag, and an omitted allowlist then selects the full
+  // catalog (python, terminal, ...) for this request. The explicit empty list is
+  // the backend's hard-off contract, and a title request must never run tools.
+  assert.equal(automatic?.enable_tools, false);
+  assert.deepEqual(automatic?.enabled_tools, []);
+  assert.deepEqual(refresh?.enabled_tools, []);
+  // The kill switch for the hub-side paths that bypass the allowlist
+  // (conversation recall, chat memory) rides along, as in write-my-reply.
+  assert.equal(automatic?.tool_choice, "none");
+  assert.equal(refresh?.tool_choice, "none");
+});
+
 test("a refresh follows the connection that answered, and asks a local model only while it is serving", () => {
   const source = readFileSync(
     new URL("../src/features/chat/components/chat-row-menu.ts", import.meta.url),

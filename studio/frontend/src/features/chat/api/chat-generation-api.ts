@@ -7,6 +7,7 @@ import type { CharacterReplyMeta } from "@/features/characters";
 import { authFetch } from "@/features/auth/api";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { watchStreamSilence } from "@/lib/stream-silence";
+import { getApiTargetGeneration } from "@/lib/api-base";
 import type {
   OpenAIChatChunk,
   OpenAIChatCompletionsRequest,
@@ -348,7 +349,13 @@ export async function createChatGenerationRun(
   input: CreateChatGenerationRunInput,
 ): Promise<ChatGenerationRun> {
   let failures = 0;
+  // The payload was guarded for one destination. A retry must never resolve
+  // its relative URL against a target the user switched to in the meantime.
+  const targetGeneration = getApiTargetGeneration();
   while (true) {
+    if (getApiTargetGeneration() !== targetGeneration) {
+      throw new ChatGenerationApiError("The chat target changed while the run was starting; send again.", 409);
+    }
     try {
       return await json<ChatGenerationRun>(
         await authFetch("/api/inference/chat-runs", {

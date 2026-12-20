@@ -563,8 +563,15 @@ export async function buildTitleRequest(
     ...(routing.kind === "external"
       ? titleReasoningFields(routing)
       : { enable_thinking: false, reasoning_effort: "none" as const }),
-    // Else the server's tools-on default adds tool schemas.
+    // Else the server's tools-on default adds tool schemas. The flag alone is not
+    // off, either: a hub launched with --enable-tools lets that policy outrank
+    // enable_tools:false, and an omitted allowlist then selects the full catalog —
+    // only the explicit empty list withdraws it (the backend's hard-off contract).
+    // tool_choice "none" completes the shape (as in write-my-reply): it is the
+    // hub's kill switch for the recall/memory paths that bypass the allowlist.
     enable_tools: false,
+    enabled_tools: [],
+    tool_choice: "none",
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: prompt },

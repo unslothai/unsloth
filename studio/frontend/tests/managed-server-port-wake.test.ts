@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: server-port records and wakes waiters before the remote publication gate.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -74,12 +75,16 @@ test("a notify with nobody waiting is a no-op and does not cut short a later wai
   assert.ok(performance.now() - started >= 30);
 });
 
-test("the hook wakes the wait from its server-port listener", () => {
+test("the hook records and wakes the wait from its server-port listener", () => {
   const listener = USE_TAURI_BACKEND.slice(
     USE_TAURI_BACKEND.indexOf('register<number>("server-port"'),
   );
   const body = listener.slice(0, listener.indexOf("});"));
-  assert.match(body, /setApiBase\(e\.payload\);\s*portWakeRef\.current\.notify\(\);/);
+  assert.match(body, /portRef\.current = e\.payload;/);
+  assert.match(
+    body,
+    /portWakeRef\.current\.notify\(\);\s*if \(isRemoteProfileActive\(\)\) return;\s*setApiBase\(e\.payload\);/,
+  );
   assert.match(
     USE_TAURI_BACKEND,
     /await waitForManagedServerPort\(\s*\(\) => portRef\.current,\s*\(\) => startingRef\.current,\s*portWakeRef\.current\.wait,\s*\);/,

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: track pin sessions through the active profile and its storage events.
 
 import { useEffect } from "react";
 import {
   AUTH_SESSION_CLEARED_EVENT,
   AUTH_SESSION_STORED_EVENT,
-  AUTH_SESSION_MARK_KEY,
-  AUTH_TOKEN_KEY,
+  getAuthSessionMark,
   hasAuthToken,
+  isAuthSessionBoundaryEvent,
 } from "@/features/auth";
 import { isBackendDownForDesktopUpdate } from "@/lib/desktop-update-activity";
 import {
@@ -27,7 +28,7 @@ const loadRuntime = () =>
 /** Keep pins current across clients, and discard in-flight work at session boundaries. */
 export function usePinnedChatsSync(): void {
   useEffect(() => {
-    let sessionMark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
+    let sessionMark = getAuthSessionMark();
     const refresh = () => {
       // The update screen stops the backend; the poll after it drops picks the pins back up.
       if (isBackendDownForDesktopUpdate()) return;
@@ -36,11 +37,11 @@ export function usePinnedChatsSync(): void {
           .then((sync) => {
             const refreshed = sync.refreshPinnedChats();
             // Its synchronous scope() may have just backfilled the mark of a pre-mark session.
-            sessionMark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
+            sessionMark = getAuthSessionMark();
             return refreshed;
           })
           .catch(() => undefined);
-        sessionMark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
+        sessionMark = getAuthSessionMark();
       }
     };
     const reconcileSession = () => {
@@ -49,17 +50,13 @@ export function usePinnedChatsSync(): void {
       void loadRuntime()
         .then((sync) => sync.resetPinnedChats({ clearPending: true }))
         .catch(() => undefined);
-      sessionMark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
+      sessionMark = getAuthSessionMark();
       refresh();
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key?.startsWith(PIN_JOURNAL_PREFIX)) refresh();
-      if (
-        event.key === null ||
-        event.key === AUTH_SESSION_MARK_KEY ||
-        event.key === AUTH_TOKEN_KEY
-      ) {
-        const nextMark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
+      if (event.key === null || isAuthSessionBoundaryEvent(event)) {
+        const nextMark = getAuthSessionMark();
         if (nextMark !== sessionMark || !hasAuthToken()) reconcileSession();
       }
     };
@@ -81,7 +78,7 @@ export function usePinnedChatsSync(): void {
       document.removeEventListener("visibilitychange", refresh);
       const clearPending =
         !hasAuthToken() ||
-        localStorage.getItem(AUTH_SESSION_MARK_KEY) !== sessionMark;
+        getAuthSessionMark() !== sessionMark;
       if (clearPending) discardUnboundPinEdits();
       void loadRuntime()
         .then((sync) => sync.resetPinnedChats({ clearPending }))
