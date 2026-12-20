@@ -8422,6 +8422,12 @@ def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict
 
     # The mask llama.cpp's own nvidia-smi probe applies: hidden cards are not llama-server's.
     allowed = LlamaCppBackend._visible_devices_mask("CUDA_VISIBLE_DEVICES")
+    mask_order: Optional[list[int]] = None
+    if launcher_orders_pci and os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
+        # These ids become picks, so read the mask by CUDA's own rules (a -1 ends it, a repeat
+        # empties it), as resolve_requested_gpu_ids does, not as a plain set.
+        mask_order = _get_parent_visible_gpu_spec().get("numeric_ids")
+        allowed = set(mask_order) if mask_order is not None else None
     if allowed is None and os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
         return []  # a UUID / MIG mask names cards nvidia-smi rows cannot be matched to
     physical = [
@@ -8440,7 +8446,11 @@ def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict
     if allowed is not None:
         # visible_ordinal is the child's numbering, which follows the mask's order.
         try:
-            order = [int(x) for x in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if x.strip()]
+            order = (
+                list(mask_order)
+                if mask_order is not None
+                else [int(x) for x in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if x.strip()]
+            )
         except ValueError:
             order = nvidia.resolve_uuid_mask(os.environ["CUDA_VISIBLE_DEVICES"].strip()) or []
         rows.sort(
@@ -8474,7 +8484,15 @@ def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
         except Exception as e:
             logger.debug("Could not read the installed llama.cpp backend: %s", e)
             return False
-    return llama_backend == "cuda"
+    if llama_backend != "cuda":
+        return False
+    # R570+ MIG: the launcher pins CUDA-device (instance) ordinals, not the physical cards SMI rows name.
+    try:
+        from . import mig
+        return mig.visible_devices() is None
+    except Exception as e:
+        logger.debug("MIG probe failed; not offering torchless GPU picks: %s", e)
+        return False
 
 
 def torchless_cuda_gpu_ids() -> Optional[list[int]]:

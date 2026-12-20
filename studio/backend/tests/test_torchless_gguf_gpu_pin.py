@@ -82,6 +82,9 @@ def _torchless_host(
         },
     )
     monkeypatch.setattr(amd, "get_gpu_vram_report", _refuse)
+    import utils.hardware.mig as mig
+
+    monkeypatch.setattr(mig, "visible_devices", lambda **kwargs: None)
     monkeypatch.setattr(main, "_system_gpu_cache", None)
     for name in (
         "CUDA_VISIBLE_DEVICES",
@@ -238,3 +241,59 @@ def test_saved_torchless_pin_still_resolves(monkeypatch):
 
     assert asyncio.run(route._override_gpu_ids_still_resolve([1, 0])) is True
     assert asyncio.run(route._override_gpu_ids_still_resolve([3])) is False
+
+
+def test_mig_host_offers_no_torchless_picks(monkeypatch):
+    """R570+ MIG: the launcher pins instance ordinals, which physical SMI rows do not name."""
+    import utils.hardware.hardware as hw
+    import utils.hardware.mig as mig
+
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    rows = [
+        {"index": 0, "uuid": "MIG-a"},
+        {"index": 1, "uuid": "MIG-b"},
+        {"index": 2, "uuid": "MIG-c"},
+    ]
+    monkeypatch.setattr(mig, "visible_devices", lambda **kwargs: rows)
+
+    assert hw.torchless_cuda_gpu_ids() is None
+    _, inference_gpu = _system()
+    # Nothing to pick: the empty torch inventory stands, as before this change.
+    assert not (inference_gpu.get("gguf_gpu_ids_supported") and inference_gpu["devices"])
+
+
+@pytest.mark.parametrize(
+    "mask, ids",
+    [
+        # CUDA stops at a -1: GPU 1 stays hidden although it follows in the string.
+        ("0,-1,1", [0]),
+        # A repeated id empties CUDA's visible set.
+        ("0,0", None),
+        ("1,0", [1, 0]),
+    ],
+)
+def test_torchless_ids_follow_cuda_mask_rules(monkeypatch, mask, ids):
+    import utils.hardware.hardware as hw
+
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+
+    assert hw.torchless_cuda_gpu_ids() == ids
+
+
+def test_route_rejects_a_gpu_after_a_terminating_mask_entry(monkeypatch):
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,-1,1")
+    route = _route(monkeypatch)
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            route._resolve_gguf_gpu_ids_for_request(
+                SimpleNamespace(is_gguf = True), [1], diffusion_kind = False
+            )
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "can use here: [0]" in exc_info.value.detail
