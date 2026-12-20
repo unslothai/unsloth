@@ -194,7 +194,7 @@ def test_set_validates_and_persists(store):
     assert store[speed_limit.DOWNLOAD_SPEED_LIMIT_SETTING_KEY] is None
     assert speed_limit.set_download_speed_limit_mbps(2.5) == 2.5
     assert speed_limit.set_download_speed_limit_mbps(0) is None
-    for junk in ("8", -1, True, float("nan"), float("inf")):
+    for junk in ("8", -1, True, False, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             speed_limit.set_download_speed_limit_mbps(junk)
 

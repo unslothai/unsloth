@@ -45,7 +45,7 @@ def get_download_speed_limit_mbps() -> Optional[float]:
 
 
 def set_download_speed_limit_mbps(value: Any) -> Optional[float]:
-    if value is None or value == 0:
+    if value is None or (value == 0 and not isinstance(value, bool)):
         mbps = None
     else:
         mbps = normalize_speed_limit_mbps(value)
