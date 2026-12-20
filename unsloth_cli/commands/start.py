@@ -9894,7 +9894,9 @@ def opencode(
                 v2 = opencode_v2,
                 auto_route = auto_route,
             )
-            # A project opencode.json outranks the session file and could field-merge its own agent.unsloth over ours. Pin ours in the inline overlay so it wins.
+            _subdict(inline_config, "provider")[_OPENCODE_PROVIDER] = {
+                "options": {"baseURL": f"{base}/v1"}
+            }
             agents = inline_config.setdefault("agent", {})
             agents[_SUBAGENT_NAME] = {
                 "description": (
@@ -9954,7 +9956,6 @@ def opencode(
     # opencode keeps sessions in ~/.local/share/opencode (never relocated), so resume already survives exit; reopen the last one by passing `opencode --continue` through.
     with _session_config("opencode", launch, persist = persist) as cfg:
         config_path = cfg / "opencode.json"
-        # OPENCODE_CONFIG is an overlay, loaded between the user's global and project configs, so this adds the Unsloth provider/model for the session without changing the user's default model. The key lives in the config, not the env.
         session_permission = write_opencode_config(
             base,
             key,
@@ -9965,13 +9966,15 @@ def opencode(
             request_body = server_options.request_body(),
             vision = _accepts_images(base, key, entry),
         )
-        # A project's own opencode.json outranks OPENCODE_CONFIG, so the session model pin would silently lose to a repo config; carry it in OPENCODE_CONFIG_CONTENT, which outranks project config, while the API key stays in the private file. Only the config fallback carries a permission: native --auto omits it (auto-approve asks, keep explicit denies) and a non-yolo session omits it too, honoring project rules. V1 filters are ordinary overlays, so scope that session to our provider; V2 turns filters into security policies where global/project rules intentionally win, so keep those policies intact and tell the user above that they must allow our provider. small_model is opencode's separate model for lightweight tasks; pin it to the session model too, or a user/project small_model on another (now filtered) provider would resolve a not-found error mid-session.
+        # Project config outranks the private file. Pin the endpoint inline and leave the key on disk.
         inline_config: dict = {
             "model": opencode_model,
             "small_model": opencode_model,
+            "provider": {_OPENCODE_PROVIDER: {"options": {"baseURL": f"{base}/v1"}}},
+            # V2 intersects allowlists. If Studio is blocked, fail instead of selecting a hosted model.
+            "enabled_providers": [_OPENCODE_PROVIDER],
         }
         if not opencode_v2:
-            inline_config["enabled_providers"] = [_OPENCODE_PROVIDER]
             inline_config["disabled_providers"] = []
         if session_permission:
             inline_config["permission"] = session_permission

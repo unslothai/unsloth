@@ -7832,6 +7832,7 @@ def test_connect_opencode_no_launch(fake_studio, tmp_path):
     assert inline_config == {
         "model": f"{start._OPENCODE_PROVIDER}/{MODEL['id']}",
         "small_model": f"{start._OPENCODE_PROVIDER}/{MODEL['id']}",
+        "provider": {start._OPENCODE_PROVIDER: {"options": {"baseURL": f"{BASE}/v1"}}},
         "enabled_providers": [start._OPENCODE_PROVIDER],
         "disabled_providers": [],
     }
@@ -7848,8 +7849,10 @@ def test_connect_opencode_v2_no_launch_uses_private_server(fake_studio, monkeypa
     assert _opencode_inline_config(result.output)["model"] == (
         f"{start._OPENCODE_PROVIDER}/{MODEL['id']}"
     )
-    assert "enabled_providers" not in _opencode_inline_config(result.output)
-    assert "disabled_providers" not in _opencode_inline_config(result.output)
+    inline = _opencode_inline_config(result.output)
+    assert inline["enabled_providers"] == [start._OPENCODE_PROVIDER]
+    assert inline["provider"][start._OPENCODE_PROVIDER]["options"] == {"baseURL": f"{BASE}/v1"}
+    assert "disabled_providers" not in inline
     assert f"provider policies must allow '{start._OPENCODE_PROVIDER}'" in result.output
 
 
@@ -7931,6 +7934,7 @@ def test_connect_opencode_as_subagent_preserves_cloud_parent(fake_studio, tmp_pa
     assert _launch_command(result.output) == ["opencode"]
     expected_model = f"{start._OPENCODE_PROVIDER}/{MODEL['id']}:UD-Q4_K_XL"
     assert _opencode_inline_config(result.output) == {
+        "provider": {start._OPENCODE_PROVIDER: {"options": {"baseURL": f"{BASE}/v1"}}},
         "agent": {
             "unsloth": {
                 "description": start._SUBAGENT_DESCRIPTION,
@@ -7938,7 +7942,7 @@ def test_connect_opencode_as_subagent_preserves_cloud_parent(fake_studio, tmp_pa
                 "model": expected_model,
                 "prompt": start._SUBAGENT_INSTRUCTIONS,
             }
-        }
+        },
     }
     path = tmp_path / "agents" / "opencode-subagent" / "opencode.json"
     config = json.loads(path.read_text())
