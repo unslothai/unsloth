@@ -822,7 +822,9 @@ if grep -q 'export PATH="\$_UNSLOTH_UV_BIN_DIR:\$PATH"' "$INSTALL_SH"; then
 else
     bad "install.sh keeps the pinned uv destination ahead of ~/.local/bin"
 fi
-if grep -q '\[ "\$_SETUP_UV_PINNED_OK" = true \] || export PATH="\$HOME/.local/bin:\$PATH"' "$SETUP_SH"; then
+# The else branch of `if [ "$_SETUP_UV_PINNED_OK" = true ]`; behind a too-new uv (#24546) Studio's own dir goes first instead.
+if grep -q '^    if \[ "\$_SETUP_UV_PINNED_OK" = true \]; then$' "$SETUP_SH" \
+   && grep -q '^        export PATH="\$HOME/.local/bin:\$PATH"$' "$SETUP_SH"; then
     ok "setup.sh does not prepend ~/.local/bin over a pinned destination"
 else
     bad "setup.sh does not prepend ~/.local/bin over a pinned destination"
@@ -957,7 +959,8 @@ fi
 
 # Check the flag, not the return value: Invoke-SetupCommand returns $LASTEXITCODE, so the
 # function's $true always read as failed.
-if grep -q 'if (-not $script:UvPinnedInstalled -and (Get-Command winget' "$SETUP_PS1" \
+# Skipped behind a too-new uv (#24546): winget would install the latest uv, still too new.
+if grep -q 'if (-not $script:UvPinnedInstalled -and -not $script:SetupUvPrivateDir -and (Get-Command winget' "$SETUP_PS1" \
    && grep -q '$script:UvPinnedInstalled = $true' "$SETUP_PS1"; then
     ok "setup.ps1 still has a uv fallback when the pinned install fails"
 else

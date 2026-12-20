@@ -1061,7 +1061,8 @@ def _use_studio_uv_tools() -> None:
     PATH, and its uv-managed Python in <studio>/python. Keyed on those directories, which only
     the installer creates, so nothing else opts in; the default root gets <studio>/python only
     when uv's own Python directory was unwritable (#22156). Its uv goes first: the installer only places
-    one there when PATH had none or one below its minimum; the default root only for a different program named uv (#21474)."""
+    one there when PATH had none, one below its minimum or one at or above its cap (uv 0.14 refuses AMD's ROCm wheels,
+    #24546); the default root only for a different program named uv (#21474) or such a too-new uv."""
     root = studio_root()
     uv_dir = root / "uv"
     if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():

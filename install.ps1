@@ -4818,7 +4818,7 @@ function Install-UnslothStudio {
             if ($code -eq 0) { return 0 }
             # A wheel uv rejects outright is not transient: retrying and cleaning its cache cannot help.
             if ($script:LastInstallOutput -match 'Invalid entry point name') {
-                substep "uv rejected a wheel's console script (Invalid entry point name); uv 0.14 and newer cannot install the AMD ROCm wheels. Use uv 0.13.x for this install (uv self update 0.13.17) and re-run." "Yellow"
+                substep "uv rejected a wheel's console script (Invalid entry point name): uv 0.14.0 and newer refuse AMD's ROCm wheels. Re-run with network access so Studio can fetch its own pinned uv, or put a uv 0.13.x first on PATH." "Yellow"
                 return $code
             }
             # Not an attempt: uv names one damaged package per run.
@@ -6485,6 +6485,10 @@ exit 0
     # The floor before that. A host that cannot download keeps a uv between the two, as install.sh
     # does with UV_OFFLINE_MIN_VERSION: an offline install makes no TLS connections.
     $UvOfflineMinVersion = "0.8.16"
+    # First uv that refuses console-script names outside [A-Za-z0-9._-] (astral-sh/uv#23558, no
+    # opt-out). AMD's rocm-sdk-core ships "amdclang++", so a newer uv cannot install ROCm torch
+    # (#24546). A uv at or above it is left alone; Studio runs the pinned release from its own dir.
+    $UvCapVersion = "0.14.0"
 
     # Profile aliases/functions outrank PATH, so resolve a real executable. $null means none.
     function Resolve-UvExecutable {
@@ -6529,15 +6533,16 @@ exit 0
     function Test-UvVersionOk {
         # EVERY candidate, not just the first, so an alias pointing at a stale uv cannot hide a
         # current uv on PATH. Alias first still, so a passing alias keeps winning.
-        param([string]$Minimum = $UvMinVersion)
+        param([string]$Minimum = $UvMinVersion, [string]$Below = $UvCapVersion)
         foreach ($exe in Get-UvExecutableCandidates) {
-            if (Test-UvCandidateVersion $exe $Minimum) { return $true }
+            if (Test-UvCandidateVersion $exe $Minimum -Below $Below) { return $true }
         }
         return $false
     }
 
     function Test-UvCandidateVersion {
-        param([string]$exe, [string]$Minimum = $UvMinVersion)
+        # -Below '' lifts the cap: offline, a too-new uv still beats no uv.
+        param([string]$exe, [string]$Minimum = $UvMinVersion, [string]$Below = $UvCapVersion)
         if (-not $exe) { return $false }
         try {
             $raw = (& $exe --version 2>$null | Select-Object -First 1)
@@ -6548,6 +6553,8 @@ exit 0
         $found = $Matches[1]
         $pre = if ($Matches.ContainsKey(2)) { $Matches[2] } else { "" }
         try {
+            # A prerelease of the cap counts as the cap.
+            if ($Below -and [version]$found -ge [version]$Below) { return $false }
             if ([version]$found -gt [version]$Minimum -or
                 ([version]$found -eq [version]$Minimum -and -not $pre)) {
                 # Pin the executable that actually answered: every install command below runs
@@ -6780,6 +6787,27 @@ exit 0
         }
     }
 
+    # A uv at or above the cap stays the user's (#24546): never upgraded by winget, replaced or put on
+    # the user PATH. The pinned uv goes to Studio's own dir, which Studio puts first at runtime.
+    $script:UvPathTooNew = $null
+    if (-not (Test-UvVersionOk) -and (Test-UvVersionOk -Below '')) {
+        $script:UvPathTooNew = $script:UvExe
+        if (-not $script:StudioPrivateUvDir) {
+            $script:StudioPrivateUvDir = Join-Path $StudioHome "uv"
+            $privateUv = Join-Path $script:StudioPrivateUvDir "uv.exe"
+            if (Test-Path -LiteralPath $privateUv -PathType Leaf) {
+                if (Test-UvCandidateVersion $privateUv) {
+                    $env:PATH = "$($script:StudioPrivateUvDir);$env:PATH"
+                } else {
+                    $script:StudioPrivateUvStale = $true
+                }
+            }
+        }
+        if (-not (Test-UvVersionOk)) {
+            substep "uv at $($script:UvPathTooNew) is $UvCapVersion or newer, which rejects AMD ROCm wheels; Studio uses its own uv $UvPinnedVersion and leaves it alone" "Yellow"
+        }
+    }
+
     if ($script:StudioPrivateUvStale -or -not (Test-UvVersionOk)) {
         # Resolve-UvExecutable, not a bare Get-Command: a profile alias named uv would
         # otherwise report "updating" on what is in fact a first install.
@@ -6830,11 +6858,11 @@ exit 0
         # Offline: the download failed, so keep the uv this host already had, as install.sh does.
         $keptUv = $false
         if ($script:StudioPrivateUvStale -and
-            (Test-UvCandidateVersion (Join-Path $script:StudioPrivateUvDir "uv.exe") $UvOfflineMinVersion)) {
+            (Test-UvCandidateVersion (Join-Path $script:StudioPrivateUvDir "uv.exe") $UvOfflineMinVersion -Below '')) {
             $env:PATH = "$($script:StudioPrivateUvDir);$env:PATH"
             $keptUv = $true
         }
-        if (-not $keptUv) { $keptUv = Test-UvVersionOk $UvOfflineMinVersion }
+        if (-not $keptUv) { $keptUv = Test-UvVersionOk $UvOfflineMinVersion -Below '' }
         if (-not $keptUv) {
             step "uv" "could not be installed" "Red"
             substep "Install it from https://docs.astral.sh/uv/" "Yellow"

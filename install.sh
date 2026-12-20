@@ -413,7 +413,7 @@ run_install_cmd_retry() {
         _ricr_rc=$?
         # A wheel uv rejects outright is not transient: retrying and cleaning its cache cannot help.
         if [ "$_ric_entry_point" = true ]; then
-            substep "uv rejected a wheel's console script (Invalid entry point name); uv 0.14 and newer cannot install the AMD ROCm wheels. Use uv 0.13.x for this install (uv self update 0.13.17) and re-run." "$C_WARN"
+            substep "uv rejected a wheel's console script (Invalid entry point name): uv ${UV_CAP_VERSION:-0.14.0} and newer refuse AMD's ROCm wheels. Re-run with network access so Studio can fetch its own pinned uv, or put a uv 0.13.x first on PATH." "$C_WARN"
             return "$_ricr_rc"
         fi
         # Not an attempt: uv names one damaged package per run.
@@ -3728,9 +3728,22 @@ _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
     return 0
 }
 
+_uv_below_cap() {  # uv command; nonzero for a uv at or above UV_CAP_VERSION (a prerelease of it included)
+    _ubc_raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 0
+    _ubc_ver=${_ubc_raw%%[-+]*}
+    case "$_ubc_ver" in
+        ''|*[!0-9.]*) return 0 ;;
+    esac
+    ! version_ge "$_ubc_ver" "$UV_CAP_VERSION"
+}
+
 # ── uv from a pinned release ──
 # Mirrors Install-UvFromRelease in install.ps1; bumping the version means bumping every hash (<asset>.sha256) and every _uv_pinned_wheel entry.
 UV_PINNED_VERSION="0.13.5"
+# First uv that refuses console-script names outside [A-Za-z0-9._-] (astral-sh/uv#23558, no opt-out).
+# AMD's rocm-sdk-core ships "amdclang++", so a newer uv cannot install ROCm torch (#24546). A uv
+# at or above this is left alone and Studio runs the pinned release from its own directory instead.
+UV_CAP_VERSION="0.14.0"
 # sha256 of astral's versioned install.sh for UV_PINNED_VERSION (the release's uv-installer.sh asset), checked before the
 # unpinned-host fallback runs it.
 UV_INSTALLER_SH_SHA256="1c6e7f025499664633ac2dce43a210800510e9ef0625c52e034a8afdf8bf177a"
@@ -4017,15 +4030,28 @@ _UV_PATH_FOREIGN=""
 if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
     _UV_PATH_FOREIGN=$(command -v uv)
 fi
-if { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
-   && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
+# An astral uv at or above UV_CAP_VERSION (#24546) stays the user's too: never replaced or downgraded,
+# the pinned uv goes to Studio's own dir, ahead of it for this run and at runtime only. Offline it is kept.
+_UV_PATH_TOO_NEW=""
+if [ -z "$_UV_PATH_FOREIGN" ] && command -v uv >/dev/null 2>&1 && _uv_version_ok uv && ! _uv_below_cap uv; then
+    _UV_PATH_TOO_NEW=$(command -v uv)
+fi
+if [ -n "$_UV_PATH_TOO_NEW" ] \
+   || { { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
+        && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; }; then
     _STUDIO_UV_DIR="$STUDIO_HOME/uv"
     if [ -x "$_STUDIO_UV_DIR/uv" ]; then
         # Studio puts this one first at runtime, so a stale copy is replaced even when PATH has a good uv.
-        if _uv_version_ok "$_STUDIO_UV_DIR/uv"; then export PATH="$_STUDIO_UV_DIR:$PATH"; else _STUDIO_UV_STALE=true; fi
+        if _uv_version_ok "$_STUDIO_UV_DIR/uv" && _uv_below_cap "$_STUDIO_UV_DIR/uv"; then
+            export PATH="$_STUDIO_UV_DIR:$PATH"
+        else
+            _STUDIO_UV_STALE=true
+        fi
     fi
 fi
-if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STALE" = true ]; then
+if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STALE" = true ] || ! _uv_below_cap uv; then
+    [ -z "$_UV_PATH_TOO_NEW" ] || [ "$(command -v uv)" != "$_UV_PATH_TOO_NEW" ] \
+        || substep "uv $("$_UV_PATH_TOO_NEW" --version 2>/dev/null | awk '{print $2}') rejects AMD ROCm wheels (#24546); Studio uses its own uv $UV_PINNED_VERSION and leaves $_UV_PATH_TOO_NEW alone"
     # Raising the floor pulled every 0.8.16-0.13.3 host into this block, and those installs used to succeed without touching the network, so a download failure must not be fatal for them. An unreadable version counts as present: that is a minimal image without awk, not an old uv.
     _uv_present_before=false
     if command -v uv >/dev/null 2>&1; then
