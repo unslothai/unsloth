@@ -61972,8 +61972,7 @@ class LlamaCppBackend:
                     _reset_price = []
 
                     def _after_reset(probe, room = None):
-                        # Price the protected pair before dispatch. The next fit sees the
-                        # real result and resets only if it actually needs this room.
+                        # Preview the reset price; the next fit resets only if it still needs this room.
                         if not (
                             _preflight_succeeded
                             and _request_uses_checkpoint(context_policy)
@@ -62012,7 +62011,6 @@ class LlamaCppBackend:
                                         )
                                     ):
                                         return None
-                                    # Rolling fallback still protects the newest pair.
                                     kept, dropped = truncate_oldest_messages(
                                         pending,
                                         0.0,

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A single request owns the draft and its cursor. Only a complete new call can commit it."""
+"""A draft belongs to one request, and only a complete submit_lines call can commit it."""
 
 import json
 import os
@@ -73,7 +73,7 @@ def _lines(args):
 
 
 def _saved_lines(raw):
-    # Keep the delimiter as evidence the model intended another line.
+    # A line counts only once a comma follows it, since the last one may be cut off.
     decoder = json.JSONDecoder()
     match = re.match(r'\s*\{\s*"lines"\s*:\s*\[\s*', raw)
     if not match:
@@ -153,7 +153,6 @@ class EditDraft:
                 return None
             if function.get("name") != "edit_file":
                 return None
-            # Close only for inspection, dropping any incomplete escape at the cut.
             end = re.search(r"\\(?:u[0-9a-fA-F]{0,3})?\Z", raw)
             if end and (end.start() - len(raw[: end.start()].rstrip("\\"))) % 2 == 0:
                 raw = raw[: end.start()]
@@ -165,7 +164,6 @@ class EditDraft:
                 return None
             if not isinstance(edits, list) or not edits or not isinstance(edits[-1], dict):
                 return None
-            # A high surrogate can precede an interrupted second escape.
             new = edits[-1].get("new_string")
             if not isinstance(new, str) or "\n" not in new:
                 return None

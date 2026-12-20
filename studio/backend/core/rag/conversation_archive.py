@@ -2827,7 +2827,6 @@ def _transcript_records(messages):
 
 
 def transcript_page(thread_id, branch, arguments, *, top_k, fits):
-    """Read only the requested branch. A cursor identifies a turn, record and character."""
     if branch is None:
         from storage import studio_db
         branch = _as_wire(_active_chain(studio_db.list_chat_messages(thread_id)))

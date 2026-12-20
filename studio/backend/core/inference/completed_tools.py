@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep a small sample of completed work in its original roles on a local reset."""
-
 from core.inference.context_window import compact_completed_tool_arguments
 
 
 def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
     if tokens >= limit:
         return fitted, tokens
-    # Include evidence even if intervening checks all used the same tool.
     kinds = ("edit_file", "web_search", "search_conversation", "terminal", "python")
     latest = {}
     user = None

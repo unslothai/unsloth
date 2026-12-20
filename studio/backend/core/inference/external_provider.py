@@ -8516,7 +8516,6 @@ class ExternalProviderClient:
         return engine, template
 
     def prompt_template_identity(self, model: str):
-        """Read only the cached template. Expiry also invalidates a prompt measurement."""
         if self.provider_type == "custom":
             key = (self.base_url, self._credential_digest(), model)
             entry = _served_engines.get(key)

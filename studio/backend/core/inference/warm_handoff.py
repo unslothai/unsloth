@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Optional one-shot handoff during a local agent's checkpoint reset."""
 
 import json
 import logging
@@ -53,7 +52,6 @@ def _collect(backend, request, cancel, usage):
 
 
 def handoff(backend, previous, messages, fitted, tools, budget, count, cancel, usage):
-    """Keep the deterministic fit intact on any failure, including a cold template."""
     try:
         prefix = previous["messages"]
         if (

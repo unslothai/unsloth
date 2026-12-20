@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A provider's last prompt measurement, scoped to one transport and user request."""
 
 import copy
 
