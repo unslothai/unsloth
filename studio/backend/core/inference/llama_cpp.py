@@ -13797,6 +13797,19 @@ def _spill_mtp_cache_all_wanted(
     return _spill_mtp_cache_default_scope(architecture, detected_gpus, total_by_idx)
 
 
+# The gemma-4 rule above on Windows CUDA, where the cache pin must also clear the #24633 host-RAM guard
+# (_WIN_MOE_PIN_FREE_MIB / _WIN_MOE_PIN_FREE_FRAC / _WIN_MOE_PIN_MIN_TOTAL_MIB). RTX 5090 ballasted to 11.4 GB,
+# Windows 11, gemma-4-26B-A4B UD-Q4_K_XL: dropping the drafter for --moe-cache-mib auto decodes 1.72x / 1.70x /
+# 1.65x (d0 / 16K / chat) and prefills 8K 1.69x (A/A within 2%). Windows ROCm, Linux ROCm and the all_moe archs
+# (NemoChonk) are unmeasured there and keep the drafter. Set to 0 to keep the drafter on Windows CUDA too.
+_SPILL_MTP_CACHE_WIN_CUDA_ENV = "UNSLOTH_SPILL_MTP_CACHE_CROSS_OS"
+
+
+def _spill_mtp_cache_win_cuda_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether a Windows CUDA gemma-4 spill may drop Auto MTP for the expert cache (on unless set to 0)."""
+    return _moe_switch(_SPILL_MTP_CACHE_WIN_CUDA_ENV, env) != "off"
+
+
 def _spill_mtp_cache_default_scope(
     architecture: Optional[str], detected_gpus, total_by_idx: Optional[Mapping[int, float]]
 ) -> bool:
@@ -38149,6 +38162,7 @@ class LlamaCppBackend:
                 _gemma_pair = False
                 _gemma_resident_draft_ub = None
                 _gemma_mtp_dropped_for_cache = False
+                _gemma_mtp_dropped_win_cuda = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
@@ -43642,7 +43656,15 @@ class LlamaCppBackend:
                         # Nor a host whose RAM cannot hold the GGUF: the cache's pin is refused there.
                         and (self._available_system_memory_mib() or 0) * 1024 * 1024 >= model_size
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
-                        and sys.platform.startswith("linux")
+                        and (
+                            sys.platform.startswith("linux")
+                            # Windows: gemma-4 only; the host pin guard is checked after the share test.
+                            or (
+                                sys.platform == "win32"
+                                and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
+                                and _spill_mtp_cache_win_cuda_enabled()
+                            )
+                        )
                         and self._moe_cache_auto_eligible(
                             caps = server_caps,
                             gpu_memory_mode = gpu_memory_mode,
@@ -43675,6 +43697,30 @@ class LlamaCppBackend:
                             )
                         else:
                             _gm_blocks = _drafter_alone_blocks_cache(_gm_with, _gm_without)
+                        if _gm_blocks and sys.platform == "win32":
+                            # #24633: the pinned host experts must leave max(6 GiB, 15% of RAM) free.
+                            _gm_total_ram_mib = self._host_memory_capacity_mib() or 0
+                            _gm_exp_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[
+                                2
+                            ] or 0
+                            _gm_host_exp = _moe_cache_host_expert_bytes(
+                                _gm_exp_bytes, _fitter_vram_shortfall()
+                            )
+                            if _moe_pin_avail_experts_on(os.environ):
+                                _gm_host_exp = max(_gm_host_exp, _gm_exp_bytes)
+                            _gm_keep_free = max(
+                                _WIN_MOE_PIN_FREE_MIB,
+                                int(_gm_total_ram_mib * _WIN_MOE_PIN_FREE_FRAC),
+                            )
+                            _gm_blocks = bool(
+                                _gm_exp_bytes > 0
+                                and _gm_total_ram_mib > _WIN_MOE_PIN_MIN_TOTAL_MIB
+                                and ((self._available_system_memory_mib() or 0) - _gm_keep_free)
+                                * 1024
+                                * 1024
+                                >= _gm_host_exp + _LLAMA_SERVER_HOST_MIB * 1024 * 1024
+                            )
+                            _gemma_mtp_dropped_win_cuda = _gm_blocks
                         if _gm_blocks and _gm_all_moe:
                             _gemma_mtp_dropped_for_cache = True
                             _mtp_reserves_gpu = False
@@ -43903,6 +43949,15 @@ class LlamaCppBackend:
                             _compute_buffer_tensor,
                         )
 
+                        def _win_drop_keeps_cache(share: Optional[float]) -> bool:
+                            # Windows CUDA dropped the drafter for the cache: a raise must not undo that trade.
+                            return not _gemma_mtp_dropped_win_cuda or _moe_cache_share_admits(
+                                share,
+                                drafter = _mtp_will_engage,
+                                switch = _cache_switch_now,
+                                any_spill = self._moe_cache_on_any_spill(model_path),
+                            )
+
                         def _partial_raise(
                             cached: bool = True,
                         ) -> Optional[tuple[int, Optional[float]]]:
@@ -43988,12 +44043,16 @@ class LlamaCppBackend:
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
                                 if (
-                                    _room_keeps(_partial_after, _ub)
-                                    if _cache_room_rule and cached
-                                    else _moe_spill_raise_keeps_experts(
-                                        _share_before, _partial_after, switch = _moe_ub_switch
+                                    _win_drop_keeps_cache(_partial_after)
+                                    and (
+                                        _room_keeps(_partial_after, _ub)
+                                        if _cache_room_rule and cached
+                                        else _moe_spill_raise_keeps_experts(
+                                            _share_before, _partial_after, switch = _moe_ub_switch
+                                        )
                                     )
-                                ) and _raise_fits_now():
+                                    and _raise_fits_now()
+                                ):
                                     return _ub, _partial_after
                             return None
 
@@ -44004,7 +44063,7 @@ class LlamaCppBackend:
                             and _moe_spill_raise_keeps_experts(
                                 _share_before, _share_after, switch = _moe_ub_switch
                             )
-                        )
+                        ) and _win_drop_keeps_cache(_share_after)
                         if _moe_ub_switch == "auto" and not _raise_ok:
                             _partial = _partial_raise()
                             _raise_ok = _partial is not None

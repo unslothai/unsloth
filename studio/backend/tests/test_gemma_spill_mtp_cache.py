@@ -105,6 +105,14 @@ def test_kill_switch_keeps_the_sidecar(plans):
 
 
 # "mmap" (explicit mmap load) and "ram16" (RAM under the GGUF) never get the cache, so the drafter is kept.
-@pytest.mark.parametrize("cell", ["12gb", "8gb", "win", "mmap", "ram16"])
+@pytest.mark.parametrize("cell", ["12gb", "8gb", "mmap", "ram16"])
 def test_other_gemma_launches_keep_the_sidecar(plans, cell):
     assert _spec(plans[cell]["argv"]) == "draft-mtp"
+
+
+def test_windows_cuda_takes_the_same_trade(plans):
+    # Windows CUDA drops the drafter too when the host pin fits (test_spill_mtp_cache_win_cuda.py).
+    argv = plans["win"]["argv"]
+    assert H.flag(argv, "--moe-cache-mib") == "auto"
+    assert _spec(argv) in (None, "none")
+    assert plans["win"]["spec_mtp_dropped_for_cache"] is True
