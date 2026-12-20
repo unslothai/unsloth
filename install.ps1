@@ -10729,51 +10729,45 @@ print(*pair)
         param([string]$Version)
         $floorCode = @'
 import re
-import subprocess
 import sys
-import tempfile
 from importlib.metadata import distributions
 
-with tempfile.TemporaryDirectory(prefix="unsloth-pin-") as target:
-    cmd = [sys.argv[2], "pip", "install", "--python", sys.executable, "--no-deps", "--quiet"]
-    result = subprocess.run(
-        [*cmd, "--target", target, "unsloth==" + sys.argv[1]],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=300,
-        **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}),
-    )
-    if result.returncode:
-        raise SystemExit(2)
-    for dist in distributions(path=[target]):
-        if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
-            continue
-        # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the
-        # highest. Any clause of the specifier counts: "unsloth-zoo<2027,>=2026.10.6" has its floor second.
-        floors = []
-        for req in dist.requires or []:
-            m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
-            for clause in (m.group(1).split(",") if m else []):
-                c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
-                if c:
-                    floors.append(c.group(1))
-        if floors:
-            print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
-        raise SystemExit(0)
+for dist in distributions(path=[sys.argv[1]]):
+    if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
+        continue
+    # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the
+    # highest. Any clause of the specifier counts: "unsloth-zoo<2027,>=2026.10.6" has its floor second.
+    floors = []
+    for req in dist.requires or []:
+        m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
+        for clause in (m.group(1).split(",") if m else []):
+            c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
+            if c:
+                floors.append(c.group(1))
+    if floors:
+        print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
+    raise SystemExit(0)
 '@
+        $_pzfDir = Join-Path ([System.IO.Path]::GetTempPath()) ("unsloth-pin-" + [guid]::NewGuid().ToString("N"))
+        $_pzfSpec = "unsloth==$Version"
         $floorScript = [System.IO.Path]::GetTempFileName()
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
+            New-Item -ItemType Directory -Path $_pzfDir -Force | Out-Null
+            # Fetched like every install, so a mirror that has not synced the release yet falls back to PyPI.
+            $fetchExit = Invoke-InstallCommand -Label "fetch unsloth $Version" { & $script:UvExe pip install --python $VenvPython --no-deps --target $_pzfDir $_pzfSpec }
+            if ($fetchExit -ne 0) { return $null }
             [System.IO.File]::WriteAllText($floorScript, $floorCode, (New-Object System.Text.UTF8Encoding($false)))
-            $floor = & $VenvPython -I $floorScript $Version $script:UvExe 2>$null
-            if ($LASTEXITCODE -ne 0) { return $null }
+            $floor = & $VenvPython -I $floorScript $_pzfDir 2>$null
+            if ($LASTEXITCODE -ne 0) { return "" }
             $last = @($floor) | Select-Object -Last 1
             if ($null -eq $last) { return "" }
             return ([string]$last).Trim()
         } finally {
             $ErrorActionPreference = $prevEap
             Remove-Item -LiteralPath $floorScript -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $_pzfDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
     if ($PinVersion) {

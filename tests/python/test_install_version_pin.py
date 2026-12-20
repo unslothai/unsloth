@@ -83,7 +83,11 @@ def release_index(tmp_path, monkeypatch):
     return index
 
 
-def _sh_pin(tmp_path: Path, version: str) -> subprocess.CompletedProcess:
+def _sh_pin(
+    tmp_path: Path,
+    version: str,
+    wrapper: str = "",
+) -> subprocess.CompletedProcess:
     source = INSTALL_SH.read_text(encoding = "utf-8")
     functions = "\n".join(
         m.group(0)
@@ -108,6 +112,11 @@ def _sh_pin(tmp_path: Path, version: str) -> subprocess.CompletedProcess:
         + "\n"
         + "\n".join(f"{k}={shlex.quote(v)}" for k, v in values.items())
         + '\nsubstep() { printf "%s\\n" "$1" >&2; }\ntauri_log() { :; }\n'
+        # install.sh's run_install_cmd (mirror recovery included) stands in here; it must be what fetches.
+        + (
+            wrapper
+            or 'run_install_cmd() { printf "%s\\n" "$1" >&2; shift; "$@" > /dev/null 2>&1; }\n'
+        )
         + "_pin_unsloth_version || exit 1\n"
         + 'printf "%s\\n" "$_unsloth_release_install_spec" "$_unsloth_desktop_install_spec" '
         + '"$_unsloth_zoo_install_spec"\n',
@@ -133,6 +142,7 @@ def test_sh_pins_the_release_and_the_zoo_it_shipped_with(release_index, tmp_path
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == [f"unsloth=={version}", f"unsloth=={version}", zoo]
+    assert f"fetch unsloth {version}" in result.stderr
     # Desktop's version gate reads this (studio/src-tauri/src/preflight/managed.rs) and leaves the pin alone.
     marker = json.loads((tmp_path / "unsloth_version_pin.json").read_text(encoding = "utf-8"))
     assert marker == {"version": version}
@@ -147,7 +157,32 @@ def test_sh_refuses_a_release_the_index_lacks(release_index, tmp_path):
     assert "unsloth 2026.10.99 is not on your package index" in result.stderr
 
 
-def _ps1_floor(version: str) -> str:
+@needs_uv
+@needs_sh
+def test_sh_pin_survives_a_mirror_without_the_release(release_index, tmp_path, monkeypatch):
+    """A mirror that has not synced X fails the first fetch; run_install_cmd's PyPI fallback must
+    still find it, so the fetch cannot bypass that wrapper."""
+    stale = tmp_path / "stale-mirror"
+    stale.mkdir()
+    stale_config = tmp_path / "stale-uv.toml"
+    stale_config.write_text(
+        "[pip]\nno-index = true\nfind-links = [" + json.dumps(str(stale)) + "]\n", encoding = "utf-8"
+    )
+    real_config = os.environ["UV_CONFIG_FILE"]
+    monkeypatch.setenv("UV_CONFIG_FILE", str(stale_config))
+    wrapper = (
+        'run_install_cmd() { shift; "$@" > /dev/null 2>&1 '
+        f'|| UV_CONFIG_FILE={shlex.quote(real_config)} "$@" > /dev/null 2>&1; }}\n'
+    )
+
+    result = _sh_pin(tmp_path, "2026.10.6", wrapper)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split()[-1] == "unsloth-zoo==2026.10.5"
+
+
+def _ps1_floor(version: str, wrapper: str = "") -> str:
+    """Invoke-InstallCommand (mirror recovery included) is stubbed to run the fetch it is handed."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     match = re.search(r"(?ms)^    function Get-PinnedZooFloor \{.*?^    \}", source)
     assert match is not None
@@ -156,6 +191,11 @@ def _ps1_floor(version: str) -> str:
         '$ErrorActionPreference = "Stop"\n'
         + match.group(0)
         + f"\n$VenvPython = {quote(sys.executable)}\n$script:UvExe = {quote(shutil.which('uv'))}\n"
+        + (
+            wrapper
+            or "function Invoke-InstallCommand { param([ScriptBlock]$Command, [string]$Label, [switch]$NoMirror)\n"
+            + "    $null = & $Command 2>&1; return $LASTEXITCODE }\n"
+        )
         + f"$r = Get-PinnedZooFloor -Version {quote(version)}\n"
         + 'if ($null -eq $r) { "<null>" } else { "[$r]" }\n'
     )
@@ -341,3 +381,23 @@ def test_apple_silicon_overrides_come_from_the_pinned_release(tmp_path, pin, exp
     assert result.returncode == 0, result.stderr
     args = args_file.read_text(encoding = "utf-8").split()
     assert args[args.index("--") + 1 :] == [expected]
+
+
+@needs_uv
+@needs_pwsh
+def test_ps1_pin_survives_a_mirror_without_the_release(release_index, tmp_path, monkeypatch):
+    stale = tmp_path / "stale-mirror"
+    stale.mkdir()
+    stale_config = tmp_path / "stale-uv.toml"
+    stale_config.write_text(
+        "[pip]\nno-index = true\nfind-links = [" + json.dumps(str(stale)) + "]\n", encoding = "utf-8"
+    )
+    real_config = os.environ["UV_CONFIG_FILE"].replace("'", "''")
+    monkeypatch.setenv("UV_CONFIG_FILE", str(stale_config))
+    wrapper = (
+        "function Invoke-InstallCommand { param([ScriptBlock]$Command, [string]$Label, [switch]$NoMirror)\n"
+        + "    $null = & $Command 2>&1; if ($LASTEXITCODE -eq 0) { return 0 }\n"
+        + f"    $env:UV_CONFIG_FILE = '{real_config}'; $null = & $Command 2>&1; return $LASTEXITCODE }}\n"
+    )
+
+    assert _ps1_floor("2026.10.6", wrapper) == "[2026.10.5]"

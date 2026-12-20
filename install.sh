@@ -8166,40 +8166,28 @@ _relax_unsloth_floors_to_index() {
     fi
 }
 # --version: the release's own wheel names the unsloth-zoo it shipped with as its floor (#24367).
-# Prints that floor (empty when it names none); exits 2 when the index has no such release.
+# Prints that floor for the unsloth wheel unpacked in directory $1 (empty when it names none).
 _pinned_zoo_floor() {
     "$_VENV_PY" -I - "$1" <<'UNSLOTH_PIN_PY'
 import re
-import subprocess
 import sys
-import tempfile
 from importlib.metadata import distributions
 
-with tempfile.TemporaryDirectory(prefix="unsloth-pin-") as target:
-    cmd = ["uv", "pip", "install", "--python", sys.executable, "--no-deps", "--quiet"]
-    result = subprocess.run(
-        [*cmd, "--target", target, "unsloth==" + sys.argv[1]],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=300,
-    )
-    if result.returncode:
-        raise SystemExit(2)
-    for dist in distributions(path=[target]):
-        if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
-            continue
-        # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the
-        # highest. Any clause of the specifier counts: "unsloth-zoo<2027,>=2026.10.6" has its floor second.
-        floors = []
-        for req in dist.requires or []:
-            m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
-            for clause in (m.group(1).split(",") if m else []):
-                c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
-                if c:
-                    floors.append(c.group(1))
-        if floors:
-            print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
-        raise SystemExit(0)
+for dist in distributions(path=[sys.argv[1]]):
+    if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
+        continue
+    # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the
+    # highest. Any clause of the specifier counts: "unsloth-zoo<2027,>=2026.10.6" has its floor second.
+    floors = []
+    for req in dist.requires or []:
+        m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
+        for clause in (m.group(1).split(",") if m else []):
+            c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
+            if c:
+                floors.append(c.group(1))
+    if floors:
+        print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
+    raise SystemExit(0)
 UNSLOTH_PIN_PY
 }
 # Desktop's version gate leaves the backend named here alone while it is still what runs (#24367).
@@ -8207,7 +8195,14 @@ _UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"
 _pin_unsloth_version() {
     rm -f "$_UNSLOTH_FEED_CEILING_MARKER"
     _puv_rc=0
-    _puv_zoo=$(_pinned_zoo_floor "$_PIN_VERSION") || _puv_rc=$?
+    _puv_dir=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-pin.XXXXXX") || _puv_rc=1
+    # Fetched like every install, so a mirror that has not synced X yet falls back to PyPI.
+    [ "$_puv_rc" -ne 0 ] || run_install_cmd "fetch unsloth $_PIN_VERSION" \
+        uv pip install --python "$_VENV_PY" --no-deps --target "$_puv_dir" "unsloth==$_PIN_VERSION" \
+        || _puv_rc=$?
+    _puv_zoo=""
+    [ "$_puv_rc" -ne 0 ] || _puv_zoo=$(_pinned_zoo_floor "$_puv_dir") || _puv_zoo=""
+    [ -z "${_puv_dir:-}" ] || rm -rf "$_puv_dir"
     if [ "$_puv_rc" -ne 0 ]; then
         tauri_log "ERROR" "unsloth $_PIN_VERSION is not available"
         substep "[ERROR] unsloth $_PIN_VERSION is not on your package index. Releases: https://pypi.org/project/unsloth/#history" "$C_ERR"
