@@ -167,3 +167,93 @@ def test_registry_reads_shared_system_memory(monkeypatch):
         sys.modules, "winreg", t7072._fake_winreg({"{bbbbbbbb-0000-0000-0000-000000000000}": rec})
     )
     assert "shared_memory_bytes" not in hw._windows_amd_adapter_records_by_luid()[0x14CF5]
+
+
+@pytest.fixture
+def hip_apu(monkeypatch):
+    B = LlamaCppBackend
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.delenv(lc._WINDOWS_HIP_APU_AUTO_CTX_ENV, raising = False)
+    state = {"vulkan": False, "backends": frozenset({"cpu", "hip"}), "unified": {0}}
+    monkeypatch.setattr(B, "_is_vulkan_backend", staticmethod(lambda b = None: state["vulkan"]))
+    monkeypatch.setattr(
+        B, "_installed_ggml_backends", staticmethod(lambda b = None: state["backends"])
+    )
+    monkeypatch.setattr(
+        B, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(state["unified"]))
+    )
+    return state
+
+
+def test_auto_ctx_cap_scope(hip_apu, monkeypatch):
+    assert lc._windows_hip_apu_auto_ctx_cap("llama-server.exe") == 262144
+    assert (
+        lc._windows_hip_apu_auto_ctx_cap("x", env = {lc._WINDOWS_HIP_APU_AUTO_CTX_ENV: "131072"})
+        == 131072
+    )
+    assert (
+        lc._windows_hip_apu_auto_ctx_cap("x", env = {lc._WINDOWS_HIP_APU_AUTO_CTX_ENV: "junk"})
+        == 262144
+    )
+    for off in ("off", "0", "no"):
+        assert (
+            lc._windows_hip_apu_auto_ctx_cap("x", env = {lc._WINDOWS_HIP_APU_AUTO_CTX_ENV: off})
+            is None
+        )
+    hip_apu["vulkan"] = True
+    assert lc._windows_hip_apu_auto_ctx_cap("x") is None
+    hip_apu["vulkan"] = False
+    hip_apu["backends"] = frozenset({"cpu", "cuda"})
+    assert lc._windows_hip_apu_auto_ctx_cap("x") is None
+    hip_apu["backends"] = frozenset({"cpu", "hip"})
+    hip_apu["unified"] = set()
+    assert lc._windows_hip_apu_auto_ctx_cap("x") is None
+    hip_apu["unified"] = {0}
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert lc._windows_hip_apu_auto_ctx_cap("x") is None
+
+
+def _auto_ctx(
+    tmp_path,
+    monkeypatch,
+    n_ctx = 0,
+):
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_dsv41_measured_auto_sizing as m
+
+    monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
+    monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: True)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 128 * 1024)
+    )
+    cmd, _b = m._auto(
+        tmp_path,
+        vulkan = False,
+        memory = [(0, 101_668, 0)],
+        ram_gib = 120,
+        integrated_cuda = False,
+        n_ctx = n_ctx,
+    )
+    return int(cmd[cmd.index("-c") + 1])
+
+
+# The load path on this (Linux) test host: the scope is covered above, the wiring here.
+def _cap_to(monkeypatch, cap):
+    monkeypatch.setattr(lc, "_windows_hip_apu_auto_ctx_cap", lambda binary, env = None: cap)
+
+
+def test_auto_plan_stops_at_the_cap(tmp_path, monkeypatch):
+    _cap_to(monkeypatch, 262144)
+    assert _auto_ctx(tmp_path, monkeypatch) == 262144
+
+
+def test_auto_plan_without_the_cap_goes_higher(tmp_path, monkeypatch):
+    _cap_to(monkeypatch, None)
+    assert _auto_ctx(tmp_path, monkeypatch) > 262144
+
+
+def test_explicit_context_is_never_capped(tmp_path, monkeypatch):
+    _cap_to(monkeypatch, 262144)
+    assert _auto_ctx(tmp_path, monkeypatch, n_ctx = 524288) == 524288

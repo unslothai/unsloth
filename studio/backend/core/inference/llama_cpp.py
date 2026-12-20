@@ -14410,6 +14410,48 @@ _WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
 _WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
 
 
+# The shared-memory cap above prices what Studio's plan counts, but Windows also keeps the pinned
+# ROCm_Host input buffers (the KQ mask, Inkling's distance rows: up to 6 B x n_ctx x ubatch) and the
+# drafter / projector buffers resident, so a plan inside it can still pass the ceiling. Measured safe
+# on that host with Studio's own argv: Qwen4-35B-A3B at 262144 (fails at 1048576), NemoChonk at 294912
+# (fails at 327680), Inkling-2-Mini at 819200 (fails at 851968). Auto on Windows HIP over a unified APU
+# therefore stops at 262144; an explicit context is never capped. UNSLOTH_WINDOWS_HIP_APU_AUTO_CTX:
+# "off" disables, a positive integer replaces 262144.
+_WINDOWS_HIP_APU_AUTO_CTX_ENV = "UNSLOTH_WINDOWS_HIP_APU_AUTO_CTX"
+_WINDOWS_HIP_APU_AUTO_CTX = 262144
+
+
+def _windows_hip_apu_auto_ctx_cap(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> Optional[int]:
+    """Auto context ceiling for a HIP llama-server over a unified-memory APU on Windows; None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    raw = (
+        ((os.environ if env is None else env).get(_WINDOWS_HIP_APU_AUTO_CTX_ENV) or "")
+        .strip()
+        .lower()
+    )
+    if raw in {"0", "off", "false", "no", "disabled"}:
+        return None
+    cap = _WINDOWS_HIP_APU_AUTO_CTX
+    if raw:
+        try:
+            cap = int(raw) if int(raw) > 0 else cap
+        except ValueError:
+            pass
+    try:
+        if LlamaCppBackend._is_vulkan_backend(binary):
+            return None
+        if "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
+            return None
+        if not LlamaCppBackend._rocm_unified_memory_gpu_ids():
+            return None
+    except Exception:
+        return None
+    return cap
+
+
 def _windows_hip_shared_cap_share(env: Optional[Mapping[str, str]] = None) -> Optional[float]:
     """Share of SharedSystemMemory a Windows HIP APU may keep resident; None when switched off."""
     raw = (
@@ -38401,6 +38443,19 @@ class LlamaCppBackend:
                         effective_ctx = 0
                     # An OOM recovery never plans a bigger Auto context than the load that crashed.
                     _oom_ctx_cap = self._gpu_oom_ctx_cap(intent) if requested_ctx <= 0 else None
+                    _apu_ctx_cap = (
+                        _windows_hip_apu_auto_ctx_cap(binary) if requested_ctx <= 0 else None
+                    )
+                    if _apu_ctx_cap and (effective_ctx <= 0 or effective_ctx > _apu_ctx_cap):
+                        logger.info(
+                            f"Auto: Windows HIP on a unified-memory APU caps the context at "
+                            f"{_apu_ctx_cap} (native {effective_ctx or 'unknown'}): longer contexts "
+                            f"pass the memory Windows keeps resident for HIP. Set the context length "
+                            f"to go higher, or {_WINDOWS_HIP_APU_AUTO_CTX_ENV}=off."
+                        )
+                        _oom_ctx_cap = (
+                            min(_oom_ctx_cap, _apu_ctx_cap) if _oom_ctx_cap else _apu_ctx_cap
+                        )
                     if _oom_ctx_cap:
                         effective_ctx = (
                             min(effective_ctx, _oom_ctx_cap) if effective_ctx > 0 else _oom_ctx_cap
