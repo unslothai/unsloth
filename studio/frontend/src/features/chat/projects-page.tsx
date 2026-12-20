@@ -109,6 +109,11 @@ import {
 } from "./utils/composer-preferences";
 import { useFileProjectInSection } from "./hooks/use-file-project-in-section";
 import {
+  initialOpenIds,
+  safeLocalStorage,
+  writeProjectTreeState,
+} from "./utils/project-tree-state";
+import {
   normalizeSectionName,
   useSidebarOrganizationStore,
 } from "./stores/sidebar-organization-store";
@@ -221,7 +226,7 @@ export function ProjectsPage({
   const locale = useLocale();
   const signalReady = useAppShellReadySignal();
   const navigate = useNavigate();
-  const { projects, hasLoaded } = useChatProjects();
+  const { projects, hasLoaded, loadFailed } = useChatProjects();
 
   const [query, setQuery] = useState("");
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
@@ -264,7 +269,11 @@ export function ProjectsPage({
   const [folderNameDraft, setFolderNameDraft] = useState("");
   const folderImeRef = useRef(newInputImeState());
   const [openFolderIds, setOpenFolderIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+    () =>
+      initialOpenIds(
+        safeLocalStorage(),
+        "openFolderIds",
+      ),
   );
   const projectFolders = useProjectFoldersStore((s) => s.folders);
   const folderByChatId = useProjectFoldersStore((s) => s.folderByChatId);
@@ -282,8 +291,56 @@ export function ProjectsPage({
   // null = Recents
   const [importTargetId, setImportTargetId] = useState<string | null>(null);
   const [openProjectIds, setOpenProjectIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+    () =>
+      initialOpenIds(
+        safeLocalStorage(),
+        "openProjectIds",
+      ),
   );
+  // Remember expanded projects/folders across reloads (#22213).
+  useEffect(() => {
+    writeProjectTreeState(
+      safeLocalStorage(),
+      {
+        openProjectIds: [...openProjectIds],
+        openFolderIds: [...openFolderIds],
+      },
+    );
+  }, [openProjectIds, openFolderIds]);
+  // Prune remembered ids for deleted projects/folders once lists have loaded,
+  // so stale entries neither accumulate nor resurrect rows that are gone.
+  // Render-time adjustment (React's prev-props pattern) rather than an effect:
+  // the pruned sets feed the very next render and the persistence effect above.
+  const [prevValidProjects, setPrevValidProjects] = useState<ReadonlySet<string> | null>(null);
+  const [prevValidFolders, setPrevValidFolders] = useState<ReadonlySet<string> | null>(null);
+  // A failed first load leaves projects empty but hasLoaded true; pruning then
+  // would wipe remembered expansion for good. Only prune after a successful load.
+  if (hasLoaded && !loadFailed) {
+    const validProjects = new Set(projects.map((project) => project.id));
+    const projectsKey = [...validProjects].sort().join("\u0000");
+    const prevProjectsKey = prevValidProjects
+      ? [...prevValidProjects].sort().join("\u0000")
+      : null;
+    if (projectsKey !== prevProjectsKey) {
+      setPrevValidProjects(validProjects);
+      setOpenProjectIds((prev) => {
+        const kept = [...prev].filter((id) => validProjects.has(id));
+        return kept.length === prev.size ? prev : new Set(kept);
+      });
+    }
+    const validFolders = new Set(projectFolders.map((folder) => folder.id));
+    const foldersKey = [...validFolders].sort().join("\u0000");
+    const prevFoldersKey = prevValidFolders
+      ? [...prevValidFolders].sort().join("\u0000")
+      : null;
+    if (foldersKey !== prevFoldersKey) {
+      setPrevValidFolders(validFolders);
+      setOpenFolderIds((prev) => {
+        const kept = [...prev].filter((id) => validFolders.has(id));
+        return kept.length === prev.size ? prev : new Set(kept);
+      });
+    }
+  }
   // "error" is a failed first load; reopening retries rather than trusting it.
   const [projectChats, setProjectChats] = useState<
     Record<string, SidebarItem[] | "loading" | "error">
@@ -337,6 +394,21 @@ export function ProjectsPage({
   useEffect(() => {
     openProjectIdsRef.current = openProjectIds;
   }, [openProjectIds]);
+  // Projects restored as expanded (reload/remount) have no cached chats yet:
+  // fetch them once the project list is known-good, like a disclosure click.
+  const restoredLoadsRef = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!hasLoaded || loadFailed) return;
+    for (const project of projects) {
+      if (!openProjectIds.has(project.id)) continue;
+      if (restoredLoadsRef.current.has(project.id)) continue;
+      if (projectChats[project.id] !== undefined) continue;
+      restoredLoadsRef.current = new Set(restoredLoadsRef.current).add(project.id);
+      // Silent: an undefined cache already renders the skeleton.
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot restore load; the ref guards re-entry.
+      loadProjectChats(project.id, true);
+    }
+  }, [hasLoaded, loadFailed, projects, openProjectIds, projectChats, loadProjectChats]);
   useEffect(() => {
     const debounce = createHistoryRefreshDebounce(
       () => {
