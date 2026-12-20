@@ -48,7 +48,13 @@ def _render(rows, column, format_type):
 @pytest.mark.parametrize("column", ["messages", "conversations"])
 @pytest.mark.parametrize("format_type", ["auto", "chatml"])
 @pytest.mark.parametrize(
-    "roles", [("System", "User", "Assistant"), (" system ", "USER ", " Assistant")]
+    "roles",
+    [
+        ("System", "User", "Assistant"),
+        (" system ", "USER ", " Assistant"),
+        ("system", "human", "gpt"),
+        ("System", "Human", "Assistant"),
+    ],
 )
 def test_chatml_role_names_reach_the_template_in_lowercase(column, format_type, roles):
     expected = _render([_conversation("system", "user", "assistant")], column, format_type)
@@ -79,6 +85,7 @@ def test_mapped_message_columns_reach_the_template_in_lowercase(mapping):
 
     expected = render("user", "assistant")
     assert render("User", " Assistant ") == expected
+    assert render("human", "gpt") == expected
     assert "<|im_start|>assistant\n4" in expected[0]
 
 
