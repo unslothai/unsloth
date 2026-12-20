@@ -3734,6 +3734,10 @@ export const fr = {
       configurationFlagsSuffix: "pour les flags.",
       modelNote:
         "Claude Code et Codex nécessitent un modèle GGUF servi par llama-server, ou un modèle MLX. Les autres agents peuvent aussi utiliser des modèles basés sur transformers ; retirez --model pour utiliser le modèle déjà chargé dans Unsloth.",
+      health: {
+        notDetected: "Non détecté",
+        terminal: "Vérifiez la configuration de {agent} dans le terminal.",
+      },
       subagent: {
         title: "Utiliser un modèle local comme sous-agent",
         description:
@@ -3784,7 +3788,7 @@ export const fr = {
         persist:
           "Conserve d'une exécution à l'autre les données d'agent gérées par Unsloth.",
         asSubagent:
-          "Garde l'agent parent sur son modèle actuel et enregistre Unsloth comme sous-agent local (Claude Code, Codex, OpenCode et Pi).",
+          "Garde l'agent parent sur son modèle actuel et enregistre Unsloth comme sous-agent local (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode et Pi).",
         apiKey:
           "Fournit votre clé API Unsloth, ou lit la variable UNSLOTH_API_KEY.",
         reasoning:

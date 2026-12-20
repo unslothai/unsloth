@@ -3927,6 +3927,10 @@ export const id = {
       configurationFlagsSuffix: "untuk flag.",
       modelNote:
         "Claude Code dan Codex memerlukan model GGUF yang dilayani oleh llama-server, atau model MLX. Agen lain juga dapat menggunakan model berbasis transformer; hapus --model untuk menggunakan model yang sudah dimuat di Unsloth.",
+      health: {
+        notDetected: "Tidak terdeteksi",
+        terminal: "Periksa pengaturan {agent} di terminal.",
+      },
       subagent: {
         title: "Gunakan model lokal sebagai subagen",
         description:
@@ -3974,7 +3978,7 @@ export const id = {
         persist:
           "Pertahankan penyimpanan agen yang dikelola Unsloth di antara proses.",
         asSubagent:
-          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenCode, dan Pi).",
+          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode, dan Pi).",
         apiKey: "Berikan kunci API Unsloth Anda (atau atur UNSLOTH_API_KEY).",
         reasoning:
           "Gunakan penalaran di chat: on, off, atau auto. Auto mengikuti template chat model, yang biasanya berarti on.",

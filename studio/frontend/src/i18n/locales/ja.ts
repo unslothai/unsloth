@@ -3663,6 +3663,10 @@ export const ja = {
       configurationFlagsSuffix: "を参照してください。",
       modelNote:
         "Claude Code と Codex には、llama-server が提供する GGUF モデルか MLX モデルが必要です。他のエージェントは transformers ベースのモデルも利用できます。Unsloth に読み込み済みのモデルを使うには --model を外してください。",
+      health: {
+        notDetected: "未検出",
+        terminal: "ターミナルで {agent} の設定を確認します。",
+      },
       subagent: {
         title: "ローカルモデルをサブエージェントとして使う",
         description:
@@ -3713,7 +3717,7 @@ export const ja = {
         persist:
           "Unsloth が管理するエージェントのストレージを実行間で保持します。",
         asSubagent:
-          "親エージェントを現在のモデルのままにし、Unsloth をローカルのサブエージェントとして登録します (Claude Code、Codex、OpenCode、Pi)。",
+          "親エージェントを現在のモデルのままにし、Unsloth をローカルのサブエージェントとして登録します (Claude Code、Codex、OpenClaw、DeepSeek Harness、Mistral Vibe、OpenCode、Pi)。",
         apiKey:
           "Unsloth の API キーを指定します (または UNSLOTH_API_KEY を設定)。",
         reasoning:

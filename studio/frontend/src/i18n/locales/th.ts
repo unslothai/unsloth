@@ -3797,6 +3797,10 @@ export const th = {
       configurationFlagsSuffix: "สำหรับแฟล็ก",
       modelNote:
         "Claude Code และ Codex ต้องใช้โมเดล GGUF ที่ให้บริการโดย llama-server หรือโมเดล MLX เอเจนต์อื่นใช้โมเดลที่ทำงานด้วย transformers ได้ด้วย นำ --model ออกเพื่อใช้โมเดลที่โหลดอยู่ใน Unsloth แล้ว",
+      health: {
+        notDetected: "ตรวจไม่พบ",
+        terminal: "ตรวจสอบการตั้งค่า {agent} ในเทอร์มินัล",
+      },
       subagent: {
         title: "ใช้โมเดลภายในเครื่องเป็นเอเจนต์ย่อย",
         description:
@@ -3841,7 +3845,7 @@ export const th = {
         launch: "เปิดเอเจนต์ หรือแสดงเฉพาะคำสั่งและสภาพแวดล้อม",
         persist: "เก็บพื้นที่จัดเก็บของเอเจนต์ที่ Unsloth จัดการไว้ระหว่างการรันแต่ละครั้ง",
         asSubagent:
-          "ให้เอเจนต์หลักใช้โมเดลปัจจุบันต่อไป และลงทะเบียน Unsloth เป็นเอเจนต์ย่อยภายในเครื่อง (Claude Code, Codex, OpenCode และ Pi)",
+          "ให้เอเจนต์หลักใช้โมเดลปัจจุบันต่อไป และลงทะเบียน Unsloth เป็นเอเจนต์ย่อยภายในเครื่อง (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode และ Pi)",
         apiKey: "ระบุคีย์ API ของ Unsloth (หรือตั้งค่า UNSLOTH_API_KEY)",
         reasoning:
           "ใช้การให้เหตุผลในแชท: on, off หรือ auto โดย auto จะเป็นไปตามเทมเพลตแชทของโมเดล ซึ่งโดยปกติหมายถึง on",

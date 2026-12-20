@@ -3964,6 +3964,10 @@ export const nl = {
       configurationFlagsSuffix: "voor flags.",
       modelNote:
         "Claude Code en Codex vereisen een GGUF-model dat door llama-server wordt aangeboden, of een MLX-model. Andere agents kunnen ook modellen op basis van Transformers gebruiken; verwijder --model om het model te gebruiken dat al in Unsloth is geladen.",
+      health: {
+        notDetected: "Niet gedetecteerd",
+        terminal: "Controleer de instellingen van {agent} in de terminal.",
+      },
       subagent: {
         title: "Een lokaal model als subagent gebruiken",
         description:
@@ -4014,7 +4018,7 @@ export const nl = {
           "De agent starten, of alleen de opdracht en omgeving weergeven.",
         persist: "Door Unsloth beheerde agentopslag bewaren tussen runs.",
         asSubagent:
-          "Houd de bovenliggende agent op zijn huidige model en registreer Unsloth als lokale subagent (Claude Code, Codex, OpenCode en Pi).",
+          "Houd de bovenliggende agent op zijn huidige model en registreer Unsloth als lokale subagent (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode en Pi).",
         apiKey: "Geef je Unsloth-API-sleutel op (of stel UNSLOTH_API_KEY in).",
         reasoning:
           "Redeneren gebruiken in de chat: aan, uit of automatisch. Automatisch volgt het chatsjabloon van het model, wat meestal aan betekent.",

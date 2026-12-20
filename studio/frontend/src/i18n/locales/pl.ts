@@ -3963,6 +3963,10 @@ export const pl = {
       configurationFlagsSuffix: "na temat flag.",
       modelNote:
         "Claude Code i Codex wymagają modelu GGUF udostępnianego przez llama-server lub modelu MLX. Inni agenci mogą też używać modeli opartych na transformers; usuń --model, aby użyć modelu już wczytanego w Unsloth.",
+      health: {
+        notDetected: "Nie wykryto",
+        terminal: "Sprawdź konfigurację {agent} w terminalu.",
+      },
       subagent: {
         title: "Użyj modelu lokalnego jako podagenta",
         description:
@@ -4012,7 +4016,7 @@ export const pl = {
         persist:
           "Zachowuj magazyn agenta zarządzany przez Unsloth między uruchomieniami.",
         asSubagent:
-          "Pozostaw agenta nadrzędnego przy bieżącym modelu i zarejestruj Unsloth jako lokalnego podagenta (Claude Code, Codex, OpenCode i Pi).",
+          "Pozostaw agenta nadrzędnego przy bieżącym modelu i zarejestruj Unsloth jako lokalnego podagenta (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode i Pi).",
         apiKey: "Podaj klucz API Unsloth (lub ustaw UNSLOTH_API_KEY).",
         reasoning:
           "Używaj rozumowania w czacie: on, off lub auto. Auto stosuje szablon czatu modelu, co zwykle oznacza on.",

@@ -3943,6 +3943,10 @@ export const cs = {
       configurationFlagsSuffix: "s popisem příznaků.",
       modelNote:
         "Claude Code a Codex vyžadují model GGUF obsluhovaný přes llama-server nebo model MLX. Ostatní agenti mohou používat i modely založené na transformers; odeberte --model, chcete-li použít model, který je už načtený v Unsloth.",
+      health: {
+        notDetected: "Nenalezeno",
+        terminal: "Zkontrolujte nastavení {agent} v terminálu.",
+      },
       subagent: {
         title: "Použít místní model jako subagenta",
         description:
@@ -3990,7 +3994,7 @@ export const cs = {
         persist:
           "Zachovat úložiště agenta spravované aplikací Unsloth mezi běhy.",
         asSubagent:
-          "Ponechat nadřazeného agenta na jeho současném modelu a zaregistrovat Unsloth jako místního subagenta (Claude Code, Codex, OpenCode a Pi).",
+          "Ponechat nadřazeného agenta na jeho současném modelu a zaregistrovat Unsloth jako místního subagenta (Claude Code, Codex, OpenClaw, DeepSeek Harness, Mistral Vibe, OpenCode a Pi).",
         apiKey: "Zadat váš klíč API Unsloth (nebo nastavit UNSLOTH_API_KEY).",
         reasoning:
           "Používat v chatu uvažování: on, off nebo auto. Auto se řídí šablonou chatu modelu, což obvykle znamená zapnuto.",

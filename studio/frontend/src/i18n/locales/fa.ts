@@ -3910,6 +3910,10 @@ export const fa = {
       configurationFlagsSuffix: "مراجعه کنید.",
       modelNote:
         "Claude Code و Codex به یک مدل GGUF که با llama-server ارائه شود یا یک مدل MLX نیاز دارند. عامل‌های دیگر می‌توانند از مدل‌های مبتنی بر transformers نیز استفاده کنند؛ برای استفاده از مدلی که از قبل در Unsloth بارگذاری شده است، --model را حذف کنید.",
+      health: {
+        notDetected: "شناسایی نشد",
+        terminal: "تنظیمات {agent} را در ترمینال بررسی کنید.",
+      },
       subagent: {
         title: "استفاده از مدل محلی به‌عنوان زیرعامل",
         description:
@@ -3957,7 +3961,7 @@ export const fa = {
         persist:
           "فضای ذخیره‌سازی عامل را که Unsloth مدیریت می‌کند بین اجراها نگه دارید.",
         asSubagent:
-          "والد را روی مدل فعلی‌اش نگه دارید و Unsloth را به‌عنوان زیرعامل محلی ثبت کنید (Claude Code، Codex، OpenCode و Pi).",
+          "والد را روی مدل فعلی‌اش نگه دارید و Unsloth را به‌عنوان زیرعامل محلی ثبت کنید (Claude Code، Codex، OpenClaw، DeepSeek Harness، Mistral Vibe، OpenCode و Pi).",
         apiKey:
           "کلید API مربوط به Unsloth را وارد کنید (یا UNSLOTH_API_KEY را تنظیم کنید).",
         reasoning:
