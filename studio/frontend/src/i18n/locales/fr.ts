@@ -3826,7 +3826,7 @@ export const fr = {
       title: "Discussion",
       description: "Personnalisez le fonctionnement du chat sur cet appareil.",
       modelPickerSize: {
-        title: "Taille du sélecteur de modèle",
+        title: "Sélecteur de modèle",
         reset: "Réinitialiser",
         auto: "Auto",
         width: "Largeur",

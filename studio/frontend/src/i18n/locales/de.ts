@@ -3829,7 +3829,7 @@ export const de = {
       title: "Chat",
       description: "Passen Sie an, wie sich der Chat auf diesem Gerät verhält.",
       modelPickerSize: {
-        title: "Größe der Modellauswahl",
+        title: "Modellauswahl",
         reset: "Zurücksetzen",
         auto: "Automatisch",
         width: "Breite",

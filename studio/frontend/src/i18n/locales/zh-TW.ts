@@ -3859,7 +3859,7 @@ export const zhTW = {
       title: "聊天",
       description: "自訂聊天在此裝置上的運作方式。",
       modelPickerSize: {
-        title: "模型選擇器大小",
+        title: "模型選擇器",
         reset: "重設",
         auto: "自動",
         width: "寬度",

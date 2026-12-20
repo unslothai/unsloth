@@ -3818,7 +3818,7 @@ export const es = {
       title: "Chat",
       description: "Personaliza cómo funciona el chat en este dispositivo.",
       modelPickerSize: {
-        title: "Tamaño del selector de modelos",
+        title: "Selector de modelos",
         reset: "Restablecer",
         auto: "Automático",
         width: "Ancho",

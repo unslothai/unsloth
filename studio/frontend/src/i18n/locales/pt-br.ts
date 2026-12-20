@@ -3799,7 +3799,7 @@ export const ptBR = {
       title: "Chat",
       description: "Personalize o funcionamento do chat neste dispositivo.",
       modelPickerSize: {
-        title: "Tamanho do seletor de modelos",
+        title: "Seletor de modelos",
         reset: "Redefinir",
         auto: "Automático",
         width: "Largura",

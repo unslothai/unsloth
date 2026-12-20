@@ -3800,7 +3800,7 @@ export const en = {
       title: "Chat",
       description: "Customize how chat behaves on this device.",
       modelPickerSize: {
-        title: "Model picker size",
+        title: "Model picker",
         reset: "Reset",
         auto: "Auto",
         width: "Width",

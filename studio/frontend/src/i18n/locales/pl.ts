@@ -4064,7 +4064,7 @@ export const pl = {
       title: "Czat",
       description: "Dostosuj działanie czatu na tym urządzeniu.",
       modelPickerSize: {
-        title: "Rozmiar wyboru modelu",
+        title: "Wybór modelu",
         reset: "Resetuj",
         auto: "Automatycznie",
         width: "Szerokość",

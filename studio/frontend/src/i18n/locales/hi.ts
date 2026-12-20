@@ -3791,7 +3791,7 @@ export const hi = {
       title: "चैट",
       description: "इस डिवाइस पर चैट के व्यवहार को अपनी पसंद के अनुसार बदलें।",
       modelPickerSize: {
-        title: "मॉडल पिकर का आकार",
+        title: "मॉडल पिकर",
         reset: "रीसेट करें",
         auto: "स्वचालित",
         width: "चौड़ाई",

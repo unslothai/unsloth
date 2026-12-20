@@ -3725,7 +3725,7 @@ export const zhCN = {
       title: "聊天",
       description: "自定义此设备上的聊天行为。",
       modelPickerSize: {
-        title: "模型选择器大小",
+        title: "模型选择器",
         reset: "重置",
         auto: "自动",
         width: "宽度",

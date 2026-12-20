@@ -4024,7 +4024,7 @@ export const vi = {
       description:
         "Tùy chỉnh cách hoạt động của tính năng trò chuyện trên thiết bị này.",
       modelPickerSize: {
-        title: "Kích thước bộ chọn mô hình",
+        title: "Bộ chọn mô hình",
         reset: "Đặt lại",
         auto: "Tự động",
         width: "Chiều rộng",

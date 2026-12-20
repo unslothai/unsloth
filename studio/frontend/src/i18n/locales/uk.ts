@@ -4052,7 +4052,7 @@ export const uk = {
       title: "Чат",
       description: "Налаштуйте поведінку чату на цьому пристрої.",
       modelPickerSize: {
-        title: "Розмір вибору моделі",
+        title: "Вибір моделі",
         reset: "Скинути",
         auto: "Авто",
         width: "Ширина",

@@ -4025,7 +4025,7 @@ export const tr = {
       title: "Sohbet",
       description: "Sohbetin bu cihazda nasıl davranacağını özelleştirin.",
       modelPickerSize: {
-        title: "Model seçici boyutu",
+        title: "Model seçici",
         reset: "Sıfırla",
         auto: "Otomatik",
         width: "Genişlik",

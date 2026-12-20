@@ -3855,7 +3855,7 @@ export const he = {
       title: "צ'אט",
       description: "התאם אישית את התנהגות הצ'אט במכשיר זה.",
       modelPickerSize: {
-        title: "גודל בורר המודלים",
+        title: "בורר המודלים",
         reset: "איפוס",
         auto: "אוטומטי",
         width: "רוחב",

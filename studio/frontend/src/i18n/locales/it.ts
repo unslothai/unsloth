@@ -3618,7 +3618,7 @@ export const it = {
       description:
         "Personalizza il comportamento della chat su questo dispositivo.",
       modelPickerSize: {
-        title: "Dimensioni del selettore di modelli",
+        title: "Selettore di modelli",
         reset: "Reimposta",
         auto: "Automatico",
         width: "Larghezza",

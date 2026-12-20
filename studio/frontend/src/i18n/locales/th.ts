@@ -3890,7 +3890,7 @@ export const th = {
       title: "แชท",
       description: "ปรับแต่งการทำงานของแชทบนอุปกรณ์นี้",
       modelPickerSize: {
-        title: "ขนาดตัวเลือกโมเดล",
+        title: "ตัวเลือกโมเดล",
         reset: "รีเซ็ต",
         auto: "อัตโนมัติ",
         width: "ความกว้าง",

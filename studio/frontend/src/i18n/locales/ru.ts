@@ -3798,7 +3798,7 @@ export const ru = {
       title: "Чат",
       description: "Настройка поведения чата на этом устройстве.",
       modelPickerSize: {
-        title: "Размер выбора модели",
+        title: "Выбор модели",
         reset: "Сбросить",
         auto: "Авто",
         width: "Ширина",

@@ -3761,7 +3761,7 @@ export const ko = {
       title: "채팅",
       description: "이 기기에서 채팅이 작동하는 방식을 사용자 지정합니다.",
       modelPickerSize: {
-        title: "모델 선택기 크기",
+        title: "모델 선택기",
         reset: "재설정",
         auto: "자동",
         width: "너비",

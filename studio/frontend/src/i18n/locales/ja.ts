@@ -3753,7 +3753,7 @@ export const ja = {
       title: "チャット",
       description: "このデバイスでのチャットの動作をカスタマイズします。",
       modelPickerSize: {
-        title: "モデル選択のサイズ",
+        title: "モデル選択",
         reset: "リセット",
         auto: "自動",
         width: "幅",

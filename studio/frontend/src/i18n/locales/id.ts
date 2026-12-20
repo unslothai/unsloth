@@ -4026,7 +4026,7 @@ export const id = {
       title: "Chat",
       description: "Sesuaikan perilaku chat di perangkat ini.",
       modelPickerSize: {
-        title: "Ukuran pemilih model",
+        title: "Pemilih model",
         reset: "Atur ulang",
         auto: "Otomatis",
         width: "Lebar",

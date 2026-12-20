@@ -4011,7 +4011,7 @@ export const fa = {
       title: "گفتگو",
       description: "رفتار گفتگو را در این دستگاه سفارشی کنید.",
       modelPickerSize: {
-        title: "اندازه انتخابگر مدل",
+        title: "انتخابگر مدل",
         reset: "بازنشانی",
         auto: "خودکار",
         width: "عرض",

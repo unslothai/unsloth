@@ -4066,7 +4066,7 @@ export const nl = {
       title: "Chat",
       description: "Pas aan hoe chat zich op dit apparaat gedraagt.",
       modelPickerSize: {
-        title: "Grootte van modelkiezer",
+        title: "Modelkiezer",
         reset: "Opnieuw instellen",
         auto: "Automatisch",
         width: "Breedte",

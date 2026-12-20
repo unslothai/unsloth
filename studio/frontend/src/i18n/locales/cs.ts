@@ -4042,7 +4042,7 @@ export const cs = {
       title: "Chat",
       description: "Přizpůsobte si chování chatu v tomto zařízení.",
       modelPickerSize: {
-        title: "Velikost výběru modelu",
+        title: "Výběr modelu",
         reset: "Obnovit",
         auto: "Automaticky",
         width: "Šířka",

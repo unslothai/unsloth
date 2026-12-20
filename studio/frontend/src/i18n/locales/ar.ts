@@ -3783,7 +3783,7 @@ export const ar = {
       title: "المحادثة",
       description: "خصّص طريقة عمل المحادثة على هذا الجهاز.",
       modelPickerSize: {
-        title: "حجم منتقي النماذج",
+        title: "منتقي النماذج",
         reset: "إعادة تعيين",
         auto: "تلقائي",
         width: "العرض",

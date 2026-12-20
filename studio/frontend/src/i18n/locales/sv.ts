@@ -3944,7 +3944,7 @@ export const sv = {
       title: "Chatt",
       description: "Anpassa hur chatten fungerar på den här enheten.",
       modelPickerSize: {
-        title: "Storlek på modellväljaren",
+        title: "Modellväljare",
         reset: "Återställ",
         auto: "Auto",
         width: "Bredd",
