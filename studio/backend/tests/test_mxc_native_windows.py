@@ -246,8 +246,8 @@ def test_native_mxc_powershell_variants_pass_live_terminal_controls(shell_name, 
     if target is not None:
         # A Microsoft Store PowerShell is on PATH as an app execution alias, a reparse point the
         # profile refuses by design; the program it names is the PowerShell the sandbox can run.
-        refused, why = mxc_probe.probe(selected, execution_kind = "terminal", force = True)
-        assert not refused
+        alias_available, why = mxc_probe.probe(selected, execution_kind = "terminal", force = True)
+        assert not alias_available
         assert "reparse point" in why, why
         selected = target
     exit_codes = []
