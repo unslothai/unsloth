@@ -10248,6 +10248,58 @@ def test_agent_checks_the_context_fits_its_own_prompt(
 
 
 @pytest.mark.parametrize(
+    "agent,flags,window,expected",
+    [
+        ("claude", ["--tools", "minimal"], 16384, ["--tools=Read"]),
+        ("claude", ["--tools=coding"], 65536, ["--tools=Bash,Read,Edit,Write"]),
+        ("claude", ["--tools", "auto"], 16384, ["--tools=Bash,Read,Edit,Write"]),
+        ("claude", ["--tools", "auto"], 131072, []),
+        ("pi", ["--tools", "minimal"], 8192, ["--tools", "read"]),
+        ("pi", ["--tools=coding"], 8192, ["--tools", "read,bash,edit,write"]),
+        ("pi", ["--tools", "auto"], 8192, []),
+        ("pi", ["--tools", "auto", "-t", "read"], 8192, ["-t", "read"]),
+        ("pi", ["--no-tools", "--tools", "coding"], 8192, ["--no-tools"]),
+        ("claude", ["--tools", "minimal", "-p", "Review"], 16384, ["--tools=Read", "-p", "Review"]),
+        ("claude", ["--tools", "coding", "--tools="], 65536, ["--tools="]),
+        ("claude", ["--", "--tools", "minimal"], 65536, ["--", "--tools", "minimal"]),
+    ],
+)
+def test_tool_profile(fake_studio, launched, agent, flags, window, expected):
+    fake_studio.state["models"] = [{**MODEL, "context_length": window}]
+    result = CliRunner().invoke(start.start_app, [agent, *flags])
+    assert result.exit_code == 0, result.output
+    [command] = launched
+    if expected:
+        assert command[-len(expected) :] == expected
+        command = command[: -len(expected)]
+    assert not any(flag.startswith("--tools") for flag in command)
+    assert not any(flag in command for flag in ("--allowedTools", "--dangerously-skip-permissions"))
+
+
+def test_tool_profile_continue(fake_studio, launched):
+    runner = CliRunner()
+    for args in (["claude", "--tools", "minimal"], ["--continue"]):
+        result = runner.invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert "--tools=Read" in launched[-1]
+
+
+def test_tool_profile_conflict(fake_studio, launched):
+    result = CliRunner().invoke(start.start_app, ["pi", "--tools", "minimal", "--tools=coding"])
+    assert result.exit_code == 1
+    assert "only one --tools profile" in result.output
+    assert not launched
+
+
+@pytest.mark.parametrize("flags", [["codex"], ["pi", "--as-subagent"], ["claude", "--app"]])
+def test_tool_profile_unsupported(fake_studio, launched, flags):
+    result = CliRunner().invoke(start.start_app, [*flags, "--tools", "minimal"])
+    assert result.exit_code == 1
+    assert "tool profiles" in result.output
+    assert not launched
+
+
+@pytest.mark.parametrize(
     "flags",
     [["--lean"], ["--tools=Bash,Read,Edit,Write"], ["--tools", "Bash,Read,Edit,Write"]],
 )
