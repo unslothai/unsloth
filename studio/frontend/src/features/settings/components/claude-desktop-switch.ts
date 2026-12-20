@@ -9,7 +9,6 @@ export type ClaudeDesktopStatus = {
   local: boolean;
 };
 
-// The CLI can switch profiles while Settings or the quit dialog is open.
 export function desktopAction(
   wasConnected: boolean,
   current: ClaudeDesktopStatus,

@@ -61,9 +61,7 @@ def _model() -> Optional[dict]:
     from core.inference import model_slots
     from routes.inference import _slot_model_objects
 
-    # Desktop sends desktop.MODEL_NAME, which Studio routes to the main model, never a kept one.
     for entry in model_slots.in_slot(None, _slot_model_objects) or ():
-        # /v1/messages refuses an NPU model.
         if entry.get("device") == "npu":
             continue
         if entry.get("id") and entry.get("task") is None and not entry.get("connection"):
@@ -137,7 +135,6 @@ def _holder(record: dict) -> Optional[dict]:
 
 
 def recover() -> None:
-    """Clean up only a dead session whose generated key belongs to this installation."""
     with _lock:
         record = desktop.state()
         holder = _holder(record)
@@ -148,7 +145,6 @@ def recover() -> None:
 
 
 def shutdown() -> None:
-    """Studio is quitting; whatever is left is switched back on the next start."""
     with _lock:
         record = desktop.state()
         holder = record.get("studio")

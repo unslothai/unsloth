@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stdlib only: the CLI imports it. Profile format from @maxkongerskov, #21701 and #21878."""
+"""Stdlib only: the CLI imports it. Profile format per #21701 and #21878."""
 
 import contextlib
 import hashlib
@@ -25,7 +25,6 @@ CACHE_ENV = {
 }
 _BUNDLE = "com.anthropic.claudefordesktop"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-# https://claude.com/docs/third-party/claude-desktop/mdm: only these managed keys leave a local profile in force.
 _APP_BEHAVIOR_KEYS = {
     "disableAutoUpdates",
     "releaseChannel",
@@ -58,7 +57,6 @@ def root() -> Path:
         return Path.home() / "Library" / "Application Support" / "Claude-3p"
     if os.name == "nt":
         plain = _local_app_data() / "Claude-3p"
-        # Some Windows 10 MSIX installs keep their data in the package folder.
         packaged = _local_app_data() / "Packages/Claude_pzs8sxrjxfjjc/LocalCache/Local/Claude-3p"
         return packaged if packaged.is_dir() and not plain.is_dir() else plain
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "Claude-3p"
@@ -78,7 +76,6 @@ def _read(path: Path) -> dict:
 
 
 def _retry(operation, *args):
-    # A Windows reader can hold the file for a moment.
     for delay in (0.05, 0.1, 0.2, 0.4, 0):
         try:
             return operation(*args)
@@ -139,10 +136,8 @@ def connected() -> bool:
 
 @contextlib.contextmanager
 def _profile_lock():
-    """Serialize profile updates across the CLI, Studio and detached cleanup helpers."""
     directory = root()
     directory.mkdir(parents = True, exist_ok = True, mode = 0o700)
-    # Keep the lock file in place so every waiter locks the same inode.
     with (directory / ".unsloth.lock").open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
@@ -156,7 +151,6 @@ def _profile_lock():
 
 @_profile_lock()
 def connect(base: str, key: str, label: str, **record) -> None:
-    """Write while Claude Desktop is closed: it saves its settings when it quits."""
     profile, meta_path, state_path = _paths()
     meta = _library(meta_path)
     previous = meta.get("appliedId")
@@ -187,7 +181,6 @@ def disconnect(expected_digest: Optional[str] = None) -> dict:
     record = state()
     if expected_digest is not None and _session_digest(record) != expected_digest:
         return {}
-    # Keep both the profile and the previous selection until the library is writable again.
     meta = _library(meta_path)
     entries = _others(meta)
     if meta.get("appliedId") == PROFILE_ID:
@@ -271,7 +264,6 @@ def pids() -> list:
 
 
 def _linux_main_pid(running: list) -> Optional[int]:
-    # Electron helpers share the name; only the main process takes the quit.
     for pid in running:
         with contextlib.suppress(OSError):
             args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
@@ -281,7 +273,6 @@ def _linux_main_pid(running: list) -> Optional[int]:
 
 
 def quit_app(timeout: float = 30) -> bool:
-    """Request a graceful quit only after the user agrees."""
     running = pids()
     if not running:
         return True
@@ -309,11 +300,9 @@ def claude_autocompact_pct(window: int) -> str:
 def context_env(window: int) -> dict:
     env = {
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(window),
-        # Claude ignores smaller auto-compact windows. Clear any inherited override.
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(window) if window >= 100_000 else "",
         "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": claude_autocompact_pct(window),
     }
-    # Claude reserves up to 20k for output before compacting.
     output = max(1, window // 4)
     if output < 20_000:
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(output)
@@ -378,8 +367,6 @@ def _wait_for_close(digest: str) -> None:
 def _managed_keys() -> set:
     if os.name == "nt":
         import winreg
-
-        # A machine policy shadows the whole user policy.
         for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
             try:
                 key = winreg.OpenKey(

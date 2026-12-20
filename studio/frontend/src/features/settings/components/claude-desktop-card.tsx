@@ -51,7 +51,6 @@ export function ClaudeDesktopCard() {
   }, []);
 
   useEffect(() => {
-    // An older backend, a remote browser or a non-owner has no card.
     authFetch(BASE)
       .then((res) => (res.ok ? res.json() : null))
       .then(setStatus)

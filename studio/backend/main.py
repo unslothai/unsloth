@@ -1218,7 +1218,6 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
 
-    # Off the event loop: it may wait for Claude Desktop to quit.
     threading.Thread(
         target = _claude_desktop, args = ("recover",), name = "claude-desktop-recover", daemon = True
     ).start()

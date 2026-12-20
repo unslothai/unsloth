@@ -8322,7 +8322,6 @@ def _revoke_app_key(
         return False
     try:
         if expected_key is not None:
-            # A restarted server at this address may use a different database.
             listed = _http_json("GET", f"{base}/api/auth/api-keys", token).get("api_keys", [])
             prefix = expected_key[len("sk-unsloth-") :][:8]
             if len(prefix) != 8 or not any(
@@ -8694,7 +8693,6 @@ def _desktop_would_use(base: str, key: str, model_id: str) -> bool:
     routed = _served_identity(base, key, _claude_desktop.MODEL_NAME)
     if any(mine) and any(routed):
         return mine == routed
-    # A kept model can be listed first when the primary slot is empty.
     return any(
         m.get("primary") is True and m.get("loaded") is not False and m.get("id") == model_id
         for m in _loaded_models(base, key)
@@ -8725,7 +8723,6 @@ def _release_desktop_key(record: dict) -> bool:
     if not key:
         return False
     if record.get("key_proof"):
-        # A reset can remove the row, and the original server may no longer be running.
         return _desktop_auth_storage().revoke_matching_api_key(
             int(key_id), key, record["key_proof"]
         )
@@ -8738,7 +8735,6 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
     window = int(entry.get("context_length") or entry.get("max_context_length") or 0)
     if entry.get("connection") or window <= 0:
         _fail("Claude Desktop needs a loaded local model with a known context length.")
-    # Desktop always sends MODEL_NAME, which Studio routes to its main model, not a kept one.
     if not _desktop_would_use(base, key, entry["id"]):
         _fail(
             f"Could not verify that {entry['id']} is the main model in Unsloth. "
@@ -8781,7 +8777,6 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
         if not _quit_claude_desktop():
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
-        # A waiting helper may have restored the previous profile while Claude quit.
         if not _release_desktop_key(_refuse_a_live_desktop_owner()):
             _fail(
                 "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
@@ -8819,7 +8814,6 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         # A second Ctrl+C must not cut the switch back short.
         previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
-            # Studio's Agents tab may have disconnected or taken the app over meanwhile.
             try:
                 revoke_session_key()
                 current = _claude_desktop.state()
@@ -9327,7 +9321,6 @@ def claude(
         error = _claude_desktop.policy_error()
         if error:
             _fail(error)
-        # Before the load, which would change the model the running session's app is on.
         _refuse_a_live_desktop_owner()
     # The route gate is a hook the Windows claude cannot run from WSL, so its own tools would stay on.
     if auto_route and _wsl_windows_executable(["claude"]):
@@ -9447,7 +9440,6 @@ def claude(
         _shutdown_auto_served()
         raise
     if app:
-        # An auto-started server rejects a key meant for another one; _connect then minted its own.
         return _claude_app_session(base, key, api_key if key == api_key else None, entry)
     model_id = entry["id"]
     if as_subagent:

@@ -2132,7 +2132,6 @@ def revoke_api_key(
 
 
 def desktop_key_proof(key_id: int, raw_key: str) -> str:
-    """Bind the profile to its issuing auth.db even after a password reset deletes the row."""
     message = f"claude-desktop:{key_id}:{raw_key}".encode()
     return hmac.new(get_or_create_identity_secret(), message, hashlib.sha256).hexdigest()
 
