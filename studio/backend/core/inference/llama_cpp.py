@@ -12628,6 +12628,12 @@ def _qwen4_cpu_mmid_local_env(
 # decode +14.1% / +13.0%, chat +13.6% / +15.0%, same greedy text and draft acceptance.
 _GEMMA_Q8_SPLIT_D_ENV = "UNSLOTH_GEMMA_Q8_SPLIT_D"
 _CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_RESERVE")
+# unslothai/llama.cpp#708 opens the Gemma Q8_0 D=512 MMA decode-attention window; same plans as the split-D pair,
+# decided on its own. Gemma-4 26B-A4B UD-Q4_K_XL + MTP2, Q8_0 K/V, Studio's L4 argv with split-D on, r14.2
+# prebuilt b13171-mix-036ab38, Colab L4: decode d8k +2.9%, d16k +7.9%; d0 / chat / copy / d64k within 0.4%
+# (split-D owns >= 16K cells); A/A <= 0.26%; same greedy text 24/24.
+_GEMMA_FA_Q8_INLINE_ENV = "UNSLOTH_GEMMA_FA_Q8_INLINE"
+_CUDA_FA_Q8_INLINE_ENV = "GGML_CUDA_FA_Q8_INLINE"
 # #658 copies the down bank of missed experts on a side stream while gate/up run (Qwen4 bank shapes, one
 # CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
 _MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
@@ -12954,6 +12960,13 @@ def _cuda_pin_env(
         and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
     ):
         added.update({name: "1" for name in _CUDA_FA_Q8_SPLIT_D_ENVS})
+    if (
+        gemma_q8_mtp
+        and _moe_switch(_GEMMA_FA_Q8_INLINE_ENV, switch_env) != "off"
+        and _CUDA_FA_Q8_INLINE_ENV not in env
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_FA_Q8_INLINE_ENV)
+    ):
+        added[_CUDA_FA_Q8_INLINE_ENV] = "1"
     if (
         gemma_q8_mtp
         and _moe_switch(_GEMMA_EARLY_FA_MASK_ENV, switch_env) != "off"
@@ -65230,6 +65243,7 @@ _binary_scan.register(
     *(
         _env_marker(name)
         for name in (
+            _CUDA_FA_Q8_INLINE_ENV,
             _CUDA_HC_PROMPT_FUSE_ENV,
             _CUDA_MMQ_FIXUP_FAST_ENV,
             _CUDA_MMVQ_F32_ACT_ENV,
