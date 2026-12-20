@@ -70,7 +70,9 @@ test("CPU, GPU load and power take no warning level: a busy host is the normal c
     assert.ok(row);
     assert.doesNotMatch(row, /level=/);
   }
-  assert.match(floatingMonitor, /level=\{temperatureLevel\(row\.temperatureC\)\}/);
+  assert.match(floatingMonitor, /level=\{temperatureLevel\(celsius\)\}/);
+  assert.match(floatingMonitor, /<TemperatureRow celsius=\{row\.temperatureC\}/);
+  assert.match(floatingMonitor, /<TemperatureRow celsius=\{cpuTemp\} cpu/);
   assert.match(floatingMonitor, /level=\{usageLevel\(ramPercent\)\}/);
 });
 

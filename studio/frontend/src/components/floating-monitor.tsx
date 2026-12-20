@@ -51,6 +51,8 @@ import {
 } from "react";
 
 import {
+  cpuPower,
+  cpuTemperature,
   formatGiB,
   formatGiBUsage,
   formatPower,
@@ -106,10 +108,25 @@ function MonitorSection({
   );
 }
 
+function TemperatureRow({ celsius, cpu = false }: { celsius: number; cpu?: boolean }) {
+  const t = useT();
+  const unit = useTemperatureUnit();
+  return (
+    <MeterRow
+      testId={cpu ? "floating-monitor-cpu-temperature" : undefined}
+      label={t("settings.resources.liveMonitor.temperature")}
+      hint={cpu ? "CPU" : t("settings.resources.liveMonitor.temperatureHint")}
+      readout={formatTemperature(celsius, unit)}
+      percent={celsius}
+      level={temperatureLevel(celsius)}
+      compact={true}
+    />
+  );
+}
+
 // A busy GPU is the normal case: only heat warns.
 function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
-  const temperatureUnit = useTemperatureUnit();
   return (
     <>
       {row.loadPct !== null && (
@@ -122,14 +139,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
         />
       )}
       {row.temperatureC !== null && (
-        <MeterRow
-          label={t("settings.resources.liveMonitor.temperature")}
-          hint={t("settings.resources.liveMonitor.temperatureHint")}
-          readout={formatTemperature(row.temperatureC, temperatureUnit)}
-          percent={row.temperatureC}
-          level={temperatureLevel(row.temperatureC)}
-          compact={true}
-        />
+        <TemperatureRow celsius={row.temperatureC} />
       )}
       {row.powerDrawW !== null && (
         <MeterRow
@@ -458,6 +468,16 @@ function FloatingMonitorPanel({
     (state) => state.detailMetrics,
   );
   const detailMetrics = selectedDetailMetrics(storedDetailMetrics);
+  const packageW = cpuPower(
+    systemInfo.cpu?.power_draw_w,
+    ramKnown && showDetails && !stale,
+    detailMetrics,
+  );
+  const cpuTemp = cpuTemperature(
+    systemInfo.cpu?.temperature_c,
+    ramKnown && showDetails && !stale,
+    detailMetrics,
+  );
   const cpuPercent = ramKnown
     ? clampPercent(systemInfo.cpu?.usage_percent ?? 0)
     : null;
@@ -762,6 +782,16 @@ function FloatingMonitorPanel({
               readout={cpuPercent === null ? "--" : `${Math.round(cpuPercent)}%`}
               percent={cpuPercent}
             />
+            {cpuTemp !== null && <TemperatureRow celsius={cpuTemp} cpu />}
+            {packageW !== null && (
+              <MeterRow
+                testId="floating-monitor-cpu-power"
+                label={t("settings.resources.liveMonitor.power")}
+                hint="CPU Package"
+                readout={formatPower(packageW, null)}
+                compact={true}
+              />
+            )}
             <MeterRow
               testId={unifiedRow ? "floating-monitor-memory" : "floating-monitor-ram"}
               label={
