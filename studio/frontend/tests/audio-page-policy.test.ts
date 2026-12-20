@@ -1487,3 +1487,31 @@ test("Speak can use an MLX chat decoder without replacing the chat or a dedicate
   assert.equal(macTtsPickAction({ ...pick, mlxSpeech: true }), "allow");
   assert.equal(macTtsPickAction(pick), "reject");
 });
+
+test("Speak routes to the selected chat decoder even when the primary also speaks", async () => {
+  const primary = {
+    ...chatPrimary,
+    active_model: "LFM3-Audio",
+    model_identifier: "LFM3-Audio",
+    audio_type: "audio_vlm",
+    speaks: true,
+    audio_workflows: ["speak"],
+    serving: ["LFM3-Audio", "LFM3-Omni"],
+    serving_checkpoints: ["LFM3-Audio", "/models/LFM3-Omni"],
+  };
+  const omni = {
+    ...primary,
+    active_model: "LFM3-Omni",
+    model_identifier: "/models/LFM3-Omni",
+  };
+  const selected = await describeAudioSlot(primary, async () => omni, omni.model_identifier);
+  assert.equal(selected.status, omni);
+  assert.equal(selected.slotModel, omni.model_identifier);
+  assert.equal(selected.slotLabel, omni.active_model);
+  const switchedBack = await describeAudioSlot(primary, async () => omni, primary.model_identifier);
+  assert.equal(switchedBack.slotModel, null);
+  assert.equal(switchedBack.status, primary);
+  // A stale probe can return the primary after the kept model was ejected.
+  const gone = await describeAudioSlot(primary, async () => primary, omni.model_identifier);
+  assert.equal(gone.slotModel, null);
+});

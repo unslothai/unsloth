@@ -27185,6 +27185,15 @@ def _apply_builtin_voice(payload, voice: Optional[str], options) -> None:
         payload.audio_options = {**(payload.audio_options or {}), "voice": voice}
 
 
+def _chat_model_reads_aloud(info: dict) -> bool:
+    # MLX spoken replies alone do not guarantee a standalone TTS decoder.
+    return (
+        info.get("audio_type") == "audio_vlm"
+        and bool(info.get("speaks"))
+        and (not info.get("is_mlx") or "speak" in (info.get("audio_workflows") or ()))
+    )
+
+
 async def _generate_tts_wav(
     text: str,
     payload: ChatCompletionRequest,
@@ -27279,14 +27288,7 @@ async def _generate_tts_wav(
                 headers = problem_headers("not_loaded", kind = "audio"),
             )
         model_info = backend.models.get(backend.active_model_name, {})
-        # MLX spoken replies alone do not guarantee a standalone TTS decoder.
-        chat_speaks = (
-            model_info.get("audio_type") == "audio_vlm"
-            and bool(model_info.get("speaks"))
-            and (
-                not model_info.get("is_mlx") or "speak" in (model_info.get("audio_workflows") or ())
-            )
-        )
+        chat_speaks = _chat_model_reads_aloud(model_info)
         if not model_info.get("is_audio") and not chat_speaks:
             raise HTTPException(status_code = 400, detail = "Active model is not an audio model.")
         model_name = _orchestrator_public_model_id(backend)
@@ -28019,6 +28021,8 @@ def _resident_audio_workflows() -> list[str]:
     backend = _peek_inference_backend()
     active = getattr(backend, "active_model_name", None)
     info = (backend.models.get(active) or {}) if active else {}
+    if _chat_model_reads_aloud(info):
+        return ["speak"]
     workflows = (
         list(info.get("audio_workflows") or status_audio_workflows(True, info.get("audio_type")))
         if info.get("is_audio")
@@ -43936,7 +43940,11 @@ def _slot_model_objects() -> list[dict]:
             entry["context_length"] = _ctx
         audio_type = model_info.get("audio_type")
         is_sep = audio_type == AUDIO_CPP_SEP_AUDIO_TYPE
-        if (
+        if _chat_model_reads_aloud(model_info):
+            # Keep the chat task so the same entry remains available for text generation.
+            entry["audio_workflows"] = ["speak"]
+            _add_audio_voices(entry, model_info.get("audio_options"))
+        elif (
             not model_info.get("is_mlx")
             and model_info.get("is_audio")
             and (audio_type in _TRANSFORMERS_TTS_AUDIO_TYPES or is_sep)

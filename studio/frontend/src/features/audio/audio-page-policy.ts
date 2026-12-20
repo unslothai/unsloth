@@ -795,17 +795,17 @@ interface AudioSlot {
 export async function describeAudioSlot(
   primary: InferenceStatusResponse,
   probe: (model: string) => Promise<InferenceStatusResponse>,
+  selectedSpeaker?: string | null,
 ): Promise<AudioSlot> {
-  if (primary.is_audio) {
-    return { status: primary, slotModel: null, slotLabel: null };
-  }
   const serving = primary.serving ?? [];
   const checkpoints = primary.serving_checkpoints ?? [];
-  let speakingChat: AudioSlot | null = chatModelReadsAloud(primary)
-    ? { status: primary, slotModel: null, slotLabel: null }
-    : null;
+  const active = { status: primary, slotModel: null, slotLabel: null };
+  let dedicated: AudioSlot | null = primary.is_audio ? active : null;
+  let speakingChat: AudioSlot | null = chatModelReadsAloud(primary) ? active : null;
   // A kept model can share the active one's short name: compare checkpoints when sent.
   const primaryId = primary.model_identifier || primary.active_model;
+  if (speakingChat && selectedSpeaker === primaryId) return speakingChat;
+  if (dedicated && !selectedSpeaker) return dedicated;
   for (let i = 0; i < serving.length; i++) {
     const checkpoint = checkpoints[i];
     const id = checkpoint || serving[i];
@@ -821,11 +821,19 @@ export async function describeAudioSlot(
     );
     // Route by the probed id: a local model's status shows only a short name.
     if (!slot?.active_model) continue;
+    const slotId = slot.model_identifier || slot.active_model;
+    if (slotId === primaryId) continue;
     const view = { status: slot, slotModel: id, slotLabel: slot.active_model };
-    if (slot.is_audio) return view;
-    // Prefer a dedicated voice already loaded beside Chat.
-    if (!speakingChat && chatModelReadsAloud(slot)) speakingChat = view;
+    if (slot.is_audio) {
+      if (!selectedSpeaker) return view;
+      dedicated ??= view;
+    } else if (chatModelReadsAloud(slot)) {
+      if (slotId === selectedSpeaker || id === selectedSpeaker) return view;
+      speakingChat ??= view;
+    }
   }
+  // With no explicit chat decoder selected, prefer a dedicated voice.
+  if (dedicated) return dedicated;
   if (speakingChat) return speakingChat;
   // No audio model loaded: never let Eject or the header act on the chat model.
   return {
