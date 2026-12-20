@@ -27,7 +27,14 @@ CELLS = {
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
     "q4": "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g12_stock": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
+    "ink_cpu": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|pin_oi_lib",
+    "ink_cpu_off": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|pin_oi_lib_fp4_off",
+    "ink_cpu_stock": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|auto",
+    "g_cpu": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r32|pin_oi_lib",
+    "ink12_ot": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib_ot",
+    "ink24": "cuda-linux|inkling2_mini_q4kxl|v24|g4|r64|pin_oi_lib",
 }
+FP4 = "GGML_CPU_FP4_ROWS4"
 PINS = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
@@ -116,3 +123,32 @@ def test_build_without_the_switches_is_left_alone(plans):
     # Same plan (context, batch, fit, cache, spec): the rows only add env.
     plain = {**plans["g12"], "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g12_stock"], "env_added": {}})
+
+
+def _fp4(row):
+    assert row.get("argv"), row.get("error")
+    return (row.get("env_added") or {}).get(FP4)
+
+
+def test_cpu_only_nvfp4_launch_gets_fp4_rows4(plans):
+    # Inkling-2-Mini UD-Q4_K_XL: routed experts are NVFP4, and a CPU-only host runs them all.
+    assert _fp4(plans["ink_cpu"]) == "2"
+    assert _fp4(plans["ink_cpu_off"]) is None
+    # A build that does not read the switch (the stub libraries) is left alone.
+    assert _fp4(plans["ink_cpu_stock"]) is None
+    # Same plan otherwise.
+    plain = {**plans["ink_cpu"], "env_added": {}}
+    assert H.summary(plain) == H.summary({**plans["ink_cpu_stock"], "env_added": {}})
+
+
+def test_spilled_nvfp4_experts_get_fp4_rows4(plans):
+    assert _fp4(plans["ink12_ot"]) == "2"
+    assert (plans["ink12_ot"].get("env_added") or {}).get("GGML_CPU_MMID_LOCAL_WIDE") == "1"
+
+
+def test_fp4_rows4_needs_nvfp4_weights_on_the_cpu(plans):
+    # Gemma-4 has no FP4 tensor; a GPU-resident Inkling keeps its NVFP4 experts on the GPU.
+    assert _fp4(plans["g_cpu"]) is None
+    assert _fp4(plans["ink24"]) is None
+    for key in ("g12", "g12_ot", "g24", "g16_rocm", "ink", "q4"):
+        assert _fp4(plans[key]) is None, key

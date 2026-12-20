@@ -13905,10 +13905,12 @@ _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 
 @dataclass(frozen = True)
 class _PinOptIn:
-    env: str  # the llama.cpp switch, set to "1"
+    env: str  # the llama.cpp switch, set to ``value``
     switch: str  # UNSLOTH_* kill switch
     globs: tuple  # libraries one of which must read ``env``
-    archs: frozenset  # GGUF general.architecture values measured
+    archs: Optional[
+        frozenset
+    ]  # GGUF general.architecture values measured; None: any (``cpu_types`` gates)
     backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
     single_gpu: bool = True
     requires: tuple = ()  # switches that must be "1" first (stacked measurements)
@@ -13916,6 +13918,81 @@ class _PinOptIn:
         None  # argv / env predicate
     )
     host: Optional[Callable[[], bool]] = None  # host predicate (CPU vendor), not lifted by =on
+    value: str = "1"
+    # ggml weight types of which at least one tensor must run on the CPU (_cpu_runs_weight_types), not lifted by =on
+    cpu_types: frozenset = frozenset()
+
+
+# GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
+_GGML_TYPE_NVFP4 = 40
+# Windows names the CPU backend ggml-cpu-<isa>.dll; a glob family joins every scan of the files it names.
+_GGML_CPU_FP4_LIB_GLOBS = ("libggml-cpu*.so*", "ggml-cpu*.dll", "llama-server")
+
+
+@functools.lru_cache(maxsize = 64)
+def _gguf_file_weight_types(path: str, _size: int, _mtime_ns: int) -> "tuple[frozenset, frozenset]":
+    """(routed expert, other) ggml type ids of one GGUF's tensors, read from its header only."""
+    from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
+
+    experts: set = set()
+    other: set = set()
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
+            raise ValueError(f"not a GGUF v2+ file: {path}")
+        n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        for _ in range(n_kv):
+            f.seek(struct.unpack("<Q", f.read(8))[0], 1)
+            LlamaCppBackend._gguf_skip_value(f, struct.unpack("<I", f.read(4))[0])
+        for _ in range(n_tensors):
+            name = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+            f.seek(8 * struct.unpack("<I", f.read(4))[0], 1)
+            ggml_type, _offset = struct.unpack("<IQ", f.read(12))
+            block = _BLOCK_RE.match(name)
+            (experts if block and _MOE_EXPERT_RE.match(block.group(2)) else other).add(ggml_type)
+    return frozenset(experts), frozenset(other)
+
+
+def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
+    """``_gguf_file_weight_types`` over every shard of a split; cached per file identity. Raises on a missing shard."""
+    from core.inference.offload_layout import split_shard_paths
+
+    experts: frozenset = frozenset()
+    other: frozenset = frozenset()
+    for path in split_shard_paths(model_path) or [model_path]:
+        st = os.stat(path)
+        part_experts, part_other = _gguf_file_weight_types(str(path), st.st_size, st.st_mtime_ns)
+        experts |= part_experts
+        other |= part_other
+    return experts, other
+
+
+def _cpu_runs_weight_types(
+    cmd: Sequence[str], env: Mapping[str, str], types: frozenset, weights_on_cpu: bool
+) -> bool:
+    """Whether a tensor of one of ``types`` in the target GGUF runs on the CPU: any weight when the whole target
+    does (no GPU, a CPU device, -ngl 0), else a routed expert when argv keeps the experts in host RAM
+    (-ot exps=CPU, --cpu-moe, --n-cpu-moe N)."""
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model:
+        return False
+    if weights_on_cpu or _args_keep_target_on_cpu(cmd, env):
+        experts, other = _gguf_weight_types(model)
+        return bool(types & (experts | other))
+    if not _argv_puts_moe_experts_on_cpu(cmd, env):
+        return False
+    return bool(types & _gguf_weight_types(model)[0])
+
+
+def _x86_64_linux_or_windows() -> bool:
+    if not (sys.platform.startswith("linux") or sys.platform == "win32"):
+        return False
+    import platform
+
+    machine = platform.machine()
+    if sys.platform == "win32":
+        # A 32-bit Python on 64-bit Windows reports the host in PROCESSOR_ARCHITEW6432.
+        machine = os.environ.get("PROCESSOR_ARCHITEW6432") or machine
+    return machine.lower() in ("x86_64", "amd64")
 
 
 def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -13976,6 +14053,21 @@ _PIN_OPT_INS = (
         when = _cpu_experts_no_cache,
         host = _linux_amd_x86,
     ),
+    # 4-row FP4 x Q8_0 dot reusing one activation block (MUL_MAT / MUL_MAT_ID; AVX-512 VNNI builds skip decode
+    # columns). On x86 only NVFP4 tensors take it (MXFP4 only on ARM NEON, never timed). Inkling-2-Mini UD-Q4_K_XL
+    # (NVFP4 experts) CPU-only on a Ryzen 9 9950X: pp512 +28.6%, server 4K prompt +22.4%, decode flat; AVX2 (experts
+    # on the CPU): decode +2.9%, 4K prompt +13.4%; same greedy text, KLD equal to A/A.
+    _PinOptIn(
+        "GGML_CPU_FP4_ROWS4",
+        "UNSLOTH_CPU_FP4_ROWS4",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        None,
+        backends = frozenset(),
+        single_gpu = False,
+        host = _x86_64_linux_or_windows,
+        value = "2",
+        cpu_types = frozenset({_GGML_TYPE_NVFP4}),
+    ),
 )
 
 
@@ -13988,10 +14080,13 @@ def _pin_opt_in_env(
     backend: Union[Optional[str], Callable[[], Optional[str]]] = None,
     n_gpus: Optional[int] = None,
     rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
+    weights_on_cpu: Union[bool, Callable[[], bool]] = False,
 ) -> list:
     """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
 
-    ``backend`` may be a callable: it is probed once, and only for a backend-gated row whose other gates passed."""
+    ``backend`` may be a callable: it is probed once, and only for a backend-gated row whose other gates passed.
+    ``weights_on_cpu`` (the whole target runs on the CPU: no usable GPU) may be one too, asked only by a
+    ``cpu_types`` row."""
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
         return []
@@ -14004,9 +14099,18 @@ def _pin_opt_in_env(
             resolved.append(backend() if callable(backend) else backend)
         return resolved[0]
 
+    on_cpu = []
+
+    def _weights_on_cpu() -> bool:
+        if not on_cpu:
+            on_cpu.append(bool(weights_on_cpu() if callable(weights_on_cpu) else weights_on_cpu))
+        return on_cpu[0]
+
     for row in rows:
         switch = _moe_switch(row.switch)
-        if switch == "off" or architecture not in row.archs or row.env in env:
+        if switch == "off" or row.env in env:
+            continue
+        if row.archs is not None and architecture not in row.archs:
             continue
         if any(env.get(req) != "1" for req in row.requires):
             continue
@@ -14017,6 +14121,10 @@ def _pin_opt_in_env(
                 continue
             if row.host is not None and not row.host():
                 continue
+            if row.cpu_types and not _cpu_runs_weight_types(
+                cmd, env, row.cpu_types, _weights_on_cpu()
+            ):
+                continue
             if switch != "on" and row.backends and _backend() not in row.backends:
                 continue
             lib_dir = lib_dir or _llama_lib_dir(binary)
@@ -14025,12 +14133,12 @@ def _pin_opt_in_env(
         except Exception as exc:  # noqa: BLE001 -- unknown build or argv: leave llama.cpp's default
             logger.debug("pin opt-in %s probe failed: %s", row.env, exc)
             continue
-        env[row.env] = "1"
+        env[row.env] = row.value
         done.append(row.env)
     if done:
         logger.info(
             "Launching with %s (measured pin opt-ins; UNSLOTH_<name>=off skips one).",
-            ", ".join(f"{name}=1" for name in done),
+            ", ".join(f"{name}={env[name]}" for name in done),
         )
     return done
 
@@ -37030,10 +37138,13 @@ class LlamaCppBackend:
         child_gpu_physical_ids: Optional[tuple[int, ...]],
         *,
         cpu_only: Optional[bool] = None,
+        no_gpu: Optional[bool] = None,
     ) -> Optional[dict]:
-        """A copy of ``env`` with the measured pin opt-ins for this spawn, or None when no row applies."""
+        """A copy of ``env`` with the measured pin opt-ins for this spawn, or None when no row applies.
+
+        ``no_gpu``: the load found no GPU the model can use; None reads the last load's count and the build."""
         _arch = getattr(self, "_architecture", None)
-        if not cmd or not any(_arch in row.archs for row in _PIN_OPT_INS):
+        if not cmd or not any(row.archs is None or _arch in row.archs for row in _PIN_OPT_INS):
             return None
         if cpu_only is None:
             cpu_only = _device_selection_is_cpu(cmd, env) or (
@@ -37048,6 +37159,13 @@ class LlamaCppBackend:
             except Exception:  # noqa: BLE001 -- unknown backend: the backend-gated rows stay closed
                 return "unknown"
 
+        def _pin_weights_on_cpu() -> bool:
+            if cpu_only or no_gpu:
+                return True
+            if no_gpu is None and getattr(self, "_detected_gpu_count", None) == 0:
+                return True
+            return no_gpu is None and self._binary_ships_no_gpu_backend(cmd[0], env)
+
         _env = dict(env)
         if not _pin_opt_in_env(
             cmd,
@@ -37055,6 +37173,7 @@ class LlamaCppBackend:
             architecture = _arch,
             backend = _pin_backend,
             n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
+            weights_on_cpu = _pin_weights_on_cpu,
         ):
             return None
         return _env
@@ -51701,6 +51820,7 @@ class LlamaCppBackend:
                             _attempt_env,
                             _child_gpu_physical_ids,
                             cpu_only = _spawn_cpu_only,
+                            no_gpu = not _detected_gpus or _child_has_no_gpu,
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
