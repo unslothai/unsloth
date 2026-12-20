@@ -53,8 +53,9 @@ test("run settings shows one toggle at a time: the header's while shut, the pane
   for (const toggle of toggles) {
     const classes = buttonClasses(toggle);
     assert.ok(classes.has("size-[30px]"));
-    assert.ok(classes.has("rounded-[10px]"));
-    assert.ok(!classes.has("rounded-full"));
+    // The top row's hover is a perfect circle for a lone icon.
+    assert.ok(classes.has("rounded-full"));
+    assert.ok(!classes.has("rounded-[10px]"));
   }
   const header = RUN_SETTINGS_HEADER.exec(panel);
   assert.ok(header);
