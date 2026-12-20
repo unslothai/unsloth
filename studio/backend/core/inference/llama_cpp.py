@@ -21195,6 +21195,11 @@ class LlamaCppBackend:
             return False
 
     @staticmethod
+    def _linux_declines_default_managed_memory() -> bool:
+        """Linux skips managed memory: on gfx1151, greedy Qwen4-35B-A3B output looped at 16k context."""
+        return sys.platform.startswith("linux")
+
+    @staticmethod
     def _unified_memory_for_launch(
         gpu_indices,
         need_bytes,
@@ -21205,7 +21210,15 @@ class LlamaCppBackend:
         process-wide and hurts discrete cards, so a mixed selection is always False."""
         if opted_in and LlamaCppBackend._rocm_selected_pool_mib(gpu_indices) is not None:
             return True
-        return LlamaCppBackend._unified_memory_would_help(gpu_indices, need_bytes = need_bytes)
+        if not LlamaCppBackend._unified_memory_would_help(gpu_indices, need_bytes = need_bytes):
+            return False
+        if LlamaCppBackend._linux_declines_default_managed_memory():
+            logger.info(
+                "AMD APU on Linux: not setting GGML_CUDA_ENABLE_UNIFIED_MEMORY although the "
+                "weights outgrow the reported carve-out (UNSLOTH_ENABLE_UNIFIED_MEMORY=1 opts in)."
+            )
+            return False
+        return True
 
     # Whole-word so "a100" does not match "RTX A1000".
     _DATACENTER_GPU_RE = re.compile(

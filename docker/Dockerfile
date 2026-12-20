@@ -102,6 +102,7 @@ RUN python -m venv ${VENV} && ${VENV}/bin/pip install -U "pip>=26.2.2" wheel set
 # Ampere/Ada/Hopper users can `pip install flash-attn` at deploy time.
 ARG UNSLOTH_REF=main
 ARG UNSLOTH_ZOO_REF=main
+# uv pinned exactly (same as Dockerfile.rocm): a new uv value flag fails the shim selfcheck.
 RUN set -eux \
  && case "${TARGETARCH:-amd64}" in \
         amd64) UNSLOTH_EXTRA="huggingface"; XFORMERS_PIN="xformers==0.0.35" ;; \
@@ -109,7 +110,7 @@ RUN set -eux \
         *)     echo "ERROR: unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac \
  && echo ">> TARGETARCH=${TARGETARCH:-amd64}, unsloth extra=[${UNSLOTH_EXTRA}], xformers=[${XFORMERS_PIN}]" \
- && ${VENV}/bin/pip install "uv>=0.13.4" \
+ && ${VENV}/bin/pip install "uv==0.13.17" \
  && ${VENV}/bin/uv pip install \
         --python ${VENV}/bin/python \
         --index-strategy unsafe-best-match \
