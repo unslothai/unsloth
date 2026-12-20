@@ -57,6 +57,17 @@ def release_index(tmp_path, monkeypatch):
     _wheel(index, "unsloth", "2026.10.6", ["unsloth_zoo>=2026.10.5", "torch>=999"])
     _wheel(index, "unsloth", "2026.10.7", ["unsloth-zoo>=2026.10.6,<2027"])
     _wheel(index, "unsloth", "2026.10.8", ["unsloth-zoo; extra == 'zoo'"])
+    # This repo's pyproject.toml declares the floor only under extras.
+    _wheel(
+        index,
+        "unsloth",
+        "2026.10.9",
+        [
+            "unsloth_zoo>=2026.10.6; extra == 'huggingfacenotorch'",
+            "unsloth_zoo>=2026.10.6; extra == 'huggingface'",
+            "unsloth_zoo[intelgpu]; extra == 'intel-gpu'",
+        ],
+    )
     for zoo in ("2026.10.5", "2026.10.6", "2026.10.7"):
         _wheel(index, "unsloth-zoo", zoo)
     for key in ("UV_NO_DEPS", "UV_CONSTRAINT", "UV_OVERRIDE", "UV_RESOLUTION", "UV_EXCLUDE_NEWER"):
@@ -113,6 +124,7 @@ def _sh_pin(tmp_path: Path, version: str) -> subprocess.CompletedProcess:
         ("2026.10.7", "unsloth-zoo==2026.10.6"),
         # A release that names no zoo floor leaves the zoo to the resolver.
         ("2026.10.8", "unsloth-zoo"),
+        ("2026.10.9", "unsloth-zoo==2026.10.6"),
     ],
 )
 def test_sh_pins_the_release_and_the_zoo_it_shipped_with(release_index, tmp_path, version, zoo):
@@ -159,6 +171,7 @@ def test_ps1_reads_the_same_zoo_floor(release_index):
     assert _ps1_floor("2026.10.6") == "[2026.10.5]"
     assert _ps1_floor("2026.10.7") == "[2026.10.6]"
     assert _ps1_floor("2026.10.8") == "[]"
+    assert _ps1_floor("2026.10.9") == "[2026.10.6]"
     assert _ps1_floor("2026.10.99") == "<null>"
 
 
@@ -208,6 +221,13 @@ def _run_install_sh(
     "args, env_extra, message",
     [
         (["--version"], None, "--version requires an unsloth version"),
+        # Explicitly empty values must not install the newest release, even over the env var.
+        (["--version="], None, "--version requires an unsloth version"),
+        (
+            ["--version", ""],
+            {"UNSLOTH_INSTALL_VERSION": "2026.12.8"},
+            "--version requires an unsloth version",
+        ),
         (["--version", "v0.1.939-beta"], None, "not a Desktop release tag"),
         (["--version=2026.12.8;rm"], None, "must be an unsloth package version"),
         ([], {"UNSLOTH_INSTALL_VERSION": "latest"}, "must be an unsloth package version"),
@@ -232,6 +252,7 @@ def test_sh_rejects_bad_version_requests_before_installing(tmp_path, args, env_e
     "args, message",
     [
         (["--version"], "--version requires an unsloth version"),
+        (["--version="], "--version requires an unsloth version"),
         (["--version", "v0.1.939-beta"], "not a Desktop release tag"),
         (["--version=2026.12.8;rm"], "must be an unsloth package version"),
         (

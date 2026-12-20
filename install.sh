@@ -53,6 +53,7 @@ _next_is_package=false
 _next_is_python=false
 _next_is_llama_cpp_dir=false
 _next_is_version=false
+_version_given=false
 # An unsloth release to install instead of the newest (#24367); UNSLOTH_INSTALL_VERSION for web installs.
 _PIN_VERSION="${UNSLOTH_INSTALL_VERSION:-}"
 _WITH_LLAMA_CPP_DIR="${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}"
@@ -75,6 +76,7 @@ for arg in "$@"; do
     if [ "$_next_is_version" = true ]; then
         _PIN_VERSION="$arg"
         _next_is_version=false
+        _version_given=true
         continue
     fi
     case "$arg" in
@@ -89,7 +91,7 @@ for arg in "$@"; do
         --shortcuts-only) _SHORTCUTS_ONLY=true ;;
         --with-llama-cpp-dir) _next_is_llama_cpp_dir=true ;;
         --version) _next_is_version=true ;;
-        --version=*) _PIN_VERSION="${arg#--version=}" ;;
+        --version=*) _PIN_VERSION="${arg#--version=}"; _version_given=true ;;
     esac
 done
 
@@ -551,7 +553,8 @@ if [ "$_next_is_llama_cpp_dir" = true ]; then
     echo "❌ ERROR: --with-llama-cpp-dir requires a path argument." >&2
     exit 1
 fi
-if [ "$_next_is_version" = true ]; then
+# An explicitly empty --version (e.g. --version "$UNSET") must not fall back to the newest release.
+if [ "$_next_is_version" = true ] || { [ "$_version_given" = true ] && [ -z "$_PIN_VERSION" ]; }; then
     echo "❌ ERROR: --version requires an unsloth version (e.g. --version 2026.12.8)." >&2
     exit 1
 fi
@@ -8182,11 +8185,15 @@ with tempfile.TemporaryDirectory(prefix="unsloth-pin-") as target:
     for dist in distributions(path=[target]):
         if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
             continue
-        for req in dist.requires or []:
-            m = re.match(r"(?i)unsloth[-_.]zoo\s*>=\s*([0-9][0-9A-Za-z.+!-]*)\s*(?:[,;]|$)", req)
-            if m and "extra" not in req:
-                print(m.group(1))
-                raise SystemExit(0)
+        # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the highest.
+        floors = [
+            m.group(1)
+            for req in dist.requires or []
+            if (m := re.match(r"(?i)unsloth[-_.]zoo\s*(?:\[[^\]]*\])?\s*>=\s*([0-9][0-9A-Za-z.+!-]*)\s*(?:[,;]|$)", req))
+        ]
+        if floors:
+            print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
+        raise SystemExit(0)
 UNSLOTH_PIN_PY
 }
 _pin_unsloth_version() {

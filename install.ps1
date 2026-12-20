@@ -1941,6 +1941,7 @@ function Install-UnslothStudio {
     $WithLlamaCppDir = ""
     # An unsloth release to install instead of the newest (#24367); the flag wins over the env var.
     $PinVersion = if ($env:UNSLOTH_INSTALL_VERSION) { $env:UNSLOTH_INSTALL_VERSION.Trim() } else { "" }
+    $PinVersionGiven = $false
     $argList = $args
     $PythonRequestArg = $null
     for ($i = 0; $i -lt $argList.Count; $i++) {
@@ -1950,6 +1951,7 @@ function Install-UnslothStudio {
         }
         if ([string]$argList[$i] -like "--version=*") {
             $PinVersion = ([string]$argList[$i]).Substring(10).Trim()
+            $PinVersionGiven = $true
             continue
         }
         switch ($argList[$i]) {
@@ -1992,6 +1994,7 @@ function Install-UnslothStudio {
                     return (Exit-InstallFailure "--version requires an unsloth version.")
                 }
                 $PinVersion = ([string]$argList[$i]).Trim()
+                $PinVersionGiven = $true
             }
         }
     }
@@ -2018,6 +2021,11 @@ function Install-UnslothStudio {
     if ($PackageName -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') {
         Write-StudioLine "[ERROR] --package name contains invalid characters (allowed: a-z A-Z 0-9 . _ -)" -ForegroundColor Red
         return (Exit-InstallFailure "--package name contains invalid characters")
+    }
+    # An explicitly empty --version (e.g. --version $unset) must not fall back to the newest release.
+    if ($PinVersionGiven -and -not $PinVersion) {
+        Write-StudioLine "[ERROR] --version requires an unsloth version, e.g. --version 2026.12.8." -ForegroundColor Red
+        return (Exit-InstallFailure "--version requires an unsloth version.")
     }
     if ($PinVersion) {
         if ($PinVersion -match '^[vV]') {
@@ -10740,11 +10748,15 @@ with tempfile.TemporaryDirectory(prefix="unsloth-pin-") as target:
     for dist in distributions(path=[target]):
         if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
             continue
-        for req in dist.requires or []:
-            m = re.match(r"(?i)unsloth[-_.]zoo\s*>=\s*([0-9][0-9A-Za-z.+!-]*)\s*(?:[,;]|$)", req)
-            if m and "extra" not in req:
-                print(m.group(1))
-                raise SystemExit(0)
+        # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the highest.
+        floors = [
+            m.group(1)
+            for req in dist.requires or []
+            if (m := re.match(r"(?i)unsloth[-_.]zoo\s*(?:\[[^\]]*\])?\s*>=\s*([0-9][0-9A-Za-z.+!-]*)\s*(?:[,;]|$)", req))
+        ]
+        if floors:
+            print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
+        raise SystemExit(0)
 '@
         $floorScript = [System.IO.Path]::GetTempFileName()
         $prevEap = $ErrorActionPreference
