@@ -3422,7 +3422,9 @@ class InferenceOrchestrator:
                 sticky_manual = sticky_manual,
                 checkpoint_source = request_branch,
                 force_reset = force_reset,
-                **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio, compaction_percent),
+                **_compaction_fit_kwargs(
+                    context_policy, compaction_headroom_ratio, compaction_percent
+                ),
             )
             fitted, truncation = _fit_with_instruction_pins(
                 conversation,

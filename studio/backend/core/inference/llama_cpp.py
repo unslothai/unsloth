@@ -57594,7 +57594,9 @@ class LlamaCppBackend:
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio, compaction_percent),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 if truncation:
                     # Inline: no tools array here, and strict templates reject a lone tool role.
@@ -58988,7 +58990,9 @@ class LlamaCppBackend:
                         sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
                         sticky_manual = _iteration_sticky_manual,
                         force_reset = _iteration_force_reset,
-                        **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio, compaction_percent),
+                        **_compaction_fit_kwargs(
+                            context_policy, compaction_headroom_ratio, compaction_percent
+                        ),
                     )
                     # Accounted for in this request now, whatever the fit decided.
                     _sticky_boundary_applied = True
@@ -59270,7 +59274,9 @@ class LlamaCppBackend:
                             tools_withheld = _memory_tool_withheld(thread_id, tools),
                         ),
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
-                        **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio, compaction_percent),
+                        **_compaction_fit_kwargs(
+                            context_policy, compaction_headroom_ratio, compaction_percent
+                        ),
                     )
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
                     # Record here: the reopened stream raises before forwarding sees the refusal.
@@ -61951,7 +61957,9 @@ class LlamaCppBackend:
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio, compaction_percent),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 _sticky_boundary_applied = True
                 if truncation:
@@ -62126,7 +62134,9 @@ class LlamaCppBackend:
                         # The final pass again, so again tool_choice is "none".
                         tools_withheld = True,
                     ),
-                    **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio, compaction_percent),
+                    **_compaction_fit_kwargs(
+                        context_policy, compaction_headroom_ratio, compaction_percent
+                    ),
                 )
                 if truncation:
                     # Archive only; see the iteration respawn refit above.

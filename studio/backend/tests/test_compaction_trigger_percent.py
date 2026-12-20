@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-""""Auto-compact at" names where the prompt compacts, not a length the reply is then carved out of:
+""" "Auto-compact at" names where the prompt compacts, not a length the reply is then carved out of:
 a 256k Remote Unsloth chat compacted near 128k under the 75% default (#24626)."""
 
 from __future__ import annotations
@@ -40,9 +40,7 @@ def test_a_local_percent_is_where_the_prompt_compacts(percent, max_tokens):
     window = 262_144
     length, fit_max = local_fit_limits(window, max_tokens, percent)
     assert length <= window
-    assert prompt_budget(length, fit_max) == pytest.approx(
-        prompt_trigger(window, percent), abs = 1
-    )
+    assert prompt_budget(length, fit_max) == pytest.approx(prompt_trigger(window, percent), abs = 1)
 
 
 def test_a_late_trigger_keeps_the_real_window_for_refusal_wording():
@@ -92,7 +90,6 @@ def test_the_remote_default_compacts_at_three_quarters_not_near_half():
 
 def test_a_trigger_past_the_window_still_leaves_the_reply_room():
     import routes.inference as ri
-
     payload = SimpleNamespace(
         compaction_threshold = 16_384,
         context_window = 16_384,

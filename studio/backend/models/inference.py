@@ -3790,7 +3790,7 @@ class ChatCompletionRequest(BaseModel):
         ge = 10,
         le = 100,
         description = (
-            "[x-unsloth] \"Auto-compact at\": the share of the model's window, in percent, "
+            '[x-unsloth] "Auto-compact at": the share of the model\'s window, in percent, '
             "the prompt may fill before the chat compacts (at most 90% is used, so the reply "
             "keeps room). Where Unsloth reads the window from a self-hosted server (no "
             "compaction_threshold, or Ollama's loaded num_ctx), it replaces the 75% default. "
