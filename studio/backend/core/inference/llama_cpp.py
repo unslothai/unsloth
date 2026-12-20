@@ -9731,6 +9731,11 @@ _MMPROJ_FIT_COMPUTE_MIB = 256
 _FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
 _FIT_SPILLS_SIDECARS_MARKERS = (b"LLAMA_FIT_SIDECAR_SPILL",)
 _FIT_LADDER_MARKERS = (b"fit ladder v1",)
+# unslothai/llama.cpp#489 (b13171 fork prebuilds): on a load whose devices are all integrated GPUs and
+# that does not map the weights, the fitter caps each GPU's free memory at the host memory available
+# (Windows ullAvailPhys, Linux MemAvailable) less the resident input layer; its debug line marks it.
+_FIT_CAPS_UNIFIED_FREE_MARKERS = (b"of input-layer weights resident on the host",)
+_FIT_UNIFIED_CAP_AWARE_ENV = "UNSLOTH_FIT_UNIFIED_CAP_AWARE"
 # Refusal log line from llama.cpp's fit (common/fit.cpp).
 _FIT_REFUSED_LOAD_MARKER = "not loading the model:"
 
@@ -9754,6 +9759,39 @@ def _fitter_spills_sidecars(binary: Optional[str]) -> bool:
         return _fitter_has_marker(binary, _FIT_LADDER_MARKERS)
     except Exception:  # noqa: BLE001
         return False
+
+
+def _windows_igpu_spill_maps_enabled() -> bool:
+    raw = str(os.environ.get("UNSLOTH_WINDOWS_IGPU_SPILL_MMAP", "1")).strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _fitter_caps_unified_free(binary: Optional[str]) -> bool:
+    """Whether the server's fitter already caps an unmapped integrated GPU's free memory at host RAM."""
+    raw = str(os.environ.get(_FIT_UNIFIED_CAP_AWARE_ENV, "1")).strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    try:
+        return _fitter_has_marker(binary, _FIT_CAPS_UNIFIED_FREE_MARKERS)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _child_fit_reads_unified_cap(argv: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Whether #489's cap applies to this child: its load does not map the weights (auto on an
+    integrated GPU resolves to none, as do none, mlock and dio) and LLAMA_FIT_UMA_INPUT is not 0."""
+    raw = str(env.get("LLAMA_FIT_UMA_INPUT", "") or "").strip()
+    if raw:
+        try:
+            if int(raw) == 0:
+                return False
+        except ValueError:
+            # atoi reads a non-number as 0.
+            return False
+    _mlock, reserves_ram, direct_io = resolve_effective_load_state(
+        list(argv), env, auto_unmapped = True
+    )
+    return bool(reserves_ram or direct_io)
 
 
 def _fit_refused_load(lines: Iterable[str]) -> bool:
@@ -37377,6 +37415,8 @@ class LlamaCppBackend:
                 _shared_pool_gpus: set[int] = set()
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
+                # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
+                self._windows_commit_gap_plan = {}
                 _metal_alongside_shortfall: Optional[tuple[int, int]] = None
                 # A path that never prices the launch must not commit the previous one's plan.
                 self._pending_plan_mib = {}
@@ -37975,6 +38015,14 @@ class LlamaCppBackend:
                     if any(_commit_fit_by_idx.values()):
                         _commit_gap_mib = max(_commit_fit_by_idx.values())
                         _windows_commit_gap_mib = _commit_gap_mib
+                        self._windows_commit_gap_plan = {
+                            _idx: (
+                                int(_gap),
+                                int(LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(_idx, 0)),
+                            )
+                            for _idx, _gap in _commit_fit_by_idx.items()
+                            if _gap
+                        }
                         # Clamp the slider's margin at the floor first, then add the gap outside
                         # it: a 100% slider's negative delta must not eat into the commit gap.
                         _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
@@ -48785,9 +48833,19 @@ class LlamaCppBackend:
                 # Set when only the Metal or no-GPU host check flagged the load.
                 _metal_oversized_only: list = []
 
+                # Windows integrated CUDA (RTX Spark): the fitter fills the GPU up to the commit
+                # that is left, and unmapped host-side weights are charged to that commit too, so
+                # any spill the fitter places is over it; mapped weights are file backed.
+                _commit_bound_spill = bool(
+                    _windows_commit_gap_mib
+                    and _placed_by_fitter
+                    and fit_is_effectively_on(cmd, env)
+                    and _windows_igpu_spill_maps_enabled()
+                )
+
                 def _launch_is_oversized() -> bool:
                     """Oversized by APU preflight, the warning just raised, or pricing with the opt-out ignored; the opt-out hides a message and must not withdraw the rewrite."""
-                    if _apu_ram_oversized or _offload_msg:
+                    if _apu_ram_oversized or _offload_msg or _commit_bound_spill:
                         return True
                     if not _detected_gpus and self._metal_load_oversized(
                         model_path, caps = server_caps, extra_args = cmd, env = env
@@ -57001,6 +57059,7 @@ class LlamaCppBackend:
         # Studio appends margins (paging headroom, sidecar reserve) after the integrity pair;
         # llama.cpp takes the last and warns on the rest, so only the last reaches the child.
         cmd = _single_fit_target_argv(cmd)
+        cmd = self._unified_cap_fit_target_argv(cmd, env)
         try:
             binary = str(cmd[0]) if cmd else ""
             hip_child = bool(binary) and _bundled_hip_backend(str(_llama_lib_dir(binary)))
@@ -57038,6 +57097,59 @@ class LlamaCppBackend:
                 else 0,
                 sorted(oom_margins) or "none",
             )
+        return out
+
+    def _unified_cap_fit_target_argv(self, cmd: list[str], env: Mapping[str, str]) -> list[str]:
+        """Drops the part of the Windows commit gap a capping fitter already subtracts.
+
+        The gap (driver free less commit, #20086) tells a fitter that reads the driver's free memory
+        how much of it Windows commit cannot back. A fitter with unslothai/llama.cpp#489 reads an
+        unmapped integrated GPU's free as min(driver free, available RAM - input layer) instead, so
+        the gap counted that RAM shortfall twice: on an RTX Spark N1X the margin (61602 MiB) exceeded
+        the fitter's whole reading (55019 MiB) and the load was refused. The fitter keeps what
+        Studio meant, driver free - margin, less the input layer it also holds back."""
+        plan = getattr(self, "_windows_commit_gap_plan", None) or {}
+        if len(plan) != 1:
+            return cmd
+        ((gap_mib, commit_free_mib),) = plan.values()
+        if gap_mib <= 0 or commit_free_mib <= 0:
+            return cmd
+        raw = _last_flag_value(cmd, {"-fitt", "--fit-target"})
+        fit = _last_flag_value(cmd, {"--fit", "-fit"})
+        if raw is None or str(fit or "on").strip().lower() in ("off", "0", "false", "no"):
+            return cmd
+        try:
+            if not _child_fit_reads_unified_cap(cmd, env) or not _fitter_caps_unified_free(
+                str(cmd[0]) if cmd else ""
+            ):
+                return cmd
+            avail_mib = self._available_system_memory_mib()
+        except Exception as exc:  # noqa: BLE001 -- an unread figure keeps the margin
+            logger.debug("unified-memory --fit-target check skipped: %s", exc)
+            return cmd
+        if avail_mib is None:
+            return cmd
+        # What the fitter already holds back below the driver's reading, bounded by the gap itself.
+        overlap = min(float(gap_mib), max(0.0, commit_free_mib + gap_mib - float(avail_mib)))
+        entries = _fit_target_entries(raw, 1)
+        if overlap <= 0 or not entries or len(set(entries)) != 1:
+            return cmd
+        want = int(math.ceil(max(_VRAM_FLOOR_RESERVE_MIB, entries[0] - overlap)))
+        if want >= entries[0]:
+            return cmd
+        out = list(cmd)
+        for k in range(len(out) - 2, -1, -1):
+            if out[k] in ("--fit-target", "-fitt"):
+                out[k + 1] = str(want)
+                break
+        logger.info(
+            "--fit-target %s -> %d: this llama.cpp caps the integrated GPU's free memory at the "
+            "%d MiB of RAM available itself, so %d MiB of the commit gap would count twice.",
+            raw,
+            want,
+            int(avail_mib),
+            int(overlap),
+        )
         return out
 
     def _note_gpu_oom_device(self, key, proc) -> Optional[int]:
@@ -63315,6 +63427,7 @@ def _env_marker(name: str) -> "re.Pattern[bytes]":
 # Everything a load asks of each library kind, so one read of a fresh or updated file answers it all.
 _FITTER_MARKERS = (
     *_FIT_LADDER_MARKERS,
+    *_FIT_CAPS_UNIFIED_FREE_MARKERS,
     *_FIT_PRICES_MMPROJ_MARKERS,
     *_FIT_SPILLS_SIDECARS_MARKERS,
     *_FIT_MEASURES_BORROWED_DRAFT_MARKERS,

@@ -209,6 +209,41 @@ def test_rocm_expert_copy_kept_when_it_fits(plan):
     _report(bad, "skip the ROCm expert copy although trimming the prompt cache makes room")
 
 
+def _loads_mapped(argv, env):
+    """mmap / mmap+mlock map the weights; auto (none on an integrated GPU), none, mlock and dio do not."""
+    mode = _flag(argv, "--load-mode", "-lm")
+    if not isinstance(mode, str):
+        mode = env.get("LLAMA_ARG_LOAD_MODE")
+    return str(mode or "auto").strip().lower() in ("mmap", "mmap+mlock")
+
+
+def _unified_margin_problems(cid, cell, argv, env, ft):
+    """An integrated GPU's --fit-target is judged against the free memory the fitter itself reads:
+    the driver's, or with unslothai/llama.cpp#489 on an unmapped load min(driver free, available
+    RAM). The budget it leaves (reading - margin) must keep a quarter of that reading, so a margin
+    can never swallow the device (#24607 follow-up: 61602 MiB against a 55019 MiB reading on the
+    RTX Spark), and on Windows it must stay within the commit that backs every GPU byte."""
+    if ft is None or _flag(argv, "--fit", "-fit") in ("off", "0"):
+        return []
+    prof = H.PROFILES[cell["profile"]]
+    _vendor, _spec, _total, free = H.fake_gpu(cell)
+    reading = free
+    if prof.get("uma_cap_lib") and not _loads_mapped(argv, env):
+        reading = min(free, prof.get("avail_mib", H.cell_avail_gb(cell) * 1024))
+    budget = reading - ft
+    out = []
+    if ft < 0 or budget < reading // 4:
+        out.append(
+            f"{cid}: --fit-target {ft} MiB leaves {budget} MiB of the fitter's {reading} MiB reading"
+        )
+    commit = prof.get("commit_mib")
+    if commit and budget > commit[0]:
+        out.append(
+            f"{cid}: --fit-target {ft} MiB lets the GPU take {budget} MiB of {commit[0]} MiB commit"
+        )
+    return out
+
+
 def test_launch_sanity(plan):
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
@@ -235,7 +270,9 @@ def test_launch_sanity(plan):
         if n_ft > 1:
             bad.append(f"{cid}: {n_ft} --fit-target pairs (llama.cpp uses only the last)")
         ft = _int(_flag(argv, "--fit-target"))
-        if ft is not None and (ft < 0 or (cell["vram_gb"] and ft >= cell["vram_gb"] * 1024 // 2)):
+        if H.PROFILES[cell["profile"]].get("integrated"):
+            bad.extend(_unified_margin_problems(cid, cell, argv, env, ft))
+        elif ft is not None and (ft < 0 or (cell["vram_gb"] and ft >= cell["vram_gb"] * 1024 // 2)):
             bad.append(f"{cid}: --fit-target {ft} MiB on a {cell['vram_gb']} GB card")
         if (
             cell["group"].startswith("cpu")

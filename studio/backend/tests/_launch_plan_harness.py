@@ -50,6 +50,7 @@ CUDA_CARDS = {
     40: ("NVIDIA A100-PCIE-40GB", "8.0"),
     48: ("NVIDIA RTX 6000 Ada Generation", "8.9"),
     96: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0"),
+    110: ("NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)", "12.1"),
 }
 AMD_CARDS = {
     6: "AMD Radeon RX 5600 XT",
@@ -160,6 +161,43 @@ PROFILES = {
         "ram_mib": 32406,
         "avail_mib": 24576,
     },
+    # RTX Spark N1X on Windows 11 ARM64: 128 GB installed, 64 GB visible to Windows and a 64 GB GPU
+    # carve-out. CUDA reports carve-out + shared RAM (112350 MiB, 112150 free, is_integrated), nvidia-smi
+    # the carve-out alone (64000 MiB, 1018 in use); every GPU byte is charged to Windows commit.
+    "spark_win": {
+        "integrated": True,
+        "total_mib": 112350,
+        "free_mib": 112150,
+        "smi_total_mib": 64000,
+        "smi_free_mib": 62982,
+        "ram_mib": 65516,
+        "avail_mib": 55355,
+        "commit_mib": (55156, 74733),
+        "cpus": 20,
+        "phys": 20,
+        "prebuilt": True,
+        "release_tag": "b13171-mix-036ab38",
+        # The Spark's model folders hold no projector, and r14.2 rolls NemoChonk drafts back in place.
+        "hide": ("mmproj-*",),
+        "nemochonk_rollback_lib": True,
+        # unslothai/llama.cpp#489: the fitter caps an unmapped integrated GPU's free at available RAM.
+        "uma_cap_lib": True,
+    },
+    # DGX Spark (GB10, Linux): one 128 GB pool, CUDA and MemAvailable read the same RAM.
+    "gb10_linux": {
+        "integrated": True,
+        "cuda_card": ("NVIDIA GB10", "12.1"),
+        "total_mib": 122572,
+        "free_mib": 117000,
+        "ram_mib": 122572,
+        "avail_mib": 115000,
+        "cpus": 20,
+        "phys": 20,
+        "prebuilt": True,
+        "release_tag": "b13171-mix-036ab38",
+        "nemochonk_rollback_lib": True,
+        "uma_cap_lib": True,
+    },
     # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
     "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
     "mainline_off": {"env": {"UNSLOTH_INKLING_DSPARK_MAINLINE": "0"}},
@@ -192,6 +230,12 @@ PROFILES = {
         "multi_seq_dense_lib": True,
         "free_mib": 28200,
     },
+}
+# The RTX Spark with the spilled load left unmapped (kill switch): the margin drops the commit gap the
+# capping fitter already subtracts.
+PROFILES["spark_win_mmap_off"] = {
+    **PROFILES["spark_win"],
+    "env": {"UNSLOTH_WINDOWS_IGPU_SPILL_MMAP": "0"},
 }
 PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
@@ -388,6 +432,19 @@ def cells(full = None):
                     add(group, model, vram, 4, avail + 5, avail = avail)
     # Qwen4-35B-A3B on that Strix Halo (#24261 kept it in system RAM): the whole model stays on the GPU.
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
+    # That RTX Spark (Studio's Auto NemoChonk plan, r14.2, was refused at load for a 61602 MiB margin).
+    for model in (
+        "nemochonk_95b_a7b_q4kxl",
+        "qwen4_35b_a3b_q4kxl",
+        "gemma4_26b_a4b_q4kxl",
+        "inkling2_mini_q4kxl",
+        "inkling2_mini_q4kxl_dspark",
+        "muse_glimmer_q4kxl",
+    ):
+        add("cuda-win", model, 110, 4, 64, "spark_win")
+    add("cuda-win", "nemochonk_95b_a7b_q4kxl", 110, 4, 64, "spark_win_mmap_off")
+    for model in ("nemochonk_95b_a7b_q4kxl", "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"):
+        add("cuda-linux", model, 110, 4, 128, "gb10_linux")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -598,8 +655,18 @@ def fake_gpu(cell):
     free = PROFILES[cell["profile"]].get("free_mib", free)
     width = PROFILES[cell["profile"]].get("width", 16)
     if vendor == "cuda":
-        name, cc = CUDA_CARDS[S]
-        spec = "%s|%d|%d|%s|595.99|13.2|%d|16|%d" % (name, total, free, cc, cell["gen"], width)
+        name, cc = PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[S]
+        # nvidia-smi on an integrated part reports its carve-out alone, CUDA the whole pool.
+        smi_total = PROFILES[cell["profile"]].get("smi_total_mib", total)
+        smi_free = PROFILES[cell["profile"]].get("smi_free_mib", free)
+        spec = "%s|%d|%d|%s|595.99|13.2|%d|16|%d" % (
+            name,
+            smi_total,
+            smi_free,
+            cc,
+            cell["gen"],
+            width,
+        )
     else:
         name = PROFILES[cell["profile"]].get("card") or AMD_CARDS[S]
         spec = "%s|%d|%d|0.0|0|0|%d|16|16" % (name, total, free, cell["gen"])
@@ -892,13 +959,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     if torch is not None:
         if vendor == "cuda":
-            name, cc = CUDA_CARDS[cell["vram_gb"]]
+            name, cc = PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[cell["vram_gb"]]
             major, minor = map(int, cc.split("."))
 
             class _Props:
                 def __init__(s):
                     s.name, s.total_memory, s.major, s.minor = name, total * MIB, major, minor
-                    s.multi_processor_count, s.is_integrated = 48, False
+                    s.multi_processor_count = 48
+                    s.is_integrated = bool(PROFILES[cell["profile"]].get("integrated"))
                     s.uuid = "f4ce0000-0000-0000-0000-000000000000"
 
             fakes = dict(
@@ -940,9 +1008,20 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     ):
         if hasattr(HM, fn):
             setattr(HM, fn, (lambda v: (lambda *x, **k: v))(val))
+    commit = PROFILES[cell["profile"]].get("commit_mib")
+    if commit:
+        # Windows commit (available, limit) MiB, which every GPU byte of an RTX Spark is charged to.
+        HM.windows_commit_mib = lambda *x, **k: tuple(commit)
+        L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
     if vendor == "cuda":
+        integrated = bool(PROFILES[cell["profile"]].get("integrated"))
         NV._query_cuda_device_info = lambda *x, **k: [
-            ("00000000:01:00.0", False, total * MIB, CUDA_CARDS[cell["vram_gb"]][0])
+            (
+                "00000000:01:00.0",
+                integrated,
+                total * MIB,
+                (PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[cell["vram_gb"]])[0],
+            )
         ]
         NV.get_cuda_free_mib = lambda *x, **k: [free]
     else:
@@ -1018,23 +1097,28 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
     if prof.get("hide"):
-        # Same folder minus the hidden sidecars: hard links in this cell's own folder.
-        src = os.path.dirname(model_path)
+        # Same repo folder minus the hidden sidecars (fnmatch names): hard links in this cell's own
+        # folder. The repo root, not the weights' folder, so a quant subfolder keeps its sidecars.
+        import fnmatch
+
+        rel = manifest["models"][cell["model"]]["weights"][0]
+        root = rel.split("/")[0]
+        src = os.path.join(models_dir, root)
         dst = os.path.join(
-            os.path.dirname(out or models_dir),
-            "hide_" + cell["id"].replace("|", "_"),
-            os.path.basename(src),
+            os.path.dirname(out or models_dir), "hide_" + cell["id"].replace("|", "_"), root
         )
-        os.makedirs(dst, exist_ok = True)
-        for name in os.listdir(src):
-            if name not in prof["hide"] and not os.path.exists(os.path.join(dst, name)):
-                if os.path.isdir(os.path.join(src, name)):  # e.g. a dflash/ sidecar folder
-                    shutil.copytree(
-                        os.path.join(src, name), os.path.join(dst, name), copy_function = os.link
-                    )
-                else:
-                    os.link(os.path.join(src, name), os.path.join(dst, name))
-        model_path = os.path.join(dst, os.path.basename(model_path))
+
+        def _hidden(name):
+            return any(fnmatch.fnmatchcase(name, pat) for pat in prof["hide"])
+
+        for here, dirs, files in os.walk(src):
+            dirs[:] = [d for d in dirs if not _hidden(d)]
+            target = os.path.join(dst, os.path.relpath(here, src))
+            os.makedirs(target, exist_ok = True)
+            for name in files:
+                if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
+                    os.link(os.path.join(here, name), os.path.join(target, name))
+        model_path = os.path.join(os.path.dirname(dst), rel)
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("prebuilt"):
         # Managed unslothai CUDA prebuilt with #501 (q8_0 KV decodes near f16).
@@ -1104,6 +1188,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._fitter_has_marker = lambda b, m: m == (
             b"draft shares compute buffers with target",
         ) or _ha_marker(b, m)
+    if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
+        L._fitter_caps_unified_free = lambda *a, **k: True
+    if prof.get("nemochonk_rollback_lib"):
+        L._llama_lib_has_nemochonk_rollback = lambda *a, **k: True
+        L._llama_lib_has_nemochonk_mtp_fix = lambda *a, **k: True
     if prof.get("multi_seq_dense_lib"):
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
     if prof.get("lm_reserve_auto_lib"):
