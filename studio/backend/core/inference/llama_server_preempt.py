@@ -3,19 +3,9 @@
 
 """Server-side KV parking (llama-server ``--preempt-ram``): gating, notices, park grace, RAM sizing.
 
-A llama-server that parks swaps a sequence's KV to host RAM (or re-prefills it later) when the
-shared ``--kv-unified`` pool is full, instead of failing a request. Where it does, every slot may
-use the whole context C, so Studio keeps the requested slot count and admits by slots rather than
-charging each request a C/N fair share. Studio only trusts what the running server reports in
-``/props.preempt`` for that process.
-
-The gate is the bundled build itself, read from its files without spawning it: the KV preemption
-change compiles ``LLAMA_ARG_PREEMPT_RAM`` into the server's common library, and the DeepSeek-V4 row
-pool preemption compiles ``LLAMA_DSV4_PREEMPT_POOL`` into libllama. A build without the first marker
-gets exactly the non-parking launch. ``UNSLOTH_LLAMA_SERVER_PREEMPT=0`` (or false / no / off) turns
-the feature off everywhere: launch, slot count, admission and stream readers are then the
-non-parking ones. Unset or ``1`` both mean auto: park where the build carries the markers (``1``
-cannot force a build without the flag, which would exit on it).
+Where the server parks a sequence in host RAM when the shared ``--kv-unified`` pool fills, every slot
+may use the whole context, so Studio keeps the slot count and admits by slots. Capability comes from
+markers in the bundled build's files (never by spawning it) and is confirmed by ``/props.preempt``.
 """
 
 from __future__ import annotations
@@ -32,29 +22,21 @@ _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 # libllama's DeepSeek-V4 row pool preemption is on by default; this in the server's environment turns it off.
 DSV4_POOL_ENV = "LLAMA_DSV4_PREEMPT_POOL"
 
-# Bytes the bundled build carries when it has each change (read from the files, never by spawning).
-# common/arg.cpp: .set_env("LLAMA_ARG_PREEMPT_RAM") lands wherever common/ is linked (server or libllama-common).
+# common/ (server or libllama-common).
 PREEMPT_RAM_MARKERS = (b"LLAMA_ARG_PREEMPT_RAM",)
-# src/llama-kv-cache-dsv4.cpp: getenv("LLAMA_DSV4_PREEMPT_POOL") lands in libllama.
+# libllama.
 DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
-# The unified-KV parity pins (unslothai/llama.cpp #739, #743-#748): --kv-resident-seqs N sizes the
-# sliding windows of a shared pool for N live sequences and parks the rest, so one user on -np 4 gets
-# the -np 1 cache and output. common/arg.cpp: .set_env("LLAMA_ARG_KV_RESIDENT_SEQS") (server or
-# libllama-common); libllama: the #739 kill switch and the #746 park layout fix (restores a parked
-# lone sequence into the cells it left, so forced parks stay token-identical).
+# unslothai/llama.cpp #739, #743-#748 (--kv-resident-seqs): common/ flag; libllama #739 kill switch + #746 park layout.
 KV_RESIDENT_COMMON_MARKERS = (b"LLAMA_ARG_KV_RESIDENT_SEQS",)
 KV_RESIDENT_LIB_MARKERS = (b"LLAMA_KVU_RESIDENT\0", b"LLAMA_KVU_FAST_PARKLAYOUT\0")
-# In the environment llama-server inherits, 0 makes libllama ignore --kv-resident-seqs (a window per slot).
 KVU_RESIDENT_ENV = "LLAMA_KVU_RESIDENT"
 KV_RESIDENT_ARG_ENV = "LLAMA_ARG_KV_RESIDENT_SEQS"
-# One resident window: the -np 1 cache for whoever is generating; other slots park in host RAM.
 KV_RESIDENT_SEQS_DEFAULT = 1
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
 # /props.preempt.notices is the SSE notice protocol version; 2 = ": preempted / resumed / recomputed / preempt-keepalive".
 PREEMPT_NOTICES_MIN = 2
 
-# A parked stream's first-token and stall timers stop for at most this long per park.
 PARK_GRACE_CAP_S = 1800.0
 
 # Per parked slot on top of its KV: sampler, draft and recurrent bookkeeping (#10301 sizing).
@@ -67,8 +49,7 @@ PREEMPT_RAM_RESERVE_SHARE = 0.15
 # libllama's row pool preemption (DSV4_PREEMPT_POOL_MARKERS) and its kill switch unset.
 DSV4_ARCHITECTURES = frozenset({"deepseek4", "deepseek41"})
 
-# llama-server reports preempt.enabled=false for these, so Studio keeps the fair share and the floor:
-# pure recurrent models have no shared KV cells to park.
+# Pure recurrent: no shared KV cells to park (llama-server reports preempt.enabled=false).
 _GATED_OFF_ARCHITECTURES = frozenset(
     {
         "mamba",
@@ -368,14 +349,6 @@ def parse_notice(line: Union[str, bytes]) -> Optional[tuple[str, Optional[int]]]
     return match.group(1), int(index) if index is not None else None
 
 
-def strip_notices(text: str) -> str:
-    """``text`` without park notice lines, for readers that do not skip SSE comments."""
-    if ":" not in text:
-        return text
-    lines = text.splitlines(keepends = True)
-    return "".join(line for line in lines if parse_notice(line) is None)
-
-
 class ParkGrace:
     """Stops a stream's first-token and stall timers while llama-server has it parked.
 
@@ -461,6 +434,20 @@ class ParkGrace:
         ):
             only_notices = False
         return saw_notice and only_notices
+
+    def observe_line(self, line: Union[str, bytes, None]) -> bool:
+        """Like ``observe`` for one SSE line without its terminator (``aiter_sse_lines``)."""
+        if not self.enabled or line is None:
+            return False
+        if isinstance(line, (bytes, bytearray)) or "\n" in line or "\r" in line:
+            return self.observe(line)
+        if not line.strip():
+            return self.parked
+        parsed = parse_notice(line)
+        if parsed is None:
+            return False
+        self._note(parsed[0], self._clock())
+        return True
 
     def paused_s(self, now: Optional[float] = None) -> float:
         """Parked seconds so far, each park capped at ``cap_s``."""

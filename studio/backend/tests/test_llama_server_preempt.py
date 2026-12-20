@@ -479,10 +479,6 @@ class TestNotices:
     def test_parse(self, line, expected):
         assert preempt.parse_notice(line) == expected
 
-    def test_strip(self):
-        text = 'data: {"a": 1}\n\n: preempted\n\n: preempt-keepalive\n\ndata: [DONE]\n\n'
-        assert preempt.strip_notices(text) == 'data: {"a": 1}\n\n\n\ndata: [DONE]\n\n'
-
     def test_notices_never_reach_text_json_or_tool_arguments(self):
         deltas = [
             {"choices": [{"delta": {"content": "Hello"}}]},
@@ -616,6 +612,45 @@ _PREFILL_PARK = [
     (50.0, ": resumed\n\n"),
     (52.0, _data("hi")),
 ]
+
+
+def _sse_lines(chunks):
+    """What aiter_sse_lines yields: one item per line, terminators stripped."""
+    return [(at, line) for at, text in chunks for line in text.split("\n")[:-1]]
+
+
+@pytest.mark.parametrize("track", [True, False])
+def test_line_mode_reader_stops_the_first_token_timer(fake_clock, track):
+    chunks = [(5.0, ": preempted\n\n")]
+    chunks += [(float(t), ": preempt-keepalive\n\n") for t in range(7, 50, 2)]
+    chunks += [(50.0, ": resumed\n\n"), (52.0, _data("hi"))]
+
+    async def gen():
+        for at, line in _sse_lines(chunks):
+            fake_clock[0] = at
+            yield line
+
+    async def run():
+        out = []
+        async for item in inference_mod._aiter_llama_stream_items(
+            gen(),
+            first_token_deadline = 10.0,
+            track_prefill_progress = track,
+            post_first_item_read_timeout_s = 120.0,
+        ):
+            out.append(item)
+        return out
+
+    assert any("hi" in item for item in asyncio.run(run()))
+
+
+def test_observe_line_tracks_whole_lines():
+    park = preempt.ParkGrace(enabled = True)
+    assert park.observe_line('data: {"x": 1}') is False
+    assert park.observe_line("") is False
+    assert park.observe_line(": preempted") is True and park.parked
+    assert park.observe_line("") is True
+    assert park.observe_line(": resumed") is True and not park.parked
 
 
 @pytest.mark.parametrize("drain", [_drain_sync, _drain_async], ids = ["sync", "async"])

@@ -3820,7 +3820,7 @@ async def _aiter_llama_stream_items(
                 raise httpx.ReadTimeout(timed_out_message) from exc
             finally:
                 item_task = None
-            if park.observe(item):
+            if park.observe_line(item):
                 # Keepalives every 2 s keep the read alive, so the capped clocks are checked here.
                 hard_deadline = _hard_deadline(waiting_first_item)
                 if hard_deadline is not None and time.monotonic() >= hard_deadline:
