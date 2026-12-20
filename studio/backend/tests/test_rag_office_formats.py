@@ -676,6 +676,25 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("with_notes", [True, False])
+def test_pptx_identifies_speaker_notes_by_relationship_type(tmp_path, with_notes):
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    notes = members.pop("ppt/notesSlides/notesSlide1.xml")
+    members["ppt/media/notesSlide-preview.png"] = b"\x89PNG\r\n\x1a\n"
+    rels = f'<Relationship Id="rId1" Type="{kind}/image" Target="../media/notesSlide-preview.png"/>'
+    if with_notes:
+        members["ppt/remarks/speaker.xml"] = notes
+        rels += (
+            f'<Relationship Id="rId2" Type="{kind}/notesSlide" Target="../remarks/speaker.xml"/>'
+        )
+    members["ppt/slides/_rels/slide1.xml.rels"] = f"<Relationships {REL}>{rels}</Relationships>"
+    text = _text(_zip(tmp_path / "deck.pptx", members))
+    assert "Quarterly review" in text
+    assert ("Speaker notes zebramarker" in text) == with_notes
+
+
 def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
     path = _odf(
         tmp_path / "ruby.odt",

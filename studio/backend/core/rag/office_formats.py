@@ -821,7 +821,17 @@ def pptx(path: str) -> list[Section]:
             if not part or not zf.has(part):
                 continue
             slide = zf.xml(part)
-            slide_rels = zf.rels(part)
+            slide_rels = {}
+            notes = None
+            for rel_id, kind, target in zf.relationships(part):
+                slide_rels[rel_id] = target
+                if kind.endswith("/notesSlide") and zf.has(target):
+                    notes = target
+                elif (
+                    not kind and notes is None and "notesslide" in target.lower() and zf.has(target)
+                ):
+                    # Some files omit Type. Never mistake a typed image for notes by its name.
+                    notes = target
             lines = _drawing_lines(slide)
             for chart in slide.iter(_q("c", "chart")):
                 target = slide_rels.get(chart.get(_q("r", "id"), ""))
@@ -832,10 +842,6 @@ def pptx(path: str) -> list[Section]:
                 target = slide_rels.get(diagram.get(_q("r", "dm"), ""))
                 if target and zf.has(target):
                     lines += _drawing_lines(zf.xml(target))
-            notes = next(
-                (t for t in slide_rels.values() if "notesslide" in t.lower() and zf.has(t)),
-                None,
-            )
             if notes:
                 note_lines = _drawing_lines(_without_slide_number(zf.xml(notes)))
                 if note_lines:
