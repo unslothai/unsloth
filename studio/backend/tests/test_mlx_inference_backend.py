@@ -5787,7 +5787,10 @@ def test_mlx_spoken_reply(monkeypatch, samples, cancel_at, reply):
 @pytest.mark.parametrize("stop, samples", [(False, 4), (False, 0), (True, 4)])
 def test_mlx_reads_text_without_an_input_clip(monkeypatch, stop, samples):
     from core.inference import mlx_inference
-    from core.inference.audio_errors import AudioBackendUnsupportedError, AudioGenerationCancelledError
+    from core.inference.audio_errors import (
+        AudioBackendUnsupportedError,
+        AudioGenerationCancelledError,
+    )
 
     cancel = threading.Event()
     backend = mlx_inference.MLXInferenceBackend()
@@ -5813,16 +5816,24 @@ def test_mlx_reads_text_without_an_input_clip(monkeypatch, stop, samples):
         return SimpleNamespace(
             audio = SimpleNamespace(size = samples),
             sample_rate = 24000,
-            prompt_tokens = 1, prompt_tps = 1, generation_tokens = 1, generation_tps = 1,
+            prompt_tokens = 1,
+            prompt_tps = 1,
+            generation_tokens = 1,
+            generation_tps = 1,
             finish_reason = "length",
-            to_wav_bytes = lambda: pytest.fail("unexpected WAV") if stop or not samples else b"RIFFwav",
+            to_wav_bytes = lambda: pytest.fail("unexpected WAV")
+            if stop or not samples
+            else b"RIFFwav",
         )
 
     monkeypatch.setattr(mlx_inference, "_render_registered_vlm_prompt", render)
     monkeypatch.setitem(sys.modules, "mlx_vlm.generate", SimpleNamespace(generate_audio = generate))
     args = dict(
-        text = "Bonjour", language = "fr", audio_options = {"voice": "male"},
-        max_new_tokens = 64, cancel_event = cancel,
+        text = "Bonjour",
+        language = "fr",
+        audio_options = {"voice": "male"},
+        max_new_tokens = 64,
+        cancel_event = cancel,
     )
     if stop or not samples:
         with pytest.raises(AudioGenerationCancelledError if stop else RuntimeError):

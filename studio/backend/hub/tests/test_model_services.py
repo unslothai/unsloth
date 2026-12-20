@@ -8832,7 +8832,9 @@ def test_lfm3_speak_is_secondary_to_chat_and_requires_a_local_codec(tmp_path, fa
     from hub.schemas.inventory import LocalModelInfo
 
     (tmp_path / "config.json").write_text(json.dumps({"model_type": family}))
-    row = LocalModelInfo(id = "renamed", display_name = "renamed", path = str(tmp_path), source = "models_dir")
+    row = LocalModelInfo(
+        id = "renamed", display_name = "renamed", path = str(tmp_path), source = "models_dir"
+    )
     codec = tmp_path / "audio_tokenizer"
     codec.mkdir()
     (codec / "config.json").write_text("{}")
@@ -8846,4 +8848,6 @@ def test_lfm3_speak_is_secondary_to_chat_and_requires_a_local_codec(tmp_path, fa
         task, audio_type = catalog_classification._local_model_classification(row)
         assert task is None
         assert audio_type == ("audio_vlm" if expected else None)
-        assert catalog_classification.local_audio_workflows(row, audio_type) == metadata.get("audio_workflows")
+        assert catalog_classification.local_audio_workflows(row, audio_type) == metadata.get(
+            "audio_workflows"
+        )

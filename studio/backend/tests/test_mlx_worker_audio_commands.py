@@ -100,7 +100,10 @@ def test_mlx_tts_uses_the_audio_start_and_finish_protocol(monkeypatch):
         generate_audio_response = generate,
     )
     cmd = dict(
-        type = "generate_audio", request_id = "tts", text = "Bonjour", language = "fr",
+        type = "generate_audio",
+        request_id = "tts",
+        text = "Bonjour",
+        language = "fr",
         audio_options = {"voice": "male"},
     )
     sent = _run_mlx_loop(monkeypatch, [cmd], backend = backend)

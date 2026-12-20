@@ -27283,7 +27283,9 @@ async def _generate_tts_wav(
         chat_speaks = (
             model_info.get("audio_type") == "audio_vlm"
             and bool(model_info.get("speaks"))
-            and (not model_info.get("is_mlx") or "speak" in (model_info.get("audio_workflows") or ()))
+            and (
+                not model_info.get("is_mlx") or "speak" in (model_info.get("audio_workflows") or ())
+            )
         )
         if not model_info.get("is_audio") and not chat_speaks:
             raise HTTPException(status_code = 400, detail = "Active model is not an audio model.")

@@ -19,7 +19,11 @@ from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from typing import Optional, Generator
 from core.inference.worker import RowRefused
-from core.inference.lfm3_speech import _SPEECH_REPLY_SYSTEM_PROMPT, _tts_system_prompt, has_lfm3_codec
+from core.inference.lfm3_speech import (
+    _SPEECH_REPLY_SYSTEM_PROMPT,
+    _tts_system_prompt,
+    has_lfm3_codec,
+)
 from core.inference import context_refusal
 from core.inference.incremental_decode import IncrementalDecode
 from core.inference.native_tool_tokens import (
@@ -8122,9 +8126,10 @@ class MLXInferenceBackend:
             self._resume_files = self._resume_weight_files()
         except OSError:
             self._resume_files = False
-        speaks = _audio_type == "audio_vlm" and getattr(
-            self._model, "joint_audio_text_generation", False
-        ) is True
+        speaks = (
+            _audio_type == "audio_vlm"
+            and getattr(self._model, "joint_audio_text_generation", False) is True
+        )
         # Keep the chat route. Only a checkpoint with the bundled Liquid decoder can also read text.
         reads_aloud = speaks and has_lfm3_codec(
             getattr(self._model, "model_path", None), _mlx_vlm_model_config(self._model)[1]
@@ -11088,7 +11093,10 @@ class MLXInferenceBackend:
         if result.text:
             yield result.text
         if wav:
-            yield {"speech": base64.b64encode(wav).decode("ascii"), "sample_rate": result.sample_rate}
+            yield {
+                "speech": base64.b64encode(wav).decode("ascii"),
+                "sample_rate": result.sample_rate,
+            }
 
     def generate_audio_response(
         self,
