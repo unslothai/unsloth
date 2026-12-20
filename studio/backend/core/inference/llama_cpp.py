@@ -29716,13 +29716,11 @@ class LlamaCppBackend:
         )
         return int(max(chunked, copies) + fixed)
 
-    # Vulkan scheduler copies on the chunked path: flash attention reads the bias via indices, so only the f16
-    # mask rows per query-row chunk and the i32 distances are copied, once or per layer past _VK_MAX_TENSOR_BYTES.
+    # Flash attention reads the bias via indices, so the Vulkan scheduler copies only f16 mask rows and i32 distances.
     _INKLING2_VK_CHUNK_MASK_BYTES = 2
     _INKLING2_VK_REL_POS_BYTES = 4
 
     def _inkling2_attention_slots(self) -> tuple[int, int]:
-        """(full-attention, sliding) cache slots, loop slots expanded; (0, 0) when the pattern is unknown."""
         pattern = getattr(self, "_sliding_window_pattern", None) or []
         n_layers = int(getattr(self, "_n_layers", None) or 0)
         if not pattern or n_layers <= 0:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling-2-Mini chunked-path copy pricing against the b13171 Vulkan readings (4 slots, unified f16, FA on)."""
+"""Inkling-2-Mini chunked-path copy pricing against the b13171 Vulkan readings."""
 
 from __future__ import annotations
 
