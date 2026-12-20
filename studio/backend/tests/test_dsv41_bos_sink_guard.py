@@ -24,7 +24,6 @@ _NAME_1214 = "DeepSeek-V4.1-Flash-1214"
 
 @pytest.fixture
 def lib_dir(tmp_path, monkeypatch):
-    """A lib dir beside a fake llama-server; ``write(marker)`` puts libllama.so there."""
     lib = tmp_path / "lib"
     lib.mkdir()
     server = tmp_path / "llama-server"

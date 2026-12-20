@@ -7650,10 +7650,8 @@ def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]
         return False
 
 
-# unslothai/llama.cpp BOS-sink guard: DeepSeek-V4.1-Flash-1214 picks its BOS-sink experts past position 0 and
-# corrupts sampled replies (RTX 5090, UD-IQ1_S: 60/75 count replies broken, 0/75 with the guard; PPL +0.17%,
-# decode within A/A). The pin reads LLAMA_DSV41_BOS_SINK_GUARD and in mode 1 itself checks general.name for 1214
-# and 384 experts. UNSLOTH_DSV41_BOS_SINK_GUARD=0 keeps the stock routing.
+# unslothai/llama.cpp#782: DeepSeek-V4.1-Flash-1214 picks its BOS-sink experts past position 0, corrupting sampled
+# replies; mode 1 of the pin itself also checks general.name for 1214 and 384 experts.
 _DSV41_BOS_SINK_GUARD_ENV = "LLAMA_DSV41_BOS_SINK_GUARD"
 _DSV41_BOS_SINK_GUARD_SWITCH_ENV = "UNSLOTH_DSV41_BOS_SINK_GUARD"
 _DSV41_BOS_SINK_GUARD_RE = re.compile(re.escape(_DSV41_BOS_SINK_GUARD_ENV.encode()) + b"\0")
@@ -7664,7 +7662,6 @@ _DSV41_BOS_SINK_GUARD_CHECKPOINT = "1214"
 def _dsv41_bos_sink_guard_target(
     architecture: Optional[str], general_names: Iterable[Optional[str]] = ()
 ) -> bool:
-    """DeepSeek-V4.1-Flash-1214 by its GGUF header: the pin's own mode-1 test reads general.name."""
     return architecture == _DSV41_BOS_SINK_GUARD_ARCH and any(
         _DSV41_BOS_SINK_GUARD_CHECKPOINT in str(name or "") for name in general_names
     )
@@ -7675,8 +7672,6 @@ def _dsv41_bos_sink_guard(
     env: Optional[Mapping[str, str]] = None,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether to add LLAMA_DSV41_BOS_SINK_GUARD=1 to the launch ``env``: the build reads it (libllama or a static
-    server), ``env`` does not set it already and the Studio switch is not off; fails closed."""
     if _DSV41_BOS_SINK_GUARD_ENV in (os.environ if env is None else env):
         return False
     if _moe_switch(_DSV41_BOS_SINK_GUARD_SWITCH_ENV, switch_env) == "off":
@@ -7702,8 +7697,6 @@ def _dsv41_bos_sink_guard_env(
     general_names: Iterable[Optional[str]] = (),
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
-    """``env`` plus LLAMA_DSV41_BOS_SINK_GUARD=1 for a DeepSeek-V4.1-Flash-1214 launch on a build that reads it,
-    or None (another model, an old build, the user set it, or UNSLOTH_DSV41_BOS_SINK_GUARD=0)."""
     if not _dsv41_bos_sink_guard_target(architecture, general_names):
         return None
     if not _dsv41_bos_sink_guard(binary, env, switch_env):
