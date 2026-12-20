@@ -50866,6 +50866,23 @@ class LlamaCppBackend:
                                 _hip_auto[1][_LM_BATCH_ENV],
                                 _GEMMA_HIP_AUTO_SWITCH,
                             )
+                        # _start_llama_process sets it for the text-only retry; this is the normal spawn.
+                        if self._architecture == "nemochonk":
+                            try:
+                                _nc_backend = self._mtp_draft_gpu_backend(binary)
+                            except Exception:  # noqa: BLE001 -- unknown backend: the gate stays closed
+                                _nc_backend = "unknown"
+                            _nc_env = dict(_attempt_env)
+                            if _nemochonk_moe_prefetch(
+                                _spawn_argv,
+                                _nc_env,
+                                architecture = self._architecture,
+                                backend = _nc_backend,
+                                n_gpus = None
+                                if _child_gpu_physical_ids is None
+                                else len(_child_gpu_physical_ids),
+                            ):
+                                _attempt_env = _nc_env
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -64603,6 +64620,7 @@ _binary_scan.register(
             _LLAMA_FA_POS_MASK_ENV,
             _LLAMA_DFLASH2_CONV_FUSE_ENV,
             _LLAMA_DFLASH2_HEAD_VIEW_ENV,
+            _NEMOCHONK_MOE_PREFETCH_ENV,
         )
     ),
 )
