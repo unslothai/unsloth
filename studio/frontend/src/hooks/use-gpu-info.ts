@@ -324,17 +324,20 @@ function toGpuDevices(
     (data?.gpu?.devices ?? []).length === 0
   ) {
     return (inference.devices ?? [])
-      .filter((d) => typeof d.index === "number")
+      // A CUDA + Vulkan llama.cpp adds rows numbered by Vulkan, which can repeat a CUDA id.
+      .filter(
+        (d) => typeof d.index === "number" && d.index_kind === "physical",
+      )
       .map((d) => ({
         index: d.index as number,
-        indexKind: d.index_kind === "physical" ? ("physical" as const) : null,
+        indexKind: "physical" as const,
         name: d.name ?? `GPU ${d.index}`,
         memoryTotalGb: d.memory_total_gb ?? 0,
         ...deviceFreeMemory(d),
         sharedMemory: d.shared_memory === true,
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
         unifiedMemory: d.unified_memory === true,
-        pinnable: d.index_kind === "physical",
+        pinnable: true,
         // Diffusion runs on torch, which has no GPU here.
         diffusionPinnable: false,
       }));

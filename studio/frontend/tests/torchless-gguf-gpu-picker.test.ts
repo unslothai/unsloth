@@ -104,6 +104,36 @@ test("rows the backend does not mark pinnable stay hidden from the picker", () =
   }
 });
 
+test("a Vulkan-only card never shares an id with a torchless CUDA card", () => {
+  // A CUDA + Vulkan llama.cpp: the extra row's index is a Vulkan ordinal, here equal to a CUDA id.
+  torchlessHost(true);
+  const state = snapshot as { inference_gpu: Record<string, unknown> };
+  state.inference_gpu = {
+    ...state.inference_gpu,
+    backend: "cuda+vulkan",
+    index_kind: "mixed",
+    devices: [
+      ...smiRows,
+      {
+        index: 1,
+        index_kind: "vulkan",
+        visible_ordinal: 1,
+        name: "AMD Radeon RX 7900 XTX",
+        memory_total_gb: 24,
+        vram_free_gb: 23,
+      },
+    ],
+  };
+  // The memory fit of a model pinned to card 1 sums every row with that index.
+  assert.deepEqual(
+    hooks.useGpuDevices().map((d) => [d.index, d.name]),
+    [
+      [0, "NVIDIA GeForce RTX 5060 Ti"],
+      [1, "NVIDIA GeForce RTX 4070 Ti SUPER"],
+    ],
+  );
+});
+
 test("a torch GPU inventory still wins over the inference rows", () => {
   torchlessHost(true);
   const state = snapshot as { gpu: Record<string, unknown> };
