@@ -33593,6 +33593,7 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
+    recap = {}
     has_summary_branch = bool(summary_covered and unsummarised is not None)
     sticky_branch = unsummarised if has_summary_branch else messages
     if (can_reset or replays_manual) and first_pass:
@@ -33604,6 +33605,7 @@ def _fit_external_context(
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
             allow_summary_boundary = has_summary_branch,
+            recap = recap,
         )
         if has_summary_branch and sticky:
             sticky = max(0, sticky - summary_covered)
@@ -33622,6 +33624,7 @@ def _fit_external_context(
             can_reset = False,
             compaction_headroom_ratio = ratio,
             allow_summary_boundary = has_summary_branch,
+            recap = recap,
         )
         if has_summary_branch and sticky:
             sticky = max(0, sticky - summary_covered)
@@ -33659,6 +33662,7 @@ def _fit_external_context(
             sticky_dropped = sticky_dropped,
             sticky_is_checkpoint = sticky_is_checkpoint,
             sticky_manual = sticky_manual,
+            **recap,
             checkpoint_source = branch,
             force_reset = force_reset,
             can_reset = can_reset,
@@ -50590,9 +50594,11 @@ def _count_chat_context_tokens(
             backend.supports_tools,
             tools_withheld = _memory_tool_withheld(thread_id, tools),
         )
+        recap = {}
         sticky, checkpoint, manual = _sticky_compaction_details(
             thread_id,
             messages,
+            recap = recap,
             context_policy = policy,
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
@@ -50606,6 +50612,7 @@ def _count_chat_context_tokens(
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
+                **recap,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
