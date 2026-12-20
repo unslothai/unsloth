@@ -130,3 +130,23 @@ def test_normal_launch_passes_one_cuda_gpu(plans):
     assert {c["backend"] for c in plans["rocm"].get("calls", [])} == {"rocm"}
     assert {c["backend"] for c in plans["vulkan"].get("calls", [])} == {"vulkan"}
     assert not plans["qwen4"].get("calls")
+
+
+def test_unmasked_multi_gpu_launch_counts_the_detected_cards(monkeypatch, tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import core.inference.llama_cpp as L
+
+    n = L._nemochonk_prefetch_n_gpus
+    assert n((3,), [(0, 1), (1, 1)]) == 1
+    assert n((), [(0, 1)]) == 0
+    assert n(None, [(0, 1), (1, 1)]) == 2
+    assert n(None, []) is None and n(None, None) is None
+    monkeypatch.delenv(_SWITCH, raising = False)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a, **k: True)
+    cmd = [str(tmp_path / "llama-server"), "--moe-cache-mib", "auto"]
+    kw = dict(architecture = "nemochonk", backend = "cuda")
+    env = {}
+    assert not L._nemochonk_moe_prefetch(cmd, env, n_gpus = n(None, [(0, 1), (1, 1)]), **kw)
+    assert _KEY not in env
+    assert L._nemochonk_moe_prefetch(cmd, env, n_gpus = n(None, [(0, 1)]), **kw)
+    assert env[_KEY] == "1"
