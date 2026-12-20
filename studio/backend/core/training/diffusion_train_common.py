@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import random
 import re
 import time
@@ -753,6 +754,51 @@ def dit_fp16_fallback(resolved_family: str) -> bool:
         return False
 
 
+# Measured on a T4 (sm75, nf4). Z-Image fails the checkpoint recompute check ("aten._to_copy.default encountered during
+# backward but not found in storage"); Wan2.2 TI2V-5B is unmeasured.
+DIT_FP16_COMPILE_FAMILIES: frozenset[str] = frozenset({"flux.2-klein"})
+DIT_FP16_COMPILE_ENV = "UNSLOTH_STUDIO_DIT_FP16_COMPILE"
+DIT_FP16_COMPILE_MIN_CAPABILITY = (7, 5)
+
+
+def _triton_has_nvidia_backend() -> bool:
+    """Triton with a jit and an NVIDIA backend; an unknown backend registry (older Triton) counts as usable."""
+    try:
+        import triton  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return False
+    if not callable(getattr(triton, "jit", None)):
+        return False
+    try:
+        from triton.backends import backends  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 -- older Triton has no registry
+        return True
+    return "nvidia" in backends
+
+
+def dit_fp16_compile_ok(resolved_family: str) -> bool:
+    """Measured family on an sm75+ CUDA card, unless the kill switch is set; ``_should_compile`` decides. Never raises."""
+    if (resolved_family or "").strip().lower() not in DIT_FP16_COMPILE_FAMILIES:
+        return False
+    if os.environ.get(DIT_FP16_COMPILE_ENV, "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        import torch
+
+        if not torch.cuda.is_available() or torch_is_rocm():
+            return False
+        if tuple(torch.cuda.get_device_capability())[:2] < DIT_FP16_COMPILE_MIN_CAPABILITY:
+            return False
+        # Windows without Triton / MSVC headers: a missing compiler kills step 1 past suppress_errors.
+        from core.inference.diffusion_speed import torch_compile_runtime_available
+
+        if not torch_compile_runtime_available():
+            return False
+        return sys.platform != "win32" or _triton_has_nvidia_backend()
+    except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the eager path
+        return False
+
+
 def dit_fp16_dense_reason(mode: str) -> str:
     return (
         f"base_precision={mode!r} trains in bf16 compute, which this GPU does not have; on this GPU the "
@@ -1095,7 +1141,10 @@ def training_precision_preflight_error(
         # Reject before eviction; _resolve_base_precision repeats this in the child.
         from core.training.diffusion_block_swap import rocm_w8a8_train_opt_in
 
-        rocm_w8a8 = torch_is_rocm() and rocm_w8a8_train_opt_in(mode, cfg)
+        # Only the DiT trainer builds the W8A8 base; H3's int8 is torchao weight-only.
+        rocm_w8a8 = (
+            torch_is_rocm() and fam in _DIT_TRAIN_FAMILIES and rocm_w8a8_train_opt_in(mode, cfg)
+        )
         if mode in ("int8", "fp8", "mxfp8") and torch_is_rocm() and not rocm_w8a8:
             return (
                 f"base_precision={mode!r} is a torchao NVIDIA tensor-core path (int8 sm_80+, fp8 "
@@ -1197,6 +1246,13 @@ def family_train_infos() -> list[dict[str, Any]]:
     from core.inference.diffusion_transformer_quant import _family_train_denied
 
     dit_modes, dit_recommended = train_precision_modes()
+    rocm_dit_int8 = False
+    if "bf16" in dit_modes and "int8" not in dit_modes:
+        try:
+            from core.training.diffusion_block_swap import rocm_w8a8_train_opt_in
+            rocm_dit_int8 = torch_is_rocm() and rocm_w8a8_train_opt_in("int8")
+        except Exception:  # noqa: BLE001
+            rocm_dit_int8 = False
     infos: list[dict[str, Any]] = []
     for name in _all_trainable_family_names():
         fam = _trainable_family_spec(name)
@@ -1212,14 +1268,19 @@ def family_train_infos() -> list[dict[str, Any]]:
             if is_dit
             else None
         )
-        # H3 compiles under the auto rule; the panel control stays DiT / SDXL only. The fp16 path trains eager.
+        # H3 compiles under the auto rule; the panel control stays DiT / SDXL only.
         supports_compile = (
-            bool(not dit_block) and name in _DIT_TRAIN_FAMILIES and not dit_fp16_fallback(name)
+            bool(not dit_block)
+            and name in _DIT_TRAIN_FAMILIES
+            and (not dit_fp16_fallback(name) or dit_fp16_compile_ok(name))
         )
         if not is_dit or dit_block:
             fam_modes: list[str] = []
         else:
-            fam_modes = [m for m in dit_modes if not _family_train_denied(name, m)]
+            modes = list(dit_modes)
+            if rocm_dit_int8 and name in _DIT_TRAIN_FAMILIES:
+                modes.insert(modes.index("bf16") + 1, "int8")
+            fam_modes = [m for m in modes if not _family_train_denied(name, m)]
         spec = _FAMILY_TRAIN_SPECS.get(name, {})
         deploy_bases: dict[str, str] = {}
         base_specs: dict[str, dict[str, Any]] = {}
@@ -1362,7 +1423,7 @@ class DiffusionLoraConfig:
     log_every: int = 1
     # 0 writes no periodic checkpoints; stop-and-save writes one, so Resume stays available.
     save_steps: int = 0
-    # How many checkpoint-<N> bundles to keep in the output dir; 0 keeps every one.
+    # How many bundles to keep during training; 0 also archives every bundle after completion.
     save_total_limit: int = 2
     # 0 disables. Not part of the resume identity: previews never touch the training math.
     sample_every: int = 0
@@ -2060,17 +2121,20 @@ def _latent_cache_over_budget(
 
 
 # Cards where cuDNN SDPA fwd+bwd matched fp32 as closely as flash / mem-eff at DiT training shapes:
-# A100 (sm80), L4 (sm89), RTX PRO 6000 (sm120), on torch 2.10 and 2.14.
-_MASKED_CUDNN_CAPS = frozenset({(8, 0), (8, 9), (12, 0)})
+# A100 (sm80), L4 (sm89), RTX PRO 6000 (sm120), on torch 2.10 and 2.14; RTX 3090 (sm86) and
+# H100 (sm90) on torch 2.14 (cuDNN 9.24) and 2.15 (cuDNN 9.26), so those two need torch 2.14.
+_MASKED_CUDNN_CAPS = frozenset({(8, 0), (8, 6), (8, 9), (9, 0), (12, 0)})
 _MASKED_CUDNN_MIN_TORCH = (2, 10)
+_MASKED_CUDNN_CAP_MIN_TORCH = {(8, 6): (2, 14), (9, 0): (2, 14)}
 
 
 def _masked_cudnn_priority(torch, device: Any = None) -> Optional[list]:
     """SDPA priority flash > cuDNN > mem-eff > rest, or None to keep cuDNN off.
 
     Flash takes no mask, so a masked call (Krea-2 text padding, LTX-2, Qwen-Image) falls to mem-eff, which
-    cuDNN beats on fwd+bwd 1.4-1.6x on A100, 2.0-2.1x on L4 and 3.0-3.6x on RTX PRO 6000. Unmasked calls stay
-    on flash, which beats cuDNN there. Unmeasured cards (sm90 / sm100, where the FLUX crash was) keep cuDNN off.
+    cuDNN beats on fwd+bwd 1.4-1.6x on A100, 3.2-3.6x on RTX 3090, 2.0-2.1x on L4, 2.2-2.5x on H100 and
+    3.0-3.6x on RTX PRO 6000. Unmasked calls stay on flash, which beats cuDNN there. Unmeasured cards
+    (sm100, where the FLUX crash was) keep cuDNN off.
     ``UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA=0`` restores the old behaviour."""
     if os.environ.get("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", "").strip().lower() in (
         "0",
@@ -2091,7 +2155,10 @@ def _masked_cudnn_priority(torch, device: Any = None) -> Optional[list]:
         # the training card, not whichever card is current
         dev = torch.device(device) if device is not None else None
         index = dev.index if dev is not None and dev.type == "cuda" else None
-        if tuple(torch.cuda.get_device_capability(index)) not in _MASKED_CUDNN_CAPS:
+        cap = tuple(torch.cuda.get_device_capability(index))
+        if cap not in _MASKED_CUDNN_CAPS:
+            return None
+        if major_minor < _MASKED_CUDNN_CAP_MIN_TORCH.get(cap, _MASKED_CUDNN_MIN_TORCH):
             return None
         from torch.nn.attention import SDPBackend
 

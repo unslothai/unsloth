@@ -171,6 +171,39 @@ test("only a GGUF llama-server load sends a set precision", () => {
   assert.equal("engram_precision" in blank, false);
 });
 
+test("a GGUF on a managed engine omits the precision; llama.cpp keeps it", () => {
+  const settings = { engramPrecision: "Q8_0", loadMode: "mmap" };
+  const gguf = { isGguf: true, isDiffusion: false };
+  const strata = llamaServerLoadFields(settings, { ...gguf, engine: "strata" });
+  assert.equal("engram_precision" in strata, false);
+  assert.equal(strata.load_mode, "mmap");
+  for (const engine of [undefined, "auto", "vllm"]) {
+    assert.equal(
+      llamaServerLoadFields(settings, { ...gguf, engine }).engram_precision,
+      "Q8_0",
+    );
+  }
+});
+
+test("each load builder passes the engine it loads on", () => {
+  const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
+  assert.match(
+    runtime,
+    /isMlx: targetIsMlx,\s*engine: engineForModel\(loadEngineFields\.engine, isGguf\),/,
+  );
+  const composer = readSrc("features/chat/shared-composer.tsx");
+  assert.match(
+    composer,
+    /isMlx: targetIsMlx,\s*engine: paneEngineFields\.engine,/,
+  );
+  const page = readSrc("features/chat/chat-page.tsx");
+  const staged = page.slice(page.indexOf("function stagedEngramPrecision("));
+  assert.match(
+    staged.slice(0, staged.indexOf("\n}\n")),
+    /if \(ggufOnManagedEngine\(true, config\.engine\)\) return null;/,
+  );
+});
+
 test("a load commits the precision as its baseline; diffusion and a clear drop it", () => {
   const committed = committedServerTuningState({ engramPrecision: "BF16" });
   assert.deepEqual(

@@ -171,7 +171,7 @@ def test_the_remediation_names_the_same_host_prep_command(monkeypatch):
     assert command[1].endswith("install_mxc_prebuilt.py")
     advice = mxc_probe.host_prep_remediation()
     assert subprocess.list2cmdline(command) in advice
-    assert "Settings > Sandbox" in advice
+    assert "administrator PowerShell" in advice
 
 
 @pytest.fixture(autouse = True)

@@ -118,10 +118,10 @@ test("vision follows the model rather than the provider type", () => {
   assert.equal(providerModelSupportsVision("openrouter", "deepseek/deepseek-r1"), false);
   assert.equal(providerModelSupportsVision("openrouter", "openai/gpt-5.5"), true);
   assert.equal(providerModelSupportsVision("openrouter", "acme/never-heard-of-it"), true);
-  // The catalog lists image input for v4-flash, but the backend strips DeepSeek images before sending.
-  assert.equal(providerModelSupportsVision("deepseek", "deepseek-v4-flash"), false);
+  // #24358: deepseek-flash reads images; deepseek-v4-pro is text-only.
+  assert.equal(providerModelSupportsVision("deepseek", "deepseek-flash"), true);
   assert.equal(providerModelSupportsVision("deepseek", "deepseek-v4-pro"), false);
-  assert.equal(providerModelSupportsVision("deepseek", "deepseek-unknown"), false);
+  assert.equal(providerModelSupportsVision("deepseek", "deepseek-unknown"), null);
 });
 
 test("Ollama models resolve by tag then by base name", () => {

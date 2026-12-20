@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib.util
 import io
@@ -49,6 +50,7 @@ def _archive(entries: list[tuple[str, bytes, int | None]]) -> bytes:
 
 _HOST_PREP = b"official-host-prep"
 _LEGACY = installer.mxc_runtime.LEGACY_PIN
+_REAL_SELECTION = installer.mxc_runtime.selection
 _EXEC_MEMBER = _LEGACY.artifacts[("x86_64", "exec")][0]
 _PREP_MEMBER = _LEGACY.artifacts[("x86_64", "prep")][0]
 _ARM64_EXEC_MEMBER = _LEGACY.artifacts[("arm64", "exec")][0]
@@ -89,7 +91,7 @@ def _serve(
     monkeypatch.setattr(installer.mxc_runtime, "selected_pin", lambda: pin)
     monkeypatch.setattr(installer.mxc_runtime, "target_pin", lambda: pin)
     monkeypatch.setattr(
-        installer, "_download", lambda destination, _pin: destination.write_bytes(archive)
+        installer, "_download", lambda destination, *_: destination.write_bytes(archive)
     )
     return pin
 
@@ -136,6 +138,42 @@ def test_installs_only_the_official_wxc_member(tmp_path, official_release):
     assert installer.mxc_runtime.selected_runtime(package_root = install_dir).path.name == (
         "wxc-exec.exe"
     )
+
+
+@pytest.mark.parametrize("valid", [True, False])
+@pytest.mark.parametrize("architecture", ["x86_64", "arm64"])
+def test_installs_a_dll_only_when_its_bytes_are_approved(
+    tmp_path, monkeypatch, official_release, valid, architecture
+):
+    payload = b"approved-test-dll"
+    monkeypatch.setattr(installer.mxc_runtime, "_expected_architecture", lambda: architecture)
+    folder = "x64" if architecture == "x86_64" else "arm64"
+    member = f"package/bin/{folder}/mxc_ffi.dll"
+    exec_member = _LEGACY.artifacts[(architecture, "exec")][0]
+    prep_member = _LEGACY.artifacts[(architecture, "prep")][0]
+    archive = _archive(
+        [
+            (exec_member, b"official-wxc", None),
+            (prep_member, _HOST_PREP, None),
+            (member, payload if valid else b"x" * len(payload), None),
+        ]
+    )
+    pin = _serve(
+        monkeypatch,
+        archive,
+        {(architecture, "exec"): b"official-wxc", (architecture, "prep"): _HOST_PREP},
+    )
+    pin.artifacts[(architecture, "ffi")] = (member, *_digest(payload))
+    root = tmp_path / "installed"
+    if valid:
+        assert installer.install_mxc_release(root)
+        assert (root / "mxc_ffi.dll").read_bytes() == payload
+    else:
+        with pytest.raises(
+            installer.mxc_runtime.MxcRuntimeUnavailable, match = "digest is not approved"
+        ):
+            installer.install_mxc_release(root)
+        assert not root.exists()
 
 
 def test_a_pin_without_host_prep_installs_only_wxc_exec(tmp_path, monkeypatch, official_release):
@@ -191,7 +229,7 @@ def test_matching_install_is_reused_without_download(tmp_path, monkeypatch, offi
     monkeypatch.setattr(
         installer,
         "_download",
-        lambda _destination, _pin: pytest.fail("verified installation was downloaded again"),
+        lambda _destination, *_: pytest.fail("verified installation was downloaded again"),
     )
     assert installer.install_mxc_release(install_dir) is False
 
@@ -289,7 +327,7 @@ def test_non_windows_host_never_downloads(tmp_path, monkeypatch):
     monkeypatch.setattr(
         installer,
         "_download",
-        lambda _destination, _pin: pytest.fail("non-Windows installer attempted a download"),
+        lambda _destination, *_: pytest.fail("non-Windows installer attempted a download"),
     )
     with pytest.raises(installer.MxcInstallError, match = "Windows-only"):
         installer.install_mxc_release(tmp_path / "installed")
@@ -306,7 +344,31 @@ def prepared_install(tmp_path, monkeypatch, official_release):
         return 0
 
     monkeypatch.setattr(installer, "_run_host_prep", record)
+    # These exercise the step runner itself: the opt-back-in to the UAC prompt lets it run unelevated.
+    monkeypatch.setenv(installer.mxc_runtime.HOST_PREP_UAC_ENV, "1")
     return install_dir, ran
+
+
+@pytest.mark.parametrize("elevated", [False, True])
+def test_prepare_host_never_opens_a_uac_prompt_by_default(monkeypatch, prepared_install, elevated):
+    install_dir, ran = prepared_install
+    monkeypatch.delenv(installer.mxc_runtime.HOST_PREP_UAC_ENV, raising = False)
+    monkeypatch.setattr(installer, "_is_elevated", lambda: elevated)
+    monkeypatch.setattr(
+        installer.mxc_runtime, "probe_host_prep_steps", lambda **_kwargs: ("prepare-null-device",)
+    )
+    monkeypatch.setattr(
+        installer, "_run_elevated", lambda *_a, **_k: pytest.fail("a UAC prompt was opened")
+    )
+    if elevated:
+        # Already an administrator: nothing prompts, so the step runs.
+        assert installer.prepare_host(install_dir) == ("prepare-null-device",)
+        assert [step for _exe, step in ran] == ["prepare-null-device"]
+    else:
+        with pytest.raises(installer.MxcInstallError, match = "administrator PowerShell") as caught:
+            installer.prepare_host(install_dir)
+        assert "--prepare-host" in str(caught.value)
+        assert ran == []
 
 
 @pytest.mark.parametrize(
@@ -536,12 +598,14 @@ def _auto_primary(
     tier = "base-container",
     probe = None,
 ):
-    """main() on a PC that selected 1.1.0 by itself; returns the pins install_mxc_release was asked for."""
+    """main() on a PC that selected the primary pin by itself; returns the pins install_mxc_release was asked for."""
     monkeypatch.delenv(installer.mxc_runtime.PIN_ENV, raising = False)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(installer.mxc_runtime, "_windows_release", lambda: (1, 29000, 1))
     monkeypatch.setattr(
-        installer.mxc_runtime, "target_pin", lambda: installer.mxc_runtime.PRIMARY_PIN
+        installer.mxc_runtime,
+        "selection",
+        lambda: (installer.mxc_runtime.PRIMARY_PIN, "the built-in container API set is present"),
     )
     monkeypatch.setattr(
         installer, "_is_elevated", lambda: False
@@ -575,10 +639,61 @@ def test_primary_install_falls_back_to_legacy_when_the_probe_finds_no_built_in_c
 ):
     installed = _auto_primary(monkeypatch, tmp_path, tier)
     assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
-    legacy = installer.mxc_runtime.LEGACY_PIN.version
     primary = installer.mxc_runtime.PRIMARY_PIN.version
+    legacy = installer.mxc_runtime.LEGACY_PIN.version
+    # One package normally, two at most: never an older BaseContainer release in between.
     assert installed == ([primary, legacy] if falls_back else [primary])
     assert installer.mxc_runtime.demoted_by_probe((1, 29000, 1)) is falls_back
+    every = {pin.version for pin in installer.mxc_runtime.BASE_CONTAINER_PINS}
+    assert installer.mxc_runtime.demoted_versions((1, 29000, 1)) == (every if falls_back else set())
+
+
+def test_the_installer_never_tries_an_older_base_container_release(tmp_path, monkeypatch, capsys):
+    runtime = installer.mxc_runtime
+    # Even a probe that would pass on the previous release is never asked: they share one requirement.
+    tiers = {
+        runtime.PRIMARY_PIN.version: None,
+        runtime.BASE_CONTAINER_PINS[1].version: "base-container",
+        runtime.LEGACY_PIN.version: "appcontainer-dacl",
+    }
+    installed = _auto_primary(
+        monkeypatch, tmp_path, probe = lambda _root, pin = None: tiers[pin.version]
+    )
+    assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
+    assert installed == [runtime.PRIMARY_PIN.version, runtime.LEGACY_PIN.version]
+    out = capsys.readouterr().out
+    assert (
+        f"selected MXC {runtime.PRIMARY_PIN.version}: the built-in container API set is present"
+        in out
+    )
+    assert f"cannot run MXC {runtime.PRIMARY_PIN.version}" in out
+    assert f"MXC {runtime.LEGACY_PIN.version} installed and validated" in out
+
+
+@pytest.mark.parametrize("api", [False, True])
+def test_the_installer_downloads_only_the_selected_release(tmp_path, monkeypatch, capsys, api):
+    runtime = installer.mxc_runtime
+    installed = _auto_primary(monkeypatch, tmp_path)
+    monkeypatch.setattr(runtime, "selection", _REAL_SELECTION)
+    monkeypatch.setattr(runtime.sys, "platform", "win32")
+    monkeypatch.setattr(runtime, "builtin_container_api_present", lambda: api)
+    assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
+    expected = runtime.PRIMARY_PIN if api else runtime.LEGACY_PIN
+    assert installed == [expected.version]
+    out = capsys.readouterr().out
+    assert f"selected MXC {expected.version}: the built-in container API set is " in out
+    assert not runtime.demoted_by_probe((1, 29000, 1))
+
+
+def test_a_release_already_demoted_here_installs_only_the_fallback(tmp_path, monkeypatch):
+    runtime = installer.mxc_runtime
+    installed = _auto_primary(monkeypatch, tmp_path, tier = None)
+    monkeypatch.setattr(runtime, "selection", _REAL_SELECTION)
+    monkeypatch.setattr(runtime.sys, "platform", "win32")
+    monkeypatch.setattr(runtime, "builtin_container_api_present", lambda: True)
+    runtime.record_probe_demotion("tier: None", versions = (runtime.PRIMARY_PIN.version,))
+    assert installer.main(["--install-dir", str(tmp_path / "rt")]) == 0
+    assert installed == [runtime.LEGACY_PIN.version]
 
 
 def test_a_probe_that_cannot_run_never_demotes(tmp_path, monkeypatch):
@@ -653,7 +768,7 @@ def test_a_candidate_that_fails_qualification_never_replaces_the_working_runtime
     archive = _archive([(_EXEC_MEMBER, newer, stat.S_IFREG | 0o644)])
     candidate = _pin(archive, {("x86_64", "exec"): newer}, version = "9.9.10")
     monkeypatch.setattr(
-        installer, "_download", lambda destination, _pin: destination.write_bytes(archive)
+        installer, "_download", lambda destination, *_: destination.write_bytes(archive)
     )
     seen = []
 
@@ -843,7 +958,7 @@ def test_a_failed_replay_leaves_the_retiring_runtime_installed(
     archive = _archive([(_EXEC_MEMBER, newer, stat.S_IFREG | 0o644)])
     candidate = _pin(archive, {("x86_64", "exec"): newer}, version = "9.9.10")
     monkeypatch.setattr(
-        installer, "_download", lambda destination, _pin: destination.write_bytes(archive)
+        installer, "_download", lambda destination, *_: destination.write_bytes(archive)
     )
     with pytest.raises(installer.MxcInstallError):
         installer.install_mxc_release(install_dir, candidate)
@@ -947,3 +1062,219 @@ def test_prepare_host_reads_the_pin_beside_a_custom_install_dir(tmp_path, monkey
     assert installer.main(["--prepare-host", "--install-dir", str(install_dir)]) == 0
     # The demotion marker that picked 1.0.1 there is read from that Studio home, not the default one.
     assert seen == [tmp_path / "custom" / "studio"]
+
+
+_REGISTRY_ENVS = ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
+_PUBLIC = "https://registry.npmjs.org/"
+
+
+@pytest.fixture
+def no_registry_env(monkeypatch):
+    for name in _REGISTRY_ENVS:
+        monkeypatch.delenv(name, raising = False)
+
+
+def _tarball(registry, pin):
+    return f"{registry}@microsoft/mxc-sdk/-/mxc-sdk-{pin.version}.tgz"
+
+
+def test_pin_url_defaults_to_the_public_npm_registry(no_registry_env):
+    pin = installer.mxc_runtime.PRIMARY_PIN
+    assert pin.url == _tarball(_PUBLIC, pin)
+    assert pin.urls == (pin.url,)
+
+
+@pytest.mark.parametrize("name", _REGISTRY_ENVS)
+@pytest.mark.parametrize(
+    "registry",
+    ["https://artifactory.example.com/api/npm/npm/", "https://artifactory.example.com/api/npm/npm"],
+)
+def test_pin_url_honors_a_configured_npm_mirror(monkeypatch, no_registry_env, name, registry):
+    monkeypatch.setenv(name, registry)
+    pin = installer.mxc_runtime.PRIMARY_PIN
+    mirror = _tarball("https://artifactory.example.com/api/npm/npm/", pin)
+    assert pin.url == mirror
+    assert pin.urls == (mirror, _tarball(_PUBLIC, pin))
+
+
+def test_unsloth_npm_registry_takes_precedence(monkeypatch, no_registry_env):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://ambient.example/")
+    monkeypatch.setenv("UNSLOTH_NPM_REGISTRY", "https://explicit.example/")
+    assert installer.mxc_runtime.PRIMARY_PIN.url.startswith("https://explicit.example/@microsoft/")
+
+
+@pytest.mark.parametrize("value", ["", "  ", "undefined", "null", "https://registry.npmjs.org"])
+def test_blank_or_public_registry_values_try_the_public_registry_once(
+    monkeypatch, no_registry_env, value
+):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", value)
+    pin = installer.mxc_runtime.PRIMARY_PIN
+    assert pin.urls == (_tarball(_PUBLIC, pin),)
+
+
+def _served_pin(payload):
+    return dataclasses.replace(
+        installer.mxc_runtime.PRIMARY_PIN,
+        archive_size = len(payload),
+        archive_sha256 = hashlib.sha256(payload).hexdigest(),
+    )
+
+
+class _Response(io.BytesIO):
+    def __init__(
+        self,
+        body,
+        length = "auto",
+    ):
+        super().__init__(body)
+        self.served = 0
+        self.headers = (
+            {}
+            if length is None
+            else {"Content-Length": str(len(body)) if length == "auto" else length}
+        )
+
+    def read(self, size = -1):
+        chunk = super().read(size)
+        self.served += len(chunk)
+        return chunk
+
+
+def _fake_registry(
+    monkeypatch,
+    responses,
+    timeouts = None,
+):
+    requested = []
+
+    def fake_urlopen(request, timeout):
+        requested.append(request.full_url)
+        if timeouts is not None:
+            timeouts.append(timeout)
+        reply = responses[request.full_url.split("@microsoft/")[0]]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if isinstance(reply, _Response) else _Response(reply)
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
+    return requested
+
+
+def test_download_uses_the_mirror_alone_when_it_serves_the_pinned_archive(
+    tmp_path, monkeypatch, no_registry_env
+):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://mirror.example/npm/")
+    pin = _served_pin(b"archive")
+    requested = _fake_registry(monkeypatch, {"https://mirror.example/npm/": b"archive"})
+    destination = tmp_path / "mxc.tgz"
+    installer._download_verified(destination, pin)
+    assert destination.read_bytes() == b"archive"
+    assert requested == [_tarball("https://mirror.example/npm/", pin)]
+
+
+@pytest.mark.parametrize(
+    "mirror_reply",
+    [
+        installer.urllib.error.URLError("blocked"),
+        installer.urllib.error.HTTPError("x", 404, "Not Found", None, None),
+        b"<html>proxy login</html>",
+    ],
+    ids = ["unreachable", "missing", "wrong_bytes"],
+)
+def test_download_falls_back_to_the_public_registry(
+    tmp_path, monkeypatch, no_registry_env, mirror_reply
+):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://mirror.example/npm/")
+    pin = _served_pin(b"archive")
+    requested = _fake_registry(
+        monkeypatch, {"https://mirror.example/npm/": mirror_reply, _PUBLIC: b"archive"}
+    )
+    destination = tmp_path / "mxc.tgz"
+    installer._download_verified(destination, pin)
+    assert destination.read_bytes() == b"archive"
+    assert requested == [_tarball("https://mirror.example/npm/", pin), _tarball(_PUBLIC, pin)]
+
+
+@pytest.mark.parametrize(
+    "registry", ["mirror.example/npm", "http://mirror.example:port/", "https://[::1"]
+)
+def test_a_malformed_mirror_falls_back_and_reports_every_failed_source(
+    tmp_path, monkeypatch, no_registry_env, registry
+):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", registry)
+    real_urlopen = installer.urllib.request.urlopen
+
+    def fake_urlopen(request, timeout):
+        if request.full_url.startswith(_PUBLIC):
+            raise installer.urllib.error.URLError("blocked")
+        return real_urlopen(request, timeout = timeout)
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
+    destination = tmp_path / "mxc.tgz"
+    with pytest.raises(installer.MxcInstallError) as raised:
+        installer._download_verified(destination, _served_pin(b"archive"))
+    assert registry.rstrip("/") + "/: " in str(raised.value)
+    assert "https://registry.npmjs.org/: <urlopen error blocked>" in str(raised.value)
+    assert not destination.exists()
+
+
+def test_download_failures_never_echo_mirror_credentials(tmp_path, monkeypatch, no_registry_env):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://deploy:s3cr3t-token@mirror.example/npm/")
+    real_urlopen = installer.urllib.request.urlopen
+
+    def fake_urlopen(request, timeout):
+        if request.full_url.startswith(_PUBLIC):
+            raise installer.urllib.error.URLError("blocked")
+        return real_urlopen(request, timeout = timeout)
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(installer.MxcInstallError) as raised:
+        installer._download_verified(tmp_path / "mxc.tgz", _served_pin(b"archive"))
+    message = str(raised.value)
+    assert "s3cr3t-token" not in message
+    assert "https://***@mirror.example/npm/: " in message
+    assert "https://registry.npmjs.org/: <urlopen error blocked>" in message
+
+
+def test_the_mirror_gets_a_short_timeout_only_while_a_fallback_remains(
+    tmp_path, monkeypatch, no_registry_env
+):
+    pin = _served_pin(b"archive")
+    timeouts = []
+    _fake_registry(monkeypatch, {_PUBLIC: b"archive"}, timeouts)
+    installer._download_verified(tmp_path / "public.tgz", pin)
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://mirror.example/npm/")
+    _fake_registry(
+        monkeypatch,
+        {"https://mirror.example/npm/": TimeoutError("timed out"), _PUBLIC: b"archive"},
+        timeouts,
+    )
+    installer._download_verified(tmp_path / "fallback.tgz", pin)
+    assert timeouts == [
+        installer._LAST_SOURCE_TIMEOUT_S,
+        installer._MIRROR_TIMEOUT_S,
+        installer._LAST_SOURCE_TIMEOUT_S,
+    ]
+    assert installer._MIRROR_TIMEOUT_S < installer._LAST_SOURCE_TIMEOUT_S
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _Response(b"archive", length = "9"),
+        _Response(b"archive" * 1000, length = None),
+    ],
+    ids = ["wrong_content_length", "oversized_body"],
+)
+def test_a_wrong_sized_body_is_rejected_without_reading_it_all(
+    tmp_path, monkeypatch, no_registry_env, reply
+):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://mirror.example/npm/")
+    requested = _fake_registry(
+        monkeypatch, {"https://mirror.example/npm/": reply, _PUBLIC: b"archive"}
+    )
+    destination = tmp_path / "mxc.tgz"
+    installer._download_verified(destination, _served_pin(b"archive"))
+    assert destination.read_bytes() == b"archive"
+    assert reply.served <= len(b"archive") + 1
+    assert [url.startswith(_PUBLIC) for url in requested] == [False, True]

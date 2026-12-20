@@ -9,6 +9,7 @@ import {
   readFastApiError,
 } from "@/lib/format-fastapi-error";
 import type { AudioCatalogResponse } from "./audio-catalog-rows";
+import type { ConnectionSpeechModel } from "./speak-connection-models";
 import {
   type AudioRunRequest,
   type AudioSourceRef,
@@ -563,6 +564,31 @@ export async function runSpeechOnConnection(
     signal,
   });
   return parseAudioJson<AudioRunResponse>(response);
+}
+
+export async function fetchOpenAISpeechModels(
+  providerId: string,
+): Promise<ConnectionSpeechModel[]> {
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/speech-models`,
+  );
+  return parseJson<ConnectionSpeechModel[]>(response);
+}
+
+export interface ConnectionVoice {
+  id: string;
+  name: string;
+}
+
+export async function fetchConnectionVoices(
+  providerId: string,
+  model = "",
+): Promise<ConnectionVoice[]> {
+  const query = model ? `?model=${encodeURIComponent(model)}` : "";
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/voices${query}`,
+  );
+  return parseJson<ConnectionVoice[]>(response);
 }
 
 export interface AudioVoice {

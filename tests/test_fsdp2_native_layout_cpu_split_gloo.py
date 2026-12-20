@@ -38,11 +38,20 @@ from test_fsdp2_native_guards_gloo import _tiny_llama  # noqa: E402
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
 
 
+def _layout_flags(calls):
+    # shard_model agrees the layout in one multi-flag call; other agreements (frozen-encoder
+    # replication, GGUF capacity) are single flags, so the last call is not the layout one.
+    layout = [c for c in calls if len(c) >= 4]
+    assert len(layout) == 1, calls
+    return layout[0]
+
+
 def _case_split(
     native,
     frozen = False,
     shard_frozen = None,
     cpu_offload = False,
+    cpu_offload_units = None,
 ):
     torch.manual_seed(0)
     model = _tiny_llama()  # float32 root: embed_tokens, norm, lm_head
@@ -58,6 +67,7 @@ def _case_split(
         split_large_root_embeddings = 0.01,
         shard_frozen = shard_frozen,
         cpu_offload = cpu_offload,
+        cpu_offload_units = cpu_offload_units,
     )
     model = native.shard_model(model, cfg)
     return {
@@ -82,17 +92,18 @@ def _case_cpu_mesh(native):
     torch.cuda.get_device_properties = lambda device = None: types.SimpleNamespace(
         total_memory = 80 << 30
     )
-    agreed = {}
+    calls = []
     original = native._agree_over_ranks
 
     def record(*args, **kwargs):
-        agreed["flags"] = original(*args, **kwargs)
-        return agreed["flags"]
+        out = original(*args, **kwargs)
+        calls.append(list(out))
+        return out
 
     native._agree_over_ranks = record
     cfg = native.FSDP2Config(param_dtype = torch.float32, device = "cpu", mesh = mesh)
     model = native.shard_model(model, cfg)
-    fits, replicate_frozen, root_only, prefetch = agreed["flags"][:4]
+    fits, replicate_frozen, root_only, prefetch = _layout_flags(calls)[:4]
     return {
         "fits": fits,
         "replicate_frozen": replicate_frozen,
@@ -111,6 +122,7 @@ def _worker(rank, world, port, out, case):
         LOCAL_RANK = str(rank),
         LOCAL_WORLD_SIZE = str(world),
         UNSLOTH_FSDP2 = "1",
+        UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING = "0",
     )
     import torch.distributed as dist
 
@@ -127,6 +139,10 @@ def _worker(rank, world, port, out, case):
             res = _case_split(native, frozen = True, shard_frozen = True)
         elif case == "split_frozen_offload":
             res = _case_split(native, frozen = True, cpu_offload = True)
+        elif case == "split_frozen_offload_auto":
+            res = _case_split(native, frozen = True, cpu_offload = True, cpu_offload_units = "auto")
+        elif case == "split_frozen_offload_units":
+            res = _case_split(native, frozen = True, cpu_offload = True, cpu_offload_units = 1)
         elif case == "split_frozen_env0":
             os.environ["UNSLOTH_FSDP2_REPLICATE_FROZEN"] = "0"
             res = _case_split(native, frozen = True)
@@ -188,9 +204,16 @@ def test_frozen_split_table_stays_whole_on_every_rank():
         assert r["extra_units"] == 0 and r["replicated"] == 1, (rank, r)
         assert r["table_dtensor"] == "Parameter" and r["table_shape"][0] == 4096, (rank, r)
         assert r["table_dtype"] == "torch.bfloat16", (rank, r)  # its own dtype group: never upcast
-    for case in ("split_frozen_shard", "split_frozen_env0", "split_frozen_offload"):
+    for case in (
+        "split_frozen_shard",
+        "split_frozen_env0",
+        "split_frozen_offload",
+        "split_frozen_offload_auto",
+    ):
         for rank, r in _run(case).items():
             assert r["extra_units"] == 1 and r["table_dtensor"] == "DTensor", (case, rank, r)
+    for rank, r in _run("split_frozen_offload_units").items():
+        assert r["extra_units"] == 0 and r["table_dtensor"] == "Parameter", (rank, r)
 
 
 def test_cpu_mesh_on_a_cuda_host_plans_the_sharded_layout():

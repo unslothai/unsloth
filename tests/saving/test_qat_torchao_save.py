@@ -376,3 +376,74 @@ def test_full_finetune_qat_save_reloads_quantized(tmp_path):
         else:
             assert torch.equal(after, before), name
     assert n_quantized == 8
+
+
+@pytest.mark.parametrize("model_cls", ["qwen2", "llama"])
+@pytest.mark.parametrize("scheme", ["int8", "cactus"])
+def test_full_finetune_qat_save_reloads_tied_embeddings(tmp_path, model_cls, scheme):
+    from transformers import AutoModelForCausalLM, LlamaConfig, Qwen2Config
+
+    if model_cls == "qwen2":
+        config = Qwen2Config(
+            vocab_size = 64,
+            hidden_size = 128,
+            intermediate_size = 256,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            num_key_value_heads = 2,
+            tie_word_embeddings = True,
+        )
+    else:
+        config = LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 128,
+            intermediate_size = 256,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            tie_word_embeddings = True,
+        )
+    torch.manual_seed(0)
+    model = AutoModelForCausalLM.from_config(config).to(torch.bfloat16)
+    assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
+    model = _prepare_model_for_qat(model, scheme)
+    save_mod._unsloth_save_torchao_with_attached_config(model, str(tmp_path), _TokenizerStub())
+    assert model.config.tie_word_embeddings is False
+    assert getattr(model, "hf_quantizer", None) is None
+
+    reloaded = AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
+    assert reloaded.config.tie_word_embeddings is False
+    assert reloaded.config.quantization_config is not None
+    assert _is_quantized(reloaded.get_output_embeddings().weight)
+    assert not _is_quantized(reloaded.get_input_embeddings().weight)
+    assert torch.equal(reloaded.get_input_embeddings().weight, model.get_input_embeddings().weight)
+    assert torch.equal(
+        reloaded.get_output_embeddings().weight.dequantize(),
+        model.get_output_embeddings().weight.dequantize(),
+    )
+    x = torch.tensor([[1, 2, 3]])
+    model.eval()
+    reloaded.eval()
+    with torch.no_grad():
+        torch.testing.assert_close(reloaded(x).logits, model(x).logits, rtol = 1e-2, atol = 1e-2)
+
+
+def test_untie_config_embeddings_and_fsdp2_restore():
+    from types import SimpleNamespace
+    from unsloth.models._utils import _untie_config_embeddings
+    from unsloth.models.fsdp2_save import _module_tree_kept
+
+    class _NestedModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace(
+                tie_word_embeddings = False,
+                text_config = SimpleNamespace(tie_word_embeddings = True),
+            )
+
+    m = _NestedModel()
+    with _module_tree_kept(m):
+        assert _untie_config_embeddings(m.config) is True
+        assert m.config.text_config.tie_word_embeddings is False
+    assert m.config.text_config.tie_word_embeddings is True
+    assert m.config.tie_word_embeddings is False

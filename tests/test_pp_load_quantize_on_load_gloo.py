@@ -13,7 +13,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -56,6 +57,15 @@ def _load4(ckpt):
         device_map = {"": "cpu"},
         quantization_config = _bnb(),
     )
+
+
+def _per_stage_quantize_supported():
+    # transformers 5.x only (4.x: pipeline_sharded_loading refuses per-stage quantize-on-load; auto loads in full).
+    try:
+        from transformers import core_model_loading as loading
+    except Exception:
+        return False
+    return callable(getattr(loading, "set_param_for_module", None))
 
 
 def _four_bit(model):
@@ -214,6 +224,18 @@ def test_quantize_on_load_reads_per_stage(checkpoint, tied_checkpoint, mode, sch
             torch.load(os.path.join(tmp, f"result_{r}.pt"), weights_only = False)
             for r in range(world)
         ]
+    if not _per_stage_quantize_supported():
+        for res in results:
+            if mode == "explicit":
+                assert "error" in res, res
+                assert "sharded loading supports 16-bit and pre-quantized" in res["error"], res
+                assert "quantization_config" in res["error"], res
+            else:
+                assert "error" not in res, res.get("tb", res)
+                assert res["models_loaded"] == 0 and res["placeholders"] == 0, res
+                assert res["kept4"] == res["full4"] and res["diffs"] == [], res["diffs"][:10]
+                assert res["sharded"] == pytest.approx(res["full"], rel = 1e-5)
+        return
     for res in results:
         assert "error" not in res, res
     kept = 0

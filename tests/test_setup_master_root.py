@@ -588,7 +588,7 @@ def test_the_windows_uninstaller_only_removes_a_root_that_is_really_empty(tmp_pa
     assert "-Recurse" not in helper, helper
     assert "Get-ChildItem" not in helper, helper
     master_block = _slice(ps, "$masterRoot = $masterRootToStop", "if ($defaultLlamaCpp)")
-    assert master_block.count("_RemoveDirIfEmpty") == 2, master_block
+    assert master_block.count("_RemoveDirIfEmpty") == 3, master_block
     assert "-ErrorAction SilentlyContinue)) {\n            _RemovePath" not in master_block
 
     script = tmp_path / "probe.ps1"
@@ -1331,6 +1331,49 @@ Invoke-Expression $m.Value
     ).stdout.split()
     assert "EXTRACT-FAILED" not in out, out
     return out
+
+
+@pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
+@pytest.mark.parametrize("no_torch,denied", [(True, False), (False, False), (False, True)])
+def test_a_no_torch_install_makes_no_inductor_cache(tmp_path, no_torch, denied):
+    """Chat-only setup created C:\\tc, and failed where the account cannot (#21398)."""
+    ps = SETUP_PS1.read_text(encoding = "utf-8")
+    block = _slice(ps, "$TorchCacheDir = $null", "$PinnedTorchIndexUrl = Get-PinnedTorchIndexUrl")
+    cache = tmp_path / "tc"
+    if denied:
+        # A file as parent makes CreateDirectory throw, as a denied drive root does.
+        (tmp_path / "blocker").write_text("")
+        cache = tmp_path / "blocker" / "tc"
+    block = block.replace(r'"C:\tc"', _ps_quote(str(cache)))
+    assert _ps_quote(str(cache)) in block, "the C:\\tc fallback moved"
+    script = tmp_path / "no_torch_cache.ps1"
+    script.write_text(
+        f"""$ErrorActionPreference = 'Stop'
+$NoTorchMode = ${'true' if no_torch else 'false'}
+$StageRoot = $null
+$LongPathsEnabled = $false
+$RuntimeRoot = 'x'
+$StudioHome = 'x'
+$StudioHomeIsCustom = $false
+Remove-Item -LiteralPath Env:TORCHINDUCTOR_CACHE_DIR -ErrorAction SilentlyContinue
+function substep {{ param($m, $c) }}
+function Test-TorchCacheMayPersist {{ $false }}
+{block}
+Write-Output ("CREATED=" + (Test-Path -LiteralPath {_ps_quote(str(cache))}))
+Write-Output ("ENV=" + $env:TORCHINDUCTOR_CACHE_DIR)
+""",
+        encoding = "utf-8",
+    )
+    out = run_pwsh(
+        [PWSH, "-NoProfile", "-File", str(script)],
+        capture_output = True,
+        text = True,
+        check = False,
+    ).stdout.splitlines()
+    if no_torch or denied:
+        assert out == ["CREATED=False", "ENV="], out
+    else:
+        assert out == ["CREATED=True", f"ENV={cache}"], out
 
 
 @pytest.mark.skipif(PWSH is None, reason = "needs pwsh")

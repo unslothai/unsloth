@@ -95,7 +95,7 @@ def _plain_tracebacks_enabled() -> bool:
 _TRACEBACK_ECHO_PREFIX = "| "
 
 
-# Bidi_Control set (CVE-2021-42574); not all of Cf since ZWSP, SHY, BOM occur in normal text.
+# Bidi_Control only (Trojan Source), not all of Cf: ZWSP, SHY and BOM occur in normal text.
 _BIDI_CONTROLS = frozenset("؜‎‏‪‫‬‭‮⁦⁧⁨⁩")
 
 
@@ -366,7 +366,16 @@ class _CurrentStdoutLogger:
         if stream is None:
             return
         with _STDOUT_LOCK:
-            stream.write(message + "\n")
+            try:
+                stream.write(message + "\n")
+            except UnicodeEncodeError:
+                # A stream that kept the strict handler (no reconfigure) on a non-UTF console: escape, do not raise.
+                from .stream_encoding import encodable
+                try:
+                    stream.write(encodable(message, stream) + "\n")
+                except UnicodeEncodeError:
+                    # A wrapper reporting a wider encoding than the stream that failed underneath: plain ASCII.
+                    stream.write(message.encode("ascii", "backslashreplace").decode("ascii") + "\n")
             stream.flush()
 
     log = debug = info = warn = warning = msg

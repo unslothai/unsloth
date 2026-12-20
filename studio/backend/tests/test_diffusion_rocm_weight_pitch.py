@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 from pathlib import Path
 
 import pytest
@@ -415,3 +416,102 @@ def test_arch_accepts_amd_sdk_wheel_without_version_hip(monkeypatch):
     assert wp._arch(0) == "gfx1151"
     monkeypatch.setattr(torch, "__version__", "2.9.0+cu130")
     assert wp._arch(0) is None
+
+
+class _TextRefiner(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lin = torch.nn.Linear(3072, 3072, dtype = torch.bfloat16)
+        self.seen: list = []
+
+    def forward(self, x):
+        self.seen.append(self.lin.weight.stride())
+        return self.lin(x)
+
+
+class _RefineFirst(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.text_embedder = _TextRefiner()
+        self.block = torch.nn.Linear(3072, 3072, dtype = torch.bfloat16)
+        self.seen: list = []
+
+    def refine_text(self, x):
+        return self.text_embedder(x)
+
+    def forward(self, x, refined):
+        self.seen.append(self.block.weight.stride())
+        return self.block(x) + refined
+
+
+def _render(model):
+    x = torch.randn(2, 3072, dtype = torch.bfloat16)
+    return model(x, model.refine_text(x))
+
+
+def test_child_called_before_first_forward_sees_final_strides(gfx):
+    model = _RefineFirst()
+    assert wp.install(model, family = "moss-image") == 1
+    for _ in range(3):
+        _render(model)
+    padded = (3072 + 64, 1)
+    assert model.text_embedder.seen == [padded] * 3
+    assert model.seen == [padded] * 3
+    assert wp.STATS["calls"] == 1
+
+
+def test_child_hooks_removed_after_the_pad(gfx):
+    model = _RefineFirst()
+    assert wp.install(model) == 1
+    assert model.text_embedder._forward_pre_hooks and model._forward_pre_hooks
+    model.refine_text(torch.randn(2, 3072, dtype = torch.bfloat16))
+    assert not model.text_embedder._forward_pre_hooks and not model._forward_pre_hooks
+    assert model.__dict__[wp._HOOK_ATTR] is False and wp._CHILD_HOOKS_ATTR not in model.__dict__
+    assert not model.block._forward_pre_hooks
+
+
+def test_kill_switch_keeps_children_unhooked(gfx, monkeypatch):
+    monkeypatch.setenv(wp.PITCH_ENV, "0")
+    model = _RefineFirst()
+    assert wp.install(model) == 0
+    assert not model.text_embedder._forward_pre_hooks and not model._forward_pre_hooks
+    _render(model)
+    assert model.text_embedder.seen == [(3072, 1)] and wp.STATS["calls"] == 0
+
+
+def test_child_hook_stays_armed_while_compiling(gfx, monkeypatch):
+    model = _RefineFirst()
+    assert wp.install(model) == 1
+    compiling = {"on": True}
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: compiling["on"])
+    model.refine_text(torch.randn(2, 3072, dtype = torch.bfloat16))
+    assert model.text_embedder.lin.weight.is_contiguous() and wp.STATS["calls"] == 0
+    assert model.text_embedder._forward_pre_hooks
+    compiling["on"] = False
+    model.refine_text(torch.randn(2, 3072, dtype = torch.bfloat16))
+    assert _padded(model.text_embedder.lin) and _padded(model.block) and wp.STATS["calls"] == 1
+
+
+def test_hooks_do_not_keep_the_denoiser_alive(gfx):
+    import gc
+    import weakref
+
+    model = _RefineFirst()
+    assert wp.install(model) == 1
+    ref = weakref.ref(model)
+    gc.disable()
+    try:
+        del model
+        assert ref() is None  # freed by refcount alone, no cycle through the child hooks
+    finally:
+        gc.enable()
+
+
+def test_child_hooks_keep_cfg_parallel_replica_eligible(gfx):
+    from core.inference import diffusion_multigpu as mg
+
+    model = _RefineFirst()
+    assert mg._hooks_present(model) is None
+    assert wp.install(model, logging.getLogger("t"), family = "moss-image") == 1
+    assert model.text_embedder._forward_pre_hooks
+    assert mg._hooks_present(model) is None

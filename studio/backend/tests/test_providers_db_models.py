@@ -110,3 +110,80 @@ def test_existing_provider_rows_migrate_to_unset_override(isolated_providers_db:
     row = providers_db.get_provider("existing")
     assert row is not None
     assert row["max_output_tokens"] is None
+    assert row["request_usage"] is False
+
+
+def test_custom_request_usage_round_trip(isolated_providers_db: Path):
+    providers_db.create_provider(
+        id = "custom1",
+        provider_type = "custom",
+        display_name = "Custom",
+        base_url = "https://example.com/v1",
+    )
+    assert providers_db.get_provider("custom1")["request_usage"] is False
+    providers_db.create_provider(
+        id = "custom2",
+        provider_type = "custom",
+        display_name = "Custom",
+        base_url = "https://example.com/v1",
+        request_usage = True,
+    )
+    assert providers_db.get_provider("custom2")["request_usage"] is True
+
+    assert providers_db.update_provider(id = "custom1", request_usage = True)
+    assert providers_db.get_provider("custom1")["request_usage"] is True
+    assert providers_db.update_provider(id = "custom1", display_name = "Renamed")
+    assert providers_db.get_provider("custom1")["request_usage"] is True
+    assert providers_db.update_provider(id = "custom1", request_usage = False)
+    assert providers_db.get_provider("custom1")["request_usage"] is False
+
+
+def test_typed_model_ids_round_trip(isolated_providers_db: Path):
+    # Endpoints that list only loaded models: "big" was typed by hand and is loaded right now.
+    providers_db.create_provider(
+        id = "pocket1",
+        provider_type = "custom",
+        display_name = "Pocket",
+        base_url = "http://pocket.local:8080/v1",
+        models = ["small", "big"],
+        available_models = ["small", "big"],
+        manual_models = ["big"],
+    )
+    assert providers_db.get_provider("pocket1")["manual_models"] == ["big"]
+
+    assert providers_db.update_provider(id = "pocket1", available_models = ["small"])
+    assert providers_db.get_provider("pocket1")["manual_models"] == ["big"]
+
+    assert providers_db.update_provider(id = "pocket1", manual_models = [])
+    assert providers_db.get_provider("pocket1")["manual_models"] == []
+
+
+def test_rows_from_before_typed_model_ids_read_as_none_typed(isolated_providers_db: Path):
+    conn = sqlite3.connect(isolated_providers_db)
+    conn.execute(
+        """
+        CREATE TABLE llm_providers (
+            id TEXT NOT NULL PRIMARY KEY,
+            provider_type TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            models_json TEXT NOT NULL DEFAULT '[]',
+            available_models_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO llm_providers VALUES (?, ?, ?, ?, 1, ?, ?, 'now', 'now')",
+        ("old", "custom", "Old", "https://example.com/v1", '["a"]', '["a"]'),
+    )
+    conn.commit()
+    conn.close()
+
+    row = providers_db.get_provider("old")
+    assert row["models"] == ["a"]
+    assert row["manual_models"] == []
+    assert providers_db.update_provider(id = "old", manual_models = ["a"])
+    assert providers_db.get_provider("old")["manual_models"] == ["a"]

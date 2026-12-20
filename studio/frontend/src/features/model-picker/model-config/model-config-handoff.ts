@@ -14,6 +14,7 @@ import {
   isStandaloneGgufPath,
   modelDisplayName,
   residentModelIdMatches,
+  withoutNamedQuant,
 } from "./model-identity";
 import { adoptLegacyConfigKey } from "./per-model-config";
 
@@ -59,12 +60,31 @@ export function createModelConfigHandoffRequestId(
   }
 }
 
+/** A load pick keyed as its resident Run settings: a bare HF snapshot by repo id, a standalone .gguf by bare path. */
+export function settingsKeyedPick(
+  id: string,
+  meta: ModelSelectorChangeMeta,
+): { id: string; meta: ModelSelectorChangeMeta } {
+  const standalone = isStandaloneGgufPath(id);
+  const ggufVariant = standalone ? undefined : meta.ggufVariant;
+  const repoId = cachedRepoConfigId(id, ggufVariant);
+  if (repoId) {
+    return { id: repoId, meta: { ...meta, ggufVariant, source: "hub", loadId: id } };
+  }
+  return {
+    id: withoutNamedQuant(id, ggufVariant),
+    meta: standalone ? { ...meta, ggufVariant, isGguf: true } : meta,
+  };
+}
+
 export function modelConfigTarget(
   id: string,
   meta: ModelSelectorChangeMeta,
   displayName?: string,
+  exportTag?: string,
 ): ModelPickTarget {
   const name = displayName?.trim() || modelDisplayName(id);
+  const tag = [exportTag?.trim(), meta.ggufVariant].filter(Boolean).join(" · ");
   const isGguf = meta.isGguf ?? Boolean(meta.ggufVariant);
   const separateLoadId =
     meta.source === "hub" && Boolean(meta.loadId?.trim()) && meta.loadId !== id
@@ -73,7 +93,8 @@ export function modelConfigTarget(
   const loadId = separateLoadId ?? id;
   return {
     id: loadId,
-    displayName: meta.ggufVariant ? `${name} · ${meta.ggufVariant}` : name,
+    displayName: tag ? `${name} · ${tag}` : name,
+    ...(exportTag?.trim() ? { nameTag: { name, tag } } : {}),
     ggufVariant: meta.ggufVariant ?? null,
     isGguf,
     apiLoadable: apiAutoSwitchMayLoad([id, loadId], meta.isLora),

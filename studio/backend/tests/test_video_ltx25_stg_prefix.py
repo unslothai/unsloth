@@ -515,7 +515,7 @@ def test_auto_without_a_card_verdict_installs_nothing_and_is_exact_stock(monkeyp
     reasons = sp.STATS["decline_reasons"]
     assert sp.STATS["renders"] == sp.STATS["reused"] == 0, sp.STATS
     assert reasons == {
-        "Auto: no CUDA card to key a verdict on": 1,
+        "Auto: no CUDA or MPS card to key a verdict on": 1,
         "Auto: no quality verdict for NVIDIA Test Card": 1,
         "Auto: the quality verdict for NVIDIA Test Card does not pass": 1,
     }, reasons

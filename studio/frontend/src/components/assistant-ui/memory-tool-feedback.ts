@@ -36,6 +36,9 @@ export function memoryToolFeedback({
           : "Saved for future chats",
     };
   }
+  if (resultText.startsWith("Memory unchanged: no ")) {
+    return { detail: "", canManage: true, label: "No matching memory" };
+  }
   if (resultText.startsWith("Memory unchanged:")) {
     return {
       detail: "",

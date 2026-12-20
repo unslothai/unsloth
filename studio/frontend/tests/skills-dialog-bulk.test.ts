@@ -27,12 +27,22 @@ test("bulk changes go through one PUT on the collection and publish its list", (
   assert.match(body, /refreshContextUsage\(\{ invalidate: true \}\)/);
 });
 
-test("enable all, disable all and reset sit in one menu beside Refresh", () => {
+test("refresh, enable all, disable all and reset sit in one menu", () => {
   assert.match(DIALOG, /onSelect=\{\(\) => void toggleAll\(true\)\}/);
   assert.match(DIALOG, /onSelect=\{\(\) => void toggleAll\(false\)\}/);
   // disable actions with nothing to change instead of allowing silent no-ops.
-  assert.match(DIALOG, /disabled=\{usable\.every\(\(skill\) => skill\.enabled\)\}/);
-  assert.match(DIALOG, /disabled=\{!usable\.some\(\(skill\) => skill\.enabled\)\}/);
+  assert.match(
+    DIALOG,
+    /disabled=\{loading \|\| usable\.length === 0 \|\| usable\.every\(\(skill\) => skill\.enabled\)\}/,
+  );
+  assert.match(
+    DIALOG,
+    /disabled=\{loading \|\| !usable\.some\(\(skill\) => skill\.enabled\)\}/,
+  );
+  assert.match(
+    DIALOG,
+    /<DropdownMenuItem disabled=\{loading\} onSelect=\{refresh\}>/,
+  );
   assert.match(DIALOG, /aria-label=\{t\("skills\.bulkActions"\)\}/);
 });
 

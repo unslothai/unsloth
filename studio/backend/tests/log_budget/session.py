@@ -18,6 +18,7 @@ IDLE_POLLS: dict[str, tuple[float, str]] = {
     "/api/inference/status": (5.0, "measured"),
     "/api/liveness": (15.0, "measured"),
     "/api/settings/remote-access": (5.0, "measured"),
+    "/api/settings/cors-origins": (5.0, "declared"),
     "/api/train/runs": (20.0, "measured"),
     "/api/models/checkpoints": (20.0, "measured"),
     "/api/models/local": (20.0, "measured"),

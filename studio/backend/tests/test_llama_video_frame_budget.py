@@ -31,6 +31,15 @@ from test_mmproj_placement_policy import _backend, _launch, _write_gguf  # noqa:
 
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 needs_ffmpeg = pytest.mark.skipif(not _HAS_FFMPEG, reason = "ffmpeg and ffprobe are not on PATH")
+
+
+@pytest.fixture(autouse = True)
+def _fresh_shrink_cache():
+    llama_video_input._SHRUNK_CACHE.clear()
+    yield
+    llama_video_input._SHRUNK_CACHE.clear()
+
+
 _CAP = 64 * 1024 * 1024
 
 
@@ -308,6 +317,55 @@ def test_a_720p_clip_is_shrunk_to_the_frame_budget(tmp_path):
     assert info["width"] * info["height"] <= MAX_FRAME_PIXELS
     assert (info["width"], info["height"]) == (640, 360)
     assert info["duration"] == pytest.approx(2.0, abs = 0.2)
+
+
+@needs_ffmpeg
+def test_a_replayed_clip_is_shrunk_once_and_byte_identical(tmp_path, monkeypatch):
+    clip = _clip(tmp_path, "wide.mp4", "1280x720")
+    first = shrink_video_for_llama(clip, _CAP)
+    assert first != clip
+    llama_video_input._SHRUNK_CACHE.clear()
+    assert shrink_video_for_llama(clip, _CAP) == first
+
+    def no_ffmpeg(*_args, **_kwargs):
+        raise AssertionError("a replayed clip must not be transcoded again")
+
+    monkeypatch.setattr(llama_video_input, "_run", no_ffmpeg)
+    assert shrink_video_for_llama(clip, _CAP) == first
+    with pytest.raises(AssertionError, match = "transcoded again"):
+        shrink_video_for_llama(clip, _CAP, sampled_fps = 8.0)
+
+
+@needs_ffmpeg
+def test_the_decoded_upload_is_freed_before_the_encode(tmp_path, monkeypatch):
+    import tracemalloc
+
+    path = tmp_path / "heavy.mkv"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
+        + ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "3"]
+        + ["-c:v", "mpeg4", "-q:v", "1", str(path)],
+        check = True,
+    )
+    raw_len = path.stat().st_size
+    clip = base64.b64encode(path.read_bytes()).decode()
+    real_run = llama_video_input._run
+    held = []
+
+    def run(argv, *args, **kwargs):
+        if "matroska" in argv:
+            held.append(tracemalloc.get_traced_memory()[0])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(llama_video_input, "_run", run)
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        assert shrink_video_for_llama(clip, _CAP) != clip
+    finally:
+        tracemalloc.stop()
+    assert len(held) == 1
+    assert held[0] - before < raw_len // 2, (held[0] - before, raw_len)
 
 
 @needs_ffmpeg

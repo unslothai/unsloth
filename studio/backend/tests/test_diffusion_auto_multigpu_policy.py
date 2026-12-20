@@ -5,6 +5,7 @@
 distilled DiTs (FLUX.1 / FLUX.2) across the pair."""
 
 import pytest
+from utils.paths import path_utils
 
 torch = pytest.importorskip("torch")
 
@@ -12,6 +13,14 @@ from core.inference import diffusion_multigpu as mg  # noqa: E402
 
 T4 = "Tesla T4"
 TOTAL = 15360
+
+
+@pytest.fixture(autouse = True)
+def _linux_idle_limits(monkeypatch):
+    monkeypatch.setattr(mg.sys, "platform", "linux")
+    monkeypatch.setattr(path_utils, "_IS_WSL", False)
+    monkeypatch.delenv(mg.IDLE_USED_MIB_ENV, raising = False)
+    monkeypatch.delenv(mg.IDLE_UTIL_PCT_ENV, raising = False)
 
 
 def card(
@@ -75,6 +84,62 @@ def test_idle_card_requires_low_memory_and_low_utilisation():
     assert not mg._idle_card(card(1, used = 2000))
     assert not mg._idle_card(card(1, util = mg.AUTO_CFG_PARALLEL_IDLE_UTIL_PCT + 1))
     assert mg._idle_card(card(1, util = mg.AUTO_CFG_PARALLEL_IDLE_UTIL_PCT))
+
+
+@pytest.fixture
+def no_idle_env(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", raising = False)
+
+
+DISPLAY_CARD = dict(used = 1536, util = 8.0)
+
+
+def test_windows_display_card_counts_as_idle(monkeypatch, no_idle_env):
+    monkeypatch.setattr(mg.sys, "platform", "win32")
+    assert mg._idle_card(card(1, **DISPLAY_CARD))
+    pick, reason = mg.automatic_partner(card(0), [card(0), card(1, **DISPLAY_CARD)], NEED)
+    assert pick == 1 and "idle card" in reason
+    assert not mg._idle_card(card(1, used = 6000))
+    assert not mg._idle_card(card(1, util = 60.0))
+    pick, reason = mg.automatic_partner(card(0), [card(0), card(1, used = 3000, total = 9000)], NEED)
+    assert pick is None and "short of the" in reason
+
+
+def test_linux_idle_rule_unchanged(monkeypatch, no_idle_env):
+    monkeypatch.setattr(mg.sys, "platform", "linux")
+    assert mg.idle_used_limit_mib() == mg.AUTO_CFG_PARALLEL_IDLE_USED_MIB == 1024
+    assert mg.idle_util_limit_pct() == mg.AUTO_CFG_PARALLEL_IDLE_UTIL_PCT == 5.0
+    assert not mg._idle_card(card(1, **DISPLAY_CARD))
+    assert not mg._idle_card(card(1, used = 1536))
+    assert not mg._idle_card(card(1, util = 8.0))
+
+
+def test_idle_limits_env_override(monkeypatch, no_idle_env):
+    monkeypatch.setattr(mg.sys, "platform", "linux")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "4096")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", "20")
+    assert mg._idle_card(card(1, used = 4000, util = 19.0))
+    assert not mg._idle_card(card(1, used = 4200))
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "lots")
+    assert mg.idle_used_limit_mib() == 1024
+    monkeypatch.setattr(mg.sys, "platform", "win32")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "512")
+    assert not mg._idle_card(card(1, **DISPLAY_CARD))
+
+
+def test_wsl_display_card_counts_as_idle(monkeypatch, no_idle_env):
+    monkeypatch.setattr(path_utils, "_IS_WSL", True)
+    assert mg.idle_used_limit_mib() == 3072 and mg.idle_util_limit_pct() == mg.WINDOWS_IDLE_UTIL_PCT
+    assert mg._idle_card(card(1, **DISPLAY_CARD))
+
+
+@pytest.mark.parametrize("raw", ["inf", "nan", "-5", ""])
+def test_idle_limit_override_rejects_non_finite(monkeypatch, no_idle_env, raw):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", raw)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", raw)
+    assert mg.idle_used_limit_mib() == 1024 and mg.idle_util_limit_pct() == 5.0
 
 
 class FluxTransformer2DModel(torch.nn.Module):

@@ -17,7 +17,7 @@ def _model(torch, nn):
     model.proj = nn.Linear(4, 4)
     model.norm = nn.LayerNorm(4)
     embed = nn.Module()
-    embed.modules_to_save = nn.ModuleDict({"default": nn.Linear(4, 4, bias = False)})
+    embed.modules_to_save = nn.ModuleDict({"default": nn.Embedding(4, 4)})
     inner = nn.Module()
     inner.embed_tokens = embed
     model.model = inner

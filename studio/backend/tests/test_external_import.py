@@ -5,6 +5,7 @@ import base64
 import dataclasses
 import gc
 import json
+import os
 import weakref
 from pathlib import Path
 
@@ -188,24 +189,30 @@ def _rollout(
     )
 
 
+@pytest.fixture(autouse = True)
+def isolated_project_workspaces(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(tmp_path / "Documents"))
+    monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME", raising = False)
+
+
 @pytest.fixture
 def codex_home(tmp_path, monkeypatch):
     home = tmp_path / "codex"
-    monkeypatch.setenv(codex.SOURCE.home_env, str(home))
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def claude_home(tmp_path, monkeypatch):
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def cursor_home(tmp_path, monkeypatch):
     home = tmp_path / "cursor"
-    monkeypatch.setenv(cursor.SOURCE.home_env, str(home))
+    monkeypatch.setenv(cursor.SOURCE.home_env[0], str(home))
     return home
 
 
@@ -482,6 +489,89 @@ def test_claude_harness_records_and_compaction_keep_one_conversation(claude_home
     messages = claude.read_transcript(path, "t", "s1").messages
     ids = [m["id"] for m in messages]
     assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
+
+
+def _attachment(uuid, parent):
+    return {"type": "attachment", "uuid": uuid, "parentUuid": parent, "attachment": {}}
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        [_attachment("at2", "at1"), _attachment("at1", "r1")],
+        [_attachment("at3", "at2"), _attachment("at2", "at1"), _attachment("at1", "r1")],
+        [
+            _attachment("at3", "at1"),
+            _attachment("other", "r1"),
+            _attachment("at1", "r1"),
+            _attachment("at2", "at3"),
+        ],
+    ],
+    ids = ["one-hop", "several-hops", "interleaved"],
+)
+def test_claude_attachments_written_before_their_parent_keep_one_conversation(
+    claude_home, attachments
+):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            c_asst(
+                "a1",
+                [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"cmd": "ls"}}],
+                parent = "u1",
+            ),
+            c_user(
+                "r1",
+                [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}],
+                parent = "a1",
+            ),
+            *attachments,
+            c_asst("a2", [{"type": "text", "text": "Done."}], parent = attachments[0]["uuid"]),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, ids[0], ids[1]]
+
+
+def test_claude_a_prompt_written_before_its_parent_stays_in_the_conversation(claude_home):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            c_asst("a1", [{"type": "text", "text": "A"}], parent = "u1"),
+            c_user("u2", "two", parent = "at1"),
+            _attachment("at1", "a1"),
+            c_asst("a2", [{"type": "text", "text": "B"}], parent = "u2"),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        [_attachment("at1", "at1")],
+        [_attachment("at1", "at2"), _attachment("at2", "at1")],
+    ],
+    ids = ["self", "cycle"],
+)
+def test_claude_cyclic_forward_parents_end_at_a_root(claude_home, attachments):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            *attachments,
+            c_asst("a1", [{"type": "text", "text": "A"}], parent = "at1"),
+            c_user("u2", "two", parent = "a1"),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, None, ids[1]]
 
 
 def test_claude_rewind_compaction_uses_its_logical_parent(claude_home):
@@ -790,7 +880,7 @@ def test_codex_groups_by_cwd_and_skips_subagents(codex_home, monkeypatch):
     projects = {p.name: sorted(s.name for s in p.sessions) for p in codex.list_projects(codex_home)}
     assert projects == {
         "app": ["rollout-2026-09-22T12-00-00-a.jsonl", "rollout-2026-09-22T12-00-00-b.jsonl"],
-        "srv-api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
+        "/srv/api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
     }
 
 
@@ -958,6 +1048,46 @@ def test_import_groups_by_project_and_a_second_run_is_a_no_op(claude_home):
     assert studio_db.get_chat_project(project_id_for(claude.SOURCE, "-Users-me-app"))[
         "name"
     ].startswith("Claude · ")
+
+
+@pytest.mark.parametrize("missing", ["root", "sandbox"])
+def test_reimport_continues_when_an_existing_workspace_is_unavailable(
+    claude_home, tmp_path, missing
+):
+    first = _session(claude_home)
+    second = _session(claude_home, slug = "-Users-me-zebra", sid = "s2")
+    run_import(claude.SOURCE)
+    project_id = project_id_for(claude.SOURCE, "-Users-me-app")
+    studio_db.update_chat_project(
+        project_id,
+        {"name": "Renamed", "instructions": "Keep these instructions", "archived": True},
+    )
+    before = studio_db.get_chat_project(project_id)
+    root = Path(before["rootPath"])
+    assert root.is_relative_to(tmp_path)
+    (root / "sandbox" / "keep.txt").write_text("Project files", encoding = "utf-8")
+    unavailable = root if missing == "root" else root / "sandbox"
+    moved = tmp_path / "disconnected"
+    unavailable.rename(moved)
+
+    for path in (first, second):
+        _append(path, [c_user("u2", "More", parent = "a1", ts = "2026-08-01T10:00:02Z")])
+    summary = run_import(claude.SOURCE)
+    again = run_import(claude.SOURCE)
+
+    assert (summary.projects, summary.chats, summary.new_chats, summary.messages) == (2, 2, 0, 2)
+    assert summary.warnings == []
+    assert (again.new_chats, again.messages, again.warnings) == (0, 0, [])
+    for sid in ("s1", "s2"):
+        messages = _messages(claude.SOURCE, sid)
+        assert len(messages) == 3
+        assert messages[-1]["content"] == [{"type": "text", "text": "More"}]
+    after = studio_db.get_chat_project(project_id)
+    for field in ("name", "instructions", "archived", "createdAt", "rootPath"):
+        assert after[field] == before[field]
+    assert not unavailable.exists()
+    preserved_sandbox = moved / "sandbox" if missing == "root" else moved
+    assert (preserved_sandbox / "keep.txt").read_text(encoding = "utf-8") == "Project files"
 
 
 def test_reimport_appends_new_turns_and_keeps_studio_edits(claude_home):
@@ -1246,6 +1376,112 @@ def test_codex_reads_archived_rollouts_once(codex_home):
         "rollout-2026-09-22T12-00-00-a.jsonl",
         "rollout-2026-09-22T12-00-00-b.jsonl",
     ]
+
+
+def test_codex_finds_chats_unsloth_start_persisted(client, codex_home):
+    from utils.paths import auth_root
+
+    managed = auth_root() / "agents" / "codex"
+    _rollout(codex_home, sid = "mine")
+    _rollout(managed, cwd = "/Users/me/other", sid = "launched")
+    _rollout(managed, sid = "mine")
+
+    assert client.get("/api/import/codex/status").json()["available"] is True
+    body = client.post("/api/import/codex").json()
+    assert (body["projects"], body["chats"], body["new_chats"]) == (2, 2, 2)
+    assert {t["id"] for t in studio_db.list_chat_threads()} == {
+        thread_id_for(codex.SOURCE, "mine"),
+        thread_id_for(codex.SOURCE, "launched"),
+    }
+    again = client.post("/api/import/codex").json()
+    assert (again["chats"], again["new_chats"], again["messages"]) == (2, 0, 0)
+
+
+def test_codex_home_pointing_at_the_managed_home_counts_once(client, monkeypatch):
+    from utils.paths import auth_root
+
+    managed = auth_root() / "agents" / "codex"
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(managed))
+    _rollout(managed, sid = "launched")
+
+    assert client.get("/api/import/codex/status").json() == {"available": True, "chats": 1}
+    assert client.post("/api/import/codex").json()["chats"] == 1
+
+
+def test_codex_without_a_managed_home_lists_only_the_default_home(codex_home):
+    _rollout(codex_home, sid = "mine")
+    listed = []
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listed.append(home) or codex.SOURCE.list_projects(home),
+    )
+
+    assert run_import(source).new_chats == 1
+    assert listed == [codex_home]
+
+
+def _longer_rollout(home, mtime):
+    path = _rollout(home, sid = "mine")
+    _append(
+        path,
+        [
+            x_line("event_msg", {"type": "user_message", "message": "One more"}),
+            x_line(
+                "response_item",
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "One more"}],
+                },
+            ),
+        ],
+    )
+    os.utime(path, (mtime, mtime))
+
+
+@pytest.mark.parametrize("newer", ["managed", "default"])
+def test_codex_thread_in_both_homes_imports_the_newer_copy(codex_home, newer):
+    from utils.paths import auth_root
+
+    homes = {"managed": auth_root() / "agents" / "codex", "default": codex_home}
+    older = homes["default" if newer == "managed" else "managed"]
+    os.utime(_rollout(older, sid = "mine"), (1_000_000, 1_000_000))
+    _longer_rollout(homes[newer], 2_000_000)
+
+    summary = run_import(codex.SOURCE)
+    assert (summary.chats, summary.new_chats) == (1, 1)
+    assert "One more" in json.dumps(_messages(codex.SOURCE, "mine"))
+
+
+def test_codex_dangling_rollout_in_one_home_does_not_stop_the_import(client, codex_home):
+    from utils.paths import auth_root
+
+    _rollout(codex_home, sid = "mine")
+    gone = _rollout(auth_root() / "agents" / "codex", sid = "gone")
+    link = gone.with_name(gone.name.replace("gone", "dangling"))
+    link.symlink_to(gone.with_name("missing.jsonl"))
+
+    body = client.post("/api/import/codex").json()
+    assert (body["chats"], body["new_chats"]) == (2, 2)
+    assert [w.split(":")[0] for w in body["warnings"]] == [link.name]
+
+
+def test_claude_session_in_two_project_folders_keeps_the_longer_history(claude_home):
+    _session(claude_home, slug = "-Users-me-a")
+    _session(
+        claude_home,
+        slug = "-Users-me-b",
+        records = [
+            c_user("u1", "Fix the header"),
+            c_asst("a1", [{"type": "text", "text": "Fixed it."}], parent = "u1"),
+            c_user("u2", "And the footer", parent = "a1", ts = "2026-08-01T10:00:02Z"),
+            c_asst(
+                "a2", [{"type": "text", "text": "Done."}], parent = "u2", ts = "2026-08-01T10:00:03Z"
+            ),
+        ],
+    )
+    run_import(claude.SOURCE)
+    assert len(_messages(claude.SOURCE, "s1")) == 4
 
 
 def _continuation(home, name, thread, base_thread, cut, text):
@@ -1637,6 +1873,259 @@ def test_codex_reimport_after_generated_images_keeps_studio_edits(codex_home, pa
     assert run_import(codex.SOURCE).messages == 1
 
 
+def _shell(
+    command,
+    output,
+    code = 0,
+    ts = "2026-09-22T12:00:00Z",
+):
+    text = (
+        f"<user_shell_command>\n<command>\n{command}\n</command>\n<result>\nExit code: {code}\n"
+        f"Duration: 0.0100 seconds\nOutput:\n{output}\n</result>\n</user_shell_command>"
+    )
+    return x_line(
+        "response_item",
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+        ts = ts,
+    )
+
+
+def _shell_rollout(home, variant):
+    prompt = x_line("event_msg", {"type": "user_message", "message": "Check the repo"})
+    if variant == "pasted":
+        prompt = _pasted("Check the repo")
+    elif variant == "paginated":
+        prompt = [_completed("UserMessage", "Check the repo", ts = "2026-09-22T12:00:00Z")]
+
+    def tagged(record):
+        if variant != "paginated":
+            return record
+        kinds = {"content_item_kinds": ["shell.user_command"]}
+        return {
+            **record,
+            "payload": {**record["payload"], "internal_chat_message_metadata_passthrough": kinds},
+        }
+
+    body = [
+        *(prompt if isinstance(prompt, list) else [prompt]),
+        x_line(
+            "event_msg", {"type": "agent_message", "message": "Ready"}, ts = "2026-09-22T12:00:01Z"
+        ),
+        *map(
+            tagged,
+            [
+                _shell("git status --short", "M app.py\n", ts = "2026-09-22T12:00:02Z"),
+                _shell("ls /missing", "ls: /missing: No such file\n", 2, ts = "2026-09-22T12:00:03Z"),
+            ],
+        ),
+        x_line(
+            "event_msg",
+            {"type": "user_message", "message": "What changed?"},
+            ts = "2026-09-22T12:00:04Z",
+        ),
+        x_line(
+            "event_msg", {"type": "agent_message", "message": "app.py"}, ts = "2026-09-22T12:00:05Z"
+        ),
+    ]
+    meta = {} if variant == "legacy" else {"history_mode": "paginated"}
+    return _rollout(home, sid = "bang", body = body, **meta)
+
+
+_SHELL_TURNS = [
+    "Check the repo",
+    "Ready",
+    "!git status --short\n\n```\nM app.py\n```",
+    "!ls /missing\n\n```\nls: /missing: No such file\n```\n\nCommand exited with code 2",
+    "What changed?",
+    "app.py",
+]
+
+
+@pytest.mark.parametrize("variant", ["legacy", "paginated", "pasted"])
+def test_codex_keeps_shell_commands_the_user_ran(codex_home, variant):
+    _shell_rollout(codex_home, variant)
+
+    assert run_import(codex.SOURCE).messages == 6
+    assert _texts("bang") == _SHELL_TURNS
+    assert [m["role"] for m in _messages(codex.SOURCE, "bang")][2:4] == ["user", "user"]
+    thread = studio_db.get_chat_thread(thread_id_for(codex.SOURCE, "bang"))
+    assert thread["title"] == "Check the repo"
+
+
+def test_codex_a_session_of_only_shell_commands_imports(codex_home):
+    path = _rollout(codex_home, sid = "only", body = [_shell("cat a.md", "```py\nx\n\n\n\ny\n```\n")])
+    summary = run_import(codex.SOURCE)
+
+    assert (summary.new_chats, summary.messages) == (1, 1)
+    assert _texts("only") == ["!cat a.md\n\n````\n```py\nx\n\n\n\ny\n```\n````"]
+    assert studio_db.get_chat_thread(thread_id_for(codex.SOURCE, "only"))["title"] == "!cat a.md"
+
+    _append(path, [x_line("event_msg", {"type": "user_message", "message": "Explain it"})])
+    run_import(codex.SOURCE)
+    assert studio_db.get_chat_thread(thread_id_for(codex.SOURCE, "only"))["title"] == "Explain it"
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["tag_prefix", "record_then_question", "tagged_record", "untagged_record", "untagged_item"],
+)
+def test_codex_a_typed_shell_tag_stays_one_prompt(codex_home, variant):
+    record = _shell("echo hi", "hi\n")["payload"]["content"][0]["text"]
+    text = {
+        "tag_prefix": "<user_shell_command> why is this here?",
+        "record_then_question": f"{record}\nCan you explain this?",
+    }.get(variant, record)
+    content = [{"type": "input_text", "text": text}]
+    prompt = {"type": "message", "role": "user", "content": content}
+    event = {"type": "user_message", "message": text}
+    if variant == "tagged_record":
+        image = {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}"}
+        kinds = {"content_item_kinds": ["user.text", "user.image"]}
+        prompt = {
+            **prompt,
+            "content": [*content, image],
+            "internal_chat_message_metadata_passthrough": kinds,
+        }
+        event["images"] = ["shot.png"]
+    said = (
+        _completed("UserMessage", text)
+        if variant == "untagged_item"
+        else x_line("event_msg", event)
+    )
+    _rollout(codex_home, sid = "typed", body = [x_line("response_item", prompt), said])
+
+    assert run_import(codex.SOURCE).messages == 1
+    [message] = _messages(codex.SOURCE, "typed")
+    assert message["content"][-1] == {"type": "text", "text": text}
+    assert len(message["content"]) == (2 if variant == "tagged_record" else 1)
+
+
+def test_codex_a_pasted_copy_of_an_earlier_command_leaves_the_command(codex_home):
+    command = _shell("echo hi", "hi\n")
+    record = command["payload"]["content"][0]["text"]
+    path = _rollout(codex_home, sid = "copy", body = [command])
+    assert run_import(codex.SOURCE).messages == 1
+
+    _append(path, [command, x_line("event_msg", {"type": "user_message", "message": record})])
+    assert run_import(codex.SOURCE).messages == 1
+    assert _texts("copy") == ["!echo hi\n\n```\nhi\n```", record.strip()]
+
+
+@pytest.mark.parametrize("variant", ["legacy", "paginated", "pasted"])
+def test_codex_reimport_brings_shell_commands_an_older_import_missed(codex_home, tmp_path, variant):
+    path = _shell_rollout(codex_home, variant)
+
+    def old_reader(path, thread_id, session_id):
+        bare = tmp_path / "old" / path.name
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if "<user_shell_command>" in json.dumps(record):
+                record["type"] = "skipped"
+        _write(bare, records)
+        return codex.read_transcript(bare, thread_id, session_id)
+
+    assert run_import(dataclasses.replace(codex.SOURCE, read_transcript = old_reader)).messages == 4
+    tid = thread_id_for(codex.SOURCE, "bang")
+    reply = next(m for m in _messages(codex.SOURCE, "bang") if m["content"][-1]["text"] == "app.py")
+    edited = [{"type": "text", "text": "app.py, edited in Studio"}]
+    studio_db.sync_chat_messages(tid, [{**reply, "content": edited}], prune_missing = False)
+
+    assert run_import(codex.SOURCE).messages == 3
+    assert _texts("bang") == [*_SHELL_TURNS[:-1], "app.py, edited in Studio"]
+    rows = {m["id"]: m for m in _messages(codex.SOURCE, "bang")}
+    asked = next(m for m in rows.values() if m["content"][-1]["text"] == "What changed?")
+    second = rows[asked["parentId"]]
+    assert second["content"][-1]["text"] == _SHELL_TURNS[3]
+    assert rows[second["parentId"]]["content"][-1]["text"] == _SHELL_TURNS[2]
+    assert run_import(codex.SOURCE).messages == 0
+
+    _append(path, [_completed("UserMessage", "One more", ts = "2026-09-22T12:00:06Z")])
+    assert run_import(codex.SOURCE).messages == 1
+
+
+def _shell_reader(tmp_path, *skip):
+    def read(path, thread_id, session_id):
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if any(mark in json.dumps(record) for mark in ("<user_shell_command>", *skip)):
+                record["type"] = "skipped"
+        return codex.read_transcript(
+            _write(tmp_path / "old" / path.name, records), thread_id, session_id
+        )
+
+    return read
+
+
+@pytest.mark.parametrize(
+    "skip", [("input_image", "image_generation_call"), ("image_generation_call",), ()]
+)
+def test_codex_shell_backfill_after_an_image_reader(codex_home, tmp_path, skip):
+    body = [
+        _completed("UserMessage", "Hello"),
+        _completed("AgentMessage", "Hi"),
+        *_pasted(""),
+        x_line("response_item", {"type": "image_generation_call", "id": "ig", "result": PNG}),
+        _completed("AgentMessage", "Blue"),
+        _shell("echo hi", "hi\n"),
+        _completed("UserMessage", "And now?"),
+    ]
+    body = [{**r, "timestamp": f"2026-11-13T16:20:0{i}Z"} for i, r in enumerate(body)]
+    _rollout(codex_home, sid = "img", history_mode = "paginated", body = body)
+    run_import(dataclasses.replace(codex.SOURCE, read_transcript = _shell_reader(tmp_path, *skip)))
+    texts = ["Hello", "Hi", "image", "tool-call", "Blue", "!echo hi\n\n```\nhi\n```", "And now?"]
+    if not skip:
+        rows = _messages(codex.SOURCE, "img")
+        kept = [m for m in rows if m["content"][-1]["type"] != "tool-call"]
+        studio_db.sync_chat_messages(thread_id_for(codex.SOURCE, "img"), kept, prune_missing = True)
+        del texts[3]
+
+    run_import(codex.SOURCE)
+    assert [
+        m["content"][-1].get("text") or m["content"][-1]["type"]
+        for m in _messages(codex.SOURCE, "img")
+    ] == texts
+    assert run_import(codex.SOURCE).messages == 0
+
+
+def test_codex_shell_backfill_after_the_reader_before_completed_items(codex_home):
+    path = _paginated_rollout(codex_home, old = True)
+    assert run_import(codex.SOURCE).messages == 1
+    _paginated_rollout(codex_home)
+    _append(path, [{**_shell("echo hi", "hi\n", ts = "2026-11-13T16:20:00Z"), "ordinal": 38}])
+
+    run_import(codex.SOURCE)
+    assert _turns(_PAGINATED_SID) == [*_PAGINATED_TURNS, ("user", "!echo hi\n\n```\nhi\n```")]
+    assert run_import(codex.SOURCE).messages == 0
+
+
+def test_codex_revert_before_a_shell_command_leaves_a_deleted_turn_deleted(codex_home):
+    body = [
+        _completed("UserMessage", "Hello"),
+        _completed("AgentMessage", "Hi"),
+        _shell("echo hi", "hi\n"),
+    ]
+    _rollout(codex_home, sid = "img", history_mode = "paginated", body = body)
+    run_import(codex.SOURCE)
+    tid = thread_id_for(codex.SOURCE, "img")
+    kept = [m for m in _messages(codex.SOURCE, "img") if m["content"][-1].get("text") != "Hi"]
+    studio_db.sync_chat_messages(tid, kept, prune_missing = True)
+
+    meta = {
+        "id": "img",
+        "cwd": "/Users/me/app",
+        "history_mode": "paginated",
+        "history_base": {"thread_id": "img", "end_ordinal_exclusive": 5},
+    }
+    tail = [x_line("session_meta", meta), _completed("UserMessage", "Try again")]
+    name = "rollout-2026-09-22T12-00-01-img_r2.jsonl"
+    _write(
+        codex_home / "sessions" / "2026" / "09" / "22" / name,
+        [{**r, "ordinal": 5 + i} for i, r in enumerate(tail)],
+    )
+    assert run_import(codex.SOURCE).messages == 1
+    assert "Hi" not in _texts("img")
+
+
 def _image_revert(
     home,
     cut,
@@ -1796,3 +2285,25 @@ def test_a_cyclic_parent_chain_reimports_instead_of_looping(claude_home):
     assert summary.messages == 2
     assert {"cycle-x", "cycle-y"} <= set(rows)
     assert all(m["parentId"] is None or m["parentId"] in rows for m in rows.values())
+
+
+def test_merging_homes_keeps_project_migration_details(tmp_path):
+    from core.external_import import SourceProject
+
+    mine, managed = tmp_path / "mine", tmp_path / "managed"
+    a, b = _write(mine / "a.jsonl", [{}]), _write(managed / "b.jsonl", [{}])
+    app = SourceProject(
+        "app", "Codex · app", [a], moved_from = {a: "old-slug"}, legacy_name = "Codex · -Users-me-app"
+    )
+    listings = {mine: [app], managed: [SourceProject("other", "Codex · other", [b])]}
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listings[home],
+        session_key = lambda path: path.name,
+        managed_homes = lambda: [managed],
+    )
+    assert {p.slug: p for p in source.projects(mine)}["app"].moved_from == {a: "old-slug"}
+    merged = dataclasses.replace(source, locate = lambda: mine, home_env = ()).projects()
+    got = {p.slug: (p.moved_from, p.legacy_name, p.sessions) for p in merged}
+    assert got["app"][:2] == ({a: "old-slug"}, "Codex · -Users-me-app")
+    assert got["other"][2] == [b]

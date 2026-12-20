@@ -4,12 +4,17 @@
 
 from __future__ import annotations
 
+import ast
 import re
 
 import pytest
 
 from tests.version_compat._fetch import fetch_text, first_match, has_def, is_bound
-from tests.version_compat._rl_anchors import _reject_aux_loss_opt_in, _rl_py_constant
+from tests.version_compat._rl_anchors import (
+    _reject_aux_loss_opt_in,
+    _rl_py_constant,
+    _rl_py_function,
+)
 
 
 # 0.19.0 is pyproject-excluded (broken) but kept to see which symbols break.
@@ -429,14 +434,28 @@ def test_trl_grpo_peft_ref_adapter_block_contract(tag: str):
         )
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
-    assert "elif is_peft_model(model) and args.beta != 0.0:" in src, (
-        f"{tag}: PEFT ref-adapter `elif` anchor gone; unsloth/models/rl.py "
-        f"peft_pattern re.sub no-ops and TRL's ref adapter init runs under Unsloth"
+    # The behaviour that matters: rl.py's own pass puts TRL's `add_adapter("ref")` under `if False:`, whatever
+    # spelling the owning condition uses (one-line `elif` through 1.x releases, a multi-line `if (` on main).
+    skip = _rl_py_function(
+        "_skip_rl_ref_adapter",
+        "_RL_REF_ADAPTER_HEADER",
+        "_RL_REF_ADAPTER_MULTILINE_HEADER",
+        "_is_rl_ref_adapter_multiline_header",
     )
-    assert "ref_param.data.copy_(param.data)" in src, (
-        f"{tag}: `ref_param.data.copy_(param.data)` end-anchor gone; "
-        f"unsloth/models/rl.py peft_pattern loses its DOTALL end match"
+    assert (
+        'add_adapter("ref"' in src
+    ), f"{tag}: TRL no longer adds a ref adapter; re-check unsloth/models/rl.py"
+    patched = skip(src)
+    ast.parse(patched)
+    assert "Unsloth: no frozen ref adapter" in patched, (
+        f"{tag}: unsloth/models/rl.py _skip_rl_ref_adapter no longer finds the condition owning "
+        f'add_adapter("ref"), so TRL\'s ref adapter init runs under Unsloth'
     )
+    if "elif is_peft_model(model) and args.beta != 0.0:" in src:
+        assert "ref_param.data.copy_(param.data)" in src, (
+            f"{tag}: `ref_param.data.copy_(param.data)` end-anchor gone; "
+            f"unsloth/models/rl.py peft_pattern loses its DOTALL end match"
+        )
     assert "enable_input_require_grads" in src, (
         f"{tag}: `enable_input_require_grads` block gone from grpo_trainer.py; "
         f"the tightened PR #6904 regex assumed it follows the ref-adapter block"
@@ -451,10 +470,24 @@ def test_trl_grpo_quantized_model_cast_contract(tag: str):
         pytest.skip(f"{tag}: pre-1.7.0 spells the cast differently (is_loaded_in_4bit)")
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
-    assert "if _is_quantized_model:" in src, (
-        f"{tag}: `if _is_quantized_model:` gone; unsloth/models/rl.py cannot "
-        f"neutralize TRL's hardcoded QLoRA bf16 cast and it runs under Unsloth"
-    )
+    # Apply rl.py's own substitution: every guarded cast must end up under `if False:`.
+    patched = re.sub(_rl_py_constant("_TRL_QLORA_CAST_GUARD"), "if False:", src)
+    lines = patched.splitlines()
+    casts = [i for i, l in enumerate(lines) if "param.data = param.data.to(torch.bfloat16)" in l]
+    assert casts, f"{tag}: TRL's QLoRA bf16 adapter cast moved; re-check unsloth/models/rl.py"
+    for i in casts:
+        # The `if` the parameter loop sits in, not the per-parameter `if` inside it.
+        loop = next(j for j in range(i, -1, -1) if lines[j].lstrip().startswith("for "))
+        depth = len(lines[loop]) - len(lines[loop].lstrip())
+        guard = next(
+            l
+            for l in reversed(lines[:loop])
+            if l.lstrip().startswith("if ") and len(l) - len(l.lstrip()) < depth
+        )
+        assert guard.strip() == "if False:", (
+            f"{tag}: TRL's QLoRA bf16 cast is guarded by {guard.strip()!r}, which "
+            f"unsloth/models/rl.py's _TRL_QLORA_CAST_GUARD does not neutralize, so it runs under Unsloth"
+        )
 
 
 def test_trl_grpo_aux_loss_enabled_contract(tag: str):

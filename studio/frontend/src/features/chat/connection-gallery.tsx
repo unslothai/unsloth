@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -22,6 +23,7 @@ import {
   CUSTOM_PROVIDER_DISPLAY_NAME,
   CUSTOM_PROVIDER_PRESETS,
   LEGACY_CUSTOM_PROVIDER_TYPE,
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   connectionPickerValue,
   isCloudPresetProviderType,
   isDecisionConnection,
@@ -36,6 +38,8 @@ const POPULAR_PROVIDER_TYPES = [
   "openrouter",
   "deepseek",
 ];
+
+const LEADING_PRESET_PROVIDER_TYPES = new Set([REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
 // Niche or setup-heavy providers, folded away until asked for or searched.
 const EVEN_MORE_PROVIDER_TYPES = new Set([
@@ -80,13 +84,19 @@ export function buildConnectionGallery(
       name: preset.displayName as string,
     }),
   );
-  // Custom sits with the popular ones: most self-hosted setups end up on it.
-  popular.push({
-    providerType: LEGACY_CUSTOM_PROVIDER_TYPE,
-    name: CUSTOM_PROVIDER_DISPLAY_NAME,
-  });
+  popular.push(
+    ...presets.filter((item) =>
+      LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),
+    ),
+    {
+      providerType: LEGACY_CUSTOM_PROVIDER_TYPE,
+      name: CUSTOM_PROVIDER_DISPLAY_NAME,
+    },
+  );
   const local = presets.filter(
-    (item) => !isCloudPresetProviderType(item.providerType),
+    (item) =>
+      !isCloudPresetProviderType(item.providerType) &&
+      !LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),
   );
   const chat = registry.filter(
     (entry) =>
@@ -146,8 +156,9 @@ export function ConnectionGallery({
   );
   return (
     <SettingsSection
-      title="Add a connection"
+      title="Connect"
       action={
+        <div className="flex items-center gap-2">
         <div className="relative w-80 max-sm:w-44">
           <HugeiconsIcon
             icon={Search01Icon}
@@ -161,6 +172,18 @@ export function ConnectionGallery({
             aria-label="Search providers"
             className="h-control pl-9"
           />
+        </div>
+        <Button
+          type="button"
+          variant="dark"
+          onClick={() => onPick(LEGACY_CUSTOM_PROVIDER_TYPE)}
+          aria-label="Add custom connection"
+          title="Add custom connection"
+          className="h-control shrink-0 gap-1.5 rounded-full"
+        >
+          <HugeiconsIcon icon={PlusSignIcon} className="size-4" strokeWidth={2} />
+          Add
+        </Button>
         </div>
       }
     >

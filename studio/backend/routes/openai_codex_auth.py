@@ -7,7 +7,7 @@ import secrets
 from typing import Literal
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_credential
@@ -147,6 +147,25 @@ async def cancel_oauth(
                 codex_auth.delete_oauth_flow_marker(provider_id, flow.marker)
     except Exception as exc:
         raise _safe_error(exc) from exc
+
+
+@router.get("/{provider_id}/codex/usage")
+async def get_subscription_usage(
+    provider_id: str,
+    response: Response,
+    _credential: tuple = Depends(get_current_credential),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    require_ui_session(via_api_key)
+    _provider(provider_id)
+    response.headers["Cache-Control"] = "no-store"
+    if codex_auth.auth_status(provider_id) != "connected":
+        return {"windows": []}
+    try:
+        return {"windows": await codex_client.subscription_usage(provider_id)}
+    except Exception as exc:
+        logger.info("openai_codex.usage_failed", error_type = type(exc).__name__)
+        raise HTTPException(status_code = 502, detail = "Codex usage unavailable.") from None
 
 
 @router.get("/{provider_id}/codex/models")

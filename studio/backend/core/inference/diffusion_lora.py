@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -565,6 +567,27 @@ class LoraSelectionError(ValueError):
     """A LoRA selection the loaded model cannot take; the caller's to fix."""
 
 
+_CACHE_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "diffusion_lora_cache_only", default = False
+)
+
+
+@contextlib.contextmanager
+def cache_only_loras():
+    token = _CACHE_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _CACHE_ONLY.reset(token)
+
+
+def _not_cached_message(spec_id: str) -> str:
+    return (
+        f"LoRA '{spec_id}' is not downloaded on this machine, and the chat only uses adapters that "
+        "are. Download it on the Images page, or pick an installed adapter."
+    )
+
+
 # X-Unsloth-Refusal / OpenAI error code, so a client can offer the reload instead of a failure.
 LORA_RELOAD_REFUSAL = "lora-reload"
 LORA_RELOAD_OPENAI_CODE = "lora_reload_required"
@@ -584,20 +607,16 @@ class LoraReloadRequiredError(LoraSelectionError):
     openai_code = LORA_RELOAD_OPENAI_CODE
 
 
-def resolve_one(
+def _lora_source(
     spec_id: str,
-    weight: float,
     *,
-    family: Optional[str] = None,
-    hf_token: Optional[str] = None,
-    cancel_event: Optional[threading.Event] = None,
-    catalog: Optional[dict[str, LoraCatalogEntry]] = None,
-    local_files_only: bool = False,
-) -> ResolvedLora:
-    """Enforces family tags here, not only in the picker, so direct API calls cannot skip them."""
-    # An empty token triggers an auth error instead of anonymous access; normalise to None.
-    hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
-    entry = (_catalog_by_id() if catalog is None else catalog).get(spec_id)
+    family: Optional[str],
+    hf_token: Optional[str],
+    catalog: dict[str, LoraCatalogEntry],
+    local_files_only: bool,
+) -> LoraCatalogEntry:
+    """Select the same adapter files for a preview and a load, without fetching weights."""
+    entry = catalog.get(spec_id)
     if entry is not None:
         req_fam = (family or "").strip().lower()
         if entry.families and req_fam and req_fam not in {f.lower() for f in entry.families}:
@@ -606,28 +625,10 @@ def resolve_one(
                 f"'{family}' model family; pick a LoRA built for this family."
             )
         if entry.source == "local":
-            path = entry.local_path or ""
-            if not path or not os.path.exists(path):
-                raise FileNotFoundError(f"LoRA '{spec_id}' is no longer present on disk")
-            # Re-checked here: a catalog can be built well before an earlier stacked LoRA finishes downloading.
-            if not _account_allows()(Path(path)):
-                raise FileNotFoundError(f"LoRA '{spec_id}' is no longer present on disk")
-            return ResolvedLora(spec_id, sanitize_alias(spec_id), path, entry.fmt, weight)
+            return entry
         if not entry.repo_id or not entry.weight_name:
             raise LoraSelectionError(f"LoRA '{spec_id}' has no downloadable weight")
-
-        def fetch(name: str) -> str:
-            return hf_hub_download_with_xet_fallback(
-                entry.repo_id,
-                name,
-                hf_token,
-                cancel_event = cancel_event,
-                local_files_only = local_files_only,
-            )
-
-        path = fetch(entry.weight_name)
-        path_2 = fetch(entry.weight_name_2) if entry.weight_name_2 else None
-        return ResolvedLora(spec_id, sanitize_alias(spec_id), path, entry.fmt, weight, path_2)
+        return entry
 
     # Not in the catalog: allow a bare public HF repo id (owner/name[:weight_file]).
     if "/" in spec_id:
@@ -649,19 +650,96 @@ def resolve_one(
         ext = os.path.splitext(weight_name)[1].lower()
         if ext not in _ALL_EXTS:
             raise ValueError(f"unsupported LoRA file '{weight_name}' (need .safetensors/.gguf)")
-        path = hf_hub_download_with_xet_fallback(
-            repo_id,
-            weight_name,
-            hf_token,
-            cancel_event = cancel_event,
-            local_files_only = local_files_only,
+        return LoraCatalogEntry(
+            id = spec_id,
+            display_name = repo_id,
+            source = "hub",
+            fmt = "gguf" if ext == ".gguf" else "safetensors",
+            repo_id = repo_id,
+            weight_name = weight_name,
         )
-        fmt = "gguf" if ext == ".gguf" else "safetensors"
-        return ResolvedLora(spec_id, sanitize_alias(repo_id), path, fmt, weight)
 
     raise FileNotFoundError(
         f"unknown LoRA '{spec_id}': not a local adapter, catalog entry, or HF repo id"
     )
+
+
+def lora_plan_files(
+    specs: Any, *, family: Optional[str], hf_token: Optional[str]
+) -> dict[str, list[str]]:
+    """Collect active Hub weights once per repository. A local adapter has no download."""
+    catalog = _catalog_by_id()
+    files: dict[str, list[str]] = {}
+    for spec in specs:
+        spec_id, weight = (spec.id, spec.weight) if hasattr(spec, "id") else spec
+        if not weight:
+            continue
+        entry = _lora_source(
+            spec_id,
+            family = family,
+            hf_token = hf_token,
+            catalog = catalog,
+            local_files_only = _CACHE_ONLY.get(),
+        )
+        if entry.source == "local":
+            continue
+        if entry.fmt != "safetensors":
+            raise LoraSelectionError(
+                "GGUF LoRA adapters are not supported on the diffusers engine."
+            )
+        names = files.setdefault(entry.repo_id, [])
+        for name in (entry.weight_name, entry.weight_name_2):
+            if name and name not in names:
+                names.append(name)
+    return files
+
+
+def resolve_one(
+    spec_id: str,
+    weight: float,
+    *,
+    family: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
+    catalog: Optional[dict[str, LoraCatalogEntry]] = None,
+    local_files_only: bool = False,
+) -> ResolvedLora:
+    """Enforces family tags here, not only in the picker, so direct API calls cannot skip them."""
+    local_files_only = local_files_only or _CACHE_ONLY.get()
+    # An empty token triggers an auth error instead of anonymous access; normalise to None.
+    hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
+    if catalog is None:
+        catalog = _catalog_by_id()
+    entry = _lora_source(
+        spec_id,
+        family = family,
+        hf_token = hf_token,
+        catalog = catalog,
+        local_files_only = local_files_only,
+    )
+    if entry.source == "local":
+        path = entry.local_path or ""
+        if not path or not os.path.exists(path):
+            raise FileNotFoundError(f"LoRA '{spec_id}' is no longer present on disk")
+        # Re-checked here: a catalog can be built well before an earlier stacked LoRA finishes downloading.
+        if not _account_allows()(Path(path)):
+            raise FileNotFoundError(f"LoRA '{spec_id}' is no longer present on disk")
+        return ResolvedLora(spec_id, sanitize_alias(spec_id), path, entry.fmt, weight)
+
+    def fetch(name: str) -> str:
+        return hf_hub_download_with_xet_fallback(
+            entry.repo_id,
+            name,
+            hf_token,
+            cancel_event = cancel_event,
+            local_files_only = local_files_only,
+            reuse_other_cache_root = local_files_only,
+        )
+
+    path = fetch(entry.weight_name)
+    path_2 = fetch(entry.weight_name_2) if entry.weight_name_2 else None
+    alias = sanitize_alias(spec_id if spec_id in catalog else entry.repo_id)
+    return ResolvedLora(spec_id, alias, path, entry.fmt, weight, path_2)
 
 
 def _pick_repo_weight_file(
@@ -679,16 +757,20 @@ def _pick_repo_weight_file(
 
         from utils.hf_cache_settings import get_hf_cache_paths
 
-        # Raises LocalEntryNotFoundError (a FileNotFoundError, so a 400) when the repo is not cached.
-        root = snapshot_download(
-            repo_id,
-            token = hf_token,
-            local_files_only = True,
-            cache_dir = str(get_hf_cache_paths().hub_cache),
-        )
-        listed = sorted(os.listdir(root))
+        # Plan and fetch both check the configured cache and the original Hub cache.
+        listed = []
+        for cache_dir in (str(get_hf_cache_paths().hub_cache), None):
+            try:
+                root = snapshot_download(
+                    repo_id, token = hf_token, local_files_only = True, cache_dir = cache_dir
+                )
+                listed.extend(os.listdir(root))
+            except FileNotFoundError:
+                if cache_dir is None and not listed:
+                    raise
+        listed = sorted(set(listed))
     else:
-        listed = list(HfApi(token = hf_token).list_repo_files(repo_id))
+        listed = sorted(HfApi(token = hf_token).list_repo_files(repo_id))
     files = drop_shadowed_appledouble_names(listed)
     safes = [f for f in files if f.lower().endswith(".safetensors") and "/" not in f]
     if len(safes) == 1:
@@ -728,9 +810,12 @@ def resolve_specs(
         EntryNotFoundError,
         GatedRepoError,
         RepositoryNotFoundError,
+        LocalEntryNotFoundError,
         RevisionNotFoundError,
     )
 
+    cache_only = _CACHE_ONLY.get()
+    local_files_only = local_files_only or cache_only
     out: list[ResolvedLora] = []
     # One custom-folder scan per request, not one per stacked LoRA.
     catalog = _catalog_by_id() if any(weight != 0 for _, weight in specs) else {}
@@ -738,8 +823,8 @@ def resolve_specs(
         for spec_id, weight in specs:
             if weight == 0:
                 continue
-            out.append(
-                resolve_one(
+            try:
+                resolved = resolve_one(
                     spec_id,
                     weight,
                     family = family,
@@ -748,7 +833,11 @@ def resolve_specs(
                     catalog = catalog,
                     local_files_only = local_files_only,
                 )
-            )
+            except LocalEntryNotFoundError as exc:
+                if not cache_only:
+                    raise
+                raise LoraSelectionError(_not_cached_message(spec_id)) from exc
+            out.append(resolved)
     except (
         FileNotFoundError,
         RepositoryNotFoundError,
@@ -990,8 +1079,7 @@ _NATIVE_LORA_FAMILY_TOKENS = (
     "stable-diffusion",
 )
 # Adapters bake on the dense transformer BEFORE torchao quantize_ + compile: peft's
-# TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks. nvfp4 bakes the same way (FLUX.2 klein 4B, G4:
-# strength 0 renders the NVFP4 base bit for bit), except on a base with a per-layer NVFP4 policy (see below).
+# TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks.
 _DIFFUSERS_LORA_BAKED_QUANT = ("int8", "fp8", "nvfp4")
 # Prototype schemes with no validated LoRA path (and no shipped families needing one).
 _DIFFUSERS_LORA_BLOCKED_QUANT = ("mxfp8",)
@@ -999,8 +1087,25 @@ _DIFFUSERS_LORA_BLOCKED_QUANT = ("mxfp8",)
 _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES: tuple[str, ...] = ("hunyuanimage-2.1",)
 
 
+# LoRA support follows the resolved pipeline class: the vendored copy lacks load_lora_weights without diffusers' mixin.
+_DIFFUSERS_LORA_IN_TREE_LOADER_FAMILIES: tuple[str, ...] = ("ideogram-4.6",)
+
+
+def _in_tree_pipeline_has_lora_loader(family: str) -> bool:
+    try:
+        from .diffusion_ideogram4_6 import pipeline_class
+        return callable(getattr(pipeline_class(), "load_lora_weights", None))
+    except Exception:  # noqa: BLE001 - diffusers missing or the vendored import failing: no loader either way
+        return False
+
+
 def diffusers_lora_family_supported(family: Optional[str]) -> bool:
-    return (family or "").strip().lower() not in _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES
+    fam = (family or "").strip().lower()
+    if fam in _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES:
+        return False
+    if fam in _DIFFUSERS_LORA_IN_TREE_LOADER_FAMILIES:
+        return _in_tree_pipeline_has_lora_loader(fam)
+    return True
 
 
 def diffusers_lora_family_message(family: Optional[str]) -> str:
@@ -1017,19 +1122,6 @@ def _whole_pipeline_label(family: str) -> Optional[str]:
     if fam is None or not fam.single_file_is_pipeline:
         return None
     return fam.label or fam.name
-
-
-def _nvfp4_policy_blocks_lora(family: str, base_repo: Optional[str]) -> bool:
-    """A per-layer NVFP4 policy assigns precisions by Linear name, and PEFT's wrapping renames every adapted Linear
-    (``to_q`` -> ``to_q.base_layer``), so a policy load with adapters cannot quantize. Without a base, any policy of
-    the family counts; an unanswerable check counts as a policy."""
-    try:
-        from .diffusion_nvfp4_policy import NVFP4_POLICIES, resolve_policy
-    except Exception:  # noqa: BLE001
-        return True
-    if base_repo:
-        return resolve_policy(family, base_repo) is not None
-    return any(policy.family == family for policy in NVFP4_POLICIES)
 
 
 def lora_unavailable_reason(
@@ -1062,11 +1154,6 @@ def lora_unavailable_reason(
     if not diffusers_lora_family_supported(fam):
         return f"LoRAs are not supported for {name} yet: its pipeline has no LoRA loader."
     quant = (transformer_quant or "").lower()
-    if quant == "nvfp4" and _nvfp4_policy_blocks_lora(fam, base_repo):
-        return (
-            f"LoRAs cannot be applied to {name} at NVFP4: its per-layer NVFP4 precision plan has no LoRA path. "
-            "Load it at FP8 or INT8 to use LoRAs."
-        )
     if quant in _DIFFUSERS_LORA_BAKED_QUANT:
         return None  # load-time bake; adapters ride inside the compiled quantized build
     if quant in _DIFFUSERS_LORA_BLOCKED_QUANT:

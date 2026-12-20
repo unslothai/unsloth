@@ -73,6 +73,27 @@ _TRL_SOURCE = inspect.getsource(DPOTrainer._compute_loss)
 TRL_SEMANTICS = _RR["_dpo_v1_semantics"](_TRL_SOURCE)
 needs_hook = pytest.mark.skipif(TRL_SEMANTICS is None, reason = "the hook does not apply to this TRL")
 
+# TRL 1.0-1.17 weight pairs in place, crashing sft and hinge; the oracle uses TRL 1.18's form.
+_INPLACE_WEIGHTING = "per_sequence_loss *= chosen_weights * rejected_weights"
+
+
+def _oracle_compute_loss():
+    if _INPLACE_WEIGHTING not in _TRL_SOURCE:
+        return DPOTrainer._compute_loss
+    import sys
+    import textwrap
+
+    source = textwrap.dedent(_TRL_SOURCE).replace(
+        _INPLACE_WEIGHTING,
+        "per_sequence_loss = per_sequence_loss * (chosen_weights * rejected_weights)",
+    )
+    namespace = dict(vars(sys.modules["trl.trainer._pristine_dpo_trainer"]))
+    exec(compile(source, "<trl_dpo_compute_loss_out_of_place>", "exec"), namespace)
+    return namespace["_compute_loss"]
+
+
+_ORACLE_COMPUTE_LOSS = _oracle_compute_loss()
+
 
 def _batch(
     seed,
@@ -146,6 +167,27 @@ CASES = [
     dict(loss_types = ["sigmoid", "sft"], loss_weights = [0.7, 0.3]),
     dict(ld_alpha = 0.5),
     dict(use_weighting = True),
+    *(
+        dict(use_weighting = True, **case)
+        for case in (
+            dict(loss_types = ["ipo"]),
+            dict(loss_types = ["hinge"]),
+            dict(loss_types = ["robust"], label_smoothing = 0.1),
+            dict(loss_types = ["exo_pair"], label_smoothing = 0.1),
+            dict(loss_types = ["nca_pair"]),
+            dict(loss_types = ["bco_pair"]),
+            dict(loss_types = ["sppo_hard"]),
+            dict(loss_types = ["apo_zero"]),
+            dict(loss_types = ["apo_down"]),
+            dict(loss_types = ["discopop"]),
+            dict(loss_types = ["sigmoid_norm"]),
+            dict(loss_types = ["sft"]),
+            dict(loss_types = ["sigmoid", "sft"], loss_weights = [0.7, 0.3]),
+            dict(loss_types = ["hinge", "sft"], loss_weights = [0.5, 0.5]),
+            dict(ld_alpha = 0.5),
+            dict(f_divergence_type = "forward_kl"),
+        )
+    ),
     dict(f_divergence_type = "forward_kl"),
     dict(f_divergence_type = "js_divergence"),
     dict(beta = 2.0),
@@ -165,7 +207,7 @@ def _run(trainer, model, batch, fused, module):
         assert loss is not None, "fused path declined a supported case"
         assert HiddenStatesLlama.hidden_calls >= 1
     else:
-        loss = DPOTrainer._compute_loss(trainer, model, dict(batch), False)
+        loss = _ORACLE_COMPUTE_LOSS(trainer, model, dict(batch), False)
     loss.backward()
     grads = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
     metrics = {k: list(v) for k, v in trainer._metrics["train"].items()}
@@ -242,6 +284,42 @@ def test_compute_loss_matches_trl(dpo_module, monkeypatch, case, reference):
             return
         results.append(_run(trainer, model, run_batch, fused, dpo_module))
     _same(*results)
+
+
+@needs_hook
+def test_padding_free_arg_reset_by_trl_keeps_fused_path(dpo_module, monkeypatch):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _batch(seed = 9)
+    results = []
+    for fused in (False, True):
+        model = _model(0)
+        trainer = _trainer(model, _model(1), padding_free = False)
+        trainer.args.padding_free = True
+        results.append(_run(trainer, model, batch, fused, dpo_module))
+    _same(*results)
+
+
+@needs_hook
+@pytest.mark.parametrize("arg", [True, False])
+def test_trainer_padding_free_declines(dpo_module, monkeypatch, arg):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    model = _model(0)
+    trainer = _trainer(model, _model(1), padding_free = True)
+    trainer.args.padding_free = arg
+    assert (
+        dpo_module.unsloth_fused_dpo_compute_loss_v1(
+            trainer, model, _batch(1), False, trl_semantics = TRL_SEMANTICS
+        )
+        is None
+    )
+
+
+def test_padding_free_falls_back_to_the_arg(dpo_module):
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(padding_free = True))
+    assert dpo_module._padding_free_active(trainer)
+    trainer.args.padding_free = False
+    assert not dpo_module._padding_free_active(trainer)
+    assert not dpo_module._padding_free_active(types.SimpleNamespace())
 
 
 @needs_hook
@@ -386,3 +464,34 @@ def test_semantics_for_recorded_release_spellings():
         is True
     )
     assert sem(modern.replace("// self._tp_size", ""))["tp_size"] is False
+
+
+@needs_hook
+def test_discopop_stays_finite_past_exp_overflow(dpo_module, monkeypatch):
+    """Past exp overflow discopop must equal the sigmoid loss (sigmoid(logits / tau) is 0), not NaN."""
+    if not _loss_type_known(dict(loss_types = ["discopop"])):
+        pytest.skip(reason = "discopop is not a DPO loss_type in the installed TRL release")
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _batch(seed = 5)
+    beta = 1e5  # every |beta * delta| past float64 exp overflow (709)
+    model = _model(0)
+    fused = _run(
+        _trainer(model, _model(1), loss_types = ["discopop"], beta = beta),
+        model,
+        batch,
+        True,
+        dpo_module,
+    )
+    loss, _, grads = fused
+    assert torch.isfinite(loss) and all(torch.isfinite(g).all() for g in grads.values())
+    model = _model(0)
+    sigmoid = _run(
+        _trainer(model, _model(1), loss_types = ["sigmoid"], beta = beta),
+        model,
+        batch,
+        False,
+        dpo_module,
+    )
+    torch.testing.assert_close(loss, sigmoid[0], rtol = 1e-9, atol = 1e-9)
+    for name in sigmoid[2]:
+        torch.testing.assert_close(grads[name], sigmoid[2][name], rtol = 1e-9, atol = 1e-9, msg = name)

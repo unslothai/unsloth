@@ -85,7 +85,7 @@ test("the thread fades out under the see-through header of a background or macOS
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(
 		css,
-		/\[data-wallpaper-ready\]\[data-wallpaper-ready\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*\),\nhtml\[data-glass="macos"\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*\) \{\n  mask-image:\n    linear-gradient\(to bottom, transparent var\(--thread-header-offset, -1\.5rem\), #000 calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)\),/,
+		/\[data-wallpaper-ready\]\[data-wallpaper-ready\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\),\nhtml\[data-glass="macos"\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\) \{\n  mask-image:\n    linear-gradient\(to bottom, transparent var\(--thread-header-offset, -1\.5rem\), #000 calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)\),/,
 	);
 });
 
@@ -328,7 +328,7 @@ test("glass gives the chat header's icon buttons the model picker's glass, not a
 	assert.match(page, /data-wallpaper-chrome-controls="" data-chat-header-actions="" className="pointer-events-auto ml-auto/);
 	const titlebar = readFileSync(new URL("../src/components/tauri/window-titlebar.tsx", import.meta.url), "utf8");
 	assert.match(titlebar, /role="toolbar"\n\s*aria-label=\{t\("desktopShell\.navigation"\)\}\n\s*data-titlebar-nav=""/);
-	assert.match(page, /aria-label="New chat"\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
+	assert.match(page, /aria-label=\{t\("chatPage\.newChat"\)\}\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
 });
 
 test("docked Run settings rounds its top corner only while no pinned sidebar strip meets it", () => {
@@ -349,7 +349,7 @@ test("glass tints the user's bubble and thread code blocks like the composer, wi
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const host = String.raw`html\[data-glass\] :is\(\[data-wallpaper-workspace\], \[data-chat-content-root\]\)\[data-wallpaper-ready\]\[data-wallpaper-ready\]`;
 	const rule = (target: string) => new RegExp(`${host} ${target} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
-	const bubble = rule(String.raw`\.aui-user-message-content`);
+	const bubble = rule(String.raw`\.aui-user-message-content:not\(\.character-user \*\)`);
 	const code = rule(String.raw`\.aui-thread-root \[data-streamdown="code-block"\]`);
 	assert.match(bubble, /var\(--glass-composer-fill\)[^;]*var\(--glass-composer-floor\)\) \+ 9%\)/);
 	assert.match(code, /var\(--glass-composer-fill\)[^;]*var\(--glass-pane-floor\)\) \+ 9%\)/);
@@ -644,8 +644,7 @@ test("the glass lens draws into every glass surface, not only the composer", asy
 	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
 	// The copy blurs as much as the surface it sits in, not the shared --glass-blur.
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
-	// Outside the workspace the wash stops at <body>, whose opaque fill would hide the copy.
-	assert.match(lens, /node && node !== workspace && node !== document\.body;/);
+	assert.match(lens, /node && node !== document\.body && !node\.contains\(workspace\);/);
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	// The lens paints at z-index -1, so each host is its own stacking context.
 	assert.match(css, /\[data-glass-lens-host\] \{\n  isolation: isolate;\n\}\n\[data-glass-lens-host="static"\] \{\n  position: relative;\n\}/);

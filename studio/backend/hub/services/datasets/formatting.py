@@ -31,10 +31,8 @@ from hub.services.datasets.local import (
     DATA_EXTS,
     _TABULAR_EXTS,
     _load_local_preview_slice,
-    _stream_file_preview_slice,
 )
 from hub.utils.dataset_cache import (
-    cached_dataset_candidates as _shared_cached_dataset_candidates,
     dataset_snapshot_from_cache_path as _shared_dataset_snapshot_from_cache_path,
     latest_cached_dataset_path as _shared_latest_cached_dataset_path,
     latest_cached_dataset_snapshot as _shared_latest_cached_dataset_snapshot,
@@ -246,18 +244,6 @@ def _latest_cached_dataset_snapshot(
     return _shared_latest_cached_dataset_snapshot(repo_id, local_path)
 
 
-def _cached_dataset_candidates(
-    snapshot: Path, *, subset: Optional[str], train_split: str
-) -> list[Path]:
-    return _shared_cached_dataset_candidates(
-        snapshot,
-        subset = subset,
-        train_split = train_split,
-        extensions = DATA_EXTS,
-        preferred_extensions = _TABULAR_EXTS,
-    )
-
-
 def _repo_file_label_tokens(path: str) -> set[str]:
     return {token for token in re.split(r"[^a-z0-9]+", path.lower()) if token}
 
@@ -320,20 +306,20 @@ def _load_cached_hf_preview_slice(request: CheckFormatRequest, preview_size: int
     )
     if snapshot is None:
         return None
-    train_split = request.train_split or "train"
-    for candidate in _cached_dataset_candidates(
-        snapshot,
-        subset = request.subset,
-        train_split = train_split,
-    ):
-        try:
-            preview = _stream_file_preview_slice(candidate, preview_size)
-        except Exception as exc:
-            logger.debug("Cached dataset preview failed for %s: %s", candidate, exc)
-            continue
-        if preview is not None:
-            return preview
-    return None
+    try:
+        preview = _shared_load_cached_hf_dataset(
+            request.dataset_name,
+            str(snapshot),
+            subset = request.subset,
+            split = request.train_split or "train",
+            row_limit = preview_size,
+        )
+    except Exception as exc:
+        logger.debug("Cached dataset preview failed for %s: %s", snapshot, exc)
+        return None
+    if not len(preview):
+        return None
+    return preview.select(range(min(preview_size, len(preview)))), None
 
 
 def _load_processed_hf_preview_slice(

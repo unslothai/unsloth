@@ -57,3 +57,7 @@ test("custom, unknown, and absent providers leave rendering to the fallback", ()
     assert.equal(providerLogoPath(type), undefined, String(type));
   }
 });
+
+test("a Remote Unsloth connection shows the sidebar's sticker logo", () => {
+  assert.equal(providerLogoPath("unsloth_studio"), "/circle-logo-small.png");
+});

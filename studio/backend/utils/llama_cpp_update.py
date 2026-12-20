@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -32,10 +33,13 @@ from utils.llama_cpp_changelog import (
     unavailable_reason,
 )
 from utils.prebuilt import freshness_flow as _freshness_flow
+from utils import binary_scan
 from utils.prebuilt import single_flight
 from utils.prebuilt import update_flow as _flow
 from utils.prebuilt.llama_backend import (
+    PARKABLE_BACKENDS,
     REQUESTABLE_BACKENDS,
+    backend_cache_slot,
     environment_backend_override,
     marker_backend,
     marker_backend_request,
@@ -54,6 +58,14 @@ _EXIT_NO_SPACE = 4
 _EXIT_BACKEND_UNAVAILABLE = 5
 # Prebuilt path failed; setup scripts source-build, but the in-app updater cannot.
 _EXIT_FALLBACK = 2
+# The install folder is in use, so the installer left it as it was.
+_EXIT_BUSY = 3
+# Where the Docker image bakes llama.cpp (docker/Dockerfile UNSLOTH_LLAMA_CPP_PATH).
+_DOCKER_LLAMA_DIR = Path("/opt/unsloth/llama.cpp")
+_DOCKER_PERSISTENCE_NOTE = (
+    "In Docker this update lasts until the container is recreated. Pull a newer image, or "
+    "mount a volume on /opt/unsloth/llama.cpp, to keep it."
+)
 
 
 class _LlamaPhaseError(RuntimeError):
@@ -89,6 +101,21 @@ def _find_binary() -> Optional[str]:
         return None
 
 
+def _docker_persistence_note(install_dir: Path) -> Optional[str]:
+    """The note for an update written into the Docker image's own llama.cpp, which a recreated container resets. None elsewhere, and when a volume already keeps that dir."""
+    try:
+        from utils.paths.file_manager import _in_container
+
+        if not _in_container():
+            return None
+        resolved = Path(os.path.realpath(install_dir))
+        if resolved != _DOCKER_LLAMA_DIR or os.path.ismount(resolved):
+            return None
+    except Exception:  # pragma: no cover - defensive
+        return None
+    return _DOCKER_PERSISTENCE_NOTE
+
+
 def _install_dir_for(binary_path: Optional[str]) -> Optional[Path]:
     """The directory holding UNSLOTH_PREBUILT_INFO.json, i.e. the install root install_llama_prebuilt.py wrote and the one we re-install into."""
     return _flow.install_dir_for(binary_path, marker_name = _INSTALL_MARKER_NAME)
@@ -115,10 +142,7 @@ def _resolve_prebuilt_for_host(*, force_refresh: bool = False) -> Optional[dict]
     )
 
 
-def _installed_build_number(binary: Optional[str]) -> Optional[int]:
-    """Best-effort build number from ``llama-server --version``. Current llama.cpp reports a semantic version then ``build NNNN``; older binaries put the build directly after ``version:``. A build <= 1 (setup's ``--depth 1`` source build, #12798) is recovered from the checkout's bNNNN tag; None when that fails, treated as unknown (offer update)."""
-    if not binary:
-        return None
+def _version_output(binary: str) -> Optional[str]:
     try:
         proc = subprocess.run(
             [binary, "--version"],
@@ -130,7 +154,21 @@ def _installed_build_number(binary: Optional[str]) -> Optional[int]:
         )
     except Exception:  # pragma: no cover - defensive
         return None
-    output = "\n".join((proc.stderr or "", proc.stdout or ""))
+    if proc.returncode != 0:
+        return None  # a failed run is retried, never kept
+    return "\n".join((proc.stderr or "", proc.stdout or ""))
+
+
+def _installed_build_number(binary: Optional[str]) -> Optional[int]:
+    """Best-effort build number from ``llama-server --version``. Current llama.cpp reports a semantic version then ``build NNNN``; older binaries put the build directly after ``version:``. A build <= 1 (setup's ``--depth 1`` source build, #12798) is recovered from the checkout's bNNNN tag; None when that fails, treated as unknown (offer update)."""
+    if not binary:
+        return None
+    # The --version text per binary version (About panel, update status): re-run only after an update.
+    output = binary_scan.probe(
+        binary, "llama_server_version", lambda: _version_output(binary), keep = bool
+    )
+    if not output:
+        return None
     m = re.search(r"version:[^\r\n]*\bbuild\s+(\d+)\b", output)
     if not m:
         m = re.search(r"version:\s*(\d+)\b(?!\.)", output)
@@ -609,7 +647,29 @@ def _env_backend_override() -> Optional[str]:
     )
 
 
-def _backend_options(resolved: Optional[dict], assets: Optional[dict] = None) -> list[dict]:
+def _parked_builds(install_dir: Optional[Path]) -> set[tuple]:
+    parked = set()
+    if install_dir is None:
+        return parked
+    for backend in PARKABLE_BACKENDS:
+        try:
+            marker = json.loads(
+                (backend_cache_slot(install_dir, backend) / _INSTALL_MARKER_NAME).read_text(
+                    encoding = "utf-8"
+                )
+            )
+        except (OSError, ValueError):
+            continue
+        if isinstance(marker, dict):
+            parked.add((marker.get("asset"), marker.get("release_tag") or marker.get("tag")))
+    return parked
+
+
+def _backend_options(
+    resolved: Optional[dict],
+    assets: Optional[dict] = None,
+    parked: frozenset = frozenset(),
+) -> list[dict]:
     """Normalize a resolver payload into the options the picker and the switch planner both read, so both judge a request against the same list."""
     options = []
     for entry in (resolved or {}).get("backends") or []:
@@ -626,7 +686,11 @@ def _backend_options(resolved: Optional[dict], assets: Optional[dict] = None) ->
                 "unavailable_detail": entry.get("detail"),
                 "resolved_backend": normalize_backend(entry.get("resolved_backend")),
                 "release_tag": entry.get("release_tag"),
-                "download_size_bytes": (assets or {}).get(asset) if asset else None,
+                "download_size_bytes": (
+                    (assets or {}).get(asset)
+                    if asset and (asset, entry.get("release_tag")) not in parked
+                    else None
+                ),
             }
         )
     return options
@@ -779,7 +843,7 @@ def get_backend_status(*, force_refresh: bool = False, max_age: Optional[float] 
         assets = latest_release_assets(repo, force_refresh = force_refresh, **reuse)
     except Exception as exc:  # pragma: no cover - network defensive
         logger.debug("llama backend: asset size lookup failed", error = str(exc))
-    options = _backend_options(resolved, assets)
+    options = _backend_options(resolved, assets, _parked_builds(_install_dir_for(binary)))
     _explain_unavailable_options(options)
     status["options"] = options
     status["selection_applied"] = _selection_applied(
@@ -804,7 +868,9 @@ def _run_llama_phase(
     backend = None
     marked = []
     model_was_active = False
+    snapshot = None
     mtmd_guard = ExitStack()
+    runtime_replaced = False
     # The installer exits 0 for a transient failure it answered by keeping the tree, so success no longer implies a new release. Read as the post-install check reads it.
     prior_marker = read_install_marker(_find_binary())
     prior_tag = (prior_marker or {}).get("release_tag") or (prior_marker or {}).get("tag")
@@ -824,6 +890,7 @@ def _run_llama_phase(
                     backend._llama_update_in_progress = True
                     if getattr(backend, "is_active", False):
                         model_was_active = True
+                        snapshot = _capture_reload_snapshot(backend)
                         backend.unload_model()
             except Exception as exc:
                 logger.debug("llama update: load coordination failed", error = str(exc))
@@ -837,6 +904,7 @@ def _run_llama_phase(
         try:
             if model_slots.unload_llama_slots(strict = True):
                 model_was_active = True
+                snapshot = None
         except RuntimeError:
             # A kept server that survived would run from, or lock, the tree being replaced.
             model_was_active = True
@@ -845,6 +913,10 @@ def _run_llama_phase(
         # The mtmd dictation sidecar serves Qwen3-ASR from this same llama-server out of this same tree, so a live one locks the exe on Windows and a concurrent load would start against a half-swapped install.
         model_was_active = _block_mtmd_sidecar(mtmd_guard) or model_was_active
         model_was_active = _block_prompt_upsampler(mtmd_guard) or model_was_active
+        # Always set, even to None, so a stale snapshot from an earlier job never reloads.
+        if snapshot is not None and _reload_loop is None:
+            snapshot = None
+        _set_pending_reload(snapshot)
 
         cmd = [
             sys.executable,
@@ -869,11 +941,13 @@ def _run_llama_phase(
         # A Vulkan asset name carries no arch, so the marker is the only record of the gfx an automatic AMD route used. Automatic only: elsewhere the asset has the arch and replaying it would assert ROCm on a host whose AMD GPU is gone. Advisory even then, applied only if this host's own probe finds none.
         if rocm_gfx and llama_backend == "auto":
             env["UNSLOTH_ROCM_GFX_REMEMBERED"] = rocm_gfx
+        installer_reasons: list[str] = []
         runs_on_cpu = _flow.stream_installer(
             cmd,
             env,
             set_progress = set_progress,
             timeout_seconds = _INSTALL_TIMEOUT_SECONDS,
+            reasons = installer_reasons,
         )
 
         # Drop stale caches so the banner re-checks the swapped marker. If GitHub is offline, latest stays unknown and the banner fails open.
@@ -916,8 +990,31 @@ def _run_llama_phase(
                 )
 
         kept_existing = backend_request is None and new_tag is not None and new_tag == prior_tag
+        # Same release and backend is the same build (an Auto migration can reuse it), so graphs stay off.
+        runtime_replaced = not (
+            new_tag is not None
+            and new_tag == prior_tag
+            and new_backend is not None
+            and new_backend == marker_backend(prior_marker)
+        )
         # A migration asks for "auto", so it can land back where it started (the ROCm fallback behind the preference), which would read as applied and be re-offered.
         migration_kept = bool(migration_target) and new_backend != migration_target
+        # A plain update re-runs Automatic detection, which can land another backend (Vulkan to ROCm on a Strix Halo, #24472); say so instead of switching silently.
+        prior_backend = marker_backend(prior_marker)
+        backend_moved = (
+            backend_request is None
+            and not migration_target
+            and prior_backend is not None
+            and new_backend is not None
+            and new_backend != prior_backend
+        )
+        if backend_moved:
+            logger.warning(
+                "llama update: automatic backend selection changed the llama.cpp backend",
+                from_backend = prior_backend,
+                to_backend = new_backend,
+                to_tag = new_tag,
+            )
         logger.info(
             "llama update: success",
             to_tag = new_tag,
@@ -925,7 +1022,9 @@ def _run_llama_phase(
             kept_existing = kept_existing,
             migration_applied = None if not migration_target else not migration_kept,
         )
-        reload_hint = " Reload your model to use it." if model_was_active else ""
+        reload_hint = (
+            " Reload your model to use it." if model_was_active and snapshot is None else ""
+        )
         if migration_kept:
             message = (
                 f"llama.cpp could not be moved to {migration_target} right now, so the "
@@ -935,12 +1034,28 @@ def _run_llama_phase(
             message = f"llama.cpp is now running on {new_backend or backend_request}.{reload_hint}"
         elif kept_existing:
             # The phase only runs when a newer release was offered, so naming the kept release as current would send the user looking for a fix it does not have.
+            reason = installer_reasons[-1] if installer_reasons else ""
+            reason = " ".join(reason.split()).rstrip(". ")
+            if len(reason) > 300:
+                reason = reason[:297] + "..."
+            reason_text = f" Reason: {reason}." if reason else ""
             message = (
                 f"llama.cpp could not be updated right now, so the existing {new_tag} "
-                "install was kept. Try again later."
+                f"install was kept.{reason_text} Try again later."
             )
         else:
             message = f"Updated llama.cpp to {new_tag}.{reload_hint}"
+            if backend_moved:
+                _names = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": "CPU"}
+                _was = _names.get(prior_backend, prior_backend)
+                message += (
+                    f" Automatic backend selection moved llama.cpp from {_was} to "
+                    f"{_names.get(new_backend, new_backend)}; choose {_was} in Settings to "
+                    "switch back."
+                )
+            docker_note = _docker_persistence_note(install_dir)
+            if docker_note:
+                message += f" {docker_note}"
         if runs_on_cpu:
             logger.warning(
                 "llama update: CUDA runtime missing, llama.cpp runs on the CPU", to_tag = new_tag
@@ -965,6 +1080,16 @@ def _run_llama_phase(
             raise _LlamaPhaseError(
                 "Not enough disk space to install llama.cpp. Free up space or point "
                 "UNSLOTH_STUDIO_HOME/TMPDIR at a larger volume, then retry.",
+                reload_required = model_was_active,
+            ) from exc
+        if exc.returncode == _EXIT_BUSY:
+            logger.warning("llama update: install folder in use", error = str(exc))
+            message = str(exc)
+            detail = message.split(": ", 1)[-1] if ": " in message else message
+            raise _LlamaPhaseError(
+                "Could not update llama.cpp because its install folder is in use, so the "
+                "existing install was kept. Stop anything else running llama.cpp, then try "
+                f"again. {detail}",
                 reload_required = model_was_active,
             ) from exc
         if exc.returncode == _EXIT_BACKEND_UNAVAILABLE:
@@ -1024,6 +1149,10 @@ def _run_llama_phase(
             if llama is not None:
                 try:
                     llama._llama_update_in_progress = False
+                    # A new build in the same dir gets HIP graphs again; a kept or failed one stays off.
+                    if runtime_replaced:
+                        llama._hip_graphs_off_dirs.clear()
+                        llama._ctx_checkpoints_off_keys.clear()
                 except Exception:  # pragma: no cover - defensive
                     pass
 
@@ -1055,6 +1184,112 @@ def _block_prompt_upsampler(stack: ExitStack) -> bool:
 _LLAMA_PHASE_WEIGHT = 0.7
 _WHISPER_PHASE_WEIGHT = 0.3
 _AUDIO_PHASE_WEIGHT = 0.3
+_RELOAD_PHASE_WEIGHT = 0.1
+_RELOAD_TIMEOUT_SECONDS = 1800
+
+_reload_lock = threading.Lock()
+_pending_reload = None
+_reload_loop = None
+
+
+def set_reload_loop(loop) -> None:
+    global _reload_loop
+    _reload_loop = loop
+
+
+def _capture_reload_snapshot(backend):
+    try:
+        from core.inference import model_slots
+        from core.inference.chat_media_swap import ChatSnapshot
+        from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+
+        if not getattr(backend, "is_loaded", False):
+            return None
+        if getattr(backend, "_native_grant_backed", False) or getattr(
+            backend, "holds_no_vram", False
+        ):
+            return None
+        if list(model_slots.slots):
+            return None
+        from core.inference import gpu_arbiter
+        from utils.account_context import OWNER_ACCOUNT_ID
+
+        # The restore runs as the owner; another account's model must not come back under it.
+        holder = gpu_arbiter.owner_account(gpu_arbiter.CHAT)
+        if holder is not None and holder != OWNER_ACCOUNT_ID:
+            return None
+        identity = loaded_identity()
+        launch = launch_to_replay(backend)
+        if identity is None or launch is None:
+            return None
+        return ChatSnapshot(
+            identity = identity,
+            launch = launch,
+            model = getattr(backend, "model_identifier", None),
+            context_length = getattr(backend, "_effective_context_length", None),
+            extra = {"user_loaded": bool(getattr(backend, "_loaded_by_user_action", False))},
+        )
+    except Exception as exc:
+        logger.debug("llama update: could not snapshot the loaded model", error = str(exc))
+        return None
+
+
+def _set_pending_reload(snap) -> None:
+    global _pending_reload
+    with _reload_lock:
+        _pending_reload = snap
+
+
+def _take_pending_reload():
+    global _pending_reload
+    with _reload_lock:
+        snap, _pending_reload = _pending_reload, None
+    return snap
+
+
+def _reload_snapshot_model(snap) -> str:
+    return getattr(snap, "model", None) or "your model"
+
+
+def _reload_after_update(snap) -> Optional[str]:
+    loop = _reload_loop
+    if loop is None or loop.is_closed():
+        return "the server loop is unavailable"
+    import asyncio
+
+    from core.inference.chat_media_swap import StudioChat
+    from utils.account_context import OWNER, arun_as
+
+    async def _go():
+        await StudioChat(OWNER.username).reload(snap, None)
+
+    try:
+        asyncio.run_coroutine_threadsafe(arun_as(OWNER, _go()), loop).result(
+            timeout = _RELOAD_TIMEOUT_SECONDS
+        )
+    except Exception as exc:
+        return str(exc) or exc.__class__.__name__
+    return None
+
+
+def _run_reload_phase(set_progress) -> dict:
+    snap = _take_pending_reload()
+    if snap is None:
+        return {"skipped": True, "skip_reason": "no_model"}
+    set_progress(0.1)
+    name = _reload_snapshot_model(snap)
+    error = _reload_after_update(snap)
+    if error is None:
+        logger.info("llama update: model reloaded", model = name)
+        return {
+            "reload_required": True,
+            "message": f"Reloaded {name} on the new build.",
+        }
+    logger.warning("llama update: automatic reload failed", model = name, error = error)
+    return {
+        "reload_required": True,
+        "message": f"Could not restore {name} automatically ({error}). Reload your model to use it.",
+    }
 
 
 def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
@@ -1348,10 +1583,26 @@ def _finish_planning_refusal(reason: str, message: str) -> dict:
     return {"started": False, "reason": reason, "message": message, "job": job}
 
 
+def _restore_model_after_failed_job() -> Optional[str]:
+    """Reload the model a failed update unloaded; the previous install is normally still in place."""
+    snap = _take_pending_reload()
+    if snap is None:
+        return None
+    name = _reload_snapshot_model(snap)
+    error = _reload_after_update(snap)
+    if error is None:
+        logger.info("llama update: model reloaded after a failed update", model = name)
+        return f"Reloaded {name}."
+    logger.warning("llama update: automatic reload failed", model = name, error = error)
+    return f"Could not restore {name} automatically. Reload your model to use it."
+
+
 def _run_claimed_job(phases: list[dict]) -> None:
     """Run a planned job and always release its full-operation reservation."""
     try:
-        _flow.run_chained_update(phases, job = _job, job_lock = _job_lock)
+        _flow.run_chained_update(
+            phases, job = _job, job_lock = _job_lock, on_failure = _restore_model_after_failed_job
+        )
     except Exception as exc:  # pragma: no cover - phase failures are handled inside the runner
         logger.exception("llama update: job runner failed", error = str(exc))
         with _job_lock:
@@ -1528,6 +1779,13 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 "reports_job_tag": False,
                 "skip_reason": audio_plan.get("skip_reason") or "unavailable",
                 "run": audio_run,
+            },
+            {
+                "name": "reload",
+                "weight": _RELOAD_PHASE_WEIGHT,
+                "failure_message": "Could not reload the model.",
+                "skip_reason": "no_model",
+                "run": _run_reload_phase if llama_spec is not None else None,
             },
         ]
         running = " + ".join(

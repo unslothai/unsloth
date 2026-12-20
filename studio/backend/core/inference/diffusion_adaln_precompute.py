@@ -17,6 +17,7 @@ import time
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENV = "UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE"
 VERIFY_ENV = "UNSLOTH_DIFFUSION_ADALN_VERIFY"
@@ -102,7 +103,7 @@ class AdaLNTable(_torch().nn.Module):
             )
         if self.unsloth_adaln_ref is not None:
             torch = _torch()
-            if not torch.compiler.is_compiling():
+            if not _thread_compiling():
                 COUNTS["verify_checks"] += 1
                 if x.shape != self.unsloth_adaln_ref.shape or not torch.equal(
                     x, self.unsloth_adaln_ref
@@ -112,7 +113,7 @@ class AdaLNTable(_torch().nn.Module):
                     )
         if cur.device != x.device:
             # A block placed on another card (layer split, a replica): its row follows its own input.
-            if not _torch().compiler.is_compiling():
+            if not _thread_compiling():
                 # Under compile a counter read is a value guard: every call would recompile.
                 COUNTS["cross_device"] += 1
             return cur.to(x.device, non_blocking = True)
@@ -232,8 +233,19 @@ def _pin(t: Any) -> Any:
         return t
 
 
+def _pageable(t: Any) -> Any:
+    return t
+
+
 def _host_pinner(modules: list) -> Callable[[Any], Any]:
     """Pins via one packed arena: per-tensor ``pin_memory()`` rounds up to a power of two (6.05 -> 7.19 GiB)."""
+    from .host_pinning import host_pinning_allowed
+
+    device = next(
+        (t.device for m in modules for t in _tensors(m) if t.device.type != "cpu"), "cuda"
+    )
+    if not host_pinning_allowed(device):
+        return _pageable
     try:
         from .diffusion_pinned_arena import PinnedArena, pin_arena_enabled
         if not pin_arena_enabled():
@@ -261,7 +273,7 @@ def _tensors(mod: Any) -> list:
     ]
 
 
-def _to_host(mod: Any, pin: Callable[[Any], Any] = _pin) -> int:
+def _to_host(mod: Any, pin: Callable[[Any], Any]) -> int:
     """Moves ``mod``'s tensors to (pinned) host memory in place; returns bytes moved."""
     torch = _torch()
     moved = 0
@@ -274,7 +286,7 @@ def _to_host(mod: Any, pin: Callable[[Any], Any] = _pin) -> int:
                 host = t.detach()
                 if host.device.type != "cpu":
                     host = host.to("cpu")
-                host = _same_kind(t, pin(host))
+                host = _same_kind(t, pin(host), pin)
                 store[n] = (
                     torch.nn.Parameter(host, requires_grad = False)
                     if store is m._parameters and not isinstance(host, torch.nn.Parameter)
@@ -283,7 +295,7 @@ def _to_host(mod: Any, pin: Callable[[Any], Any] = _pin) -> int:
     return moved
 
 
-def _same_kind(orig: Any, pinned: Any) -> Any:
+def _same_kind(orig: Any, pinned: Any, pin: Callable[[Any], Any]) -> Any:
     """Rewraps an arena view as ``orig``'s Parameter subclass (GGUFLinear needs it and ``quant_type``)."""
     torch = _torch()
     cls = type(orig)
@@ -294,7 +306,8 @@ def _same_kind(orig: Any, pinned: Any) -> Any:
         out.__dict__.update(orig.__dict__)
         return out
     except Exception:  # noqa: BLE001 - a subclass that cannot wrap a plain view keeps its own pinned copy
-        return _pin(orig.detach().to("cpu"))
+        host = orig.detach().to("cpu")
+        return host if pin is _pageable else _pin(host)
 
 
 def _nbytes(t: Any) -> int:

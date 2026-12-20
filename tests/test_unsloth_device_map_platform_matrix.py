@@ -34,6 +34,17 @@ LOADER_UTILS = os.path.join(HERE, "unsloth", "models", "loader_utils.py")
 _SRC = open(LOADER_UTILS, encoding = "utf-8").read()
 
 
+# _build stubs this; a later real import in the same xdist worker would get the stub.
+@pytest.fixture(autouse = True)
+def _restore_stubbed_planner():
+    saved = sys.modules.get("unsloth_zoo.device_map_planner")
+    yield
+    if saved is None:
+        sys.modules.pop("unsloth_zoo.device_map_planner", None)
+    else:
+        sys.modules["unsloth_zoo.device_map_planner"] = saved
+
+
 def _segments(source, select):
     """Source text of the top-level nodes of `source` that select(node) picks, in source order.
     Parsed per call and exec'd afresh by the caller; only the slicing is memoised."""

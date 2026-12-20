@@ -300,6 +300,8 @@ class ReplicaPool:
     """A load's extra servers plus the FIFO line in front of all its servers. ``owner`` provides ``_generate_impl``,
     ``_start_replica(state, ordinal, mmap)`` and ``_stop_server(server)``."""
 
+    LOG_NAME = "sd_cpp.replicas"
+
     def __init__(self, owner: Any, state: Any, plan: ReplicaLoadPlan, token: int) -> None:
         self._owner = owner
         self.state = state
@@ -311,10 +313,17 @@ class ReplicaPool:
         self._primary_dispatched = 0
         self._failovers = 0
         self._price_lock = threading.Lock()
+        self._waiting_cancels: dict[threading.Event, Optional[str]] = {}
         self.closed = False
         self.lanes = [_Lane(int(o)) for o in plan.cards]
 
-    def run(self, kwargs: dict[str, Any]) -> Any:
+    def run(
+        self,
+        kwargs: dict[str, Any],
+        *,
+        primary_only: bool = False,
+    ) -> Any:
+        """``primary_only``: this request may run only on the primary (it still keeps its place in the line)."""
         from core.inference.generation_ticket import bind_generation_cancel
 
         waiting = threading.Event()
@@ -322,7 +331,11 @@ class ReplicaPool:
         front = False
         retried = False
         while True:
-            target = self._acquire(waiting, front)
+            target = (
+                self._acquire(waiting, front, primary_only = True)
+                if primary_only
+                else self._acquire(waiting, front)
+            )
             if target is None:
                 return self._owner._generate_impl(**kwargs)
             if target == PRIMARY:
@@ -335,7 +348,7 @@ class ReplicaPool:
             try:
                 return lane.backend._generate_impl(**kwargs)
             except BaseException as exc:
-                if self.closed or waiting.is_set() or not _replica_failure(exc, server):
+                if self.closed or waiting.is_set() or not self._is_replica_failure(exc, server):
                     raise
                 # Retired even past the one retry, so later requests stop landing on a server that failed.
                 self._retire(lane, f"failed a render: {str(exc)[:300]}")
@@ -344,7 +357,8 @@ class ReplicaPool:
                 with self._cond:
                     self._failovers += 1
                 logger.warning(
-                    "sd_cpp.replicas: cuda:%s failed a render (%s); retrying it on another server",
+                    "%s: cuda:%s failed a render (%s); retrying it on another server",
+                    self.LOG_NAME,
                     lane.ordinal,
                     str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__,
                 )
@@ -353,9 +367,22 @@ class ReplicaPool:
             finally:
                 self._release(lane)
 
-    def _acquire(self, waiting: threading.Event, front: bool) -> Any:
+    def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
+        return _replica_failure(exc, server)
+
+    def _acquire(
+        self,
+        waiting: threading.Event,
+        front: bool,
+        primary_only: bool = False,
+    ) -> Any:
+        from utils.account_context import current_account_id
         from .diffusion_families import DIFFUSION_CANCELLED_MSG
+
+        account = current_account_id()
         with self._cond:
+            if waiting.is_set():
+                raise RuntimeError(DIFFUSION_CANCELLED_MSG)
             if self.closed:
                 return None
             if not front and not self._line and not self._primary_busy:
@@ -365,6 +392,9 @@ class ReplicaPool:
                 self._line.appendleft(ticket)
             else:
                 self._line.append(ticket)
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            if waiting_cancels is not None:
+                waiting_cancels[waiting] = account
             self._spawn_planned_locked()
             try:
                 while True:
@@ -375,19 +405,57 @@ class ReplicaPool:
                     if self._line[0] is ticket:
                         if not self._primary_busy:
                             return self._take_primary_locked()
-                        lane = self._free_lane_locked()
+                        lane = None if primary_only else self._free_lane_locked()
                         if lane is not None:
                             lane.busy = True
                             lane.dispatched += 1
                             return lane
-                    # Timed: cancels and idle replica deaths are polled, not signalled.
+                    # Timed: ticket cancels and idle replica deaths are polled; pool cancels notify _cond.
                     self._cond.wait(timeout = 0.1)
             finally:
+                if waiting_cancels is not None:
+                    waiting_cancels.pop(waiting, None)
                 try:
                     self._line.remove(ticket)
                 except ValueError:
                     pass
                 self._cond.notify_all()
+
+    def has_waiting(self) -> bool:
+        """Lock-free check for progress and liveness probes."""
+        return bool(getattr(self, "_waiting_cancels", None))
+
+    def has_waiting_account(self, account_id: str) -> bool:
+        with self._cond:
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            return bool(waiting_cancels and account_id in waiting_cancels.values())
+
+    def has_foreign_waiting(self, expected_account: str) -> bool:
+        with self._cond:
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            return bool(
+                waiting_cancels
+                and any(
+                    account not in (None, expected_account) for account in waiting_cancels.values()
+                )
+            )
+
+    def cancel_waiting(self, expected_account: Optional[str] = None) -> bool:
+        with self._cond:
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            if not waiting_cancels:
+                return False
+            matched = [
+                event
+                for event, account in list(waiting_cancels.items())
+                if expected_account is None or account == expected_account
+            ]
+            if not matched:
+                return False
+            for event in matched:
+                event.set()
+            self._cond.notify_all()
+            return True
 
     def _take_primary_locked(self) -> str:
         self._primary_busy = True
@@ -430,10 +498,7 @@ class ReplicaPool:
                 ).start()
 
     def _spawn(self, lane: _Lane) -> None:
-        from .sd_cpp_multigpu import card_limit_mib
-
         try:
-            diffusion, encoders, vae = model_sizes(self.state.files)
             # Serialised: a replica still loading has not charged the host yet.
             with self._price_lock:
                 room = host_room_mib()
@@ -443,19 +508,15 @@ class ReplicaPool:
                         for other in self.lanes
                         if other is not lane and other.status == "spawning"
                     )
-                price = price_replica(
-                    ordinal = lane.ordinal,
-                    limit_mib = card_limit_mib(lane.ordinal),
-                    diffusion_mib = diffusion,
-                    text_encoder_mib = encoders,
-                    vae_mib = vae,
-                    host_room_mib = None if room is None else room - pending,
-                )
+                price = self._price_lane(lane, None if room is None else room - pending)
                 with self._cond:
                     if not price.fits:
                         lane.status, lane.reason = "refused", price.reason
                         logger.info(
-                            "sd_cpp.replicas: no server on cuda:%s (%s)", lane.ordinal, price.reason
+                            "%s: no server on cuda:%s (%s)",
+                            self.LOG_NAME,
+                            lane.ordinal,
+                            price.reason,
                         )
                         return
                     lane.mmap, lane.host_mib, lane.reason = price.mmap, price.host_mib, price.reason
@@ -472,7 +533,7 @@ class ReplicaPool:
                     lane.status, lane.reason = "dead", f"failed to start: {str(exc)[:300]}"
                 self._cond.notify_all()
             if not self.closed:
-                logger.warning("sd_cpp.replicas: cuda:%s failed to start: %s", lane.ordinal, exc)
+                logger.warning("%s: cuda:%s failed to start: %s", self.LOG_NAME, lane.ordinal, exc)
             if server is not None:
                 self._owner._stop_reserved(server)
             return
@@ -484,13 +545,26 @@ class ReplicaPool:
                 lane.backend = backend
                 lane.status = "ready"
                 logger.info(
-                    "sd_cpp.replicas: cuda:%s ready%s",
+                    "%s: cuda:%s ready%s",
+                    self.LOG_NAME,
                     lane.ordinal,
                     " (--mmap)" if lane.mmap else "",
                 )
             self._cond.notify_all()
         if stale is not None and lane.server is not None:
             self._owner._stop_server(lane.server)
+
+    def _price_lane(self, lane: _Lane, host_room: Optional[int]) -> ReplicaPrice:
+        from .sd_cpp_multigpu import card_limit_mib
+        diffusion, encoders, vae = model_sizes(self.state.files)
+        return price_replica(
+            ordinal = lane.ordinal,
+            limit_mib = card_limit_mib(lane.ordinal),
+            diffusion_mib = diffusion,
+            text_encoder_mib = encoders,
+            vae_mib = vae,
+            host_room_mib = host_room,
+        )
 
     def publish_server(self, lane: _Lane, server: Any) -> bool:
         """Called by the owner before ``server.start``, so a close during the load stops it. False once closed."""
@@ -551,6 +625,12 @@ class ReplicaPool:
             if lock is not None:
                 with lock:
                     pass
+
+    def may_serve_on_a_replica(self) -> bool:
+        with self._cond:
+            return not self.closed and any(
+                lane.status in ("planned", "spawning", "ready") for lane in self.lanes
+            )
 
     def holds_server(self) -> bool:
         return any(lane.server is not None for lane in self.lanes)

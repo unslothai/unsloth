@@ -15,6 +15,9 @@ import {
 import { decodeBase64Bytes } from "@/lib/base64-bytes";
 import { blobToDataUrl } from "@/lib/image-fit";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
+import { pickHolidayTheme } from "../../holiday/holiday-store.ts";
+import { isHolidayThemeId } from "../lib/color-themes.ts";
+import { forcePending } from "../lib/client-prefs-pending.ts";
 import { useAppearanceCustomStore } from "../stores/appearance-custom-store.ts";
 import { getPalette, setPalette } from "../stores/theme-store.ts";
 import {
@@ -56,17 +59,16 @@ export async function readLoadedAppearanceSnapshot(): Promise<AppearanceSnapshot
 /** Theme mode and interface scale are never touched; the background is separate. */
 export function applyAppearanceSnapshot(next: AppearanceTarget): void {
   useAppearanceCustomStore.getState().replaceAll(next.customization);
-  setPalette(next.palette);
+  if (isHolidayThemeId(next.palette)) {
+    pickHolidayTheme(next.palette);
+  } else {
+    setPalette(next.palette);
+  }
   const { material, style, strength, lens, menus, scope } = next.glass;
-  useMaterialStore.setState({
-    material,
-    style,
-    strength,
-    lens,
-    menus,
-    scope,
-    nativeFailed: false,
-  });
+  const glass = { material, style, strength, lens, menus, scope };
+  forcePending("material", Object.keys(glass), () =>
+    useMaterialStore.setState({ ...glass, nativeFailed: false }),
+  );
 }
 
 /** Off macOS, native-only glass would render solid while its switch reads on, so use Liquid 3D. */

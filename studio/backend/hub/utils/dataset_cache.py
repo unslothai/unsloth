@@ -25,13 +25,12 @@ from hub.utils.hf_cache_state import (
     same_existing_path,
     validated_repo_cache_path,
 )
-from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata
 
 logger = get_logger(__name__)
 
 TRAINING_DATA_EXTS = (".parquet", ".json", ".jsonl", ".csv")
 
-_RESERVED_SPLIT_TOKENS = frozenset({"train", "test", "validation", "valid", "val", "eval"})
 _BARE_SPLIT_RE = re.compile(r"^\w+(?:\.\w+)*$")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 _UNKNOWN_SPLIT_ERROR_RE = re.compile(
@@ -76,10 +75,6 @@ def hf_datasets_cache_roots() -> list[Path]:
     return roots
 
 
-def _rel_lower(snapshot: Path, path: Path) -> str:
-    return path.relative_to(snapshot).as_posix().lower()
-
-
 _SPLIT_ALIASES = {
     "validation": frozenset({"validation", "valid", "val"}),
     "valid": frozenset({"validation", "valid", "val"}),
@@ -93,25 +88,12 @@ def _label_tokens(text: str) -> set[str]:
 
 
 def split_label_matches(text: str, split: str) -> bool:
-    """Split aliases (validation/valid/val, eval) expand so cache and remote selection agree."""
+    """validation, valid and val match each other; eval also matches all three."""
     normalized = split.strip().lower()
     if not normalized:
         return False
     labels = _SPLIT_ALIASES.get(normalized, frozenset({normalized}))
     return bool(labels.intersection(_label_tokens(text)))
-
-
-def _matches_label(snapshot: Path, path: Path, label: str) -> bool:
-    label = label.strip().lower()
-    if not label:
-        return False
-    rel = _rel_lower(snapshot, path)
-    tokens = [token for token in re.split(r"[^a-z0-9]+", rel) if token]
-    if label in tokens:
-        return True
-    if label in _RESERVED_SPLIT_TOKENS:
-        return False
-    return label in rel
 
 
 def dataset_snapshot_from_cache_path(local_path: Optional[str], repo_id: str) -> Optional[Path]:
@@ -636,49 +618,6 @@ def load_cached_hf_dataset(
                 exc_info = True,
             )
     return dataset
-
-
-def cached_dataset_candidates(
-    snapshot: Path,
-    *,
-    subset: Optional[str],
-    train_split: str,
-    extensions: tuple[str, ...],
-    preferred_extensions: tuple[str, ...] = TRAINING_DATA_EXTS,
-) -> list[Path]:
-    # Not per candidate: the loader globs a file named "*.txt" and reads the link beside it too.
-    if not _snapshot_links_stay_in_cache(snapshot):
-        return []
-    try:
-        files = drop_appledouble_metadata(
-            [p for p in snapshot.rglob("*") if p.is_file() and p.name.lower().endswith(extensions)]
-        )
-    except OSError:
-        return []
-    if not files:
-        return []
-
-    subset_lower = subset.lower() if subset else ""
-    split_lower = train_split.lower()
-
-    def score(path: Path) -> tuple[int, int, str]:
-        rel = _rel_lower(snapshot, path)
-        subset_match = bool(subset_lower and _matches_label(snapshot, path, subset_lower))
-        split_match = bool(split_lower and split_label_matches(rel, split_lower))
-        location_rank = 3
-        if split_match and (not subset_lower or subset_match):
-            location_rank = 0
-        elif split_match:
-            location_rank = 1
-        elif subset_match:
-            location_rank = 2
-        return (
-            0 if path.name.lower().endswith(preferred_extensions) else 1,
-            location_rank,
-            rel,
-        )
-
-    return sorted(files, key = score)
 
 
 def dataset_cache_can_answer(repo_id: str) -> bool:

@@ -24,6 +24,12 @@ needs_cuda = pytest.mark.skipif(not _cuda_triton(), reason = "needs CUDA (not RO
 
 
 @pytest.fixture(autouse = True)
+def _no_stored_verdicts(monkeypatch):
+    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
+
+
+@pytest.fixture(autouse = True)
 def _restore(monkeypatch):
     monkeypatch.delenv(qk.QK_ROPE_ENV, raising = False)
     stats = dict(qk.STATS)

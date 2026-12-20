@@ -3909,11 +3909,29 @@ class TestANarrowingRungProbesItsOwnVisibility:
     actually passes the narrowed environment in."""
 
     def test_every_rung_passes_the_child_environment(self):
+        import ast
         import inspect
+        import textwrap
+
         from core.inference.llama_cpp import LlamaCppBackend
 
-        flat = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
-        assert flat.count("child_env=env") == 3
+        # The rungs are the _dio_decision_for calls; other helpers may take child_env too
+        # (#22366's idle clock watch does), so count the rungs, not the keyword.
+        tree = ast.parse(textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model)))
+        rungs = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, (ast.Name, ast.Attribute))
+            and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
+            == "_dio_decision_for"
+        ]
+        assert len(rungs) == 3, f"expected three narrowing rungs, found {len(rungs)}"
+        for rung in rungs:
+            passed = {kw.arg: ast.unparse(kw.value) for kw in rung.keywords}
+            assert (
+                passed.get("child_env") == "env"
+            ), f"a rung at line {rung.lineno} of load_model probes without the narrowed environment"
 
     def test_the_view_takes_visibility_from_the_child(self, monkeypatch):
         import core.inference.llama_cpp as m

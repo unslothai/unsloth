@@ -3,7 +3,7 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/_utils.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
-# Changes: Conv3D helpers only (Conv2D helpers dropped).
+# Changes: Conv3D helpers only; launch_extents / check_launch (the int32 guard) are local, not upstream.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -34,6 +34,12 @@ import torch
 import triton
 
 BLOCK_K = 64
+# Kernels index with int32 element offsets: past this a tensor wraps and faults (gfx1151: HIP 700).
+INT32_MAX = 2**31 - 1
+
+
+class Conv3dIndexRangeError(ValueError):
+    """Raised before anything is allocated or launched."""
 
 
 _PADDING_MODES = ("zeros", "reflect", "replicate", "circular")
@@ -228,3 +234,66 @@ def _require_winograd_hw_3d_eligible(name, T, R, S, stride, dilation, C):
 def _winograd_transform_storage_dtype(dtype: torch.dtype) -> torch.dtype:
     """Use fp16 Winograd operands for bf16 input to reduce transform error."""
     return torch.float16 if dtype == torch.bfloat16 else dtype
+
+
+def launch_extents(
+    route,
+    N,
+    C,
+    D,
+    H,
+    W,
+    K_out,
+    T,
+    R,
+    S,
+    OD,
+    P,
+    Q,
+    block_k = BLOCK_K,
+) -> dict:
+    c_pad = -(-C // block_k) * block_k
+    ext = {"input": N * C * D * H * W, "output": N * K_out * OD * P * Q}
+    if route == "ONE_X_ONE_X_ONE":
+        ext["weight"] = K_out * C
+    elif route == "GENERAL":
+        ext["weight pack"] = K_out * (-(-(C * T * R * S) // block_k) * block_k)
+    elif route in ("CBLOCKED_NCDHW", "NDHWC_3X3X3"):
+        ext["weight pack"] = K_out * 27 * c_pad
+        if route == "CBLOCKED_NCDHW":
+            ext["NCDHWc input pack"] = N * c_pad * D * H * W
+    elif route in ("WINOGRAD_HW", "WINOGRAD_HW_CBLOCKED"):
+        tiles = ((P + 3) // 4) * ((Q + 3) // 4)
+        ext["Winograd V"] = 36 * N * D * tiles * c_pad
+        ext["Winograd M"] = 36 * N * OD * tiles * K_out
+        ext["Winograd filter"] = 3 * 36 * K_out * c_pad
+        if route == "WINOGRAD_HW_CBLOCKED":
+            ext["NCDHWc input pack"] = N * c_pad * D * H * W
+    else:
+        raise ValueError(f"unknown conv3d route {route!r}")
+    return ext
+
+
+def check_launch(
+    route,
+    N,
+    C,
+    D,
+    H,
+    W,
+    K_out,
+    T,
+    R,
+    S,
+    OD,
+    P,
+    Q,
+    block_k = BLOCK_K,
+) -> None:
+    ext = launch_extents(route, N, C, D, H, W, K_out, T, R, S, OD, P, Q, block_k)
+    over = {k: v for k, v in ext.items() if v > INT32_MAX}
+    if over:
+        raise Conv3dIndexRangeError(
+            f"conv3d {route}: {', '.join(f'{k} {v:,}' for k, v in over.items())} elements exceed the kernels' "
+            f"int32 offsets ({INT32_MAX:,}) for input {(N, C, D, H, W)}, weight {(K_out, C, T, R, S)}"
+        )

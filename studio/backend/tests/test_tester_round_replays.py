@@ -357,7 +357,7 @@ def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch
     """The tester's client sends the next render 0.00-0.06 s after the last returns. r8 (#19308) logged the race
     queued and never run in every image cell (the timed renders all ran Triton); r9 / r10 logged
     ``deferred CUTLASS race done ... `` after render 1 (#19547). Replayed on the logged card with no idle spell
-    ever (a 600 s idle threshold), the winner must serve from render 2."""
+    ever (a 600 s idle threshold). Default: each render's end races one weight shape (#21047)."""
     d = c["dec"]
     if c["r"] in DEFER_GOOD:
         assert d["defer_done"]["renders_before"] == 1, d
@@ -366,6 +366,14 @@ def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch
     from core.inference import diffusion_int8_cutlass_defer as defer
 
     monkeypatch.setenv(defer.IDLE_ENV, "600")
+    with on_tester_card(monkeypatch, card_of(c), c["free_mib"]):
+        served, where = _deferred_race_render()
+    assert where == "deferred" and served == 2, (cell_id(c), where, served)
+    monkeypatch.setenv(defer.PER_RENDER_ENV, "0")
+    with on_tester_card(monkeypatch, card_of(c), c["free_mib"]):
+        served, where = _deferred_race_render()
+    assert where == "deferred" and served == 0, (cell_id(c), where, served)
+    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "1")
     with on_tester_card(monkeypatch, card_of(c), c["free_mib"]):
         served, where = _deferred_race_render()
     assert where == "deferred" and served == 2, (cell_id(c), where, served)
@@ -941,6 +949,10 @@ CAPABILITY_TABLES = {
         [(8, 0), (8, 6), (8, 9), (12, 0)],
         "INT8 attention Triton stand-in configs per measured card",
     ),
+    "diffusion_int8_sm100.py:_ARCHS": (
+        [(10, 0)],
+        "prebuilt sm_100 int8 GEMM + fused rotation on B200 (FLUX.3 klein compiled int8 / bf16 0.93 -> 0.67, H3-Image eager 3.68 -> 0.67, #21048); B300 int8 rate too low",
+    ),
     "diffusion_int8_gemm.py:_ARCH_CONFIG": (
         [(8, 0), (8, 9), (12, 0)],
         "fused int8 GEMM tile per arch tuned on DiT shapes; unlisted archs race at load (#15654)",
@@ -956,6 +968,16 @@ CAPABILITY_TABLES = {
     "diffusion_int8_gemm.py:_TMA_CONFIG": (
         [(12, 0)],
         "host-TMA tile for M >= _SHAPE_MIN_M on RTX PRO 6000",
+    ),
+    "diffusion_int8_gemm.py:CUDA_NATIVE_SHARED_ROTQ_CAPS": (
+        [(8, 9)],
+        "one shared ConvRot rotation + int8 act quant across Q/K/V (+ MLP in) on eager native W8A8: L4 3.1% faster "
+        "per FLUX.3 Klein step, RTX 5090 2.6% slower so sm120 stays per-Linear (#23442)",
+    ),
+    "diffusion_int8_gemm.py:ROTQ_WITHOUT_GEMM_ARCHS": (
+        [(8, 6)],
+        "H3-Image keeps rotq_h16 after a lost Triton GEMM check: RTX 3060 3.78 -> 2.65 s/step, RTX 3090 1.79 -> 1.25, "
+        "pixels identical to the passing-verdict route (#22620); sm87 / sm90 / sm121 unmeasured",
     ),
     "diffusion_nvfp4_install.py:FLASHINFER_JIT_CACHE_ARCH": (
         [(10, 0), (10, 3), (12, 0)],
@@ -982,12 +1004,12 @@ CAPABILITY_TABLES = {
         "strip decode within A/A noise of the fused one or faster on T4 and L4 (A100 3% slower)",
     ),
     "diffusion_vae_strips.py:CARRY_CAPS": (
-        [(7, 5), (8, 0), (8, 9), (12, 0)],
-        "carried-bias strips 3.5-7.4% faster than fused on T4, A100, L4, RTX PRO 6000 (FLUX.1 / SDXL / FLUX.2 at 1024 and 2048 px)",
+        [(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)],
+        "carried-bias strips 3.5-7.4% faster than fused on T4, A100, L4, RTX PRO 6000 (sm120) and GB10 (sm121) (FLUX.1 / SDXL / FLUX.2 at 1024 and 2048 px)",
     ),
     "diffusion_vae_strips.py:_FOLD_CAPS": (
-        [(7, 5), (8, 0), (8, 9), (12, 0)],
-        "the same strip sweep: folded upsample",
+        [(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)],
+        "the same strip sweep: folded upsample (sm120 + Blackwell GB10 sm121)",
     ),
     "video_minimax_h3_attn.py:H3_FLASH_FASTER_ARCHS": (
         [(8, 0), (8, 9)],
@@ -996,6 +1018,10 @@ CAPABILITY_TABLES = {
     "video_minimax_h3_vae.py:_AUDIO_VAE_NO_SEARCH_CAPABILITIES": (
         [(8, 0), (10, 0), (12, 0)],
         "skipping the cuDNN search <= 1.4% slower there; T4 / L4 gain 17-19% / 2-8% from it",
+    ),
+    "diffusion.py:_AUTO_STREAMED_EAGER_INT8": (
+        [(8, 9)],
+        "Auto streamed uncompiled native INT8 on L4, 1024x1024 (#21455): FLUX.3 klein 1.32x, LPIPS 0.017 mean; Qwen-Image-2.1 1.44x, LPIPS 0.045 mean; other cards keep bf16 until timed",
     ),
 }
 # Tables that may legitimately be empty on a tree (deny-lists): listed with their measurement, must stay a known name.

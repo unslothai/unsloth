@@ -195,6 +195,14 @@ class InferenceActivityReservation:
                 _note_start()
                 self._state = "started"
 
+    def start_admitted(self) -> None:
+        """Start work whose request already passed the unload gate; waiting on it again could deadlock a swap."""
+        with self._state_lock:
+            if self._state != "pending":
+                return
+            _note_start()
+            self._state = "started"
+
     def finish(self, scope = None) -> None:
         """Balance a reservation; idempotent. Already-untracked scopes skip the started count."""
         with self._state_lock:
@@ -237,6 +245,10 @@ def attended_stamp() -> float:
 def inference_in_flight() -> bool:
     with _lock:
         return _inflight > 0 or _pending > 0
+
+
+def is_unattended() -> bool:
+    return _unattended.get()
 
 
 @contextlib.contextmanager
@@ -412,6 +424,22 @@ def untrack_current_media_request(scope) -> None:
 
     scope[_MEDIA_UNTRACKED_SCOPE_KEY] = True
     media_keepwarm.end_request(owner, counted = False)
+
+
+_COUNT_TRANSFERRED_SCOPE_KEY = "_unsloth_keepwarm_count_transferred"
+
+
+def transfer_request_count(scope) -> None:
+    """Drop a tracked request's count once a background reservation carries it; idempotent."""
+    if (
+        not isinstance(scope, dict)
+        or not scope.get(_TRACKED_SCOPE_KEY)
+        or scope.get(_UNTRACKED_SCOPE_KEY)
+        or scope.get(_COUNT_TRANSFERRED_SCOPE_KEY)
+    ):
+        return
+    scope[_COUNT_TRANSFERRED_SCOPE_KEY] = True
+    _note_untracked_end(_is_preview_path(scope.get("path") or ""))
 
 
 def untrack_current_request(scope) -> None:
@@ -842,7 +870,7 @@ class LlamaKeepWarmMiddleware:
             # Balance note_admitted_inference in the finally so no exit path leaks it; before the early returns.
             if scope.get(_ADMITTED_SCOPE_KEY):
                 _note_admitted_end()
-            if scope.get(_UNTRACKED_SCOPE_KEY):
+            if scope.get(_UNTRACKED_SCOPE_KEY) or scope.get(_COUNT_TRANSFERRED_SCOPE_KEY):
                 return
             # Runs before FastAPI auth: balance 401/403 but do not stamp activity.
             if code in (401, 403):
@@ -919,7 +947,11 @@ def stash_for_reload(identity, launch = None) -> None:
     _set_last_unloaded(identity, intent = launch)
 
 
-def _note_idle_unload_event(freed, reason: str = "idle") -> None:
+def _note_idle_unload_event(
+    freed,
+    reason: str = "idle",
+    account: Optional[str] = None,
+) -> None:
     """Best-effort monitor row for idle unload/swap; shows advertised repo id, not the path."""
     try:
         from core.inference.api_monitor import api_monitor
@@ -929,7 +961,7 @@ def _note_idle_unload_event(freed, reason: str = "idle") -> None:
         label = public_model_id(advertised or identifier) or "model"
         if variant and ":" not in label:
             label = f"{label}:{variant}"
-        api_monitor.record_lifecycle(event = "unload", model = label, reason = reason)
+        api_monitor.record_lifecycle(event = "unload", model = label, reason = reason, account_id = account)
     except Exception as exc:
         logger.debug("idle unload monitor event failed: %s", exc)
 
@@ -960,7 +992,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
             ttl = await asyncio.to_thread(get_auto_unload_idle_seconds)
             if ttl <= 0:
                 continue
-            from core.inference.model_slots import unload_extra_models
+            from core.inference import model_slots
             from routes.inference import (
                 _peek_inference_backend,
                 get_llama_cpp_backend,
@@ -970,10 +1002,19 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
             backend = get_llama_cpp_backend()
             # A (re)loaded model counts as activity so it survives one TTL before its first request.
             async with _unload_gate():
-                if _is_idle(ttl) and await asyncio.to_thread(
-                    unload_extra_models, _user_pinned, True
-                ):
-                    await asyncio.to_thread(release_chat_gpu_claim)
+                if _is_idle(ttl):
+                    kept = {
+                        slot: (
+                            _loaded_identity(slot.llama) or _mlx_identity(slot.orchestrator),
+                            slot.account,
+                        )
+                        for slot in list(model_slots.slots)
+                    }
+                    if await asyncio.to_thread(model_slots.unload_extra_models, _user_pinned, True):
+                        await asyncio.to_thread(release_chat_gpu_claim)
+                        for slot, (identity, account) in kept.items():
+                            if slot not in model_slots.slots and slot not in model_slots.stuck:
+                                _note_idle_unload_event(identity, account = account)
                 mlx = None if backend.is_loaded else _resident_mlx(_peek_inference_backend())
                 resident = backend if backend.is_loaded else mlx
                 # Purging the stash mid-reload would race the restore.
@@ -1018,6 +1059,9 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                             _delete_resume_files(manifest)
                         continue
                     launch = launch_to_replay(backend) if mlx is None else None
+                    from hub.services.models.account_access import _resident_loader
+
+                    loader = _resident_loader("chat")
                     try:
                         if mlx is None:
                             await asyncio.to_thread(backend.unload_model)
@@ -1050,7 +1094,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         ttl,
                     )
                     # An idle unload stashes for reload and skips note_model_unloaded.
-                    _note_idle_unload_event(freed)
+                    _note_idle_unload_event(freed, account = loader)
                     seen_model = None
         except Exception as exc:
             logger.debug("idle_unload_loop iteration failed: %s", exc)

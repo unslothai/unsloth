@@ -136,9 +136,9 @@ def test_out_of_memory_redoes_the_call_eagerly_without_the_wrapper(host, llama, 
     handling = []
     real_redo = GG.redo_eagerly
 
-    def redo(model):
+    def redo(model, **kwargs):
         handling.append(sys.exc_info()[0])
-        return real_redo(model)
+        return real_redo(model, **kwargs)
 
     monkeypatch.setattr(GG, "redo_eagerly", redo)
     redos = GG.EAGER_REDOS

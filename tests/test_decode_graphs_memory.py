@@ -306,6 +306,35 @@ def test_oom_is_raised_when_a_redo_is_not_safe(G, graphs, kwargs):
     assert model.held() == 1
 
 
+def test_oom_redo_runs_with_a_restartable_stopping_criterion(G):
+    class _Restartable:
+        _unsloth_restartable = True
+
+    model = _Model()
+    model.keep(1, 2816)
+    seen = []
+    with G.generate_scope():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = G.generate_with_fallback(
+                model,
+                _oom_while_graphed(G, seen),
+                True,
+                (),
+                {"stopping_criteria": [_Restartable()]},
+            )
+    assert out == "eager-output" and seen == [True, False]
+    model.keep(1, 2816)
+    with G.generate_scope(), pytest.raises(torch.cuda.OutOfMemoryError):
+        G.generate_with_fallback(
+            model,
+            _oom_while_graphed(G, []),
+            True,
+            (),
+            {"stopping_criteria": [_Restartable(), object()]},
+        )
+
+
 def test_oom_in_the_eager_redo_propagates(G):
     model = _Model()
     calls = []

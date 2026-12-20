@@ -68,11 +68,11 @@ def _env_bool(name: str) -> Optional[bool]:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
-def swap_enabled() -> bool:
+def swap_enabled(*, explicit_image: bool = False) -> bool:
     env = _env_bool(SWAP_ENV)
     if env is not None:
         return env
-    if request_image_model.get():
+    if explicit_image or request_image_model.get():
         return True
     try:
         from utils.openai_auto_switch_settings import _cached_setting, _coerce_bool
@@ -215,6 +215,9 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
                 "force_reload": False,
                 "alongside": False,
                 "load_request_id": None,
+                # One-shot admission checks: a replay targets the slot the swap emptied.
+                "expected_resident": None,
+                "require_idle": False,
             }
         ),
         extra = {"transformers": True, "user_loaded": user_initiated},
@@ -683,9 +686,9 @@ class StudioImage:
         )
 
 
-def chat_can_swap() -> bool:
+def chat_can_swap(*, explicit_image: bool = False) -> bool:
     """Runs on the event loop: no model index scan here."""
-    if not swap_enabled():
+    if not swap_enabled(explicit_image = explicit_image):
         return False
     try:
         from core.inference import model_slots

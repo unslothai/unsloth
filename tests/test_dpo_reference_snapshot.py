@@ -20,6 +20,9 @@ def _hooks():
         "_insert_after_docstring",
         "_unsloth_dpo_reference_loadable",
         "_unsloth_dpo_copy_policy_into_reference",
+        "_unsloth_complete_reference_adapter",
+        "_unsloth_resize_reference_vocab",
+        "_unsloth_sync_reference_rope",
         "dpo_trainer_reference_snapshot",
     }
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
@@ -100,6 +103,8 @@ def _run(
     namespace = {
         "_unsloth_dpo_reference_loadable": _NS["_unsloth_dpo_reference_loadable"],
         "_unsloth_dpo_copy_policy_into_reference": _NS["_unsloth_dpo_copy_policy_into_reference"],
+        "_unsloth_resize_reference_vocab": _NS.get("_unsloth_resize_reference_vocab"),
+        "_unsloth_sync_reference_rope": _NS.get("_unsloth_sync_reference_rope"),
         "create_model_from_path": lambda path, **kwargs: _Policy(out, tied, offload).to(dtype),
         "is_peft_model": lambda m: False,
         "get_config_model_id": lambda config: config,
@@ -256,6 +261,8 @@ def test_bf16_full_finetuning_reference_gets_the_policy_autocast(monkeypatch):
     namespace = {
         "_unsloth_dpo_reference_loadable": _NS["_unsloth_dpo_reference_loadable"],
         "_unsloth_dpo_copy_policy_into_reference": _NS["_unsloth_dpo_copy_policy_into_reference"],
+        "_unsloth_resize_reference_vocab": _NS.get("_unsloth_resize_reference_vocab"),
+        "_unsloth_sync_reference_rope": _NS.get("_unsloth_sync_reference_rope"),
         "create_model_from_path": lambda path, **kwargs: _bf16_llama(1),
         "is_peft_model": lambda m: False,
         "get_config_model_id": lambda config: config,
@@ -270,10 +277,183 @@ def test_bf16_full_finetuning_reference_gets_the_policy_autocast(monkeypatch):
     assert reference is not policy and reference.model.norm.weight.dtype == torch.float32
     ids = torch.randint(0, 64, (2, 8))
     with torch.no_grad():
-        assert torch.equal(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
+        torch.testing.assert_close(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
     # Without an autocast-wrapped policy the reference forward is left alone.
     plain = _bf16_llama(2)
     _NS["_unsloth_dpo_copy_policy_into_reference"](
         plain, torch.nn.Module.state_dict(_bf16_llama(3))
     )
     assert not getattr(plain, "_unsloth_bf16_autocast_wrapped", False)
+
+
+_ROPES = {
+    "llama_linear": ("llama", {"rope_type": "linear", "factor": 4.0}),
+    "llama_yarn": (
+        "llama",
+        {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
+    ),
+    "llama_llama3": (
+        "llama",
+        {
+            "rope_type": "llama3",
+            "factor": 8.0,
+            "low_freq_factor": 1.0,
+            "high_freq_factor": 4.0,
+            "original_max_position_embeddings": 16,
+        },
+    ),
+    "llama_dynamic": ("llama", {"rope_type": "dynamic", "factor": 4.0}),
+    "qwen3_linear": ("qwen3", {"rope_type": "linear", "factor": 4.0}),
+    "gemma3_yarn": (
+        "gemma3",
+        {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
+    ),
+    "gemma3_vlm_yarn": (
+        "gemma3_vlm",
+        {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
+    ),
+}
+
+
+def _with_rope(cfg, rope):
+    params = getattr(cfg, "rope_parameters", None)
+    if isinstance(params, dict) and "full_attention" in params:
+        cfg.rope_parameters = {**params, "full_attention": {**params["full_attention"], **rope}}
+    elif params is not None:
+        # Transformers 5 keeps the base inside rope_parameters.
+        cfg.rope_parameters = {**params, **rope}
+    else:
+        cfg.rope_scaling = dict(rope)
+
+
+def _model(
+    seed,
+    case = "llama_linear",
+    scaled = True,
+):
+    import transformers
+
+    family, rope = _ROPES[case]
+    size = dict(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        max_position_embeddings = 64,
+    )
+    if family == "llama":
+        cfg = transformers.LlamaConfig(**size)
+        cls = transformers.LlamaForCausalLM
+    elif family == "qwen3":
+        cfg = transformers.Qwen3Config(head_dim = 8, **size)
+        cls = transformers.Qwen3ForCausalLM
+    else:
+        cfg = transformers.Gemma3TextConfig(
+            head_dim = 8,
+            sliding_window = 16,
+            layer_types = ["sliding_attention", "full_attention"],
+            **size,
+        )
+        cls = transformers.Gemma3ForCausalLM
+    if scaled:
+        _with_rope(cfg, rope)
+    if family == "gemma3_vlm":
+        try:
+            cfg = transformers.Gemma3Config(
+                text_config = cfg.to_dict(),
+                vision_config = dict(
+                    hidden_size = 16,
+                    intermediate_size = 32,
+                    num_hidden_layers = 1,
+                    num_attention_heads = 2,
+                    image_size = 28,
+                    patch_size = 14,
+                ),
+                mm_tokens_per_image = 4,
+            )
+        except KeyError as error:
+            # Some transformers releases (5.5.x) validate a per-layer-type yarn block by reading
+            # original_max_position_embeddings from the top level of rope_parameters, so plain
+            # transformers cannot build this config at all; there is nothing for Unsloth to keep.
+            if "original_max_position_embeddings" not in str(error):
+                raise
+            pytest.skip(
+                f"transformers {transformers.__version__} cannot build a Gemma 3 VLM config with per-layer yarn"
+            )
+        cls = transformers.Gemma3ForConditionalGeneration
+    torch.manual_seed(seed)
+    return cls(cfg).eval()
+
+
+def _frequencies(model):
+    return {
+        f"{name}.{key}": value
+        for name, module in model.named_modules()
+        for key, value in module._buffers.items()
+        if "inv_freq" in key
+    }
+
+
+def _fields(model):
+    configs = [model.config, model.config.get_text_config()]
+    return [
+        repr(getattr(config, name, None))
+        for config in configs
+        for name in (
+            "rope_parameters",
+            "rope_scaling",
+            "rope_theta",
+            "max_position_embeddings",
+            "original_max_position_embeddings",
+        )
+    ]
+
+
+def _assert_same_rope(reference, policy):
+    ours, theirs = _frequencies(reference), _frequencies(policy)
+    assert ours.keys() == theirs.keys() and ours
+    assert all(torch.equal(ours[k], theirs[k]) for k in ours)
+    assert _fields(reference) == _fields(policy)
+    # Longer than max_position_embeddings, so dynamic scaling engages too.
+    ids = torch.randint(5, 64, (1, 96), generator = torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        # Separately built models may round apart in the last bits; the frequencies above are compared exactly.
+        torch.testing.assert_close(
+            reference(input_ids = ids).logits, policy(input_ids = ids).logits, rtol = 0, atol = 1e-4
+        )
+
+
+def _rope_reference(monkeypatch, policy, case):
+    import transformers.integrations.deepspeed as ds
+
+    monkeypatch.setattr(ds, "is_deepspeed_zero3_enabled", lambda: False)
+    namespace = {
+        **{k: v for k, v in _NS.items() if k.startswith("_unsloth_")},
+        "create_model_from_path": lambda path, **kwargs: _model(1, case, scaled = False),
+        "is_peft_model": lambda m: False,
+        "get_config_model_id": lambda config: config,
+        "torch": torch,
+        "warnings": __import__("warnings"),
+    }
+    exec(textwrap.dedent(hook("__init__", TRL_INIT)), namespace)
+    trainer = types.SimpleNamespace()
+    with pytest.warns(UserWarning, match = "later TRL warning"):
+        namespace["__init__"](trainer, policy, None)
+    return trainer.ref_model.eval()
+
+
+@pytest.mark.parametrize("case", sorted(_ROPES))
+def test_reference_keeps_load_time_rope_scaling(monkeypatch, case):
+    policy = _model(0, case)
+    reference = _rope_reference(monkeypatch, policy, case)
+    assert reference is not policy
+    _assert_same_rope(reference, policy)
+
+
+def test_reference_rope_left_alone_when_it_matches(monkeypatch):
+    policy = _model(0, scaled = False)
+    reference = _rope_reference(monkeypatch, policy, "llama_linear")
+    assert reference.model.rotary_emb is not policy.model.rotary_emb
+    _assert_same_rope(reference, policy)

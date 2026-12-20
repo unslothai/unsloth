@@ -440,7 +440,10 @@ test("an unsaved system prompt edit is held by the panel, so the compact-layout 
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
   assert.match(sheet, /draft=\{systemPromptEditorDraft\}\s*onDraftChange=\{setSystemPromptEditorDraft\}/);
   assert.match(sheet, /function openSystemPromptEditor\(\) \{\s*setSystemPromptEditorDraft\(null\);/);
+  assert.match(sheet, /saveDisabled=\{!settingsHydrated \|\| threadScopedSettingsPending\}/);
   const dialog = readSrc("features/chat/components/system-prompt-editor-dialog.tsx");
   assert.match(dialog, /useState\(\s*draft\?\.systemPrompt \?\? systemPrompt,?\s*\)/);
   assert.match(dialog, /useState\(\s*draft\?\.systemVariables \?\? systemVariables,?\s*\)/);
+  assert.match(dialog, /disabled=\{saveDisabled \|\| saving \|\| !promptDraft\}/);
+  assert.match(dialog, /disabled=\{saveDisabled \|\| saving \|\| !dirty \|\| Boolean\(variablesError\)\}/);
 });

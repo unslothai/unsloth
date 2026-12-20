@@ -154,6 +154,25 @@ def _caption_one(base_url: str, model: str, image_bytes: bytes, timeout: float) 
     )
 
 
+_DESCRIBE_PROMPT = (
+    "Describe this image in one sentence for search: the main subjects, the setting, "
+    "and any clearly visible text. Output only the sentence."
+)
+
+
+def describe_image(image_bytes: bytes, endpoint: tuple[str, str]) -> str | None:
+    base_url, model = endpoint
+    text = _vision_complete(
+        base_url,
+        model,
+        image_bytes,
+        prompt = _DESCRIBE_PROMPT,
+        timeout = config.CAPTION_TIMEOUT_S,
+        max_tokens = 96,
+    )
+    return " ".join(text.split()) if text else None
+
+
 def _ocr_one(base_url: str, model: str, image_bytes: bytes, timeout: float) -> str | None:
     return _vision_complete(
         base_url,

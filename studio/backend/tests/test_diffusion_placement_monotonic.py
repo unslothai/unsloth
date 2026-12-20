@@ -194,7 +194,35 @@ def test_encoders_stay_resident_when_they_cost_the_denoiser_nothing(monkeypatch)
             assert "denoiser_first_resident_te_dit_mib" not in plan.estimates
 
 
-@pytest.mark.parametrize("mode", ["fast", "balanced", "low_vram"])
+def test_fast_that_offloads_is_refined_like_auto(monkeypatch):
+    """A fast load that does not fit resident gets auto's measured placement, never a more streamed one."""
+    _patch_weights(monkeypatch, FLUX_INT8_LOADED, torchao = True)
+    plans = {
+        mode: dm.plan_diffusion_memory(
+            target = types.SimpleNamespace(supports_model_cpu_offload = True),
+            device_memory = _discrete(22118, 24 * GIB),
+            requested_mode = mode,
+            **FLUX_INT8_FLAT,
+        )
+        for mode in ("fast", None)
+    }
+    assert plans["fast"].offload_policy != dm.OFFLOAD_NONE
+    refined = {
+        mode: dm.refine_plan_from_loaded_weights(
+            object(), plan, family = "flux.1", speed_mode = "default"
+        )
+        for mode, plan in plans.items()
+    }
+    fast, auto = refined["fast"], refined[None]
+    assert fast.estimates == {**auto.estimates, dm.FAST_FELL_BACK_TO_AUTO: 1}
+    assert (fast.offload_policy, fast.resident_transformer_mib, fast.resident_text_encoder_mib) == (
+        auto.offload_policy,
+        auto.resident_transformer_mib,
+        auto.resident_text_encoder_mib,
+    )
+
+
+@pytest.mark.parametrize("mode", ["balanced", "low_vram"])
 def test_explicit_modes_are_untouched(monkeypatch, mode):
     _patch_weights(monkeypatch, FLUX_INT8_LOADED, torchao = True)
     plan = dm.plan_diffusion_memory(

@@ -44,6 +44,45 @@ def flow_shift_overrides(config: Any, shift: float) -> Optional[dict]:
     return None
 
 
+def _shift_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def scheduler_flow_shift(scheduler: Any) -> Optional[float]:
+    """Static sigma shift ``scheduler`` applies at set_timesteps; None when it has no static shift
+    (dynamic or resolution-dependent shift, Karras/exponential/beta grid, terminal stretch, fixed timesteps)."""
+    if scheduler is None or getattr(scheduler, "_unsloth_dmd", False):
+        return None
+    config = getattr(scheduler, "config", None)
+    try:
+        keys = set(config.keys())
+    except Exception:  # noqa: BLE001 - no readable config means no recordable shift
+        return None
+    if any(
+        config.get(k)
+        for k in (
+            "use_dynamic_shifting",
+            "use_karras_sigmas",
+            "use_exponential_sigmas",
+            "use_beta_sigmas",
+            "shift_terminal",
+        )
+    ):
+        return None
+    if "flow_shift" in keys:
+        # UniPC / DPM-Solver: flow_shift only moves the grid on flow sigmas.
+        return _shift_number(config.get("flow_shift")) if config.get("use_flow_sigmas") else None
+    if "shift" in keys:
+        # FlowMatchEuler / MiniMax-H3 keep a per-request set_shift() value behind the ``shift`` property.
+        live = getattr(type(scheduler), "shift", None)
+        value = scheduler.shift if isinstance(live, property) else config.get("shift")
+        return _shift_number(value)
+    return None
+
+
 def apply_comfy_flow_shift(
     pipe: Any,
     shift: Optional[float],

@@ -146,6 +146,8 @@ class RowCompactor:
         self.compactions = 0
         self.steps = 0
         self.last = None
+        # CUDA live-row count: (pinned host copy, its event).
+        self._pending = None
         self._previous = None
         self.tail = None
 
@@ -265,14 +267,34 @@ class RowCompactor:
             return None
         self.steps += 1
         if self.last is None or self.steps - self.last >= MIN_GAP:
-            live = int((~self.done).sum())
-            target = bucket(live)
-            if live > 0 and target < state.count:
+            live = self._live_rows()
+            target = bucket(live) if live is not None else state.count
+            if live is not None and live > 0 and target < state.count:
                 self._compact(target)
                 self.last = self.steps
         if state.count == state.batch:
             return None
         return self._inputs(kwargs)
+
+    def _live_rows(self):
+        """Live rows, or None if not known yet. On CUDA read from an async pinned copy once its event
+        completes (no host sync); rows only finish, so the late count is an upper bound."""
+        done = self.done
+        if done.device.type != "cuda":
+            return int((~done).sum())
+        live = None
+        if self._pending is None:
+            self._pending = (torch.empty(1, dtype = torch.int64, pin_memory = True), torch.cuda.Event())
+        else:
+            host, ready = self._pending
+            if not ready.query():
+                return None
+            live = int(host[0])
+        host, ready = self._pending
+        stream = torch.cuda.current_stream(done.device)
+        host.copy_((~done).sum().reshape(1), non_blocking = True)
+        ready.record(stream)
+        return live
 
     def _inputs(self, kwargs):
         rows, batch = self.state.rows, self.state.batch
@@ -363,6 +385,7 @@ class RowCompactor:
         # The call is over: hold no tensors of it (the cache, the finished rows).
         self.cache = None
         self.done = None
+        self._pending = None
         if self.state is not None:
             self.state.rows = None
 

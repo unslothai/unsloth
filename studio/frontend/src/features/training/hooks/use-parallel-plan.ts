@@ -7,7 +7,11 @@ import {
   fetchParallelCapabilities,
   fetchParallelPlan,
 } from "../api/parallel-plan-api";
-import { parallelRequestFields, showsGpuSection } from "../lib/parallel-plan";
+import {
+  offloadForLayout,
+  parallelRequestFields,
+  showsGpuSection,
+} from "../lib/parallel-plan";
 import { useTrainingConfigStore } from "../stores/training-config-store";
 import { useTrainingParallelStore } from "../stores/training-parallel-store";
 import type { ParallelOverride } from "../types/parallel";
@@ -17,6 +21,9 @@ const PLAN_DEBOUNCE_MS = 400;
 /** The /start fields the planner reads (contract section 3); the rest of the form cannot move the plan. */
 const PLAN_FIELDS = [
   "model_name",
+  // A GGUF selection: the backend sizes the GGUF /start would train.
+  "model_format",
+  "model_local_path",
   "training_type",
   "load_in_4bit",
   "batch_size",
@@ -43,7 +50,12 @@ export function buildParallelPlanRequest(
   const { capabilities } = useTrainingParallelStore.getState();
   const request: Record<string, unknown> = {};
   for (const field of PLAN_FIELDS) request[field] = payload[field];
-  return { ...request, ...parallelRequestFields(override, capabilities) };
+  const fields = parallelRequestFields(override, capabilities);
+  request.offload_layers = offloadForLayout(
+    request.offload_layers as number | "auto",
+    fields,
+  );
+  return { ...request, ...fields };
 }
 
 /** Reads the host's GPUs, then asks the backend how this run would use them. Only on a host where
@@ -66,6 +78,9 @@ export function useParallelPlan(systemGpuCount: number): void {
           s.isDatasetImage,
           s.isDatasetAudio,
           s.modelType,
+          s.modelFormat,
+          s.modelKnownCached,
+          s.modelLocalPath,
         ])
       : null,
   );

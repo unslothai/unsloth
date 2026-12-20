@@ -415,6 +415,29 @@ def test_openclaw_app_updates_selected_config_only(studio, monkeypatch, tmp_path
     assert state["path"] == str(selected)
 
 
+@pytest.mark.parametrize("thinking", [True, False])
+def test_openclaw_app_keeps_reasoning_only_for_a_thinking_model(studio, monkeypatch, thinking):
+    config = studio["home"] / ".openclaw" / "openclaw.json"
+    config.parent.mkdir()
+    config.write_text("{}\n")
+    real_http_json = start._http_json
+
+    def http_json(method, url, token, *args, **kwargs):
+        answer = real_http_json(method, url, token, *args, **kwargs)
+        if url.split("?")[0].endswith("/api/inference/status"):
+            answer["supports_reasoning"] = thinking
+        return answer
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+
+    result = CliRunner().invoke(start.start_app, ["openclaw", "--app"])
+
+    assert result.exit_code == 0, result.output
+    (model,) = json.loads(config.read_text())["models"]["providers"]["unsloth"]["models"]
+    assert model.get("reasoning", False) is thinking
+    assert ("compat" in model) is thinking
+
+
 @pytest.mark.parametrize("override", ["~/custom/openclaw.json", "relative/openclaw.json"])
 def test_openclaw_app_resolves_user_paths(studio, monkeypatch, tmp_path, override):
     monkeypatch.chdir(tmp_path)
