@@ -8099,6 +8099,7 @@ export function createOpenAIStreamAdapter(
               const lengthCheck = createReasoningOnlyLengthCheck({
                 cap: requestPayload.max_tokens ?? null,
                 contextLength: servedContextLength,
+                local: !isExternalRequest,
                 kvCacheHint,
               });
               try {
@@ -9780,7 +9781,7 @@ export function createOpenAIStreamAdapter(
         ) {
           incompleteReason = "length";
         }
-        if (incompleteReason === "length") {
+        if (incompleteReason === "length" && !reasoningCheckpoint) {
           incompleteReason = lengthIncompleteReason(
             lengthStopCause({
               cap: requestedMaxTokens ?? null,
