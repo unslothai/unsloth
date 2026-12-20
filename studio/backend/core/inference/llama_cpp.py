@@ -13865,15 +13865,14 @@ _PIN_OPT_INS = (
         when = _cpu_experts_no_cache,
         host = _linux_amd_x86,
     ),
-    # The few-row MMQ multi pin (unslothai/llama.cpp): one launch for the sibling quantized projections that share an
-    # activation (Q/K/V, gate/up) in the DFlash2 verify batch. Studio Auto argv, Muse Glimmer 1.5 30B + DFlash2 on one
-    # RTX 5090: decode +3.5% (short prompt), +3.4% (chat), +3.1% (after 16K tokens); A/A under 0.3%; same greedy text.
+    # Few-row MMQ multi: one launch for sibling quantized projections (Q/K/V, gate/up) in the DFlash2 verify batch.
+    # Studio Auto argv, Muse Glimmer 1.5 30B + DFlash2, one RTX 5090: decode +3.1-3.5%, same greedy text.
     _PinOptIn(
         "GGML_CUDA_MMQ_FEW_MULTI",
         "UNSLOTH_MMQ_FEW_MULTI",
         _GGML_CUDA_LIB_GLOBS,
         _MUSE_GLIMMER_ARCHS,
-        when = lambda cmd, env: _extra_args_requests_dflash(cmd, env),
+        when = _extra_args_requests_dflash,
     ),
 )
 
