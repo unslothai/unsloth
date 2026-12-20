@@ -133,3 +133,13 @@ test("a side chat offers no deep research, which needs a saved thread", () => {
   // The used-research effect still keys on the shown chat, so a side chat never switches the main one's research off.
   assert.match(thread, /if \(!researchUsed\) return;/);
 });
+
+test("a side chat in Compare gets no context from the single chat hidden behind it", () => {
+  const side = read("../src/features/chat/components/side-chat.tsx");
+  assert.match(side, /const shown = useChatActive\(\);\s*useEffect\(\(\) => \{\s*if \(!shown\) return;\s*mainThreadMessages = \(\) =>/);
+  assert.match(side, /\}, \[aui, shown\]\);/);
+  // The bridge sits under the base runtime's ChatActiveContext, which is false while Compare is shown.
+  const page = read("../src/features/chat/chat-page.tsx");
+  assert.match(page, /<ChatActiveContext\.Provider value=\{active && !baseBackgrounded\}>/);
+  assert.match(page, /<WorkspaceBridges \/>/);
+});

@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { sideChatHistory } from "../lib/side-chat";
-import { ChatActiveContext, ChatRuntimeProvider } from "../runtime-provider";
+import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
 import { trackThreadScroll } from "../thread-scroll-flag";
 
 type MessageLike = { role: string; content: readonly unknown[] };
@@ -22,13 +22,16 @@ let mainThreadMessages: () => readonly MessageLike[] = () => [];
 /** Lets a side chat read the main chat, which lives in the page's runtime, not the panel's. */
 export function MainThreadBridge() {
   const aui = useAui();
+  // Compare keeps this runtime mounted behind it: a side chat there must not read the hidden chat.
+  const shown = useChatActive();
   useEffect(() => {
+    if (!shown) return;
     mainThreadMessages = () =>
       aui.thread().getState().messages as readonly MessageLike[];
     return () => {
       mainThreadMessages = () => [];
     };
-  }, [aui]);
+  }, [aui, shown]);
   return null;
 }
 
