@@ -3575,7 +3575,9 @@ class _SdGen:
 
 def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
     """sd.cpp samples a batch one image after another, each restarting its step count: one bar for the whole batch."""
-    passes = passes * max(1, int(batch_size or 1))
+    # A 1-step pass prints only "1/1", so nothing marks the next image: track one image, as before.
+    if min(passes) > 1:
+        passes = passes * max(1, int(batch_size or 1))
     return _SdGen(total_steps = sum(passes), passes = passes if len(passes) > 1 else ())
 
 

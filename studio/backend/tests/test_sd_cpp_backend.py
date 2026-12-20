@@ -1856,6 +1856,12 @@ def test_batch_gen_keeps_a_single_render_unchanged():
             for k in range(1, n + 1):
                 b._on_log(f"|=| {k}/{n} - 1.0s/it")
     assert b._gen.step == 68
+    one_step = bk._batch_gen((1,), 3)
+    assert one_step == bk._SdGen(total_steps = 1)
+    b._gen = one_step
+    for _ in range(3):
+        b._on_log("|=| 1/1 - 1.0s/it")
+        assert b.generate_progress()["fraction"] == 1.0
 
 
 _GGML_ABORT = (
