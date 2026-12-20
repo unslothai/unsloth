@@ -40,6 +40,9 @@ def _llama_cpp_split(value: str) -> list[list[str]]:
         ),
         # A drive-relative path keeps resolving against the same cwd.
         (["--lora-scaled", r"C:loras\a.gguf:1"], ["--lora-scaled", r"loras\a.gguf:1"]),
+        # Windows collapses doubled separators after a drive, but reads a leading pair as a UNC share.
+        (["--lora-scaled", r"C:\\loras\\a.gguf:1"], ["--lora-scaled", r"\loras\\a.gguf:1"]),
+        (["--lora-scaled", "C://loras/a.gguf:1"], ["--lora-scaled", "/loras/a.gguf:1"]),
     ],
 )
 def test_same_drive_scaled_adapters_drop_the_drive_letter(argv, expected):
@@ -84,6 +87,13 @@ def test_drive_letters_compare_case_insensitively():
     assert (fixed, elsewhere) == (["--lora-scaled", r"\a.gguf:1"], [])
 
 
+def test_another_drive_without_a_scale_is_not_blamed_on_the_drive():
+    """The legacy two-token form never splits on ':', and a value with no scale fails on any drive."""
+    argv = ["--lora-scaled", r"D:\loras\a.gguf", "0.25"]
+
+    assert drive_free_scaled_adapter_argv(argv, _CWD) == (argv, [])
+
+
 def test_a_cwd_without_a_drive_letter_rewrites_nothing():
     """A UNC cwd has no drive a rooted path could resolve against."""
     argv = ["--lora-scaled", _LORA + ":0.25"]
@@ -115,17 +125,21 @@ def test_backend_hook_rewrites_the_reported_command():
     assert fixed[3:] == ["--lora-scaled", r"\Users\User\.unsloth\studio\loras\example.gguf:0.25"]
 
 
-def test_rejected_drive_letter_explains_itself():
+@pytest.mark.parametrize("flag", ["--lora", "--control-vector"])
+def test_rejected_drive_letter_explains_itself(monkeypatch, flag):
+    import core.inference.llama_server_args as server_args
+
+    monkeypatch.setattr(server_args.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
     text = LlamaCppBackend._classify_start_failure_text(
-        'error while handling argument "--lora-scaled": lora-scaled format: FNAME:SCALE\n',
+        f'error while handling argument "{flag}-scaled": {flag[2:]}-scaled format: FNAME:SCALE\n',
         r"C:\models\gemma.gguf",
         None,
-        extra_args = ["--lora-scaled", r"D:\loras\a.gguf:0.25"],
+        extra_args = [f"{flag}-scaled", r"D:\loras\a.gguf:0.25"],
     )
 
-    assert "rejected the value for '--lora-scaled'" in text
+    assert f"rejected the value for '{flag}-scaled'" in text
     assert "Windows drive letter" in text
-    assert "--lora" in text
+    assert f"or use {flag} for a scale of 1.0" in text
 
 
 def test_other_rejected_scaled_values_keep_the_plain_message():
@@ -140,13 +154,14 @@ def test_other_rejected_scaled_values_keep_the_plain_message():
     assert "drive letter" not in text
 
 
-def test_same_drive_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_path):
-    """The spawn makes it loadable, so the memory plan must count its bytes (it skipped them)."""
+@pytest.mark.parametrize("drive", ["C:", "D:"])
+def test_drive_lettered_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_path, drive):
+    """The child loads it (newer builds from any drive), so the memory plan must count its bytes."""
     import core.inference.llama_cpp as llama_cpp
 
     adapter = tmp_path / "a.gguf"
     adapter.write_bytes(b"x" * 4096)
-    win_path = "C:" + str(adapter)
+    win_path = drive + str(adapter)
     monkeypatch.setattr(llama_cpp.sys, "platform", "win32")
     monkeypatch.setattr(llama_cpp.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
     real_stat = llama_cpp.os.stat
@@ -157,8 +172,6 @@ def test_same_drive_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_path):
     args = ["--lora-scaled", win_path + ":0.5"]
     assert llama_cpp._sidecar_adapter_paths(args) == [win_path]
     assert llama_cpp._sidecar_adapter_bytes(args) == 4096
-    # Another drive stays unloadable, so it is still not charged.
-    assert llama_cpp._sidecar_adapter_paths(["--lora-scaled", r"D:\x\a.gguf:0.5"]) == []
 
 
 def test_off_windows_sizing_is_unchanged(monkeypatch):
@@ -167,9 +180,18 @@ def test_off_windows_sizing_is_unchanged(monkeypatch):
     assert llama_cpp._sidecar_adapter_paths(["--lora-scaled", r"C:\x\a.gguf:0.5"]) == []
 
 
-@pytest.mark.parametrize("value", [r"C:\loras\a.gguf", r"C:\loras\a.gguf:bad"])
-def test_same_drive_scale_error_keeps_the_plain_hint(monkeypatch, value):
-    """The drive letter was dropped at spawn, so llama.cpp failed on the scale, not the drive."""
+@pytest.mark.parametrize(
+    "value",
+    [
+        r"C:\loras\a.gguf",
+        r"C:\loras\a.gguf:bad",
+        r"D:\loras\a.gguf",
+        r"D:\loras\a.gguf:bad",
+        r"C:\loras\a.gguf:bad,D:\loras\b.gguf:1",
+    ],
+)
+def test_scale_error_keeps_the_plain_hint(monkeypatch, value):
+    """No build reads these without a scale, so the drive is not what llama.cpp refused."""
     import core.inference.llama_server_args as server_args
 
     monkeypatch.setattr(server_args.os, "getcwd", lambda: r"C:\Program Files\Unsloth")

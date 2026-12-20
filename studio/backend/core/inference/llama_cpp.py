@@ -10460,12 +10460,13 @@ def _sidecar_adapter_paths(extra_args: Optional[Iterable[str]]) -> list[str]:
                 priced += 1
                 continue
             if sys.platform == "win32":
-                from core.inference.llama_server_args import same_drive_scaled_item
+                from core.inference.llama_server_args import drive_lettered_scaled_item
 
-                # The spawn drops this drive letter (#22638), so the child loads the file: charge it.
-                same_drive = same_drive_scaled_item(entry)
-                if same_drive is not None:
-                    paths.append(same_drive)
+                # Newer builds read a drive letter and the spawn drops a same-drive one for the rest
+                # (#22638), so the child loads the file: charge it.
+                drive_lettered = drive_lettered_scaled_item(entry)
+                if drive_lettered is not None:
+                    paths.append(drive_lettered)
                     priced += 1
                     continue
             # Upstream demands exactly 2 parts, so a bare or drive-lettered path throws.
@@ -33594,25 +33595,17 @@ class LlamaCppBackend:
                     _flag_name(str(token)) == _failed_flag for token in extra_args
                 )
             if _owned_by_user:
-                from core.inference.llama_server_args import (
-                    _SCALED_ADAPTER_FLAGS,
-                    drive_free_scaled_adapter_argv,
-                    owner_only_path_args,
-                )
+                from core.inference.llama_server_args import scaled_adapter_drive_refused
 
                 # Only a drive letter the spawn could not drop (another drive) earns this advice (#22638);
-                # a same-drive file failing on its scale keeps the plain hint below.
-                if _failed_flag in _SCALED_ADAPTER_FLAGS and any(
-                    drive_free_scaled_adapter_argv([flag, value])[1]
-                    for flag, value in owner_only_path_args(extra_args)
-                    if flag == _failed_flag
-                ):
+                # a value failing on its scale keeps the plain hint below.
+                if scaled_adapter_drive_refused(_failed_flag, extra_args):
                     return (
-                        f"llama-server rejected the value for '{_arg}'{_tail}. llama.cpp "
-                        f"splits this value at every ':', so it cannot read a Windows "
-                        f"drive letter. Unsloth passes a file on its own drive without "
-                        f"one; move the file to that drive, or use --lora for a scale "
-                        f"of 1.0."
+                        f"llama-server rejected the value for '{_arg}'{_tail}. Older "
+                        f"llama.cpp builds split this value at every ':', so they cannot "
+                        f"read a Windows drive letter. Update llama.cpp, move the file to "
+                        f"the drive Unsloth runs from, or use "
+                        f"{_failed_flag.removesuffix('-scaled')} for a scale of 1.0."
                     )
                 return (
                     f"llama-server rejected the value for '{_arg}'{_tail}. Fix it in "
@@ -55353,8 +55346,8 @@ class LlamaCppBackend:
 
     @staticmethod
     def _drive_free_scaled_adapters(argv: list, cwd: Optional[str]) -> list:
-        """Windows: llama.cpp cannot parse a drive letter in --lora-scaled / --control-vector-scaled
-        (#22638), so a file on the child's drive is passed drive-relative; one elsewhere is warned."""
+        """Windows: older llama.cpp builds cannot parse a drive letter in a scaled adapter flag (#22638),
+        so a file on the child's drive is passed drive-relative; one elsewhere is warned."""
         import ntpath
 
         from core.inference.llama_server_args import drive_free_scaled_adapter_argv
@@ -55366,9 +55359,10 @@ class LlamaCppBackend:
             return argv
         if elsewhere:
             logger.warning(
-                "llama.cpp splits --lora-scaled / --control-vector-scaled values at every ':', so "
-                "it cannot read a drive letter there, and these files are not on Unsloth's drive "
-                "(%s): %s. Move them to that drive, or use --lora (scale 1.0).",
+                "Older llama.cpp builds split --lora-scaled / --control-vector-scaled values at every "
+                "':' and cannot read a drive letter there. These files are not on Unsloth's drive "
+                "(%s): %s. If the load is refused, update llama.cpp, move them to that drive, or drop "
+                "-scaled from the flag (scale 1.0).",
                 ntpath.splitdrive(cwd or os.getcwd())[0] or "unknown",
                 ", ".join(elsewhere),
             )
