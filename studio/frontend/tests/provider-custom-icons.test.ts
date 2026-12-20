@@ -5,9 +5,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  PROVIDER_ICONS_STORAGE_KEY,
   isStoredIcon,
   useProviderIconsStore,
 } from "../src/features/chat/stores/provider-icons-store.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 test("a connection icon is a PNG data URL, set and cleared by connection id", () => {
   const png = "data:image/png;base64,iVBORw0KGgo=";
@@ -32,8 +34,18 @@ test("a rounded shape is kept per connection, and forgetting a connection drops 
   store.setShape("conn-3", "circle");
   assert.deepEqual(useProviderIconsStore.getState().shapes, {});
   store.setShape("conn-3", "none");
-  assert.deepEqual(useProviderIconsStore.getState().shapes, { "conn-3": "none" });
+  assert.deepEqual(useProviderIconsStore.getState().shapes, {
+    "conn-3": "none",
+  });
   store.forget("conn-3");
   assert.deepEqual(useProviderIconsStore.getState().icons, {});
   assert.deepEqual(useProviderIconsStore.getState().shapes, {});
+});
+
+test("Reset all local preferences clears connection icons", () => {
+  assert.ok(
+    readSrc("features/settings/tabs/general-tab.tsx").includes(
+      `"${PROVIDER_ICONS_STORAGE_KEY}"`,
+    ),
+  );
 });

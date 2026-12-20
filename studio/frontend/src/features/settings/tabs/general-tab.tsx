@@ -197,6 +197,7 @@ const PREFS_KEYS: string[] = [
   "unsloth_composer_picker_expand_loaded",
   "unsloth_composer_picker_monochrome_icons",
   "unsloth_model_picker_size",
+  "unsloth_provider_custom_icons",
   "unsloth_chat_custom_presets",
   "unsloth_chat_active_preset",
   "unsloth_chat_system_prompts",
