@@ -1967,19 +1967,33 @@ function forgetReplayedThreadSettings(
   }
 }
 
-/** A merge of one field, outside the snapshot writes, so the chat's value never becomes the default. */
-async function saveChatAutoCompactPercent(
-  threadId: string,
-  percent: number | null,
-): Promise<void> {
-  try {
-    await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ settingsPatch: { autoCompactPercent: percent } }),
-    });
-  } catch {
-  }
+// Values the server has not accepted yet: an unsent chat has no row, so its pick is re-sent on pairing.
+const unsavedChatAutoCompact = new Map<string, number | null>();
+const chatAutoCompactWrites = new Map<string, Promise<void>>();
+
+/** One field outside the snapshot writes (never the default); queued and coalesced so no older PATCH lands last. */
+function saveChatAutoCompactPercent(threadId: string, percent: number | null): void {
+  unsavedChatAutoCompact.set(threadId, percent);
+  const next = (chatAutoCompactWrites.get(threadId) ?? Promise.resolve()).then(async () => {
+    if (!unsavedChatAutoCompact.has(threadId)) return;
+    const latest = unsavedChatAutoCompact.get(threadId) ?? null;
+    try {
+      const response = await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settingsPatch: { autoCompactPercent: latest } }),
+      });
+      if (response.ok && unsavedChatAutoCompact.get(threadId) === latest) {
+        unsavedChatAutoCompact.delete(threadId);
+      }
+    } catch {
+      // Kept as unsaved; the next pick or pairing sends it again.
+    }
+  });
+  chatAutoCompactWrites.set(threadId, next);
+  void next.finally(() => {
+    if (chatAutoCompactWrites.get(threadId) === next) chatAutoCompactWrites.delete(threadId);
+  });
 }
 
 function sendThreadScopedSettingsBeacon(
@@ -3460,7 +3474,10 @@ type ChatRuntimeStore = {
       maxTokensCap?: number;
     },
   ) => void;
-  setActiveThreadId: (threadId: string | null, options?: { draftMaterialized?: boolean }) => void;
+  setActiveThreadId: (
+    threadId: string | null,
+    options?: { draftMaterialized?: boolean; fromDraft?: boolean },
+  ) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
@@ -6297,6 +6314,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   // Re-apply the incoming thread's usage: background runs never wrote the visible value.
   setActiveThreadId: (activeThreadId, options) =>
     set((state) => {
+      // The draft's Auto-compact pick moves to the thread it became, then pairing saves it there.
+      const carryAutoCompact =
+        options?.fromDraft &&
+        activeThreadId !== null &&
+        state.chatAutoCompactThreadId === state.activeThreadId &&
+        state.chatAutoCompactPercent !== null;
+      if (carryAutoCompact) {
+        unsavedChatAutoCompact.set(activeThreadId, state.chatAutoCompactPercent);
+      }
       if (activeThreadId !== state.activeThreadId && threadSettingsWriteThreadId !== null) {
         flushThreadScopedSettingsWrite();
       }
@@ -6307,6 +6333,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
+        ...(carryAutoCompact ? { chatAutoCompactThreadId: activeThreadId } : {}),
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
           ? clearDraftChatSettings(state)
           : {}),
@@ -6322,20 +6349,27 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const saved =
         normalizeAutoCompactPercent(settings?.autoCompactPercent) ?? null;
       const current = get();
-      // A draft's pick is held for the thread it becomes, as heldFields does for the snapshot.
-      const held =
-        threadId !== null &&
-        saved === null &&
-        current.chatAutoCompactThreadId === null &&
-        threadId === current.activeThreadId
-          ? current.chatAutoCompactPercent
-          : null;
-      set({
-        chatAutoCompactPercent: saved ?? held,
-        chatAutoCompactThreadId: threadId,
-      });
-      if (threadId !== null && held !== null) {
-        void saveChatAutoCompactPercent(threadId, held);
+      const owner = current.chatAutoCompactThreadId;
+      // Pairing resets to defaults (a null apply) before the new chat's row is read; its own pick survives.
+      if (threadId === null && owner === current.activeThreadId) {
+        // keep
+      } else {
+        // A draft's pick, or one its row has not accepted yet, is held for the thread it becomes.
+        const held =
+          threadId === null || saved !== null
+            ? null
+            : unsavedChatAutoCompact.has(threadId)
+              ? (unsavedChatAutoCompact.get(threadId) ?? null)
+              : owner === null && threadId === current.activeThreadId
+                ? current.chatAutoCompactPercent
+                : null;
+        set({
+          chatAutoCompactPercent: saved ?? held,
+          chatAutoCompactThreadId: threadId,
+        });
+        if (threadId !== null && held !== null) {
+          saveChatAutoCompactPercent(threadId, held);
+        }
       }
     }
     set((state) => {
@@ -7690,7 +7724,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     // No queuedSettingsEpoch bump: it keys the popover's context card, which would remount and recount per tick.
     set({ chatAutoCompactPercent: percent, chatAutoCompactThreadId: threadId });
     if (threadId && options?.persist !== false) {
-      void saveChatAutoCompactPercent(threadId, percent);
+      saveChatAutoCompactPercent(threadId, percent);
     }
   },
   setKeepRunningWhenTabClosed: (keepRunningWhenTabClosed) =>
