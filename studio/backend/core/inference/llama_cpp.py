@@ -3690,6 +3690,32 @@ def _is_rehearsal_prefix(
     return False
 
 
+# Non-promotable names never hold a tail, so dropping them leaves the visible text identical; =0 restores the full scan.
+_STREAM_HOLD_CATALOG = os.environ.get("UNSLOTH_STUDIO_STREAM_HOLD_CATALOG", "1").strip() != "0"
+_STREAM_HOLD_CATALOG_LOGGED = False
+
+
+def _gguf_hold_tools(active_tools: list[dict]) -> list[dict]:
+    global _STREAM_HOLD_CATALOG_LOGGED
+    if not _STREAM_HOLD_CATALOG:
+        return active_tools
+    held = [
+        tool
+        for tool in active_tools
+        if isinstance(tool, dict)
+        and isinstance(tool.get("function"), dict)
+        and _markerless_promotable(tool["function"].get("name"), None)
+    ]
+    if not _STREAM_HOLD_CATALOG_LOGGED and len(held) != len(active_tools):
+        _STREAM_HOLD_CATALOG_LOGGED = True
+        logger.info(
+            "UNSLOTH_STUDIO_STREAM_HOLD_CATALOG: display-hold check scans %d of %d tool names",
+            len(held),
+            len(active_tools),
+        )
+    return held
+
+
 def _held_rehearsal_tail_len(text: str, active_tools: list[dict]) -> int:
     """Holds a trailing bare tool name back while its [ARGS] may still arrive, including a bare-Gemma call:NAME{ prefix that the signal scan misses until its brace."""
     names = _gguf_active_tool_names(active_tools)
@@ -59576,6 +59602,8 @@ class LlamaCppBackend:
         _loadable_mcp = mcp_loadable_specs(tools)
         _loadable_mcp_names = set(_gguf_active_tool_names(_loadable_mcp))
         _detect_tools = list(tools or []) + _loadable_mcp
+        # Filter once for display holds only. Detection and execution keep the full catalog.
+        _hold_tools = _gguf_hold_tools(_detect_tools)
         _enabled_names_gate = set(_gguf_active_tool_names(_detect_tools)) if tools else None
         # Detection must see the same names as the strip gate (ORIGINAL list, incl. a spent
         # one-shot), else its repeat is stripped but never drained and the turn ends blank.
@@ -61096,7 +61124,7 @@ class LlamaCppBackend:
                                         cumulative_display += token
                                         cleaned = _strip_tool_markup_streaming(cumulative_display)
                                         # Hold a trailing bare tool name (split rehearsal) until [ARGS] arrives; later prose or stream end releases it.
-                                        _hold = _held_rehearsal_tail_len(cleaned, _detect_tools)
+                                        _hold = _held_rehearsal_tail_len(cleaned, _hold_tools)
                                         _emit = (
                                             cleaned[: len(cleaned) - _hold] if _hold else cleaned
                                         )
@@ -61254,7 +61282,7 @@ class LlamaCppBackend:
                                             cleaned = _strip_tool_markup(
                                                 cumulative_display,
                                             )
-                                            _hold = _held_rehearsal_tail_len(cleaned, _detect_tools)
+                                            _hold = _held_rehearsal_tail_len(cleaned, _hold_tools)
                                             _emit = (
                                                 cleaned[: len(cleaned) - _hold]
                                                 if _hold
