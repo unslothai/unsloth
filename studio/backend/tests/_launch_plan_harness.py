@@ -651,7 +651,10 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
     home = os.path.join(workdir, "home")
     os.makedirs(home, exist_ok = True)
+    # Extra variables for every cell (e.g. a kill switch), set after the scrub below.
+    extra_env = json.loads(os.environ.get("LAUNCH_PLAN_ENV") or "{}")
     _scrub_env()
+    os.environ.update(extra_env)
     os.environ.update(
         {
             "UNSLOTH_HOME": home,
