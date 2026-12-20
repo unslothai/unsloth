@@ -7,7 +7,11 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
+import type * as GpuHooks from "../src/hooks/use-gpu-info.ts";
+import { normalizeDenseQuantSchemes } from "../src/lib/dense-quant-schemes.ts";
+import { normalizeReportedOffloadFitTiers } from "../src/lib/offload-fit-tiers.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 registerBundlerResolver();
 register("./thread-sampling-resolver.mjs", import.meta.url);
@@ -210,4 +214,45 @@ test("one memory figure only when every GPU holding the model shares host memory
   const split = { offloaded: 20, total: 31, overflowLayers: null, gpuWeightsMib: 12288, hostWeightsMib: 5120, expertCacheMib: null };
   assert.equal(describePlacement(split, t, pool([apu, discrete], [1])).memory, "12 GiB in VRAM · 5.0 GiB in RAM");
   assert.equal(describePlacement(split, t, pool([apu], null)).memory, "17 GiB in shared memory");
+});
+
+const gpuHooks = loadWithStubs<typeof GpuHooks>(
+  new URL("../src/hooks/use-gpu-info.ts", import.meta.url),
+  {
+    react: { useState: (initial: unknown) => [initial, () => {}], useEffect: () => {}, useMemo: (read: () => unknown) => read() },
+    "./use-system": { getCachedSystemInfo: () => null },
+    "@/lib/dense-quant-schemes": { normalizeDenseQuantSchemes },
+    "@/lib/offload-fit-tiers": { normalizeReportedOffloadFitTiers },
+  },
+  { relativePassthrough: true },
+);
+
+test("the pool is judged on llama.cpp's devices, not torch's, on a cross-vendor host", () => {
+  // ROCm torch sees only the APU; CUDA llama.cpp runs on the NVIDIA card (main.py's cross-vendor inference_gpu).
+  const system = {
+    gpu: { available: true, backend: "rocm", devices: [{ index: 0, index_kind: "physical", name: "Radeon 890M", memory_total_gb: 4, unified_memory: true }] },
+    inference_gpu: {
+      available: true,
+      backend: "cuda",
+      gguf_gpu_ids_supported: false,
+      devices: [{ index: 0, name: "NVIDIA GeForce RTX 3090", memory_total_gb: 24 }],
+    },
+  };
+  const inference = gpuHooks.toInferenceGpuDevices(system as never);
+  assert.deepEqual(inference.map((d) => [d.name, d.unifiedMemory, d.pinnable]), [["NVIDIA GeForce RTX 3090", false, false]]);
+  const pool = (devices: ReturnType<typeof gpuHooks.toInferenceGpuDevices>) =>
+    placementPool({ appleSilicon: false, devices, loadedGpuIds: null, loadedGpuIndexKind: null });
+  assert.equal(pool(inference), null);
+  // The torch inventory (the APU alone) would have called the card's load one shared pool.
+  assert.equal(pool([{ ...inference[0], name: "Radeon 890M", unifiedMemory: true }]), "shared");
+  // A backend that sends no inference_gpu: the torch inventory is llama.cpp's too.
+  const single = gpuHooks.toInferenceGpuDevices({ gpu: system.gpu } as never);
+  assert.deepEqual(single.map((d) => [d.name, d.unifiedMemory]), [["Radeon 890M", true]]);
+  assert.equal(pool(single), "shared");
+});
+
+test("the chip reads llama.cpp's device inventory", () => {
+  const chip = readSrc("features/chat/components/loaded-placement-chip.tsx");
+  assert.match(chip, /const devices = useInferenceGpuDevices\(\);/);
+  assert.doesNotMatch(chip, /useGpuDevices\(/);
 });

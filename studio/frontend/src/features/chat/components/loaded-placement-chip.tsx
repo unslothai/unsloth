@@ -10,7 +10,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
-import { useGpuDevices, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
+import { useInferenceGpuDevices, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
 import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
@@ -36,7 +36,8 @@ export function LoadedPlacementChip() {
   const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
   const gpu = useInferenceGpuInfo(placement !== null);
-  const devices = useGpuDevices();
+  // llama.cpp's inventory: on a cross-vendor host the torch list names other GPUs.
+  const devices = useInferenceGpuDevices();
   if (placement === null || loading || isExternalModelId(checkpoint)) return null;
   if (!placementResident(loadedModels, checkpoint, variant)) return null;
   // Without a GPU, "all layers on the CPU" is the only placement there is, not news.
