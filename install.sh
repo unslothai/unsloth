@@ -52,6 +52,9 @@ _SHORTCUTS_ONLY=false
 _next_is_package=false
 _next_is_python=false
 _next_is_llama_cpp_dir=false
+_next_is_version=false
+# An unsloth release to install instead of the newest (#24367); UNSLOTH_INSTALL_VERSION for web installs.
+_PIN_VERSION="${UNSLOTH_INSTALL_VERSION:-}"
 _WITH_LLAMA_CPP_DIR="${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}"
 for arg in "$@"; do
     if [ "$_next_is_package" = true ]; then
@@ -69,6 +72,11 @@ for arg in "$@"; do
         _next_is_llama_cpp_dir=false
         continue
     fi
+    if [ "$_next_is_version" = true ]; then
+        _PIN_VERSION="$arg"
+        _next_is_version=false
+        continue
+    fi
     case "$arg" in
         --local) STUDIO_LOCAL_INSTALL=true ;;
         --package) _next_is_package=true ;;
@@ -80,6 +88,8 @@ for arg in "$@"; do
         --verbose|-v) _VERBOSE=true ;;
         --shortcuts-only) _SHORTCUTS_ONLY=true ;;
         --with-llama-cpp-dir) _next_is_llama_cpp_dir=true ;;
+        --version) _next_is_version=true ;;
+        --version=*) _PIN_VERSION="${arg#--version=}" ;;
     esac
 done
 
@@ -540,6 +550,28 @@ fi
 if [ "$_next_is_llama_cpp_dir" = true ]; then
     echo "❌ ERROR: --with-llama-cpp-dir requires a path argument." >&2
     exit 1
+fi
+if [ "$_next_is_version" = true ]; then
+    echo "❌ ERROR: --version requires an unsloth version (e.g. --version 2026.12.8)." >&2
+    exit 1
+fi
+if [ -n "$_PIN_VERSION" ]; then
+    case "$_PIN_VERSION" in
+        [vV]*)
+            echo "❌ ERROR: --version takes an unsloth package version (e.g. 2026.12.8), not a Desktop release tag like $_PIN_VERSION. Settings > About shows both." >&2
+            exit 1 ;;
+        [!0-9]*|*[!0-9A-Za-z.+!-]*)
+            echo "❌ ERROR: --version must be an unsloth package version, e.g. 2026.12.8." >&2
+            exit 1 ;;
+    esac
+    if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
+        echo "❌ ERROR: --version cannot be combined with --local, which installs this checkout." >&2
+        exit 1
+    fi
+    if [ "$PACKAGE_NAME" != "unsloth" ]; then
+        echo "❌ ERROR: --version pins the unsloth package, so it cannot be combined with --package." >&2
+        exit 1
+    fi
 fi
 
 case "$PACKAGE_NAME" in
@@ -3097,6 +3129,7 @@ _maybe_reroute_strixhalo_to_2404() {
     fi
     _rr_args=""
     [ "$PACKAGE_NAME" != "unsloth" ] && _rr_args="$_rr_args --package $(_rr_q "$PACKAGE_NAME")"
+    [ -n "$_PIN_VERSION" ] && _rr_args="$_rr_args --version $(_rr_q "$_PIN_VERSION")"
     [ -n "$_USER_PYTHON" ] && _rr_args="$_rr_args --python $(_rr_q "$_USER_PYTHON")"
     [ "$_VERBOSE" = true ] && _rr_args="$_rr_args --verbose"
     [ "$TAURI_MODE" = true ] && _rr_args="$_rr_args --tauri"
@@ -8126,7 +8159,55 @@ _relax_unsloth_floors_to_index() {
             > "$_UNSLOTH_FEED_CEILING_MARKER" 2>/dev/null || true
     fi
 }
-_relax_unsloth_floors_to_index
+# --version: the release's own wheel names the unsloth-zoo it shipped with as its floor (#24367).
+# Prints that floor (empty when it names none); exits 2 when the index has no such release.
+_pinned_zoo_floor() {
+    "$_VENV_PY" -I - "$1" <<'UNSLOTH_PIN_PY'
+import re
+import subprocess
+import sys
+import tempfile
+from importlib.metadata import distributions
+
+with tempfile.TemporaryDirectory(prefix="unsloth-pin-") as target:
+    cmd = ["uv", "pip", "install", "--python", sys.executable, "--no-deps", "--quiet"]
+    result = subprocess.run(
+        [*cmd, "--target", target, "unsloth==" + sys.argv[1]],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=300,
+    )
+    if result.returncode:
+        raise SystemExit(2)
+    for dist in distributions(path=[target]):
+        if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
+            continue
+        for req in dist.requires or []:
+            m = re.match(r"(?i)unsloth[-_.]zoo\s*>=\s*([0-9][0-9A-Za-z.+!-]*)\s*(?:[,;]|$)", req)
+            if m and "extra" not in req:
+                print(m.group(1))
+                raise SystemExit(0)
+UNSLOTH_PIN_PY
+}
+_pin_unsloth_version() {
+    rm -f "$_UNSLOTH_FEED_CEILING_MARKER"
+    _puv_rc=0
+    _puv_zoo=$(_pinned_zoo_floor "$_PIN_VERSION") || _puv_rc=$?
+    if [ "$_puv_rc" -ne 0 ]; then
+        tauri_log "ERROR" "unsloth $_PIN_VERSION is not available"
+        substep "[ERROR] unsloth $_PIN_VERSION is not on your package index. Releases: https://pypi.org/project/unsloth/#history" "$C_ERR"
+        return 1
+    fi
+    _unsloth_release_install_spec="unsloth==$_PIN_VERSION"
+    _unsloth_desktop_install_spec=$_unsloth_release_install_spec
+    _unsloth_zoo_install_spec="unsloth-zoo${_puv_zoo:+==$_puv_zoo}"
+    substep "installing unsloth $_PIN_VERSION + unsloth-zoo ${_puv_zoo:-(newest compatible)} (--version)"
+}
+if [ -n "$_PIN_VERSION" ]; then
+    _pin_unsloth_version || exit 1
+else
+    _relax_unsloth_floors_to_index
+fi
 
 if [ "$_MIGRATED" = true ]; then
     _gfx906_bnb_snapshot
@@ -8406,7 +8487,7 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
         fi
         run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
             ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
-            --upgrade-package unsloth -- "$_unsloth_install_pkg"
+            --upgrade-package unsloth -- "$_unsloth_install_pkg" ${_PIN_VERSION:+"$_unsloth_zoo_install_spec"}
     fi
     [ -n "$_UNSLOTH_TORCH_OVERRIDES" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES"
     _UNSLOTH_TORCH_OVERRIDES=""
@@ -8441,7 +8522,7 @@ else
                 ;;
             *) _unsloth_install_pkg="$PACKAGE_NAME" ;;
         esac
-        run_install_cmd_retry "install unsloth (auto torch backend)" uv pip install --python "$_VENV_PY" --torch-backend=auto -- "$_unsloth_install_pkg"
+        run_install_cmd_retry "install unsloth (auto torch backend)" uv pip install --python "$_VENV_PY" --torch-backend=auto -- "$_unsloth_install_pkg" ${_PIN_VERSION:+"$_unsloth_zoo_install_spec"}
     fi
 fi
 
