@@ -4,6 +4,7 @@
 """A typed context must survive Auto's NemoChonk drafter/cache choice."""
 
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -36,6 +37,9 @@ def _capture(root):
         "typed": {},
         "256k": {"ctx": 262144},
         "auto": {"ctx": 0},
+        "auto_unset": {"ctx": 0, "env": {}},
+        "typed_off": {"env": {}, "spec": "off"},
+        "256k_off": {"ctx": 262144, "env": {}, "spec": "off"},
         "unset": {"env": {}},
         "off": {"env": {key: "0"}},
         "master_off": {"env": {key: "1", "UNSLOTH_SPILL_MTP_CACHE_ALL": "0"}},
@@ -76,13 +80,16 @@ def plans(tmp_path_factory):
     return rows
 
 
-@pytest.mark.parametrize("name, ctx", [("typed", "291328"), ("256k", "262144"), ("auto", "291328")])
+def _norm(args):
+    return [re.sub(r"llama_api_key_[0-9a-f]+", "KEY", a) for a in args]
+
+
+@pytest.mark.parametrize("name, ctx", [("typed", "291328"), ("256k", "262144")])
 def test_expert_cache_without_context_loss(plans, name, ctx):
     row = plans[name]
     args = row["argv"]
     assert args[args.index("-c") + 1] == ctx
-    if name != "auto":
-        assert args[args.index("--fit-ctx") + 1] == ctx
+    assert args[args.index("--fit-ctx") + 1] == ctx
     assert args[args.index("--parallel") + 1] == "2" and "--kv-unified" in args
     assert args[args.index("--moe-cache-mib") + 1] == "auto"
     assert args[args.index("--ubatch-size") + 1] == "2048"
@@ -99,3 +106,16 @@ def test_mtp_controls(plans, name):
     args = plans[name]["argv"]
     assert args[args.index("--spec-type") + 1] == "draft-mtp"
     assert ("--moe-cache-mib" in args) == (name == "short")
+
+
+@pytest.mark.parametrize("name, off", [("typed", "typed_off"), ("256k", "256k_off")])
+def test_typed_context_matches_spec_off(plans, name, off):
+    # The opt-in gives Auto speculation the plan the user gets by turning speculation off at the same length.
+    on, ref = _norm(plans[name]["argv"]), _norm(plans[off]["argv"])
+    assert on == ref, (on, ref)
+
+
+def test_auto_context_is_unchanged(plans):
+    # Auto context already drops the drafter on main and launches the spec-off plan; the switch adds nothing.
+    assert _norm(plans["auto"]["argv"]) == _norm(plans["auto_unset"]["argv"])
+    assert "--model-draft" not in plans["auto"]["argv"]
