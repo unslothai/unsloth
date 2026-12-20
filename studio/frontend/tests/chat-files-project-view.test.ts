@@ -101,6 +101,8 @@ function bridges(view: View): number {
     closeEditorPreview: () => {},
     TemporaryChatSaveBridge: "temporary-save",
     ChatFilesBridge: "chat-files",
+    ComposerContextMeterContext: { Provider: "context-meter" },
+    composerContextMeter: null,
     currentProject: { name: "Project" },
     currentProjectItems: [],
     rotateProjectNewThreadNonce: () => {},

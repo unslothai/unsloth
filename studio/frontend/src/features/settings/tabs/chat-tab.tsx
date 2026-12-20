@@ -774,7 +774,9 @@ export function ChatTab() {
               value={effectiveAutoCompactPercent(autoCompactPercent)}
               inherited={undefined}
               inheritedLabel={t("context.autoCompact.auto")}
-              onChange={(percent) => setAutoCompactPercent(percent ?? 0)}
+              onChange={(percent, final) => {
+                if (final) setAutoCompactPercent(percent ?? 0);
+              }}
             />
           </SettingsRow>
         ) : null}

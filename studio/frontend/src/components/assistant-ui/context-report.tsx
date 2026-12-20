@@ -64,6 +64,7 @@ export function ContextPanel({
   memoryContextLength,
   memoryConnection,
   autoCompact,
+  compactAt,
 }: {
   cloud: boolean;
   renderUsage: RenderContextUsage;
@@ -71,6 +72,8 @@ export function ContextPanel({
   memoryConnection?: ComponentProps<typeof ContextMemory>["connection"];
   /** Null where this chat cannot compact (auto-compact off, a server that compacts itself). */
   autoCompact?: ComponentProps<typeof ChatAutoCompact> | null;
+  /** The live trigger, so moving "Auto-compact at" updates the card without a recount. */
+  compactAt?: number | null;
 }) {
   const t = useT();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
@@ -79,7 +82,12 @@ export function ContextPanel({
   const [memoryRevision, setMemoryRevision] = useState(0);
   return (
     <>
-      <PanelUsage key={memoryRevision} cloud={cloud} renderUsage={renderUsage} />
+      <PanelUsage
+        key={memoryRevision}
+        cloud={cloud}
+        renderUsage={renderUsage}
+        compactAt={compactAt}
+      />
       {autoCompact ? <ChatAutoCompact {...autoCompact} /> : null}
       {remoteId && !temporary ? (
         <ContextMemory
@@ -103,10 +111,11 @@ export function ContextPanel({
   );
 }
 
-const PanelUsage: FC<{ cloud: boolean; renderUsage: RenderContextUsage }> = ({
-  cloud,
-  renderUsage,
-}) => {
+const PanelUsage: FC<{
+  cloud: boolean;
+  renderUsage: RenderContextUsage;
+  compactAt?: number | null;
+}> = ({ cloud, renderUsage, compactAt }) => {
   const t = useT();
   const running = useChatRuntimeStore((s) =>
     Object.values(s.runningByThreadId).some(Boolean),
@@ -135,14 +144,16 @@ const PanelUsage: FC<{ cloud: boolean; renderUsage: RenderContextUsage }> = ({
     <ContextCard
       key={JSON.stringify([threadKey, contextReportBranch(settled), epoch])}
       renderUsage={renderUsage}
+      compactAt={compactAt}
     />
   );
 };
 
-const ContextCard: FC<{ onDismiss?: () => void; renderUsage?: RenderContextUsage }> = ({
-  onDismiss,
-  renderUsage,
-}) => {
+const ContextCard: FC<{
+  onDismiss?: () => void;
+  renderUsage?: RenderContextUsage;
+  compactAt?: number | null;
+}> = ({ onDismiss, renderUsage, compactAt: liveCompactAt }) => {
   const t = useT();
   const aui = useAui();
   const ref = useRef<HTMLElement>(null);
@@ -199,6 +210,7 @@ const ContextCard: FC<{ onDismiss?: () => void; renderUsage?: RenderContextUsage
   }, [aui, branch, cached, remoteId]);
 
   const view = count.state === "done" ? count.view : null;
+  const shownCompactAt = liveCompactAt ?? view?.compactAt?.tokens;
   const labels = {
     system: t("context.systemPrompt"),
     memory: t("context.memoryFacts"),
@@ -227,9 +239,9 @@ const ContextCard: FC<{ onDismiss?: () => void; renderUsage?: RenderContextUsage
           ? {
               used: view.used,
               capacity: view.window,
-              compactAt: view.compactAt?.tokens,
-              reserve: view.compactAt && view.compactAt.tokens < view.window ? {
-                tokens: view.window - view.compactAt.tokens,
+              compactAt: shownCompactAt,
+              reserve: shownCompactAt && shownCompactAt < view.window ? {
+                tokens: view.window - shownCompactAt,
                 label: t("context.replySpace"),
                 freeLabel: t("context.availableBeforeCompaction"),
               } : undefined,

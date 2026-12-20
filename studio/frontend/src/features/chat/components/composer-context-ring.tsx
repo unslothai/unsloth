@@ -49,7 +49,7 @@ export const ComposerContextRing: FC = () => {
           type="button"
           aria-label={`${t("chatExtras.contextUsage.composerTitle")}: ${label}`}
           data-slot="composer-context-ring"
-          className="flex size-7 shrink-0 items-center justify-center rounded-full text-chat-icon-fg outline-none focus-visible:ring-2 focus-visible:ring-ring [--track:rgb(0_0_0_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:[--track:rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]"
+          className="-me-1 flex h-7 w-5 shrink-0 items-center justify-center rounded-full text-chat-icon-fg outline-none focus-visible:ring-2 focus-visible:ring-ring [--track:rgb(0_0_0_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:[--track:rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]"
         >
           <UsageRing
             percent={percent}

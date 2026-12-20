@@ -5855,6 +5855,7 @@ export function ChatPage({
                                 renderUsage={renderUsage}
                                 memoryContextLength={isExternalModel ? cloudCompactionThreshold : (loadedContextLength ?? 4096)}
                                 memoryConnection={isExternalModel ? memoryConnection : null}
+                                compactAt={isExternalModel ? cloudCompactAt : localCompactAt}
                                 autoCompact={
                                   isExternalModel
                                     ? cloudCompactAt !== null

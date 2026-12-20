@@ -3577,7 +3577,11 @@ type ChatRuntimeStore = {
   setDeduplicateToolCalls: (enabled: boolean) => void;
   setAutoCompactEnabled: (enabled: boolean) => void;
   setAutoCompactPercent: (percent: number) => void;
-  setChatAutoCompactPercent: (percent: number | null) => void;
+  /** `persist: false` while a slider drags: the value shows live and is saved once on release. */
+  setChatAutoCompactPercent: (
+    percent: number | null,
+    options?: { persist?: boolean },
+  ) => void;
   setKeepRunningWhenTabClosed: (enabled: boolean) => void;
   setMaxToolCallsPerMessage: (value: number) => void;
   setToolCallTimeout: (value: number) => void;
@@ -7666,14 +7670,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
-  setChatAutoCompactPercent: (percent) => {
+  setChatAutoCompactPercent: (percent, options) => {
     const threadId = get().activeThreadId;
-    set((state) => ({
-      chatAutoCompactPercent: percent,
-      chatAutoCompactThreadId: threadId,
-      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-    }));
-    if (threadId) void saveChatAutoCompactPercent(threadId, percent);
+    // No queuedSettingsEpoch bump: it keys the popover's context card, which would remount and recount per tick.
+    set({ chatAutoCompactPercent: percent, chatAutoCompactThreadId: threadId });
+    if (threadId && options?.persist !== false) {
+      void saveChatAutoCompactPercent(threadId, percent);
+    }
   },
   setKeepRunningWhenTabClosed: (keepRunningWhenTabClosed) =>
     set((state) => {

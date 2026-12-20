@@ -30,7 +30,11 @@ export function DisclosureSummary({
         strokeWidth={1.75}
         className="size-3.5 shrink-0 text-muted-foreground transition-[transform,color] group-hover/disclosure:text-foreground [details[open]>summary>&]:rotate-90"
       />
-      {value != null ? <span className="ml-auto shrink-0 pl-3 tabular-nums text-muted-foreground">{value}</span> : null}
+      {value != null ? (
+        <span className="ml-auto shrink-0 pl-3 tabular-nums text-muted-foreground">
+          {value}
+        </span>
+      ) : null}
     </summary>
   );
 }
@@ -59,7 +63,11 @@ export type ContextSummaryData = {
     detail?: ReactNode;
   }[];
   reserve?: { tokens: number; label: string; freeLabel?: string };
-  inventories?: readonly { key: string; label: string; items: readonly string[] }[];
+  inventories?: readonly {
+    key: string;
+    label: string;
+    items: readonly string[];
+  }[];
   compactAt?: number | null;
   prompt?: string | null;
 };
@@ -106,7 +114,11 @@ export function ContextSummary({
       ) : (
         <>
           {heading}
-          {status && <p role="status" className="text-muted-foreground">{status}</p>}
+          {status && (
+            <p role="status" className="text-muted-foreground">
+              {status}
+            </p>
+          )}
         </>
       )}
       {children}
@@ -155,12 +167,17 @@ function Breakdown({
       tokens: unused - reserved,
       color: "color-mix(in oklab, var(--muted-foreground) 25%, transparent)",
     },
-    ...(data.reserve ? [{
-      key: "reserve",
-      label: data.reserve.label,
-      tokens: reserved,
-      color: "color-mix(in oklab, var(--muted-foreground) 50%, transparent)",
-    }] : []),
+    ...(data.reserve
+      ? [
+          {
+            key: "reserve",
+            label: data.reserve.label,
+            tokens: reserved,
+            color:
+              "color-mix(in oklab, var(--muted-foreground) 50%, transparent)",
+          },
+        ]
+      : []),
   ];
   const percent = Math.min(100, Math.round((100 * used) / capacity));
   const formatTokens = exactCounts ? exactTokenLabel : tokenLabel;
@@ -190,18 +207,11 @@ function Breakdown({
               </span>
             </div>
           </div>
-          <div className="relative" aria-hidden="true">
-            <div
-              className="h-1 rounded-full rtl:-scale-x-100"
-              style={{ background: trackBackground(rows) }}
-            />
-            {compactAt != null && compactAt > 0 && (
-              <div
-                className="absolute -inset-y-0.5 w-px bg-muted-foreground"
-                style={{ insetInlineStart: `${Math.min(100, (100 * compactAt) / capacity)}%` }}
-              />
-            )}
-          </div>
+          <div
+            aria-hidden="true"
+            className="h-1 rounded-full rtl:-scale-x-100"
+            style={{ background: trackBackground(rows) }}
+          />
         </div>
         <dl className="mt-0.5 grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-3 gap-y-1">
           {rows.map(({ key, ...row }) => (
@@ -214,14 +224,22 @@ function Breakdown({
           ))}
         </dl>
       </div>
-      {data.inventories?.filter((group) => group.items.length > 0).map((group) => (
-        <details key={group.key}>
-          <DisclosureSummary value={group.items.length}>{group.label}</DisclosureSummary>
-          <ul className="mt-1 max-h-40 overflow-y-auto text-xs leading-5 text-muted-foreground">
-            {group.items.map((item, index) => <li key={index} className="break-words">{item}</li>)}
-          </ul>
-        </details>
-      ))}
+      {data.inventories
+        ?.filter((group) => group.items.length > 0)
+        .map((group) => (
+          <details key={group.key}>
+            <DisclosureSummary value={group.items.length}>
+              {group.label}
+            </DisclosureSummary>
+            <ul className="mt-1 max-h-40 overflow-y-auto text-xs leading-5 text-muted-foreground">
+              {group.items.map((item, index) => (
+                <li key={index} className="break-words">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ))}
       {((compactAt != null && compactAt > 0) || prompt) && (
         <div className="grid gap-1 text-xs leading-4 text-muted-foreground">
           {compactAt != null && compactAt > 0 && (
@@ -243,14 +261,18 @@ function Breakdown({
               {rows.map(({ key, label, tokens }) => (
                 <Fragment key={key}>
                   <dt>{label}</dt>
-                  <dd className="text-right tabular-nums">{exactTokenLabel(tokens)}</dd>
+                  <dd className="text-right tabular-nums">
+                    {exactTokenLabel(tokens)}
+                  </dd>
                 </Fragment>
               ))}
             </dl>
             {compactAt != null && compactAt > 0 && (
               <p>{compactionLabel(exactTokenLabel)}</p>
             )}
-            <div className="border-t border-border/60 pt-2">{technicalDetails}</div>
+            <div className="border-t border-border/60 pt-2">
+              {technicalDetails}
+            </div>
           </div>
         </details>
       )}

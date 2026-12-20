@@ -11,8 +11,11 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { FC, ReactNode } from "react";
-import { formatTokenCountFull } from "../lib/context-usage-bar-state";
+import { type FC, type ReactNode, useState } from "react";
+import {
+  formatTokenCount,
+  formatTokenCountFull,
+} from "../lib/context-usage-bar-state";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import {
   AUTO_COMPACT_PERCENT_DEFAULT,
@@ -41,7 +44,8 @@ export const AutoCompactControl: FC<{
   used?: number | null;
   /** Where Auto compacts when nothing above it sets a percent. */
   autoTrigger?: number | null;
-  onChange: (percent: number | undefined) => void;
+  /** `final` is false while the slider drags and true once a value is chosen. */
+  onChange: (percent: number | undefined, final: boolean) => void;
   footer?: ReactNode;
   className?: string;
   /** Off where the surrounding row already names the setting. */
@@ -60,7 +64,12 @@ export const AutoCompactControl: FC<{
   showLabel = true,
 }) => {
   const t = useT();
-  const effective = value ?? inherited;
+  // The dragged value, until release: a caller that saves only final values still moves the thumb.
+  const [draft, setDraft] = useState<number | undefined>(undefined);
+  // Whether the "past it" notice showed when the drag began: held until release so the height never jumps.
+  const [pastAtDragStart, setPastAtDragStart] = useState(false);
+  const selected = draft ?? value;
+  const effective = selected ?? inherited;
   const sliderValue = Math.min(
     effective ?? AUTO_COMPACT_PERCENT_DEFAULT,
     AUTO_COMPACT_PROMPT_SHARE_MAX,
@@ -71,10 +80,18 @@ export const AutoCompactControl: FC<{
         ? promptTriggerTokens(window, effective)
         : (autoTrigger ?? null)
       : null;
+  const livePast =
+    trigger !== null && typeof used === "number" && used >= trigger;
+  const past = draft === undefined ? livePast : pastAtDragStart;
   const choices: number[] = [...AUTO_COMPACT_PERCENT_PRESETS];
-  if (value !== undefined && !choices.includes(value)) choices.push(value);
+  if (selected !== undefined && !choices.includes(selected))
+    choices.push(selected);
   choices.sort((a, b) => b - a);
-  const label = (percent: number) => `${percent}%`;
+  // A known window names each choice by the prompt size it compacts at; without one, by share.
+  const label = (percent: number) =>
+    window && window > 1
+      ? formatTokenCount(promptTriggerTokens(window, percent))
+      : `${percent}%`;
   return (
     <div
       className={cn("grid gap-2", className)}
@@ -82,7 +99,7 @@ export const AutoCompactControl: FC<{
     >
       <div
         className={cn(
-          "flex items-center gap-3",
+          "flex items-start gap-3",
           showLabel ? "justify-between" : "justify-end",
         )}
       >
@@ -92,9 +109,9 @@ export const AutoCompactControl: FC<{
           </label>
         ) : null}
         <Select
-          value={value === undefined ? INHERIT : String(value)}
+          value={selected === undefined ? INHERIT : String(selected)}
           onValueChange={(next) =>
-            onChange(next === INHERIT ? undefined : Number(next))
+            onChange(next === INHERIT ? undefined : Number(next), true)
           }
         >
           <SelectTrigger
@@ -120,9 +137,21 @@ export const AutoCompactControl: FC<{
         max={AUTO_COMPACT_PROMPT_SHARE_MAX}
         step={AUTO_COMPACT_PERCENT_STEP}
         value={[sliderValue]}
-        onValueChange={([percent]) => onChange(percent)}
+        onValueChange={([percent]) => {
+          if (draft === undefined) setPastAtDragStart(livePast);
+          setDraft(percent);
+          onChange(percent, false);
+        }}
+        onValueCommit={([percent]) => {
+          setDraft(undefined);
+          onChange(percent, true);
+        }}
         aria-label={t("context.autoCompact.title")}
-        thumbValueText={(percent) => label(percent)}
+        thumbValueText={(percent) =>
+          window && window > 1
+            ? `${label(percent)} (${percent}%)`
+            : label(percent)
+        }
       />
       <p className="text-xs leading-snug text-muted-foreground">
         {trigger !== null
@@ -130,9 +159,7 @@ export const AutoCompactControl: FC<{
               tokens: formatTokenCountFull(trigger),
             })
           : t("context.autoCompact.help")}
-        {trigger !== null && typeof used === "number" && used >= trigger
-          ? ` ${t("context.autoCompact.nextMessage")}`
-          : ""}
+        {past ? ` ${t("context.autoCompact.nextMessage")}` : ""}
       </p>
       {footer}
     </div>
@@ -171,7 +198,12 @@ export const ChatAutoCompact: FC<{
       inheritedLabel={
         inherited === undefined
           ? t("context.autoCompact.auto")
-          : t("context.autoCompact.inherited", { value: `${inherited}%` })
+          : t("context.autoCompact.inherited", {
+              value:
+                window && window > 1
+                  ? formatTokenCount(promptTriggerTokens(window, inherited))
+                  : `${inherited}%`,
+            })
       }
       window={window}
       used={used}
@@ -180,7 +212,7 @@ export const ChatAutoCompact: FC<{
           ? autoTrigger
           : localCompactionTrigger({ contextLength: window, maxTokens })
       }
-      onChange={(percent) => setOwn(percent ?? null)}
+      onChange={(percent, final) => setOwn(percent ?? null, { persist: final })}
       footer={
         <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
           <span>{t("context.autoCompact.thisChat")}</span>
