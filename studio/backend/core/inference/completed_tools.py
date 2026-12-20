@@ -42,7 +42,6 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
     # Never move a receipt ahead of a retained question that originally preceded it.
     edge = next((i for i, m in enumerate(messages) if m is fitted[insert]), None)
     if edge is None:
-        # The checkpoint can restate several identical user turns as copies.
         remaining = fitted.count(fitted[insert])
         edge = 0
         for i in reversed(range(len(messages))):
@@ -72,7 +71,6 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
             continue
         pair, _ = compact_completed_tool_arguments([assistant, reply])
         if len(body) > 384:
-            # Keep the actual spill reference even when paging advice pushes it out of the tail.
             spill = body.rfind(".unsloth_tool_output/")
             tail = body[spill : spill + 160] if 192 <= spill < len(body) - 160 else body[-160:]
             body = body[:192] + "\n[excerpt omitted]\n" + tail

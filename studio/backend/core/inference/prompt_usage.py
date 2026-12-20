@@ -23,7 +23,6 @@ class PromptUsage:
     def record(self, messages, usage):
         self.prefix = None
         count = (usage or {}).get("prompt_tokens")
-        # Billed iterations do not describe the prefix that will be sent again.
         if usage and (
             usage.get("compaction_input_tokens")
             or usage.get("compaction_output_tokens")

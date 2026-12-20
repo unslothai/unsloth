@@ -2830,7 +2830,6 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     if branch is None:
         from storage import studio_db
         branch = _as_wire(_active_chain(studio_db.list_chat_messages(thread_id)))
-        # Stored calls carry their names and arguments in the content parts.
         for message in branch:
             if message.get("tool_calls") and isinstance(message.get("content"), list):
                 message["tool_calls"] = [

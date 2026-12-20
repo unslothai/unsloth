@@ -59958,7 +59958,6 @@ class LlamaCppBackend:
                         ) - sum(self._estimate_countable_message(m) for m in conversation)
                     if truncation:
                         _extend_live_branch(_before_fit)
-                        # Copies inserted by the fitter are not new transcript events.
                         _projected = {
                             id(m): m for m in conversation if id(m) not in _live_branch_ids
                         }
@@ -61988,7 +61987,6 @@ class LlamaCppBackend:
                     _reset_price = []
 
                     def _after_reset(probe, room = None):
-                        # Preview the reset price; the next fit resets only if it still needs this room.
                         if not (
                             _preflight_succeeded
                             and _request_uses_checkpoint(context_policy)

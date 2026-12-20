@@ -92,7 +92,6 @@ def handoff(backend, previous, messages, fitted, tools, budget, count, cancel, u
             )
             if not 0 < tokens <= window - _LIMIT:
                 return None
-        # Changing tool choice can remove the catalogue from the rendered prefix.
         old, new = rendered
         if (
             not old

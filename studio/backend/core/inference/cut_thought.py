@@ -71,7 +71,6 @@ def mark(
             return False
         for cache in (_taken, _pending):
             size += sum(_size(k, entry) for k, (_, entry) in cache.items())
-        # Prefer an unconsumed continuation over an older transcript annotation.
         for cache in (_taken, _pending):
             while cache and (size > _CACHE_BYTES or len(_taken) + len(_pending) >= _CACHE_ENTRIES):
                 oldest = next(iter(cache))
