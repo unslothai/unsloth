@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A small offline shell tool for the fictional Harbor Awards fixture."""
 
 import json
 import subprocess

@@ -114,7 +114,7 @@ def profile(work, agent, model, window):
 
 
 def scripted(work, window, code):
-    """Reference state machine. Force a checkpoint even with pending parallel calls."""
+    """Force a checkpoint even with pending parallel calls."""
     state = dict(task = harbor.CATEGORY, pending = [], history = [], facts = [], errors = [])
     checkpoints = 0
 
