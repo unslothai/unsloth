@@ -61,10 +61,11 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import {
+  ArrowLeft01Icon,
   Cancel01Icon,
   Download01Icon,
   FilterMailIcon,
-  FolderLibraryIcon,
+  LeftToRightListBulletIcon,
   Search01Icon,
   SidebarRightIcon,
 } from "@hugeicons/core-free-icons";
@@ -96,6 +97,7 @@ import {
 } from "../lib/chat-files";
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
+import { isAttachmentCopy, summaryOutputs } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { userPromptPreview } from "../utils/rewind";
@@ -104,6 +106,14 @@ import {
   ChatFileIcon,
 } from "./chat-file-icon";
 import { CHAT_MENU_TRIGGER } from "./chat-header-menu";
+import {
+  ChatSummaryPage,
+  SUMMARY_ICON,
+  SUMMARY_PREVIEW_ROWS,
+  SummaryRow,
+  SummaryViewAll,
+  useChatHasMessages,
+} from "./chat-summary";
 
 const useChatFiles = create<{ files: ChatFile[] }>(() => ({ files: [] }));
 
@@ -696,6 +706,7 @@ function ChatFilesContents({
   onViewChange,
   search,
   panel = false,
+  onBack,
 }: {
   files: ChatFile[];
   onJump: JumpToMessage;
@@ -704,6 +715,8 @@ function ChatFilesContents({
   onViewChange: (view: ChatFilesView) => void;
   search: RefObject<HTMLInputElement | null>;
   panel?: boolean;
+  /** In the header's Summary: back to its first page. */
+  onBack?: () => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -783,7 +796,17 @@ function ChatFilesContents({
           : "w-80 max-w-[calc(100vw-1rem)] max-h-(--radix-popover-content-available-height)",
       )}
     >
-      <div className="flex items-center gap-2 ps-3 pe-1 pb-2">
+      <div className={cn("flex items-center gap-2 pe-1 pb-2", onBack ? "ps-0.5" : "ps-3")}>
+        {onBack ? (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label={t("chatFiles.summary.back")}
+            className={cn(CHAT_FILE_ICON_BUTTON, "-me-1")}
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.75} className="size-4" />
+          </button>
+        ) : null}
         <p className="min-w-0 truncate text-sm font-medium">
           {t("chatFiles.title")}
         </p>
@@ -986,7 +1009,7 @@ export function ChatFilesPanel() {
               aria-pressed={source === value}
               data-active={source === value}
               onClick={() => setSource(value)}
-              className="flex h-7 items-center rounded-full px-3 text-ui-13 font-medium transition-colors data-[active=false]:text-muted-foreground data-[active=false]:hover:text-foreground data-[active=true]:bg-background data-[active=true]:text-foreground data-[active=true]:shadow-sm"
+              className="flex h-8 items-center gap-1.5 rounded-full px-3 text-ui-13 font-medium transition-colors data-[active=false]:text-muted-foreground data-[active=false]:hover:text-foreground data-[active=true]:bg-background data-[active=true]:text-foreground data-[active=true]:shadow-sm"
             >
               {t(value === "chat" ? "browser.surfaces.filesChat" : "browser.surfaces.filesProject")}
             </button>
@@ -1023,18 +1046,82 @@ export function useChatHasFiles(): boolean {
   return useChatFiles((state) => state.files.length > 0) || projectId !== null;
 }
 
+function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: JumpToMessage; onOpened: () => void }) {
+  const t = useT();
+  const { save, jump } = useFileActions(file, onJump);
+  const open = () => {
+    openChatFile(file)
+      .then((opened) => {
+        if (opened) onOpened();
+        else if (jump) jump();
+        else void save();
+      })
+      .catch(() => toast.error(t("linkMenu.openFailed", { name: file.name })));
+  };
+  return (
+    <SummaryRow
+      data={file.id}
+      icon={
+        file.kind === "image" && chatFilePreviewSource(file) !== null ? (
+          <span className={cn(SUMMARY_ICON, "grid place-items-center [&>span]:size-full [&_img]:size-full")}>
+            <RowThumb key={file.messageId} file={file} />
+          </span>
+        ) : (
+          <ChatFileIcon file={file} className={cn(SUMMARY_ICON, "text-current")} />
+        )
+      }
+      label={file.name}
+      onClick={open}
+    />
+  );
+}
+
+/** The Outputs rows of the Summary page: the newest files, then the way into the full list. */
+function SummaryOutputs({
+  files,
+  onJump,
+  onOpened,
+  onViewAll,
+}: {
+  files: ChatFile[];
+  onJump: JumpToMessage;
+  onOpened: () => void;
+  onViewAll: () => void;
+}) {
+  const t = useT();
+  const outputs = useMemo(() => summaryOutputs(files), [files]);
+  return (
+    <>
+      {outputs.slice(0, SUMMARY_PREVIEW_ROWS).map((file) => (
+        <SummaryFileRow key={file.id} file={file} onJump={onJump} onOpened={onOpened} />
+      ))}
+      <SummaryViewAll
+        label={t("chatFiles.summary.viewAll", { count: files.length })}
+        onClick={onViewAll}
+      />
+    </>
+  );
+}
+
+/**
+ * The header's Summary: what the chat made, what it read and what it runs on, with the chat's
+ * full Files list one step in. Not shown for a new chat, which has none of these yet.
+ */
 export function ChatFilesMenu() {
   const t = useT();
   const files = useChatFiles((state) => state.files);
+  const hasMessages = useChatHasMessages();
   const [open, setOpen] = useState(false);
   // A new key per open resets the search without cutting the close animation.
   const [openCount, setOpenCount] = useState(0);
+  const [page, setPage] = useState<"summary" | "files">("summary");
   const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
   const openedByTouch = useRef(false);
   const search = useRef<HTMLInputElement>(null);
-  const changeOpen = (next: boolean) => {
+  const changeOpen = (next: boolean, to: "summary" | "files" = "summary") => {
     setOpen(next);
     if (next) {
+      setPage(to);
       setOpenCount((count) => count + 1);
     }
   };
@@ -1042,12 +1129,13 @@ export function ChatFilesMenu() {
     "openChatFiles",
     () => {
       openedByTouch.current = false;
-      changeOpen(!open);
+      changeOpen(!open, "files");
     },
     { enabled: files.length > 0 },
   );
-  if (files.length === 0) {
-    // Closed while empty, so the chat's next file does not pop the menu open.
+  const shown = files.length > 0 || hasMessages;
+  if (!shown) {
+    // Closed while hidden, so the chat's first turn does not pop the menu open.
     if (open) {
       setOpen(false);
     }
@@ -1057,9 +1145,10 @@ export function ChatFilesMenu() {
     setOpen(false);
     requestJumpToMessage(messageId, findTarget);
   };
-  const title = t("chatFiles.title");
+  const filesPage = page === "files" && files.length > 0;
+  const title = t("chatFiles.summary.title");
   return (
-    <Popover open={open} onOpenChange={changeOpen}>
+    <Popover open={open} onOpenChange={(next) => changeOpen(next)}>
       <Tooltip>
         <TooltipPrimitive.Trigger asChild={true}>
           <PopoverTrigger asChild={true}>
@@ -1067,12 +1156,13 @@ export function ChatFilesMenu() {
               type="button"
               className={CHAT_MENU_TRIGGER}
               aria-label={title}
+              data-chat-summary-trigger=""
               onClick={(event) => {
                 openedByTouch.current = isTouchClick(event);
               }}
             >
               <HugeiconsIcon
-                icon={FolderLibraryIcon}
+                icon={LeftToRightListBulletIcon}
                 strokeWidth={1.75}
                 className="size-icon"
               />
@@ -1088,15 +1178,15 @@ export function ChatFilesMenu() {
         </TooltipContent>
       </Tooltip>
       <PopoverContent
-        key={openCount}
+        key={`${openCount}:${filesPage ? "files" : "summary"}`}
         align="end"
         sideOffset={6}
         collisionPadding={{ top: 16, bottom: 16 }}
-        aria-label={title}
+        aria-label={filesPage ? t("chatFiles.title") : title}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           // On a phone the search field would raise the keyboard over the list.
-          if (!openedByTouch.current) {
+          if (filesPage && !openedByTouch.current) {
             search.current?.focus();
           }
         }}
@@ -1104,16 +1194,49 @@ export function ChatFilesMenu() {
           // Escape ends an IME composition, not the menu.
           if (isImeComposing(event)) event.preventDefault();
         }}
-        className="chat-files-popover menu-soft-surface w-fit max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 ring-0"
+        className={cn(
+          "chat-files-popover gap-0 ring-0",
+          filesPage
+            ? "menu-soft-surface w-fit max-w-[calc(100vw-1rem)] overflow-hidden p-0"
+            : // Studio's menu surface around the sidebar's sections and rows.
+              "unsloth-plus-menu w-[calc(340px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain !px-[calc(14px*var(--ui-space-scale,1))] !py-[calc(16px*var(--ui-space-scale,1))]",
+        )}
+        style={
+          filesPage
+            ? undefined
+            : { maxHeight: "min(calc(var(--radix-popover-content-available-height) - 8px), calc(640px * var(--ui-space-scale, 1)))" }
+        }
       >
-        <ChatFilesContents
-          files={files}
-          onJump={jump}
-          onOpened={() => setOpen(false)}
-          view={view}
-          onViewChange={setView}
-          search={search}
-        />
+        {filesPage ? (
+          <ChatFilesContents
+            files={files}
+            onJump={jump}
+            onOpened={() => setOpen(false)}
+            view={view}
+            onViewChange={setView}
+            search={search}
+            onBack={() => setPage("summary")}
+          />
+        ) : (
+          <ChatSummaryPage
+            outputs={
+              files.some((file) => !isAttachmentCopy(file)) ? (
+                <SummaryOutputs
+                  files={files}
+                  onJump={jump}
+                  onOpened={() => setOpen(false)}
+                  onViewAll={() => setPage("files")}
+                />
+              ) : null
+            }
+            onJump={(messageId) => jump(messageId)}
+            onOpenSettings={() => {
+              setOpen(false);
+              useChatRuntimeStore.getState().setSettingsPanelOpen(true);
+            }}
+            onClose={() => setOpen(false)}
+          />
+        )}
       </PopoverContent>
     </Popover>
   );

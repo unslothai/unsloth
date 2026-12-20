@@ -2,9 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { requestJumpToMessage } from "@/components/assistant-ui/message-jump";
-import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useBrowserStore } from "@/features/browser";
+import { SurfaceHeader } from "@/features/browser/surface-tab";
 import { useT } from "@/i18n";
 import {
   ChevronDownStandardIcon,
@@ -12,7 +12,11 @@ import {
 } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
-import { Alert02Icon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
+import {
+  Activity01Icon,
+  Alert02Icon,
+  CheckmarkCircle02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
@@ -22,6 +26,7 @@ import {
   type ToolActivity,
   arrangeActivity,
   chatToolActivity,
+  toolLabel,
 } from "../lib/activity";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import {
@@ -89,26 +94,38 @@ function StateIcon({ state }: { state: ActivityState }) {
   );
 }
 
+const ROW_HOVER =
+  "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]";
+
 function Row({ item, failedLabel }: { item: Item; failedLabel: string }) {
   return (
-    <li>
+    <li
+      className={cn(
+        "group/row relative flex items-center gap-1 rounded-md pr-1",
+        ROW_HOVER,
+      )}
+    >
       <button
         type="button"
         onClick={item.open}
-        className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-start transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <StateIcon state={item.state} />
-        <span className="shrink-0 font-mono text-xs text-foreground">
-          {item.label}
-        </span>
-        <span
-          dir="auto"
-          className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-        >
-          {item.detail}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-ui-13p5 text-foreground">
+            {item.label}
+          </span>
+          {item.detail ? (
+            <span
+              dir="auto"
+              className="block truncate text-ui-12 text-muted-foreground"
+            >
+              {item.detail}
+            </span>
+          ) : null}
         </span>
         {item.state === "failed" ? (
-          <span className="shrink-0 text-xs text-destructive">
+          <span className="shrink-0 rounded-full bg-destructive/10 px-2 py-0.5 text-ui-10p5 font-medium text-destructive">
             {failedLabel}
           </span>
         ) : null}
@@ -135,7 +152,7 @@ function useActivityItems(chat: string): Item[] {
     const items: Item[] = tools.map((tool) => ({
       id: tool.id,
       state: tool.state,
-      label: tool.tool,
+      label: toolLabel(tool.tool),
       detail: tool.detail,
       open: () => requestJumpToMessage(tool.messageId),
     }));
@@ -169,12 +186,12 @@ function useActivityItems(chat: string): Item[] {
   }, [tools, runId, runStatus, runTitle, sideRunning, t]);
 }
 
+const GROUP_LABEL = "px-3 text-ui-12 font-medium text-muted-foreground";
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-1">
-      <h3 className="px-2 text-xs font-medium text-muted-foreground">
-        {title}
-      </h3>
+      <h3 className={GROUP_LABEL}>{title}</h3>
       {children}
     </section>
   );
@@ -196,14 +213,16 @@ export function ActivityPanel() {
     );
   }
   return (
-    <div className="size-full overflow-y-auto">
-      <div className="flex flex-col gap-4 p-4">
-        <h2 className="px-2 text-ui-15 font-medium text-foreground">
-          {t("browser.surfaces.activity")}
-        </h2>
+    <div className="flex size-full min-h-0 flex-col bg-background">
+      <SurfaceHeader
+        icon={Activity01Icon}
+        title={t("browser.surfaces.activity")}
+        subtitle={t("browser.surfaces.activityDescription")}
+      />
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-2 py-3">
         {running.length > 0 ? (
           <Section title={t("browser.surfaces.activityRunning")}>
-            <ul>
+            <ul className="flex flex-col">
               {running.map((item) => (
                 <Row key={item.id} item={item} failedLabel={failedLabel} />
               ))}
@@ -212,12 +231,15 @@ export function ActivityPanel() {
         ) : null}
         {finished.length > 0 ? (
           <section className="flex flex-col gap-1">
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 pe-1">
               <button
                 type="button"
                 aria-expanded={showFinished}
                 onClick={() => setShowFinished(!showFinished)}
-                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-2 py-1 text-start text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className={cn(
+                  GROUP_LABEL,
+                  "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md py-1 text-start transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                )}
               >
                 <HugeiconsIcon
                   icon={
@@ -232,11 +254,8 @@ export function ActivityPanel() {
                   count: finished.length,
                 })}
               </button>
-              <Button
+              <button
                 type="button"
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs text-muted-foreground"
                 onClick={() =>
                   useClearedStore.setState((state) => ({
                     cleared: {
@@ -248,12 +267,16 @@ export function ActivityPanel() {
                     },
                   }))
                 }
+                className={cn(
+                  "shrink-0 cursor-pointer rounded-full px-2.5 py-1 text-ui-12 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  ROW_HOVER,
+                )}
               >
                 {t("browser.surfaces.activityClear")}
-              </Button>
+              </button>
             </div>
             {showFinished ? (
-              <ul>
+              <ul className="flex flex-col">
                 {finished.map((item) => (
                   <Row key={item.id} item={item} failedLabel={failedLabel} />
                 ))}

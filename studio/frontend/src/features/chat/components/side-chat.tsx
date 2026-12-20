@@ -13,6 +13,7 @@ import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { sideChatHistory } from "../lib/side-chat";
 import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
+import { SideChatOriginContext, setMainChat } from "../side-chat-return";
 import { trackThreadScroll } from "../thread-scroll-flag";
 
 type MessageLike = { role: string; content: readonly unknown[] };
@@ -28,8 +29,14 @@ export function MainThreadBridge() {
     if (!shown) return;
     mainThreadMessages = () =>
       aui.thread().getState().messages as readonly MessageLike[];
+    // A side chat's reply lands in this composer's quote chips (its key is the thread list item).
+    setMainChat({
+      chat: () => useBrowserStore.getState().chat,
+      composerKey: () => aui.threadListItem().getState().id,
+    });
     return () => {
       mainThreadMessages = () => [];
+      setMainChat(null);
     };
   }, [aui, shown]);
   return null;
@@ -148,9 +155,10 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
         : [],
     [],
   );
+  const origin = useCallback(() => chatRef.current, []);
   const side = useMemo(
-    () => ({ context: readContext, chat: () => chatRef.current }),
-    [readContext],
+    () => ({ context: readContext, chat: origin }),
+    [readContext, origin],
   );
   return (
     <ChatRuntimeProvider
@@ -161,7 +169,9 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
       listThreads={false}
     >
       <SideChatLink tabId={tabId} chat={chat} />
-      {slot ? createPortal(<SideChatView active={active} />, slot) : null}
+      <SideChatOriginContext.Provider value={origin}>
+        {slot ? createPortal(<SideChatView active={active} />, slot) : null}
+      </SideChatOriginContext.Provider>
     </ChatRuntimeProvider>
   );
 }

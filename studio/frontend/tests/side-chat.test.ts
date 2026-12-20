@@ -35,7 +35,8 @@ test("context is the owning chat's, read once at the send, before the run awaits
   const panel = read("../src/features/chat/components/side-chat.tsx");
   // Only its own chat's messages: a reader for chat A gives nothing while chat B is shown.
   assert.match(panel, /useBrowserStore\.getState\(\)\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
-  assert.match(panel, /const side = useMemo\(\s*\(\) => \(\{ context: readContext, chat: \(\) => chatRef\.current \}\),\s*\[readContext\],?\s*\);/);
+  assert.match(panel, /const origin = useCallback\(\(\) => chatRef\.current, \[\]\);/);
+  assert.match(panel, /const side = useMemo\(\s*\(\) => \(\{ context: readContext, chat: origin \}\),\s*\[readContext, origin\],?\s*\);/);
   assert.match(panel, /side=\{side\}/);
   const adapter = read("../src/features/chat/api/chat-adapter.ts");
   const run = adapter.slice(adapter.indexOf("export function createOpenAIStreamAdapter"));

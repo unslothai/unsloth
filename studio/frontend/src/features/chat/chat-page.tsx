@@ -74,7 +74,7 @@ import {
 import { useSidebar } from "@/components/ui/sidebar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
-import { useIsMobile } from "@/hooks/use-mobile";
+import { useIsMobile, useIsCompact } from "@/hooks/use-mobile";
 import { holdSidebarPinned, releaseSidebarPinned } from "@/hooks/use-sidebar-pin";
 import {
   DOWNLOAD_KIND,
@@ -152,12 +152,12 @@ import {
   CONVERSATION_PDF_FORMAT,
   CONVERSATION_PDF_LABEL,
 } from "./utils/conversation-html-format";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { TrashIcon, FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import {
   ArchiveIcon,
   Download01Icon,
   Edit03Icon,
-  LayoutAlignRightIcon,
+ 
   MoreHorizontalIcon,
   MoreVerticalIcon,
   PinIcon,
@@ -348,6 +348,7 @@ import {
 } from "./utils/model-download-staging";
 import { useChatPreferencesStore } from "./stores/chat-preferences-store";
 import { useResearchRunStore } from "./stores/research-run-store";
+import { claimRunSettingsDock, useRunSettingsDock } from "./stores/run-settings-dock";
 import { useExternalProvidersStore } from "./stores/external-providers-store";
 import { buildChatTourSteps } from "./tour";
 import type { ChatView, MessageRecord, ThreadRecord } from "./types";
@@ -808,6 +809,12 @@ const SingleContent = memo(function SingleContent({
         : `${dockWidth}%`;
   });
   const showContextPanel = browserDocked;
+  const [settingsDockSlot, setSettingsDockSlot] = useState<HTMLDivElement | null>(null);
+  const settingsDockable = browserDocked && !browserFullView && chatActive;
+  useEffect(
+    () => (settingsDockable && settingsDockSlot ? claimRunSettingsDock(settingsDockSlot) : undefined),
+    [settingsDockable, settingsDockSlot],
+  );
 
   const artifactLayoutActive =
     showContextPanel || (!IMMEDIATE_CONTEXT_PANEL && isArtifactPanelLayoutActive);
@@ -1045,7 +1052,8 @@ const SingleContent = memo(function SingleContent({
                   ? "30%"
                   : "100%"
           }
-          className="h-full min-h-0 min-w-0 overflow-hidden"
+          // Relative: the run settings popover is placed against it.
+          className="relative h-full min-h-0 min-w-0 overflow-hidden"
           style={browserFullView ? { overflow: "visible" } : undefined}
         >
           <div
@@ -1067,6 +1075,12 @@ const SingleContent = memo(function SingleContent({
               ) : null}
             </Suspense>
             {threadPane}
+            {/* With the side panel open, run settings hang here from the header button as a popover. */}
+            <div
+              ref={setSettingsDockSlot}
+              data-run-settings-dock=""
+              className="pointer-events-none absolute inset-x-3 top-[calc(var(--studio-chat-header-height,48px)+4px)] bottom-[calc(12px*var(--ui-space-scale,1))] z-40 flex justify-end empty:hidden"
+            />
           </div>
         </ResizablePanel>
         <ResizableHandle
@@ -3028,6 +3042,7 @@ export function ChatPage({
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
   const settingsOpen = useChatRuntimeStore((s) => s.settingsPanelOpen);
   const setSettingsOpen = useChatRuntimeStore((s) => s.setSettingsPanelOpen);
+  const isCompactLayout = useIsCompact();
   // The header's cast button: opens the run settings on the Characters section, or closes them.
   const toggleCastPanel = () => {
     if (settingsOpen) {
@@ -5464,6 +5479,17 @@ export function ChatPage({
       (projectOverview &&
         projectBrowserBaseline !== null &&
         browserOpenSequence > projectBrowserBaseline));
+  // One instance only: the button registers the panel's shortcuts.
+  const panelToggle =
+    (view.mode === "single" || view.mode === "project") && !isMobile ? (
+      <BrowserToggleButton
+        active={active}
+        hideWhenOpen={hasConversationLayout || showBrowserOverlay}
+        layoutControls={hasConversationLayout}
+      />
+    ) : null;
+  const settingsDockTaken = useRunSettingsDock((state) => state.slot !== null);
+  const panelToggleInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
 
   const modelInfoRepoId =
     view.mode !== "compare" && activeModelConfig && !modelLoading
@@ -5672,13 +5698,41 @@ export function ChatPage({
             {view.mode === "single" && (
               <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
             )}
-            {(view.mode === "single" || view.mode === "project") && !isMobile ? (
-              <BrowserToggleButton
-                active={active}
-                hideWhenOpen={hasConversationLayout || showBrowserOverlay}
-                layoutControls={hasConversationLayout}
-              />
-            ) : null}
+            {/* Hidden while open: the panel's own corner button takes over, as the side panel's does. */}
+            {settingsOpen && !isCompactLayout && !settingsDockTaken ? null : (
+            <Tooltip>
+              <TooltipPrimitive.Trigger asChild={true}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (settingsOpen) {
+                      setSettingsOpen(false);
+                      return;
+                    }
+                    useResearchRunStore.getState().closePanel();
+                    setSettingsOpen(true);
+                  }}
+                  className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground"
+                  aria-label={t("chatPage.runSettingsButton")}
+                  aria-pressed={settingsOpen}
+                  data-run-settings-toggle=""
+                >
+                  <HugeiconsIcon
+                    icon={FilterHorizontalCircleIcon}
+                    strokeWidth={1.75}
+                    className="size-icon"
+                  />
+                </button>
+              </TooltipPrimitive.Trigger>
+              <TooltipContent
+                side="bottom"
+                sideOffset={6}
+                className="tooltip-compact"
+              >
+                {t("chatPage.runSettingsButton")}
+              </TooltipContent>
+            </Tooltip>
+            )}
             {view.mode === "single" &&
             latestResearchRunId &&
             latestResearchRunStatus ? (
@@ -5714,34 +5768,8 @@ export function ChatPage({
                 </TooltipContent>
               </Tooltip>
             ) : null}
-            {!settingsOpen && (
-              <Tooltip>
-                <TooltipPrimitive.Trigger asChild={true}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      useResearchRunStore.getState().closePanel();
-                      setSettingsOpen(true);
-                    }}
-                    className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                    aria-label={t("chatPage.runSettingsButton")}
-                  >
-                    <HugeiconsIcon
-                      icon={LayoutAlignRightIcon}
-                      strokeWidth={1.75}
-                      className="size-icon"
-                    />
-                  </button>
-                </TooltipPrimitive.Trigger>
-                <TooltipContent
-                  side="bottom"
-                  sideOffset={6}
-                  className="tooltip-compact"
-                >
-                  {t("chatPage.runSettingsButton")}
-                </TooltipContent>
-              </Tooltip>
-            )}
+            {/* At the window edge, open run settings carry it in their header instead, as ChatGPT does. */}
+            {panelToggleInSettings ? null : panelToggle}
           </div>
         </div>
 
@@ -5908,6 +5936,7 @@ export function ChatPage({
 
       <ChatSettingsPanel
         open={runSettingsOpen}
+        panelToggle={panelToggleInSettings ? panelToggle : null}
         onOpenChange={(open) => {
           setSettingsOpen(open);
         }}

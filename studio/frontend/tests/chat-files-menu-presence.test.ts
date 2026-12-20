@@ -41,6 +41,7 @@ test("new inventories only build file groups and rows while the popover content 
   let present = false;
   const children = (props: { children: React.ReactNode }) => props.children;
   const group = t.mock.fn(groupChatFiles);
+  const outputs = t.mock.fn((list: ChatFile[]) => list);
   const { ChatFilesMenu } = loadWithStubs<{ ChatFilesMenu: React.FC }>(
     new URL("chat-files-menu.tsx", components),
     {
@@ -73,6 +74,20 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/assistant-ui/chat-snippet-target": {},
       "@/components/assistant-ui/chat-output-target": {},
       "@/components/ui/touch-click": {},
+      // The Summary page: its Outputs rows are the Files list's own.
+      "../lib/chat-summary": {
+        summaryOutputs: outputs,
+        isAttachmentCopy: () => false,
+      },
+      "./chat-summary": {
+        ChatSummaryPage: (props: { outputs: React.ReactNode }) => props.outputs,
+        SummaryRow: (props: { data?: string }) =>
+          React.createElement("button", { "data-chat-file": props.data }),
+        SummaryViewAll: () => null,
+        SUMMARY_ICON: "",
+        SUMMARY_PREVIEW_ROWS: 5,
+        useChatHasMessages: () => true,
+      },
       "@/features/library": {
         formatSize: (bytes: number | null) =>
           bytes === null ? null : `${bytes} B`,
@@ -130,15 +145,16 @@ test("new inventories only build file groups and rows while the popover content 
   const render = () => renderToStaticMarkup(React.createElement(ChatFilesMenu));
   for (const size of [1000, 2000]) {
     files = Array.from({ length: size }, (_, i) => file(i));
-    assert.match(render(), /aria-label="chatFiles.title"/);
+    assert.match(render(), /aria-label="chatFiles.summary.title"/);
     assert.equal(group.mock.callCount(), 0);
+    assert.equal(outputs.mock.callCount(), 0);
   }
 
   // During the exit animation open is false, but Radix still renders its children.
   files = [file(0), file(1)];
   present = true;
   assert.match(render(), /data-chat-file="1"/);
-  assert.ok(group.mock.callCount() > 0);
+  assert.ok(outputs.mock.callCount() > 0);
 });
 
 test("a clicked file opens in the browser panel, as a page or as a file", async () => {
@@ -214,6 +230,8 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "@/components/assistant-ui/chat-snippet-target": {},
     "@/components/assistant-ui/chat-output-target": {},
     "@/components/ui/touch-click": {},
+    "../lib/chat-summary": {},
+    "./chat-summary": {},
     "@/lib/native-files": {},
     "@/lib/toast": {},
     "@assistant-ui/react": {},

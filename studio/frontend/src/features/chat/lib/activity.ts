@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { formatMcpToolName } from "../utils/mcp-tool-name.ts";
 import { TASK_LIST_TOOL } from "./task-list.ts";
 
 export type ActivityState = "running" | "done" | "failed";
@@ -107,4 +108,29 @@ export function arrangeActivity<T extends { id: string; state: ActivityState }>(
       (item) => item.state !== "running" && !cleared.has(item.id),
     ),
   };
+}
+
+// The names the chat's tool cards use; product terms, like those cards, so not translated.
+const TOOL_LABELS: Record<string, string> = {
+  web_search: "Search",
+  web_fetch: "Fetch",
+  python: "Python",
+  terminal: "Terminal",
+  edit_file: "Edit",
+  view_image: "View image",
+  render_html: "Canvas",
+  search_knowledge_base: "Docs",
+  search_conversation: "Recall",
+  update_memory: "Memory",
+  read_skill: "Skill",
+  create_skill: "Skill",
+  deep_research: "Research",
+  background_task: "Background task",
+  generate_image: "Images",
+  generate_video: "Video",
+};
+
+export function toolLabel(tool: string): string {
+  if (tool.startsWith("browser_")) return "Browser";
+  return TOOL_LABELS[tool] ?? formatMcpToolName(tool) ?? tool;
 }

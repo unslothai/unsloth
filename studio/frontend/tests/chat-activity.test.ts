@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { arrangeActivity, chatToolActivity } from "../src/features/chat/lib/activity.ts";
+import { arrangeActivity, chatToolActivity, toolLabel } from "../src/features/chat/lib/activity.ts";
 
 const tool = (toolCallId: string, toolName: string, args: unknown, result?: unknown, isError?: boolean) => ({
   type: "tool-call",
@@ -52,4 +52,11 @@ test("a tool id the next turn reuses is a new entry, so clearing the old one doe
   const items = chatToolActivity([first, second]);
   assert.deepEqual(items.map((item) => item.id), ["m1:call_0", "m2:call_0"]);
   assert.deepEqual(arrangeActivity(items, new Set(["m1:call_0"])).finished.map((item) => item.detail), ["b"]);
+});
+
+test("entries read like the chat's tool cards", () => {
+  assert.equal(toolLabel("web_search"), "Search");
+  assert.equal(toolLabel("browser_click"), "Browser");
+  assert.equal(toolLabel("mcp__files__read"), "files · read");
+  assert.equal(toolLabel("something_new"), "something_new");
 });

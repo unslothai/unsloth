@@ -7,7 +7,13 @@ import {
   ToolFallbackTrigger,
 } from "@/components/assistant-ui/tool-fallback";
 import { Spinner } from "@/components/ui/spinner";
+import { SurfaceHeader } from "@/features/browser/surface-tab";
+import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
+import { Tick02Icon } from "@/lib/tick-icon";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   type ToolCallMessagePartComponent,
@@ -17,17 +23,22 @@ import {
   CheckListIcon,
   CheckmarkCircle02Icon,
   CircleIcon,
+  Copy01Icon,
+  Download01Icon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect } from "react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { Tooltip as TooltipPrimitive } from "radix-ui";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { useChatActive } from "../runtime-provider";
 import {
   type TaskItem,
   latestTaskList,
   parseTaskList,
+  taskListMarkdown,
   taskProgress,
 } from "../lib/task-list";
+import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
 
 const useTaskListStore = create<{ items: TaskItem[] | null }>(() => ({
   items: null,
@@ -81,7 +92,7 @@ function TaskSteps({
           // biome-ignore lint/suspicious/noArrayIndexKey: the model resends the list; a step's place is its identity
           key={index}
           className={cn(
-            "flex min-w-0 items-start gap-2.5 py-1.5 text-sm",
+            "flex min-w-0 items-start gap-2.5 py-1.5 text-ui-13p5",
             item.status === "completed" &&
               "text-muted-foreground line-through decoration-muted-foreground/50",
             item.status === "in_progress" && "font-medium text-foreground",
@@ -99,39 +110,94 @@ function TaskSteps({
   );
 }
 
+function HeaderAction({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: IconSvgElement;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipPrimitive.Trigger asChild={true}>
+        <button type="button" aria-label={label} onClick={onClick} className={CHAT_FILE_ICON_BUTTON}>
+          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+        </button>
+      </TooltipPrimitive.Trigger>
+      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** Copy and Save for the checklist, as Markdown task items. */
+function PlanActions({ items }: { items: readonly TaskItem[] }) {
+  const t = useT();
+  const [copied, setCopied] = useState(false);
+  const reset = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (reset.current) clearTimeout(reset.current);
+  }, []);
+  const markdown = () => taskListMarkdown(items, t("browser.surfaces.plan"));
+  const copy = async () => {
+    if (!(await copyToClipboard(markdown()))) return;
+    setCopied(true);
+    if (reset.current) clearTimeout(reset.current);
+    reset.current = setTimeout(() => setCopied(false), 1500);
+  };
+  const save = () =>
+    downloadFile(markdown(), "plan.md", "text/markdown;charset=utf-8").catch((error) => {
+      if (!isDownloadCancelled(error)) toast.error(t("browser.surfaces.planSaveFailed"));
+    });
+  return (
+    <div className="-me-1.5 flex shrink-0 items-center gap-0.5" data-plan-actions="">
+      <HeaderAction
+        icon={copied ? Tick02Icon : Copy01Icon}
+        label={copied ? t("browser.surfaces.planCopied") : t("browser.surfaces.planCopy")}
+        onClick={() => void copy()}
+      />
+      <HeaderAction
+        icon={Download01Icon}
+        label={t("browser.surfaces.planSave")}
+        onClick={() => void save()}
+      />
+    </div>
+  );
+}
+
 export function TaskListPanel() {
   const t = useT();
   const items = useTaskList();
   if (!items) {
     return (
-      <div
-        className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground"
-      >
+      <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
         {t("browser.surfaces.planEmpty")}
       </div>
     );
   }
   const progress = taskProgress(items);
   return (
-    <div className="size-full overflow-y-auto">
-      <div className="flex flex-col gap-3 p-5">
-        <div className="flex items-baseline gap-2">
-          <h2 className="text-ui-15 font-medium text-foreground">
-            {t("browser.surfaces.plan")}
-          </h2>
-          <span className="text-sm tabular-nums text-muted-foreground">
-            {t("browser.surfaces.tasksProgress", {
-              done: progress.done,
-              total: progress.total,
-            })}
-          </span>
-        </div>
+    <div className="flex size-full min-h-0 flex-col bg-background">
+      <SurfaceHeader
+        icon={CheckListIcon}
+        title={t("browser.surfaces.plan")}
+        subtitle={progress.current?.step}
+        meta={t("browser.surfaces.tasksProgress", {
+          done: progress.done,
+          total: progress.total,
+        })}
+        actions={<PlanActions items={items} />}
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         <div
           aria-hidden={true}
-          className="h-1 overflow-hidden rounded-full bg-muted"
+          className="mb-2 h-1.5 overflow-hidden rounded-full bg-muted"
         >
           <div
-            className="h-full rounded-full bg-primary transition-[width] duration-300"
+            className="h-full rounded-full bg-primary transition-[width] duration-500"
             style={{ width: `${(progress.done / progress.total) * 100}%` }}
           />
         </div>

@@ -7,7 +7,7 @@ import {
   registerSurface,
   useBrowserStore,
 } from "@/features/browser";
-import { usePanelRunning } from "@/features/browser/surfaces";
+import { usePanelRunSettings, usePanelRunning } from "@/features/browser/surfaces";
 import { useShortcut } from "@/features/settings";
 import {
   Activity01Icon,
@@ -29,6 +29,7 @@ import {
   useChatHasFiles,
 } from "./components/chat-files-menu";
 import { ResearchActivityPanel } from "./components/research-activity-panel";
+import { SummaryBridge } from "./components/chat-summary";
 import {
   MainThreadBridge,
   SideChatPanel,
@@ -47,6 +48,13 @@ import {
 
 const FILES = { surface: "files" } as const;
 const PLAN = { surface: "plan" } as const;
+
+usePanelRunSettings.setState({
+  open: () => {
+    useResearchRunStore.getState().closePanel();
+    useChatRuntimeStore.getState().setSettingsPanelOpen(true);
+  },
+});
 
 registerSurface("plan", {
   icon: CheckListIcon,
@@ -183,6 +191,7 @@ export function WorkspaceBridges() {
       <WorkspaceShortcuts />
       <PanelRunningBridge />
       <FilesProjectBridge />
+      <SummaryBridge />
     </>
   );
 }

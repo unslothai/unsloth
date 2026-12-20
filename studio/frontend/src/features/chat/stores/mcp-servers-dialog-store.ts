@@ -16,4 +16,8 @@ export const useMcpServersDialogStore = create<McpServersDialogState>(
   }),
 );
 
-export const useEnabledMcpServersStore = create<{ count: number }>(() => ({ count: 0 }));
+/** `names` feeds the header Summary's Connectors section. */
+export const useEnabledMcpServersStore = create<{ count: number; names: string[] }>(() => ({
+  count: 0,
+  names: [],
+}));
