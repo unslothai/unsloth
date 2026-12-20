@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
+import weakref
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Union
 
@@ -558,13 +560,110 @@ def strip_notices(text: str) -> str:
     return "".join(line for line in lines if parse_notice(line) is None)
 
 
+_KEEPALIVE_KEY = "keepalive"
+_ROW_WAIT_KEY = "row-wait"
+
+# Streams in flight per llama-server process (server_instance_key), for row_wait_grace.
+_streams_lock = threading.Lock()
+_streams_in_flight: dict = {}
+
+
+def streams_in_flight(backend) -> int:
+    key = server_instance_key(backend) if backend is not None else None
+    with _streams_lock:
+        return _streams_in_flight.get(key, 0) if key is not None else 0
+
+
+def row_wait_grace(backend, others: Optional[int] = None) -> bool:
+    """A hybrid model whose recurrent state rows are capped at R (0 < R < slots) holds a new request
+    without any SSE notice while R others keep the rows (final3 only logs it), so when R or more
+    streams are already in flight its first-token clock runs as a park (capped, ends at its first
+    data line). Conservative: the count is Studio's own streams, whatever the server queued."""
+    if backend is None or not preempt_switch_on():
+        return False
+    if not getattr(backend, "_preempt_hybrid_rows", False):
+        return False
+    try:
+        resident = int(getattr(backend, "_kv_resident_seqs_planned", 0) or 0)
+        slots = int(getattr(backend, "effective_parallel_slots", 1) or 1)
+    except Exception:
+        return False
+    if not 0 < resident < slots:
+        return False
+    if others is None:
+        others = streams_in_flight(backend)
+    return others >= resident
+
+
+class StreamTicket:
+    """One stream counted in flight on its server process until ``close``; ``row_wait`` says
+    whether it started behind R others (``row_wait_grace``)."""
+
+    __slots__ = ("key", "row_wait", "_open")
+
+    def __init__(self, key, row_wait: bool) -> None:
+        self.key = key
+        self.row_wait = row_wait
+        self._open = key is not None
+
+    def close(self) -> None:
+        if not self._open:
+            return
+        self._open = False
+        with _streams_lock:
+            left = _streams_in_flight.get(self.key, 0) - 1
+            if left > 0:
+                _streams_in_flight[self.key] = left
+            else:
+                _streams_in_flight.pop(self.key, None)
+
+    def __enter__(self) -> "StreamTicket":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+# Sync responses whose stream started behind R others (read by LlamaCppBackend._iter_text_cancellable).
+_row_wait_responses: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def grant_row_wait(response) -> None:
+    try:
+        _row_wait_responses.add(response)
+    except TypeError:
+        pass
+
+
+def row_wait_granted(response) -> bool:
+    try:
+        return response in _row_wait_responses
+    except TypeError:
+        return False
+
+
+def stream_started(backend) -> StreamTicket:
+    """Count a stream on ``backend``'s llama-server; close the ticket when the stream ends."""
+    key = server_instance_key(backend) if backend is not None else None
+    if key is None:
+        return StreamTicket(None, False)
+    with _streams_lock:
+        others = _streams_in_flight.get(key, 0)
+        _streams_in_flight[key] = others + 1
+    return StreamTicket(key, row_wait_grace(backend, others))
+
+
 class ParkGrace:
     """Stops a stream's first-token and stall timers while llama-server has it parked.
 
-    Fed every chunk (text or bytes, any split) the reader gets. ``paused_s`` is the time spent parked,
-    each park counted up to ``cap_s``; readers add it to their deadlines. ``observe`` says whether a
-    chunk carried nothing but notices, so keepalives never count as output. Disabled when the switch is off;
-    a server that does not park never sends a notice, so it changes nothing there.
+    Fed every raw chunk (``observe``: text or bytes, any split) or every logical SSE line
+    (``observe_line``: line endings stripped, as ``aiter_sse_lines`` yields). ``paused_s`` is the
+    time spent parked, each park counted up to ``cap_s``; readers add it to their deadlines. Both
+    say whether the input held nothing but notices (or a notice still arriving), so keepalives
+    never count as output. Parks are tracked per completion index: the clock runs again only once
+    every index resumed. ``row_wait`` starts parked: see ``row_wait_grace``; the first data line or
+    park notice ends it. Disabled when the switch is off; a server that does not park never sends
+    a notice, so it changes nothing there.
     """
 
     __slots__ = (
@@ -572,8 +671,10 @@ class ParkGrace:
         "enabled",
         "_clock",
         "_buffer",
-        "_parked_since",
+        "_parked",
+        "_since",
         "_paused",
+        "_after_notice",
         "parks",
         "recomputes",
     )
@@ -584,42 +685,81 @@ class ParkGrace:
         *,
         enabled: Optional[bool] = None,
         clock: Optional[Callable[[], float]] = None,
+        row_wait: bool = False,
     ) -> None:
         self.cap_s = float(cap_s)
         self.enabled = preempt_switch_on() if enabled is None else bool(enabled)
         # Looked up per call, so a patched time.monotonic reaches it.
         self._clock = clock or (lambda: time.monotonic())
         self._buffer = ""
-        self._parked_since: Optional[float] = None
+        # Parked keys: a completion index (None unindexed), _KEEPALIVE_KEY, _ROW_WAIT_KEY.
+        self._parked: set = set()
+        self._since: Optional[float] = None
         self._paused = 0.0
+        self._after_notice = False
         self.parks = 0
         self.recomputes = 0
+        if self.enabled and row_wait:
+            self._park(_ROW_WAIT_KEY, self._clock())
 
     @property
     def parked(self) -> bool:
-        return self._parked_since is not None
+        return bool(self._parked)
 
-    def _note(self, kind: str, now: float) -> None:
-        if kind == "preempted" or (kind == "preempt-keepalive" and self._parked_since is None):
-            if self._parked_since is None:
-                self._parked_since = now
-                self.parks += kind == "preempted"
+    @property
+    def row_waiting(self) -> bool:
+        return _ROW_WAIT_KEY in self._parked
+
+    def _park(self, key, now: float) -> bool:
+        if key in self._parked:
+            return False
+        if not self._parked:
+            self._since = now
+        self._parked.add(key)
+        return True
+
+    def _unpark(self, key, now: float) -> None:
+        if key not in self._parked:
+            return
+        self._parked.discard(key)
+        if not self._parked and self._since is not None:
+            self._paused += min(self.cap_s, max(0.0, now - self._since))
+            self._since = None
+
+    def _note(self, kind: str, index: Optional[int], now: float) -> None:
+        if kind == "preempted":
+            # A real park replaces the row wait (a fresh capped span).
+            self._unpark(_ROW_WAIT_KEY, now)
+            self._unpark(_KEEPALIVE_KEY, now)
+            self.parks += self._park(index, now)
+        elif kind == "preempt-keepalive":
+            if not self._parked:
+                self._park(_KEEPALIVE_KEY, now)
         elif kind == "resumed":
-            if self._parked_since is not None:
-                self._paused += min(self.cap_s, max(0.0, now - self._parked_since))
-                self._parked_since = None
+            self._unpark(_ROW_WAIT_KEY, now)
+            self._unpark(_KEEPALIVE_KEY, now)
+            self._unpark(index, now)
         elif kind == "recomputed":
             self.recomputes += 1
 
+    def _saw_line(self, line: str, now: float) -> None:
+        # A data line means the server runs this request: a row wait is over.
+        if line.strip() and not line.lstrip().startswith(":"):
+            self._unpark(_ROW_WAIT_KEY, now)
+
     def observe(self, chunk: Union[str, bytes, None]) -> bool:
-        """Feed one chunk; True when it held park notices and nothing but blank lines besides."""
+        """Feed one raw chunk; True when it held park notices (or the start of one) and nothing
+        but blank lines besides."""
         if not self.enabled or not chunk:
             return False
         if isinstance(chunk, (bytes, bytearray)):
             chunk = bytes(chunk).decode("utf-8", "replace")
         if ":" not in chunk and not self._buffer:
-            # Blank keep-alive line of a parked stream still is not output.
-            return self.parked and not chunk.strip()
+            if not chunk.strip():
+                # Blank keep-alive line of a parked stream still is not output.
+                return self.parked
+            self._saw_line(chunk, self._clock())
+            return False
         text = self._buffer + chunk
         lines = _LINE_SPLIT_RE.split(text)
         # The unterminated tail waits for the rest of its line ("" when the chunk ended a line).
@@ -633,25 +773,48 @@ class ParkGrace:
             parsed = parse_notice(line)
             if parsed is not None:
                 saw_notice = True
-                self._note(parsed[0], now)
+                self._note(parsed[0], parsed[1], now)
             elif line.strip():
                 only_notices = False
-        if (
-            self._buffer
-            and parse_notice(self._buffer) is None
-            and not _could_be_notice(self._buffer)
-        ):
-            only_notices = False
-        return saw_notice and only_notices
+                self._saw_line(line, now)
+        pending_notice = False
+        if self._buffer:
+            if parse_notice(self._buffer) is not None or _could_be_notice(self._buffer):
+                # A notice split across chunks is not output either.
+                pending_notice = True
+            else:
+                only_notices = False
+                self._saw_line(self._buffer, now)
+        return (saw_notice or pending_notice) and only_notices
+
+    def observe_line(self, line: Union[str, bytes, None]) -> bool:
+        """Feed one logical SSE line (no line ending); True for a park notice, the blank line that
+        ends one, and a blank line while parked."""
+        if not self.enabled or line is None:
+            return False
+        if isinstance(line, (bytes, bytearray)):
+            line = bytes(line).decode("utf-8", "replace")
+        line = line.rstrip("\r\n")
+        now = self._clock()
+        parsed = parse_notice(line)
+        if parsed is not None:
+            self._note(parsed[0], parsed[1], now)
+            self._after_notice = True
+            return True
+        after_notice, self._after_notice = self._after_notice, False
+        if not line.strip():
+            return after_notice or self.parked
+        self._saw_line(line, now)
+        return False
 
     def paused_s(self, now: Optional[float] = None) -> float:
         """Parked seconds so far, each park capped at ``cap_s``."""
         if not self.enabled:
             return 0.0
         paused = self._paused
-        if self._parked_since is not None:
+        if self._since is not None:
             now = self._clock() if now is None else now
-            paused += min(self.cap_s, max(0.0, now - self._parked_since))
+            paused += min(self.cap_s, max(0.0, now - self._since))
         return paused
 
 

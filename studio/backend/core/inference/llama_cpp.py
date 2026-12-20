@@ -58288,19 +58288,25 @@ class LlamaCppBackend:
             ) as client,
         ):
             first_token_deadline = start_first_token_wait()
-            with self._stream_with_retry(
-                client,
-                url,
-                payload,
-                cancel_event,
-                headers = self._auth_headers,
-                first_token_deadline = first_token_deadline,
-            ) as response:
+            # Counted in flight for the recurrent-row wait grace (llama_server_preempt.row_wait_grace).
+            with (
+                _preempt.stream_started(self) as ticket,
+                self._stream_with_retry(
+                    client,
+                    url,
+                    payload,
+                    cancel_event,
+                    headers = self._auth_headers,
+                    first_token_deadline = first_token_deadline,
+                ) as response,
+            ):
                 if response.status_code != 200:
                     error_body = response.read().decode()
                     raise RuntimeError(
                         f"llama-server returned {response.status_code}: {error_body}"
                     )
+                if ticket.row_wait:
+                    _preempt.grant_row_wait(response)
                 yield response, first_token_deadline
 
     @staticmethod
@@ -58409,15 +58415,19 @@ class LlamaCppBackend:
         last_prefill_progress: Optional[float] = None
         prefill_sse_buffer = ""
         # Parked by llama-server: both timers stop (each park up to 1800 s); notices are never output.
-        park = _preempt.ParkGrace()
+        park = _preempt.ParkGrace(row_wait = _preempt.row_wait_granted(response))
         paused_at_chunk = 0.0
+        # Parked time before the latest first-token renewal is already behind the renewed deadline.
+        paused_at_first = 0.0
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 response.close()
                 return
             try:
                 if last_chunk_at is None:
-                    remaining_s = first_token_deadline + park.paused_s() - time.monotonic()
+                    remaining_s = (
+                        first_token_deadline + park.paused_s() - paused_at_first - time.monotonic()
+                    )
                     if remaining_s <= 0:
                         raise httpx.ReadTimeout("The model did not produce a first token in time.")
                     LlamaCppBackend._set_stream_read_timeout(response, socket_timeout(remaining_s))
@@ -58426,7 +58436,7 @@ class LlamaCppBackend:
                     # Keepalives arrive every 2 s, so the socket never times out: the capped clocks run here.
                     now = time.monotonic()
                     if last_chunk_at is None:
-                        if now >= first_token_deadline + park.paused_s(now):
+                        if now >= first_token_deadline + park.paused_s(now) - paused_at_first:
                             raise httpx.ReadTimeout(
                                 "The model did not produce a first token in time."
                             )
@@ -58454,6 +58464,7 @@ class LlamaCppBackend:
                         ):
                             last_prefill_progress = processed
                             first_token_deadline = start_first_token_wait()
+                            paused_at_first = park.paused_s()
                 if chunk and starts_output:
                     finish_first_token_wait()
                     if last_chunk_at is None and post_first_chunk_read_timeout_s is not None:
@@ -58469,7 +58480,7 @@ class LlamaCppBackend:
             except httpx.ReadTimeout:
                 now = time.monotonic()
                 if last_chunk_at is None:
-                    if now >= first_token_deadline + park.paused_s(now):
+                    if now >= first_token_deadline + park.paused_s(now) - paused_at_first:
                         raise
                 elif (
                     now - last_chunk_at - (park.paused_s(now) - paused_at_chunk) >= stall_timeout_s

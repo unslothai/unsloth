@@ -3724,8 +3724,12 @@ async def _aiter_llama_stream_items(
         Union[float, Callable[[], Optional[float]]]
     ] = _DEFAULT_STREAM_STALL_TIMEOUT_S,
     keepalive_interval_s: Optional[float] = None,
+    sse_lines: Optional[bool] = None,
+    llama_backend = None,
 ):
-    """Keepalives use asyncio.wait, never cancel the read: httpcore closes the body on any stream error."""
+    """Keepalives use asyncio.wait, never cancel the read: httpcore closes the body on any stream error.
+    ``sse_lines``: items are logical lines from aiter_sse_lines (None: str items without a line end are);
+    ``llama_backend`` counts the stream for the recurrent-row wait grace (llama_server_preempt.row_wait_grace)."""
     if first_token_deadline is None:
         first_token_deadline = start_first_token_wait(_first_token_timeout_s())
     last_item_at: Optional[float] = None
@@ -3735,8 +3739,18 @@ async def _aiter_llama_stream_items(
     if track_prefill_progress:
         from core.inference.llama_cpp import LlamaCppBackend
     # Parked by llama-server: both timers stop (each park up to 1800 s); notices never count as output.
-    park = _llama_server_preempt.ParkGrace()
+    ticket = _llama_server_preempt.stream_started(llama_backend)
+    park = _llama_server_preempt.ParkGrace(row_wait = ticket.row_wait)
     paused_at_item = 0.0
+    # Parked time before the latest first-token renewal is already behind the renewed deadline.
+    paused_at_first = 0.0
+
+    def _observe(item) -> bool:
+        if isinstance(item, str) and (
+            sse_lines or (sse_lines is None and "\n" not in item and "\r" not in item)
+        ):
+            return park.observe_line(item)
+        return park.observe(item)
 
     def _post_first_timeout_s() -> Optional[float]:
         if callable(post_first_item_read_timeout_s):
@@ -3745,7 +3759,7 @@ async def _aiter_llama_stream_items(
 
     def _hard_deadline(waiting_first: bool) -> Optional[float]:
         if waiting_first:
-            return first_token_deadline + park.paused_s()
+            return first_token_deadline + park.paused_s() - paused_at_first
         stall_s = _post_first_timeout_s()
         if stall_s is None:
             return None
@@ -3820,7 +3834,7 @@ async def _aiter_llama_stream_items(
                 raise httpx.ReadTimeout(timed_out_message) from exc
             finally:
                 item_task = None
-            if park.observe(item):
+            if _observe(item):
                 # Keepalives every 2 s keep the read alive, so the capped clocks are checked here.
                 hard_deadline = _hard_deadline(waiting_first_item)
                 if hard_deadline is not None and time.monotonic() >= hard_deadline:
@@ -3853,8 +3867,9 @@ async def _aiter_llama_stream_items(
                     ):
                         last_prefill_progress = processed
                         first_token_deadline = start_first_token_wait(_first_token_timeout_s())
+                        paused_at_first = park.paused_s()
                 if not starts_output:
-                    if time.monotonic() >= first_token_deadline + park.paused_s():
+                    if time.monotonic() >= first_token_deadline + park.paused_s() - paused_at_first:
                         raise httpx.ReadTimeout("The model did not produce a first token in time.")
                     yield item
                     continue
@@ -3867,6 +3882,7 @@ async def _aiter_llama_stream_items(
             paused_at_item = park.paused_s(last_item_at)
             yield item
     finally:
+        ticket.close()
         if item_task is not None:
             # Bounded, then abandoned; the callback drains it. Cf _aclose_send_task. #7617
             if not item_task.done():
@@ -45803,6 +45819,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                     response = resp,
                     track_prefill_progress = True,
                     keepalive_interval_s = _keepalive_s,
+                    llama_backend = llama_backend,
                 )
                 progress_keepalive = _ProgressKeepalive(_keepalive_s)
                 async for chunk in items_iter:
@@ -49236,6 +49253,8 @@ async def _responses_stream(
                     first_token_deadline = first_token_deadline,
                     response = resp,
                     keepalive_interval_s = _openai_passthrough_stream_keepalive_interval(),
+                    sse_lines = True,
+                    llama_backend = llama_backend,
                 )
             async for raw_line in items_iter:
                 if raw_line is _LLAMA_STREAM_KEEPALIVE:
@@ -54881,6 +54900,8 @@ async def _anthropic_passthrough_stream(
                 first_token_deadline = first_token_deadline,
                 response = resp,
                 keepalive_interval_s = _openai_passthrough_stream_keepalive_interval(),
+                sse_lines = True,
+                llama_backend = llama_backend,
             )
             async for raw_line in items_iter:
                 if raw_line is _LLAMA_STREAM_KEEPALIVE:
@@ -56432,6 +56453,8 @@ async def _openai_passthrough_stream_admitted(
                     track_prefill_progress = True,
                     post_first_item_read_timeout_s = _terminal_read_timeout_s,
                     keepalive_interval_s = _keepalive_s,
+                    sse_lines = True,
+                    llama_backend = llama_backend,
                 )
                 progress_keepalive = _ProgressKeepalive(_keepalive_s)
                 async for raw_line in items_iter:

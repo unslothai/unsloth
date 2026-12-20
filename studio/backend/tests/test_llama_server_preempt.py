@@ -519,7 +519,8 @@ class TestNotices:
     def test_observe_handles_split_chunks(self):
         clock = [0.0]
         park = preempt.ParkGrace(enabled = True, clock = lambda: clock[0])
-        assert park.observe(": pree") is False
+        # A notice still arriving is not output either.
+        assert park.observe(": pree") is True and not park.parked
         assert park.observe("mpted\n\n") is True and park.parked and park.parks == 1
         assert park.observe('data: {"x": 1}\n\n: preempt-keepalive\n\n') is False
         assert park.observe(": resumed\n\n: recomputed\n\n") is True
