@@ -49826,6 +49826,8 @@ class LlamaCppBackend:
 
                 # One-shot --fit off retry (fit aborts on some ROCm), never when fit was requested or passed in extras. Argv launched; text-only retry strips --mmproj.
                 _last_spawn_cmd = list(cmd)
+                # (argv, child env) of the last _spawn_and_wait spawn.
+                _last_spawn_env: Optional[tuple[list, dict]] = None
                 _spawn_cwd: Optional[str] = None
                 # An inherited LLAMA_ARG_FIT=off belongs to the user, and the flip would override it on the CLI.
                 _did_rocm_retry = False
@@ -49992,7 +49994,7 @@ class LlamaCppBackend:
                     # _mem_host_resident too: the --fit on retry re-arms the
                     # page-lock and writes it back, which without this makes the
                     # read below an UnboundLocalError instead.
-                    nonlocal _last_spawn_cmd, _mem_host_resident, _did_rocm_retry
+                    nonlocal _last_spawn_cmd, _last_spawn_env, _mem_host_resident, _did_rocm_retry
                     nonlocal _rocm_signal_undo, _rocm_retry_undone
                     nonlocal _sched_abort_seen, _sidecar_fit_reserve_mib, effective_ctx
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
@@ -50896,6 +50898,7 @@ class LlamaCppBackend:
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
                         _last_spawn_cmd = list(run_cmd)
+                        _last_spawn_env = (list(run_cmd), dict(_attempt_env))
                         # Read the spawned argv, not the intent, so every emitter is covered.
                         self._idle_slot_clearing_active = _idle_slot_clearing_active(
                             run_cmd,
@@ -52892,6 +52895,8 @@ class LlamaCppBackend:
                         and (_projector_msg or _projector_memory or _signal_mmproj_guess)
                     ):
                         _vision_gpu_cmd = list(_last_spawn_cmd)
+                        # Snapshot before the CPU-projector retry overwrites it.
+                        _vision_gpu_env = _last_spawn_env
                         _cpu_projector_cmd = None
                         if not _projector_msg and _paravirtual_mmproj_pinnable(server_caps):
                             _cpu_projector_cmd = self._with_mmproj_offload_disabled(
@@ -53020,10 +53025,18 @@ class LlamaCppBackend:
                             _last_spawn_cmd = list(cmd)
                             self._is_vision = False
                             self._mmproj_has_audio = False
-                            # This retry spawns from the base env, so the attempt loop's stopgap is reapplied here.
+                            # A confirmed projector failure keeps the vision attempt's env: the plan was priced with its
+                            # switches. A bare signal crash may be a switch's fault, so it retries from the base env.
+                            _retry_env = (
+                                _vision_gpu_env[1]
+                                if (_projector_msg or _projector_memory)
+                                and _vision_gpu_env is not None
+                                and _vision_gpu_env[0] == _vision_gpu_cmd
+                                else env
+                            )
                             _textonly_env = (
                                 _cuda_fa_compact_off_env(
-                                    env,
+                                    _retry_env,
                                     gpu_backend = self._mtp_draft_gpu_backend(binary),
                                     marker = _read_llama_install_marker(binary),
                                 )
@@ -53032,7 +53045,7 @@ class LlamaCppBackend:
                             )
                             if not self._start_llama_process(
                                 cmd,
-                                env if _textonly_env is None else _textonly_env,
+                                _retry_env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
                                 detected_gpus = _detected_gpus,
