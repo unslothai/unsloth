@@ -9528,7 +9528,7 @@ def claude(
                 "claude",
                 "--plugin-dir",
                 _agent_config_path(plugin, ["claude"]),
-                # A forwarded -- ends option parsing. The = keeps --allowedTools from consuming the prompt.
+                # The = keeps --allowedTools from consuming the prompt.
                 f"--allowedTools={_CLAUDE_SUBAGENT_TOOL},{_CLAUDE_SUBAGENT_PLAN_TOOL}",
                 *_yolo_command_flags("claude", yolo),
                 *ctx.args,
