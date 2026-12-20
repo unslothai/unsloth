@@ -12677,6 +12677,22 @@ def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
     return str(value or "").strip().lower() == "auto"
 
 
+def _argv_moe_cache_enabled(cmd: Sequence[str]) -> bool:
+    args = [str(a) for a in cmd]
+    value = None
+    for i, raw in enumerate(args):
+        name, eq, inline = raw.partition("=")
+        if name == "--moe-cache-mib":
+            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+    text = str(value or "").strip().lower()
+    if text == "auto":
+        return True
+    try:
+        return int(text) > 0
+    except ValueError:
+        return False
+
+
 def _argv_moe_cpu_share(cmd: Sequence[str]) -> float:
     """The last --moe-cache-cpu-share in cmd, 0 if there is none or it is not a number."""
     args = [str(a) for a in cmd]
@@ -13064,6 +13080,8 @@ _QWEN4_PROMPT_GROUPS_ENV = "UNSLOTH_QWEN4_PROMPT_GROUPS"
 # UD-Q4_K_XL MTP / DFlash Linux plans; UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 widens it, =0 keeps 2048.
 _MOE_PROMPT_GROUP_DRAFTS = frozenset({"draft-mtp", "draft-dflash"})
 _MOE_PROMPT_GROUP_BATCH_ENV = "UNSLOTH_MOE_PROMPT_GROUP_BATCH"
+# llama.cpp groups prompt ubatches for any expert cache; default on only for the measured mmap Auto plan (#24687).
+_MOE_PROMPT_GROUP_SIZED_MMAP_ENV = "UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP"
 _QWEN4_PROMPT_GROUP_UBATCH = 1536
 _QWEN4_PROMPT_GROUP_BATCH = 3072
 _QWEN4_PROMPT_GROUP_MAX_CTX = 32768
@@ -13241,7 +13259,7 @@ def _qwen4_prompt_group_batch(
     """``--batch-size 3072`` for a single-GPU CUDA launch at -ub 1536 with flash attention, the pinned Auto expert
     cache and at least 3072 context, or []. By default only Qwen4 UD-Q4_K_XL MTP / DFlash plans on Linux (the
     UD-IQ3_XXS MTP plan keeps its own rule below); any model, plan and OS with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1, and
-    =0 turns it off. Any named batch or ubatch wins."""
+    =0 turns it off. Mmap Auto cache also defaults on; other mmap caches need UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP=1."""
     try:
         ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
@@ -13249,6 +13267,23 @@ def _qwen4_prompt_group_batch(
         spec_type = _last_flag_value(cmd, frozenset({"--spec-type"}))
     except ValueError:
         return []
+    measured_q4 = (
+        qwen4_q4 and spec_type in _MOE_PROMPT_GROUP_DRAFTS and sys.platform.startswith("linux")
+    )
+    pinned_auto = _argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env)
+    sized_mmap_switch = _moe_switch(_MOE_PROMPT_GROUP_SIZED_MMAP_ENV, switch_env)
+    if pinned_auto:
+        cache_ok = True
+    elif sized_mmap_switch == "on":
+        cache_ok = _argv_moe_cache_enabled(cmd)
+    else:
+        mlock, reserves_ram, direct_io = resolve_effective_load_state(list(cmd), env)
+        cache_ok = (
+            sized_mmap_switch == "auto"
+            and measured_q4
+            and _argv_moe_cache_auto(cmd)
+            and not (mlock or reserves_ram or direct_io)
+        )
     if (
         gpu_backend != "cuda"
         or not single_gpu
@@ -13256,21 +13291,16 @@ def _qwen4_prompt_group_batch(
         or _extra_args_set_any_flag(cmd, _BATCH_FLAGS)
         or any(env.get(name) for name in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
         or str(flash_attn or "").lower() != "on"
-        or not _argv_moe_cache_auto(cmd)
-        or not _argv_loads_pinned(cmd, env)
+        or not cache_ok
     ):
         return []
     group_switch = _moe_switch(_MOE_PROMPT_GROUP_BATCH_ENV, switch_env)
-    widened = group_switch == "on" or (
-        group_switch == "auto"
-        and qwen4_q4
-        and spec_type in _MOE_PROMPT_GROUP_DRAFTS
-        and sys.platform.startswith("linux")
-    )
+    widened = group_switch == "on" or (group_switch == "auto" and measured_q4)
     if widened and ctx >= _QWEN4_PROMPT_GROUP_BATCH:
         return ["--batch-size", str(_QWEN4_PROMPT_GROUP_BATCH)]
     if (
         not qwen4_iq3
+        or not pinned_auto
         or not sys.platform.startswith("linux")
         or _moe_switch(_QWEN4_PROMPT_GROUPS_ENV, switch_env) == "off"
         or not 0 < ctx <= _QWEN4_PROMPT_GROUP_MAX_CTX
