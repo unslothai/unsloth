@@ -9190,7 +9190,12 @@ def _release_desktop_key(record: dict) -> bool:
         return True
     key = _claude_desktop.profile_key(record)
     if not key:
-        return False
+        # Claude Desktop sealed the profile key, or it is already gone. The
+        # proof we recorded at creation authorizes revoking by row id, the
+        # same fallback the Studio server route uses.
+        return bool(
+            _desktop_auth_storage().revoke_desktop_key(int(key_id), record.get("key_proof"))
+        )
     if record.get("key_proof"):
         return _desktop_auth_storage().revoke_matching_api_key(
             int(key_id), key, record["key_proof"]

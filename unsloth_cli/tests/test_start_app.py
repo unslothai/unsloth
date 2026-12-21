@@ -1689,3 +1689,35 @@ def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_de
     assert result.exit_code == 0, result.output
     assert checked == [(3, "old-key", "old-proof")]
     assert studio["opened"] == MODEL["context_length"]
+
+
+def test_release_desktop_key_falls_back_to_the_proof_when_sealed(studio, claude_desktop, monkeypatch):
+    revoked = []
+    storage = SimpleNamespace(
+        revoke_desktop_key = lambda *args: revoked.append(args) or True,
+    )
+    monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
+    start._claude_desktop.connect(
+        BASE, "old-key", "old", key_id = 3, key_proof = "old-proof", studio = {"pid": 42}
+    )
+    profile = claude_desktop / f"{start._claude_desktop.PROFILE_ID}.json"
+    sealed = json.loads(profile.read_text())
+    sealed["inferenceGatewayApiKey"] = "__sealed__:v1:opaque"
+    profile.write_text(json.dumps(sealed))
+
+    assert start._release_desktop_key(start._claude_desktop.state())
+    assert revoked == [(3, "old-proof")]
+
+
+def test_release_desktop_key_without_a_proof_still_fails_when_sealed(studio, claude_desktop, monkeypatch):
+    # The CLI hands the proof to storage, which refuses to revoke by row id
+    # without one — the same contract as the Studio server route.
+    storage = SimpleNamespace(revoke_desktop_key = lambda key_id, proof: bool(proof))
+    monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
+    start._claude_desktop.connect(BASE, "old-key", "old", key_id = 3, studio = {"pid": 42})
+    profile = claude_desktop / f"{start._claude_desktop.PROFILE_ID}.json"
+    sealed = json.loads(profile.read_text())
+    sealed["inferenceGatewayApiKey"] = "__sealed__:v1:opaque"
+    profile.write_text(json.dumps(sealed))
+
+    assert not start._release_desktop_key(start._claude_desktop.state())
