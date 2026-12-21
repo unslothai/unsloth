@@ -6722,6 +6722,7 @@ export function createOpenAIStreamAdapter(
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
+      let reasoningCheckpoint: boolean | undefined;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
@@ -8098,6 +8099,7 @@ export function createOpenAIStreamAdapter(
               const lengthCheck = createReasoningOnlyLengthCheck({
                 cap: requestPayload.max_tokens ?? null,
                 contextLength: servedContextLength,
+                local: !isExternalRequest,
                 kvCacheHint,
               });
               try {
@@ -8982,6 +8984,7 @@ export function createOpenAIStreamAdapter(
               // Latched, not read off the last chunk: a provider can send the terminal reason ahead of its usage chunk.
               if (chunk.choices?.[0]?.finish_reason === "length") {
                 incompleteReason = "length";
+                if (!isExternalRequest) reasoningCheckpoint = chunk.reasoning_checkpoint;
               } else if (chunk.choices?.[0]?.finish_reason) {
                 incompleteReason = null;
               }
@@ -9778,7 +9781,7 @@ export function createOpenAIStreamAdapter(
         ) {
           incompleteReason = "length";
         }
-        if (incompleteReason === "length") {
+        if (incompleteReason === "length" && !reasoningCheckpoint) {
           incompleteReason = lengthIncompleteReason(
             lengthStopCause({
               cap: requestedMaxTokens ?? null,
@@ -9939,6 +9942,7 @@ export function createOpenAIStreamAdapter(
 
               openaiCodexReasoning: codexReasoningLedger,
               openaiResponsesReasoning: openAIResponsesReasoningLedger,
+              reasoningCheckpoint,
               contextTruncation,
               compactionMarkers,
               providerCompaction,

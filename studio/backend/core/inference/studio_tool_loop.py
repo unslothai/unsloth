@@ -111,6 +111,7 @@ from core.inference.tool_stream_exec import (
 from core.inference.tools import (
     build_rag_autoinject,
     execute_tool,
+    result_reader_for,
     PythonCallAnalyses,
     is_high_risk_tool_call,
     mcp_image_share,
@@ -2318,6 +2319,8 @@ async def _stream_with_studio_tools(
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
                 if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
+                    if accepts_kwarg(execute_tool, "result_reader"):
+                        kwargs["result_reader"] = result_reader_for(allowed_tool_names)
                     kwargs["result_budget_tokens"] = _result_budget_tokens(
                         window,
                         run.max_tokens,
