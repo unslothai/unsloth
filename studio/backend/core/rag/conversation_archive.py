@@ -2939,6 +2939,7 @@ def _recall(
     branch_messages: Optional[list[dict]] = None,
     extra_queries: Optional[list[str]] = None,
     forced: bool = False,
+    merge_rows: Optional[dict] = None,
 ) -> Optional[tuple[str, list[dict]]]:
     query = (query or "").strip()
     if not thread_id or not query or not enabled():
@@ -2952,6 +2953,7 @@ def _recall(
     if len(queries) > 1:
         share = max(1, -(-limit // len(queries)))
         merged: list = []
+        selected_rows = {} if forced else None
         seen_ids: set = set()
         for index, one in enumerate(reversed(queries)):
             # Anchors first: they are the reason the extra query was added at all.
@@ -2959,12 +2961,13 @@ def _recall(
             if room <= 0:
                 break
             # Over-fetch by what is held: overlapping queries otherwise lose slots to dedup.
-            found = recall(
+            found = _recall(
                 thread_id,
                 one,
                 top_k = room + len(seen_ids),
                 branch_messages = branch_messages,
                 forced = forced,
+                merge_rows = selected_rows,
             )
             if not found:
                 continue
@@ -2992,7 +2995,7 @@ def _recall(
                 )
             )
             kept = merged[:limit]
-            return tool.render_conversation_sources(kept), kept
+            return tool.render_conversation_sources(kept, rows = selected_rows), kept
         kept = merged[:limit]
         return tool.render_sources(kept), kept
     conn = None
@@ -3052,7 +3055,13 @@ def _recall(
             rank_of = {hit.chunk_id: rank for rank, hit in enumerate(hits)}
             # Sort AFTER the top-k slice, or the slice takes the oldest turns.
             hits.sort(key = lambda hit: _conversation_order(rows.get(hit.chunk_id)))
-            text, sources = tool.format_conversation_recall(rows, hits)
+            if merge_rows is not None:
+                merge_rows.update(
+                    (h.chunk_id, rows[h.chunk_id]) for h in hits if h.chunk_id in rows
+                )
+            text, sources = tool.format_conversation_recall(
+                rows, hits, trim_overlap = forced and merge_rows is None
+            )
             for source in sources:
                 source["rank"] = rank_of.get(source.get("chunkId"))
         else:
