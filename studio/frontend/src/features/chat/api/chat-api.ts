@@ -428,6 +428,30 @@ export function getApiMonitor():Promise<ApiMonitorResponse>{
  return monitorRead;
 }
 
+type EnergyMonitor = Pick<ApiMonitorResponse, "server_time" | "logging_enabled"> & {
+  cursor?: string;
+  partial?: boolean;
+  legacy?: boolean;
+  entries: Pick<ApiMonitorEntry, "id" | "started_at" | "finished_at" | "status" |
+    "completion_tokens" | "kind">[];
+};
+let retryEnergyAt = 0;
+export async function getEnergyMonitor(after?: string): Promise<EnergyMonitor> {
+  if (Date.now() >= retryEnergyAt) {
+    const timeout = disposableTimeoutSignal(2500);
+    try {
+      const url = "/api/inference/monitor/energy" + (after ? "?after=" + encodeURIComponent(after) : "");
+      const response = await authFetch(url, { signal: timeout.signal, cache: "no-store" });
+      if (response.status !== 404 && response.status !== 405)
+        return await parseJsonOrThrow<EnergyMonitor>(response);
+      retryEnergyAt = Date.now() + 60000;
+    } finally {
+      timeout.dispose();
+    }
+  }
+  return { ...await getApiMonitor(), legacy: true };
+}
+
 export async function getApiMonitorEntry(
   id: string,
   includePrompt = true,

@@ -53,6 +53,14 @@ const poll=setInterval(()=>{
  const button=document.querySelector('[data-testid="settings-tab-resources"]'),rail=rect(button.closest("nav")),tab=rect(button);
  const close=rect(scroll.previousElementSibling);const arrow=getComputedStyle(rows[0].querySelector("span"),"::before").content;
  const r={clear:close.bottom<=pane.top+1||close.right<=pane.left+1,arrow:(arrow==="none"&&getComputedStyle(form.querySelector(".energy-head")).display!=="none")||arrow.includes("\\u2192"),nav:tab.left>=rail.left-1&&tab.right<=rail.right+1,touch:matchMedia("(pointer:coarse)").matches,none:matchMedia("(pointer:none)").matches,w:innerWidth,h:innerHeight,rows:rows.length,outer:Math.round(dialog.left),left:Math.round(box.left-pane.left),right:Math.round(pane.right-box.right),overflow:scroll.scrollWidth-scroll.clientWidth,cuts,actions:new Set(rows.map(x=>rect(x.querySelector("button")).left)).size,min:Math.min(...[...form.querySelectorAll("button,select,input:not([type=checkbox])")].filter(x=>x.offsetWidth).map(x=>rect(x).height))};
+ if(location.search.includes("ranges")) {
+   form.querySelectorAll("button[aria-pressed]")[1].click();
+   setTimeout(()=>{
+     const ranges=form.querySelector(".energy-ranges");
+     if(!ranges||ranges.scrollWidth>ranges.clientWidth+1) throw Error("ranges overflow");
+     scroll.scrollTop+=rect(form.querySelector(":scope > strong")).top-pane.top-18;
+   },60);
+ }
  const anchor=location.search.includes("schedule")?form.querySelector(":scope > strong"):form.closest("section");
  if(location.search.includes("schedule"))scroll.scrollTop+=rect(anchor).top-pane.top-18;
  setTimeout(()=>parent.postMessage(r,location.origin),150);
@@ -193,7 +201,7 @@ try {
       console.log(size, JSON.stringify(r));
       results.push(r);
       if (output)
-        for (const view of ["form", "schedule"])
+        for (const view of ["form", "schedule", "ranges"])
           await run(
             process.env.CHROMIUM,
             [

@@ -352,3 +352,13 @@
     padding-inline-end: 44px;
   }
 }
+
+.energy-form button[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.energy-ranges textarea {
+  height: auto;
+  min-height: 3.75em;
+  min-width: 0;
+}

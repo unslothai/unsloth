@@ -32,6 +32,30 @@ logger = logging.getLogger(__name__)
 TerminalCallback = Callable[[ApiUsageReceipt], None]
 
 
+_ENERGY_TTL = 60
+_ENERGY_CAPACITY = 1024
+
+
+@dataclass
+class _EnergyBuffer:
+    """Short-lived per-account completion history, independent of the UI list."""
+
+    expires: float
+    epoch: str = field(default_factory = lambda: uuid.uuid4().hex)
+    sequence: int = 0
+    rows: deque = field(default_factory = lambda: deque(maxlen = _ENERGY_CAPACITY))
+
+
+def _energy_row(entry: ApiMonitorEntry) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "started_at": entry.started_at,
+        "finished_at": entry.finished_at,
+        "status": entry.status,
+        "completion_tokens": entry.completion_tokens,
+    }
+
+
 _MAX_ENTRIES = 50
 _MAX_PROMPT_BYTES = 64 * 1024 * 1024
 _MAX_REPLY_CHARS = 12000
@@ -368,6 +392,7 @@ class ApiMonitor:
         self._entries: deque[ApiMonitorEntry] = deque()
         # Shared rows one subject cleared: deleting would erase another caller's history.
         self._hidden_shared: dict[tuple[str, str], set[str]] = {}
+        self._energy: dict[tuple[str, str], _EnergyBuffer] = {}
         self._max_entries = max(0, max_entries)
         self._lock = threading.Lock()
         self._callback_condition = threading.Condition(self._lock)
@@ -932,6 +957,7 @@ class ApiMonitor:
             self._entries.remove(entry)
             self._entries.appendleft(entry)
             self._trim_terminal_locked()
+            self._energy_completed_locked(entry)
             notification = self._terminal_notification_locked(entry)
         self._notify_terminal(notification)
 
@@ -982,6 +1008,64 @@ class ApiMonitor:
         self._entries.remove(entry)
         self._entries.appendleft(entry)
         self._trim_terminal_locked()
+        self._energy_completed_locked(entry)
+
+    def _energy_completed_locked(self, entry: ApiMonitorEntry) -> None:
+        if not self._energy or entry.kind != "request" or entry.subject is None:
+            return
+        stream = self._energy.get((entry.account_id, entry.subject))
+        if stream is not None and stream.expires > time.monotonic():
+            stream.sequence += 1
+            stream.rows.append(_energy_row(entry))
+
+    def expire_energy(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            for key, stream in list(self._energy.items()):
+                if stream.expires <= now:
+                    del self._energy[key]
+
+    def energy_snapshot(
+        self,
+        subject: str,
+        after: Optional[str] = None,
+    ) -> dict:
+        """Return completions since the last poll and all still-active requests."""
+        with self._lock:
+            result = dict(
+                server_time = time.time(),
+                logging_enabled = self._enabled,
+                entries = [],
+                partial = False,
+                cursor = None,
+            )
+            if not self._enabled or not subject:
+                return result
+            now = time.monotonic()
+            key = (current_account_id(), subject)
+            stream = self._energy.get(key)
+            if stream is None or stream.expires <= now:
+                stream = self._energy[key] = _EnergyBuffer(now + _ENERGY_TTL)
+            stream.expires = now + _ENERGY_TTL
+            if after is not None:
+                epoch, _, value = after.partition(".")
+                seq = int(value) if value.isascii() and value.isdigit() and len(value) <= 20 else -1
+                if epoch != stream.epoch or not 0 <= seq <= stream.sequence:
+                    result["partial"] = True
+                else:
+                    count = stream.sequence - seq
+                    result["partial"] = count > len(stream.rows)
+                    if count:
+                        result["entries"] = list(stream.rows)[-count:]
+            result["entries"].extend(
+                _energy_row(row)
+                for row in self._entries
+                if row.kind == "request"
+                and row.status == "running"
+                and self._attributed(row, subject)
+            )
+            result["cursor"] = f"{stream.epoch}.{stream.sequence}"
+            return result
 
     def _terminal_notification_locked(
         self, entry: ApiMonitorEntry
@@ -1085,9 +1169,11 @@ class ApiMonitor:
         """Scoped to ``subject``: an unscoped clear would let one user erase every other user's history."""
         with self._lock:
             if subject is None:
+                self._energy.clear()
                 self._entries.clear()
                 self._hidden_shared.clear()
                 return
+            self._energy.pop((current_account_id(), subject), None)
             # A running shared row is a load in progress, not history, so it stays.
             hidden = self._hidden_shared.setdefault((current_account_id(), subject), set())
             for entry in self._entries:
@@ -1118,6 +1204,8 @@ class ApiMonitor:
                 return "removed"
             if not self._attributed(entry, subject):
                 return "missing"
+            if entry.kind == "request" and entry.subject is not None:
+                self._energy.pop((entry.account_id, entry.subject), None)
             self._entries = deque(e for e in self._entries if e.id != entry_id)
             return "removed"
 

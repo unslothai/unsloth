@@ -19,6 +19,85 @@ export const initial: Plan = {
   slots: [{ start: "00:00", zone: 0 }],
   enabled: false,
 };
+const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
+export function maskTime(raw: string, position: number, finish = false) {
+  const clean = raw.replace(/[.,]/g, ":").replace(/[^0-9:]/g, "");
+  const digits = clean.replace(/:/g, "");
+  const short = clean.indexOf(":") === 1 ||
+    (finish && !clean.includes(":") && digits.length === 3);
+  const number = ((short ? "0" : "") + digits).slice(0, 4);
+  const colon = number.length > 2 || (number.length === 2 && clean.includes(":"));
+  const value = colon ? number.slice(0,2) + ":" + number.slice(2) : number;
+  const before = raw.slice(0,position);
+  const count = before.replace(/\D/g, "").length + (short && position > 0 ? 1 : 0);
+  const caret = count + (colon && (count > 2 || before.includes(":")) ? 1 : 0);
+  return {value, caret:Math.min(value.length,caret)};
+}
+
+function minutes(value: string) {
+  const match = /^(\d{1,2})[:.]?(\d{2})$/.exec(value);
+  if (!match || +match[2] >= 60) return -1;
+  return +match[1] * 60 + +match[2];
+}
+function clock(n: number) {
+  return pad(Math.floor(n / 60)) + ":" + pad(n % 60);
+}
+
+type ScheduleResult = { slots?: Slot[]; error?: "format" | "gap" | "overlap"; time?: string; zone?: number };
+
+// Half-open ranges permit adjacent prices. A night rate can cross midnight.
+export function parseRanges(zones: string[]): ScheduleResult {
+  const spans: {start:number; end:number; zone:number}[] = [];
+  for (const [zone, line] of zones.entries()) {
+    const ranges = line.split(/[;,\n]+/).map(x => x.trim()).filter(Boolean);
+    if (!ranges.length) return {error:"format",zone};
+    for (const range of ranges) {
+      const pair = range.split(/\s*[-–—]\s*/);
+      const start = minutes(pair[0]), end = minutes(pair[1] ?? "");
+      if (pair.length !== 2 || start < 0 || start >= 1440 ||
+          end < 0 || end > 1440 || start === end || spans.length >= 1440)
+        return {error:"format",zone};
+      if (start < end) spans.push({start,end,zone});
+      else {
+        spans.push({start,end:1440,zone});
+        if (end > 0) spans.push({start:0,end,zone});
+      }
+    }
+  }
+  spans.sort((a,b) => a.start-b.start);
+  const slots: Slot[] = [];
+  let next = 0;
+  for (const {start,end,zone} of spans) {
+    if (start !== next) return start < next
+      ? {error:"overlap",time:clock(start),zone} : {error:"gap",time:clock(next)};
+    slots.push({start:clock(start),zone});
+    next = end;
+  }
+  return next === 1440 ? {slots} : {error:"gap",time:clock(next)};
+}
+
+export function formatRanges(slots: Slot[], count: number) {
+  const lines = Array.from({length:count}, () => [] as string[]);
+  for (const [i,slot] of slots.entries())
+    lines[slot.zone]?.push(slot.start + "–" + (slots[i+1]?.start ?? "24:00"));
+  if (slots.length > 1 && slots[0].zone === slots.at(-1)?.zone) {
+    const night = lines[slots[0].zone];
+    if (night?.length > 1) {
+      night.pop();
+      night[0] = slots.at(-1)!.start + "–" + slots[1].start;
+    }
+  }
+  return lines.map(line => line.join("; "));
+}
+
+export function normalizeRanges(value: string) {
+  return value.replace(/(^|[-–—;,\s])(\d{1,2}[:.]?\d{2})(?=$|[-–—;,\s])/g,
+    (match, before, time) => {
+      const n = minutes(time);
+      return n >= 0 && n <= 1440 ? before + clock(n) : match;
+    });
+}
+
 export function preset(count: number): Slot[] {
   const starts =
     count === 1
@@ -61,7 +140,7 @@ export function valid(p: Plan) {
     p.slots[0]?.start === "00:00" &&
     p.slots.every(
       (s, i) =>
-        /^([01]\d|2[0-3]):[0-5]\d$/.test(s.start) &&
+        hhmm.test(s.start) &&
         (!i || s.start > p.slots[i - 1].start) &&
         Number.isInteger(s.zone) &&
         s.zone >= 0 &&
@@ -85,7 +164,7 @@ export function price(p: Plan, t: number) {
   const r = p.rates[z];
   return r === "" ? null : Number(r.replace(",", "."));
 }
-export type Sample = { t: number; cpu: number | null; gpu: number | null };
+export type Sample = { t: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
 export type RequestWindow = {
   start: number;
   end: number;
@@ -133,6 +212,9 @@ export type Book = {
   last: number;
   running?: string[];
   pending?: boolean;
+  paused?: boolean;
+  session?: string;
+  legacy?: boolean;
 };
 export function book(): Book {
   return { days: {}, generation: empty(), end: 0, start: 0, last: 0 };
@@ -173,6 +255,13 @@ export function meterKey(p: Plan) {
 
 // One entry per immutable archive. Only the open day needs recalculating.
 const archive = new WeakMap<Book, Book>();
+// Hot reads only need the live day. Materialize the other dates on cold writes.
+const hot = new WeakSet<Book>();
+function materialize(b: Book) {
+  const base = archive.get(b);
+  if (base && hot.delete(b)) b.days = { ...base.days, ...b.days };
+  archive.delete(b);
+}
 const cachedTotals = new WeakMap<Book, Map<string, Sum>>();
 function accumulate(out: Sum, s: Sum) {
   out.pricedTokens = (out.pricedTokens ?? 0) +
@@ -191,7 +280,7 @@ function accumulate(out: Sum, s: Sum) {
 export function total(b: Book, period: string, session: string, t: number): Sum {
   if (period === "Generation") return b.generation;
   const key = day(t);
-  if (period === "Today") return b.days[key]?.sum ?? empty();
+  if (period === "Today") return (b.days[key] ?? archive.get(b)?.days[key])?.sum ?? empty();
   const base = archive.get(b);
   const current = day(b.last);
   const include = (d: string) => period !== "Month" || d.slice(0, 7) === key.slice(0, 7);
@@ -222,7 +311,7 @@ export function total(b: Book, period: string, session: string, t: number): Sum 
   return result;
 }
 export function erase(b: Book, from: string, to: string) {
-  archive.delete(b);
+  materialize(b);
   if (!from || !to || from > to) throw Error("Invalid date range");
   for (const d of Object.keys(b.days))
     if (d >= from && d <= to) delete b.days[d];
@@ -251,8 +340,25 @@ export function record(
   uncertain = false,
 ) {
   const dt = z.t - a.t;
-  if (dt <= 0 || a.t < b.last) return;
-  if (dt > 15000) {
+  const elapsed = a.mono != null && z.mono != null ? z.mono - a.mono : dt;
+  if (a.t < b.last || elapsed <= 0) return;
+  b.session = session;
+  b.paused = false;
+  // Do not assign power to a skipped or repeated wall-clock interval.
+  if (dt <= 0 || Math.abs(dt - elapsed) > 1000 || a.zone !== z.zone) {
+    if (b.pending) b.generation.incomplete = true;
+    b.pending = false;
+    b.running = [];
+    b.last = z.t;
+    const row = b.days[day(z.t)] ??= { sum: empty(), run: empty(), session };
+    if (row.session !== session) { row.session = session; row.run = empty(); }
+    for (const s of [row.sum, row.run]) {
+      s.missing += elapsed / 1000;
+      s.partialTokens = true;
+    }
+    return;
+  }
+  if (elapsed > 15000 || dt > 15000) {
     // Only observed baselines can establish a gap. The collector seeds its first one.
     if (!b.last && !b.pending) return;
     if (b.pending) b.generation.incomplete = true;
@@ -275,7 +381,8 @@ export function record(
     return;
   }
   const continuing = b.pending && b.end === a.t && b.last === a.t;
-  const lost = b.running?.some((id) => !requests.some((q) => q.id === id));
+  const ids = new Set(requests.map(q => q.id));
+  const lost = b.running?.some(id => !ids.has(id));
   if (b.pending && (!continuing || lost || !requests.length))
     b.generation.incomplete = true;
   const prior = new Set(continuing ? b.running : []);
@@ -290,15 +397,28 @@ export function record(
   const entries = requests.filter(
     (r) => r.end > a.t && r.start < z.t && r.end > r.start,
   );
-  for (const r of entries) {
-    cuts.add(Math.max(a.t, r.start));
-    cuts.add(Math.min(z.t, r.end));
+  // Sweep boundaries once, including bursts much larger than the monitor list.
+  const starts = new Map<number, RequestWindow[]>(), ends = new Map<number, RequestWindow[]>();
+  function add(map: Map<number, RequestWindow[]>, at: number, q: RequestWindow) {
+    cuts.add(at);
+    const group = map.get(at);
+    if (group) group.push(q);
+    else map.set(at, [q]);
   }
+  for (const q of entries) {
+    add(starts, Math.max(a.t, q.start), q);
+    add(ends, Math.min(z.t, q.end), q);
+  }
+  let active = 0;
+  let partial = 0;
+  const invalid = (q: RequestWindow) =>
+    !!q.partial || (q.start < a.t && !(q.id && prior.has(q.id)));
+
   const times = [...cuts].sort((x, y) => x - y);
   for (let i = 1; i < times.length; i++) {
     const l = times[i - 1],
       r = times[i],
-      secs = (r - l) / 1000,
+      secs = ((r - l) / dt) * (elapsed / 1000),
       frac = (l - a.t + (r - a.t)) / (2 * dt);
     const row = (b.days[day(l)] ??= { sum: empty(), run: empty(), session });
     if (row.session !== session) {
@@ -309,26 +429,25 @@ export function record(
     const energy = (x: number, y: number) =>
       ((x + (y - x) * frac) * secs) / 3600000;
     const kwh = wa == null || wz == null ? null : energy(wa, wz);
-    const active = entries.filter((q) => q.start < r && q.end > l);
+    for (const q of starts.get(l) ?? []) {
+      active++;
+      if (invalid(q)) partial++;
+    }
+    const finishing = ends.get(r) ?? [];
     const targets = [row.sum, row.run];
-    if (active.length) {
+    if (active) {
       if (b.end !== l || (l === a.t && !continuing)) {
         b.generation = empty();
         b.start = l;
       }
-      if (
-        active.some(
-          (q) => q.partial || (q.start < a.t && !(q.id && prior.has(q.id))),
-        )
-      )
-        b.generation.incomplete = true;
+      if (partial || lost) b.generation.incomplete = true;
       b.end = r;
       targets.push(b.generation);
     }
     for (const s of targets) {
       const signature = meterKey(p);
       s.meter = s.meter && s.meter !== signature ? "*" : signature;
-      if (uncertain || lost || active.some(q => q.partial)) s.partialTokens = true;
+      if (uncertain || lost || partial) s.partialTokens = true;
       if (uncertain && s === b.generation) s.incomplete = true;
       if (a.cpu != null && z.cpu != null) s.cpu += energy(a.cpu, z.cpu);
       if (a.gpu != null && z.gpu != null) s.gpu += energy(a.gpu, z.gpu);
@@ -343,7 +462,7 @@ export function record(
         s.genSeconds += secs;
         if (kwh == null || rate == null) s.incomplete = true;
         else s.genCost += kwh * rate;
-        for (const q of active)
+        for (const q of finishing)
           if (q.done && q.end === r) {
             if (q.tokens > 0) s.tokens += q.tokens;
             else s.incomplete = true;
@@ -352,18 +471,17 @@ export function record(
     }
     // Attribute the union once, on completion. Unfinished or partial windows
     // must not contaminate the denominator of future complete generations.
-    if (active.length) {
-      b.pending =
-        active.some((q) => !q.done || q.end > r) ||
-        entries.some((q) => q.start === r);
+    if (active) {
+      const invalidEnd = partial > 0;
+      let running = false;
+      for (const q of finishing) {
+        active--;
+        if (invalid(q)) partial--;
+        if (!q.done || q.end > r) running = true;
+      }
+      b.pending = active > 0 || running || starts.has(r);
       const g = b.generation;
-      if (
-        !b.pending &&
-        g.tokens > 0 &&
-        !active.some(
-          (q) => q.partial || (q.start < a.t && !(q.id && prior.has(q.id))),
-        )
-      ) {
+      if (!b.pending && g.tokens > 0 && !invalidEnd) {
         for (const target of [row.sum, row.run]) {
           target.pricedTokens ??= target.incomplete ? 0 : target.tokens;
           target.tokens += g.tokens;
@@ -375,6 +493,9 @@ export function record(
       }
     }
   }
+  // Integrate with sub-millisecond boundaries, then store v1-compatible dates.
+  b.start = Math.floor(b.start);
+  b.end = Math.ceil(b.end);
 }
 
 function bounds(p: Plan, i: number) {
@@ -468,7 +589,7 @@ export function energyStore(
 ) {
   let cached: Disk | undefined,
     baseline: string | null = null;
-  function read(refresh = true): Disk {
+  function read(refresh = true, openDate?: string): Disk {
     const raw = storage.getItem(key);
     if (refresh || !cached || raw !== baseline) {
       const d: Disk =
@@ -501,18 +622,21 @@ export function energyStore(
         history: { ...base.history, days: { ...base.history.days } },
       };
     checkHistory(live.history);
+    const single = openDate != null && day(live.history.last) === openDate &&
+      Object.hasOwn(live.history.days, openDate);
     const result = {
       ...base,
       history: {
         ...live.history,
-        days: { ...base.history.days, ...live.history.days },
+        days: single ? live.history.days : { ...base.history.days, ...live.history.days },
       },
     };
+    if (single) hot.add(result.history);
     archive.set(result.history, base.history);
     return result;
   }
   function checkpoint(d: Disk) {
-    archive.delete(d.history);
+    materialize(d.history);
     const next = { ...d, revision: d.revision + 1 };
     checkHistory(next.history);
     const raw = JSON.stringify(next);

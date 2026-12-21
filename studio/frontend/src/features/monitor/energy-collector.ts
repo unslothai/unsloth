@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { fetchSystemInfo } from "@/hooks/use-system";
-import { getApiMonitor } from "@/features/chat/api/chat-api";
+import { getEnergyMonitor } from "@/features/chat/api/chat-api";
 import {
   type Plan,
   type Disk,
@@ -53,7 +53,9 @@ const failed = () =>
     error: "Local statistics unavailable. Check storage access and free space.",
   });
 function publish(d: Disk) {
-  usePower.setState({ ...d, error: "" });
+  const s = usePower.getState();
+  const session = s.tracking ? s.session : d.history.session ?? d.history.days[day(d.history.last)]?.session ?? "";
+  usePower.setState({ ...d, session, error: "" });
 }
 export async function changePlan(plan: Plan, expected: number) {
   await write(() => {
@@ -66,6 +68,12 @@ export async function changePlan(plan: Plan, expected: number) {
       Object.values(d.history.days).some((row) => row.sum.cost > 0)
     )
       throw Error("currency");
+    if (d.plan.enabled !== plan.enabled) {
+      d.history.paused = true;
+      if (d.history.pending) d.history.generation.incomplete = true;
+      d.history.pending = false;
+      d.history.running = [];
+    }
     publish(db().checkpoint({ ...d, plan }));
     usePower.setState({ sample: null, busy: false });
   });
@@ -75,6 +83,7 @@ export async function removeDays(from: string, to: string, expected: number) {
     const d = db().read();
     if (d.revision !== expected) throw Error("revision");
     erase(d.history, from, to);
+    d.history.paused = true;
     publish(db().checkpoint(d));
   });
 }
@@ -95,7 +104,7 @@ export function EnergyCollector() {
     const onStorage = (event: StorageEvent) => {
       if (event.key === liveKey && event.newValue) {
         try {
-          publish(db().read(false));
+          publish(db().read(false, day(Date.now())));
         } catch {
           failed();
         }
@@ -114,13 +123,15 @@ export function EnergyCollector() {
 function collect() {
     let cancelled = false,
       timer: number | undefined;
-    const session = String(performance.timeOrigin);
+    let session = String(performance.timeOrigin);
     const controller = new AbortController();
     let release: () => void = () => {};
     const run = async () => {
       if (cancelled) return;
       usePower.setState({ session, tracking: true });
       let lastServer = 0;
+      let cursor: string | undefined;
+      let legacy = false;
       let previous: Sample | null = null,
         revision = -1;
       const tick = async () => {
@@ -130,9 +141,9 @@ function collect() {
           if (!d.plan.enabled) return;
           // Bound the optional API read independently. A slow monitor cannot stall
           // sampling, and its completion time never becomes the sensor timestamp.
-          const monitor = getApiMonitor().catch(() => null);
+          const monitor = getEnergyMonitor(cursor).catch(() => null);
           const system = await fetchSystemInfo({ force: true, gpuMaxAgeMs: 3000 });
-          const measured = Date.now();
+          const measured = Date.now(), mono = performance.now();
           if (cancelled) return;
           let deadline: number | undefined;
           const api = await Promise.race([
@@ -149,7 +160,7 @@ function collect() {
           const devices = gpu?.available ? gpu.devices : [],
             draws = devices.map((x) => sensor(x.power_draw_w));
           const sample: Sample = {
-            t: measured,
+            t: measured, mono, zone: new Date(measured).getTimezoneOffset(),
             cpu: sensor(
               (system?.cpu as { power_draw_w?: number } | undefined)
                 ?.power_draw_w,
@@ -169,22 +180,14 @@ function collect() {
             lastServer || serverNow - (sample.t - (previous?.t ?? sample.t));
           const localBefore = previous?.t ?? sample.t;
           const uncertain = !api || api.logging_enabled === false ||
-            serverNow <= serverBefore || snapshotFull(api.entries ?? [], serverBefore);
+            api.partial === true || legacy !== !!api.legacy ||
+            serverNow <= serverBefore || (!!api.legacy && snapshotFull(api.entries ?? [], serverBefore));
           const localTime = (seconds: number) =>
-            localBefore +
-            Math.round(
-              ((seconds * 1000 - serverBefore) * (sample.t - localBefore)) /
-                Math.max(1, serverNow - serverBefore),
-            );
+            localBefore + ((seconds * 1000 - serverBefore) * (sample.t - localBefore)) /
+              Math.max(1, serverNow - serverBefore);
           for (const e of api?.entries ?? []) {
-            if (
-              e.kind === "lifecycle" ||
-              (!e.completion_tokens &&
-                e.status !== "running" &&
-                e.completion_tokens == null)
-            )
-              continue;
-            if (e.finished_at && e.finished_at * 1000 <= serverBefore) continue;
+            if (e.kind === "lifecycle") continue;
+            if (e.finished_at && e.finished_at * 1000 <= serverBefore && api?.legacy) continue;
             const end = e.finished_at
               ? Math.min(sample.t, localTime(e.finished_at))
               : sample.t;
@@ -196,15 +199,17 @@ function collect() {
                 api?.logging_enabled === false ||
                 e.status === "error" ||
                 e.status === "cancelled" ||
-                (e.status === "completed" && !e.finished_at),
+                (e.status === "completed" && (!e.finished_at || e.completion_tokens == null)),
               start: localTime(e.started_at),
               end,
               tokens: e.completion_tokens ?? 0,
               done: e.status !== "running",
             });
           }
+          cursor = api?.cursor;
+          legacy = !!api?.legacy;
           lastServer = api && api.logging_enabled !== false ? serverNow : 0;
-          if (!previous && d.history.last && d.history.last < sample.t &&
+          if (!previous && !d.history.paused && d.history.last && d.history.last < sample.t &&
               d.history.days[day(d.history.last)]?.session === session && !d.sample &&
               sample.t - d.history.last > 15000) {
             previous = { t: d.history.last, cpu: null, gpu: null };
@@ -215,7 +220,7 @@ function collect() {
             let committedRevision: number | undefined;
             await write(() => {
               if (cancelled) return;
-              const latest = db().read(false);
+              const latest = db().read(false, day(sample.t));
               if (latest.revision !== revision || !latest.plan.enabled) {
                 publish(latest);
                 return;
@@ -232,7 +237,15 @@ function collect() {
                   };
               }
               h.generation = { ...h.generation };
-              if (!h.last) h.last = before.t;
+              if (!h.last || h.paused) h.last = before.t;
+              // A new leader or resumed page can also see a corrected wall clock.
+              if (h.last > before.t && before.mono != null) {
+                h.last = before.t;
+                if (h.pending) h.generation.incomplete = true;
+                h.pending = false;
+                h.running = [];
+              }
+              h.legacy = legacy;
               record(h, latest.plan, before, sample, session, requests, uncertain);
               if (h.last === sample.t) {
                 const updated = db().append(latest, before.t);
@@ -257,6 +270,7 @@ function collect() {
           });
         } catch {
           lastServer = 0;
+          cursor = undefined;
           previous = null;
           if (!cancelled) failed();
         } finally {
@@ -268,13 +282,20 @@ function collect() {
         release = resolve;
       });
     };
-    if (navigator.locks)
-      void navigator.locks
-        .request(key, { signal: controller.signal }, run)
-        .catch(() => {
-          if (!cancelled) failed();
+    if (navigator.locks) {
+      const signal = controller.signal;
+      void navigator.locks.request(key, {signal, ifAvailable:true}, async lock => {
+        if (lock) return run();
+        // Follow the current session when ownership moves between live tabs.
+        return navigator.locks.request(key, {signal}, () => {
+          if (cancelled) return;
+          const d = db().read(false, day(Date.now()));
+          session = d.history.session || session;
+          publish(d);
+          return run();
         });
-    else failed();
+      }).catch(() => { if (!cancelled) failed(); });
+    } else failed();
     return () => {
       cancelled = true;
       controller.abort();

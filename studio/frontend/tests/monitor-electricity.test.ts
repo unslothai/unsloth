@@ -395,3 +395,111 @@ test("a gap crossing midnight is attributed to the correct dates", () => {
   assert.equal(total(b,"Today","s",midnight).missing,17);
   assert.equal(total(b,"All time","s",midnight).seconds,3);
 });
+
+test("a clock correction starts a new epoch without dropping subsequent readings", () => {
+  const h = book();
+  record(h,p,sample(t),sample(t+3000),"s",[]);
+  const a = t-3600000;
+  record(h,p,{...sample(t+3000),mono:3000},{...sample(a),mono:6000},"s",[]);
+  for(let i=0;i<100;i++)
+    record(h,p,sample(a+i*3000),sample(a+(i+1)*3000),"s",[]);
+  assert.equal(total(h,"Today","s",t).seconds,303);
+  assert.equal(total(h,"Today","s",t).missing,3);
+});
+
+test("measured time, not wall-clock drift, determines the energy", () => {
+  const h = book();
+  record(h,p,{...sample(t),mono:0},{...sample(t+3200),mono:3000},"s",[]);
+  assert.equal(total(h,"Today","s",t).seconds,3);
+  assert.equal(total(h,"Today","s",t).kwh,0.00025);
+});
+
+test("a partial parallel request invalidates just its connected group", () => {
+  const h = book();
+  record(h,p,sample(t),sample(t+3000),"s",[
+    {id:"a",start:t,end:t+2000,tokens:50,done:true},
+    {id:"b",start:t+100,end:t+500,tokens:0,done:true,partial:true},
+  ]);
+  assert.equal(perThousand(h.generation),null);
+  assert.equal(perThousand(total(h,"Today","s",t)),null);
+  assert.equal(total(h,"Today","s",t).seconds,3);
+});
+
+test("a thousand simultaneous completions share energy once", () => {
+  const h = book();
+  record(h,p,sample(t),sample(t+3000),"s",Array.from({length:1000},(_,i)=>({
+    id:String(i),start:t,end:t+3000,tokens:10,done:true,
+  })));
+  const sum=total(h,"Today","s",t);
+  assert.equal(sum.tokens,10000);
+  assert.equal(sum.genSeconds,3);
+  assert.ok(Math.abs(perThousand(sum)!-0.0002375)<1e-12);
+});
+
+test("the open-day path shares the archive and deletion cannot restore it", () => {
+  for (const days of [365, 1825]) {
+    const {storage,m} = fixture(), db = energyStore(storage);
+    const d = db.read();
+    for(let i=days;i>0;i--) {
+      const start=t-i*86400000;
+      record(d.history,p,sample(start),sample(start+3000),"s",[]);
+    }
+    const saved=db.checkpoint(d);
+    const baseline=m.get(key);
+    record(saved.history,p,sample(t),sample(t+3000),"s",[]);
+    db.append(saved,t);
+    const hot=db.read(false,day(t));
+    assert.equal(Object.keys(hot.history.days).length,1);
+    assert.equal(total(hot.history,"All time","s",t).seconds,3*(days+1));
+    assert.equal(m.get(key),baseline);
+    const current=db.read();
+    erase(current.history,"2000-01-01",day(t));
+    db.checkpoint(current);
+    assert.throws(()=>db.append(hot,t),/revision/);
+    assert.equal(total(db.read().history,"All time","s",t).seconds,0);
+  }
+});
+
+test("time mask keeps the separator, caret and validation in sync", async () => {
+  const { maskTime } = await import("../src/features/monitor/electricity.ts");
+  assert.equal(typeof maskTime, "function");
+  assert.deepEqual(maskTime("0700",4),{value:"07:00",caret:5});
+  assert.deepEqual(maskTime("153",3),{value:"15:3",caret:4});
+  assert.deepEqual(maskTime("7:00",4),{value:"07:00",caret:5});
+  assert.equal(maskTime("730",3,true).value,"07:30");
+  assert.equal(maskTime("07:0",4,true).value,"07:0");
+  assert.equal(maskTime("23:59",5).value,"23:59");
+  assert.equal(maskTime("x07a00",6).value,"07:00");
+  assert.equal(maskTime("",0).value,"");
+  assert.equal(maskTime("12:45",1).caret,1);
+  assert.equal(maskTime("15:30",4).caret,4);
+  for(const raw of ["24:00","1260","28:11","07:","25:80"]){
+    const time=maskTime(raw,raw.length).value;
+    assert.equal(valid({...initial,slots:[...initial.slots,{start:time,zone:0}]}),false);
+  }
+});
+
+test("unordered tariffs across midnight cover the day exactly once", async () => {
+  const {parseRanges, formatRanges} = await import("../src/features/monitor/electricity.ts");
+  assert.equal(typeof parseRanges,"function");
+  const parsed = parseRanges(["17.00-21.00; 7.00-10.00","23.00-7.00","10.00-17.00; 21.00-23.00"]);
+  assert.deepEqual(parsed.slots,[
+    {start:"00:00",zone:1},{start:"07:00",zone:0},{start:"10:00",zone:2},
+    {start:"17:00",zone:0},{start:"21:00",zone:2},{start:"23:00",zone:1},
+  ]);
+  assert.deepEqual(parseRanges(formatRanges(parsed.slots!,3)).slots,parsed.slots);
+  assert.equal(parseRanges(["00:00–24:00"]).slots?.length,1);
+  assert.equal(parseRanges(["0000-0700;0700-2400"]).error,undefined);
+  assert.equal(parseRanges(["23:00-07:00","0700-2259"]).time,"22:59");
+  assert.equal(parseRanges(["23:00-07:00","0659-2300"]).error,"overlap");
+  assert.equal(parseRanges(["0000-1200;1100-2400"]).time,"11:00");
+  for (const raw of ["", "25:00-12:00", "07:00-07:00", "24:00-07:00","23:59-24:01","7:60-8:00"])
+    assert.equal(parseRanges([raw]).error,"format");
+});
+
+test("a typed one-digit hour and a pasted night range keep minutes exact", async () => {
+  const {maskTime,normalizeRanges,formatRanges} = await import("../src/features/monitor/electricity.ts");
+  assert.equal(maskTime("7.00",4,true).value,"07:00");
+  assert.equal(normalizeRanges("7.00-10.00; 1700-2100"),"07:00-10:00; 17:00-21:00");
+  assert.equal(formatRanges(preset(3),3)[0],"23:00–07:00");
+});

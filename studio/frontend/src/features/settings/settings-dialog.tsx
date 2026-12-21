@@ -792,15 +792,22 @@ export function SettingsDialog() {
     if (!open) {
       return;
     }
+    let cancelled = false;
     const frame = window.requestAnimationFrame(() => {
       if (document.activeElement !== tabButtonRefs.current[activeTab]) {
         focusTabButton(activeTab);
       }
       if (stacked && activeTab === "resources") {
-        tabButtonRefs.current.resources?.scrollIntoView({ block: "nearest", inline: "center" });
+        const center = () => {
+          if (!cancelled) tabButtonRefs.current.resources?.scrollIntoView({
+            block: "nearest", inline: "center", behavior: "instant",
+          });
+        };
+        center();
+        if (document.fonts?.status === "loading") void document.fonts.ready.then(center);
       }
     });
-    return () => window.cancelAnimationFrame(frame);
+    return () => { cancelled = true; window.cancelAnimationFrame(frame); };
   }, [open, activeTab, focusTabButton, stacked]);
 
   const renderNavTab = (tab: TabDef) => {

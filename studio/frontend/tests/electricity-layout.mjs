@@ -47,10 +47,32 @@ try{
   const click=text=>flushSync(()=>all("button").find(b=>b.textContent.trim()===text).click());
   click("3");click("+ "+lang.electricity.zone);
   check(all(".energy-row").length===7,"schedule");
+  const starts=all(".energy-row input[placeholder='HH:MM']");
+  const setTime=value=>flushSync(()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(starts[1],value);
+    starts[1].dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  setTime("0730");
+  check(starts[1].value==="07:30" && all(".energy-row span")[0].textContent==="07:30","time mask");
+  setTime("0700");
+  check(starts[1].value==="07:00","time restore");
   click(lang.electricity.split);
   check(all(".energy-row").length===8,"split");
   flushSync(()=>all(".energy-row button[aria-label]")[0].click());
   check(all(".energy-row").length===7,"undo");
+  click(lang.electricity.byZone);
+  const fields=all(".energy-ranges textarea");
+  check(fields.length===4,"by zone");
+  const original=fields[0].value;
+  const setRange=value=>flushSync(()=>{
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(fields[0],value);
+    fields[0].dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  setRange("00:00-24:00");
+  check(main.querySelector("[role=alert]")?.textContent.includes(lang.electricity.overlap),"overlap");
+  setRange(original);
+  check(!main.querySelector("[role=alert]"),"coverage");
+  click(lang.electricity.timeline);
   main.querySelector("details").open=true;
   click(lang.electricity.reset);
   click(lang.electricity.cancel);
@@ -78,6 +100,11 @@ try{
     for(const el of all(".energy-grid,input,button,select")){
       check(el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1,tag+" "+el.outerHTML.slice(0,120));
     }
+    click(lang.electricity.byZone);
+    for (const el of all(".energy-ranges,textarea")){
+      check(el.scrollWidth<=el.clientWidth+1,tag+" by zone overflow");
+    }
+    click(lang.electricity.timeline);
     count++;
    }
  }

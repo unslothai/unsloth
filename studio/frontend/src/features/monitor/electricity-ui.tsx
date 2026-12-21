@@ -7,6 +7,10 @@ import { usePower, changePlan, removeDays } from "./energy-collector";
 import {
   type Plan,
   meterKey,
+  maskTime,
+  parseRanges,
+  formatRanges,
+  normalizeRanges,
   total,
   day,
   watts,
@@ -74,7 +78,12 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const money = (n: number | null) => amount(n, p.currency);
   const current = w == null ? "—" : w.toFixed(1) + " W";
   const cost = sum.seconds ? money(sum.cost) : "—";
-  const partial = sum.partialTokens || sum.unpriced > 0 || sum.missing > 0 || sum.incomplete;
+  const warnings = [
+    sum.missing > 0 && t("electricity.missing"),
+    sum.unpriced > 0 && t("electricity.unpriced"),
+    (sum.partialTokens || sum.incomplete || s.history.legacy) && t("electricity.tokenGap"),
+  ].filter(Boolean).join(" · ");
+  const partial = sum.unpriced > 0 || sum.missing > 0;
   const hourly = money(w != null && rate != null ? (w * rate) / 1000 : null);
   const message = s.error
     ? t("electricity.storage")
@@ -113,7 +122,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         </button>
         {lines}
         {message && <p className="text-muted-foreground">{message}</p>}
-        {partial && <p>* {t("electricity.missing")}</p>}
+        {warnings && <p>{partial && "* "}{warnings}</p>}
       </section>
     );
   return (
@@ -205,7 +214,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         </div>
       </div>
       <p className="text-xs text-muted-foreground">
-        {message} {partial ? "* " + t("electricity.missing") + " · " : ""}
+        {message} {warnings && <>{partial && "* "}{warnings} · </>}
         {t("electricity.info")}
       </p>
     </section>
@@ -223,15 +232,29 @@ export function ElectricitySettings() {
     [from, start] = useState(day(Date.now())),
     [to, end] = useState(day(Date.now())),
     [pending, ask] = useState<string | null>(null);
+  function setTime(i: number, start: string) {
+    patch({slots: p.slots.map((slot,j) => i === j ? {...slot,start} : slot)});
+  }
   function patch(value: Partial<Plan>) {
     set({ ...p, ...value });
     show("");
     ask(null);
   }
-  const ok = valid(p);
+  const [ranges, setRanges] = useState<string[] | null>(null);
+  const parsed = ranges ? parseRanges(ranges) : null;
+  const effective = parsed?.slots ? {...p,slots:parsed.slots} : p;
+  const ok = !parsed?.error && valid(effective);
+  const rangeError = parsed?.error === "format"
+    ? t("electricity.zone") + " " + ((parsed.zone ?? 0) + 1) + " · " + t("electricity.format")
+    : parsed?.error ? t(parsed.error === "gap" ? "electricity.gap" : "electricity.overlap") + " · " + parsed.time : "";
+  function editRange(i:number, value:string) {
+    setRanges(old => old?.map((row,j)=>j===i ? value : row) ?? null);
+    show("");
+    ask(null);
+  }
   const stale = expected !== revision;
   function refresh(keep: boolean) {
-    if (!keep) set(current);
+    if (!keep) { set(current); setRanges(null); }
     expect(revision);
     ask(null);
     show("");
@@ -239,7 +262,7 @@ export function ElectricitySettings() {
   async function apply() {
     savingNow(true);
     try {
-      await changePlan(p, expected);
+      await changePlan(effective, expected);
       expect(usePower.getState().revision);
       show(t("electricity.saved"));
     } catch (e) {
@@ -350,6 +373,7 @@ export function ElectricitySettings() {
           <button
             type="button"
             key={n}
+            disabled={!!ranges}
             aria-label={t("electricity.zones") + " · " + n}
             className={button + " min-w-9"}
             onClick={() =>
@@ -365,8 +389,12 @@ export function ElectricitySettings() {
         <button
           type="button"
           className={button}
-          disabled={p.slots.length >= 1440 || !ok}
-          onClick={() => patch(addZone(p))}
+          disabled={ranges ? ranges.length >= 1440 : p.slots.length >= 1440 || !ok}
+          onClick={() => {
+            if (!ranges) return patch(addZone(p));
+            setRanges([...ranges,""]);
+            patch({rates:[...p.rates,""]});
+          }}
         >
           + {t("electricity.zone")}
         </button>
@@ -411,7 +439,10 @@ export function ElectricitySettings() {
                   (i + 1)
                 }
                 className={button + " w-8 shrink-0"}
-                onClick={() => patch(removeZone(p, i))}
+                onClick={() => {
+                  if (ranges) setRanges(ranges.filter((_,j)=>j!==i));
+                  patch(removeZone(p, i));
+                }}
               >
                 ×
               </button>
@@ -420,6 +451,38 @@ export function ElectricitySettings() {
         ))}
       </div>
       <strong>{t("electricity.schedule")} (HH:MM)</strong>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={button} aria-pressed={!ranges}
+          disabled={!!ranges && !parsed?.slots}
+          onClick={() => { if (parsed?.slots) patch({slots:parsed.slots}); setRanges(null); }}>
+          {t("electricity.timeline")}
+        </button>
+        <button type="button" className={button} aria-pressed={!!ranges}
+          onClick={() => { if (!ranges) setRanges(formatRanges(p.slots,p.rates.length)); }}>
+          {t("electricity.byZone")}
+        </button>
+        {ranges && !parsed?.slots && (
+          <button type="button" className={button} onClick={() => setRanges(null)}>
+            {t("electricity.cancel")}
+          </button>
+        )}
+      </div>
+      {ranges ? (
+        <div className="energy-ranges grid min-w-0 gap-2">
+          <p dir="ltr" className="text-xs text-muted-foreground">07:00–10:00; 17:00–21:00 · 23:00–07:00</p>
+          {ranges.map((line,i) => (
+            <label key={i} className="grid min-w-0 gap-1">
+              {t("electricity.zone")} {i+1}
+              <textarea rows={2} dir="ltr" spellCheck={false}
+                aria-invalid={parsed?.zone === i} placeholder="07:00–10:00; 17:00–21:00"
+                className={field + " h-auto w-full resize-y py-2 tabular-nums"}
+                value={line} onChange={event => editRange(i,event.currentTarget.value)}
+                onBlur={() => { const formatted = normalizeRanges(line); if (line !== formatted) editRange(i,formatted); }} />
+            </label>
+          ))}
+          {!rangeError && <p role="status" className="text-xs text-muted-foreground">✓ 00:00–24:00</p>}
+        </div>
+      ) : <>
       <p className="text-xs text-muted-foreground">{t("electricity.steps")}</p>
       <div className="energy-schedule">
         <div className="energy-grid grid items-center gap-x-2 gap-y-1.5 tabular-nums">
@@ -437,18 +500,46 @@ export function ElectricitySettings() {
                 aria-label={t("electricity.from") + " " + (i + 1)}
                 type="text"
                 dir="ltr"
-                maxLength={5}
+                inputMode="numeric"
+                autoComplete="off"
                 placeholder="HH:MM"
+                aria-invalid={i > 0 && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(slot.start)
+                  || slot.start <= p.slots[i - 1].start)}
                 className={field + " w-full"}
                 disabled={!i}
                 value={slot.start}
-                onChange={(e) =>
-                  patch({
-                    slots: p.slots.map((s, j) =>
-                      j === i ? { ...s, start: e.target.value } : s,
-                    ),
-                  })
-                }
+                onChange={(e) => {
+                  const input = e.currentTarget;
+                  const raw = input.value;
+                  const pos = input.selectionStart ?? raw.length;
+                  const result = maskTime(raw, pos);
+                  if (raw.replace(/\D/g, "").length > 4) return;
+                  setTime(i, result.value);
+                  queueMicrotask(() => {
+                    if (input === document.activeElement && input.value === result.value)
+                      input.setSelectionRange(result.caret, result.caret);
+                  });
+                }}
+                onKeyDown={(e) => {
+                  const input = e.currentTarget;
+                  const pos = input.selectionStart;
+                  if (pos !== input.selectionEnd || slot.start[2] !== ":") return;
+                  if (pos === 3 && e.key === "Backspace") input.setSelectionRange(1, 3);
+                  if (pos === 2 && e.key === "Delete") input.setSelectionRange(2, 4);
+                }}
+                onPaste={(e) => {
+                  const raw = e.clipboardData.getData("text").trim();
+                  if (e.currentTarget.selectionStart === 0 &&
+                      e.currentTarget.selectionEnd === slot.start.length &&
+                      /^\d{1,2}:?\d{2}$/.test(raw)) {
+                    e.preventDefault();
+                    setTime(i,maskTime(raw,raw.length,true).value);
+                  }
+                }}
+                onBlur={() => {
+                  const { value } = maskTime(slot.start, slot.start.length, true);
+                  if (value !== slot.start) setTime(i,value);
+                }}
               />
               <span>{p.slots[i + 1]?.start ?? "24:00"}</span>
               {p.rates.length > 32 ? (
@@ -519,7 +610,8 @@ export function ElectricitySettings() {
           ))}
         </div>
       </div>
-      {!ok && <p role="alert">{t("electricity.invalid")}</p>}
+      </>}
+      {!ok && <p role="alert">{rangeError || t("electricity.invalid")}</p>}
       <button
         type="button"
         className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-40"
