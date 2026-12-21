@@ -12442,7 +12442,7 @@ def _fake_image(
     )
 
 
-def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees():
+def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees(monkeypatch):
     from core.inference.mlx_inference import MLXInferenceBackend as backend
 
     digest = backend._vlm_image_digest
@@ -12451,6 +12451,9 @@ def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees():
     assert digest([_fake_image(b"red!", raw = b"idx")]) != digest([_fake_image(b"blue", raw = b"idx")])
     assert digest([_fake_image(b"aaaa")]) != digest([_fake_image(b"aaaa", orientation = 6)])
     assert digest([_fake_image(b"aaaa")]) != digest([_fake_image(b"aaaa"), _fake_image(b"bbbb")])
+    monkeypatch.setitem(
+        sys.modules, "mlx_vlm.models.cache", SimpleNamespace(make_prompt_cache = None)
+    )
     scope = backend()
     scope._model, scope.active_model_name, scope._kv_cache_window = object(), "m", None
     key = lambda *clips: scope._vlm_snapshot_scope(None, None, list(clips) or None)[1]  # noqa: E731
