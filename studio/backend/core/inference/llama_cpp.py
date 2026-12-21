@@ -4658,7 +4658,6 @@ def _default_engram_precision(
     quant = hf_variant
     if not quant and not hf_repo:
         from utils.models.model_config import _gguf_variant_key
-
         relative = hf_cache_relative_path(gguf_path)
         quant = _gguf_variant_key(relative) if relative else None
     return external_table_precision(repo, quant)

@@ -358,7 +358,6 @@ class TestVariantsListing:
         assert external_table_precision(REPO, "IQ3_XXS") == "BF16"
 
 
-
 class TestLoadWithoutAListing:
     """The default table must not depend on the picker having listed the repo first."""
 
@@ -376,7 +375,6 @@ class TestLoadWithoutAListing:
 
     def test_v1_never_offers_a_table_as_a_quant(self):
         from core.inference import openai_auto_download as auto_dl
-
         assert sorted(auto_dl._gguf_variants(_siblings(), REPO)) == [
             "IQ2_S",
             "IQ3_S",
@@ -408,9 +406,18 @@ class TestLoadWithoutAListing:
         backend, gguf, table = cached_quant
         seen = {}
 
-        def resolve(repo, quant, token, precision, load_path = None, cancel_event = None):
+        def resolve(
+            repo,
+            quant,
+            token,
+            precision,
+            load_path = None,
+            cancel_event = None,
+        ):
             seen.update(repo = repo, precision = precision, load_path = load_path)
-            return lc.EngramSwap(EngramTable(precision, BF16_TABLE, Path(table).stat().st_size), None)
+            return lc.EngramSwap(
+                EngramTable(precision, BF16_TABLE, Path(table).stat().st_size), None
+            )
 
         monkeypatch.setattr(lc, "_resolve_engram_swap", resolve)
         monkeypatch.setattr(lc, "_engram_table_unfetchable_reason", lambda *a: None)
@@ -421,9 +428,7 @@ class TestLoadWithoutAListing:
         assert cmd[cmd.index("--ple") + 1] == table
         assert backend._engram_precision == "BF16"
 
-    @pytest.mark.parametrize(
-        "resident, matches", [("BF16", True), ("Q8_0", False), (None, False)]
-    )
+    @pytest.mark.parametrize("resident, matches", [("BF16", True), ("Q8_0", False), (None, False)])
     def test_a_path_load_matches_the_resident_default_table(
         self, monkeypatch, cached_quant, resident, matches
     ):
