@@ -17,6 +17,8 @@ from storage import credential_secrets, providers_db
 from utils.model_aliases import ModelAliasMiddleware
 
 from .mcp_harness import isolated_auth, owner_auth  # noqa: F401
+from .test_external_provider_sampling_over_the_wire import _Server
+from .test_remote_unsloth_peer import Peer
 
 SETTINGS = "/api/settings/connection-models"
 CHAT = "/v1/chat/completions"
@@ -283,3 +285,40 @@ def test_revocation_during_request_preparation_stops_the_send(client, upstream, 
     response = client.post(CHAT, headers = bearer(raw), json = {"model": name, "messages": MESSAGES})
     assert response.status_code == 403, response.text
     assert not upstream[1]
+
+
+def test_remote_unsloth_grant_does_not_run_tools_on_the_peer(client, monkeypatch):
+    from core.inference import remote_unsloth
+
+    class ChatPeer(Peer):
+        def do_POST(self):
+            self.record_post()
+            delta = {"content": "hi"}
+            self.send_sse([{"choices": [{"index": 0, "delta": delta, "finish_reason": "stop"}]}])
+
+    monkeypatch.setattr(remote_unsloth, "_probe_cache", {})
+    raw, key = storage.create_api_key(OWNER, "app", access = "full")
+    with _Server(handler = ChatPeer) as peer:
+        providers_db.create_provider("peer", "unsloth_studio", "Lab", peer.base_url, ["lab/model"])
+        credential_secrets.save_provider_api_key("peer", "test-peer-key")
+        models = client.get(SETTINGS).json()["models"]
+        name = next(k for k, v in models.items() if v["connection"] == "Lab")
+        grant(client, key, name = name)
+        response = client.post(
+            CHAT,
+            headers = {**bearer(raw), "X-Unsloth-Events": "1"},
+            json = {
+                "model": name,
+                "messages": MESSAGES,
+                "stream": True,
+                "enable_tools": True,
+                "enabled_tools": ["python"],
+                "permission_mode": "off",
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert "hi" in response.text
+    [sent] = [b for b in peer.bodies if b["_path"].endswith("/chat/completions")]
+    assert sent["_headers"]["authorization"] == "Bearer test-peer-key"
+    assert not sent.get("enable_tools") and not sent.get("enabled_tools")
+    assert "permission_mode" not in sent

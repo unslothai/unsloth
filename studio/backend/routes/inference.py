@@ -35504,6 +35504,8 @@ async def _proxy_to_external_provider(
         and not is_unattended()
         # The peer authenticates as the owner: a managed account's tools would share its sandbox.
         and not (saved_provider_snapshot or {}).get("shared_by_owner")
+        # An API key's grant covers the peer's model, not running tools on it as its owner.
+        and not connection_api.is_published_id(payload.model)
         and not payload.bypass_permissions
         and payload.permission_mode != "full"
         and payload.sandbox_level != "low"
