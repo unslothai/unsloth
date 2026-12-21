@@ -22,15 +22,13 @@ import struct
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
 
 from utils.gguf_names import ENGRAM_TABLE_FOLDERS, ENGRAM_TABLE_RE
 
 ENGRAM_FOLDER = "engram"
 
 _SHARD_RE = re.compile(r"^.+-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
-
-_TABLE_RE = ENGRAM_TABLE_RE
 
 
 @dataclass(frozen = True)
@@ -42,7 +40,7 @@ class EngramTable:
 
 def engram_table_precision(filename: str) -> Optional[str]:
     """The precision label of a standalone Engram table file, or None for any other file."""
-    match = _TABLE_RE.match(str(filename).replace("\\", "/"))
+    match = ENGRAM_TABLE_RE.match(str(filename).replace("\\", "/"))
     return match.group("precision") if match else None
 
 
@@ -119,6 +117,26 @@ def remember_listing(
                 tmp.unlink(missing_ok = True)
             except OSError:
                 pass
+
+
+def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
+    """:func:`remember_listing` from a repo's GGUF variant plans, so a load whose repo was never
+    listed in the picker (a /v1 auto-download) still finds a quant's default table."""
+    present = {q: p for q, p in plans.items() if p is not None}
+    files = next((p.engram_tables for p in present.values() if p.engram_tables), ())
+    tables = engram_tables((f.path, int(f.size or 0)) for f in files)
+    if not tables:
+        return
+    remember_listing(
+        repo_id,
+        tables,
+        {q: p.engram_precision for q, p in present.items()},
+        external = [
+            q
+            for q, p in present.items()
+            if p.engram_shard and engram_table_precision(p.engram_shard.path)
+        ],
+    )
 
 
 def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[str, str]]]:

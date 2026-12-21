@@ -33,7 +33,7 @@ def is_mmproj_filename(filename: str) -> bool:
 # engram/<model>-engram-<PRECISION>.gguf_file, others ngram/<model>-ngram-<PRECISION>.gguf.
 ENGRAM_TABLE_FOLDERS = ("engram", "ngram")
 ENGRAM_TABLE_RE = re.compile(
-    r"^(?:.*/)?(?:engram|ngram)/[^/]+-(?:engram|ngram)-"
+    r"^(?:.*/)?(?P<folder>engram|ngram)/[^/]+-(?P=folder)-"
     r"(?P<precision>[A-Za-z0-9][A-Za-z0-9_]*)\.gguf(?:_file)?$",
     re.IGNORECASE,
 )

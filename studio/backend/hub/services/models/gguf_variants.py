@@ -32,6 +32,7 @@ from core.inference.engram_tables import (
     engram_tables,
     external_table_precision,
     remember_listing,
+    remember_plans,
     remembered_listing,
 )
 from hub.schemas.inventory import EngramTableDetail, GgufVariantDetail, GgufVariantsResponse
@@ -744,8 +745,11 @@ def _local_main_gguf_blobs_by_quant(
                 normalized = str(path).replace("\\", "/")
                 if not hashes:
                     continue
-                if _is_imatrix_filename(normalized) or engram_table_precision(normalized):
-                    # Nothing fetches an imatrix, so a stale copy on disk must not vouch for a variant's blobs.
+                # Nothing fetches an imatrix, so a stale copy on disk must not vouch for a variant's blobs.
+                if _is_imatrix_filename(normalized):
+                    continue
+                # A table is no quant of its own: keyed by its name it would add a bucket for one.
+                if engram_table_precision(normalized):
                     continue
                 if _is_mmproj_filename(normalized) or _is_mtp_drafter_path(normalized):
                     companion_blobs.setdefault(normalized, set()).update(
@@ -3114,16 +3118,7 @@ async def get_gguf_variants_answer(
         )
         repo_tables = engram_tables((f.path, int(f.size or 0)) for f in engram_files)
         if repo_tables and siblings is not None and _is_valid_repo_id(repo_id):
-            remember_listing(
-                repo_id,
-                repo_tables,
-                {q: r.engram_precision for q, r in requirements_by_quant.items() if r},
-                external = [
-                    q
-                    for q, r in requirements_by_quant.items()
-                    if r and r.engram_shard and engram_table_precision(r.engram_shard.path)
-                ],
-            )
+            remember_plans(repo_id, requirements_by_quant)
         return GgufVariantsResponse(
             repo_id = repo_id,
             variants = [_variant_detail(v) for v in variants],

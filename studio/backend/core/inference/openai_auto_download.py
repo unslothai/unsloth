@@ -238,7 +238,7 @@ def _probe_remote_gguf_audio_type(
 def _gguf_variants(siblings, repo_id: str = "") -> dict[str, int]:
     """Sizes only selectable quants, with companions folded in, so the disk reserve matches the fetch."""
     from hub.utils.gguf import extract_quant_label as canonical_quant_label
-    from hub.utils.gguf import _is_selectable_repo_gguf, gguf_variant_key
+    from hub.utils.gguf import _is_selectable_repo_gguf, gguf_variant_key, is_engram_table_path
     from hub.utils.gguf_plan import build_gguf_variant_plans
     from utils.models.model_config import (
         _extract_quant_label,
@@ -273,6 +273,7 @@ def _gguf_variants(siblings, repo_id: str = "") -> dict[str, int]:
             _is_mmproj(name)
             or _is_mtp_drafter(name)
             or _is_imatrix_path(name)
+            or is_engram_table_path(name)
             or _is_big_endian_gguf_path(name, label)
         ):
             continue
@@ -667,11 +668,13 @@ async def _admit_and_start(
         )
 
     expected_bytes = variants[variant]
+    from core.inference.engram_tables import remember_plans
     from hub.utils.gguf_plan import build_gguf_variant_plans, plan_for_variant
 
-    plan = plan_for_variant(
-        build_gguf_variant_plans(list(getattr(info, "siblings", None) or []), repo_id), variant
-    )
+    plans = build_gguf_variant_plans(list(getattr(info, "siblings", None) or []), repo_id)
+    plan = plan_for_variant(plans, variant)
+    # The load after this download may come by path, with no variants listing behind it.
+    remember_plans(repo_id, plans)
     if require_vision and not (plan and plan.mmproj_filenames):
         _release(active)
         return AutoDownloadRefusal(

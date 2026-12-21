@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from test_engram_tables import (  # noqa: E402
     _write,
     real_repo_snapshots,  # noqa: F401 -- autouse: no lookup reaches this machine's Hub cache
 )
+from test_openai_auto_download import _Info, hub  # noqa: E402,F401 -- hub is a fixture
 
 from core.inference import engram_tables as et  # noqa: E402
 from core.inference.engram_tables import (  # noqa: E402
@@ -88,6 +90,9 @@ class TestNames:
             "M-ngram-Q8_0.gguf",
             "ngram/M-Q8_0.gguf",
             "ngram/README.md",
+            # A folder and a tag that disagree name no table.
+            "engram/M-ngram-Q8_0.gguf",
+            "ngram/M-engram-Q8_0.gguf_file",
             "mmproj-Qwen4-35B-A3B-BF16.gguf",
         ],
     )
@@ -351,3 +356,84 @@ class TestVariantsListing:
         ]
         # Remembered, so a load naming no table reads the BF16 one with --ple.
         assert external_table_precision(REPO, "IQ3_XXS") == "BF16"
+
+
+
+class TestLoadWithoutAListing:
+    """The default table must not depend on the picker having listed the repo first."""
+
+    def test_a_v1_auto_download_remembers_the_default_table(self, listing_store, hub):
+        from core.inference import openai_auto_download as auto_dl
+
+        hub["info"] = _Info(_siblings())
+        assert external_table_precision(REPO, "IQ3_XXS") is None
+        refusal = asyncio.run(auto_dl.maybe_auto_download(f"{REPO}:IQ3_XXS"))
+        assert refusal.code == "model_downloading"
+        assert hub["started"][0][:2] == (REPO, "IQ3_XXS")
+        # The download fetched the BF16 table in place of the shard, so the load must read it.
+        assert external_table_precision(REPO, "IQ3_XXS") == "BF16"
+        assert external_table_precision(REPO, "IQ2_S") == "BF16"
+
+    def test_v1_never_offers_a_table_as_a_quant(self):
+        from core.inference import openai_auto_download as auto_dl
+
+        assert sorted(auto_dl._gguf_variants(_siblings(), REPO)) == [
+            "IQ2_S",
+            "IQ3_S",
+            "IQ3_XXS",
+            "Q2_K_XL",
+        ]
+
+    @pytest.fixture
+    def cached_quant(self, monkeypatch, tmp_path, listing_store):
+        from test_llama_cpp_placement import _backend
+
+        backend, _ = _backend(tmp_path, vulkan = False, memory = [(0, 24_000, 24_000)])
+        snap = tmp_path / "models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF" / "snapshots" / "abc"
+        gguf = _write(snap / IQ3_XXS, (tmp_path / "model.gguf").read_bytes())
+        table = _write(snap / BF16_TABLE, _gguf([(PLE, [160, 1024], BF16)]))
+        et.remember_listing(
+            REPO, engram_tables([(BF16_TABLE, 400)]), {"iq3_xxs": "BF16"}, external = ["iq3_xxs"]
+        )
+        return backend, gguf, table
+
+    @pytest.mark.parametrize("variant", [None, "IQ3_XXS"])
+    def test_a_cached_quant_loaded_by_its_path_reads_its_default_table(
+        self, monkeypatch, cached_quant, variant
+    ):
+        from core.inference import llama_cpp as lc
+        from core.inference.engram_tables import EngramTable
+        from test_llama_cpp_placement import _launch
+
+        backend, gguf, table = cached_quant
+        seen = {}
+
+        def resolve(repo, quant, token, precision, load_path = None, cancel_event = None):
+            seen.update(repo = repo, precision = precision, load_path = load_path)
+            return lc.EngramSwap(EngramTable(precision, BF16_TABLE, Path(table).stat().st_size), None)
+
+        monkeypatch.setattr(lc, "_resolve_engram_swap", resolve)
+        monkeypatch.setattr(lc, "_engram_table_unfetchable_reason", lambda *a: None)
+        probe = backend.probe_server_capabilities
+        backend.probe_server_capabilities = lambda b: {**probe(b), "supports_ple": True}
+        cmd = _launch(backend, gguf, hf_variant = variant)["cmd"]
+        assert seen == {"repo": REPO, "precision": "BF16", "load_path": gguf}
+        assert cmd[cmd.index("--ple") + 1] == table
+        assert backend._engram_precision == "BF16"
+
+    @pytest.mark.parametrize(
+        "resident, matches", [("BF16", True), ("Q8_0", False), (None, False)]
+    )
+    def test_a_path_load_matches_the_resident_default_table(
+        self, monkeypatch, cached_quant, resident, matches
+    ):
+        backend, gguf, _ = cached_quant
+        monkeypatch.setattr(LlamaCppBackend, "is_loaded", property(lambda self: True))
+        backend._process = SimpleNamespace(poll = lambda: None)
+        backend._retired_process = None
+        backend._model_identifier = REPO
+        backend._gguf_path = gguf
+        backend._hf_variant = "IQ3_XXS"
+        backend._engram_precision = resident
+        intent = GgufLoadIntent(model_identifier = REPO, gguf_path = gguf)
+        assert backend.matches_load_source(intent) is matches

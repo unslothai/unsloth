@@ -36,10 +36,11 @@ class GgufVariantPlan:
     expected_files: tuple[ExpectedFile, ...]
     main_size_bytes: int
     download_size_bytes: int
-    # The repo's standalone Engram tables, and the split shard holding this quant's own one.
+    # The repo's standalone Engram tables, and the file holding this quant's own table: its split
+    # shard, or the standalone table when the repo publishes no such shard (read with --ple).
     engram_tables: tuple[ExpectedFile, ...] = ()
     engram_shard: Optional[ExpectedFile] = None
-    # Precision of the table this quant ships in ``engram_shard``.
+    # Precision of the table in ``engram_shard``.
     engram_precision: Optional[str] = None
 
     def engram_table(self, precision: Optional[str]) -> Optional[ExpectedFile]:
@@ -99,18 +100,20 @@ def engram_table_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
     )
 
 
-_SPLIT_INDEX_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
-
-
 def _one_shard_unpublished(main: Sequence[ExpectedFile]) -> bool:
     """Whether ``main`` is a split set the repo publishes with exactly one shard missing."""
-    splits = [_SPLIT_INDEX_RE.search(f.path) for f in main]
-    if not splits or None in splits:
+    from hub.utils.gguf_lookup_tables import shard_names
+
+    if not main:
         return False
-    totals = {int(m.group(2)) for m in splits}
-    indices = {int(m.group(1)) for m in splits}
-    total = totals.pop() if len(totals) == 1 else 0
-    return total >= 2 and 1 in indices and len(indices) == total - 1
+    published = {f.path for f in main}
+    expected = shard_names(min(published))
+    return (
+        len(expected) >= 2
+        and expected[0] in published
+        and published <= set(expected)
+        and len(expected) - len(published) == 1
+    )
 
 
 def _with_own_table(plan: GgufVariantPlan, table: ExpectedFile) -> GgufVariantPlan:

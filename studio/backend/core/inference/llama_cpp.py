@@ -115,7 +115,7 @@ from core.inference.engram_tables import (
     external_table_precision,
     find_engram_table,
 )
-from core.inference.model_ids import hf_cache_repo_id
+from core.inference.model_ids import hf_cache_relative_path, hf_cache_repo_id
 from core.inference.lookup_tables import (
     HOST_FORCED_TABLE_ARCHS as _HOST_FORCED_TABLE_ARCHS,
     HOST_FORCED_TABLE_MARKER as _HOST_FORCED_TABLE_MARKER,
@@ -4647,6 +4647,21 @@ def _resolve_variant_gguf_files(
         repo_name = hf_repo.split("/")[-1].replace("-GGUF", "")
         gguf_filename = f"{repo_name}-{hf_variant}.gguf"
     return gguf_filename, gguf_extra_shards
+
+
+def _default_engram_precision(
+    hf_repo: Optional[str], hf_variant: Optional[str], gguf_path: Optional[str]
+) -> Optional[str]:
+    """The table a quant published with no table shard loads with --ple when none is named, for a
+    Hub load and for a cached Hub quant loaded by its path (the /v1 auto-switch)."""
+    repo = hf_repo or hf_cache_repo_id(gguf_path)
+    quant = hf_variant
+    if not quant and not hf_repo:
+        from utils.models.model_config import _gguf_variant_key
+
+        relative = hf_cache_relative_path(gguf_path)
+        quant = _gguf_variant_key(relative) if relative else None
+    return external_table_precision(repo, quant)
 
 
 @dataclass(frozen = True)
@@ -29753,9 +29768,8 @@ class LlamaCppBackend:
         engram_swap: Optional[EngramSwap] = None
         # A cached Hub quant loaded by its path (the /v1 auto-switch) keeps its repo's tables.
         engram_repo = hf_repo or hf_cache_repo_id(intent.gguf_path)
-        if not engram_precision and hf_repo:
-            # A quant published with no table shard loads its own table with --ple.
-            engram_precision = external_table_precision(hf_repo, hf_variant)
+        if not engram_precision:
+            engram_precision = _default_engram_precision(hf_repo, hf_variant, intent.gguf_path)
             if engram_precision:
                 intent = replace(intent, engram_precision = engram_precision)
         if engram_precision:
@@ -43516,8 +43530,8 @@ class LlamaCppBackend:
         ):
             return False
         # Engram table is weight data; load_model already maps the quant's own table to none.
-        wanted_engram = intent.engram_precision or (
-            external_table_precision(intent.hf_repo, intent.hf_variant) if intent.hf_repo else None
+        wanted_engram = intent.engram_precision or _default_engram_precision(
+            intent.hf_repo, intent.hf_variant, intent.gguf_path
         )
         if (wanted_engram or "").upper() != (
             getattr(self, "_engram_precision", None) or ""
