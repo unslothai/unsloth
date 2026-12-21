@@ -643,6 +643,12 @@ export const it = {
     readOnly: "{path} (sola lettura)",
     writable: "{path} (scrivibile)",
   },
+  askUser: {
+    label: "Domanda",
+    typeOwn: "Oppure scrivi la tua risposta",
+    skip: "Salta",
+    skipMessage: "Salta, decidi tu",
+  },
   computerUse: {
     label: "Uso del computer",
     pill: "Computer",
@@ -702,7 +708,7 @@ export const it = {
   },
   managedEngines: {
     strataFullInstall: "Strata richiede l’installazione completa di Unsloth.",
-    useLlamaCpp: "Usa llama.cpp",
+    useLlamaCpp: "Usa Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Scegli quali GPU usare.",
     parallelism: "Modalità multi-GPU",
@@ -2391,6 +2397,9 @@ export const it = {
         ramUnknown: "Il modello video più piccolo richiede circa {min} GB di RAM su CPU; i modelli più grandi ne richiedono molta di più.",
         performanceEstimate: "Prevedi alcuni minuti per ogni passo di denoising: una clip di 5 frame a 832x480 con Wan2.1 1.3B a 3 passi ha richiesto circa 4 minuti su 16 thread CPU, e una clip completa con le impostazioni predefinite può richiedere ore.",
         confirmAction: "Attiva comunque",
+        claudeAgent: "Claude Agent (sperimentale)",
+        claudeAgentForcedOnByEnv: "Attivato da UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "Disattivato da UNSLOTH_CLAUDE_AGENT.",
         loadError: "Impossibile caricare le impostazioni della modalità sviluppatore.",
         saveError: "Impossibile salvare le impostazioni della modalità sviluppatore.",
       },
@@ -2441,21 +2450,27 @@ export const it = {
         sectionTitle: "Alias dei modelli (OpenAI API)",
         description:
           "Nomi brevi che i client API possono usare al posto del nome completo del modello.",
-        namePlaceholder: "fast-chat",
+        namePlaceholder: "Alias, ad es. qwen",
         nameAriaLabel: "Nome dell'alias",
         modelAriaLabel: "Modello a cui punta l'alias",
-        modelPlaceholder: "unsloth/Qwen3-4B-GGUF:Q4_K_M",
+        modelPlaceholder: "Scegli un modello o incolla un ID",
         removeAriaLabel: "Rimuovi alias",
+        loadingModels: "Caricamento modelli…",
+        noModels: "Nessun modello scaricato",
+        loadedModels: "Caricati",
         add: "Aggiungi alias",
         loadError: "Impossibile caricare gli alias dei modelli.",
         saveError: "Impossibile salvare gli alias dei modelli.",
         contextLength: "Lunghezza del contesto",
+        contextLengthHint: "Quanti token può contenere il modello. Auto usa le tue impostazioni di esecuzione salvate per questo modello, se ne hai; altrimenti Unsloth adatta il contesto alla tua memoria.",
         kvCacheType: "Tipo di cache KV",
+        kvCacheTypeHint: "Con quale precisione viene salvata la cache di attenzione. q8_0 o q4_0 fanno stare più contesto in memoria con una lieve perdita di qualità. Auto usa le tue impostazioni salvate per questo modello, se ne hai; altrimenti Unsloth sceglie il valore predefinito.",
         speculativeDecoding: "Decodifica speculativa",
-        savedSetting: "Impostazione salvata",
+        speculativeDecodingHint: "Prepara i token in anticipo per velocizzare la generazione. Auto usa le tue impostazioni salvate per questo modello, se ne hai; altrimenti Unsloth sceglie il valore predefinito.",
+        savedSetting: "Auto",
         loadSettings: "Impostazioni di caricamento",
-        loadSettingsHint:
-          "Solo per modelli GGUF. I campi vuoti usano le impostazioni salvate del modello.",
+        fillFromSaved: "Compila da un'impostazione salvata",
+        fillFromSavedLabel: "Copia contesto, cache KV e decodifica speculativa",
       },
       previewSharing: {
         sectionTitle: "Condivisione delle anteprime",
@@ -2560,6 +2575,13 @@ export const it = {
           "Mostra l'icona di Unsloth nella barra dei menu di macOS. Se nascosta, Unsloth rimane nel Dock, anche quando si avvia all'accesso.",
         menuBarIconSaveError:
           "Impossibile aggiornare l'impostazione dell'icona nella barra dei menu.",
+        hideFromDock: "Nascondi dal Dock",
+        hideFromDockDescription:
+          "Rimuove l'icona dal Dock e la voce da Cmd-Tab mentre la finestra di Unsloth è chiusa, così Unsloth funziona dalla barra dei menu. Tornano quando la finestra è aperta.",
+        hideFromDockNeedsMenuBar:
+          "Attiva prima Mostra nella barra dei menu: senza l'icona nella barra dei menu, l'icona nel Dock è l'unico modo per tornare a Unsloth.",
+        hideFromDockSaveError:
+          "Impossibile aggiornare l'impostazione Nascondi dal Dock.",
         loadError: "Impossibile caricare l'impostazione di avvio all'accesso.",
         saveError:
           "Impossibile aggiornare l'impostazione di avvio all'accesso.",
@@ -2625,7 +2647,7 @@ export const it = {
         speedLimitDescription:
           "Nessun limite finché non viene impostato un valore. Un download limitato usa HTTPS.",
         speedLimitNoLimit: "Nessun limite",
-        speedLimitInvalid: "Inserisci un numero in Mbit/s oppure lascia il campo vuoto.",
+        speedLimitInvalid: "Inserisci un numero in {unit} oppure lascia il campo vuoto.",
         speedLimitUsesHttps: "I download usano HTTPS finché è impostato un limite di velocità. I file oltre 50 GB usano comunque Xet, senza il limite.",
       },
       uploads: {
@@ -2787,6 +2809,7 @@ export const it = {
       avatarShape: "Forma dell'avatar",
       avatarShapeCircle: "Circolare",
       avatarShapeRounded: "Arrotondata",
+      avatarShapeNone: "Nessuna",
       greetingSloth: "Saluto",
       greetingSlothDescription: "Mostra il saluto nelle nuove chat.",
       greetingDefault: "Predefinito",
@@ -3210,7 +3233,7 @@ export const it = {
         sharedWithSystemRam: "Condivisa con la RAM di sistema",
         estimatedAvailable: "Disponibilità stimata: {value}",
         alsoSystemRam: "Può usare anche fino a {value} di RAM di sistema",
-        llamaCppBuild: "llama.cpp, build {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
         ggufInference: "Memoria per i modelli GGUF",
         unavailable: "non disponibile",
         detecting: "Ricerca di GPU...",
@@ -3248,25 +3271,25 @@ export const it = {
       llamaBackend: {
         title: "Motore di inferenza GGUF",
         label: "Backend di calcolo",
-        description: "Il backend che llama.cpp usa per eseguire i modelli GGUF.",
-        runningOn: "llama.cpp è in esecuzione su {backend}.",
-        hint: "Installa la build di llama.cpp per questo backend e la mantiene tra un aggiornamento e l'altro. Utile se la scelta automatica va in crash o se il driver della GPU non la supporta. Sono elencati solo i backend con una build per questa macchina; l'addestramento non cambia.",
+        description: "Il backend che Unsloth optimized llama.cpp usa per eseguire i modelli GGUF.",
+        runningOn: "Unsloth optimized llama.cpp è in esecuzione su {backend}.",
+        hint: "Installa la build di Unsloth optimized llama.cpp per questo backend e la mantiene tra un aggiornamento e l'altro. Utile se la scelta automatica va in crash o se il driver della GPU non la supporta. Sono elencati solo i backend con una build per questa macchina; l'addestramento non cambia.",
         autoWith: "Automatico ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm non installato",
           rocmNoAccess: "nessun accesso alla GPU",
-          otherRelease: "richiede un aggiornamento di llama.cpp",
+          otherRelease: "richiede un aggiornamento di Unsloth optimized llama.cpp",
           checkFailed: "impossibile verificare",
           noBuild: "nessuna build per questa macchina",
         },
         apply: "Applica",
         applying: "Installazione...",
-        applyHint: "Scarica la nuova build e riavvia llama.cpp. Il modello caricato verrà scaricato.",
-        applyHintWithSize: "Scarica {size} e riavvia llama.cpp. Il modello caricato verrà scaricato.",
-        switchedTo: "Ora llama.cpp è in esecuzione su {backend}.",
-        switchFailed: "Impossibile cambiare il backend di llama.cpp.",
+        applyHint: "Scarica la nuova build e riavvia Unsloth optimized llama.cpp. Il modello caricato verrà scaricato.",
+        applyHintWithSize: "Scarica {size} e riavvia Unsloth optimized llama.cpp. Il modello caricato verrà scaricato.",
+        switchedTo: "Ora Unsloth optimized llama.cpp è in esecuzione su {backend}.",
+        switchFailed: "Impossibile cambiare il backend di Unsloth optimized llama.cpp.",
         switchInterrupted: "Il cambio è stato interrotto prima del completamento.",
         envLocked: "Impostato su {backend} dalla variabile d'ambiente UNSLOTH_LLAMA_CPP_BACKEND, che ha la precedenza su questa opzione.",
         customPath: {
@@ -3274,7 +3297,7 @@ export const it = {
           description: "Usa la tua build di llama-server.",
           hint: "Scegli la cartella llama.cpp che contiene llama-server o una build in cui si trova sotto build/bin. Il runtime personalizzato viene usato per chat GGUF, embedding e modelli vocali supportati. Le variabili d'ambiente hanno comunque la priorità.",
           automatic: "Automatico (incluso)",
-          bundled: "Usa il runtime llama.cpp installato da Unsloth.",
+          bundled: "Usa il runtime Unsloth optimized llama.cpp installato da Unsloth.",
           active: "Il tuo llama-server personalizzato verrà usato al prossimo caricamento del modello.",
           environmentManaged: "Gestito dalla variabile d'ambiente {variable}.",
           missingBinary: "llama-server non è più disponibile in questa cartella. Scegli un'altra cartella o usa il runtime incluso.",
@@ -3296,7 +3319,7 @@ export const it = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "Nessuna installazione di llama.cpp gestita da Unsloth, quindi non c'è un backend da cambiare.",
+          notInstalled: "Nessuna installazione di Unsloth optimized llama.cpp gestita da Unsloth, quindi non c'è un backend da cambiare.",
           localLink: "llama.cpp è una cartella locale collegata da te, quindi Unsloth non la sostituirà.",
           sourceBuild: "Questo llama.cpp è stato compilato dai sorgenti, quindi il backend non è modificabile da qui.",
           customPath: "È selezionata una cartella llama.cpp personalizzata. La sua build determina il backend di calcolo.",
@@ -3305,7 +3328,7 @@ export const it = {
             "I controlli degli aggiornamenti sono disattivati (UNSLOTH_DISABLE_UPDATE_CHECK=1), quindi i backend disponibili non vengono cercati.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inferenza cuda rocm hip vulkan metal cpu gpu acceleratore prebuilt cambiare motore",
+          "Unsloth optimized llama.cpp backend gguf inferenza cuda rocm hip vulkan metal cpu gpu acceleratore prebuilt cambiare motore",
       },
       modelMemory: {
         title: "Caricamento del modello",
@@ -3504,6 +3527,10 @@ export const it = {
       configurationFlagsSuffix: "per i flag.",
       modelNote:
         "Claude Code e Codex richiedono un modello GGUF servito da llama-server o un modello MLX. Gli altri agenti possono usare anche modelli basati su transformer; rimuovi --model per usare il modello già caricato in Unsloth.",
+      health: {
+        notDetected: "Non rilevato",
+        terminal: "Verifica la configurazione di {agent} nel terminale.",
+      },
       subagent: {
         title: "Usa un modello locale come subagente",
         description:
@@ -3513,7 +3540,7 @@ export const it = {
         usagePrompt: "Poi, in {agent}, digita:",
         copyUsagePrompt: "Copia il prompt d'uso del subagente",
         defaultPrompt:
-          "Avvia un agente locale per implementare questa funzione.",
+          "Chiedi a un agente locale di spiegare come funziona questa funzione.",
         opencodePrompt: "@unsloth trova la causa di questo test che non passa",
       },
       quickstart: {
@@ -3554,7 +3581,7 @@ export const it = {
         persist:
           "Mantieni tra un'esecuzione e l'altra i dati dell'agente gestiti da Unsloth.",
         asSubagent:
-          "Mantieni l'agente principale sul suo modello attuale e registra Unsloth come subagente locale (Claude Code, Codex, OpenCode e Pi).",
+          "Mantieni l'agente principale sul suo modello attuale e registra Unsloth come subagente locale (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode e Pi).",
         apiKey:
           "Fornisci la tua chiave API Unsloth (oppure imposta UNSLOTH_API_KEY).",
         reasoning:
@@ -3572,6 +3599,14 @@ export const it = {
         title: "Passare argomenti all'agente",
         description:
           "Gli argomenti che seguono i flag di Unsloth vengono inoltrati all'agente, così i comandi nativi come resume continuano a funzionare:",
+      },
+      claudeDesktop: {
+        description:
+          "Usa il modello caricato nell'app Claude Desktop. La connessione riavvia Claude.",
+        disconnect: "Disconnetti",
+        quitBody:
+          "Deve chiudersi per cambiare. Tutto ciò che non hai inviato andrà perso.",
+        quitTitle: "Claude Desktop è aperto",
       },
       dryRun: {
         title: "Anteprima senza avviare",
@@ -3611,6 +3646,17 @@ export const it = {
       title: "Chat",
       description:
         "Personalizza il comportamento della chat su questo dispositivo.",
+      modelPickerSize: {
+        title: "Selettore di modelli",
+        reset: "Reimposta",
+        auto: "Automatico",
+        width: "Larghezza",
+        widthDescription: "Quanto si apre largo il selettore di modelli. Automatico segue la finestra.",
+        height: "Altezza",
+        heightDescription: "Quanto si aprono alti l'elenco dei modelli e le impostazioni di esecuzione. Automatico segue la finestra.",
+        scale: "Dimensione degli elementi",
+        scaleDescription: "Testo, icone e spaziature nel selettore di modelli.",
+      },
       modelSelection: {
         title: "Impostazioni di selezione del modello",
         expandQuantizations: "Espandi le quantizzazioni",
@@ -3737,6 +3783,9 @@ export const it = {
         "I turni più vecchi passano in un archivio consultabile quando una chat riempie il contesto.",
       autoCompactKeywords:
         "compattazione automatica contesto finestra troncare scorrevole checkpoint margine archivio recupero ricerca compaction rolling headroom archive retrieval rag",
+      autoCompactAt: "Compattazione automatica a",
+      autoCompactAtDescription:
+        "Per i modelli e le chat senza impostazione propria. Un valore più basso mantiene le chat più leggere.",
       keepRunningWhenTabClosed: "Continua dopo la chiusura della scheda",
       keepRunningWhenTabClosedDescription:
         "Risposte, ricerca web e Deep Research continuano sul server dopo la chiusura della scheda. Disattiva per fermarle invece.",
@@ -3813,6 +3862,9 @@ export const it = {
         visibility: "Chiamate agli strumenti",
         visibilityDescription:
           "Come si apre l’attività degli strumenti. Puoi comunque espandere o comprimere ogni chiamata a mano.",
+        followUpQuestions: "Domande di approfondimento",
+        followUpQuestionsDescription:
+          "Consenti al modello di porre una breve domanda a scelta multipla quando una richiesta non è chiara.",
         foldIntoThinking: "Raggruppa le chiamate agli strumenti nel Ragionamento",
         foldIntoThinkingDescription:
           "Mostra le chiamate agli strumenti di un turno nel blocco Ragionamento invece che su righe proprie.",
@@ -4398,7 +4450,7 @@ export const it = {
       backendVersion: "Versione del backend",
       desktopAppVersionUnavailable: "Non disponibile",
       packageVersion: "Versione del pacchetto",
-      llamaCppVersion: "Versione di llama.cpp",
+      llamaCppVersion: "Versione di Unsloth optimized llama.cpp",
       audioCppVersion: "Versione di audio.cpp",
       mlxVersion: "Versione di MLX",
       fastflowlmVersion: "Versione di FastFlowLM",
@@ -4567,6 +4619,19 @@ export const it = {
     availableBeforeCompaction: "Disponibile prima della compattazione",
     deferredMcp: "Strumenti MCP differiti",
     connectors: "Connessioni MCP",
+    autoCompact: {
+      title: "Compattazione automatica a",
+      auto: "Auto",
+      inherited: "Predefinito · {value}",
+      help: "Un valore più basso mantiene le chat più leggere. I messaggi più vecchi vengono compattati prima.",
+      untilCompact: "{tokens} alla compattazione automatica",
+      compactsNext: "Compattazione al prossimo messaggio",
+      compact: "Compatta",
+      wouldCompactNow: "Compatterebbe subito",
+      appliesTo: "Si applica a",
+      thisChat: "Solo questa chat",
+      useForNewChats: "Sempre per questo modello",
+    },
     memoryTitle: "Memoria in questa chat",
     memoryLabel: "Usa la memoria",
     memoryThreadDisabled: "La memoria è disattivata.",
@@ -7285,7 +7350,7 @@ export const it = {
     noItemisedNotes:
       "Questa build è precedente alle note di rilascio dettagliate, quindi le sue modifiche non possono essere confrontate.",
     compareFailed: "Impossibile confrontare queste release.",
-    llamaChangesLabel: "Nuove modifiche di llama.cpp da {from} a {to}",
+    llamaChangesLabel: "Nuove modifiche di Unsloth optimized llama.cpp da {from} a {to}",
     showingChanges: "{shown} di {total} modifiche mostrate",
     noCarriedChanges: "Nessuna nuova modifica inclusa per questa build.",
     notesFor: "Note di rilascio per {release}",
@@ -7452,8 +7517,48 @@ export const it = {
     update: "Aggiorna",
     undo: "Annulla",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "Sperimentale",
+    intro: "Usa Claude Code con una chiave API o un provider cloud.",
+    turnOn: "Attiva",
+    turningOn: "Attivazione...",
+    forcedOff: "Disattivato da UNSLOTH_CLAUDE_AGENT.",
+    checking: "Verifica di Claude Code...",
+    ready: "Pronto",
+    notReady: "Claude Code non è pronto",
+    stepInstall: "Installa Claude Code",
+    stepInstallHelp: "Esegui in un terminale.",
+    stepInstallNpm: "Oppure con Node.js:",
+    stepInstallOther: "Altri modi per installarlo",
+    stepSignIn: "Configura il provider",
+    stepSignInHelp: "Imposta le credenziali prima di avviare Studio.",
+    stepCheck: "Verifica di nuovo",
+    stepCheckHelp: "Si ricontrolla quando torni.",
+    sdkMissing: "Manca il Claude Agent SDK.",
+    sdkManual: "Oppure installalo manualmente:",
+    install: "Installa",
+    installing: "Installazione...",
+    checkFailed: "Impossibile verificare Claude Code.",
+    checkAgain: "Verifica di nuovo",
+    models: "Modelli",
+    modelsSelected: "{count} selezionati",
+    moreModels: "Altri modelli",
+    advanced: "Avanzate",
+    extraModels: "Aggiungi un altro ID modello",
+    extraModelsHelp: "Uno per riga.",
+    maxTokens: "Limite di Max Tokens",
+    maxTokensHelp: "Lascia vuoto per il limite di ciascun modello.",
+    connect: "Connetti",
+    save: "Salva connessione",
+    cancel: "Annulla",
+    pickModel: "Scegli almeno un modello.",
+    copy: "Copia",
+    copied: "Copiato",
+  },
   generationStats: {
     working: "Elaborazione...",
+    startingClaude: "Avvio di Claude...",
     processingPrompt: "Elaborazione del prompt {percent}%",
     compactingContext: "Compattazione del contesto...",
     timeLeft: "{eta} rimanenti",
@@ -7594,6 +7699,19 @@ export const it = {
     dropFiles: "Rilascia qui i file",
     removeAttachment: "Rimuovi allegato",
     removeAudio: "Rimuovi audio",
+    quotes: {
+      toolbar: "Azioni sul testo selezionato",
+      addToChat: "Aggiungi alla chat",
+      commentPlaceholder: "Aggiungi un commento facoltativo…",
+      remove: "Rimuovi citazione",
+      removeAll: "Rimuovi tutto",
+      viewAll: "Mostra tutto",
+      more: "Altre azioni sulle citazioni",
+      selectedText: "Testo selezionato:",
+      editComment: "Modifica commento",
+      editQuote: "Modifica citazione {index}",
+      userComment: "Commento:",
+    },
     toolsAndAttachments: "Strumenti e allegati",
     addConnectors: "Collega app",
     addSkill: "Nuova competenza",
@@ -7817,9 +7935,9 @@ export const it = {
       information: "Informazioni",
     },
     llama: {
-      update: "Aggiorna llama.cpp",
+      update: "Aggiorna Unsloth optimized llama.cpp",
       updating: "Aggiornamento...",
-      updated: "llama.cpp aggiornato a {tag}.",
+      updated: "Unsloth optimized llama.cpp aggiornato a {tag}.",
       latestBuild: "l'ultima build",
       modelReloaded: "Il modello è stato ricaricato.",
       reloadToEnable: "Ricarica il modello per attivare {drafter}.",
@@ -7850,10 +7968,10 @@ export const it = {
       mtpNotFoundLocal:
         "Questo modello locale supporta MTP, ma non è stato trovato alcun file drafter corrispondente. Metti il relativo mtp-*.gguf accanto al modello o nella sua cartella MTP, poi ricarica il modello.",
       mtpNotFoundRemote:
-        "Questo modello supporta MTP, ma non è stato possibile scaricare il suo file drafter, quindi MTP è disattivato e il modello ripiega sulla decodifica speculativa n-gram, se la build di llama.cpp la supporta. Controlla la connessione di rete o l'accesso a Hugging Face, poi ricarica il modello per riprovare con il drafter.",
+        "Questo modello supporta MTP, ma non è stato possibile scaricare il suo file drafter, quindi MTP è disattivato e il modello ripiega sulla decodifica speculativa n-gram, se la build di Unsloth optimized llama.cpp la supporta. Controlla la connessione di rete o l'accesso a Hugging Face, poi ricarica il modello per riprovare con il drafter.",
       notInBuild:
-        "{drafter} non è disponibile nella build di llama.cpp installata, quindi questo modello è in esecuzione senza.",
-      updateToEnable: "Aggiorna llama.cpp per attivarlo.",
+        "{drafter} non è disponibile nella build di Unsloth optimized llama.cpp installata, quindi questo modello è in esecuzione senza.",
+      updateToEnable: "Aggiorna Unsloth optimized llama.cpp per attivarlo.",
     },
     context: {
       aboveFreeMemory:
@@ -8433,8 +8551,8 @@ export const it = {
       anePrefillHint: "Legge più velocemente i prompt lunghi eseguendo parte di ogni layer sul Neural Engine accanto alla GPU. Le risposte possono cambiare leggermente. Il primo caricamento richiede più tempo mentre misura questo Mac.",
     },
     engram: {
-      unsupportedSwapped: "Questa build di llama.cpp non può caricare una tabella separata, quindi il prossimo caricamento non riuscirà. Aggiorna llama.cpp o scegli la tabella integrata.",
-      unsupported: "Per cambiare la tabella serve un llama.cpp più recente. Aggiornalo per scegliere un'altra precisione.",
+      unsupportedSwapped: "Questa build di Unsloth optimized llama.cpp non può caricare una tabella separata, quindi il prossimo caricamento non riuscirà. Aggiorna Unsloth optimized llama.cpp o scegli la tabella integrata.",
+      unsupported: "Per cambiare la tabella serve un Unsloth optimized llama.cpp più recente. Aggiornalo per scegliere un'altra precisione.",
       downloadsTable: "Il prossimo caricamento scarica la tabella {precision} ({size}).",
       builtInNotNeeded: "La tabella integrata {precision} ({size}) non è necessaria.",
       downloadsBuiltIn: "Il prossimo caricamento scarica la tabella integrata {precision} ({size}).",

@@ -709,6 +709,12 @@ export const uk = {
     readOnly: "{path} (лише читання)",
     writable: "{path} (запис)",
   },
+  askUser: {
+    label: "Питання",
+    typeOwn: "Або введіть власну відповідь",
+    skip: "Пропустити",
+    skipMessage: "Пропусти, виріши сам",
+  },
   computerUse: {
     label: "Використання комп'ютера",
     pill: "Комп'ютер",
@@ -768,7 +774,7 @@ export const uk = {
   },
   managedEngines: {
     strataFullInstall: "Для Strata потрібне повне встановлення Unsloth.",
-    useLlamaCpp: "Використовувати llama.cpp",
+    useLlamaCpp: "Використовувати Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Виберіть, які GPU використовувати.",
     parallelism: "Режим кількох GPU",
@@ -1015,6 +1021,19 @@ export const uk = {
     availableBeforeCompaction: "Вільно до стиснення",
     deferredMcp: "Відкладені інструменти MCP",
     connectors: "Підключення MCP",
+    autoCompact: {
+      title: "Автостиснення при",
+      auto: "Авто",
+      inherited: "Типово · {value}",
+      help: "Нижче значення робить чати легшими. Старіші повідомлення стискаються раніше.",
+      untilCompact: "{tokens} до автостиснення",
+      compactsNext: "Стиснення під час наступного повідомлення",
+      compact: "Стиснути",
+      wouldCompactNow: "Стиснеться одразу",
+      appliesTo: "Застосовувати до",
+      thisChat: "Лише цей чат",
+      useForNewChats: "Завжди для цієї моделі",
+    },
     memoryTitle: "Пам’ять у цьому чаті",
     memoryLabel: "Використовувати пам’ять",
     memoryThreadDisabled: "Пам’ять вимкнено.",
@@ -2774,6 +2793,9 @@ export const uk = {
         performanceEstimate:
           "Розраховуйте на кілька хвилин на кожен крок шумозаглушення: 5-кадровий кліп 832x480 з Wan2.1 1.3B за 3 кроки генерувався близько 4 хвилин на 16 потоках CPU, а повний кліп із типовими налаштуваннями може тривати годинами.",
         confirmAction: "Однаково ввімкнути",
+        claudeAgent: "Claude Agent (експериментально)",
+        claudeAgentForcedOnByEnv: "Увімкнено через UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "Вимкнено через UNSLOTH_CLAUDE_AGENT.",
         loadError: "Не вдалося завантажити налаштування режиму розробника.",
         saveError: "Не вдалося зберегти налаштування режиму розробника.",
       },
@@ -2821,21 +2843,27 @@ export const uk = {
         sectionTitle: "Псевдоніми моделей (OpenAI API)",
         description:
           "Короткі назви, які клієнти API можуть використовувати замість повної назви моделі.",
-        namePlaceholder: "fast-chat",
+        namePlaceholder: "Псевдонім, напр. qwen",
         nameAriaLabel: "Назва псевдоніма",
         modelAriaLabel: "Модель, на яку вказує псевдонім",
-        modelPlaceholder: "unsloth/Qwen3-4B-GGUF:Q4_K_M",
+        modelPlaceholder: "Виберіть модель або вставте ID",
         removeAriaLabel: "Вилучити псевдонім",
+        loadingModels: "Завантаження моделей…",
+        noModels: "Ще немає завантажених моделей",
+        loadedModels: "Завантажені в пам’ять",
         add: "Додати псевдонім",
         loadError: "Не вдалося завантажити псевдоніми моделей.",
         saveError: "Не вдалося зберегти псевдоніми моделей.",
         contextLength: "Довжина контексту",
+        contextLengthHint: "Скільки токенів може вмістити модель. «Авто» бере ваші збережені налаштування запуску для цієї моделі, якщо вони є; інакше Unsloth підбирає контекст під вашу пам’ять.",
         kvCacheType: "Тип KV-кешу",
+        kvCacheTypeHint: "Точність зберігання кешу уваги. q8_0 або q4_0 вміщують більше контексту в пам’ять ціною невеликої втрати якості. «Авто» бере ваші збережені налаштування для цієї моделі, якщо вони є; інакше Unsloth обирає значення за замовчуванням.",
         speculativeDecoding: "Спекулятивне декодування",
-        savedSetting: "Збережене налаштування",
+        speculativeDecodingHint: "Заздалегідь накидає токени, щоб пришвидшити генерацію. «Авто» бере ваші збережені налаштування для цієї моделі, якщо вони є; інакше Unsloth обирає значення за замовчуванням.",
+        savedSetting: "Автоматично",
         loadSettings: "Параметри завантаження",
-        loadSettingsHint:
-          "Лише для моделей GGUF. Порожні поля використовують збережені параметри моделі.",
+        fillFromSaved: "Заповнити зі збереженого налаштування",
+        fillFromSavedLabel: "Копіює контекст, KV-кеш і спекулятивне декодування",
       },
       previewSharing: {
         sectionTitle: "Спільний доступ до попереднього перегляду",
@@ -2935,6 +2963,13 @@ export const uk = {
           "Показувати піктограму Unsloth у рядку меню macOS. Якщо її приховано, Unsloth натомість залишається в Dock, зокрема коли запускається під час входу.",
         menuBarIconSaveError:
           "Не вдалося оновити параметр піктограми в рядку меню.",
+        hideFromDock: "Сховати з Dock",
+        hideFromDockDescription:
+          "Прибирає піктограму з Dock і з Cmd-Tab, поки вікно Unsloth закрите, щоб Unsloth працював із рядка меню. Поки вікно відкрите, вони повертаються.",
+        hideFromDockNeedsMenuBar:
+          "Спершу увімкніть «Показувати в рядку меню»: без піктограми в рядку меню піктограма в Dock — єдиний спосіб повернутися до Unsloth.",
+        hideFromDockSaveError:
+          "Не вдалося оновити параметр приховування з Dock.",
         loadError: "Не вдалося завантажити параметр запуску під час входу.",
         saveError: "Не вдалося оновити параметр запуску під час входу.",
       },
@@ -3007,7 +3042,7 @@ export const uk = {
         speedLimitDescription:
           "Без обмеження, доки не задано значення. Обмежене завантаження йде через HTTPS.",
         speedLimitNoLimit: "Без обмеження",
-        speedLimitInvalid: "Введіть число в Мбіт/с або залиште поле порожнім.",
+        speedLimitInvalid: "Введіть число в {unit} або залиште поле порожнім.",
         speedLimitUsesHttps: "Поки встановлено обмеження швидкості, завантаження використовують HTTPS. Файли понад 50 ГБ і далі завантажуються через Xet без обмеження.",
       },
       uploads: {
@@ -3175,6 +3210,7 @@ export const uk = {
       avatarShape: "Форма аватара",
       avatarShapeCircle: "Коло",
       avatarShapeRounded: "Заокруглена",
+      avatarShapeNone: "Без форми",
       greetingSloth: "Привітання",
       greetingSlothDescription: "Показувати привітання в нових чатах.",
       greetingDefault: "За замовчуванням",
@@ -3603,7 +3639,7 @@ export const uk = {
         sharedWithSystemRam: "Спільна із системною RAM",
         estimatedAvailable: "Орієнтовно доступно: {value}",
         alsoSystemRam: "Може додатково позичити до {value} системної RAM",
-        llamaCppBuild: "llama.cpp, збірка {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp, збірка {backend}",
         ggufInference: "Пам’ять моделей GGUF",
         unavailable: "недоступно",
         detecting: "Пошук GPU...",
@@ -3641,27 +3677,27 @@ export const uk = {
         title: "Рушій інференсу GGUF",
         label: "Обчислювальний бекенд",
         description:
-          "Бекенд, який llama.cpp використовує для запуску моделей GGUF.",
-        runningOn: "Зараз llama.cpp працює на бекенді {backend}.",
-        hint: "Інсталює збірку llama.cpp для цього бекенда й зберігає її під час оновлень. Корисно, коли автоматичний вибір спричиняє збої або ваш драйвер GPU його не підтримує. Показано лише бекенди, для яких є збірка для цього комп’ютера; навчання це не зачіпає.",
+          "Бекенд, який Unsloth optimized llama.cpp використовує для запуску моделей GGUF.",
+        runningOn: "Зараз Unsloth optimized llama.cpp працює на бекенді {backend}.",
+        hint: "Інсталює збірку Unsloth optimized llama.cpp для цього бекенда й зберігає її під час оновлень. Корисно, коли автоматичний вибір спричиняє збої або ваш драйвер GPU його не підтримує. Показано лише бекенди, для яких є збірка для цього комп’ютера; навчання це не зачіпає.",
         autoWith: "Автоматично ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm не встановлено",
           rocmNoAccess: "немає доступу до GPU",
-          otherRelease: "потрібне оновлення llama.cpp",
+          otherRelease: "потрібне оновлення Unsloth optimized llama.cpp",
           checkFailed: "не вдалося перевірити",
           noBuild: "немає збірки для цього комп'ютера",
         },
         apply: "Застосувати",
         applying: "Інсталяція...",
         applyHint:
-          "Завантажує нову збірку й перезапускає llama.cpp. Завантажену модель буде вивантажено.",
+          "Завантажує нову збірку й перезапускає Unsloth optimized llama.cpp. Завантажену модель буде вивантажено.",
         applyHintWithSize:
-          "Завантажує {size} і перезапускає llama.cpp. Завантажену модель буде вивантажено.",
-        switchedTo: "Тепер llama.cpp працює на бекенді {backend}.",
-        switchFailed: "Не вдалося змінити бекенд llama.cpp.",
+          "Завантажує {size} і перезапускає Unsloth optimized llama.cpp. Завантажену модель буде вивантажено.",
+        switchedTo: "Тепер Unsloth optimized llama.cpp працює на бекенді {backend}.",
+        switchFailed: "Не вдалося змінити бекенд Unsloth optimized llama.cpp.",
         switchInterrupted: "Перемикання перервано до завершення.",
         envLocked:
           "Задано {backend} змінною середовища UNSLOTH_LLAMA_CPP_BACKEND, яка перевизначає цей параметр.",
@@ -3671,7 +3707,7 @@ export const uk = {
           hint: "Виберіть папку llama.cpp, що містить llama-server, або збірку, де він розташований у build/bin. Власне середовище виконання використовується для чату GGUF, ембедингів і підтримуваних голосових моделей. Змінні середовища й надалі мають пріоритет.",
           automatic: "Автоматично (вбудоване)",
           bundled:
-            "Використовує середовище виконання llama.cpp, інстальоване Unsloth.",
+            "Використовує середовище виконання Unsloth optimized llama.cpp, інстальоване Unsloth.",
           active:
             "Ваш власний llama-server буде використано під час наступного завантаження моделі.",
           environmentManaged: "Керується змінною середовища {variable}.",
@@ -3697,7 +3733,7 @@ export const uk = {
         },
         unsupported: {
           notInstalled:
-            "Керованої інсталяції llama.cpp не знайдено, тож немає бекенда, який можна змінити.",
+            "Керованої інсталяції Unsloth optimized llama.cpp не знайдено, тож немає бекенда, який можна змінити.",
           localLink:
             "llama.cpp — це локальний каталог, який ви підключили самостійно, тому Unsloth не замінюватиме його.",
           sourceBuild:
@@ -3710,7 +3746,7 @@ export const uk = {
             "Перевірку оновлень вимкнено (UNSLOTH_DISABLE_UPDATE_CHECK=1), тому доступні бекенди не шукаються.",
         },
         llamaBackendKeywords:
-          "бекенд інференс прискорювач готова збірка перемкнути рушій власний шлях папка каталог виконуваний файл llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "бекенд інференс прискорювач готова збірка перемкнути рушій власний шлях папка каталог виконуваний файл Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "Завантаження моделей",
@@ -3927,6 +3963,10 @@ export const uk = {
       configurationFlagsSuffix: "щодо прапорців.",
       modelNote:
         "Claude Code і Codex потребують моделі GGUF, яку обслуговує llama-server, або моделі MLX. Інші агенти можуть також використовувати моделі на основі transformers; вилучіть --model, щоб використати модель, уже завантажену в Unsloth.",
+      health: {
+        notDetected: "Не виявлено",
+        terminal: "Перевірте налаштування {agent} у терміналі.",
+      },
       subagent: {
         title: "Використовувати локальну модель як субагента",
         description:
@@ -3935,7 +3975,7 @@ export const uk = {
         copySetupCommand: "Копіювати команду налаштування субагента",
         usagePrompt: "Потім введіть в агенті {agent}:",
         copyUsagePrompt: "Копіювати запит для використання субагента",
-        defaultPrompt: "Запусти локального агента, щоб реалізувати цю функцію.",
+        defaultPrompt: "Попроси локального агента пояснити, як працює ця функція.",
         opencodePrompt: "@unsloth знайди причину збою цього тесту",
       },
       quickstart: {
@@ -3976,7 +4016,7 @@ export const uk = {
           "Запустити агента або лише вивести команду й змінні середовища.",
         persist: "Зберігати сховище агента, кероване Unsloth, між запусками.",
         asSubagent:
-          "Залишити батьківського агента на поточній моделі й зареєструвати Unsloth як локального субагента (Claude Code, Codex, OpenCode і Pi).",
+          "Залишити батьківського агента на поточній моделі й зареєструвати Unsloth як локального субагента (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode і Pi).",
         apiKey: "Указати ваш ключ API Unsloth (або задати UNSLOTH_API_KEY).",
         reasoning:
           "Використовувати міркування в чаті: on, off або auto. Режим auto відповідає шаблону чату моделі, що зазвичай означає «увімкнено».",
@@ -3993,6 +4033,14 @@ export const uk = {
         title: "Передавання аргументів агентові",
         description:
           "Аргументи після прапорців Unsloth передаються самому агентові, тож власні команди, як-от resume, і далі працюють:",
+      },
+      claudeDesktop: {
+        description:
+          "Використовуйте завантажену модель у застосунку Claude Desktop. Під час підключення Claude перезапускається.",
+        disconnect: "Відключити",
+        quitBody:
+          "Для перемикання його потрібно закрити. Усе, що ви не надіслали, буде втрачено.",
+        quitTitle: "Claude Desktop відкрито",
       },
       dryRun: {
         title: "Попередній перегляд без запуску",
@@ -4045,6 +4093,17 @@ export const uk = {
         "Вставлений текст завжди залишається в полі повідомлення.",
       title: "Чат",
       description: "Налаштуйте поведінку чату на цьому пристрої.",
+      modelPickerSize: {
+        title: "Вибір моделі",
+        reset: "Скинути",
+        auto: "Авто",
+        width: "Ширина",
+        widthDescription: "Ширина вибору моделі під час відкриття. «Авто» підлаштовується під вікно.",
+        height: "Висота",
+        heightDescription: "Висота списку моделей і налаштувань запуску під час відкриття. «Авто» підлаштовується під вікно.",
+        scale: "Розмір елементів",
+        scaleDescription: "Текст, значки та відступи у виборі моделі.",
+      },
       modelSelection: {
         title: "Вибір моделі",
         expandQuantizations: "Розгортати квантування",
@@ -4175,6 +4234,9 @@ export const uk = {
         "Коли чат заповнює контекст, старіші репліки переміщуються до архіву з можливістю пошуку.",
       autoCompactKeywords:
         "стискання стиснути автостискання контекстне вікно обрізання ковзне контрольна точка запас архів отримання пригадування rag пошук compaction",
+      autoCompactAt: "Автостиснення при",
+      autoCompactAtDescription:
+        "Для моделей і чатів без власного налаштування. Нижче значення робить чати легшими.",
       keepRunningWhenTabClosed: "Продовжувати роботу після закриття вкладки",
       keepRunningWhenTabClosedDescription:
         "Відповіді, пошук в інтернеті та глибоке дослідження тривають на сервері після закриття вкладки. Вимкніть, щоб натомість зупиняти їх.",
@@ -4263,6 +4325,9 @@ export const uk = {
         visibility: "Виклики інструментів",
         visibilityDescription:
           "Як відкривається активність інструментів. Ви однаково можете самостійно розгорнути або згорнути будь-який виклик.",
+        followUpQuestions: "Уточнювальні запитання",
+        followUpQuestionsDescription:
+          "Дозволити моделі поставити коротке запитання з варіантами відповіді, коли запит незрозумілий.",
         foldIntoThinking: "Групувати виклики інструментів у «Мисленні»",
         foldIntoThinkingDescription:
           "Показувати виклики інструментів репліки всередині її блоку «Мислення», а не окремими рядками.",
@@ -4884,7 +4949,7 @@ export const uk = {
       packageVersion: "Версія пакета",
       backendVersion: "Версія серверної частини",
       desktopAppVersionUnavailable: "Недоступно",
-      llamaCppVersion: "Версія llama.cpp",
+      llamaCppVersion: "Версія Unsloth optimized llama.cpp",
       audioCppVersion: "Версія audio.cpp",
       mlxVersion: "Версія MLX",
       fastflowlmVersion: "Версія FastFlowLM",
@@ -7655,7 +7720,7 @@ export const uk = {
     noItemisedNotes:
       "Ця збірка старіша за докладні примітки до випуску, тому її зміни неможливо порівняти.",
     compareFailed: "Не вдалося порівняти ці випуски.",
-    llamaChangesLabel: "Нові зміни llama.cpp від {from} до {to}",
+    llamaChangesLabel: "Нові зміни Unsloth optimized llama.cpp від {from} до {to}",
     showingChanges: "Показано змін: {shown} із {total}",
     noCarriedChanges: "Для цієї збірки не вказано нових перенесених змін.",
     notesFor: "Примітки до випуску {release}",
@@ -7828,8 +7893,48 @@ export const uk = {
     update: "Оновити",
     undo: "Скасувати",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "Експериментально",
+    intro: "Використовуйте Claude Code з ключем API або хмарним провайдером.",
+    turnOn: "Увімкнути",
+    turningOn: "Вмикання...",
+    forcedOff: "Вимкнено через UNSLOTH_CLAUDE_AGENT.",
+    checking: "Перевірка Claude Code...",
+    ready: "Готово",
+    notReady: "Claude Code не готовий",
+    stepInstall: "Установіть Claude Code",
+    stepInstallHelp: "Виконайте в терміналі.",
+    stepInstallNpm: "Або через Node.js:",
+    stepInstallOther: "Інші способи встановлення",
+    stepSignIn: "Налаштуйте провайдера",
+    stepSignInHelp: "Вкажіть облікові дані перед запуском Studio.",
+    stepCheck: "Перевірити ще раз",
+    stepCheckHelp: "Перевірка повториться, коли ви повернетеся.",
+    sdkMissing: "Claude Agent SDK відсутній.",
+    sdkManual: "Або встановіть його вручну:",
+    install: "Установити",
+    installing: "Установлення...",
+    checkFailed: "Не вдалося перевірити Claude Code.",
+    checkAgain: "Перевірити ще раз",
+    models: "Моделі",
+    modelsSelected: "Вибрано: {count}",
+    moreModels: "Інші моделі",
+    advanced: "Додатково",
+    extraModels: "Додати ще один ID моделі",
+    extraModelsHelp: "По одній на рядок.",
+    maxTokens: "Ліміт Max Tokens",
+    maxTokensHelp: "Залиште порожнім для ліміту кожної моделі.",
+    connect: "Під’єднати",
+    save: "Зберегти з’єднання",
+    cancel: "Скасувати",
+    pickModel: "Виберіть принаймні одну модель.",
+    copy: "Копіювати",
+    copied: "Скопійовано",
+  },
   generationStats: {
     working: "Виконання...",
+    startingClaude: "Запуск Claude...",
     processingPrompt: "Обробка запиту {percent}%",
     compactingContext: "Стиснення контексту...",
     timeLeft: "залишилось {eta}",
@@ -7970,6 +8075,19 @@ export const uk = {
     dropFiles: "Перетягніть файли сюди",
     removeAttachment: "Вилучити вкладення",
     removeAudio: "Вилучити аудіо",
+    quotes: {
+      toolbar: "Дії з виділеним текстом",
+      addToChat: "Додати до чату",
+      commentPlaceholder: "Додайте коментар (необов’язково)…",
+      remove: "Вилучити цитату",
+      removeAll: "Вилучити все",
+      viewAll: "Показати все",
+      more: "Інші дії з цитатами",
+      selectedText: "Виділений текст:",
+      editComment: "Змінити коментар",
+      editQuote: "Змінити цитату {index}",
+      userComment: "Коментар:",
+    },
     toolsAndAttachments: "Інструменти та вкладення",
     addConnectors: "Підключити застосунки",
     addSkill: "Нова навичка",
@@ -8185,9 +8303,9 @@ export const uk = {
       information: "Інформація",
     },
     llama: {
-      update: "Оновити llama.cpp",
+      update: "Оновити Unsloth optimized llama.cpp",
       updating: "Оновлення...",
-      updated: "llama.cpp оновлено: {tag}.",
+      updated: "Unsloth optimized llama.cpp оновлено: {tag}.",
       latestBuild: "остання збірка",
       modelReloaded: "Модель перезавантажено.",
       reloadToEnable: "Перезавантажте модель, щоб увімкнути {drafter}.",
@@ -8218,9 +8336,9 @@ export const uk = {
       mtpNotFoundLocal:
         "Ця локальна модель підтримує MTP, але відповідний файл чорнової моделі не знайдено. Покладіть файл mtp-*.gguf поруч із моделлю або в її папку MTP і перезавантажте модель.",
       mtpNotFoundRemote:
-        "Ця модель підтримує MTP, але файл її чорнової моделі не вдалося завантажити, тому MTP вимкнено, а замість нього використовується спекулятивне декодування n-gram, якщо його підтримує збірка llama.cpp. Перевірте підключення до мережі або доступ до Hugging Face і перезавантажте модель, щоб ще раз спробувати завантажити чорнову модель.",
-      notInBuild: "В інстальованій збірці llama.cpp немає {drafter}, тому модель працює без нього.",
-      updateToEnable: "Оновіть llama.cpp, щоб увімкнути його.",
+        "Ця модель підтримує MTP, але файл її чорнової моделі не вдалося завантажити, тому MTP вимкнено, а замість нього використовується спекулятивне декодування n-gram, якщо його підтримує збірка Unsloth optimized llama.cpp. Перевірте підключення до мережі або доступ до Hugging Face і перезавантажте модель, щоб ще раз спробувати завантажити чорнову модель.",
+      notInBuild: "В інстальованій збірці Unsloth optimized llama.cpp немає {drafter}, тому модель працює без нього.",
+      updateToEnable: "Оновіть Unsloth optimized llama.cpp, щоб увімкнути його.",
     },
     context: {
       aboveFreeMemory:
@@ -8799,8 +8917,8 @@ export const uk = {
       anePrefillHint: "Швидше зчитує довгі промпти, виконуючи частину кожного шару на Neural Engine поруч із GPU. Відповіді можуть трохи змінитися. Перше завантаження триває довше, поки цей Mac проходить вимірювання.",
     },
     engram: {
-      unsupportedSwapped: "Ця збірка llama.cpp не може завантажити окрему таблицю, тому наступне завантаження не вдасться. Оновіть llama.cpp або виберіть вбудовану таблицю.",
-      unsupported: "Для заміни таблиці потрібна новіша llama.cpp. Оновіть її, щоб вибрати іншу точність.",
+      unsupportedSwapped: "Ця збірка Unsloth optimized llama.cpp не може завантажити окрему таблицю, тому наступне завантаження не вдасться. Оновіть Unsloth optimized llama.cpp або виберіть вбудовану таблицю.",
+      unsupported: "Для заміни таблиці потрібна новіша Unsloth optimized llama.cpp. Оновіть її, щоб вибрати іншу точність.",
       downloadsTable: "Під час наступного завантаження буде звантажено таблицю {precision} ({size}).",
       builtInNotNeeded: "Вбудована таблиця {precision} ({size}) не потрібна.",
       downloadsBuiltIn: "Під час наступного завантаження буде звантажено вбудовану таблицю {precision} ({size}).",
