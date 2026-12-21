@@ -9123,8 +9123,10 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         advice = f"raise {limit_name}"
     else:
         advice = f"raise {limit_name} or set mask_truncated_completions = True"
+    # 255/256 would round to 100%, which reads as the fully clipped case.
+    shown = ">99%" if 0.995 <= rate < 1.0 else f"{rate:.0%}"
     _unsloth_logger.warning(
-        f"Unsloth: {rate:.0%} of completions hit {limit_name} = "
+        f"Unsloth: {shown} of completions hit {limit_name} = "
         f"{max_length} at step {step} "
         f"(warning above {threshold:.0%}). Truncation rates of 10-15% destabilise RL training (ScaleRL, "
         f"arXiv 2510.13786): {advice}. "

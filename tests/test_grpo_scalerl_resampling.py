@@ -374,11 +374,17 @@ def test_truncation_warning_all_masked(monkeypatch, caplog):
         caplog.clear()
         # Masking off: masking every row would zero the loss, so only advise a longer budget.
         R._unsloth_grpo_truncation_warn(_trunc_trainer(1.0), "train")
+        assert "100% of completions" in caplog.text
         assert "raise max_completion_length." in caplog.text
         assert "set mask_truncated_completions = True" not in caplog.text
         assert "learns nothing" not in caplog.text
         caplog.clear()
         R._unsloth_grpo_truncation_warn(_trunc_trainer(0.99), "train")
+        assert "set mask_truncated_completions = True" in caplog.text
+        caplog.clear()
+        # 255/256 rounds to 100% but is not fully clipped: masking is still useful advice.
+        R._unsloth_grpo_truncation_warn(_trunc_trainer(255 / 256), "train")
+        assert ">99% of completions" in caplog.text and "100%" not in caplog.text
         assert "set mask_truncated_completions = True" in caplog.text
         caplog.clear()
         monkeypatch.setenv("UNSLOTH_GRPO_TRUNCATION_WARN", "0")
