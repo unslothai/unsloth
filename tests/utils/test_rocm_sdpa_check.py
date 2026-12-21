@@ -596,7 +596,9 @@ def test_chunked_math_sdpa_matches_one_call(monkeypatch, q_len, k_len, case):
     for chunked in (False, True):
         leaves = [t.clone().requires_grad_() for t in (q, k, v)]
         if chunked:
-            out = ad._rocm_chunked_math_sdpa(F.scaled_dot_product_attention, tuple(leaves), dict(kwargs))
+            out = ad._rocm_chunked_math_sdpa(
+                F.scaled_dot_product_attention, tuple(leaves), dict(kwargs)
+            )
             assert out is not None
         else:
             out = F.scaled_dot_product_attention(*leaves, **kwargs)
@@ -607,7 +609,10 @@ def test_chunked_math_sdpa_matches_one_call(monkeypatch, q_len, k_len, case):
 
 def test_chunked_math_sdpa_leaves_small_calls_alone():
     q = torch.randn(1, 4, 12, 8)
-    assert ad._rocm_chunked_math_sdpa(F.scaled_dot_product_attention, (q, q, q), {"is_causal": True}) is None
+    assert (
+        ad._rocm_chunked_math_sdpa(F.scaled_dot_product_attention, (q, q, q), {"is_causal": True})
+        is None
+    )
 
 
 @pytest.mark.parametrize("entry", ["unsloth", "hugging_face"])

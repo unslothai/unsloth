@@ -122,7 +122,16 @@ _XFORMERS_FP32_UNSUPPORTED = (
 # ran out of memory at step 1 on a 16 GB card at 8k context. Big calls run in row chunks instead,
 # each recomputed in backward, so only one chunk's scores are live.
 _ROCM_MATH_SCORES_BUDGET = 256 << 20
-_SDPA_ARG_NAMES = ("query", "key", "value", "attn_mask", "dropout_p", "is_causal", "scale", "enable_gqa")
+_SDPA_ARG_NAMES = (
+    "query",
+    "key",
+    "value",
+    "attn_mask",
+    "dropout_p",
+    "is_causal",
+    "scale",
+    "enable_gqa",
+)
 
 
 def _sdpa_rows(sdpa, query, key, value, attn_mask, is_causal, start, stop, kwargs):
@@ -147,7 +156,9 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
         return None
     call.update(kwargs)
     query, key, value = call.pop("query", None), call.pop("key", None), call.pop("value", None)
-    if not all(isinstance(t, Tensor) and t.dim() >= 2 and not t.is_nested for t in (query, key, value)):
+    if not all(
+        isinstance(t, Tensor) and t.dim() >= 2 and not t.is_nested for t in (query, key, value)
+    ):
         return None
     if call.pop("dropout_p", 0.0):
         return None
@@ -164,7 +175,17 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
     recompute = torch.is_grad_enabled() and any(t.requires_grad for t in inputs)
     outs = []
     for start in range(0, q_len, chunk):
-        part = (sdpa, query, key, value, attn_mask, is_causal, start, min(start + chunk, q_len), call)
+        part = (
+            sdpa,
+            query,
+            key,
+            value,
+            attn_mask,
+            is_causal,
+            start,
+            min(start + chunk, q_len),
+            call,
+        )
         if recompute:
             outs.append(torch.utils.checkpoint.checkpoint(_sdpa_rows, *part, use_reentrant = False))
         else:
