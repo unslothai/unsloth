@@ -142,3 +142,70 @@ def test_context_cut_past_the_limit_stands_the_chain_down(plans, profile):
     off_argv, off_summ = _plan(plans, "off", "cuda-linux", profile)
     assert summ["spec"] == ALONE
     assert argv == off_argv and summ == off_summ
+
+
+# A user-picked DFlash skips Auto's drafter probe (the context check): =1 still chains it, priced.
+_PICKED_WRAPPER = """
+import sys
+sys.path.insert(0, {tests!r})
+sys.path.insert(0, {backend!r})
+import _launch_plan_harness as H
+H.PROFILES["picked_dflash"] = {{"spec": "dflash"}}
+sys.argv = [{harness!r}] + sys.argv[1:]
+sys.exit(H.main())
+"""
+
+
+def test_opt_in_chains_a_user_picked_dflash_through_the_planner(tmp_path):
+    models_dir = tmp_path / "models"
+    H.materialize(str(models_dir))
+    harness = str(_TESTS_DIR / "_launch_plan_harness.py")
+    wrapper = tmp_path / "picked.py"
+    wrapper.write_text(
+        _PICKED_WRAPPER.format(tests = str(_TESTS_DIR), backend = str(_BACKEND_DIR), harness = harness),
+        encoding = "utf-8",
+    )
+    # 32 GB: on 24 GB a picked DFlash keeps the BF16 projector, which the chain's rows would move (stands down).
+    cell = dict(
+        id = "cuda-linux|muse_glimmer_q4kxl|v32|g4|r64|picked_dflash",
+        group = "cuda-linux",
+        model = "muse_glimmer_q4kxl",
+        vram_gb = 32,
+        gen = 4,
+        ram_gb = 64,
+        profile = "picked_dflash",
+    )
+    got = {}
+    for arm, env_extra in (("unset", {}), ("on", {"UNSLOTH_DFLASH_NGRAM_CHAIN": "1"})):
+        cdir = tmp_path / arm
+        cdir.mkdir()
+        (cdir / "cells.json").write_text(json.dumps([cell]), encoding = "utf-8")
+        env = dict(os.environ)
+        env.pop("UNSLOTH_DFLASH_NGRAM_CHAIN", None)
+        env["LAUNCH_PLAN_ENV"] = json.dumps(env_extra)
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(wrapper),
+                "--group",
+                "cuda-linux",
+                "--cells",
+                str(cdir / "cells.json"),
+                "--models",
+                str(models_dir),
+                "--workdir",
+                str(cdir),
+                "-j",
+                "1",
+            ],
+            capture_output = True,
+            text = True,
+            env = env,
+            timeout = 900,
+        )
+        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+        (row,) = json.loads((cdir / "results.json").read_text(encoding = "utf-8")).values()
+        got[arm] = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
+    assert got["unset"]["spec"] == ALONE
+    assert got["on"]["spec"] == CHAIN
+    assert int(got["on"]["c"]) < int(got["unset"]["c"])  # its verify rows are priced

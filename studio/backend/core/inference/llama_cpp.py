@@ -8870,6 +8870,13 @@ def _dflash_ngram_chain_default(
     )
 
 
+def _dflash_ngram_chain_forced(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (
+        str((os.environ if env is None else env).get(_DFLASH_NGRAM_CHAIN_ENV) or "").strip().lower()
+    )
+    return raw in ("1", "true", "yes", "on")
+
+
 def _dflash_ngram_chain_wanted(
     *,
     dense: bool,
@@ -8885,7 +8892,7 @@ def _dflash_ngram_chain_wanted(
     )
     if raw in ("0", "false", "no", "off"):
         return False
-    wanted = raw in ("1", "true", "yes", "on") or (raw == "" and bool(default))
+    wanted = _dflash_ngram_chain_forced(env) or (raw == "" and bool(default))
     return wanted and dense and not spilled and not split
 
 
@@ -43242,7 +43249,13 @@ class LlamaCppBackend:
 
                     # The chain is decided: priced from here on only if every check above agreed.
                     if _chain_gate["phase"] == "pre":
-                        if _chain_gate["accept"]:
+                        # A user-picked DFlash skips Auto's drafter probe, the context check's only caller:
+                        # UNSLOTH_DFLASH_NGRAM_CHAIN=1 there takes the chain's context cost as asked.
+                        if _chain_gate["accept"] or (
+                            _spec_canon_requested != "auto"
+                            and _dflash_ngram_chain_forced()
+                            and _dflash_chain_wanted_here()
+                        ):
                             _chain_gate["phase"] = "on"
                         else:
                             _chain_stand_down("leave its context unchecked")
