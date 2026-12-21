@@ -1277,61 +1277,17 @@ def test_cpu_miss_host_rule_vram_bounds(vram, want):
     assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, vram, "linux") is want
 
 
-@pytest.mark.parametrize(
-    "row, want",
-    [
-        # RTX 5060 Ti (an x8 card) on a gen3 host at idle: width.max reads 16, gen.current 1.
-        (("3", "5", "3", "16", "8"), 0.985 * 8),
-        # RTX 4070 Ti on a gen3 host.
-        (("3", "4", "3", "16", "16"), PCIE3_X16),
-        (("4", "4", "4", "16", "16"), PCIE4_X16),
-        (("4", "[N/A]", "[N/A]", "16", "8"), 1.969 * 8),  # gpumax / hostmax unread: gen.max
-        (("3", "4", "3", "16", "[N/A]"), PCIE3_X16),  # width.current unread: width.max
-        (("[N/A]", "[N/A]", "[N/A]", "16", "16"), None),
-        (("3", "4", "3", "[N/A]", "[N/A]"), None),
-        (("9", "9", "9", "16", "16"), None),
-    ],
-)
-def test_cpu_miss_link_from_smi_row(row, want):
-    got = lc._pcie_row_link_gbps(*row)
-    if want is None:
-        assert got is None
-    else:
-        assert got == pytest.approx(want)
-
-
-def test_cpu_miss_rule_on_measured_rows():
-    # 16 GB Vast box (RTX 5060 Ti, gen3 host, x8): 7.9 GB/s -> on; RTX 4070 Ti on gen3 x16: 15.8 GB/s -> on.
-    assert lc._moe_cpu_miss_host_wins(
-        lc._pcie_row_link_gbps("3", "5", "3", "16", "8"), 10, 16311, "linux"
-    )
-    assert lc._moe_cpu_miss_host_wins(
-        lc._pcie_row_link_gbps("3", "4", "3", "16", "16"), 14, 12282, "linux"
-    )
-    assert not lc._moe_cpu_miss_host_wins(
-        lc._pcie_row_link_gbps("4", "4", "4", "16", "16"), 16, 12282, "linux"
-    )
-
-
-def test_cpu_miss_link_query_once(monkeypatch):
-    from utils.hardware import gpu_query
-
-    calls = []
-
-    class R:
-        returncode = 0
-        stdout = "0, 3, 5, 3, 16, 8\n1, 4, 4, 4, 16, 16\n"
-
-    monkeypatch.setattr(gpu_query, "run_nvidia_smi", lambda *a, **k: calls.append(a) or R())
-    monkeypatch.setattr(lc, "_MOE_CPU_MISS_LINKS", None)
+def test_cpu_miss_link_of_the_launch_gpu(monkeypatch):
+    links = {0: 0.985 * 8, 1: PCIE4_X16}
+    monkeypatch.setattr(lc.LlamaCppBackend, "_nvidia_host_links", staticmethod(lambda: links))
     assert lc._moe_cpu_miss_link_gbps(0, True) == pytest.approx(0.985 * 8)
     assert lc._moe_cpu_miss_link_gbps(1, True) == pytest.approx(PCIE4_X16)
-    assert (
-        lc._moe_cpu_miss_link_gbps(0, None) is None
-    )  # ids not mapped and the cards disagree: unknown
-    assert len(calls) == 1
-    monkeypatch.setattr(lc, "_MOE_CPU_MISS_LINKS", {0: PCIE3_X16})
-    assert lc._moe_cpu_miss_link_gbps(None, None) == pytest.approx(PCIE3_X16)
+    assert lc._moe_cpu_miss_link_gbps(2, True) is None
+    assert lc._moe_cpu_miss_link_gbps(0, None) is None  # ordinals and the cards disagree
+    links.pop(1)
+    assert lc._moe_cpu_miss_link_gbps(None, None) == pytest.approx(0.985 * 8)
+    links.clear()
+    assert lc._moe_cpu_miss_link_gbps(0, True) is None
 
 
 @pytest.fixture

@@ -13121,29 +13121,18 @@ def _argv_fit_on_max_target(cmd: Sequence[str], env: Mapping[str, str], max_mib:
 # 69.0 vs 68.8 (the split path: 70.3 and 61.4).
 _MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
 _LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
-# CPU-computed expert misses (unslothai/llama.cpp LLAMA_MOE_CPU_MISS, cpu_miss v2.1): a cache miss runs on a CPU pool (half the
-# physical cores) and is copied to VRAM only once its decayed use count reaches LLAMA_MOE_CPU_POOL_PROMOTE. Spilled Qwen4-35B-A3B
-# UD-Q4_K_XL, Studio Auto argv, decode d0 / d16k / chat vs without (3 rotated rounds, A/A within 1%); the host link predicts it:
-#   RTX PRO 4000 Blackwell, PCIe 4 x4,  7950X DDR5    16 GB 1.30 / 1.17 / 1.52   12 GB 1.36 / 1.25 / 1.51
-#   same box and card,      PCIe 4 x16                16 GB 1.00 / 1.06 / 1.03   12 GB 0.99 / 1.01 / 1.10
-#   RTX 5080,               PCIe 5 x8,  i5-14500      16 GB 0.89 / 0.95 / 0.95   12 GB 0.95 / 0.98 / 1.05
-#   RTX 4070 Ti,            PCIe 3 x16, Xeon DDR4     12 GB 1.12 / 1.06 / 1.24
-#   RTX 5060 Ti,            PCIe 3 x8,  Xeon DDR4     16 GB 1.11 / 1.12 / 1.34
-#   RTX 5060 Ti,            PCIe 4 x8,  Ryzen 5900XT  16 GB 1.015 / 1.05 / 1.12
-# Text is not bit-identical (CPU rounding, teacher-forced KLD 0.023). Auto: Qwen4 only, on hosts _moe_cpu_miss_host_wins accepts.
-# UNSLOTH_MOE_CPU_MISS: 1 / on forces it on for any model with the expert cache (llama.cpp copies experts with scales, e.g.
-# Gemma, as before), 0 / off keeps it off. A user LLAMA_MOE_CPU_MISS or LLAMA_MOE_CPU_POOL_PROMOTE always wins, and nothing is
-# set unless the libllama reads the switch (r14.2 does not).
+# llama.cpp LLAMA_MOE_CPU_MISS: compute expert-cache misses on a CPU pool, promote to VRAM after LLAMA_MOE_CPU_POOL_PROMOTE
+# uses. Wins on spilled Qwen4 only behind a slow host link (PR #24792 has the per-host table); not bit-identical (KLD 0.023).
+# UNSLOTH_MOE_CPU_MISS 1 forces it for any expert-cache model, 0 disables; a user LLAMA_MOE_CPU_MISS / _PROMOTE wins.
 _MOE_CPU_MISS_SWITCH_ENV = "UNSLOTH_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
 _MOE_CPU_MISS_PROMOTE = "4"
-# Host rule. Link = theoretical GB/s of the GPU's host link (PCIe 3 x16 and 4 x8 are 15.75, 4 x16 and 5 x8 are 31.5).
-# VRAM: only 12 and 16 GB cards were measured (8 GB takes another plan). Linux only: no Windows host with a slow link was measured.
+# Only 12 / 16 GB cards on Linux were measured (8 GB takes another plan); PCIe 3 x16 / 4 x8 = 15.75 GB/s qualify.
 _MOE_CPU_MISS_MAX_LINK_GBPS = 16.0
 _MOE_CPU_MISS_MIN_PHYSICAL_CORES = 8
-_MOE_CPU_MISS_MIN_VRAM_MIB: Optional[float] = 11 * 1024
-_MOE_CPU_MISS_MAX_VRAM_MIB: Optional[float] = 17 * 1024
+_MOE_CPU_MISS_MIN_VRAM_MIB = 11 * 1024
+_MOE_CPU_MISS_MAX_VRAM_MIB = 17 * 1024
 _MOE_CPU_MISS_PLATFORMS = ("linux",)
 
 
@@ -13160,79 +13149,16 @@ def _moe_cpu_miss_host_wins(
         return False
     if physical_cores is None or physical_cores < _MOE_CPU_MISS_MIN_PHYSICAL_CORES:
         return False
-    if _MOE_CPU_MISS_MIN_VRAM_MIB is not None and (
-        vram_total_mib is None or vram_total_mib < _MOE_CPU_MISS_MIN_VRAM_MIB
-    ):
-        return False
-    if _MOE_CPU_MISS_MAX_VRAM_MIB is not None and (
-        vram_total_mib is None or vram_total_mib > _MOE_CPU_MISS_MAX_VRAM_MIB
-    ):
-        return False
-    return True
-
-
-def _pcie_row_link_gbps(
-    gen_max: str, gen_gpumax: str, gen_hostmax: str, width_max: str, width_cur: str
-) -> Optional[float]:
-    """Theoretical GB/s of one nvidia-smi row: gen = min(gpumax, hostmax) (gen.max when either is N/A), width = the current
-    width (width.max can read 16 on an x8 card; the current gen drops at idle, the width does not). None when unreadable."""
-
-    def num(raw: str) -> Optional[int]:
-        raw = str(raw or "").strip()
-        return int(raw) if raw.isdigit() and int(raw) > 0 else None
-
-    gpumax, hostmax = num(gen_gpumax), num(gen_hostmax)
-    gen = min(gpumax, hostmax) if gpumax and hostmax else num(gen_max)
-    width = num(width_cur) or num(width_max)
-    if gen not in _PCIE_LANE_GBPS or not width:
-        return None
-    return _PCIE_LANE_GBPS[gen] * width
-
-
-_MOE_CPU_MISS_LINKS: Optional[dict] = None
-
-
-def _moe_cpu_miss_links() -> dict:
-    """GB/s per nvidia-smi index, queried once per process ({} when nvidia-smi is missing or fails)."""
-    global _MOE_CPU_MISS_LINKS
-    if _MOE_CPU_MISS_LINKS is not None:
-        return _MOE_CPU_MISS_LINKS
-    links: dict = {}
-    try:
-        from utils.hardware import gpu_query
-        result = gpu_query.run_nvidia_smi(
-            [
-                "nvidia-smi",
-                "--query-gpu=index,pcie.link.gen.max,pcie.link.gen.gpumax,pcie.link.gen.hostmax,"
-                "pcie.link.width.max,pcie.link.width.current",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 10,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-        if result.returncode == 0:
-            for line in (result.stdout or "").strip().splitlines():
-                parts = [p.strip() for p in line.split(",")]
-                if len(parts) == 6 and parts[0].isdigit():
-                    gbps = _pcie_row_link_gbps(*parts[1:])
-                    if gbps is not None:
-                        links[int(parts[0])] = gbps
-    except Exception as e:
-        logger.debug("PCIe link query for CPU misses failed: %s", e)
-    _MOE_CPU_MISS_LINKS = links
-    return links
+    return vram_total_mib is not None and (
+        _MOE_CPU_MISS_MIN_VRAM_MIB <= vram_total_mib <= _MOE_CPU_MISS_MAX_VRAM_MIB
+    )
 
 
 def _moe_cpu_miss_link_gbps(
     gpu_index: Optional[int], ids_are_pci: Optional[bool]
 ) -> Optional[float]:
     """Host link of the launch's GPU: by index when Studio's ids are nvidia-smi indices, else only when every card agrees."""
-    links = _moe_cpu_miss_links()
+    links = LlamaCppBackend._nvidia_host_links()
     if ids_are_pci is True and gpu_index is not None:
         return links.get(gpu_index)
     values = set(links.values())
