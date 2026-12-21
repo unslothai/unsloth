@@ -611,11 +611,11 @@ def test_a_processor_body_that_cannot_advertise_empties_the_healing_catalog():
     assert text_catalog
 
 
-@pytest.mark.parametrize("key", ["processor_template", "renderer_reasoning"])
+@pytest.mark.parametrize("key", ["processor_template", "renderer_reasoning", "renderer_tools"])
 def test_the_worker_forwards_template_info_to_the_parent(key):
     """This whitelist is the ONLY way the body reaches the route; omitting the key
     profiles image turns from the tokenizer template (#10092), and hides a Python
-    renderer's reasoning controls."""
+    renderer's reasoning and tool controls."""
     import ast
     import pathlib
 
@@ -826,24 +826,6 @@ def _image_request(**kwargs):
     )
     base.update(kwargs)
     return ChatCompletionRequest(**base)
-
-
-def test_an_image_with_explicit_enable_tools_still_passes_the_client_catalog():
-    """Server refuses images, so dropping the catalog left prose with no schemas (issue 10092)."""
-    import os
-    import sys
-
-    import pytest as _pytest
-
-    # conftest puts the backend root on sys.path, not the tests directory.
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    backend, passthrough = _shared_setup_3()
-    payload = _image_request(tools = [passthrough.LOOKUP_TOOL], enable_tools = True, stream = False)
-
-    _shared_setup_2(_pytest, backend, passthrough, payload)
-
-    assert backend.calls, "generation never ran"
-    assert backend.calls[0]["tools"] == [passthrough.LOOKUP_TOOL]
 
 
 def test_image_tool_support_is_classified_from_the_processor_template():

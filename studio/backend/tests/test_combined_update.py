@@ -836,8 +836,13 @@ def test_chained_progress_windows(monkeypatch, tmp_path):
     assert upd.start_update()["started"] is True
     job = _wait_for_job()
     assert job["state"] == "success", job
-    assert seen["at_whisper_start"] == pytest.approx(0.7)
-    assert seen["mid_whisper"] == pytest.approx(0.7 + 0.5 * 0.3)
+    # Slices are normalized over the runnable phases: llama, whisper, and the model reload that rides along
+    # with every llama update (#21984) even when it then finds nothing to reload.
+    assert job["phases"]["reload"]["state"] == "skipped"
+    total = upd._LLAMA_PHASE_WEIGHT + upd._WHISPER_PHASE_WEIGHT + upd._RELOAD_PHASE_WEIGHT
+    llama, whisper = upd._LLAMA_PHASE_WEIGHT / total, upd._WHISPER_PHASE_WEIGHT / total
+    assert seen["at_whisper_start"] == pytest.approx(llama)
+    assert seen["mid_whisper"] == pytest.approx(llama + 0.5 * whisper)
     assert job["progress"] == 1.0
 
 

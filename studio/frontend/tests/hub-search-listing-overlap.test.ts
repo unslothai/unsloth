@@ -24,7 +24,7 @@ const GENERAL = ["org/Coder-1", "unsloth/Coder-B", "org/Coder-2", "unsloth/Coder
 const PRIORITY = ["unsloth/Pinned-1", "unsloth/Pinned-2"];
 
 /** Hub listings held open until the test releases them, so ordering is observable. */
-function fakeHub() {
+function fakeHub(supplemental: string[] = []) {
   const requests: HubRequest[] = [];
   const unhandled: unknown[] = [];
   const fetchWithTimeout = (input: string, init?: RequestInit) =>
@@ -45,7 +45,9 @@ function fakeHub() {
           const author = url.searchParams.get("author");
           const names = url.pathname.startsWith("/api/models/")
             ? [url.pathname.slice("/api/models/".length)]
-            : author === "unsloth"
+            : url.searchParams.has("filter")
+              ? supplemental
+              : author === "unsloth"
               ? url.searchParams.get("search")
                 ? UNSLOTH
                 : ["unsloth/Listed-1", "unsloth/Pinned-2", "unsloth/Listed-2"]
@@ -83,7 +85,11 @@ function fakeHub() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let left = params.limit ?? Infinity;
     for (const item of (await res.json()) as { id: string; pipeline_tag: string }[]) {
-      yield { name: item.id, task: item.pipeline_tag };
+      yield {
+        name: item.id,
+        task: item.pipeline_tag,
+        ...(supplemental.length && !params.search.tags ? { gguf: { context_length: 8192 } } : {}),
+      };
       if (--left <= 0) return;
     }
   }
@@ -188,9 +194,11 @@ const nameOf = (row: unknown) => (row as { name: string }).name;
 const kind = (request: HubRequest) =>
   request.url.pathname.startsWith("/api/models/")
     ? "info"
-    : request.url.searchParams.get("author") === "unsloth"
-      ? "unsloth"
-      : "general";
+    : request.url.searchParams.has("filter")
+      ? "gguf"
+      : request.url.searchParams.get("author") === "unsloth"
+        ? "unsloth"
+        : "general";
 
 test("a typed search requests the general listing before the Unsloth one answers", { timeout: 5_000 }, async (t) => {
   const hub = fakeHub();
@@ -198,11 +206,12 @@ test("a typed search requests the general listing before the Unsloth one answers
   const iter = load(hub).open("coder");
   const first = iter.next();
   await ticks();
-  assert.deepEqual(hub.requests.map(kind), ["unsloth", "general"]);
-  assert.equal(hub.requests[0].settled, false);
-  hub.requests[1].release();
+  assert.deepEqual(hub.requests.map(kind), ["gguf", "unsloth", "general"]);
+  assert.equal(hub.requests[1].settled, false);
+  hub.requests[2].release();
   await ticks();
   hub.requests[0].release();
+  hub.requests[1].release();
   const rows = [nameOf((await first).value)];
   for await (const row of iter) rows.push(nameOf(row));
   assert.deepEqual(rows, [
@@ -214,7 +223,7 @@ test("a typed search requests the general listing before the Unsloth one answers
     "unsloth/Coder-D",
     "org/Coder-3",
   ]);
-  assert.equal(hub.requests.length, 2);
+  assert.equal(hub.requests.length, 3);
   assert.deepEqual(hub.unhandled, []);
 });
 
@@ -224,8 +233,14 @@ test("the Unsloth pass asks the Hub for the three rows it reads, unless a filter
   const search = load(hub);
   const plain = search.open("coder").next();
   await ticks();
-  assert.equal(hub.requests[0].url.searchParams.get("limit"), "3");
-  assert.equal(hub.requests[1].url.searchParams.get("limit"), "192");
+  assert.deepEqual(
+    hub.requests.map((r) => [kind(r), r.url.searchParams.get("limit")]),
+    [
+      ["gguf", "20"],
+      ["unsloth", "3"],
+      ["general", "192"],
+    ],
+  );
   search.controller().abort();
   await assert.rejects(plain, { name: "AbortError" });
 
@@ -277,7 +292,7 @@ test("a new keystroke aborts both listings and leaves no unhandled rejection", {
   const iter = search.open("coder");
   const first = iter.next();
   await ticks();
-  assert.equal(hub.requests.length, 2);
+  assert.equal(hub.requests.length, 3);
   search.controller().abort();
   await assert.rejects(first, { name: "AbortError" });
   await ticks();
@@ -291,10 +306,11 @@ test("a failed Unsloth listing surfaces its own error and cancels the general on
   const iter = load(hub).open("coder");
   const first = iter.next();
   await ticks();
-  hub.requests[0].release(500);
+  hub.requests.find((r) => kind(r) === "gguf")?.release();
+  hub.requests.find((r) => kind(r) === "unsloth")?.release(500);
   await assert.rejects(first, /HTTP 500/);
   await ticks();
-  assert.equal(hub.requests[1].signal?.aborted, true);
+  assert.equal(hub.requests[2].signal?.aborted, true);
   assert.deepEqual(hub.unhandled, []);
 });
 
@@ -307,7 +323,7 @@ test("a failed general listing surfaces after the Unsloth rows, where it did bef
   const general = hub.requests.find((r) => kind(r) === "general");
   general?.release(500);
   await ticks();
-  hub.requests[0].release();
+  for (const request of hub.requests) request.release();
   const rows = [nameOf((await first).value)];
   await assert.rejects(async () => {
     for await (const row of iter) rows.push(nameOf(row));
@@ -362,5 +378,37 @@ test("channel first pages and the fresh trending pool ask only for the rows they
   assert.deepEqual(limits, { createdAt: "192", trendingScore: "100" });
   for (const request of hub.requests) request.release();
   await fresh;
+  assert.deepEqual(hub.unhandled, []);
+});
+
+test("a failed supplemental GGUF request leaves both ordinary listings usable", { timeout: 5000 }, async (t) => {
+  const hub = fakeHub();
+  t.after(hub.dispose);
+  const iter = load(hub).open("coder");
+  const first = iter.next();
+  await ticks();
+  for (const request of hub.requests) {
+    request.release(kind(request) === "gguf" ? 503 : undefined);
+  }
+  const rows = [nameOf((await first).value)];
+  for await (const row of iter) rows.push(nameOf(row));
+  assert.deepEqual(rows, [...UNSLOTH.slice(0, 3), "org/Coder-1", "org/Coder-2", "unsloth/Coder-D", "org/Coder-3"]);
+  assert.deepEqual(hub.unhandled, []);
+});
+
+test("failed supplemental context metadata keeps owner and general results", { timeout: 5000 }, async (t) => {
+  const hub = fakeHub(["unsloth/Coder-Extra-GGUF"]);
+  t.after(hub.dispose);
+  const iter = load(hub).open("coder", { filters: { minContext: 4096 } });
+  const first = iter.next();
+  await ticks();
+  for (const request of hub.requests) request.release();
+  await ticks();
+  const config = hub.requests.find((r) => r.url.pathname.endsWith("/config.json"));
+  assert.ok(config);
+  config.release(429);
+  const rows = [nameOf((await first).value)];
+  for await (const row of iter) rows.push(nameOf(row));
+  assert.deepEqual(rows, [...UNSLOTH.slice(0, 3), "org/Coder-1", "org/Coder-2", "unsloth/Coder-D", "org/Coder-3"]);
   assert.deepEqual(hub.unhandled, []);
 });

@@ -240,3 +240,27 @@ def test_decode_takes_the_decoder_dtype_after_an_fp16_reference_encode():
     H.set_encoder_dtype(vae, torch.float16)
     assert H._module_dtype(vae) == torch.float16
     assert H._decoder_input_dtype(vae) == torch.float32
+
+
+@pytest.mark.parametrize(
+    "repo, limit",
+    [
+        ("MiniMaxAI/MiniMax-H3-Image", 10),
+        ("ideogram-ai/Ideogram-4.6-dev", 10),
+        ("black-forest-labs/FLUX.2-klein-4B", 4),
+    ],
+)
+def test_conditioning_status_fits_the_generate_request(repo, limit):
+    from core.inference.diffusion_conditioning import conditioning_capabilities
+    from core.inference.diffusion_families import detect_family
+    from models.inference import DiffusionGenerateRequest
+    from pydantic import ValidationError
+
+    family = detect_family(repo)
+    count = conditioning_capabilities(family, ["reference"])["max_condition_images"]
+    request = dict(prompt = "draw", init_image = "QUJD", workflow = "reference")
+    DiffusionGenerateRequest(**request, reference_images = ["QUJD"] * (count - 1))
+    assert count == limit
+    if count < family.max_condition_images:
+        with pytest.raises(ValidationError, match = "reference_images"):
+            DiffusionGenerateRequest(**request, reference_images = ["QUJD"] * count)

@@ -24,8 +24,8 @@ def _block_around(
 
 
 def test_main_composer_has_dir_auto():
-    # Anchor on the inner "Message input" literal, which survives the JSX conditional.
-    block = _block_around(THREAD_TSX.read_text(encoding = "utf-8"), '"Message input"')
+    # Anchor on the inner message input key, which survives the JSX conditional.
+    block = _block_around(THREAD_TSX.read_text(encoding = "utf-8"), '"chatComposer.messageInput"')
     assert 'dir="auto"' in block, 'main composer is missing dir="auto"'
 
 
@@ -35,7 +35,7 @@ def test_edit_composer_has_dir_auto():
 
 
 def test_compare_composer_has_dir_auto():
-    block = _block_around(SHARED_TSX.read_text(encoding = "utf-8"), "Send to both models")
+    block = _block_around(SHARED_TSX.read_text(encoding = "utf-8"), "chatComposer.comparePlaceholder")
     assert 'dir="auto"' in block, 'compare composer is missing dir="auto"'
 
 

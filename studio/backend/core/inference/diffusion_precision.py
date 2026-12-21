@@ -407,6 +407,18 @@ def _quantize_text_encoders(
             f"hosted int8 ConvRot weight-only {', '.join(hosted_int8)}; {', '.join(dense)} kept bf16",
             RESOLVED_APPLIED,
         )
+    if (
+        picked_automatically
+        and mode == TE_QUANT_INT8
+        and family == "qwen-image-2.1"
+        and present == ["text_encoder"]
+        and _hosted_te_scheme(pipe.text_encoder) == TE_QUANT_FP8
+    ):
+        return TEQuantOutcome(
+            TE_QUANT_FP8,
+            "reused the cached fp8 text encoder to avoid downloading int8 ConvRot",
+            RESOLVED_APPLIED,
+        )
     if picked_automatically and not any(
         _hosted_te_scheme(getattr(pipe, a)) == mode for a in present
     ):

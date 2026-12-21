@@ -3,6 +3,10 @@
 
 import { hardwareGpuMemoryGb } from "../../../hooks/gpu-vram.ts";
 import { npuVersionTag } from "../../npu/runtime-versions.ts";
+import {
+  type DesktopAppVersion,
+  formatDesktopAppVersion,
+} from "../desktop-app-version.ts";
 
 type TextValue = string | null | undefined;
 
@@ -17,7 +21,7 @@ export type AboutDiagnosticsGpu = {
 export type AboutDiagnosticsInput = {
   studioVersion?: TextValue;
   packageVersion?: TextValue;
-  desktopAppVersion?: TextValue;
+  desktopAppVersion?: DesktopAppVersion;
   hardware?: {
     gpus?: readonly AboutDiagnosticsGpu[];
     torch?: TextValue;
@@ -84,9 +88,16 @@ export function formatAboutDiagnostics(input: AboutDiagnosticsInput): string {
   // A pending or failed read carries placeholders ("Unknown", backend "cpu"), not this host.
   const system = input.system?.status === "ready" ? input.system : null;
 
-  addLine(lines, "Unsloth", input.studioVersion);
+  const desktop = input.desktopAppVersion;
+  const version = desktop
+    ? formatDesktopAppVersion(desktop, {
+        loading: "Loading",
+        unavailable: "Unavailable",
+      })
+    : input.studioVersion;
+  addLine(lines, "Unsloth", version);
   addLine(lines, "Package", input.packageVersion);
-  addLine(lines, "Desktop App", input.desktopAppVersion);
+  if (desktop) addLine(lines, "Backend Version", input.studioVersion);
   addLine(
     lines,
     "llama.cpp",

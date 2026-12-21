@@ -1,0 +1,39 @@
+{
+  "files": {
+    "diffusers_ideogram4_6/__init__.py": "d21f96d13858f38a20991358fdd3f9ed021a3ff203403078dde72753868da9a8",
+    "diffusers_ideogram4_6/pipeline_ideogram4_6.py": "7a47e823d9072370cd51a15dc93f04aa0e9861ce2e97c2e88849b284e152d640",
+    "diffusers_ideogram4_6/pipeline_output.py": "ed15acdda476b7fbc04c47d7f2b4164b7b91b74c7bdae8965843579cb13475b5",
+    "diffusers_ideogram4_6/snapback.py": "042629e38d050d4468bf9de2c93c1326f11bb083f226783b988d7692b7406fd7",
+    "diffusers_ideogram4_6/transformer_ideogram4_6.py": "f5371241d0f404c1a98b2689ed363c99d2fff407610b2a6752c776423ad00ea2"
+  },
+  "guard_files": {
+    "diffusers_ideogram4_6/__init__.py": "Unsloth guard (not upstream): raises ImportError so the directory is never importable as a top-level package"
+  },
+  "license": "Apache-2.0",
+  "package": "diffusers_ideogram4_6",
+  "patches": {
+    "diffusers_ideogram4_6/transformer_ideogram4_6.py": {
+      "reason": "relative imports rewritten onto the installed diffusers; `from __future__ import annotations` added so the PEP 604 annotations are not evaluated on Python 3.9",
+      "upstream_path": "src/diffusers/models/transformers/transformer_ideogram4_6.py",
+      "upstream_sha256": "e8003f3f67448a5c204fd46d4cb79a289df3d444b1e10ef63437180d259fb395"
+    },
+    "diffusers_ideogram4_6/pipeline_ideogram4_6.py": {
+      "reason": "relative imports rewritten onto the installed diffusers (the transformer and output / snapback modules stay sibling imports); Ideogram46LoraLoaderMixin optional (diffusers releases before 4.6 have none); the transformers >= 5.18 ImportError replaced by a layerwise text-encoder fallback (_get_text_encoder_hidden_states_layerwise) used below 5.18, which taps the same pre-norm decoder outputs; the fallback runs the encoder's model-offload (accelerate CpuOffload) pre-forward first, since it calls the encoder's submodules directly, and runs on a resident encoder's own card (multi-GPU placement) with the taps returned to the caller's device; `from __future__ import annotations` added so the PEP 604 annotations are not evaluated on Python 3.9",
+      "upstream_path": "src/diffusers/pipelines/ideogram4_6/pipeline_ideogram4_6.py",
+      "upstream_sha256": "a60c1afebbcfb28e02f608c5d946d545337f03dc65e8c541fdb56086c1665afc"
+    },
+    "diffusers_ideogram4_6/pipeline_output.py": {
+      "reason": "relative import rewritten onto the installed diffusers; `from __future__ import annotations` added so the PEP 604 annotations are not evaluated on Python 3.9",
+      "upstream_path": "src/diffusers/pipelines/ideogram4_6/pipeline_output.py",
+      "upstream_sha256": "0d45a4c759f164e078a8f222d402784295c915fe24d22fbc995f2a2547d26237"
+    },
+    "diffusers_ideogram4_6/snapback.py": {
+      "reason": "relative imports rewritten onto the installed diffusers; `from __future__ import annotations` added so the PEP 604 annotations are not evaluated on Python 3.9",
+      "upstream_path": "src/diffusers/pipelines/ideogram4_6/snapback.py",
+      "upstream_sha256": "4e8ea79ae0cff5011202920e2c477873fa85798add184f5930e2be12244b0876"
+    }
+  },
+  "source": "https://github.com/huggingface/diffusers/pull/15555 (merged)",
+  "upstream_branch": "huggingface:main",
+  "upstream_commit": "9909db35e813ad2cef352dbd80caea7bdade6533"
+}

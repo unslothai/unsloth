@@ -1278,3 +1278,152 @@ def test_the_cached_warm_prepares_triton_before_the_capture_hold(monkeypatch, wi
     _fake_warm(monkeypatch, wino)
     wino.run_idle_job(wino._JOB[0])
     assert order[:2] == ["prepare", "hold"]
+
+
+# ---------------------------------------------------------------- seeded replay: one routing per load
+
+
+def _decode(wino, convs):
+    """One decode: every planned conv once, its route (Winograd output or cuDNN)."""
+    routes = []
+    for conv, _ in convs:
+        conv.weight.requires_grad_(False)
+        routes.append(wino.maybe_conv(conv, _X()))
+    return routes
+
+
+def test_a_race_landing_between_renders_binds_from_the_next_load(monkeypatch, wino):
+    """Fresh process: the first render decodes before the idle race; the race lands between renders. Every render of
+    this load keeps the first decode's cuDNN routing (same seed, same frames); the next load takes the verdict."""
+    vae, convs, plan = _fake_vae(wino, monkeypatch)
+    store = _Store()
+    monkeypatch.setattr(wino, "_store", lambda: store)
+    _fake_cuda(monkeypatch, wino)
+    wino.bind_at_load(vae, start = False)
+    assert _decode(wino, convs) == [None, None]
+    won = {"winograd": True, "ms": {}}
+    monkeypatch.setattr(wino, "race_one", lambda *a, **k: dict(won))
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+    monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
+    wino.run_idle_job(wino._JOB[0])
+    assert all(getattr(c, wino._ATTR)[2] is not None for c, _ in convs)  # bound, and persisted
+    # a GPU host may also record the warm key (real Triton files on disk)
+    assert sorted(k for k in store.puts if not k.startswith("warm|")) == sorted(plan)
+    assert _decode(wino, convs) == [None, None]  # same load: the routing its first decode saw
+    wino.bind_at_load(vae, start = False)  # the next load reads the stored verdicts
+    assert _decode(wino, convs) == ["wino-out", "wino-out"]
+    assert _decode(wino, convs) == ["wino-out", "wino-out"]
+
+
+def test_a_warm_up_landing_after_the_first_decode_waits_for_the_next_load(
+    monkeypatch, wino, tmp_path
+):
+    vae, convs, store = _stored_all(wino, monkeypatch, tmp_path, cached = False)
+    _fake_cuda(monkeypatch, wino)
+    wino.bind_at_load(vae, start = False)
+    assert _decode(wino, convs) == [None, None]
+    wino._WARM.add((0, "bfloat16"))  # the idle warm-up lands between renders
+    assert _decode(wino, convs) == [None, None]
+    wino.bind_at_load(vae, start = False)
+    assert _decode(wino, convs) == ["wino-out", "wino-out"]
+
+
+def test_the_first_decode_waits_for_a_cached_warm_in_flight(monkeypatch, wino, tmp_path):
+    """Returning process: the cached warm-up started at load is still running at the first decode; the decode waits
+    for it, so it routes like every other returning process."""
+    import threading
+
+    vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
+    _fake_cuda(monkeypatch, wino)
+    out = wino.bind_at_load(vae, start = False)
+    assert out["warm"] == "now: kernels cached" and wino._JOB[0].fast
+    timer = threading.Timer(0.2, lambda: wino._WARM.add((0, "bfloat16")))
+    timer.start()
+    try:
+        assert _decode(wino, convs) == ["wino-out", "wino-out"]
+    finally:
+        timer.cancel()
+
+
+def test_a_conv_bound_without_a_load_keeps_live_routing(monkeypatch, wino):
+    _fake_cuda(monkeypatch, wino)
+    conv = _bound_conv(wino)
+    assert wino.maybe_conv(conv, _X()) is None
+    wino._WARM.add((0, "bfloat16"))
+    assert wino.maybe_conv(conv, _X()) == "wino-out"
+
+
+def test_idle_race_publishes_its_verdict_before_a_capture_can_enter(monkeypatch, wino):
+    """The real ``_apply`` reads the norms' device tensors (``act_bound``): a render that starts capturing as the
+    timed race ends must not see that read, nor the cache release, inside its open capture window."""
+    import threading
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    entered, release = threading.Event(), threading.Event()
+    ops, threads = [], []
+
+    def capture():
+        try:
+            with cg._capturing(0):
+                entered.set()
+                release.wait(5.0)
+        except cg.CaptureRefused:
+            pass
+
+    def race(*a, **k):
+        t = threading.Thread(target = capture, daemon = True)
+        t.start()
+        threads.append(t)
+        return {"winograd": True, "ms": {}}
+
+    _idle_job_env(monkeypatch, wino, race)
+    wino._WARM.add((0, "bfloat16"))
+    real_bound = wino.act_bound
+    monkeypatch.setattr(
+        wino, "act_bound", lambda n: ops.append(("act_bound", cg._CAPTURE_DEPTH)) or real_bound(n)
+    )
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: ops.append(("empty", cg._CAPTURE_DEPTH)))
+
+    def put(c, k, v):
+        entered.wait(2.0)  # the store write is host-only: a capture may enter by now
+        return True
+
+    monkeypatch.setattr(
+        wino, "_store", lambda: types.SimpleNamespace(get = lambda c, k: None, put = put)
+    )
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+    skey = wino._skey(torch.bfloat16, 8, 4, 16, 16, 8)
+    conv, norm = _conv_norm()
+    plan = {skey: [(8, 4, 16, 16, 8), [(conv, norm)], 256]}
+    job = wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", plan, {}, [skey], None)
+    try:
+        wino.run_idle_job(job)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5.0)
+    assert entered.is_set() and ("act_bound", 0) in ops
+    assert [o for o in ops if o[1]] == []  # no device read or release inside the capture window
+    assert (
+        getattr(conv, wino._ATTR)[3] is not None
+    )  # the verdict was bound with its activation bound
+
+
+def test_idle_cache_release_syncs_the_other_cards_and_skips_a_capture(monkeypatch, wino):
+    """The idle job's empty_cache goes through the peer-synced release, and never runs while a capture records."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    events = []
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda i = None: 1 << 20)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda i = None: events.append(("sync", i)))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: events.append("empty"))
+    wino._empty_cache_outside_capture()
+    assert events == [("sync", 1), "empty"]
+    events.clear()
+    monkeypatch.setattr(cg, "_CAPTURE_DEPTH", 1)
+    wino._empty_cache_outside_capture()
+    assert events == []

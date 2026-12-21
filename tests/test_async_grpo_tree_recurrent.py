@@ -34,6 +34,7 @@ import inspect
 import os
 import sys
 import types
+import weakref
 import warnings
 
 import pytest
@@ -43,11 +44,37 @@ trl = pytest.importorskip("trl")
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
 
+
+def _empty_sampling_mask(n):
+    """No candidate sets for `n` tokens: TRL >= 1.20 lays them end to end with a per-token count."""
+    import numpy
+
+    try:
+        fields = importlib.import_module(
+            "trl.trainer.async_grpo_trainer"
+        ).RolloutSample.__dataclass_fields__
+    except Exception:
+        fields = {}
+    if "sampling_mask_counts" in fields:
+        return {
+            "sampling_mask": numpy.zeros(0, dtype = "int64"),
+            "sampling_mask_counts": numpy.zeros(n, dtype = "int64"),
+        }
+    return {"sampling_mask": [[] for _ in range(n)]}
+
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
+    "_stock_patch_tree",
+    "_wraps_tree_wrapper",
+    "release_tree_namespace_patches",
     "_patch_tree_recurrent_namespace",
     "_unsloth_patch_tree_recurrent",
 )
@@ -76,16 +103,31 @@ def _async_module():
     pytest.skip("this TRL has no AsyncGRPOTrainer tree packing")
 
 
+def _tree_hook(module):
+    """TRL >= 1.20 patch_tree_ops, TRL 1.19 patch_tree_recurrent (same arguments), else None."""
+    for name in ("patch_tree_ops", "patch_tree_recurrent"):
+        if callable(getattr(module, name, None)):
+            return getattr(module, name)
+    return None
+
+
 def _new_api_module():
     module = _async_module()
-    if not callable(getattr(module, "patch_tree_recurrent", None)):
+    if _tree_hook(module) is None:
         pytest.skip("this TRL has patch_tree_gdn, not patch_tree_recurrent (needs TRL >= 1.19)")
     return module
 
 
 def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
-    ns = {"types": types, "torch": torch, "importlib": importlib, "logger": _Logger()}
+    ns = {
+        "types": types,
+        "torch": torch,
+        "importlib": importlib,
+        "sys": sys,
+        "weakref": weakref,
+        "logger": _Logger(),
+    }
     for node in ast.parse(src).body:
         is_constant = isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id.startswith(("_TREE_", "_ASYNC_GRPO_TREE_"))
@@ -481,9 +523,7 @@ def setup(request, monkeypatch, tree_cpu):
         ("tree_mamba2", "tree_mamba2_split_conv1d_scan_combined", _reference_tree_mamba2_fused),
     ):
         monkeypatch.setattr(kernels[short], name, ref)
-    original = getattr(
-        async_module.patch_tree_recurrent, "_unsloth_original", async_module.patch_tree_recurrent
-    )
+    original = getattr(_tree_hook(async_module), "_unsloth_original", _tree_hook(async_module))
     trl_module = sys.modules[original.__module__]
     if isinstance(getattr(trl_module, "_PATCHED", None), set):
         monkeypatch.setattr(trl_module, "_PATCHED", set())
@@ -533,7 +573,7 @@ def _samples(perturb = None):
                     "old_log_probs": torch.zeros(n),
                     "advantage": 1.0,
                     "group_id": group,
-                    "sampling_mask": [[] for _ in range(n)],
+                    **_empty_sampling_mask(n),
                     "sampler_ids": numpy.zeros((n, 0), dtype = "int64"),
                     "sampler_log_probs": numpy.zeros((n, 0), dtype = "float32"),
                 }
@@ -732,10 +772,10 @@ def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_
         pytest.fail("unsloth imported but did not patch TRL's AsyncGRPOTrainer")
     spec = FAMILIES[family]
     modeling = _family_modeling(spec)
-    new_api = callable(getattr(module, "patch_tree_recurrent", None))
+    new_api = _tree_hook(module) is not None
     if not new_api and family != "gated_deltanet":
         pytest.skip("TRL before patch_tree_recurrent tree-packs gated DeltaNet hybrids only")
-    hook = module.patch_tree_recurrent if new_api else module.patch_tree_gdn
+    hook = _tree_hook(module) if new_api else module.patch_tree_gdn
     mixer = getattr(modeling, spec["mixer"])
     for name in spec["names"]:
         monkeypatch.setattr(modeling, name, getattr(modeling, name))
@@ -763,3 +803,79 @@ def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_
     marker = "_unsloth_tree_recurrent" if new_api else "_unsloth_tree_gdn"
     for name in spec["names"]:
         assert getattr(space[name], marker, False), name
+
+
+def test_release_lets_trl_patch_the_stock_modeling_again(monkeypatch):
+    ns = _load()
+    modeling = types.ModuleType("unsloth_test_stock_modeling")
+    trl = types.ModuleType("unsloth_test_fake_trl")
+    trl._PATCHED = set()
+    monkeypatch.setitem(sys.modules, modeling.__name__, modeling)
+    monkeypatch.setitem(sys.modules, trl.__name__, trl)
+
+    def select_compression_indices(x):
+        return x
+
+    modeling.select_compression_indices = select_compression_indices
+
+    class Model:
+        def forward(self):
+            pass
+
+    Model.forward.__module__ = modeling.__name__
+
+    def patch_tree_ops(model, layer_type):
+        space = sys.modules[type(model).forward.__module__]
+        if (space, layer_type) in trl._PATCHED:
+            return True
+        op = space.select_compression_indices
+        space.select_compression_indices = lambda *a, **k: op(*a, **k)
+        trl._PATCHED.add((space, layer_type))
+        return True
+
+    patch_tree_ops.__module__ = trl.__name__
+    assert ns["_stock_patch_tree"](patch_tree_ops, Model(), "indexed_attention")
+    assert modeling.select_compression_indices is not select_compression_indices
+    assert ns["release_tree_namespace_patches"]() == 1
+    assert modeling.select_compression_indices is select_compression_indices
+    assert ns["_stock_patch_tree"](patch_tree_ops, Model(), "indexed_attention")
+    assert modeling.select_compression_indices is not select_compression_indices
+
+
+def test_an_initialized_trainer_reinstalls_after_a_release(monkeypatch):
+    ns = _load()
+    modeling = types.ModuleType("unsloth_test_stock_modeling_hook")
+    trl = types.ModuleType("unsloth_test_fake_trl_hook")
+    trl._PATCHED = set()
+    monkeypatch.setitem(sys.modules, modeling.__name__, modeling)
+    monkeypatch.setitem(sys.modules, trl.__name__, trl)
+
+    def select_compression_indices(x):
+        return x
+
+    modeling.select_compression_indices = select_compression_indices
+
+    class Model(torch.nn.Module):
+        def forward(self, x):
+            return x
+
+    Model.forward.__module__ = modeling.__name__
+
+    def patch_tree_ops(model, layer_type):
+        space = sys.modules[type(model).forward.__module__]
+        if (space, layer_type) in trl._PATCHED:
+            return True
+        op = space.select_compression_indices
+        space.select_compression_indices = lambda *a, **k: op(*a, **k)
+        trl._PATCHED.add((space, layer_type))
+        return True
+
+    patch_tree_ops.__module__ = trl.__name__
+    model = Model()
+    assert ns["_unsloth_patch_tree_recurrent"](patch_tree_ops)(model, "indexed_attention")
+    model(torch.zeros(1))
+    assert modeling.select_compression_indices is not select_compression_indices
+    ns["release_tree_namespace_patches"]()
+    assert modeling.select_compression_indices is select_compression_indices
+    model(torch.zeros(1))
+    assert modeling.select_compression_indices is not select_compression_indices

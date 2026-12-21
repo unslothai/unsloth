@@ -170,8 +170,14 @@ def _av_open(av, source):
         return av.open(source, mode = "r", format = None, options = options)
 
 
+def default_audio_stream(container):
+    # PyAV < 13 has no streams.best, so it reads the first track.
+    best = getattr(container.streams, "best", None)
+    return best("audio") if best is not None else container.streams.audio[0]
+
+
 def _decoded_frames(av, container):
-    for packet in container.demux(container.streams.audio[0]):
+    for packet in container.demux(default_audio_stream(container)):
         try:
             frames = packet.decode()
         except av.error.InvalidDataError:
@@ -197,7 +203,7 @@ def transcode(
     max_seconds = MAX_SECONDS if max_seconds is None else max_seconds
     tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:8]}.tmp")
     frames = channels = ceiling = 0
-    out = resampler = None
+    out = resampler = source = None
 
     def write(blocks) -> bool:
         nonlocal frames
@@ -228,7 +234,7 @@ def transcode(
                 raise AudioInputError(400, "This file has no audio stream.")
             try:
                 for frame in _decoded_frames(av, container):
-                    if resampler is None:
+                    if out is None:
                         rate = rate or min(int(frame.sample_rate or 0), MAX_RATE)
                         if rate <= 0:
                             raise AudioInputError(400, "This audio has no sample rate.")
@@ -240,12 +246,16 @@ def transcode(
                             else max(1, min(_MAX_CHANNELS, len(frame.layout.channels)))
                         )
                         layout = "stereo" if channels == 2 else "mono"
-                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
                         ceiling = int(max_seconds * rate)
                         out = wave.open(str(tmp), "wb")
                         out.setnchannels(channels)
                         out.setsampwidth(2)
                         out.setframerate(rate)
+                    if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                        if resampler is not None and write(resampler.resample(None)):
+                            break
+                        source = (frame.format.name, frame.layout.name, frame.sample_rate)
+                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
                     if write(resampler.resample(frame)):
                         break
                 else:

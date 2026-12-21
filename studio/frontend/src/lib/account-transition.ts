@@ -3,6 +3,7 @@
 
 import { RUNTIME_REPAIR_KEY } from "../hooks/runtime-repair-history.ts";
 import { USER_STOPPED_KEY } from "../hooks/server-stop-intent.ts";
+import { SYSTEM_LANGUAGES_STORAGE_KEY } from "../i18n/system-languages.ts";
 import { BROWSER_ACCOUNT_KEY } from "./browser-account-key.ts";
 import { clearNativeBrowsingData } from "./native-browser-clear.ts";
 
@@ -67,7 +68,10 @@ export const ACCOUNT_CHROME_KEYS = new Set([
   "unsloth_loaded_models_collapsed",
   "unsloth_loaded_models_dismissed",
   "unsloth-rag-preview-width",
+  "unsloth_holiday",
   "unsloth_window_material",
+  // The OS's languages, not the account's: the spell check `--lang` survives a switch.
+  SYSTEM_LANGUAGES_STORAGE_KEY,
 ]);
 export const ACCOUNT_CHROME_PREFIXES = [
   "unsloth_web_update_dismissed:",
@@ -77,6 +81,7 @@ export const ACCOUNT_KEYED_PREFIXES = [
   "unsloth_scheduled_tasks_seen:",
   "unsloth_scheduled_tasks_unseen:",
   "unsloth_model_picker_intro_dismissed:",
+  "unsloth_plus_menu_intro_dismissed:",
   "unsloth_plus_menu_hint:",
 ] as const;
 /** Per-tab flags about the browser session, not the account. Never add content. */

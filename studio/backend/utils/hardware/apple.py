@@ -208,17 +208,16 @@ def _from_cfstr(cf: ctypes.CDLL, ref: Optional[int]) -> str:
 
 
 class _SMCConnection:
-    """Connection to AppleSMCKeysEndpoint; discovers "Tg*" GPU temp keys once."""
+    """Connection to AppleSMCKeysEndpoint; discovers "Tg*" GPU and "Tp*"/"Te*" CPU temp keys once."""
 
     def __init__(self):
         self._iokit = _load_iokit()
         self._conn = self._open()
         self._key_info_cache: dict[int, _SMCKeyInfo] = {}
-        self.gpu_keys = [
-            key
-            for key in self._all_keys()
-            if key.startswith("Tg") and self.read_float(key) is not None
-        ]
+        keys = [key for key in self._all_keys() if key.startswith(("Tg", "Tp", "Te"))]
+        readable = [key for key in keys if self.read_float(key) is not None]
+        self.gpu_keys = [key for key in readable if key.startswith("Tg")]
+        self.cpu_keys = [key for key in readable if not key.startswith("Tg")]
 
     def _open(self) -> int:
         iterator = ctypes.c_uint32(0)
@@ -314,6 +313,10 @@ class _SMCConnection:
         readings = (self.read_float(key) for key in self.gpu_keys)
         return _average_valid_temps(value for value in readings if value is not None)
 
+    def cpu_temperature_c(self) -> Optional[float]:
+        readings = (self.read_float(key) for key in self.cpu_keys)
+        return _average_valid_temps(value for value in readings if value is not None)
+
 
 class _IOReportEnergy:
     """Persistent subscription to the "Energy Model" group for GPU wattage."""
@@ -396,6 +399,21 @@ def read_gpu_temperature_c() -> Optional[float]:
     except Exception as e:
         _smc_failed = True
         logger.warning("Apple SMC GPU temperature unavailable: %s", e)
+        return None
+
+
+def read_cpu_temperature_c() -> Optional[float]:
+    global _smc, _smc_failed
+    if _smc_failed:
+        return None
+    try:
+        with _sensor_lock:
+            if _smc is None:
+                _smc = _SMCConnection()
+            return _smc.cpu_temperature_c()
+    except Exception as e:
+        _smc_failed = True
+        logger.warning("Apple SMC CPU temperature unavailable: %s", e)
         return None
 
 

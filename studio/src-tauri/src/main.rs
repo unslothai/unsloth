@@ -3,6 +3,7 @@
 mod app_layout;
 mod app_menu;
 mod appimage_webkit;
+mod browser_adblock;
 mod browser_capture;
 #[cfg(target_os = "macos")]
 mod browser_context_downloads;
@@ -20,9 +21,11 @@ mod debian_update;
 mod desktop_auth;
 mod desktop_backend_owner;
 mod desktop_port;
+mod desktop_port_setting;
 mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
+mod elevated_file_picker;
 mod gpu_rendering;
 mod install;
 #[cfg(target_os = "linux")]
@@ -48,7 +51,9 @@ mod native_vibrancy;
 mod preflight;
 mod process;
 mod process_identity;
+mod renderer_recovery;
 mod shell_path;
+mod spellcheck_language;
 mod staged_update;
 mod studio_home;
 mod tcp_listeners;
@@ -197,6 +202,10 @@ fn argv_has_hidden_flag() -> bool {
     std::env::args_os().any(|arg| arg == *OsStr::new("--hidden"))
 }
 
+fn should_start_hidden(hidden: bool, relaunched: bool, tray_available: bool) -> bool {
+    hidden && !relaunched && tray_available
+}
+
 fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
     // Consume unconditionally, so a stale marker cannot outlive its relaunch.
     let relaunched = in_app_relaunch_config_dir(app)
@@ -207,16 +216,16 @@ fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
     let relaunched =
         relaunched || std::env::args_os().any(|arg| arg == OsStr::new("--show-after-update"));
     let hidden = argv_has_hidden_flag();
+    let start_hidden = should_start_hidden(hidden, relaunched, appimage_webkit::tray_available());
     // The marker is gone now, so a GPU crash before the window reports in must not relaunch
     // hidden.
     #[cfg(target_os = "linux")]
-    if hidden && relaunched {
+    if hidden && !start_hidden {
         linux_gpu_supervisor::note_window_will_show();
     }
-    hidden && !relaunched
+    start_hidden
 }
 
-/// True for a login autostart; false for an in-app relaunch that inherits `--hidden`.
 #[tauri::command]
 fn was_launched_hidden(app: tauri::AppHandle) -> bool {
     *LAUNCHED_HIDDEN.get_or_init(|| resolve_launched_hidden(&app))
@@ -389,7 +398,14 @@ fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
         .and_then(|dir| read_launch_at_login_preference(&dir))
 }
 
+fn close_to_tray_available() -> bool {
+    cfg!(any(target_os = "windows", target_os = "linux")) && appimage_webkit::tray_available()
+}
+
 fn initialize_close_to_tray(app: &tauri::AppHandle) {
+    if !close_to_tray_available() {
+        return;
+    }
     let enabled = app
         .path()
         .app_config_dir()
@@ -405,7 +421,7 @@ fn initialize_close_to_tray(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn get_close_to_tray(state: tauri::State<'_, CloseToTrayState>) -> Option<bool> {
-    cfg!(any(target_os = "windows", target_os = "linux")).then(|| state.0.load(Ordering::SeqCst))
+    close_to_tray_available().then(|| state.0.load(Ordering::SeqCst))
 }
 
 #[tauri::command]
@@ -414,8 +430,8 @@ fn set_close_to_tray(
     state: tauri::State<'_, CloseToTrayState>,
     enabled: bool,
 ) -> Result<bool, String> {
-    if !cfg!(any(target_os = "windows", target_os = "linux")) {
-        return Err("Close to system tray is only configurable on Windows and Linux".to_string());
+    if !close_to_tray_available() {
+        return Err("Close to system tray is unavailable on this system".to_string());
     }
     let config_dir = app
         .path()
@@ -1099,12 +1115,11 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
                 settings.hardware_acceleration_policy(),
                 webkit2gtk::HardwareAccelerationPolicy::Never
             );
-            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
-                settings.set_enable_smooth_scrolling(false);
-            }
             // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
             let launch = handle.state::<gpu_rendering::LaunchState>();
-            if policy_never {
+            // 2.54+ keeps the policy at ALWAYS when only the variable turns compositing off (#23920).
+            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
+                settings.set_enable_smooth_scrolling(false);
                 launch.note_compositing_off();
             }
             if policy_never && launch.note_cpu_painting() {
@@ -1117,7 +1132,16 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
         let bundled = crate::appimage_webkit::bundled_runtime(|name| std::env::var_os(name));
         if let Some(context) = webview.context().filter(|_| !bundled) {
             context.set_spell_checking_enabled(true);
-            glib::idle_add_local_once(move || context.set_spell_checking_languages(&[]));
+            let languages = spellcheck_language::webkit_languages(
+                handle
+                    .state::<spellcheck_language::LaunchState>()
+                    .language
+                    .as_deref(),
+            );
+            glib::idle_add_local_once(move || {
+                let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+                context.set_spell_checking_languages(&languages);
+            });
         }
         webview.connect_permission_request(|_webview, request| {
             match request.downcast_ref::<UserMediaPermissionRequest>() {
@@ -1904,6 +1928,8 @@ fn setup_quit_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.on_menu_event(|app, event| {
         if event.id() == APP_QUIT_MENU_ID {
             request_quit(app);
+        } else if event.id() == app_menu::RELOAD_WINDOW_MENU_ID {
+            renderer_recovery::reload_requested(app);
         } else {
             app_menu::handle_menu_event(app, event.id().as_ref());
         }
@@ -2342,6 +2368,8 @@ fn main() {
     let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));
     // Read before the webview starts: a changed setting applies on the next launch.
     let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
+    let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
+    desktop_port::init_launch_saved_port(config_dir.as_deref());
 
     // A supervised GPU launch (see linux_gpu_supervisor) learns that from inherited state.
     #[cfg(target_os = "linux")]
@@ -2371,6 +2399,8 @@ fn main() {
             }
             gpu_fallback_active
         });
+    #[cfg(target_os = "linux")]
+    let memory_pressure_monitor = linux_webkit::configure_memory_pressure_monitor();
 
     // Error 71 kills a GPU launch before anything can catch it in-process, so a parent watches
     // and relaunches on the CPU path. It never starts GTK, Tauri or the single-instance lock.
@@ -2408,12 +2438,25 @@ fn main() {
     }
 
     #[cfg(windows)]
-    if let Some(args) = gpu_rendering::windows_main_browser_args(gpu_setting) {
-        if let Some(window) = context.config_mut().app.windows.get_mut(0) {
-            window.additional_browser_args = Some(args);
+    {
+        let gpu_args = gpu_rendering::windows_main_browser_args(gpu_setting);
+        if gpu_args.is_some() {
+            gpu_rendering::set_pages_disable_gpu(true);
         }
-        gpu_rendering::set_pages_disable_gpu(true);
+        // Main window only: browser-panel pages have their own profile and keep the system language.
+        let args = spellcheck_language::with_windows_lang(gpu_args, spellcheck_language.as_deref());
+        if let Some(args) = args {
+            if let Some(window) = context.config_mut().app.windows.get_mut(0) {
+                window.additional_browser_args = Some(args);
+            }
+        }
     }
+    let spellcheck_launch = spellcheck_language::LaunchState {
+        language: spellcheck_language.clone(),
+        configurable: spellcheck_language::PLATFORM_CONFIGURABLE
+            && !(cfg!(target_os = "linux")
+                && appimage_webkit::bundled_runtime(|name| std::env::var_os(name))),
+    };
 
     #[cfg(target_os = "linux")]
     let gpu_launch = gpu_rendering::LaunchState::new(
@@ -2449,6 +2492,19 @@ fn main() {
             "AppImage WebKitGTK runtime: {}; WebKitGTK {major}.{minor}.{micro}",
             appimage_webkit::mode_label(|name| std::env::var_os(name))
         );
+        if let Some((reason, actionable)) =
+            appimage_webkit::bundled_reason(|name| std::env::var_os(name))
+        {
+            let line = format!(
+                "AppImage runs on its bundled Ubuntu 22.04 WebKitGTK and libsoup, not the host's: \
+                 {reason}"
+            );
+            if actionable {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     if appimage_webkit::host_lacks_audio_sink() {
@@ -2496,6 +2552,10 @@ fn main() {
             },
             webkit_rendering.cpu_painting,
         );
+        info!(
+            "WebKit memory pressure monitor: {}",
+            memory_pressure_monitor.as_str()
+        );
     }
     #[cfg(windows)]
     if gpu_setting == gpu_rendering::GpuRendering::Off {
@@ -2518,7 +2578,10 @@ fn main() {
         window_state = window_state.skip_initial_state("main");
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(renderer_recovery::web_content_terminated);
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -2550,8 +2613,11 @@ fn main() {
         .manage(update::new_update_state())
         .manage(desktop_updater::new_desktop_update_state())
         .manage(new_close_to_tray_state())
+        .manage(renderer_recovery::RendererRecovery::default())
         .manage(gpu_launch)
+        .manage(spellcheck_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
+        .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
         .manage(browser_webview::new_browser_views())
@@ -2585,6 +2651,7 @@ fn main() {
             browser_webview::browser_view_close,
             browser_webview::browser_view_clear_data,
             browser_webview::browser_capture_rules_set,
+            browser_adblock::browser_adblock_set,
             browser_webview::browser_view_mute,
             browser_webview::browser_view_layered,
             browser_webview::browser_view_input,
@@ -2625,6 +2692,7 @@ fn main() {
             commands::get_server_logs,
             commands::open_logs_dir,
             commands::open_models_dir,
+            commands::attached_update_blocker,
             commands::confirm_backend_update,
             commands::start_backend_update,
             commands::start_managed_repair,
@@ -2664,6 +2732,9 @@ fn main() {
             native_file_dialogs::open_native_chat_import_batch_file,
             native_file_dialogs::release_native_chat_import_batch,
             native_file_dialogs::pick_native_training_config,
+            elevated_file_picker::desktop_file_picker_elevated,
+            elevated_file_picker::pick_elevated_files,
+            elevated_file_picker::read_elevated_file,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,
@@ -2685,6 +2756,10 @@ fn main() {
             gpu_rendering::set_gpu_rendering,
             native_vibrancy::set_native_vibrancy,
             relaunch_to_apply_gpu_rendering,
+            spellcheck_language::get_spellcheck_language,
+            spellcheck_language::set_spellcheck_language,
+            desktop_port_setting::get_desktop_port,
+            desktop_port_setting::set_desktop_port,
             renderer_ready,
             clear_in_app_relaunch,
             reveal_main_window,
@@ -2714,6 +2789,7 @@ fn main() {
             }
 
             initialize_close_to_tray(app.handle());
+            browser_adblock::init(app.handle());
             keep_awake::initialize(app.handle());
             #[cfg(target_os = "linux")]
             {
@@ -2762,12 +2838,22 @@ fn main() {
             keep_resizable_across_first_configure(app)?;
             #[cfg(all(windows, not(debug_assertions)))]
             setup_windows_browser_guards(app)?;
+            #[cfg(any(target_os = "linux", windows))]
+            renderer_recovery::install(app)?;
             #[cfg(target_os = "macos")]
             {
                 setup_quit_menu(app)?;
                 setup_terminate_interception(app);
             }
-            setup_tray(app)?;
+            if appimage_webkit::tray_available() {
+                setup_tray(app)?;
+            } else {
+                warn!(
+                    "System tray unavailable. Install libayatana-appindicator \
+                     (libayatana-appindicator3-1 on Debian/Ubuntu) to enable it. \
+                     Closing the window will quit Unsloth."
+                );
+            }
             #[cfg(unix)]
             setup_unix_termination_signals(app)?;
             Ok(())
@@ -3059,6 +3145,14 @@ media-src 'self' https:"
             "stale-and-oversized"
         );
         assert_eq!(fs::read_to_string(&log_path).unwrap(), "fresh");
+    }
+
+    #[test]
+    fn hidden_login_requires_a_tray() {
+        assert!(!should_start_hidden(true, false, false));
+        assert!(should_start_hidden(true, false, true));
+        assert!(!should_start_hidden(true, true, true));
+        assert!(!should_start_hidden(false, false, true));
     }
 
     #[test]

@@ -2195,6 +2195,42 @@ def usable_prequant_source(
     return src
 
 
+def cached_prequant_stands_in(repo_id: str) -> bool:
+    """True when a cached Fast FP8/INT8 checkpoint stands in for repo_id's missing denoiser."""
+    # Called from model-list scans: no probe may ask the Hub to verify a cached pickle.
+    local_only = _LOCAL_FILES_ONLY.set(True)
+    try:
+        from .diffusion_families import detect_family
+
+        fam = detect_family(repo_id)
+        if fam is None:
+            return False
+        # The live Models folder; cached_checkpoint_path also tries huggingface_hub's own root.
+        live = next((root for root in _twin_cache_roots(None) if root), None)
+        schemes = dict.fromkeys(
+            [scheme for scheme, _repo in getattr(fam, "prequant_repos", ())]
+            + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
+        )
+        for scheme in schemes:
+            src = usable_prequant_source(
+                fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
+            )
+            # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
+            if (
+                src is not None
+                and src.kind == "repo"
+                and cached_checkpoint_path(
+                    src, cache_dir = live, names = candidate_filenames_of(src), online = False
+                )
+            ):
+                return True
+    except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
+        return False
+    finally:
+        _LOCAL_FILES_ONLY.reset(local_only)
+    return False
+
+
 def cached_checkpoint_path(
     source: Any,
     *,
@@ -2381,6 +2417,7 @@ def load_prequantized_transformer(
     family: Optional[str] = None,
     into: Optional[Any] = None,
     host_copy_follows: bool = False,
+    cancel_event: Optional[Any] = None,
 ) -> Optional[Any]:
     """Load the pre-quantized transformer described by ``source`` onto ``device``.
 
@@ -2431,6 +2468,7 @@ def load_prequantized_transformer(
             local_files_only = local_files_only,
             scheme = scheme,
             logger = logger,
+            **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if path is None:
             return None
@@ -2473,10 +2511,6 @@ def load_prequantized_transformer(
                 config_subfolder = config_subfolder,
                 logger = logger,
             )
-            # ComfyUI files never pass through _load_prequant_checkpoint, which installs this for Studio's own.
-            from .diffusion_transformer_quant import _resolve_fast_accum
-
-            _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
             from .diffusion_convrot import declares_rotation, is_rotated_linear, warm_rotation_cache
 
             comfy_rotated = any(is_rotated_linear(m) for m in transformer.modules())
@@ -2661,6 +2695,10 @@ def load_prequantized_transformer(
         # Partly assigned: falling back would mix two builds.
         raise
     except Exception as exc:  # noqa: BLE001 - fall back to the dense-quantise path
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+        ):
+            raise
         _warn(logger, f"{scheme}:{source.kind}", exc)
         return None
 
@@ -2692,38 +2730,52 @@ def _download_checkpoint_name(
     *,
     propagate_missing: bool,
     local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
 ) -> str:
     """A remote 404 must propagate while another name is still to try, or a stale other-root copy wins."""
     from huggingface_hub import hf_hub_download
 
     EntryNotFoundError, LocalEntryNotFoundError = _entry_not_found_errors()
 
+    def _fetch(target_cache: Optional[str]) -> str:
+        if cancel_event is not None:
+            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+            return hf_hub_download_with_xet_fallback(
+                source.location,
+                name,
+                hf_token,
+                cache_dir = target_cache,
+                cancel_event = cancel_event,
+                # None means the other root's copy: without reuse it would resolve to Studio's root and re-download.
+                reuse_other_cache_root = target_cache is None,
+                local_files_only = local_files_only,
+            )
+        return hf_hub_download(
+            repo_id = source.location,
+            filename = name,
+            token = hf_token,
+            cache_dir = target_cache,
+            local_files_only = local_files_only,
+        )
+
     if cache_dir is not None and _cached_in_root(source, cache_dir, name) is None:
         elsewhere = _cached_in_root(source, None, name)
         if elsewhere is not None:
             try:
-                return hf_hub_download(
-                    repo_id = source.location,
-                    filename = name,
-                    token = hf_token,
-                    cache_dir = None,
-                    local_files_only = local_files_only,
-                )
+                return _fetch(None)
             except LocalEntryNotFoundError:  # offline with the copy right there: use it
                 return elsewhere
             except EntryNotFoundError:
                 if not propagate_missing:
                     return elsewhere
                 raise
-            except Exception:  # noqa: BLE001 - revalidation is a bonus, never a new failure
+            except Exception as exc:  # noqa: BLE001
+                if (cancel_event is not None and cancel_event.is_set()) or (
+                    isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+                ):
+                    raise
                 return elsewhere
-    return hf_hub_download(
-        repo_id = source.location,
-        filename = name,
-        token = hf_token,
-        cache_dir = cache_dir,
-        local_files_only = local_files_only,
-    )
+    return _fetch(cache_dir)
 
 
 def _resolve_checkpoint_path(
@@ -2734,6 +2786,7 @@ def _resolve_checkpoint_path(
     local_files_only: bool = False,
     scheme: Optional[str] = None,
     logger: Any = None,
+    cancel_event: Optional[Any] = None,
 ) -> Optional[str]:
     """Same scheme filter as the plan, else a two-container repo fetches both; local-only must not fetch."""
     if source.kind == "path":
@@ -2787,6 +2840,7 @@ def _resolve_checkpoint_path(
                     # Only the last name may swallow its 404; earlier ones must propagate so the next is tried.
                     propagate_missing = not last,
                     local_files_only = local_files_only,
+                    **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
                 explain_container_choice(
                     source.location,
@@ -3172,11 +3226,30 @@ def _validate_checkpoint(
     # Reject quantised layers the runtime now excludes; a stale baked set crashes denoising.
     ckpt_excludes = meta.get("exclude_name_tokens")
     if ckpt_excludes is not None:
-        from .diffusion_transformer_quant import exclude_tokens_for_scheme
+        from .diffusion_transformer_quant import (
+            exclude_tokens_for_scheme,
+            fp8_accuracy_exclude_tokens,
+        )
 
         # Excludes depend on scheme and family; an artifact with older tokens is re-quantised, not loaded.
         expected = tuple(exclude_tokens_for_scheme(scheme, meta.get("family")))
-        if not isinstance(ckpt_excludes, (list, tuple)) or not set(expected) <= set(ckpt_excludes):
+        missing = (
+            set(expected) - set(ckpt_excludes) if isinstance(ckpt_excludes, (list, tuple)) else None
+        )
+        if (
+            missing
+            and scheme == "fp8"
+            and missing <= set(fp8_accuracy_exclude_tokens(meta.get("family")))
+            and (_LOCAL_FILES_ONLY.get() or hub_offline())
+        ):
+            # Offline, the dense shards a re-quantise needs may be absent: the older build still runs, as it did before.
+            if logger is not None:
+                logger.warning(
+                    "diffusion.prequant: fp8 checkpoint predates the fp8 keep-list %s; "
+                    "using it offline (online loads quantise the dense weights instead)",
+                    sorted(missing),
+                )
+        elif missing is None or missing:
             _warn(
                 logger,
                 scheme,

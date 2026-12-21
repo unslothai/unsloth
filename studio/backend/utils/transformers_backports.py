@@ -23,7 +23,7 @@ def _load_import_fixes():
 
 def install() -> None:
     """Call once the sidecar is on sys.path, before the first from_pretrained. Below their fix
-    versions transformers runs a config.json's nested auto_map code (CVE-2026-5241, LightGlue) and
+    versions transformers runs a config.json's nested auto_map code (LightGlue) and
     opens a tokenizer_config.json's vocab_file path, both with trust_remote_code False. Idempotent,
     and a no-op on a fixed transformers; raises when the back-ports cannot be loaded, so the
     caller's parse fails instead of running unguarded."""

@@ -232,6 +232,13 @@ DRIVER_STEPS = {
         {},
         "run_check settings_tabs python3 tests/studio/playwright_settings_tabs.py",
     ),
+    "playwright_project_folders.py": (
+        "studio-frontend-ci.yml",
+        "build",
+        None,
+        {},
+        "run_check project_folders 10m python3 tests/studio/playwright_project_folders.py \\",
+    ),
 }
 
 

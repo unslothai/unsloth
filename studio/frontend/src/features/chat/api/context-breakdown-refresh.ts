@@ -13,8 +13,13 @@ let failedFor: string | null = null;
 let hoverTimer: ReturnType<typeof setTimeout> | null = null;
 const HOVER_INTENT_MS = 250;
 
-export function refreshContextBreakdown(): void {
+export function cancelContextBreakdownRefresh(): void {
   if (hoverTimer) clearTimeout(hoverTimer);
+  hoverTimer = null;
+}
+
+export function refreshContextBreakdown(): void {
+  cancelContextBreakdownRefresh();
   hoverTimer = setTimeout(() => {
     hoverTimer = null;
     void countBreakdownNow();

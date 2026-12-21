@@ -63,6 +63,17 @@ import {
   updateResearchPlan,
 } from "../api/research-api";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { isExternalModelId } from "../external-providers";
+import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import {
+  buildResearchInferenceRequest,
+  type ResearchInferenceRequest,
+} from "../research-inference-request";
+// eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
+import {
+  pinnedCheckpoint,
+  servedCheckpoint,
+} from "@/features/hub/lib/model-identity";
 import {
   type ResearchActivity,
   ensureResearchRunFollowed,
@@ -785,6 +796,38 @@ function PlanReview({ runId }: { runId: string }): ReactElement | null {
   );
 }
 
+function localInferenceRequest(
+  runtime: ReturnType<typeof useChatRuntimeStore.getState>,
+): ResearchInferenceRequest | undefined {
+  const checkpoint = runtime.params.checkpoint.trim();
+  if (!checkpoint || isExternalModelId(checkpoint)) return undefined;
+  return buildResearchInferenceRequest({
+    checkpoint: pinnedCheckpoint(
+      servedCheckpoint(
+        runtime.loadedModels,
+        checkpoint,
+        runtime.activeGgufVariant,
+      ),
+      runtime.activeGgufVariant,
+    ),
+    temperature: runtime.params.temperature,
+    topP: runtime.params.topP,
+    maxTokens: runtime.params.maxTokens,
+    reasoningRequested:
+      runtime.reasoningAlwaysOn ||
+      (runtime.reasoningEnabled && runtime.reasoningEffort !== "none"),
+    reasoningStyle: runtime.reasoningStyle,
+    reasoningEffort: runtime.reasoningEffort,
+    reasoningEffortLevels: runtime.reasoningEffortLevels,
+    clampReasoningEffort: (effort, levels) =>
+      clampReasoningEffortToLevels(
+        effort,
+        levels,
+        runtime.reasoningEffortDefault,
+      ),
+  });
+}
+
 function ResearchActions({ runId }: { runId: string }): ReactElement | null {
   const run = useResearchRunStore((state) => state.sessions[runId]?.run);
   const [pending, setPending] = useState(false);
@@ -798,6 +841,7 @@ function ResearchActions({ runId }: { runId: string }): ReactElement | null {
       const retried = await retryResearchRun(run.id, {
         modelTimeoutSeconds: settings.researchModelTimeoutSeconds,
         websitePolicy: settings.researchWebsitePolicy,
+        inferenceRequest: localInferenceRequest(settings),
       });
       ingestResearchUpdate(retried);
       useResearchRunStore.getState().setConnectionError(retried.id, null);

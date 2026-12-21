@@ -210,6 +210,14 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_leaked_archive_ingest_failure(monkeypatch):
+    """Reset the ingest-failure flag so one test's failure can't shift a later test's fit cut."""
+    module = sys.modules.get("core.rag.conversation_archive")
+    if module is not None and hasattr(module, "_INGEST_FAILED"):
+        monkeypatch.setattr(module, "_INGEST_FAILED", False)
+
+
+@pytest.fixture(autouse = True)
 def _dspark_auto_build_gate_open(request):
     """Open the gate for fake binaries; own MonkeyPatch, as helpers call monkeypatch.undo()."""
     module = sys.modules.get("core.inference.llama_cpp")
@@ -495,6 +503,7 @@ def _forget_mcp_discovery_state():
         if client is not None:
             client._tool_cache.clear()
             client._probe_cooloff_until.clear()
+            client._probe_refusals.clear()
             if client._mcp_sessions:
                 try:
                     client.close_mcp_sessions(all_accounts = True)
@@ -712,6 +721,7 @@ _HUB_SETTINGS_ENV = (
     "HF_DATASETS_SERVER",
     "NO_PROXY",
     "no_proxy",
+    "USE_HUB_KERNELS",
 )
 
 
@@ -990,6 +1000,9 @@ def _isolate_auth_wal_keeper():
     auth_storage = sys.modules.get("auth.storage")
     if auth_storage is not None and auth_storage._wal_keeper is not before:
         auth_storage.close_wal_keeper()
+    if auth_storage is not None and hasattr(auth_storage, "close_auth_readers"):
+        # Pooled readers hold auth.db open, and Windows cannot delete an open file.
+        auth_storage.close_auth_readers()
 
 
 @pytest.fixture(autouse = True)

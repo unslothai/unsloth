@@ -389,6 +389,155 @@ def test_inkling2_gguf_loads_back_the_model(tmp_path, loop):
         assert torch.equal(loaded(input_ids = ids).logits, model(input_ids = ids).logits)
 
 
+@pytest.mark.parametrize("loop", [False, True])
+def test_packed_weights_name_the_transformers_minimum(monkeypatch, loop):
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from types import SimpleNamespace
+
+    from unsloth.models import gguf_packed_archs as archs
+    from unsloth.models import inkling2 as ink
+
+    # transformers 5.23: Small's config resolves, its packed weights would not load.
+    monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: False)
+    mapping = archs._inkling2_loop if loop else archs._inkling2
+    with pytest.raises(ImportError, match = r"does not support Inkling 2(.|\n)*>=5\.24\.0"):
+        mapping(SimpleNamespace())
+
+
+@pytest.mark.parametrize("gguf_packed", [None, False])
+def test_named_minimum_is_not_retried_packed(gguf_packed):
+    # The loaders' minimum check raises from the GGUF refusal: retrying packed would replace it.
+    kwargs = {"gguf_file": "m.gguf"}
+    if gguf_packed is not None:
+        kwargs["gguf_packed"] = gguf_packed
+    try:
+        try:
+            raise ValueError("GGUF model with architecture inkling2_loop is not supported yet.")
+        except ValueError:
+            named = ImportError("Unsloth: ... does not support Inkling 2.")
+            named._unsloth_transformers_minimum = True
+            raise named
+    except ImportError as error:
+        assert gp.gguf_packed_retry_kwargs(error, dict(kwargs)) is None
+
+
+@pytest.mark.parametrize("packed", [None, True, "no_gguf"])
+def test_gguf_wrapper_names_the_minimum_from_a_wrapped_refusal(monkeypatch, tmp_path, packed):
+    # A saved adapter's base config is probed inside the loader, after its own minimum check.
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from transformers.models.auto import configuration_auto
+
+    from unsloth.models import _transformers_minimum
+
+    monkeypatch.delitem(configuration_auto.CONFIG_MAPPING_NAMES, "inkling2_loop", raising = False)
+    monkeypatch.setattr(_transformers_minimum, "transformers_version", "5.18.0")
+    calls = []
+
+    @gp.gguf_packed_config_scope
+    def load(model_name, **kwargs):
+        calls.append(kwargs.get("gguf_packed"))
+        try:
+            raise ValueError("GGUF model with architecture inkling2_loop is not supported yet.")
+        except ValueError as refusal:
+            raise ValueError("Unsloth: could not load the adapter's base.") from refusal
+
+    kwargs = {"gguf_file": "m.gguf", "local_files_only": True}
+    if packed == "no_gguf":  # a safetensors adapter whose base config declares the type
+        kwargs = {"local_files_only": True}
+    elif packed:
+        kwargs["gguf_packed"] = True
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
+        load(str(tmp_path), **kwargs)
+    assert len(calls) == 1  # named before any packed retry
+
+
+def test_adapter_reload_names_the_minimum_before_the_recorded_retry(monkeypatch, tmp_path):
+    # The recorded GGUF may be renamed or gone: its retry's own error must not hide the refusal.
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from transformers.models.auto import configuration_auto
+
+    from unsloth.models import _transformers_minimum
+
+    monkeypatch.delitem(configuration_auto.CONFIG_MAPPING_NAMES, "inkling2_loop", raising = False)
+    monkeypatch.setattr(_transformers_minimum, "transformers_version", "5.18.0")
+    monkeypatch.setattr(
+        gp, "recorded_gguf_retry_kwargs", lambda name, kwargs: {**kwargs, "gguf_file": "gone.gguf"}
+    )
+    calls = []
+
+    @gp.gguf_packed_config_scope
+    def load(model_name, **kwargs):
+        calls.append(kwargs.get("gguf_file"))
+        if kwargs.get("gguf_file"):
+            raise FileNotFoundError("gone.gguf")
+        raise ValueError(
+            "The checkpoint you are trying to load has model type `inkling2_loop` but Transformers "
+            "does not recognize this architecture."
+        )
+
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
+        load(str(tmp_path), local_files_only = True)
+    assert calls == [None]
+
+
+def test_dense_refusal_names_the_minimum_without_the_converters(monkeypatch):
+    # 5.23 registers Small but a packed load needs 5.24 too: never tell the user to drop gguf_packed = False.
+    from unsloth.models import inkling2
+
+    monkeypatch.setattr(inkling2, "inkling2_expert_dequantization_available", lambda: False)
+    error = ValueError("GGUF model with architecture inkling2 is not supported yet.")
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
+        gp.gguf_packed_retry_kwargs(error, {"gguf_file": "m.gguf", "gguf_packed": False})
+
+
+def test_packed_retry_ignores_the_callers_refusal(monkeypatch):
+    # A load inside the caller's handler for an Inkling 2 refusal fails on its own: no Inkling 2 error, no retry.
+    from unsloth.models import inkling2
+    monkeypatch.setattr(inkling2, "inkling2_expert_dequantization_available", lambda: False)
+    try:
+        raise ValueError("GGUF model with architecture inkling2 is not supported yet.")
+    except ValueError as handled:
+        try:
+            raise OSError("missing-llama.gguf")
+        except OSError as error:
+            assert (
+                gp.gguf_packed_retry_kwargs(error, {"gguf_file": "missing-llama.gguf"}, handled)
+                is None
+            )
+
+
+def test_gguf_wrapper_ignores_the_callers_error(tmp_path):
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+
+    @gp.gguf_packed_config_scope
+    def load(model_name, **kwargs):
+        raise OSError("no weights")
+
+    try:
+        raise ValueError("GGUF model with architecture inkling2_loop is not supported yet.")
+    except ValueError:
+        with pytest.raises(OSError, match = "no weights"):
+            load(str(tmp_path), local_files_only = True)
+
+
+def test_config_builder_stays_usable_for_the_tokenizer():
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    # The GGUF tokenizer reads the config builder alone: no transformers minimum there.
+    import ast
+    import inspect
+
+    from unsloth.models import gguf_packed_archs as archs
+
+    tree = ast.parse(inspect.getsource(archs._inkling2_config))
+    called = {getattr(n.func, "id", None) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert "raise_if_inkling2_unsupported" not in called
+
+
 def test_gguf_without_the_router_bias_is_refused(tmp_path):
     # e_score_correction_bias is a buffer: leaving it out used to load silently at zero.
     _skip_unless_supported()

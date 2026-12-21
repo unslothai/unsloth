@@ -24,6 +24,8 @@ interface BranchMessage {
 
 const REWIND_COMMAND = "/rewind";
 const PREVIEW_MAX_CHARS = 80;
+// A cut by UTF-16 units can keep the first half of an emoji.
+const TRAILING_HIGH_SURROGATE = /[\uD800-\uDBFF]$/;
 
 /** Exactly `/rewind`, ignoring surrounding whitespace and case. */
 export function isRewindCommand(text: string): boolean {
@@ -62,6 +64,18 @@ function messageText(content: unknown): string {
     .join(" ");
 }
 
+/** Single-line text for a prompt heading; an attachment-only message has no text. */
+export function userPromptText(content: unknown): string {
+  return messageText(content).replace(/\s+/g, " ").trim();
+}
+
+export function userPromptPreview(singleLineText: string): string {
+  const cut = singleLineText.slice(0, PREVIEW_MAX_CHARS - 1);
+  return singleLineText.length > PREVIEW_MAX_CHARS
+    ? `${cut.replace(TRAILING_HIGH_SURROGATE, "").trimEnd()}…`
+    : singleLineText;
+}
+
 /** One line per user message on the branch, newest first; an empty preview is attachment-only. */
 export function rewindPickerEntries(
   branch: readonly BranchMessage[],
@@ -69,15 +83,12 @@ export function rewindPickerEntries(
   return branch
     .filter((message) => message.role === "user")
     .map((message) => {
-      const line = messageText(message.content).replace(/\s+/g, " ").trim();
+      const line = userPromptText(message.content);
       return {
         id: message.id,
         // Untruncated, for the confirm dialog's line-clamped quote.
         text: line,
-        preview:
-          line.length > PREVIEW_MAX_CHARS
-            ? `${line.slice(0, PREVIEW_MAX_CHARS - 1).trimEnd()}…`
-            : line,
+        preview: userPromptPreview(line),
       };
     })
     .reverse();

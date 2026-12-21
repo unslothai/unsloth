@@ -5,6 +5,13 @@
 
 from __future__ import annotations
 
+import os
+
+HIDDEN_ACCELERATORS = {
+    "CUDA_VISIBLE_DEVICES": "",
+    "ZE_AFFINITY_MASK": "-1",
+}
+
 _REAL_ACCELERATOR: bool | None = None
 _REAL_CUDA: bool | None = None
 _REAL_XPU: bool | None = None
@@ -82,3 +89,9 @@ def accelerator_module():
     if device_type == "cpu":
         raise RuntimeError("no CUDA or XPU device")
     return getattr(torch, device_type)
+
+
+def hide_accelerators(env = None):
+    env = os.environ if env is None else env
+    env.update(HIDDEN_ACCELERATORS)
+    return env

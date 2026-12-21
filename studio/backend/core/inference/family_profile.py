@@ -66,6 +66,9 @@ class FamilyProfile:
     # tokens above. For layers whose quantisation error is measured to dominate the image delta regardless of the
     # scheme (FLUX.3: per-token modulations, the 20480-wide text projection, the text-stream per-mode blocks).
     quant_exclude_tokens: tuple[str, ...] = ()
+    # Name tokens left dense for the fp8 scheme only (int8 keeps its own table above, so hosted int8 files still
+    # validate). Baked into fp8 artifacts like the rest: a hosted fp8 file built without them is refused online, used offline.
+    fp8_exclude_tokens: tuple[str, ...] = ()
     # fp8 Linears dequantised to bf16 at load (no act quant); not an exclusion, so hosted fp8 files still validate.
     fp8_weight_only_tokens: tuple[str, ...] = ()
     # int8 name tokens whose small-M Linears get activation rows PADDED to the ``_int_mm`` floor instead of excluded.
@@ -89,6 +92,7 @@ class FamilyProfile:
     rdna_explicit_w8a8: Optional[str] = None
     # Turing (sm_75, fp16-only) AUTO int8 evidence; None = fp16. Kill switch UNSLOTH_DIFFUSION_FP16_CARD_INT8=0.
     turing_auto_int8: Optional[str] = None
+    turing_auto_int8_variants: tuple[tuple[str, str], ...] = ()
     # Video: prequant DiT schemes AUTO seeds even where bf16 fits resident (else auto keeps resident bf16).
     auto_prequant_when_resident: frozenset[str] = frozenset()
     # Text-encoder int8 keep-bf16 schedule (skip_first, skip_last) decoder blocks; None = int8 falls back to fp8.

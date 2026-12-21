@@ -12,7 +12,8 @@ export type ToolStatusKind =
   | "computer"
   | "image"
   | "video"
-  | "tool";
+  | "tool"
+  | "queue";
 
 const CALLED_TOOL = /^Calling: (?:.+ · )?([\w-]+)$/;
 
@@ -53,6 +54,9 @@ export function toolStatusKind(status: string): ToolStatusKind {
     return "nudge";
   }
   if (status.startsWith("Waiting for approval:")) return "approval";
+  if (status.startsWith("Waiting for ")) {
+    return "queue";
+  }
   if (TERMINAL_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))) {
     return "terminal";
   }

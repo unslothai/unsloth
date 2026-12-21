@@ -113,19 +113,46 @@ const state: any = {
   // The browser panel's agent store (#13372): off by default, as in agent-store.ts. The count
   // and the request both call browserAgentToolsForTurn(), so parity holds either way.
   browserAgent: { enabled: false, historyAccess: "ask" },
+  // The characters store (#24104), empty as in characters/store.ts: no scene casts an assistant,
+  // so assistantMcpServerIds() answers undefined and the count carries no MCP server scope.
+  characters: { characters: {}, scenes: {} },
 };
 
 const useChatRuntimeStore: any = { getState: () => state };
 const useBrowserAgentStore: any = { getState: () => state.browserAgent };
+const useCharactersStore: any = { getState: () => state.characters };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// Follow-up questions on, as by default, and no Skip in these chats: askUserTool() then offers
+// ask_user to the count exactly as to the request.
+const useChatPreferencesStore: any = { getState: () => ({ followUpQuestions: true }) };
+const ASK_USER_TOOL_NAME = "ask_user";
+function askUserSkipped(_lastUserText: any, _skipMessage: any): boolean {
+  return false;
+}
+function translate(key: string): string {
+  return key;
+}
+// The composer's Create image switch (#23782), off as on a fresh install. The count and the
+// request both read useCreateImageStore for localMediaToolsForTurn, so parity holds either way.
+const useCreateImageStore: any = { getState: () => ({ enabled: false }) };
 // No global system prompt, as on a fresh install; the count and the request both read it.
 const useGlobalSystemPromptStore: any = {
   getState: () => ({ systemPrompt: "", systemVariables: "" }),
 };
 
 // Browser use off: the count must match a turn that offers no browser tools.
+// An ordinary chat: no character run, as for every chat these cases build.
+async function prepareCharacterRun(_args: any): Promise<any> {
+  return null;
+}
+async function prepareCharacterCountRun(_raw: any, _threadId: any, _messages: any): Promise<any> {
+  return null;
+}
+function isKnownCharacterChat(_threadId: any): boolean {
+  return false;
+}
 function browserAgentToolsForTurn(): string[] {
   return [];
 }
@@ -325,10 +352,21 @@ def test_the_recount_sends_the_reasoning_mode_the_completion_would(seed_patch, e
 def test_the_request_path_clamps_the_effort_the_same_way():
     """Both payloads have to clamp against the loaded template's levels, or the count
     sends a level the backend drops and prices the template default instead."""
+    import re
+
     src = " ".join(read(ADAPTER).split())
+    # Any extra argument (#22271 added the model's own effort default) is fine as long as
+    # both sites pass the same store fields; one site drifting is what this guards.
+    calls = re.findall(
+        r"clampReasoningEffortToLevels\( (reasoningEffort, reasoningEffortLevels,[^()]*)\)", src
+    )
+    assert len(calls) == 2, (
+        "expected the request build and the token recount to clamp the local effort against "
+        f"the loaded levels, found {len(calls)} such calls: {calls}"
+    )
     assert (
-        src.count("clampReasoningEffortToLevels( reasoningEffort, reasoningEffortLevels, )") == 2
-    ), "the request build and the token recount must clamp from the same store fields"
+        calls[0] == calls[1]
+    ), f"the request build and the token recount must clamp from the same store fields: {calls}"
 
 
 RAG_ON = (
@@ -439,3 +477,31 @@ def test_the_count_sends_the_thread_id_at_top_level_even_with_rag_off(thread_id,
     assert (
         out.get("threadId") == expected
     ), "the archive tool and its nudge are gated on the top-level thread id"
+
+
+def test_the_count_sends_the_mcp_servers_an_assistant_chat_is_limited_to():
+    """An assistant that picks its MCP servers narrows the chat's tools (#24104); a count that
+    left the scope out would price every enabled server's tool schemas."""
+    assistant = (
+        "{ characters: { characters: { ada: { assistant: { mcpTools: true, "
+        'mcpServers: ["srv-a"] } } }, scenes: { "thread-a": { cast: [{ characterId: "ada" }] } } } }'
+    )
+    out = _run(
+        textwrap.dedent(
+            f"""
+            // @ts-nocheck
+            import {{ buildLocalTokenCountExtras, seed }} from "./harness.ts";
+            seed({TOOLS_ON_RAG_OFF});
+            seed({{ mcpEnabledForChat: true }});
+            const plain = await buildLocalTokenCountExtras("thread-a");
+            seed({assistant});
+            const scoped = await buildLocalTokenCountExtras("thread-a");
+            const other = await buildLocalTokenCountExtras("thread-b");
+            console.log(JSON.stringify({{ plain, scoped, other }}));
+            """
+        )
+    )
+    assert "mcp_server_ids" not in out["plain"], "an ordinary chat is not narrowed"
+    assert out["scoped"].get("mcp_enabled") is True
+    assert out["scoped"].get("mcp_server_ids") == ["srv-a"]
+    assert "mcp_server_ids" not in out["other"], "the scope belongs to the assistant's thread only"
