@@ -271,7 +271,8 @@ def test_the_safetensors_loop_ends_the_turn_after_asking():
     assert events[-1] == {"type": "status", "text": ""}
 
 
-def test_the_provider_loop_ends_the_turn_after_asking(monkeypatch):
+@pytest.mark.parametrize("follow_up", ["ask_user", "deep_research"])
+def test_the_provider_loop_ends_the_turn_after_asking(monkeypatch, follow_up):
     import test_studio_tool_loop as harness
     from core.inference import studio_tool_loop as loop_mod
 
@@ -283,6 +284,8 @@ def test_the_provider_loop_ends_the_turn_after_asking(monkeypatch):
         "function": {"name": "ask_user", "arguments": json.dumps(QUESTION)},
     }
     second = {**call, "index": 1, "id": "c2"}
+    if follow_up == "deep_research":
+        second["function"] = {"name": follow_up, "arguments": '{"question":"Compare frameworks"}'}
     transport = harness.FakeTransport(
         [
             [
@@ -294,10 +297,13 @@ def test_the_provider_loop_ends_the_turn_after_asking(monkeypatch):
         ]
     )
 
-    lines = harness._run(transport, tools = [ASK_USER_TOOL])
+    lines = harness._run(transport, tools = [ASK_USER_TOOL, tools_mod.DEEP_RESEARCH_TOOL])
 
     assert len(transport.requests) == 1
     ends = harness._events(lines, "tool_end")
+    assert len(ends) == 2
+    if follow_up == "deep_research":
+        assert "did not run" in ends[-1]["result"]
     assert ends[0]["result"].startswith("Asked the user:")
     assert all(not end["result"].startswith("Asked the user:") for end in ends[1:])
     assert "should not run" not in harness._visible_text(lines)

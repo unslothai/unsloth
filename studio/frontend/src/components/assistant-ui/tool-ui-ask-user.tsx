@@ -107,10 +107,18 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     // Two frames, so the composer has rendered the text it now sends.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
-        markAskUserLiteralReply();
-        form.requestSubmit();
-        // A submit that never ran must not turn the next typed command into a reply.
-        takeAskUserLiteralReply();
+        markAskUserLiteralReply(() => {
+          if (composer.getState().text === option && keptDraft.current) {
+            composer.setText(keptDraft.current);
+          }
+          injected.current = keptDraft.current = null;
+          setSent(null);
+        });
+        try {
+          form.requestSubmit();
+        } finally {
+          takeAskUserLiteralReply();
+        }
       }),
     );
   };

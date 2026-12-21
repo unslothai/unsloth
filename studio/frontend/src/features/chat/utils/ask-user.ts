@@ -47,15 +47,15 @@ export function askUserOptions(raw: unknown): string[] {
   return options.slice(0, MAX_OPTIONS);
 }
 
-let literalReply = false;
+let literalReply: (() => void) | null = null;
 
-export function markAskUserLiteralReply(): void {
-  literalReply = true;
+export function markAskUserLiteralReply(cancel: () => void): void {
+  literalReply = cancel;
 }
 
-export function takeAskUserLiteralReply(): boolean {
+export function takeAskUserLiteralReply(): (() => void) | null {
   const literal = literalReply;
-  literalReply = false;
+  literalReply = null;
   return literal;
 }
 

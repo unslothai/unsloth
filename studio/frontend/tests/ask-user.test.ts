@@ -97,10 +97,11 @@ test("only a question that was shown takes an answer", () => {
 });
 
 test("a chosen option is sent once as a reply, never as a command", () => {
-  assert.equal(takeAskUserLiteralReply(), false);
-  markAskUserLiteralReply();
-  assert.equal(takeAskUserLiteralReply(), true);
-  assert.equal(takeAskUserLiteralReply(), false);
+  const cancel = () => {};
+  assert.equal(takeAskUserLiteralReply(), null);
+  markAskUserLiteralReply(cancel);
+  assert.equal(takeAskUserLiteralReply(), cancel);
+  assert.equal(takeAskUserLiteralReply(), null);
   const thread = readFileSync(
     new URL("../src/components/assistant-ui/thread.tsx", import.meta.url),
     "utf8",
@@ -136,7 +137,7 @@ test("a choice sends only itself and gives the draft back after the reply", () =
     card,
     /if \(answer === null\) return;[\s\S]*?if \(!composer\.getState\(\)\.text\.trim\(\)\) composer\.setText\(draft\);/,
   );
-  assert.match(card, /markAskUserLiteralReply\(\);\s+form\.requestSubmit\(\);/);
+  assert.match(card, /if \(composer\.getState\(\)\.text === option && keptDraft\.current\)/);
 });
 
 test("options are cut by code point, never through an emoji", () => {

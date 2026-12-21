@@ -165,8 +165,10 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 
 _ONE_SHOT_TOOLS = frozenset({"render_html", ASK_USER_TOOL_NAME})
 
-NoopReason = Literal["duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
-ToolAction = Literal["execute", "duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
+NoopReason = Literal[
+    "duplicate", "disabled", "forced_mismatch", "render_html_repeat", "awaiting_answer"
+]
+ToolAction = Literal["execute", NoopReason]
 
 
 @dataclass(frozen = True)
@@ -1639,6 +1641,9 @@ class ToolLoopController:
         elif self._restrict_to_allowed and tool_name not in self._allowed_tool_names:
             action = "disabled"
             noop = _noop_result("disabled", tool_name)
+        elif self._asked_user:
+            action = "awaiting_answer"
+            noop = "Skipped while waiting for the user's answer."
         elif (
             self._deduplicate_tool_calls
             and key in self._successful_keys
