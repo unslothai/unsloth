@@ -748,7 +748,17 @@ def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
     (tmp_path / ".ssh" / "id_rsa").write_text("k")
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config").write_text("c")
-    for path in ("", "..", "../x", "/etc/passwd", "a", "a/b", "missing.txt", ".ssh/id_rsa", ".git/config"):
+    for path in (
+        "",
+        "..",
+        "../x",
+        "/etc/passwd",
+        "a",
+        "a/b",
+        "missing.txt",
+        ".ssh/id_rsa",
+        ".git/config",
+    ):
         with pytest.raises(project_files.ProjectPathError):
             project_files.open_file(str(tmp_path), path)
     with pytest.raises(project_files.ProjectPathError):
@@ -779,7 +789,10 @@ def test_route_serves_project_files_as_downloads_and_hides_the_managed_bookkeepi
     (env.repo / "shot.png").write_bytes(b"\x89PNG")
     with _routes() as client:
         url = "/api/chat/projects/p1/files/content"
-        assert client.get("/api/chat/projects/nope/files/content", params = {"path": "a"}).status_code == 404
+        assert (
+            client.get("/api/chat/projects/nope/files/content", params = {"path": "a"}).status_code
+            == 404
+        )
         _use_repo(env)
         deep = client.get(url, params = {"path": "src/pkg/mod/sub/deep/app.py"})
         assert deep.status_code == 200, deep.text

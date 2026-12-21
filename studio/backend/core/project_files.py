@@ -138,7 +138,11 @@ def list_directory(
 FILE_MAX_BYTES = 50 * 1024 * 1024
 
 
-def open_file(root: str, path: Optional[str], skip_names: frozenset = frozenset()) -> tuple[int, int]:
+def open_file(
+    root: str,
+    path: Optional[str],
+    skip_names: frozenset = frozenset(),
+) -> tuple[int, int]:
     """A read-only descriptor and size for a regular file inside root, at any depth.
 
     Same rules as the listing: no .git, no sensitive names, no link that leads out. The caller closes it.
@@ -152,7 +156,9 @@ def open_file(root: str, path: Optional[str], skip_names: frozenset = frozenset(
         raise ProjectPathError(path)
     try:
         # O_NOFOLLOW: a link swapped in after realpath would otherwise be followed.
-        handle = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        handle = os.open(
+            real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        )
     except OSError as exc:
         raise ProjectPathError(path) from exc
     try:
