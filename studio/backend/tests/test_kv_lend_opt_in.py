@@ -46,7 +46,7 @@ def _fresh(monkeypatch):
     _clear()
 
 
-IDX_OLD = b"(llama_kv_cache / _iswa / llama_memory_hybrid / _iswa only)"  # #796 before 5aa813915ad4
+IDX_OLD = b"(llama_kv_cache / _iswa / llama_memory_hybrid / _iswa only)"  # #796 before 3652123d9842
 IDX_NEW = b"(llama_kv_cache / _iswa / llama_memory_hybrid / _iswa / _idx only)"
 
 
@@ -333,7 +333,7 @@ def test_16gb_rocm_unmeasured_archs_are_left_alone(tmp_path, arch):
 
 
 def test_qwen4_needs_the_hybrid_idx_lending_build(tmp_path, monkeypatch):
-    # #796 before 5aa813915ad4 reads LLAMA_KV_LEND but refuses llama_memory_hybrid_idx: a silent no-op for Qwen4.
+    # #796 before 3652123d9842 reads LLAMA_KV_LEND but refuses llama_memory_hybrid_idx: a silent no-op for Qwen4.
     old = _build(tmp_path, idx = False)
     done, env = _run(old, Q16, arch = "qwen4exp", backend = "rocm", free = FREE16)
     assert done == [] and ENV not in env

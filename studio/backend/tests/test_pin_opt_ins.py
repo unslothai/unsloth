@@ -33,7 +33,7 @@ ALL = (
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_Q35_ORDER",
     "LLAMA_SERVER_LM_TAIL_MERGE",
-    # 12 GB CUDA (Gemma 4, Inkling 2), 16 GB ROCm Gemma 4, 16 GB ROCm Qwen4
+    # 12 GB (Gemma 4, Inkling 2), 16 GB Gemma 4, 16 GB Qwen4
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",

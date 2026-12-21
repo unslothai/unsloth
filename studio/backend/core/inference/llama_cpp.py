@@ -14372,10 +14372,9 @@ class _PinOptIn:
     gpu_only: bool = False
     # (low, high] planned free MiB of the launch's single GPU; unknown = off
     free_mib: Optional[tuple] = None
-    # (name, value) env pairs the switch does not work with: one Studio set is removed when the row is set; one the user set
-    # (present in Studio's own environment) wins and keeps the row off
+    # (name, value) env pairs ``env`` does not work with: a Studio-set one is dropped, a user-set one keeps the row off
     drops: tuple = ()
-    # byte strings one of the ``globs`` libraries must also contain (a build that reads ``env`` but lacks a later fix)
+    # byte strings one of the ``globs`` libraries must also contain (a build reading ``env`` before a later fix)
     markers: tuple = ()
 
 
@@ -14522,10 +14521,10 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 _KV_LEND_CELLS = 20480
 # 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
-# 16 GB class (RX 9060 XT: 16236 of 16304 MiB free at start; RTX 5060 Ti measured on CUDA too)
+# 16 GB class (RX 9060 XT, RTX 5060 Ti)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
-# unslothai/llama.cpp#796 at 5aa813915ad4 lends qwen4exp's indexer cache (llama_memory_hybrid_idx) and names it in its
-# refusal text; an older build reads LLAMA_KV_LEND but refuses the memory module, so lending would be a no-op.
+# unslothai/llama.cpp#796 from 3652123d9842 lends qwen4exp's indexer cache and names it in this refusal text; older
+# builds read LLAMA_KV_LEND but refuse llama_memory_hybrid_idx, so lending would be a no-op.
 _KV_LEND_HYBRID_IDX_MARKER = b"_iswa / _idx only"
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
 
@@ -14704,8 +14703,7 @@ _PIN_OPT_INS = (
         gpu_only = True,  # layer-major prompts need the experts' GPU copies
     ),
     # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only.
-    # llama.cpp turns lending off when a draft shares the target's compute buffers (the lent compute assumes separate
-    # buffers), and with a drafter ubatch of 2 the sharing saves ~5 MiB, so a lending launch does not share.
+    # llama.cpp refuses to lend with shared draft compute buffers, which save only ~5 MiB here, so lending drops them.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -14716,9 +14714,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
     ),
-    # 16 GB class, Studio Auto plans, -c 20480 gain recovered at d0 / chat, text identical in 21/21 turns each:
-    # RX 9060 XT (ROCm) Gemma-4-26B-A4B 99% / 100%, Qwen4-35B-A3B 89% / 81%; RTX 5060 Ti (CUDA) 98% / 99%, 93% / 92%.
-    # The ROCm Gemma launch shares the drafter's compute buffers (5 MiB at a drafter ubatch of 2); lending drops that.
+    # 16 GB class on CUDA and ROCm, measured on Studio Auto plans (numbers in #24802)
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
