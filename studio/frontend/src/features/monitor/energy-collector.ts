@@ -15,6 +15,7 @@ import {
   book,
   initial,
   valid,
+  watts,
   record,
   nextDelay,
   samplerLifecycle,
@@ -129,6 +130,7 @@ function collect() {
     const run = async () => {
       if (cancelled) return;
       usePower.setState({ session, tracking: true });
+      let starting = true;
       let lastServer = 0;
       let cursor: string | undefined;
       let legacy = false;
@@ -136,13 +138,16 @@ function collect() {
         revision = -1;
       const tick = async () => {
         const started = performance.now();
+        let earliestCpuPoll = started;
         try {
           const d = usePower.getState();
           if (!d.plan.enabled) return;
           // Bound the optional API read independently. A slow monitor cannot stall
           // sampling, and its completion time never becomes the sensor timestamp.
           const monitor = getEnergyMonitor(cursor).catch(() => null);
-          const system = await fetchSystemInfo({ force: true, gpuMaxAgeMs: 3000 });
+          // The server ages a GPU probe from completion. Using the full poll
+          // period here can reuse the previous reading on every other tick.
+          const system = await fetchSystemInfo({ force: true, gpuMaxAgeMs: 1000 });
           const measured = Date.now(), mono = performance.now();
           if (cancelled) return;
           let deadline: number | undefined;
@@ -174,6 +179,11 @@ function collect() {
                 ? draws.reduce<number>((s, x) => s + (x ?? 0), 0)
                 : null,
           };
+          // A slow /system response can consume the whole three-second period.
+          // Leave one LHM publication (2 s plus jitter) after the actual reading.
+          // Time spent awaiting the optional request monitor counts towards it.
+          if (d.plan.mode !== "gpu" && sample.cpu != null && sample.cpuStamp != null)
+            earliestCpuPoll = mono + 2500;
           const requests: RequestWindow[] = [];
           // Map both polling boundaries onto the same server clock. A completed
           // request belongs to exactly one window, even if response latency varies.
@@ -216,6 +226,29 @@ function collect() {
             previous = { t: d.history.last, zone: new Date(d.history.last).getTimezoneOffset(),
               cpu: null, gpu: null };
             revision = d.revision;
+          }
+          // A Desktop sensor may start after the UI. Wait for the first usable
+          // baseline only on a fresh session. Retain the original boundary for
+          // real outages or completions that arrive while the meter is starting.
+          if (starting) {
+            const warmup = previous ? sample.t - previous.t : 0;
+            if (requests.length || d.history.pending || d.history.session === session ||
+                warmup < 0 || warmup >= 15000 || (previous && revision !== d.revision)) {
+              starting = false;
+            } else if (watts(d.plan, sample) == null) {
+              if (!previous) {
+                previous = sample;
+                revision = d.revision;
+                cursor = api?.cursor;
+                legacy = !!api?.legacy;
+                lastServer = api && api.logging_enabled !== false ? serverNow : 0;
+              }
+              usePower.setState({ sample: null, busy: false, error: "" });
+              return;
+            } else {
+              previous = null;
+              starting = false;
+            }
           }
           if (previous && revision === d.revision) {
             const before = previous;
@@ -279,7 +312,10 @@ function collect() {
           // Keep the last durable baseline. record() marks outages over 15 s.
           if (!cancelled) failed();
         } finally {
-          if (!cancelled) timer = window.setTimeout(tick, nextDelay(performance.now() - started));
+          if (!cancelled) {
+            const now = performance.now();
+            timer = window.setTimeout(tick, Math.max(nextDelay(now - started), earliestCpuPoll - now));
+          }
         }
       };
       void tick();

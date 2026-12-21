@@ -9,15 +9,25 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   const callbacks = new Map<number, () => void>();
   const items = new Map<string,string>();
   let now = new Date(2026,1,1,12).getTime(), num = 0, entries: object[] = [];
+  let scheduled=0,systemLatency=0;
+  let gpuCache:{at:number;watts:number;reading:number}|undefined;
   const win = Object.assign(new EventTarget(), {
-    setTimeout(fn: () => void) { callbacks.set(++num,fn); return num; },
+    setTimeout(fn: () => void,ms:number) { scheduled=ms; callbacks.set(++num,fn); return num; },
     clearTimeout(id: number) { callbacks.delete(id); },
   });
   let rejectWrite=false;
+  let cpu:number|null=100;
   let stamp:number | undefined;
   const fixtures = {
     useEffect(fn: () => (() => void) | undefined) { effects.push(fn); },
-    async fetchSystemInfo() { return {cpu:{power_draw_w:100,sampled_at_ms:stamp,sample_age_ms:stamp==null?undefined:now-stamp},gpu:{available:true,devices:[{power_draw_w:100}]}}; },
+    async fetchSystemInfo({gpuMaxAgeMs}:{gpuMaxAgeMs:number}) {
+      if(gpuCache && now-gpuCache.at>=gpuMaxAgeMs) {
+        now+=100;
+        gpuCache.at=now;
+        gpuCache.watts=gpuCache.reading;
+      }
+      if(systemLatency){ now+=systemLatency; stamp=now; }
+      return {cpu:{power_draw_w:cpu,sampled_at_ms:stamp,sample_age_ms:stamp==null?undefined:now-stamp},gpu:{available:true,devices:[{power_draw_w:gpuCache?.watts??100}]}}; },
     async getApiMonitor() { return {server_time:now/1000,logging_enabled:true,entries}; },
     async getEnergyMonitor() {
       return {server_time:now/1000,logging_enabled:true,cursor:"epoch."+num,partial:false,entries};
@@ -102,16 +112,89 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   assert.equal(Math.round(total(state().history,"Session",state().session,now).seconds),12);
   dispose?.();
 
-  async function reset(at:number,mode:"cpu"|"gpu") {
+  async function reset(at:number,mode:"cpu"|"gpu"|"both",initialCpu:number|null=100) {
     stop();
     entries=[];
     now=at;
+    cpu=initialCpu;
     stamp=undefined;
     rejectWrite=false;
     items.clear();
     await changePlan({...initial,mode,enabled:true,rates:["10"]},0);
     stop=await begin();
   }
+  await t.test("a slow GPU probe must not reuse the previous poll as a fresh endpoint",async()=>{
+    // The Studio server timestamps the cache when the hardware query completes.
+    // 100 ms of probe time leaves the cached idle sample only 2.9 s old at t=3.
+    gpuCache={at:0,watts:100,reading:100};
+    try {
+      await reset(now,"gpu");
+      gpuCache.reading=300;
+      const [id,fn]=callbacks.entries().next().value!;
+      callbacks.delete(id);
+      now+=scheduled;
+      fn();
+      await wait();
+      const sum=state().history.days[day(now)].sum;
+      assert.equal(state().sample?.gpu,300);
+      assert.equal(sum.seconds,3);
+      assert.ok(Math.abs(sum.kwh-1/6000)<1e-12);
+    } finally { gpuCache=undefined; }
+  });
+  await t.test("slow startup must not poll the same CPU publication 100 ms later",async()=>{
+    systemLatency=4000;
+    await reset(now,"both");
+    systemLatency=0;
+    const first=now;
+    const [id,fn]=callbacks.entries().next().value!;
+    callbacks.delete(id);
+    now+=scheduled;
+    stamp=now-first>=2050?first+2050:first;
+    fn();
+    await wait();
+    const s=state().history.days[day(now)].sum;
+    assert.equal(s.missing,0);
+    assert.ok(s.seconds>=2.05 && s.seconds<=3);
+    assert.ok(Math.abs(s.kwh-s.cpu-s.gpu)<1e-12);
+  });
+  await t.test("a delayed CPU reader starts combined metering at the first complete pair",async()=>{
+    await reset(now,"both",null);
+    await advance();
+    cpu=100;
+    await advance();
+    await advance();
+    const s=total(state().history,"Session",state().session,now);
+    assert.equal(s.seconds,3);
+    assert.equal(s.missing,0);
+    assert.ok(Math.abs(s.kwh-1/6000)<1e-12);
+    assert.ok(Math.abs(s.cost-1/600)<1e-12);
+    assert.ok(Math.abs(s.kwh-s.cpu-s.gpu)<1e-12);
+    cpu=null;
+    await advance();
+    cpu=100;
+    await advance();
+    assert.equal(state().history.days[day(now)].sum.missing,6);
+  });
+  await t.test("sensor startup cannot suppress real gaps or unmetered completions",async()=>{
+    await reset(now,"both",null);
+    for(let i=0;i<6;i++) await advance();
+    assert.equal(state().history.days[day(now)].sum.missing,18);
+    await reset(now,"cpu",null);
+    entries=[{...reply,id:"warmup",started_at:now/1000+1,finished_at:now/1000+2,completion_tokens:12}];
+    cpu=100;
+    await advance();
+    const sum=state().history.days[day(now)].sum;
+    assert.equal(sum.missing,3);
+    assert.equal(sum.tokens,12);
+    assert.equal(sum.pricedTokens??0,0);
+    assert.ok(state().history.generation.incomplete);
+  });
+  await t.test("GPU-only metering never waits for a CPU reader",async()=>{
+    await reset(new Date(2026,1,1,13).getTime(),"gpu",null);
+    await advance();
+    assert.equal(state().history.days[day(now)].sum.seconds,3);
+    cpu=100;
+  });
   await t.test("one failed write retries energy and completions exactly once",async()=>{
     await reset(now,"gpu");
     await advance();
