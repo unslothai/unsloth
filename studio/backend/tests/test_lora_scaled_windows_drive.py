@@ -105,7 +105,7 @@ def test_drive_letters_compare_case_insensitively():
 
 
 def test_another_drive_without_a_scale_is_not_blamed_on_the_drive():
-    """The legacy two-token form never splits on ':', and a value with no scale fails on any drive."""
+    """With its scale in the next token the value has no ':SCALE', so no drive warning is owed."""
     argv = ["--lora-scaled", r"D:\loras\a.gguf", "0.25"]
 
     assert drive_free_scaled_adapter_argv(argv, _CWD) == (argv, [])
