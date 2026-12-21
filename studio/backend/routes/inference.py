@@ -12546,6 +12546,58 @@ def _loaded_identity_satisfies(requested: str) -> bool:
     return _matches_any(base, (active, advertised)) and _loaded_satisfies(requested)
 
 
+CHAT_MODEL_HEADER = "X-Unsloth-Chat-Model"
+
+
+def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
+    from utils.model_aliases import ALIAS_SCOPE_KEY
+
+    scope = getattr(request, "scope", None) or {}
+    state = getattr(request, "state", None)
+    if (
+        current_account().via_api_key
+        or ALIAS_SCOPE_KEY in scope
+        or getattr(state, "ui_stream_events", None) is not None
+    ):
+        return False
+    if getattr(state, "use_chat_model", False) is True:
+        return True
+    if not scope.get("path"):
+        return False
+    path = get_route_path(scope)
+    if path not in ("/v1/chat/completions", "/api/inference/chat/completions"):
+        return False
+    headers = getattr(request, "headers", None) or {}
+    choice = headers.get(CHAT_MODEL_HEADER)
+    if choice is not None:
+        return choice == "1"
+    # Older chat tabs sent a turn cancellation id and opted into UI events.
+    return (
+        path == "/v1/chat/completions" and bool(cancel_id) and headers.get(UI_EVENTS_HEADER) == "1"
+    )
+
+
+def _chat_snapshot_variant(
+    requested: str, target: str, variant: Optional[str], launch
+) -> Optional[str]:
+    from core.inference.local_model_resolver import local_gguf_pinned_variant
+    from core.inference.model_identity import same_model, same_variant
+
+    if not launch or len(launch) < 4 or not launch[3] or not same_model(launch[0], target):
+        return None
+    quant = launch[1]
+    if not same_model(requested, target):
+        # Only split a suffix after checking the full path, which can contain a drive colon.
+        base, _, suffix = requested.rpartition(":")
+        if not same_model(base, target) or not same_variant(suffix, quant):
+            return None
+        return variant if same_variant(variant, quant) else None
+    if not quant or same_variant(quant, variant):
+        return variant
+    pinned = local_gguf_pinned_variant(f"{target}:{quant}", allow_scan = False)
+    return pinned if same_variant(pinned, quant) else None
+
+
 def _raise_still_indexing(requested_model: str, fastapi_request) -> None:
     """Refuse a name we cannot yet place, rather than answer it with another model."""
     path = getattr(getattr(fastapi_request, "url", None), "path", None)
@@ -13640,6 +13692,7 @@ async def _maybe_auto_switch_model(
         get_last_unloaded_intent,
         get_last_unloaded_model,
         inference_lifecycle_gate,
+        loaded_identity,
         model_load_gate,
         note_admitted_inference,
         preview_swapped_since_entry,
@@ -13791,6 +13844,7 @@ async def _maybe_auto_switch_model(
         reload_only = requested_model == _RELOAD_ONLY_MODEL
         resolved = None
         repo_level_companion_resolution = False
+        chat_launch = None
         stashed_gguf_companion_roots: tuple[str, ...] = ()
         stashed_mlx = False
         stashed_intent = None
@@ -13882,6 +13936,13 @@ async def _maybe_auto_switch_model(
                 )
             # A request naming the idle-freed model reloads it as it was launched too.
             last = get_last_unloaded_model()
+            if not repo_level_companion_resolution and _uses_chat_model(fastapi_request, cancel_id):
+                launch = loaded_identity() or last
+                chat_variant = _chat_snapshot_variant(requested_model, target_id, variant, launch)
+                if chat_variant is not None:
+                    chat_launch = launch
+                    variant = chat_variant
+                    repo_level_companion_resolution = True
             if last and _same_launch_target(last[0], last[1], target_id, variant):
                 stashed_intent = get_last_unloaded_intent(last)
         # Not inferred from the quant; audio.cpp GGUFs are read only by audiocpp_server.
@@ -14090,7 +14151,8 @@ async def _maybe_auto_switch_model(
 
         def _record_serving_alias() -> None:
             # Record the alias as public id, resolver branch only (a stash override_id can be a bare path). Lock-free: the busy guard blocks concurrent swaps.
-            if resolved is None or not override_id:
+            # An echoed path must not claim a repo alias that may resolve to another cache.
+            if resolved is None or not override_id or chat_launch is not None:
                 return
             serving = _serving_backend()
             if target_sources and serving is backend and backend.last_load_intent is probed_intent:
@@ -14548,7 +14610,12 @@ async def _maybe_auto_switch_model(
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
                             serving_backend = _serving_backend()
-                            serving_backend._openai_advertised_id = override_id
+                            advertised = override_id
+                            if chat_launch is not None:
+                                advertised = (
+                                    chat_launch[2] if chat_launch[2] != chat_launch[0] else None
+                                )
+                            serving_backend._openai_advertised_id = advertised
                             serving_backend._loaded_by_user_action = False
                             _raise_if_generation_cancelled()
                         finally:

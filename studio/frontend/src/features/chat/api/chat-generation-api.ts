@@ -349,13 +349,19 @@ export async function toolApprovalIsPending(
 export async function createChatGenerationRun(
   input: CreateChatGenerationRunInput,
 ): Promise<ChatGenerationRun> {
+  const { provider_id, provider_type, external_model } = input.requestPayload;
   let failures = 0;
   while (true) {
     try {
       return await json<ChatGenerationRun>(
         await authFetch("/api/inference/chat-runs", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(!provider_id && !provider_type && !external_model
+              ? { "X-Unsloth-Chat-Model": "1" }
+              : {}),
+          },
           body: JSON.stringify(input),
         }),
       );
