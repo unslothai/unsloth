@@ -2879,7 +2879,7 @@ export const he = {
         speedLimitDescription:
           "ללא מגבלה אלא אם הוגדר ערך. הורדה מוגבלת משתמשת ב-HTTPS.",
         speedLimitNoLimit: "ללא מגבלה",
-        speedLimitInvalid: "הזינו מספר ב-Mbit/s או השאירו את השדה ריק.",
+        speedLimitInvalid: "הזינו מספר ב-{unit} או השאירו את השדה ריק.",
         speedLimitUsesHttps: "כל עוד מוגדרת מגבלת מהירות, ההורדות משתמשות ב-HTTPS. קבצים מעל 50GB עדיין משתמשים ב-Xet, ללא המגבלה.",
       },
       uploads: {

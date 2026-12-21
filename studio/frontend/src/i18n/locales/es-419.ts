@@ -3046,7 +3046,7 @@ export const es419 = {
         speedLimitDescription:
           "Sin límite a menos que se indique un valor. Una descarga limitada usa HTTPS.",
         speedLimitNoLimit: "Sin límite",
-        speedLimitInvalid: "Ingresa un número en Mbit/s o deja el campo vacío.",
+        speedLimitInvalid: "Ingresa un número en {unit} o deja el campo vacío.",
         speedLimitUsesHttps: "Las descargas usan HTTPS mientras haya un límite de velocidad. Los archivos de más de 50 GB siguen usando Xet, sin el límite.",
       },
       uploads: {
