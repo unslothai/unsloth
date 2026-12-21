@@ -28,6 +28,9 @@ CELLS = {
     "g16_rocm_hip_stock": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_lib",
     "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_rocm16_nomark": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
+    "g16": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
     "q4": "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g12_stock": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
@@ -213,6 +216,7 @@ def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans
         "g24",
         "ink24",
         "q4_rocm16_nomark",
+        "q4_16_nomark",
         "g_cpu",
         "ink_cpu",
         "q4",
@@ -222,13 +226,14 @@ def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans
     assert _env(plans["g12_stock"], KV_LEND) is None
 
 
-def test_kv_lend_reaches_spilled_16gb_gemma_and_qwen4_rocm_launches(plans):
-    for key in ("g16_rocm", "g16_rocm_hip", "q4_rocm16"):
+def test_kv_lend_reaches_spilled_16gb_gemma_and_qwen4_launches(plans):
+    for key in ("g16_rocm", "g16_rocm_hip", "q4_rocm16", "g16", "q4_16"):
         assert "--moe-cache-mib" in plans[key]["argv"], key
         argv = plans[key]["argv"]
         assert int(argv[len(argv) - 1 - argv[::-1].index("-c") + 1]) >= 2 * 20480, key
         assert _env(plans[key], KV_LEND) == "20480", key
     assert _env(plans["q4_rocm16_nomark"], KV_LEND) is None
+    assert _env(plans["q4_16_nomark"], KV_LEND) is None
 
 
 def test_rocm_16gb_gemma_lends_instead_of_sharing_compute_buffers(plans):

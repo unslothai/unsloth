@@ -14522,7 +14522,7 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 _KV_LEND_CELLS = 20480
 # 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
-# 16 GB class (RX 9060 XT: 16236 of 16304 MiB free at start)
+# 16 GB class (RX 9060 XT: 16236 of 16304 MiB free at start; RTX 5060 Ti measured on CUDA too)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 # unslothai/llama.cpp#796 at 5aa813915ad4 lends qwen4exp's indexer cache (llama_memory_hybrid_idx) and names it in its
 # refusal text; an older build reads LLAMA_KV_LEND but refuses the memory module, so lending would be a no-op.
@@ -14716,15 +14716,15 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
     ),
-    # RX 9060 XT 16 GB, Studio Auto plans, -c 20480 gain recovered at d0 / chat: Gemma-4-26B-A4B 99% / 100%,
-    # Qwen4-35B-A3B 89% / 81%, text identical in 21/21 turns each. The ROCm Gemma launch shares the drafter's
-    # compute buffers (5 MiB at a drafter ubatch of 2); lending drops that.
+    # 16 GB class, Studio Auto plans, -c 20480 gain recovered at d0 / chat, text identical in 21/21 turns each:
+    # RX 9060 XT (ROCm) Gemma-4-26B-A4B 99% / 100%, Qwen4-35B-A3B 89% / 81%; RTX 5060 Ti (CUDA) 98% / 99%, 93% / 92%.
+    # The ROCm Gemma launch shares the drafter's compute buffers (5 MiB at a drafter ubatch of 2); lending drops that.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
         _GEMMA4_ARCHS,
-        backends = frozenset({"rocm"}),
+        backends = frozenset({"cuda", "rocm"}),
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
@@ -14735,7 +14735,7 @@ _PIN_OPT_INS = (
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
-        backends = frozenset({"rocm"}),
+        backends = frozenset({"cuda", "rocm"}),
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,

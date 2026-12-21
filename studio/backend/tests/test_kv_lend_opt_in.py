@@ -3,7 +3,7 @@
 
 """LLAMA_KV_LEND: KV-tail lending, set to the measured 20480 initial cells for spilled MoE cache launches of Gemma 4
 and Inkling 2 on one 12 GB class CUDA card, and of Gemma 4 and Qwen4 (qwen4exp, only on a libllama that lends its
-indexer cache) on one 16 GB class ROCm card, when libllama reads it."""
+indexer cache) on one 16 GB class CUDA or ROCm card, when libllama reads it."""
 
 from __future__ import annotations
 
@@ -100,10 +100,22 @@ def test_unmeasured_archs_are_left_alone(tmp_path, arch):
 
 @pytest.mark.parametrize(
     "free",
-    [(10240,), (9800,), (13313,), (15800,), (23000,), (31000,), None, (), (11800, 11800)],
+    [
+        (10240,),
+        (9800,),
+        (13313,),
+        (14500,),
+        (15360,),
+        (17409,),
+        (23000,),
+        (31000,),
+        None,
+        (),
+        (11800, 11800),
+    ],
 )
 def test_outside_the_measured_card_class_is_left_alone(tmp_path, free):
-    # 10 GB, 16 / 24 / 32 GB free, unknown, and two GPUs are unmeasured.
+    # 10 GB, 14 GB, past 17 GB, 24 / 32 GB free, unknown, and two GPUs are unmeasured.
     done, env = _run(_build(tmp_path), G12, free = free)
     assert done == [] and ENV not in env
 
@@ -202,7 +214,7 @@ def test_spawn_env_uses_the_planned_free_vram_and_copies(tmp_path):
     cmd = [_build(tmp_path), "-m", "m.gguf", *G12]
     out = _backend()._pin_opt_in_spawn_env(cmd, base, (0,))
     assert base == {"PATH": "/usr/bin"} and out is not None and out[ENV] == "20480"
-    assert (_backend(free = (15800,))._pin_opt_in_spawn_env(cmd, base, (0,)) or {}).get(ENV) is None
+    assert (_backend(free = (14500,))._pin_opt_in_spawn_env(cmd, base, (0,)) or {}).get(ENV) is None
     assert (_backend(free = None)._pin_opt_in_spawn_env(cmd, base, (0,)) or {}).get(ENV) is None
     assert (_backend(gpu = "rocm")._pin_opt_in_spawn_env(cmd, base, (0,)) or {}).get(ENV) is None
     assert (_backend()._pin_opt_in_spawn_env(cmd, base, (0, 1)) or {}).get(ENV) is None
@@ -258,7 +270,7 @@ def test_other_shared_buffer_values_are_kept(tmp_path, monkeypatch, value):
 
 
 @pytest.mark.parametrize(
-    "kw", [{"backend": "rocm"}, {"free": (15800,)}, {"arch": "qwen4exp"}, {"n_gpus": 2}]
+    "kw", [{"backend": "rocm"}, {"free": (14500,)}, {"arch": "qwen4exp"}, {"n_gpus": 2}]
 )
 def test_shared_buffers_stay_when_lending_is_not_set(tmp_path, monkeypatch, kw):
     # The Gemma ROCm 16 GB Auto launch shares the buffers; while that plan is not a lending one, it keeps them.
@@ -282,16 +294,20 @@ def test_row_drops_only_the_shared_buffers_switch():
     assert all(r.drops == () for r in lc._PIN_OPT_INS if r.env != ENV)
 
 
-# The ROCm 16 GB class: Studio's Auto plans on the RX 9060 XT (STUDIO_g26 / STUDIO_c16 of the measurement).
+# The 16 GB class: Studio's Auto plans on the RX 9060 XT (STUDIO_g26 / STUDIO_c16 of the measurement); the RTX 5060 Ti
+# CUDA plans were -c 136448 (Gemma) and -c 65536 (Qwen4).
 G16 = ["-c", "139776", "-np", "2", "--fit", "on", *CACHE]
 Q16 = ["-c", "172032", "-np", "2", "--fit", "on", *CACHE]
 FREE16 = (16236,)
 
 
-@pytest.mark.parametrize("arch, args", [("gemma4", G16), ("qwen4exp", Q16)])
+@pytest.mark.parametrize(
+    "arch, args", [("gemma4", G16), ("qwen4exp", Q16), ("qwen4exp", ["-c", "65536", *CACHE])]
+)
 @pytest.mark.parametrize("free", [(15361,), FREE16, (15754,), (17408,)])
-def test_measured_16gb_rocm_plans_get_the_measured_cells(tmp_path, arch, args, free):
-    done, env = _run(_build(tmp_path), args, arch = arch, backend = "rocm", free = free)
+@pytest.mark.parametrize("backend", ["rocm", "cuda"])
+def test_measured_16gb_plans_get_the_measured_cells(tmp_path, arch, args, free, backend):
+    done, env = _run(_build(tmp_path), args, arch = arch, backend = backend, free = free)
     assert done == [ENV] and env[ENV] == "20480"
 
 
@@ -303,9 +319,9 @@ def test_outside_the_16gb_rocm_class_is_left_alone(tmp_path, arch, args, free):
 
 
 @pytest.mark.parametrize("arch, args", [("gemma4", G16), ("qwen4exp", Q16)])
-@pytest.mark.parametrize("backend", ["cuda", "vulkan", "metal", "cpu", "unknown"])
-def test_16gb_class_is_rocm_only(tmp_path, arch, args, backend):
-    # CUDA 16 GB was not measured; nor were the other backends.
+@pytest.mark.parametrize("backend", ["vulkan", "metal", "cpu", "sycl", "unknown"])
+def test_16gb_class_is_cuda_and_rocm_only(tmp_path, arch, args, backend):
+    # The other backends were not measured.
     done, env = _run(_build(tmp_path), args, arch = arch, backend = backend, free = FREE16)
     assert done == [] and ENV not in env
 
@@ -388,7 +404,7 @@ def test_rocm_16gb_spawn_env(tmp_path, monkeypatch):
         assert base == {"PATH": "/usr/bin", SHARE: "1"}
         assert out is not None and out[ENV] == "20480" and SHARE not in out, arch
         assert (
-            _backend(arch, gpu = "cuda", free = FREE16)._pin_opt_in_spawn_env(cmd, base, (0,)) is None
+            _backend(arch, gpu = "vulkan", free = FREE16)._pin_opt_in_spawn_env(cmd, base, (0,)) is None
         )
         assert (
             _backend(arch, gpu = "rocm", free = FREE16)._pin_opt_in_spawn_env(cmd, base, (0, 1)) is None
