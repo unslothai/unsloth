@@ -123,6 +123,55 @@ PROFILES = {
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
     "lmr": {"lm_reserve_lib": True},
+    # r14.2 parks without the resident-window pins; r15 adds --kv-resident-seqs and the libllama pins.
+    "kvpre_r142": {"preempt_lib": True},
+    "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
+    "kvpre_r15": {"preempt_lib": True, "kvres_lib": True},
+    "kvpre_r15_off": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "0"},
+    },
+    "kvpre_r15_kill": {"preempt_lib": True, "kvres_lib": True, "env": {"LLAMA_KVU_RESIDENT": "0"}},
+    "kvpre_r15_recompute": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"LLAMA_ARG_PREEMPT_RECOMPUTE": "1"},
+    },
+    "kvpre_r15_user2": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv-resident-seqs", "2"],
+    },
+    # A user's own budget (reviewer defect 1A) and the swap-only policy whoever named it (defect 4).
+    "kvpre_r15_ram": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--preempt-ram", "4096"],
+    },
+    "kvpre_r15_ram_rec": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--preempt-ram=1916", "--preempt_recompute"],
+        "env": {"LLAMA_ARG_PREEMPT_RECOMPUTE": "1"},
+    },
+    # An underscore alias the server reads as --kv-resident-seqs 0 (defect 1C).
+    "kvpre_r15_u0": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv_resident_seqs", "0"],
+    },
+    # Studio's opt-in: one resident window, most context for one user.
+    "kvpre_r15_opt1": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_KV_RESIDENT_SEQS": "1"},
+    },
+    "kvpre_r15_parklayout_off": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"LLAMA_KVU_FAST_PARKLAYOUT": "0"},
+    },
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
@@ -427,6 +476,32 @@ def cells(full = None):
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 16, "txt32")
+    for model in ("gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"):
+        for profile in (
+            "kvpre_r142",
+            "kvpre_r142_on",
+            "kvpre_r15",
+            "kvpre_r15_off",
+            "kvpre_r15_kill",
+            "kvpre_r15_recompute",
+            "kvpre_r15_user2",
+            "kvpre_r15_ram",
+            "kvpre_r15_ram_rec",
+            "kvpre_r15_u0",
+            "kvpre_r15_opt1",
+            "kvpre_r15_parklayout_off",
+        ):
+            add("cuda-linux", model, 16, 4, 64, profile)
+        # Host RAM that parks before the plan but not after the prompt cache is reserved.
+        add("cuda-linux", model, 16, 4, 16, "kvpre_r15")
+    # Reviewer 1 defect 2: Gemma-4 26B on 24 GB Linux and 16 GB Windows; a hybrid iSWA model (Inkling-2).
+    for group, model, vram in (
+        ("cuda-linux", "gemma4_26b_a4b_q4kxl", 24),
+        ("cuda-win", "gemma4_26b_a4b_q4kxl", 16),
+        ("cuda-linux", "inkling2_mini_q4kxl", 16),
+    ):
+        for profile in ("kvpre_r15", "kvpre_r15_opt1"):
+            add(group, model, vram, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -750,14 +825,46 @@ def make_tools(dest, vendor):
         with open(os.path.join(bindir, lib), "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
-    with open(server, "w") as f:
-        f.write(
-            _FAKE_SERVER.format(
-                python = sys.executable,
-                build = load_manifest().get("build", "13146"),
-                kind = _LIST_KIND[vendor],
+    fake = _FAKE_SERVER.format(
+        python = sys.executable,
+        build = load_manifest().get("build", "13146"),
+        kind = _LIST_KIND[vendor],
+    )
+    real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
+    if real:
+        # A release's own libllama / common / server-impl / ggml files; the fake server then names its
+        # libraries the way the release's llama-server ELF does (its DT_NEEDED strings, NUL-ended),
+        # so Studio scans exactly the library set that server would load.
+        for name in sorted(os.listdir(real)):
+            if name.startswith(("libllama", "libggml", "libmtmd")) and ".so" in name:
+                dst = os.path.join(bindir, name)
+                if os.path.lexists(dst):
+                    os.remove(dst)
+                os.symlink(os.path.join(os.path.realpath(real), name), dst)
+        needed = subprocess.run(
+            ["readelf", "-d", os.path.join(real, "llama-server")],
+            capture_output = True,
+            text = True,
+            check = True,
+        ).stdout
+        names = [
+            line.split("[", 1)[1].split("]", 1)[0]
+            for line in needed.splitlines()
+            if "(NEEDED)" in line
+        ]
+        with open(server + ".py", "w") as f:
+            f.write(fake)
+        with open(server, "wb") as f:
+            f.write(
+                b"#!/bin/sh\n"
+                + f'exec "{sys.executable}" -IS "$(dirname "$0")/llama-server.py" "$@"\n'.encode()
+                + b"# NEEDED \0"
+                + b"\0".join(n.encode() for n in names)
+                + b"\0\n"
             )
-        )
+    else:
+        with open(server, "w") as f:
+            f.write(fake)
     os.chmod(server, 0o755)
     smi = os.path.join(smidir, "nvidia-smi")
     with open(smi, "w") as f:
@@ -1338,6 +1445,31 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
             d, g, name, *a, **k
         )
+    try:
+        from core.inference import llama_server_preempt as _kvpre
+    except ImportError:  # a Studio without KV parking: the markers have no reader
+        _kvpre = None
+    # LAUNCH_PLAN_KVRES_STUB=1: every cell's server carries the kvu-r15/final3 resident-window contract.
+    _kvres_stub = prof.get("kvres_lib") or os.environ.get("LAUNCH_PLAN_KVRES_STUB") == "1"
+    if (prof.get("preempt_lib") or _kvres_stub) and _kvpre is not None:
+        _kvpre_stub = set(_kvpre.PREEMPT_RAM_MARKERS)
+        if _kvres_stub:
+            _kvpre_stub |= {
+                *_kvpre.KV_RESIDENT_COMMON_MARKERS,
+                *_kvpre.KV_RESIDENT_SERVER_MARKERS,
+                *_kvpre.KV_RESIDENT_LIB_MARKERS,
+            }
+        _kvpre_all = L._files_have_all
+        L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
+    # LAUNCH_PLAN_PREEMPT_FLIP=1: host RAM falls below the parking reserve after the first price.
+    if os.environ.get("LAUNCH_PLAN_PREEMPT_FLIP") == "1" and hasattr(B, "_preempt_ram_for_launch"):
+        _flip_real, _flip_calls = B._preempt_ram_for_launch, []
+
+        def _flip(self, *a, **k):
+            _flip_calls.append(1)
+            return _flip_real(self, *a, **k) if len(_flip_calls) == 1 else 0
+
+        B._preempt_ram_for_launch = _flip
     if prof.get("lm_reserve_lib"):
         _lm_reads = L._lib_reads_env
         _lm_names = frozenset(
