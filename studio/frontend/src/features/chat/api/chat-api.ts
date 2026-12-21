@@ -2329,8 +2329,12 @@ export async function* streamChatCompletions(
   /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
   kvCacheHint = false,
-  /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
-  options?: { resumable?: { id: string; stop: () => void } },
+  options?: {
+    /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
+    resumable?: { id: string; stop: () => void };
+    /** False when the caller chose its own model independently of Chat. */
+    useChatModel?: boolean;
+  },
 ): AsyncGenerator<OpenAIChatChunk> {
   const streamId = options?.resumable?.id ?? null;
   const stopStream = () => {
@@ -2349,6 +2353,7 @@ export async function* streamChatCompletions(
           "Content-Type": "application/json",
           // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
           "X-Unsloth-Events": "1",
+          ...chatModelHeader(payload, options?.useChatModel),
           ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
         },
         body: JSON.stringify(payload),
@@ -2539,6 +2544,16 @@ export async function* streamChatCompletions(
   }
 }
 
+/** A local selection can depend on the quant and vision projector used when Chat loaded it. */
+function chatModelHeader(
+  payload: Omit<OpenAIChatCompletionsRequest, "stream">,
+  useChatModel = true,
+): Record<string, string> {
+  if (payload.provider_id || payload.provider_type || payload.external_model) return {};
+  // An explicit opt-out keeps independent model selections out of legacy chat detection.
+  return { "X-Unsloth-Chat-Model": useChatModel ? "1" : "0" };
+}
+
 /** One non-streamed local completion's text; a failure throws the server's message, else `${failure} (status)`. */
 export async function completeChat(
   payload: Omit<OpenAIChatCompletionsRequest, "stream">,
@@ -2547,8 +2562,12 @@ export async function completeChat(
   const response = await authFetch("/api/inference/chat/completions", {
     method: "POST",
     signal: options.signal,
-    // A speech model would echo the prompt back as content; refuse instead.
-    headers: { "Content-Type": "application/json", "X-Unsloth-Require-Text": "1" },
+    headers: {
+      "Content-Type": "application/json",
+      // A speech model would echo the prompt back as content; refuse instead.
+      "X-Unsloth-Require-Text": "1",
+      ...chatModelHeader(payload),
+    },
     body: JSON.stringify({ ...payload, stream: false }),
   });
   if (!response.ok) throw new Error(await readFastApiError(response, options.failure));
