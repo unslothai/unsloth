@@ -141,6 +141,18 @@ const menu = {
   querySelector: () => null,
 };
 
+// matches() answers for its data-slot the way a real element would
+const viewportOverlay = (slot: string) => ({
+  getBoundingClientRect: () => rect(0, 0, 1000, 800),
+  closest: () => null,
+  querySelector: () => null,
+  matches: (selector: string) =>
+    selector.split(",").some((part) => {
+      const [, suffix, value] = part.trim().match(/^\[data-slot(\$?)="([^"]+)"\]$/) ?? [];
+      return value !== undefined && (suffix ? slot.endsWith(value) : slot === value);
+    }),
+});
+
 test("a menu that closes and reopens while the page is captured keeps the snapshot", async () => {
   useBrowserStore.getState().openUrl("https://example.com/");
   const stop = startNativeViews();
@@ -374,12 +386,7 @@ test("a modal dialog over the page parks it at once and captures it there, not a
     await frame();
     const tabId = useBrowserStore.getState().activeTabId;
     const since = calls.length;
-    overlays.push({
-      getBoundingClientRect: () => rect(0, 0, 1000, 800),
-      closest: () => null,
-      querySelector: () => null,
-      matches: (selector: string) => selector === '[data-slot$="-overlay"]',
-    });
+    overlays.push(viewportOverlay("dialog-overlay"));
     await frame();
     const after = calls.slice(since);
     const park = after.findIndex(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
@@ -391,6 +398,28 @@ test("a modal dialog over the page parks it at once and captures it there, not a
     captureDone?.(new Uint8Array([137, 80, 78, 71]).buffer);
     await settle();
     assert.match(placeholder.style.backgroundImage ?? "", /^url\(blob:/);
+  } finally {
+    stop();
+    overlays.length = 0;
+    await frame();
+  }
+});
+
+test("a panel drag's transparent overlay waits for the snapshot, not parking the page blank", async () => {
+  const stop = startNativeViews();
+  try {
+    useBrowserStore.getState().openUrl("https://example.info/drag", { newTab: true });
+    await frame();
+    await frame();
+    const tabId = useBrowserStore.getState().activeTabId;
+    const parked = () =>
+      calls.some(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
+    overlays.push(viewportOverlay("panel-resize-drag-overlay"));
+    await frame();
+    assert.equal(parked(), false, "nothing dims the page, so it stays until its snapshot shows");
+    captureDone?.(new Uint8Array([137, 80, 78, 71]).buffer);
+    await settle();
+    assert.equal(parked(), true, "parked once a snapshot shows");
   } finally {
     stop();
     overlays.length = 0;

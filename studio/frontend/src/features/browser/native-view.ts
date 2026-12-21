@@ -472,8 +472,10 @@ function overlays(selector: string, rect: DOMRect | null, skip: string | null = 
   return boxes;
 }
 
-// A modal's backdrop: the dialog, sheet or alert dialog hides the whole page.
-const BACKDROP_SELECTOR = '[data-slot$="-overlay"]';
+// Backdrops that dim the whole page. Not every `-overlay`: a panel drag's is transparent, so a page
+// parked before its snapshot would show blank.
+const BACKDROP_SELECTOR =
+  '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"], [data-slot="image-zoom-overlay"]';
 
 function behindBackdrop(rect: DOMRect): boolean {
   return outsideThread(OVERLAY_SELECTOR).some(
