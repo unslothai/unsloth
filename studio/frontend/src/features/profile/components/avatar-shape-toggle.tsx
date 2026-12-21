@@ -24,7 +24,7 @@ const ICONS: Record<AvatarShapeKind, IconSvgElement> = {
   rounded: RoundedShapeIcon,
 };
 
-/** Shape picker as three icon buttons; the label stays as the tooltip and accessible name. */
+/** Shape picker: each option is its outline icon and label in one compact pill. */
 export function AvatarShapeToggle<T extends string>({
   value,
   options,
@@ -52,17 +52,16 @@ export function AvatarShapeToggle<T extends string>({
             type="button"
             role="radio"
             aria-checked={selected}
-            aria-label={option.label}
-            title={option.label}
             onClick={() => onChange(option.value)}
             className={cn(
-              "flex size-8 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              "flex h-8 items-center gap-1.5 rounded-full px-3 text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
               selected
                 ? "bg-background text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.12)] dark:bg-[rgb(255_255_255_/_0.14)]"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <HugeiconsIcon icon={ICONS[option.kind]} className="size-4.5" />
+            <HugeiconsIcon icon={ICONS[option.kind]} className="size-4" />
+            {option.label}
           </button>
         );
       })}
