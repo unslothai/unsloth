@@ -78,13 +78,14 @@ def _read(
 
 def _first(
     paths: tuple[Path, ...], confine: Optional[Path], limit: int
-) -> tuple[Optional[Path], bytes]:
+) -> tuple[Optional[Path], bytes, bool]:
     # A later name only stands in for a missing or empty earlier one, never adds to it.
     for path in paths:
-        raw = _read(path, confine, limit).strip()
-        if raw:
-            return path, raw
-    return None, b""
+        raw = _read(path, confine, limit)
+        if raw.strip():
+            # Judge the cut before stripping: whitespace at either end must not hide it.
+            return path, raw.strip(), len(raw) > limit
+    return None, b"", False
 
 
 def _label(path: Path) -> str:
@@ -187,11 +188,11 @@ def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) 
     sections, cut = [], []
     remaining = limit
     for candidates, confine in sources:
-        path, raw = _first(candidates, confine, limit)
+        path, raw, cut_at_read = _first(candidates, confine, limit)
         if path is None:
             continue
         label = _label(path)
-        truncated = len(raw) > remaining
+        truncated = cut_at_read or len(raw) > remaining
         body = raw[:remaining].decode("utf-8", errors = "ignore")
         remaining -= min(len(raw), remaining)
         if truncated:
