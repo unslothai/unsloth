@@ -3,20 +3,16 @@
 import { build } from "vite";
 import { createServer } from "node:http";
 import {
-  readFileSync,
-  writeFileSync,
   mkdtempSync,
   rmSync,
-  existsSync,
   mkdirSync,
 } from "node:fs";
-import { resolve, join, extname, sep } from "node:path";
+import { resolve, join, extname } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import assert from "node:assert/strict";
-const base = mkdtempSync(join(tmpdir(), "studio-system-")),
-  dist = join(base, "dist");
+const base = mkdtempSync(join(tmpdir(), "studio-system-"));
 const output = process.env.SCREEN_DIR;
 if (output) mkdirSync(output, { recursive: true });
 // Headless Edge exposes a fine pointer. Substitute only the form's coarse
@@ -62,6 +58,35 @@ const poll=location.search.includes("sampler")?null:setInterval(()=>{
  requestAnimationFrame(async()=>{
  await document.fonts.ready;
  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+ if(location.search.includes("edit")) {
+   const frame=()=>new Promise(r=>requestAnimationFrame(r));
+   const click=async button=>{button.click();await frame()};
+   const zones=()=>form.querySelectorAll("button[aria-pressed]")[1];
+   const change=async (field,value)=>{
+     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(field,value);
+     field.dispatchEvent(new Event("input",{bubbles:true}));
+     await frame();
+   };
+   try {
+     await click(form.querySelectorAll(".energy-presets button")[2]);
+     await click(zones());
+     const fields=form.querySelectorAll("textarea");
+     for(const field of fields) await change(field,field.value.replaceAll("07:00","08:00"));
+     const save=form.querySelector(":scope > button");
+     await click(save);
+     const saved=()=>JSON.parse(localStorage.getItem("studio.electricity.v1"))?.plan.slots[1].start;
+     for(let i=0;i<60 && saved()!=="08:00";i++) await frame();
+     if(saved()!=="08:00") throw Error("schedule did not save");
+     await change(fields[0],"");
+     await click(zones().nextElementSibling);
+     const start=form.querySelectorAll(".energy-row input")[1].value;
+     await click(zones());
+     await click(form.querySelectorAll(".energy-presets button")[3]);
+     await click(zones().nextElementSibling);
+     parent.postMessage({start,rates:form.querySelectorAll(".energy-rate input").length,disabled:save.disabled},location.origin);
+   } catch (error) {parent.postMessage({error:String(error)},location.origin)}
+   return;
+ }
  const rows=[...form.querySelectorAll(".energy-row")], rect=x=>x.getBoundingClientRect();
  const box=rect(form),pane=rect(scroll),dialog=rect(document.querySelector('[role=dialog]'));
  const cuts=[...form.querySelectorAll('input,button,select,.energy-grid')].filter(x=>x.offsetWidth&&(x.scrollWidth>x.clientWidth+1||x.scrollHeight>x.clientHeight+1)).map(x=>x.outerHTML.slice(0,80));
@@ -88,6 +113,7 @@ const poll=location.search.includes("sampler")?null:setInterval(()=>{
 },50)
 </script><script type=module src="/entry.js"></script>`;
 let css = "";
+const assets = new Map();
 // Keep Chrome loading until layout and fonts settle or a real lock is granted.
 // Virtual time may expire before the next animation frame or lock callback.
 let release = () => {};
@@ -124,18 +150,13 @@ const server = createServer((req, res) => {
       ? html.replace("<body>", '<body><img alt="" src="/wait-for-sample">') : html);
     return;
   }
-  const file = resolve(dist, "." + url.pathname);
-  if (!file.startsWith(dist + sep) || !existsSync(file)) {
+  const asset = assets.get(url.pathname);
+  if (!asset) {
     res.writeHead(404).end();
     return;
   }
-  res.setHeader(
-    "Content-Type",
-    { ".css": "text/css", ".js": "text/javascript", ".woff2": "font/woff2" }[
-      extname(file)
-    ] || "application/octet-stream",
-  );
-  res.end(readFileSync(file));
+  res.setHeader("Content-Type", asset.type);
+  res.end(asset.body);
 });
 try {
   const result = await build({
@@ -168,7 +189,7 @@ try {
       },
     ],
     build: {
-      outDir: dist,
+      write: false,
       copyPublicDir: false,
       cssCodeSplit: false,
       rolldownOptions: {
@@ -177,6 +198,15 @@ try {
       },
     },
   });
+  // Serve only the assets emitted by this build, without mapping request URLs
+  // to paths on disk or copying the bundle into a second temporary directory.
+  for (const asset of [result].flat().flatMap(x => x.output)) {
+    const type = { ".css": "text/css", ".js": "text/javascript", ".woff2": "font/woff2" };
+    assets.set("/" + asset.fileName, {
+      type: type[extname(asset.fileName)] || "application/octet-stream",
+      body: asset.type === "chunk" ? asset.code : asset.source,
+    });
+  }
   css = [result]
     .flat()
     .flatMap((x) => x.output)
@@ -225,6 +255,12 @@ try {
       ];
       const options = { windowsHide: true, timeout: 30000, maxBuffer: 5000000 };
       if (!results.length) {
+        // Keep the saved schedule separate from the revision-zero sampler.
+        const editArgs = args.map(arg => arg.startsWith("--user-data-dir=")
+          ? "--user-data-dir=" + join(base, "edit-profile") : arg);
+        const edit = await run(process.env.CHROMIUM, [...editArgs, "--dump-dom", url + "edit"], options);
+        assert.deepEqual(JSON.parse(edit.stdout.match(/<title>(.*?)<\/title>/)?.[1] ?? "{}"),
+          {start:"08:00",rates:3,disabled:false}, "cancel restores the last saved schedule and rates");
         const smoke = await run(process.env.CHROMIUM,
           [...args, "--dump-dom", new URL("/test?sampler", url).href], options);
         assert.equal(smoke.stdout.match(/<title>(.*?)<\/title>/)?.[1], "sampling",

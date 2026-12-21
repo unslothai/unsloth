@@ -157,7 +157,7 @@
 
 /* Compact System settings only. Other tabs and desktop layouts keep their gutters. */
 @media (pointer: coarse), (width < 640px) {
-  [data-settings-main-scroll]:has(.energy-form) {
+  [data-energy-settings] [data-settings-main-scroll] {
     padding-inline: max(
       16px,
       env(safe-area-inset-left),
@@ -165,13 +165,13 @@
     );
     padding-block: 20px max(24px, env(safe-area-inset-bottom));
   }
-  [data-stacked]:has(.energy-form) > aside nav button {
+  [data-stacked][data-energy-settings] > aside nav button {
     min-height: 44px;
   }
-  [data-stacked]:has(.energy-form) > aside nav {
+  [data-stacked][data-energy-settings] > aside nav {
     scroll-padding-inline: 8px;
   }
-  [data-stacked]:has(.energy-form)
+  [data-stacked][data-energy-settings]
     > main
     > button:has(+ [data-settings-main-scroll]) {
     top: calc(
@@ -188,13 +188,13 @@
     width: 44px;
     height: 44px;
   }
-  [data-stacked] [data-settings-main-scroll]:has(.energy-form) header {
+  [data-stacked][data-energy-settings] [data-settings-main-scroll] header {
     padding-inline-end: 0;
   }
-  [data-settings-main-scroll]:has(.energy-form) .settings-page {
+  [data-energy-settings] [data-settings-main-scroll] .settings-page {
     gap: 20px;
   }
-  [data-settings-main-scroll]:has(.energy-form)
+  [data-energy-settings] [data-settings-main-scroll]
     .settings-page
     > section:has(.energy-form) {
     margin-block-start: 0;
@@ -332,7 +332,7 @@
   }
 }
 @media (pointer: coarse) {
-  :not([data-stacked]) > main > [data-settings-main-scroll]:has(.energy-form) {
+  [data-energy-settings]:not([data-stacked]) > main > [data-settings-main-scroll] {
     padding-inline: max(
       24px,
       env(safe-area-inset-left),
@@ -340,15 +340,15 @@
     );
   }
   /* Keep the close button in the stationary rail, clear of scrolled fields. */
-  :not([data-stacked])
-    > main:has(> [data-settings-main-scroll] .energy-form)
+  [data-energy-settings]:not([data-stacked])
+    > main
     > button:has(+ [data-settings-main-scroll]) {
     inset-inline: -48px auto;
     top: 8px;
     width: 44px;
     height: 44px;
   }
-  aside:has(+ main .energy-form) > p {
+  [data-energy-settings] > aside > p {
     padding-inline-end: 44px;
   }
 }

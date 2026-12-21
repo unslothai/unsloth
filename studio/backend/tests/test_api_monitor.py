@@ -1862,3 +1862,35 @@ def test_energy_running_failed_and_expired(monkeypatch):
     future = __import__("time").monotonic() + 300
     monkeypatch.setattr("core.inference.api_monitor.time.monotonic", lambda: future)
     assert m.energy_snapshot("u", cursor)["partial"]
+
+
+def test_energy_expiry_uses_one_timer_and_stops_when_idle(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    clock = [100.0]
+    timers = []
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    loop = SimpleNamespace(call_later = lambda delay, fn: timers.append((delay, fn)))
+    monkeypatch.setattr("core.inference.api_monitor.time.monotonic", lambda: clock[0])
+
+    async def poll():
+        monkeypatch.setattr(
+            inference_route, "asyncio", SimpleNamespace(get_running_loop = lambda: loop)
+        )
+        for _ in range(20):
+            await inference_route.get_monitor_energy(current_subject = "alice")
+        clock[0] += 30
+        await inference_route.get_monitor_energy(current_subject = "bob")
+        assert len(timers) == 1
+        clock[0] = 161
+        timers.pop()[1]()
+        assert len(timers) == 1
+        clock[0] += 61
+        timers.pop()[1]()
+        assert not timers
+        await inference_route.get_monitor_energy(current_subject = "alice")
+        assert len(timers) == 1
+
+    asyncio.run(poll())

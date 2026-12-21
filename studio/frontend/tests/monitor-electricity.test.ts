@@ -503,3 +503,41 @@ test("a typed one-digit hour and a pasted night range keep minutes exact", async
   assert.equal(normalizeRanges("7.00-10.00; 1700-2100"),"07:00-10:00; 17:00-21:00");
   assert.equal(formatRanges(preset(3),3)[0],"23:00–07:00");
 });
+
+test("known tokens survive either completion order without pricing partial groups", () => {
+  for (const end of [1500,2000,2500]) {
+    const h=book();
+    record(h,p,sample(t),sample(t+3000),"s",[
+      {id:"ok",start:t+1000,end:t+2000,tokens:15,done:true},
+      {id:"missing",start:t+1000,end:t+end,tokens:0,done:true,partial:true},
+    ]);
+    for (const period of ["Today","Session","Generation"]) {
+      const s=total(h,period,"s",t);
+      assert.equal(s.tokens,15);
+      assert.equal(perThousand(s),null);
+    }
+  }
+});
+
+test("adjacent requests are independent and zero-duration tokens have no price", () => {
+  const h=book();
+  record(h,p,sample(t),sample(t+3000),"s",[
+    {id:"missing",start:t,end:t+1000,tokens:0,done:true,partial:true},
+    {id:"ok",start:t+1000,end:t+2000,tokens:15,done:true},
+    {id:"instant",start:t+2400,end:t+2400,tokens:10,done:true},
+  ]);
+  const s=total(h,"Today","s",t);
+  assert.equal(s.pricedTokens,15);
+  assert.equal(s.tokens,25);
+  assert.equal(s.genSeconds,1);
+  assert.equal(s.partialTokens,true);
+});
+
+test("keyboard short times normalize on blur just like pasted times", async () => {
+  const {maskTime}=await import("../src/features/monitor/electricity.ts");
+  for (const [digits, expected] of [["700","07:00"],["930","09:30"],["0700","07:00"],["070","07:0"]]) {
+    let v="";
+    for(const c of digits) v=maskTime(v+c,v.length+1).value;
+    assert.equal(maskTime(v,v.length,true).value,expected);
+  }
+});

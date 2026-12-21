@@ -159,12 +159,16 @@ function collect() {
             : system?.inference_gpu;
           const devices = gpu?.available ? gpu.devices : [],
             draws = devices.map((x) => sensor(x.power_draw_w));
+          const cpu = system?.cpu as {
+            power_draw_w?: number;
+            sampled_at_ms?: number;
+            sample_age_ms?: number;
+          } | undefined;
+          const age = cpu?.sample_age_ms ?? 0;
           const sample: Sample = {
             t: measured, mono, zone: new Date(measured).getTimezoneOffset(),
-            cpu: sensor(
-              (system?.cpu as { power_draw_w?: number } | undefined)
-                ?.power_draw_w,
-            ),
+            cpuStamp: cpu?.sampled_at_ms,
+            cpu: age >= 0 && age <= 8000 ? sensor(cpu?.power_draw_w) : null,
             gpu:
               draws.length && draws.every((x) => x != null)
                 ? draws.reduce<number>((s, x) => s + (x ?? 0), 0)
@@ -206,13 +210,11 @@ function collect() {
               done: e.status !== "running",
             });
           }
-          cursor = api?.cursor;
-          legacy = !!api?.legacy;
-          lastServer = api && api.logging_enabled !== false ? serverNow : 0;
           if (!previous && !d.history.paused && d.history.last && d.history.last < sample.t &&
               d.history.days[day(d.history.last)]?.session === session && !d.sample &&
               sample.t - d.history.last > 15000) {
-            previous = { t: d.history.last, cpu: null, gpu: null };
+            previous = { t: d.history.last, zone: new Date(d.history.last).getTimezoneOffset(),
+              cpu: null, gpu: null };
             revision = d.revision;
           }
           if (previous && revision === d.revision) {
@@ -245,7 +247,7 @@ function collect() {
                 h.pending = false;
                 h.running = [];
               }
-              h.legacy = legacy;
+              h.legacy = !!api?.legacy;
               record(h, latest.plan, before, sample, session, requests, uncertain);
               if (h.last === sample.t) {
                 const updated = db().append(latest, before.t);
@@ -262,6 +264,11 @@ function collect() {
               return;
             }
           } else revision = d.revision;
+          // Acknowledge the sensor and completion cursor together only after a
+          // successful write. A retry replays the same uncommitted interval.
+          cursor = api?.cursor;
+          legacy = !!api?.legacy;
+          lastServer = api && api.logging_enabled !== false ? serverNow : 0;
           previous = sample;
           usePower.setState({
             sample,
@@ -269,9 +276,7 @@ function collect() {
             error: "",
           });
         } catch {
-          lastServer = 0;
-          cursor = undefined;
-          previous = null;
+          // Keep the last durable baseline. record() marks outages over 15 s.
           if (!cancelled) failed();
         } finally {
           if (!cancelled) timer = window.setTimeout(tick, nextDelay(performance.now() - started));

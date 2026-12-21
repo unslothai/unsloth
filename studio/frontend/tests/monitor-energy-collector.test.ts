@@ -13,9 +13,11 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     setTimeout(fn: () => void) { callbacks.set(++num,fn); return num; },
     clearTimeout(id: number) { callbacks.delete(id); },
   });
+  let rejectWrite=false;
+  let stamp:number | undefined;
   const fixtures = {
     useEffect(fn: () => (() => void) | undefined) { effects.push(fn); },
-    async fetchSystemInfo() { return {gpu:{available:true,devices:[{power_draw_w:100}]}}; },
+    async fetchSystemInfo() { return {cpu:{power_draw_w:100,sampled_at_ms:stamp,sample_age_ms:stamp==null?undefined:now-stamp},gpu:{available:true,devices:[{power_draw_w:100}]}}; },
     async getApiMonitor() { return {server_time:now/1000,logging_enabled:true,entries}; },
     async getEnergyMonitor() {
       return {server_time:now/1000,logging_enabled:true,cursor:"epoch."+num,partial:false,entries};
@@ -23,7 +25,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   };
   Object.assign(globalThis, {document:new EventTarget(), window:win, fixtures,
     localStorage: {getItem:(k:string)=>items.get(k)??null,
-      setItem:(k:string,v:string)=>items.set(k,v),removeItem:(k:string)=>items.delete(k)}});
+      setItem:(k:string,v:string)=>{if(rejectWrite) throw Error("quota");items.set(k,v);},removeItem:(k:string)=>items.delete(k)}});
   Object.defineProperty(navigator,"locks",{configurable:true,value:{
     request:async (_:string,options: {ifAvailable?:boolean;signal?:AbortSignal} | (()=>void),
       fn?:(lock:object)=>void) => {
@@ -99,4 +101,66 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   const dispose=effects.at(-2)!();
   assert.equal(Math.round(total(state().history,"Session",state().session,now).seconds),12);
   dispose?.();
+
+  async function reset(at:number,mode:"cpu"|"gpu") {
+    stop();
+    entries=[];
+    now=at;
+    stamp=undefined;
+    rejectWrite=false;
+    items.clear();
+    await changePlan({...initial,mode,enabled:true,rates:["10"]},0);
+    stop=await begin();
+  }
+  await t.test("one failed write retries energy and completions exactly once",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    rejectWrite=true;
+    entries=[{...reply,id:"retry",started_at:now/1000+1,finished_at:now/1000+2,completion_tokens:12}];
+    await advance();
+    assert.ok(state().error);
+    rejectWrite=false;
+    await advance();
+    entries=[];
+    await advance();
+    const s=total(state().history,"Today",state().session,now);
+    assert.equal(s.seconds,12);
+    assert.equal(s.tokens,12);
+    assert.equal(s.missing,0);
+    assert.equal(state().error,"");
+  });
+  await t.test("a prolonged write outage leaves a coverage warning",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    rejectWrite=true;
+    for(let i=0;i<5;i++) await advance();
+    rejectWrite=false;
+    await advance();
+    assert.equal(state().history.days[day(now)].sum.missing,18);
+  });
+  await t.test("a suspended tab splits missing time at midnight",async()=>{
+    await reset(new Date(2026,1,1,23,59,27).getTime(),"gpu");
+    await advance();
+    document.dispatchEvent(new Event("freeze"));
+    now+=60000;
+    document.dispatchEvent(new Event("resume"));
+    await wait();
+    const days=state().history.days;
+    assert.equal(days[day(now-60000)].sum.missing,30);
+    assert.equal(days[day(now)].sum.missing,30);
+  });
+  await t.test("stale CPU stamps never add extra energy",async()=>{
+    await reset(now,"cpu");
+    stamp=now+3000;
+    await advance();
+    await advance();
+    await advance();
+    const s=state().history.days[day(now)].sum;
+    assert.equal(s.seconds,3);
+    assert.equal(s.missing,6);
+    assert.ok(Math.abs(s.kwh-100*3/3600000)<1e-10);
+    stamp=now+3000;
+    await advance();
+    assert.equal(state().history.days[day(now)].sum.seconds,6);
+  });
 });

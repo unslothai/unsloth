@@ -24,7 +24,7 @@ export function maskTime(raw: string, position: number, finish = false) {
   const clean = raw.replace(/[.,]/g, ":").replace(/[^0-9:]/g, "");
   const digits = clean.replace(/:/g, "");
   const short = clean.indexOf(":") === 1 ||
-    (finish && !clean.includes(":") && digits.length === 3);
+    (finish && digits.length === 3 && (!clean.includes(":") || Number(digits.slice(0,2)) > 23));
   const number = ((short ? "0" : "") + digits).slice(0, 4);
   const colon = number.length > 2 || (number.length === 2 && clean.includes(":"));
   const value = colon ? number.slice(0,2) + ":" + number.slice(2) : number;
@@ -164,7 +164,7 @@ export function price(p: Plan, t: number) {
   const r = p.rates[z];
   return r === "" ? null : Number(r.replace(",", "."));
 }
-export type Sample = { t: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
+export type Sample = { t: number; cpuStamp?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
 export type RequestWindow = {
   start: number;
   end: number;
@@ -389,14 +389,30 @@ export function record(
   b.running = requests.filter((q) => !q.done && q.id).map((q) => q.id!);
   b.pending = false;
   b.last = z.t;
+  // An unchanged or regressing package timestamp is not a new CPU observation.
+  const freshCpu = z.cpuStamp == null || a.cpuStamp == null || z.cpuStamp > a.cpuStamp;
   const wa = watts(p, a),
-    wz = watts(p, z);
+    wz = freshCpu || p.mode === "gpu" ? watts(p, z) : null;
+  const signature = meterKey(p);
+  function dayRow(at: number) {
+    const row = b.days[day(at)] ??= { sum: empty(), run: empty(), session };
+    if (row.session !== session) {
+      row.session = session;
+      row.run = empty();
+    }
+    return row;
+  }
+  function credit(target: Sum, tokens: number) {
+    // Migrate old summaries before adding any unpriceable completions.
+    target.pricedTokens ??= target.incomplete ? 0 : target.tokens;
+    target.tokens += tokens;
+  }
   const cuts = new Set([a.t, z.t]);
   for (let m = Math.floor(a.t / 60000) * 60000 + 60000; m < z.t; m += 60000)
     cuts.add(m);
-  const entries = requests.filter(
-    (r) => r.end > a.t && r.start < z.t && r.end > r.start,
-  );
+  // Coarse clocks may collapse a completion to a single instant. Its tokens
+  // are known, but there is no measurable generation interval to price.
+  let instant: RequestWindow | undefined;
   // Sweep boundaries once, including bursts much larger than the monitor list.
   const starts = new Map<number, RequestWindow[]>(), ends = new Map<number, RequestWindow[]>();
   function add(map: Map<number, RequestWindow[]>, at: number, q: RequestWindow) {
@@ -405,7 +421,18 @@ export function record(
     if (group) group.push(q);
     else map.set(at, [q]);
   }
-  for (const q of entries) {
+  for (const q of requests) {
+    if (q.end <= a.t || q.start > z.t || q.end < q.start) continue;
+    if (q.start === q.end && q.done) {
+      const row = dayRow(q.end);
+      for (const target of [row.sum, row.run]) {
+        credit(target, Math.max(0, q.tokens));
+        target.partialTokens = true;
+      }
+      if (!instant || q.end > instant.end) instant = q;
+      continue;
+    }
+    if (q.start === z.t || q.end === q.start) continue;
     add(starts, Math.max(a.t, q.start), q);
     add(ends, Math.min(z.t, q.end), q);
   }
@@ -420,15 +447,12 @@ export function record(
       r = times[i],
       secs = ((r - l) / dt) * (elapsed / 1000),
       frac = (l - a.t + (r - a.t)) / (2 * dt);
-    const row = (b.days[day(l)] ??= { sum: empty(), run: empty(), session });
-    if (row.session !== session) {
-      row.session = session;
-      row.run = empty();
-    }
+    const row = dayRow(l);
     const rate = price(p, l);
     const energy = (x: number, y: number) =>
       ((x + (y - x) * frac) * secs) / 3600000;
     const kwh = wa == null || wz == null ? null : energy(wa, wz);
+    const opening = !active && !(l === a.t && continuing);
     for (const q of starts.get(l) ?? []) {
       active++;
       if (invalid(q)) partial++;
@@ -436,7 +460,7 @@ export function record(
     const finishing = ends.get(r) ?? [];
     const targets = [row.sum, row.run];
     if (active) {
-      if (b.end !== l || (l === a.t && !continuing)) {
+      if (opening) {
         b.generation = empty();
         b.start = l;
       }
@@ -445,11 +469,10 @@ export function record(
       targets.push(b.generation);
     }
     for (const s of targets) {
-      const signature = meterKey(p);
       s.meter = s.meter && s.meter !== signature ? "*" : signature;
       if (uncertain || lost || partial) s.partialTokens = true;
       if (uncertain && s === b.generation) s.incomplete = true;
-      if (a.cpu != null && z.cpu != null) s.cpu += energy(a.cpu, z.cpu);
+      if (freshCpu && a.cpu != null && z.cpu != null) s.cpu += energy(a.cpu, z.cpu);
       if (a.gpu != null && z.gpu != null) s.gpu += energy(a.gpu, z.gpu);
       if (kwh == null) s.missing += secs;
       else {
@@ -464,34 +487,40 @@ export function record(
         else s.genCost += kwh * rate;
         for (const q of finishing)
           if (q.done && q.end === r) {
-            if (q.tokens > 0) s.tokens += q.tokens;
-            else s.incomplete = true;
+            if (q.tokens > 0) {
+              s.tokens += q.tokens;
+              if (q.start >= a.t || (q.id && prior.has(q.id))) {
+                credit(row.sum, q.tokens);
+                credit(row.run, q.tokens);
+              }
+            } else s.incomplete = true;
           }
       }
     }
     // Attribute the union once, on completion. Unfinished or partial windows
     // must not contaminate the denominator of future complete generations.
     if (active) {
-      const invalidEnd = partial > 0;
       let running = false;
       for (const q of finishing) {
         active--;
         if (invalid(q)) partial--;
         if (!q.done || q.end > r) running = true;
       }
-      b.pending = active > 0 || running || starts.has(r);
+      b.pending = active > 0 || running;
       const g = b.generation;
-      if (!b.pending && g.tokens > 0 && !invalidEnd) {
+      if (!b.pending && g.tokens > 0 && !g.incomplete) {
         for (const target of [row.sum, row.run]) {
-          target.pricedTokens ??= target.incomplete ? 0 : target.tokens;
-          target.tokens += g.tokens;
-          if (g.incomplete) continue;
+          target.pricedTokens ??= 0;
           target.genSeconds += g.genSeconds;
           target.genCost += g.genCost;
           target.pricedTokens += g.tokens;
         }
       }
     }
+  }
+  if (instant && instant.end > b.end && !b.pending) {
+    b.start = b.end = instant.end;
+    b.generation = { ...empty(), tokens: Math.max(0, instant.tokens), incomplete: true };
   }
   // Integrate with sub-millisecond boundaries, then store v1-compatible dates.
   b.start = Math.floor(b.start);

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -16,6 +17,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Callable, Optional
 
 from utils.account_context import current_account_id
@@ -393,6 +395,7 @@ class ApiMonitor:
         # Shared rows one subject cleared: deleting would erase another caller's history.
         self._hidden_shared: dict[tuple[str, str], set[str]] = {}
         self._energy: dict[tuple[str, str], _EnergyBuffer] = {}
+        self._expiry_loop: Optional[asyncio.AbstractEventLoop] = None
         self._max_entries = max(0, max_entries)
         self._lock = threading.Lock()
         self._callback_condition = threading.Condition(self._lock)
@@ -1018,12 +1021,28 @@ class ApiMonitor:
             stream.sequence += 1
             stream.rows.append(_energy_row(entry))
 
-    def expire_energy(self) -> None:
+    def schedule_energy_expiry(self, loop: asyncio.AbstractEventLoop) -> None:
+        """One sweep per monitor, independent of the number of tabs polling."""
         with self._lock:
-            now = time.monotonic()
-            for key, stream in list(self._energy.items()):
-                if stream.expires <= now:
+            if not self._energy or self._expiry_loop is loop:
+                return
+            if self._expiry_loop is not None and not self._expiry_loop.is_closed():
+                return
+            self._expiry_loop = loop
+
+        def sweep() -> None:
+            with self._lock:
+                now = time.monotonic()
+                expired = [key for key, stream in self._energy.items() if stream.expires <= now]
+                for key in expired:
                     del self._energy[key]
+                if not self._energy:
+                    self._expiry_loop = None
+                    return
+                next_expiry = min(stream.expires for stream in self._energy.values())
+            loop.call_later(max(5, next_expiry - now), sweep)
+
+        loop.call_later(_ENERGY_TTL, sweep)
 
     def energy_snapshot(
         self,
@@ -1056,7 +1075,9 @@ class ApiMonitor:
                     count = stream.sequence - seq
                     result["partial"] = count > len(stream.rows)
                     if count:
-                        result["entries"] = list(stream.rows)[-count:]
+                        rows = list(islice(reversed(stream.rows), min(count, len(stream.rows))))
+                        rows.reverse()
+                        result["entries"] = rows
             result["entries"].extend(
                 _energy_row(row)
                 for row in self._entries

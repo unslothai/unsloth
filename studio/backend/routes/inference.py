@@ -25956,7 +25956,7 @@ async def get_monitor_energy(
     """Content-free, opt-in telemetry. Keep the existing monitor response unchanged."""
     snapshot = api_monitor.energy_snapshot(current_subject, after)
     if snapshot["logging_enabled"]:
-        asyncio.get_running_loop().call_later(61, api_monitor.expire_energy)
+        api_monitor.schedule_energy_expiry(asyncio.get_running_loop())
     return snapshot
 
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import "./electricity.css";
+import { DisclosureSummary } from "@/components/context-summary";
 import { useT } from "@/i18n";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { usePower, changePlan, removeDays } from "./energy-collector";
 import {
@@ -240,6 +241,8 @@ export function ElectricitySettings() {
     show("");
     ask(null);
   }
+  const beforeRanges = useRef<Plan>(current);
+  const shortTime = useRef<HTMLInputElement | null>(null);
   const [ranges, setRanges] = useState<string[] | null>(null);
   const parsed = ranges ? parseRanges(ranges) : null;
   const effective = parsed?.slots ? {...p,slots:parsed.slots} : p;
@@ -263,6 +266,8 @@ export function ElectricitySettings() {
     savingNow(true);
     try {
       await changePlan(effective, expected);
+      set(effective);
+      beforeRanges.current = effective;
       expect(usePower.getState().revision);
       show(t("electricity.saved"));
     } catch (e) {
@@ -458,11 +463,18 @@ export function ElectricitySettings() {
           {t("electricity.timeline")}
         </button>
         <button type="button" className={button} aria-pressed={!!ranges}
-          onClick={() => { if (!ranges) setRanges(formatRanges(p.slots,p.rates.length)); }}>
+          onClick={() => { if (!ranges) {
+            beforeRanges.current = p;
+            setRanges(formatRanges(p.slots,p.rates.length));
+          } }}>
           {t("electricity.byZone")}
         </button>
         {ranges && !parsed?.slots && (
-          <button type="button" className={button} onClick={() => setRanges(null)}>
+          <button type="button" className={button} onClick={() => {
+            const {rates, slots} = beforeRanges.current;
+            patch({rates, slots});
+            setRanges(null);
+          }}>
             {t("electricity.cancel")}
           </button>
         )}
@@ -514,6 +526,7 @@ export function ElectricitySettings() {
                   const pos = input.selectionStart ?? raw.length;
                   const result = maskTime(raw, pos);
                   if (raw.replace(/\D/g, "").length > 4) return;
+                  shortTime.current = /^\d{3}$/.test(raw) ? input : null;
                   setTime(i, result.value);
                   queueMicrotask(() => {
                     if (input === document.activeElement && input.value === result.value)
@@ -536,8 +549,10 @@ export function ElectricitySettings() {
                     setTime(i,maskTime(raw,raw.length,true).value);
                   }
                 }}
-                onBlur={() => {
-                  const { value } = maskTime(slot.start, slot.start.length, true);
+                onBlur={(e) => {
+                  const raw = shortTime.current === e.currentTarget ? slot.start.replace(":", "") : slot.start;
+                  shortTime.current = null;
+                  const { value } = maskTime(raw, raw.length, true);
                   if (value !== slot.start) setTime(i,value);
                 }}
               />
@@ -621,7 +636,7 @@ export function ElectricitySettings() {
         {t("electricity.save")}
       </button>
       <details>
-        <summary className="cursor-pointer">{t("electricity.delete")}</summary>
+        <DisclosureSummary>{t("electricity.delete")}</DisclosureSummary>
         <div className="energy-delete mt-2 flex flex-wrap items-center gap-2">
           <label>
             {t("electricity.from")}{" "}
