@@ -448,7 +448,7 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
     <ContextMenu>
       {/* A box-less span: IconButton passes no handlers on, and the right-click bubbles to here. */}
       <ContextMenuTrigger className="contents">{children}</ContextMenuTrigger>
-      <ContextMenuContent className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52" data-new-tab-menu="">
+      <ContextMenuContent className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52" data-new-tab-menu="" data-pill-menu="">
         <SurfaceContextItem id="side" />
         <ContextMenuItem onSelect={() => useBrowserStore.getState().newTab()}>
           <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-icon" />

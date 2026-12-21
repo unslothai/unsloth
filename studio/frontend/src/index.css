@@ -3402,10 +3402,10 @@ html[data-chat-font] .aui-root {
 
 	/* Concentric with the pill rows: half a 35px row plus the 4px inset. */
 	.pill-menu-items[data-slot],
-	.browser-menu:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"]) {
+	:is(.browser-menu, [data-pill-menu]):is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"]) {
 		border-radius: calc(21.5px * var(--ui-space-scale, 1)) !important;
 	}
-	.browser-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]),
+	:is(.browser-menu, [data-pill-menu]) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]),
 	.pill-menu-items :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"]) {
 		border-radius: 9999px !important;
 	}

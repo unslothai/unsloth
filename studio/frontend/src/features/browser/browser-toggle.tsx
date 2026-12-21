@@ -168,6 +168,7 @@ export function BrowserToggleButton({
       <DropdownMenuContent
         align="end"
         sideOffset={6}
+        data-pill-menu=""
         onPointerEnter={onMouse(clearTimer)}
         onPointerLeave={onMouse(() => hoverTo(false))}
         onCloseAutoFocus={(event) => {
