@@ -99,6 +99,7 @@ from core.inference.mcp_client import (
     MCP_IMAGES_SENTINEL,
     TOOL_CACHE_INVALIDATING_FIELDS,
     _drop_forged_ui_sentinels,
+    _session_log_id,
     cache_tools,
     commit_tool_refresh,
     call_tool_sync,
@@ -15844,7 +15845,7 @@ async def get_enabled_mcp_tools(
                 logger.warning(
                     "MCP server '%s' (%s) discovery failed: %s",
                     server.get("display_name") or server["id"],
-                    server.get("url"),
+                    _session_log_id(server["url"]),
                     payload,
                 )
                 # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.

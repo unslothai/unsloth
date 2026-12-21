@@ -1392,6 +1392,45 @@ def test_get_enabled_mcp_tools_does_not_cache_failures(tmp_path, monkeypatch):
     assert [t["function"]["name"] for t in second] == ["mcp__s1__echo"]
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:9/mcp/?tavilyApiKey=tvly-SECRET",
+        "http://127.0.0.1:9/api/mcp/s/zap-SECRET/mcp",
+    ],
+)
+def test_failed_discovery_keeps_the_server_address_out_of_the_log(url, tmp_path, monkeypatch):
+    from core.inference import mcp_client
+    from core.inference import tools as tools_mod
+    from structlog.testing import capture_logs
+    import asyncio
+
+    _reset_db(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_client, "_tool_cache", {})
+    monkeypatch.setattr(mcp_client, "_probe_cooloff_until", {})
+    mcp_servers_db.create_server(id = "s1", display_name = "Search", url = url, is_enabled = True)
+
+    with capture_logs() as logs:
+        assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
+    assert any("discovery failed" in entry["event"] for entry in logs)
+    assert "SECRET" not in repr(logs)
+
+
+def test_failed_oauth_token_clear_keeps_the_server_address_out_of_the_log(monkeypatch):
+    from core.inference import mcp_client
+    from structlog.testing import capture_logs
+    import asyncio
+
+    def broken_store(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr(mcp_client, "_oauth", broken_store)
+    with capture_logs() as logs:
+        asyncio.run(mcp_client.clear_oauth_tokens_async("https://x/mcp?exaApiKey=exa-SECRET"))
+    assert any("Failed to clear OAuth tokens" in entry["event"] for entry in logs)
+    assert "SECRET" not in repr(logs)
+
+
 def test_refresh_warms_tool_cache(tmp_path, monkeypatch):
     """Clicking Refresh must populate the cache the chat path reads."""
     from core.inference import mcp_client

@@ -1115,7 +1115,11 @@ def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optiona
         try:
             await adapter._storage_oauth_token.delete(key = adapter._get_token_cache_key())
         except Exception as exc:  # noqa: BLE001
-            logger.warning("MCP OAuth: could not drop a dead sign-in for %s: %s", auth.mcp_url, exc)
+            logger.warning(
+                "MCP OAuth: could not drop a dead sign-in for %s: %s",
+                _session_log_id(auth.mcp_url),
+                exc,
+            )
         _invalidate_oauth_catalog(server_id, session)
         raise McpSignInRequired()
 
@@ -1367,7 +1371,9 @@ async def oauth_sign_in_state(url: str, **oauth) -> str:
             return "expired"
         return "signed_in"
     except Exception as exc:  # noqa: BLE001
-        logger.warning("MCP OAuth: could not read the sign-in state for %s: %s", url, exc)
+        logger.warning(
+            "MCP OAuth: could not read the sign-in state for %s: %s", _session_log_id(url), exc
+        )
         return "signed_out"
 
 
@@ -1406,7 +1412,7 @@ async def clear_oauth_tokens_async(url: str, *, oauth_session: Optional[str] = N
     try:
         await _oauth(url, oauth_session = oauth_session).token_storage_adapter.clear()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to clear OAuth tokens for %s: %s", url, exc)
+        logger.warning("Failed to clear OAuth tokens for %s: %s", _session_log_id(url), exc)
 
 
 _IS_WINDOWS = os.name == "nt"
@@ -2000,7 +2006,9 @@ class _McpSession:
                     await asyncio.wait_for(probe(), _SESSION_LIVENESS_TIMEOUT)
                 except Exception:  # noqa: BLE001
                     logger.debug(
-                        "MCP tools/list after connect failed for %s", self.url, exc_info = True
+                        "MCP tools/list after connect failed for %s",
+                        _session_log_id(self.url),
+                        exc_info = True,
                     )
             return client
 
