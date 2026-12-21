@@ -96,12 +96,31 @@ def test_keepalive_card_class(name, geforce):
     assert bool(L._WIN_CUDA_KEEPALIVE_GPU_RE.search(name.lower())) is geforce
 
 
+@pytest.mark.parametrize(
+    "name, geforce",
+    [
+        ("NVIDIA GeForce RTX 5090", True),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", False),
+    ],
+)
+def test_keepalive_card_class_without_torch(monkeypatch, name, geforce):
+    # Chat-only installs have no torch; the card class must still come from the driver-API names.
+    monkeypatch.setitem(sys.modules, "torch", None)
+    B = L.LlamaCppBackend
+    monkeypatch.setattr(B, "_cuda_device_info", staticmethod(lambda: [("", False, 32 << 30, name)]))
+    monkeypatch.setattr(B, "_resolve_visible_physical_ids", staticmethod(lambda: None))
+    assert (
+        B._all_selected_gpus_match(L._WIN_CUDA_KEEPALIVE_GPU_RE, [0], need_torch = False) is geforce
+    )
+    assert B._all_selected_gpus_match(L._WIN_CUDA_KEEPALIVE_GPU_RE, [0]) is False
+
+
 def test_keepalive_card_class_wired_to_selected_gpus():
     src = inspect.getsource(L)
     call = src.index("_win_keepalive = _win_cuda_keepalive_value(\n")
     seg = src[call : call + 400]
     assert "LlamaCppBackend._all_selected_gpus_match(" in seg
-    assert "_WIN_CUDA_KEEPALIVE_GPU_RE, gpu_indices" in seg
+    assert "_WIN_CUDA_KEEPALIVE_GPU_RE, gpu_indices, need_torch = False" in seg
 
 
 @pytest.mark.parametrize("user", ["0", "1", ""])

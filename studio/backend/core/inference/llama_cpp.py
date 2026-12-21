@@ -22489,15 +22489,21 @@ class LlamaCppBackend:
     )
 
     @staticmethod
-    def _all_selected_gpus_match(pattern, gpu_indices = None) -> bool:
-        """True iff every selected NVIDIA GPU name matches pattern (mixed, consumer, ROCm or CPU is False); maps physical ids to mask-relative ordinals for lookup."""
+    def _all_selected_gpus_match(
+        pattern,
+        gpu_indices = None,
+        *,
+        need_torch = True,
+    ) -> bool:
+        """True iff every selected NVIDIA GPU name matches pattern (mixed, consumer, ROCm or CPU is False); maps physical ids to mask-relative ordinals for lookup.
+        need_torch=False also answers on chat-only installs (no CUDA torch) from the driver-API names."""
         try:
-            import torch
-
-            if getattr(torch.version, "hip", None) is not None:
-                return False  # ROCm reuses torch.cuda.*; not a CUDA part
-            if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
-                return False
+            if need_torch:
+                import torch
+                if getattr(torch.version, "hip", None) is not None:
+                    return False  # ROCm reuses torch.cuda.*; not a CUDA part
+                if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+                    return False
             info = LlamaCppBackend._cuda_device_info() or []
 
             # Mirror _get_gpu_free_memory; unset or unparsable CUDA_VISIBLE_DEVICES keeps physical id == ordinal.
@@ -50160,7 +50166,7 @@ class LlamaCppBackend:
                     _win_keepalive = _win_cuda_keepalive_value(
                         env,
                         geforce = LlamaCppBackend._all_selected_gpus_match(
-                            _WIN_CUDA_KEEPALIVE_GPU_RE, gpu_indices
+                            _WIN_CUDA_KEEPALIVE_GPU_RE, gpu_indices, need_torch = False
                         ),
                         **_win_ka_args,
                     )
