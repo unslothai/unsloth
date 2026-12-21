@@ -9048,6 +9048,7 @@ export const zhCN = {
       modelNone: "未加载模型 · 选择一个",
       modelIdle: "{model} · 需要时加载",
       modelUnknown: "Studio 已加载的模型",
+      modelInstead: "正在使用 Studio 已加载的 {model}",
       sandboxed: "工具：沙盒",
       fullAccess: "工具：完全访问",
       telegramConnected: "Telegram 已连接",

@@ -9582,6 +9582,7 @@ export const fa = {
       modelNone: "هیچ مدلی بارگذاری نشده · یکی را انتخاب کنید",
       modelIdle: "{model} · هنگام نیاز بارگذاری می‌شود",
       modelUnknown: "مدل بارگیری‌شده در Studio",
+      modelInstead: "در حال استفاده از {model}، بارگیری‌شده در Studio",
       sandboxed: "ابزارها: سندباکس",
       fullAccess: "ابزارها: دسترسی کامل",
       telegramConnected: "Telegram متصل است",

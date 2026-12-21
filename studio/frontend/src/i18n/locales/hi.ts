@@ -9217,6 +9217,7 @@ export const hi = {
       modelNone: "कोई मॉडल लोड नहीं · एक चुनें",
       modelIdle: "{model} · ज़रूरत पड़ने पर लोड होता है",
       modelUnknown: "Studio में लोड किया गया मॉडल",
+      modelInstead: "Studio में लोड किया गया {model} उपयोग में है",
       sandboxed: "टूल: सैंडबॉक्स",
       fullAccess: "टूल: पूर्ण एक्सेस",
       telegramConnected: "Telegram कनेक्ट है",

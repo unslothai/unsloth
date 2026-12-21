@@ -9319,6 +9319,7 @@ export const th = {
       modelNone: "ยังไม่ได้โหลดโมเดล · เลือกโมเดล",
       modelIdle: "{model} · โหลดเมื่อต้องใช้",
       modelUnknown: "โมเดลที่โหลดใน Studio",
+      modelInstead: "กำลังใช้ {model} ที่โหลดใน Studio",
       sandboxed: "เครื่องมือ: แซนด์บ็อกซ์",
       fullAccess: "เครื่องมือ: การเข้าถึงแบบเต็ม",
       telegramConnected: "เชื่อมต่อ Telegram แล้ว",

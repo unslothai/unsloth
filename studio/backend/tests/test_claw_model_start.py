@@ -43,6 +43,14 @@ class Studio:
             "vision": False,
         }
 
+    def turn_model(
+        self,
+        keeper,
+        job_model = None,
+    ):
+        configured = keeper.claw.config.get("model")
+        return configured if configured and configured == self.model else None
+
     async def load(self, keeper, model):
         self.loads.append(model)
         self.loading = True
@@ -74,6 +82,11 @@ async def _start(
     monkeypatch.setattr(engine, "run_turn", Script())
     monkeypatch.setattr(ModelKeeper, "model_state", lambda keeper: studio.state(keeper))
     monkeypatch.setattr(ModelKeeper, "load_model", lambda keeper, m: studio.load(keeper, m))
+    monkeypatch.setattr(
+        ModelKeeper,
+        "turn_model",
+        lambda keeper, job_model = None: studio.turn_model(keeper, job_model),
+    )
     monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
     service = claw_service.ClawService(None)
     await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
@@ -94,6 +107,7 @@ async def test_a_configured_model_starts_loading_when_the_claw_starts(fake, tmp_
         assert await _until(lambda: studio.model == CONFIGURED)
         ready = await _model(service)
         assert ready["state"] == "ready" and ready["name"] == CONFIGURED
+        assert ready["loaded_instead"] is False
         assert studio.loads == [CONFIGURED]
         assert [n for n in service.status()["notices"] if n.get("kind") == "model"] == []
     finally:
@@ -109,6 +123,7 @@ async def test_a_model_studio_already_serves_is_left_alone(fake, tmp_path, monke
         assert studio.loads == []
         view = await _model(service)
         assert view["state"] == "ready" and view["name"] == "owner/chosen-GGUF"
+        assert view["loaded_instead"] is True
     finally:
         await service.stop()
 
@@ -120,7 +135,8 @@ async def test_none_only_when_nothing_is_configured_or_served(fake, tmp_path, mo
     try:
         await asyncio.sleep(0.3)
         assert studio.loads == []
-        assert (await _model(service))["state"] == "none"
+        nothing = await _model(service)
+        assert nothing["state"] == "none" and nothing["loaded_instead"] is False
         service.config["model"] = CONFIGURED
         idle = await _model(service)
         assert idle["state"] == "idle" and idle["name"] == CONFIGURED

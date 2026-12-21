@@ -9263,6 +9263,7 @@ export const en = {
       modelNone: "Choose a model",
       modelIdle: "{model} · idle",
       modelUnknown: "Studio's loaded model",
+      modelInstead: "Using {model}, loaded in Studio",
       sandboxed: "Sandbox",
       fullAccess: "Full access",
       telegramConnected: "Telegram",

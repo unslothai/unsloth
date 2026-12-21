@@ -9243,6 +9243,7 @@ export const ru = {
       modelNone: "Модель не загружена · Выберите её",
       modelIdle: "{model} · загружается при необходимости",
       modelUnknown: "Модель, загруженная в Studio",
+      modelInstead: "Использует модель {model}, загруженную в Studio",
       sandboxed: "Инструменты: песочница",
       fullAccess: "Инструменты: полный доступ",
       telegramConnected: "Telegram подключён",

@@ -9610,6 +9610,7 @@ export const tr = {
       modelNone: "Model yüklü değil · Bir model seçin",
       modelIdle: "{model} · gerektiğinde yüklenir",
       modelUnknown: "Studio'da yüklü model",
+      modelInstead: "Studio'da yüklü {model} kullanılıyor",
       sandboxed: "Araçlar: korumalı alan",
       fullAccess: "Araçlar: tam erişim",
       telegramConnected: "Telegram bağlı",

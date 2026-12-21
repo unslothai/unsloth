@@ -9224,6 +9224,7 @@ export const zhTW = {
       modelNone: "未載入模型 · 選擇一個",
       modelIdle: "{model} · 需要時載入",
       modelUnknown: "Studio 已載入的模型",
+      modelInstead: "正在使用 Studio 已載入的 {model}",
       sandboxed: "工具：沙箱",
       fullAccess: "工具：完整存取",
       telegramConnected: "Telegram 已連線",

@@ -9686,6 +9686,7 @@ export const nl = {
       modelNone: "Geen model geladen · Kies er een",
       modelIdle: "{model} · wordt geladen wanneer nodig",
       modelUnknown: "Model geladen in Studio",
+      modelInstead: "Gebruikt {model}, geladen in Studio",
       sandboxed: "Tools: sandbox",
       fullAccess: "Tools: volledige toegang",
       telegramConnected: "Telegram verbonden",

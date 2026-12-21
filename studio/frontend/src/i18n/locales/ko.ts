@@ -9151,6 +9151,7 @@ export const ko = {
       modelNone: "로드된 모델 없음 · 선택하세요",
       modelIdle: "{model} · 필요할 때 로드됨",
       modelUnknown: "Studio에 로드된 모델",
+      modelInstead: "Studio에 로드된 {model} 사용 중",
       sandboxed: "도구: 샌드박스",
       fullAccess: "도구: 전체 액세스",
       telegramConnected: "Telegram 연결됨",

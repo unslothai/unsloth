@@ -9659,6 +9659,7 @@ export const uk = {
       modelNone: "Модель не завантажено · Виберіть її",
       modelIdle: "{model} · завантажується за потреби",
       modelUnknown: "Модель, завантажена в Studio",
+      modelInstead: "Використовує модель {model}, завантажену в Studio",
       sandboxed: "Інструменти: пісочниця",
       fullAccess: "Інструменти: повний доступ",
       telegramConnected: "Telegram під’єднано",

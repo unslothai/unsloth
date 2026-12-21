@@ -9619,6 +9619,7 @@ export const id = {
       modelNone: "Tidak ada model yang dimuat · Pilih satu",
       modelIdle: "{model} · dimuat saat dibutuhkan",
       modelUnknown: "Model yang dimuat di Studio",
+      modelInstead: "Memakai {model} yang dimuat di Studio",
       sandboxed: "Alat: sandbox",
       fullAccess: "Alat: akses penuh",
       telegramConnected: "Telegram terhubung",

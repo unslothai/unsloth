@@ -9199,6 +9199,7 @@ export const ar = {
       modelNone: "لا يوجد نموذج محمّل · اختر واحدًا",
       modelIdle: "{model} · يُحمَّل عند الحاجة",
       modelUnknown: "النموذج المحمّل في Studio",
+      modelInstead: "يستخدم {model} المحمّل في Studio",
       sandboxed: "الأدوات: البيئة المعزولة",
       fullAccess: "الأدوات: وصول كامل",
       telegramConnected: "Telegram متصل",

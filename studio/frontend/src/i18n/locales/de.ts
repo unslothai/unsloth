@@ -9308,6 +9308,7 @@ export const de = {
       modelNone: "Kein Modell geladen · Wähle eines",
       modelIdle: "{model} · wird bei Bedarf geladen",
       modelUnknown: "In Studio geladenes Modell",
+      modelInstead: "Verwendet {model}, in Studio geladen",
       sandboxed: "Tools: Sandbox",
       fullAccess: "Tools: Vollzugriff",
       telegramConnected: "Telegram verbunden",
