@@ -11,7 +11,7 @@ import {
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useChatRuntimeStore } from "@/features/chat";
+import { ModelPickerSizeSection } from "../components/model-picker-size-controls";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
@@ -169,12 +169,6 @@ function GpuRenderingRow() {
 export function AppearanceTab() {
   const t = useT();
   const paletteName = usePaletteName();
-  const pickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.pickerMonochromeIcons,
-  );
-  const setPickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.setPickerMonochromeIcons,
-  );
   const { pinned, setPinned } = useSidebarPin();
   const sidebarNavSectionRef = useRef<HTMLDivElement | null>(null);
   const profileMenuSectionRef = useRef<HTMLDivElement | null>(null);
@@ -324,19 +318,9 @@ export function AppearanceTab() {
         <SettingsRow label={t("chatBackground.outline")}>
           <ComposerOutlineSliderRow />
         </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-          description={t(
-            "settings.chat.modelSelection.pickerMonochromeIconsDescription",
-          )}
-        >
-          <Switch
-            aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-            checked={pickerMonochromeIcons}
-            onCheckedChange={setPickerMonochromeIcons}
-          />
-        </SettingsRow>
       </SettingsSection>
+
+      <ModelPickerSizeSection />
 
       <SettingsSection title={t("settings.appearance.code.title")}>
         <SettingsRow

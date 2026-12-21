@@ -543,6 +543,7 @@ export function syncModelCapabilities(
     has_audio_input?: boolean;
     has_video_input?: boolean;
     speaks?: boolean;
+    chat_audio?: boolean;
   },
 ): void {
   const store = useChatRuntimeStore.getState();
@@ -558,6 +559,7 @@ export function syncModelCapabilities(
     hasVideoInput: Boolean(resp.has_video_input),
 
     speaks: Boolean(resp.speaks),
+    chatAudio: Boolean(resp.chat_audio),
   };
   const idx = models.findIndex((m) => m.id === modelId);
   if (idx === -1) {

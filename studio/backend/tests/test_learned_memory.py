@@ -195,6 +195,62 @@ def test_context_is_injected_bounded_and_never_slices_facts(db):
     assert payload.messages[0].role == "system" and "語" in payload.messages[0].content
 
 
+def test_omitted_memory_lookup(db):
+    from routes import inference as inf
+
+    memory.update(None, "release_codename", "RAVEN", 0)
+    memory.update(None, "codename_archive", "OLD", 1)
+    memory.update(None, "editor", "Neovim", 2)
+    payload = ChatCompletionRequest(
+        model = "probe", thread_id = "chat", messages = [{"role": "user", "content": "Codename?"}]
+    )
+    memory.apply_to_request(payload, 2048)
+    assert "RAVEN" not in payload.messages[0].content
+    tools = memory.offer("chat")
+    args = {"scope": "personal", "lookup": "release codename"}
+    assert "RAVEN" in memory.execute(args, "chat")
+    assert "RAVEN" in memory.execute({**args, "lookup": "personal.release_codename"}, "chat")
+    assert "lookup" in tools[0]["function"]["parameters"]["properties"]
+    assert "lookup" in inf._build_tool_action_nudge(tools = tools, model_name = "test")
+    assert "RAVEN" in memory.execute({**args, "lookup": "raven"}, "chat")
+    matches = memory.execute({**args, "lookup": "codename"}, "chat")
+    assert "release_codename" in matches and "RAVEN" not in matches
+    assert memory.execute({**args, "value": None, "key": "editor"}, "chat").startswith("Error:")
+    assert memory.read()["revision"] == 3
+    memory.update(None, "release_codename", "NEW", 3)
+    assert memory.execute(args, "chat").startswith("Error:")
+    memory.apply_to_request(payload, 8192)
+    assert "lookup" not in memory.offer("chat")[0]["function"]["parameters"]["properties"]
+    assert memory.execute(args, "chat").startswith("Error:")
+
+
+def test_lookup_tracks_live_memory_permissions(db):
+    memory.update(None, "editor", "Neovim", 0)
+    memory.update("p", "editor", "Vim", 0)
+    memory.context("project-chat", 16)
+    memory.offer("project-chat")
+    args = {"scope": "project", "lookup": "editor"}
+    assert "Vim" in memory.execute(args, "project-chat")
+    assert memory.execute(args, "chat").startswith("Error:")
+    db[2]["p"] = "project_only"
+    assert memory.execute({**args, "scope": "personal"}, "project-chat").startswith("Error:")
+    db[0]["learned_memory_enabled"] = False
+    assert memory.execute(args, "project-chat").startswith("Error:")
+    assert memory.offer("project-chat") == []
+
+
+def test_short_facts_fit_small_windows(db):
+    memory.offer("project-chat")
+    assert _write("style", "Metric", "project-chat").startswith("Memory updated")
+    result = memory.execute(
+        {"scope": "project", "key": "version", "value": "RAVEN"}, "project-chat"
+    )
+    assert result.startswith("Memory updated")
+    block = memory.context("project-chat", 2048)
+    assert len(block["text"].encode()) <= 128
+    assert [fact["value"] for fact in block["facts"]] == ["Metric", "RAVEN"]
+
+
 def test_context_reports_selected_facts_and_attribution_for_omitted_facts(db):
     personal = dict(scope = "personal", key = "style", value = 'Use "short" examples.\nUse metric units.')
     project = dict(scope = "project", key = "stack", value = "Rust")

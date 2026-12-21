@@ -95,6 +95,17 @@ function discoverErrorTitle(kind: DiscoverErrorKind, hub: string): string {
   }
 }
 
+// Toast history retains the callback after the catalog unmounts.
+function useDiscoverRetry(retrySearch: () => void) {
+  return useCallback(() => {
+    clearRemoteBackoff();
+    retrySearch();
+    toast.message("Retrying…", {
+      description: "Reaching Hugging Face for the latest models.",
+    });
+  }, [retrySearch]);
+}
+
 export function useDiscoverSearch({
   debouncedQuery,
   accessToken,
@@ -186,14 +197,7 @@ export function useDiscoverSearch({
     return rawFetchMore();
   }, [canProbe, hasMore, needsRestart, rawFetchMore, retrySearch]);
 
-  const handleRetrySearch = useCallback(() => {
-    // Always re-probe so users can test a network fix without waiting out the timer.
-    clearRemoteBackoff();
-    retrySearch();
-    toast.message("Retrying…", {
-      description: "Reaching Hugging Face for the latest models.",
-    });
-  }, [retrySearch]);
+  const handleRetrySearch = useDiscoverRetry(retrySearch);
 
   const lastErrorRef = useRef<DiscoverErrorKind | null>(null);
   useEffect(() => {

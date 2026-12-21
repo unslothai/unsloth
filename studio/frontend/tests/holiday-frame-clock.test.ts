@@ -276,3 +276,103 @@ test("ember drag follows elapsed time, so the 15 a second clock moves embers lik
   for (const [got, want] of [[half[0], s30 ** 2], [half[1], e30 ** 2], [half[2], x30 ** 2]])
     assert.ok(Math.abs(got - want) < 1e-12);
 });
+
+// Headless and software-composited Chromium start a requested frame at once and stamp it with the last vsync, so
+// the stamp predates the wake-up timer: every draw used to read as early and cost a second, empty frame.
+function runStale(ms: number, onFrame: (inFrame: boolean) => void = () => undefined): void {
+  const end = now + ms;
+  let grid = Math.ceil(now / vsync) * vsync;
+  const deliver = (stamp: number) => {
+    const due = [...frames];
+    frames.clear();
+    onFrame(true);
+    for (const [, fn] of due) fn(stamp);
+    onFrame(false);
+  };
+  for (;;) {
+    let next: [number, { due: number; fn: () => void }] | undefined;
+    for (const entry of timers) if (!next || entry[1].due < next[1].due) next = entry;
+    const timerDue = next ? next[1].due : Number.POSITIVE_INFINITY;
+    const frameDue = frames.size ? grid : Number.POSITIVE_INFINITY;
+    if (Math.min(timerDue, frameDue) > end) break;
+    if (frameDue <= timerDue) {
+      now = grid;
+      deliver(grid);
+    } else if (next) {
+      timers.delete(next[0]);
+      now = next[1].due;
+      next[1].fn();
+      if (frames.size) {
+        now += 1;
+        deliver(Math.floor(now / vsync) * vsync);
+      }
+    }
+    while (grid <= now) grid += vsync;
+  }
+  now = end;
+}
+
+test("on a clock whose frames start at once with a stale stamp, each draw is one frame and the CSS steps land in it", () => {
+  vsync = 1000 / 60;
+  let inFrame = false;
+  let setsInFrame = 0;
+  const lights = {
+    animationName: "holiday-twinkle",
+    playState: "running",
+    t: 0 as number,
+    sets: 0,
+    effect: { getComputedTiming: () => ({ iterations: Number.POSITIVE_INFINITY }) },
+    pause() {
+      lights.playState = "paused";
+    },
+    play() {
+      lights.playState = "running";
+    },
+    get currentTime() {
+      return lights.t;
+    },
+    set currentTime(v: number) {
+      lights.t = v;
+      lights.sets++;
+      if (inFrame) setsInFrame++;
+    },
+  };
+  g.document = { getAnimations: () => [lights] };
+  try {
+    const draws: number[] = [];
+    rafRequests = 0;
+    const stop = onHolidayFrame((t) => draws.push(t));
+    runStale(2000, (f) => {
+      inFrame = f;
+    });
+    stop();
+    assert.ok(draws.length >= 56 && draws.length <= 61, `${draws.length} draws in 2 s`);
+    for (let i = 2; i < draws.length; i++) {
+      const gap = draws[i] - draws[i - 1];
+      assert.ok(gap >= 1000 / 30 - 1 && gap < 1000 / 30 + 3, `gap ${gap}`);
+    }
+    // One frame per draw (the first, which finds the clock stale, may take two).
+    assert.ok(rafRequests <= draws.length + 2, `${rafRequests} rAF for ${draws.length} draws`);
+    assert.ok(Math.abs(lights.sets - draws.length) <= 2, `${lights.sets} steps for ${draws.length} draws`);
+    // Stepped in the wake-up timer's task, not inside the frame (which made Blink run one more frame).
+    assert.ok(setsInFrame <= 1, `${setsInFrame} of ${lights.sets} steps inside a rAF callback`);
+    assert.equal(frames.size + timers.size, 0);
+  } finally {
+    g.document = undefined;
+  }
+});
+
+test("a clock that holds frames for the vsync keeps its wake-up lead after a stale clock unsubscribes", () => {
+  vsync = 1000 / 60;
+  const once = onHolidayFrame(() => undefined);
+  runStale(500);
+  once();
+  const draws: number[] = [];
+  rafRequests = 0;
+  const stop = onHolidayFrame((t) => draws.push(t));
+  run(2000);
+  stop();
+  const expected = 2000 / (Math.ceil((1000 / 30 - 1) / vsync - 1e-9) * vsync);
+  assert.ok(draws.length >= expected - 2 && draws.length <= expected + 1, `${draws.length} draws`);
+  assert.ok(rafRequests <= draws.length + 2, `${rafRequests} rAF for ${draws.length} draws`);
+});

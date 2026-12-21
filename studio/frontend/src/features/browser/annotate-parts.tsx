@@ -51,7 +51,7 @@ export function Mark({
         disabled={!onOpen}
         className={cn(
           "pointer-events-auto absolute flex animate-in cursor-pointer items-center justify-center rounded-full rounded-bl-[4px] bg-primary font-semibold tabular-nums text-primary-foreground shadow-md ring-2 ring-background transition-transform fade-in-0 zoom-in-50 duration-150 hover:scale-110 disabled:cursor-default",
-          compact ? "size-6 text-[11px]" : "size-8 text-ui-13",
+          compact ? "size-6 text-ui-11" : "size-8 text-ui-13",
         )}
         style={
           compact

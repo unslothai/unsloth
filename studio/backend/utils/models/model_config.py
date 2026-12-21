@@ -1872,7 +1872,13 @@ def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Opti
     model_config = read_model_config()
     if model_config is None:
         return None, False
-    return ("audio_vlm" if model_config.get("audio_config") else None), True
+    from core.inference.local_model_resolver import _host_serves_mlx
+
+    thinker = model_config.get("thinker_config")
+    mlx_hears_thinker = (
+        isinstance(thinker, dict) and thinker.get("audio_config") and _host_serves_mlx()
+    )
+    return ("audio_vlm" if model_config.get("audio_config") or mlx_hears_thinker else None), True
 
 
 def _detect_audio_from_tokenizer(
