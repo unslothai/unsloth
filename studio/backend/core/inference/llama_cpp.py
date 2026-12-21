@@ -16194,6 +16194,9 @@ def _hip_inventory_physical_ids() -> tuple[bool, Optional[list[int]]]:
     def _mask(name: str) -> Optional[str]:
         return os.environ.get(name) if name in _HIP_ORDINAL_MASK_ENV else None
 
+    if _env_switch_off(_HIP_MASKED_INVENTORY_SWITCH):
+        # The old rule, on every OS: any mask declines.
+        return (not any(_mask(n) is not None for n in _HIP_ORDINAL_MASK_ENV)), None
     rocr = None if sys.platform == "win32" else _mask("ROCR_VISIBLE_DEVICES")
     hip = _mask("HIP_VISIBLE_DEVICES")
     cvd = _mask("CUDA_VISIBLE_DEVICES")
@@ -16202,8 +16205,6 @@ def _hip_inventory_physical_ids() -> tuple[bool, Optional[list[int]]]:
     set_masks = [v for v in (rocr, hip, cvd) if v is not None]
     if not set_masks:
         return True, None
-    if _env_switch_off(_HIP_MASKED_INVENTORY_SWITCH):
-        return False, None
     if rocr is not None and (hip is not None or cvd is not None):
         return False, None
     raw = rocr if rocr is not None else hip if hip is not None else cvd
