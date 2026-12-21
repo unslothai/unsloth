@@ -1739,8 +1739,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 /// the point after which a crash is no longer a launch failure.
 #[tauri::command]
 fn renderer_ready(app: tauri::AppHandle) {
-    // The frontend shows the window itself on these paths, bypassing show_main_window; a close
-    // that lands before this call has already chosen the policy.
+    // Frontend shows the window itself, bypassing show_main_window; a prior close set the policy.
     #[cfg(target_os = "macos")]
     if app
         .get_window("main")
