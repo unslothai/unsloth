@@ -14,7 +14,7 @@ from core.external_import import claude, codex, opencode, project_id_for, projec
 from core.external_import import run_import, sync, thread_id_for, unsloth
 
 from .test_external_import import _append, _messages, _rollout, _session, _write, c_asst, c_user
-from .test_external_import import claude_home, client, codex_home
+from .test_external_import import claude_home, client, codex_home, cursor_home
 
 SCRATCH = "/Users/me/Library/Application Support/Claude/scratch-workspaces/a/b/scratch-1"
 OPENCODE_V1 = """
@@ -594,6 +594,19 @@ def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
     request = {"chats": False, "mcpServers": ["prod", "staging"]}
     assert client.post("/api/import/claude", json = request).json()["mcp_servers_added"] == 2
     assert sorted(s["display_name"] for s in mcp_servers_db.list_servers()) == ["prod", "staging"]
+
+
+def test_setup_splits_a_one_string_cursor_command(cursor_home, client):
+    from core.inference import mcp_client
+    from storage import mcp_servers_db
+
+    cursor_home.mkdir(parents = True)
+    servers = {"playwright": {"command": "npx @playwright/mcp@latest"}}
+    (cursor_home / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
+    request = {"chats": False, "mcpServers": ["playwright"]}
+    assert client.post("/api/import/cursor", json = request).json()["mcp_servers_added"] == 1
+    [server] = mcp_servers_db.list_servers()
+    assert mcp_client.parse_stdio_command(server["url"]) == ["npx", "@playwright/mcp@latest"]
 
 
 def test_crlf_instructions_import_once(claude_home, client):

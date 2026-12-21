@@ -54,6 +54,7 @@ def _strings(value) -> dict[str, str]:
 
 def _server(name: str, spec: dict) -> Optional[McpServer]:
     from core.inference.mcp_client import join_stdio_command
+    from core.inference.mcp_config_import import stdio_argv
 
     url = spec.get("url") or spec.get("httpUrl") or spec.get("serverUrl")
     if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")):
@@ -62,10 +63,10 @@ def _server(name: str, spec: dict) -> Optional[McpServer]:
     if isinstance(command, list):
         argv = [str(c) for c in command]
     elif isinstance(command, str) and command.strip():
-        argv = [
+        argv = stdio_argv(
             command.strip(),
-            *(str(a) for a in spec.get("args") or [] if isinstance(a, (str, int, float))),
-        ]
+            [a for a in spec.get("args") or [] if isinstance(a, (str, int, float))],
+        )
     else:
         return None
     return McpServer(
