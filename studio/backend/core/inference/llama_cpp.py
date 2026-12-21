@@ -14008,6 +14008,8 @@ class _PinOptIn:
     value: str = "1"
     # ggml types, at least one tensor of which must run on the CPU (_cpu_runs_weight_types); =on never lifts it
     cpu_types: frozenset = frozenset()
+    # the output layer must run on a GPU: closed for CPU-only hosts / binaries and -ngl 0; =on never lifts it
+    gpu_only: bool = False
 
 
 # GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
@@ -14105,6 +14107,35 @@ def _linux_amd_x86() -> bool:
     return _linux_x86_cpu_vendor() == "AuthenticAMD"
 
 
+_GGML_TYPE_Q4_K = 12
+
+
+@functools.lru_cache(maxsize = 1)
+def _cpu_has_avx512_vnni() -> bool:
+    """x86-64 host whose CPU has AVX-512 VNNI + BW (numpy's runtime dispatch probe, else /proc/cpuinfo flags)."""
+    if not _x86_64_linux_or_windows():
+        return False
+    try:
+        import numpy as np
+
+        core = getattr(np, "_core", None) or getattr(np, "core")
+        features = core._multiarray_umath.__cpu_features__
+        return bool(features.get("AVX512VNNI") and features.get("AVX512BW"))
+    except Exception:  # noqa: BLE001 -- no numpy probe: read the kernel's flags
+        pass
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        with open("/proc/cpuinfo", "r", encoding = "utf-8", errors = "replace") as f:
+            for line in f:
+                if line.startswith("flags") and ":" in line:
+                    flags = line.split(":", 1)[1].split()
+                    return "avx512_vnni" in flags and "avx512bw" in flags
+    except OSError:
+        pass
+    return False
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks. Studio Auto argv, one RTX 5090,
     # greedy JSON-schema decode: Gemma-4-26B-A4B +4.3%, Qwen4-35B-A3B +1.5% (sampled +4.1% / +6.8%), tool calls flat,
@@ -14181,6 +14212,34 @@ _PIN_OPT_INS = (
         # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
         when = _moe_cache_on_mapped,
     ),
+    # Device top-k shortlist for min_p / top_p chains with top_k off: settles the nucleus from the k candidates the
+    # CUDA graph already keeps (else one host scan) instead of copying and sorting the full vocabulary row. Studio
+    # argv, one RTX 5090, resident models, Studio presets: gpt-oss-20b +8.0% decode / +8.5% chat, Llama-3.1-8B
+    # +10.6% / +10.3%, NemoChonk IQ2_XXS +6.3% / +7.1%, same seeded text; a spilled 24 GB plan +1.2%. The pin
+    # itself stays inert per request for top_k > 0, temperature 0, mirostat, grammar or a non -inf logit bias.
+    # CUDA only: llama.cpp keeps the device top-k off on other backends by default. A CPU-resident output layer
+    # would only take the host scan tier, never timed, so CPU-only and -ngl 0 launches stay closed.
+    _PinOptIn(
+        "LLAMA_DEV_TOPK_NUCLEUS",
+        "UNSLOTH_DEV_TOPK_NUCLEUS",
+        _LLAMA_COMMON_LIB_GLOBS,
+        None,
+        gpu_only = True,
+    ),
+    # Q4_K routed-expert GEMV that unpacks each repacked weight block once for four routes of the same expert
+    # (AVX-512 VNNI kernel, same output bits). Studio CPU-only argv, Gemma-4-26B-A4B on a Ryzen 7 9700X: prompt
+    # 4K +18.7%, decode +1.7%, same text. Spilled GPU plans (experts on the CPU) were not timed. The kernel is only
+    # built into the VNNI CPU variants, so other hosts would ignore it; the host gate keeps the env off there too.
+    _PinOptIn(
+        "GGML_CPU_Q4K_ROUTE4",
+        "UNSLOTH_CPU_Q4K_ROUTE4",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),  # host-side kernel: the GPU backend does not change it
+        single_gpu = False,
+        host = lambda: _cpu_has_avx512_vnni(),  # late bound: tests swap the probe
+        cpu_types = frozenset({_GGML_TYPE_Q4_K}),
+    ),
 )
 
 
@@ -14236,6 +14295,8 @@ def _pin_opt_in_env(
                 continue
             lib_dir = lib_dir or _llama_lib_dir(binary)
             if not _lib_reads_env(lib_dir, row.globs, row.env):
+                continue
+            if row.gpu_only and (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
             # Last: a build without the switch never pays the no-GPU probe or the GGUF header read.
             if row.cpu_types and not _cpu_runs_weight_types(

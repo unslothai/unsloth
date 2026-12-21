@@ -96,7 +96,12 @@ def test_other_models_and_stock_builds_are_left_alone(plans):
 
 
 def test_only_env_changes(plans):
-    on = {k: v for k, v in (plans["m32"]["env_added"] or {}).items() if k != KEY}
+    # LLAMA_DEV_TOPK_NUCLEUS is the other row a single-GPU CUDA launch with every pin marker gets.
+    on = {
+        k: v
+        for k, v in (plans["m32"]["env_added"] or {}).items()
+        if k not in (KEY, "LLAMA_DEV_TOPK_NUCLEUS")
+    }
     assert on == dict(plans["m32_stock"]["env_added"] or {})
     assert H.summary({**plans["m32"], "env_added": {}}) == H.summary(
         {**plans["m32_stock"], "env_added": {}}

@@ -27,6 +27,8 @@ ALL = (
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
+    "LLAMA_DEV_TOPK_NUCLEUS",
+    "GGML_CPU_Q4K_ROUTE4",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -479,3 +481,170 @@ def test_mmq_few_multi_kill_switch(tmp_path, monkeypatch):
     assert done == ["GGML_CUDA_MMQ_FEW_MULTI"]
     done, _ = _run(binary, MTP, arch = "muse-glimmer", n_gpus = 2)
     assert done == []
+
+
+NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
+NUCLEUS_LIBS = {**LIBS, "libllama-common.so.1.1.1": ("LLAMA_GRAMMAR_TILES", NUCLEUS)}
+
+
+@pytest.mark.parametrize("arch", ["gemma4", "gpt-oss", "llama", "nemochonk", "qwen35"])
+def test_nucleus_any_model_on_cuda(tmp_path, arch):
+    done, env = _run(_build(tmp_path, NUCLEUS_LIBS), [], arch = arch)
+    assert NUCLEUS in done and env[NUCLEUS] == "1"
+
+
+@pytest.mark.parametrize(
+    "backend", ["cpu", "rocm", "vulkan", "metal", "sycl", "unified", "unknown"]
+)
+def test_nucleus_only_where_the_device_top_k_runs(tmp_path, backend):
+    done, env = _run(_build(tmp_path, NUCLEUS_LIBS), [], arch = "gpt-oss", backend = backend)
+    assert done == [] and env == {}
+
+
+def test_nucleus_gates(tmp_path, monkeypatch):
+    binary = _build(tmp_path, NUCLEUS_LIBS)
+    # r14.2 libraries do not read it: dormant.
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old), [], arch = "llama") == ([], {})
+    # Measured on one GPU; an unknown count is not a refusal.
+    assert _run(binary, [], arch = "llama", n_gpus = 2) == ([], {})
+    assert NUCLEUS in _run(binary, [], arch = "llama", n_gpus = None)[0]
+    # The user's value (empty included) wins.
+    for value in ("0", "", "1"):
+        done, env = _run(binary, [], env = {NUCLEUS: value}, arch = "llama")
+        assert done == [] and env == {NUCLEUS: value}
+    # The output layer on the CPU (CPU-only host or binary, -ngl 0, --device none): only the untimed host scan tier.
+    for args in (["-ngl", "0"], ["--device", "none"]):
+        assert _run(binary, args, arch = "llama") == ([], {})
+    env = {}
+    assert (
+        lc._pin_opt_in_env(
+            [binary, "-m", "m.gguf"],
+            env,
+            architecture = "llama",
+            backend = "cuda",
+            n_gpus = 1,
+            weights_on_cpu = True,
+        )
+        == []
+        and env == {}
+    )
+    monkeypatch.setenv("UNSLOTH_DEV_TOPK_NUCLEUS", "off")
+    assert _run(binary, [], arch = "llama") == ([], {})
+    monkeypatch.setenv("UNSLOTH_DEV_TOPK_NUCLEUS", "on")
+    assert _run(binary, [], arch = "llama", backend = "rocm", n_gpus = 2)[1] == {NUCLEUS: "1"}
+    assert _run(binary, ["-ngl", "0"], arch = "llama") == ([], {})
+
+
+ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
+ROUTE4_LIBS = {"libggml-cpu-icelake.so": (ROUTE4,)}
+GEMMA_Q4K = (
+    ("token_embd.weight", Q8_0),
+    ("blk.0.attn_q.weight", Q8_0),
+    ("blk.0.ffn_gate_up_exps.weight", Q4_K),
+    ("blk.0.ffn_down_exps.weight", Q8_0),
+    ("blk.0.ffn_gate_inp.weight", F32),
+)
+
+
+@pytest.fixture
+def vnni(monkeypatch):
+    monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: True)
+
+
+def _route4(
+    binary,
+    model,
+    args = (),
+    env = None,
+    on_cpu = False,
+    arch = "gemma4",
+    backend = "cuda",
+):
+    env = {} if env is None else env
+    cmd = [binary, "-m", model, *args]
+    done = lc._pin_opt_in_env(
+        cmd, env, architecture = arch, backend = backend, n_gpus = 1, weights_on_cpu = on_cpu
+    )
+    return done, env
+
+
+def test_route4_cpu_only_gemma_q4k(tmp_path, vnni):
+    binary, model = (
+        _build(tmp_path, ROUTE4_LIBS),
+        _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
+    )
+    assert _route4(binary, model, on_cpu = True, backend = "cpu") == ([ROUTE4], {ROUTE4: "1"})
+    for args in (["--device", "none"], ["-ngl", "0"]):
+        assert _route4(binary, model, args)[1] == {ROUTE4: "1"}
+
+
+@pytest.mark.parametrize(
+    "args, env",
+    [
+        (["-ot", "blk\\..*_exps\\.=CPU"], {}),
+        (["--n-cpu-moe", "12"], {}),
+        ([], {"LLAMA_ARG_N_CPU_MOE": "4"}),
+    ],
+)
+def test_route4_spilled_q4k_experts(tmp_path, vnni, args, env):
+    binary, model = (
+        _build(tmp_path, ROUTE4_LIBS),
+        _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
+    )
+    done, out = _route4(binary, model, args, dict(env), backend = "rocm")
+    assert done == [ROUTE4] and out == {**env, ROUTE4: "1"}
+
+
+def test_route4_left_alone(tmp_path, vnni, monkeypatch):
+    binary, model = (
+        _build(tmp_path, ROUTE4_LIBS),
+        _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
+    )
+    # Experts on the GPU, another model, no Q4_K on the CPU, a library without the kernel.
+    assert _route4(binary, model) == ([], {})
+    assert _route4(binary, model, on_cpu = True, arch = "qwen4exp") == ([], {})
+    q8 = _gguf(tmp_path / "q8.gguf", (("blk.0.ffn_gate_up_exps.weight", Q8_0),), arch = "gemma4")
+    assert _route4(binary, q8, on_cpu = True) == ([], {})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _route4(
+        _build(old, {"libggml-cpu-icelake.so": ("GGML_CPU_Q4K_ROUTE4X",)}), model, on_cpu = True
+    ) == ([], {})
+    for value in ("0", "", "1"):
+        assert _route4(binary, model, env = {ROUTE4: value}, on_cpu = True) == ([], {ROUTE4: value})
+    monkeypatch.setenv("UNSLOTH_CPU_Q4K_ROUTE4", "off")
+    assert _route4(binary, model, on_cpu = True) == ([], {})
+
+
+def test_route4_needs_avx512_vnni(tmp_path, monkeypatch):
+    binary, model = (
+        _build(tmp_path, ROUTE4_LIBS),
+        _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
+    )
+    monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: False)
+    assert _route4(binary, model, on_cpu = True) == ([], {})
+    # =on never lifts the host gate.
+    monkeypatch.setenv("UNSLOTH_CPU_Q4K_ROUTE4", "on")
+    assert _route4(binary, model, on_cpu = True) == ([], {})
+
+
+def test_route4_windows_dll(tmp_path, vnni):
+    binary = _build(tmp_path, {"ggml-cpu-icelake.dll": (ROUTE4,)})
+    model = _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4")
+    assert _route4(binary, model, on_cpu = True)[1] == {ROUTE4: "1"}
+
+
+@pytest.mark.parametrize(
+    "platform_name, machine", [("darwin", "arm64"), ("linux", "aarch64"), ("win32", "ARM64")]
+)
+def test_vnni_probe_needs_x86_64(monkeypatch, platform_name, machine):
+    lc._cpu_has_avx512_vnni.cache_clear()
+    monkeypatch.setattr(lc.sys, "platform", platform_name)
+    monkeypatch.setattr("platform.machine", lambda: machine)
+    monkeypatch.delenv("PROCESSOR_ARCHITEW6432", raising = False)
+    try:
+        assert lc._cpu_has_avx512_vnni() is False
+    finally:
+        lc._cpu_has_avx512_vnni.cache_clear()

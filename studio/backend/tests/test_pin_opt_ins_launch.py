@@ -35,6 +35,8 @@ CELLS = {
     "ink24": "cuda-linux|inkling2_mini_q4kxl|v24|g4|r64|pin_oi_lib",
 }
 FP4 = "GGML_CPU_FP4_ROWS4"
+NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
+ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 PINS = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
@@ -118,7 +120,11 @@ def test_kill_switches(plans):
 def test_build_without_the_switches_is_left_alone(plans):
     assert _pins(plans["g12_stock"]) == set()
     stock = dict(plans["g12_stock"]["env_added"] or {})
-    on = {k: v for k, v in (plans["g12"]["env_added"] or {}).items() if k not in PINS}
+    on = {
+        k: v
+        for k, v in (plans["g12"]["env_added"] or {}).items()
+        if k not in PINS + (NUCLEUS, ROUTE4)
+    }
     assert on == stock
     # Same plan (context, batch, fit, cache, spec): the rows only add env.
     plain = {**plans["g12"], "env_added": {}}
@@ -148,3 +154,22 @@ def test_fp4_rows4_needs_nvfp4_weights_on_the_cpu(plans):
     assert _fp4(plans["ink24"]) is None
     for key in ("g12", "g12_ot", "g24", "g16_rocm", "ink", "q4"):
         assert _fp4(plans[key]) is None, key
+
+
+def _env(row, name):
+    assert row.get("argv"), row.get("error")
+    return (row.get("env_added") or {}).get(name)
+
+
+def test_nucleus_reaches_single_gpu_cuda_launches_only(plans):
+    for key in ("g12", "g12_ot", "g24", "q4", "ink", "ink12_ot", "ink24"):
+        assert _env(plans[key], NUCLEUS) == "1", key
+    for key in ("g16_rocm", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
+        assert _env(plans[key], NUCLEUS) is None, key
+
+
+def test_route4_reaches_gemma_q4k_experts_on_the_cpu_only(plans):
+    for key in ("g_cpu", "g12_ot"):
+        assert _env(plans[key], ROUTE4) == "1", key
+    for key in ("g12", "g24", "g16_rocm", "q4", "ink_cpu", "ink12_ot", "g12_stock"):
+        assert _env(plans[key], ROUTE4) is None, key
