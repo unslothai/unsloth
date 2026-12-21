@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -128,3 +129,76 @@ def test_llama_server_effort_leaves_non_levels_alone():
 def test_deepseek_v4_high_stays_below_max_whatever_the_server_id(model, picked, sent):
     from test_deepseek_v4_thinking_effort import DEEPSEEK_V4_TEMPLATE
     assert llama_server_effort(picked, DEEPSEEK_V4_TEMPLATE, model) == sent
+
+
+EFFORT_ONLY_TEMPLATE = "{{- 'Reasoning: ' + (reasoning_effort | default('medium')) }}"
+ALWAYS_THINKS_TEMPLATE = "{{ '<think>' }}{{ messages[0].content.split('</think>')[-1] }}"
+
+
+def _capabilities(rows, templates) -> tuple[list, list]:
+    asked = []
+
+    class Handler(_Handler):
+        def do_GET(self) -> None:  # noqa: N802
+            url = urlsplit(self.path)
+            if url.path == "/props":
+                model = parse_qs(url.query)["model"][0]
+                asked.append(model)
+                payload = {"chat_template": templates[model]} if templates.get(model) else {}
+            else:
+                payload = {"data": rows}
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    ep_mod._served_templates.clear()
+    found = []
+    with _Server(handler = Handler) as server:
+
+        async def go() -> None:
+            client = ExternalProviderClient("llama_cpp", server.base_url, "")
+            found.extend(await client.served_model_capabilities())
+
+        _run(go)
+    return found, asked
+
+
+@pytest.mark.parametrize(
+    "template,efforts,mandatory",
+    [
+        (QWEN4_TEMPLATE, ["low", "high", "xhigh"], False),
+        (PLAIN_TEMPLATE, None, False),
+        (EFFORT_ONLY_TEMPLATE, ["low", "medium", "high"], True),
+        (ALWAYS_THINKS_TEMPLATE, None, True),
+    ],
+)
+def test_a_renamed_model_reports_the_thinking_controls_of_its_template(
+    template, efforts, mandatory
+):
+    [entry], _ = _capabilities([{"id": "my-finetune-iq4_xs"}], {"my-finetune-iq4_xs": template})
+    assert entry["id"] == "my-finetune-iq4_xs"
+    assert entry["reasoning"]["supported_efforts"] == efforts
+    assert entry["reasoning"]["mandatory"] is mandatory
+
+
+def test_a_template_without_thinking_reports_none_and_a_missing_one_reports_nothing():
+    assert _capabilities([{"id": "m"}], {"m": "{{ messages[0].content }}"})[0] == [
+        {"id": "m", "reasoning": None}
+    ]
+    assert _capabilities([{"id": "m"}], {})[0] == []
+
+
+def test_only_models_already_loaded_are_asked_for_their_template():
+    rows = [
+        {"id": "up", "status": {"value": "loaded"}},
+        {"id": "down", "status": {"value": "unloaded"}},
+        {"id": "starting", "status": {"value": "loading"}},
+    ]
+    found, asked = _capabilities(rows, dict.fromkeys(("up", "down", "starting"), QWEN4_TEMPLATE))
+    assert asked == ["up"]
+    assert [entry["id"] for entry in found] == ["up"]
+    assert _capabilities([rows[1]], {"down": QWEN4_TEMPLATE}) == ([], [])
+    assert _capabilities([{"id": "a"}, {"id": "b"}], {"a": QWEN4_TEMPLATE}) == ([], [])

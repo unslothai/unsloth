@@ -955,6 +955,40 @@ _LOCAL_SERVER_EFFORT_ALIASES = {"minimal": "low", "xhigh": "high", "max": "high"
 _VLLM_FULL_EFFORT_RELEASE = "0.21.0"
 
 
+def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
+    from core.inference.llama_cpp import detect_reasoning_flags
+
+    flags = detect_reasoning_flags(served_template, model, log_level = "debug")
+    # A lone max is DeepSeek-V4's escalation, whose name match misses a path or --alias id.
+    if flags["reasoning_effort_levels"] == ["max"]:
+        flags["reasoning_effort_levels"] = ["high", "max"]
+    return flags
+
+
+def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, Any]]:
+    flags = _served_reasoning_flags(served_template, model)
+    if not flags["supports_reasoning"]:
+        return None
+    effort_only = flags["reasoning_style"] == "reasoning_effort"
+    efforts = flags["reasoning_effort_levels"]
+    return {
+        "supported_efforts": efforts or (["low", "medium", "high"] if effort_only else None),
+        "mandatory": flags["reasoning_always_on"] or effort_only,
+        "default_effort": flags["reasoning_effort_default"],
+    }
+
+
+def _resident_model_ids(models: list[dict[str, Any]]) -> list[str]:
+    # A llama-server router loads any model /props names, so only the ones already up are asked.
+    ids = []
+    for model in models:
+        status = model.get("status")
+        value = status.get("value") if isinstance(status, dict) else None
+        if model.get("id") and (value == "loaded" or (value is None and len(models) == 1)):
+            ids.append(model["id"])
+    return ids
+
+
 def llama_server_effort(
     effort: str,
     served_template: Optional[str],
@@ -964,17 +998,8 @@ def llama_server_effort(
     if effort not in _REASONING_EFFORT_LEVELS:
         return effort
     if served_template:
-        from core.inference.llama_cpp import (
-            _clamp_reasoning_effort_to_levels,
-            detect_reasoning_flags,
-        )
-
-        levels = detect_reasoning_flags(served_template, model, log_level = "debug")[
-            "reasoning_effort_levels"
-        ]
-        # A lone max is DeepSeek-V4's escalation, whose name match misses a path or --alias id.
-        if levels == ["max"]:
-            levels = ["high", "max"]
+        from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
+        levels = _served_reasoning_flags(served_template, model)["reasoning_effort_levels"]
         if levels:
             return _clamp_reasoning_effort_to_levels(effort, levels) or effort
     return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
@@ -8605,6 +8630,14 @@ class ExternalProviderClient:
             del _served_templates[stale]
         _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
         return template
+
+    async def served_model_capabilities(self) -> list[dict[str, Any]]:
+        capabilities = []
+        for model in _resident_model_ids(await self.list_models()):
+            template = await self.served_chat_template(model)
+            if template:
+                capabilities.append({"id": model, "reasoning": _served_reasoning(template, model)})
+        return capabilities
 
     async def serves_ollama(self) -> bool:
         now = time.monotonic()

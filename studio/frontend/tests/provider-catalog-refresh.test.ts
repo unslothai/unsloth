@@ -112,3 +112,46 @@ test("editing a connection refreshes the catalog with the saved base URL, not th
     catalog.clearProviderModelCatalog("openrouter");
   }
 });
+
+test("a llama.cpp model the catalog cannot name takes the thinking controls its server reports", async () => {
+  const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
+    "/src/features/chat/sync-external-providers.ts",
+  );
+  const { getExternalReasoningCapabilities } = await vite.ssrLoadModule(
+    "/src/features/chat/provider-capabilities.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  catalog.setModelsDevCatalog({ fetched_at: Date.now() / 1000, providers: {} });
+  const connection = { id: "local", providerType: "llama_cpp", baseUrl: "http://127.0.0.1:8080/v1" };
+  const model = "qwen4-35b-a3b-uncensored-iq4_xs-3060";
+  const caps = (id: string, baseUrl = connection.baseUrl) =>
+    getExternalReasoningCapabilities("llama_cpp", id, { baseUrl });
+  const named = caps("Qwen3-0.6B-Q4_K_M.gguf");
+  let served: object[] = [
+    { id: model, reasoning: { supported_efforts: ["low", "high", "xhigh"], default_effort: "high" } },
+    { id: "Qwen3-0.6B-Q4_K_M.gguf", reasoning: null },
+  ];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json(served)) as typeof fetch;
+  try {
+    assert.equal(caps(model).supportsReasoning, false);
+    await refreshProviderModelCatalogs([connection]);
+    assert.deepEqual([...caps(model).reasoningEffortLevels], ["none", "low", "high", "xhigh"]);
+    assert.equal(caps(model).defaultEffort, "high");
+    assert.deepEqual(caps("Qwen3-0.6B-Q4_K_M.gguf"), named);
+    assert.equal(caps(model, "http://127.0.0.1:9090/v1").supportsReasoning, false);
+
+    served = [{ id: "other-finetune", reasoning: { supported_efforts: null } }];
+    await refreshProviderModelCatalogs([connection]);
+    assert.equal(caps("other-finetune").reasoningStyle, "enable_thinking");
+    assert.equal(caps("other-finetune").supportsReasoningOff, true);
+    assert.equal(caps(model).supportsReasoning, true);
+
+    served = [{ id: model, reasoning: null }];
+    await refreshProviderModelCatalogs([connection]);
+    assert.equal(caps(model).supportsReasoning, false);
+  } finally {
+    globalThis.fetch = realFetch;
+    catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("llama_cpp", connection));
+  }
+});

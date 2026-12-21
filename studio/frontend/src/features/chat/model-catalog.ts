@@ -236,10 +236,11 @@ function fromSnapshotEntry(entry: ModelCatalogSnapshotEntry): ModelCatalogEntry 
   };
 }
 
-type CatalogConnection = Pick<ExternalProviderConfig, "id" | "baseUrl">;
+type CatalogConnection = { id?: ExternalProviderConfig["id"]; baseUrl?: string | null };
 
 export function providerLiveCatalogKey(providerType: string, connection?: CatalogConnection): string {
   const baseUrl = connection?.baseUrl?.trim().replace(/\/+$/, "");
+  if (providerType === "llama_cpp" && baseUrl) return JSON.stringify([providerType, baseUrl]);
   if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {
     return providerType;
   }
@@ -251,9 +252,12 @@ export function setProviderModelCatalog(
   catalogKey: string,
   models: readonly ProviderModelCapabilityInfo[],
   fetchedAt: number = Date.now(),
+  keepUnlisted = false,
 ): void {
   hydrateLiveCatalog();
-  const entries: Record<string, ModelCatalogEntry> = {};
+  const entries: Record<string, ModelCatalogEntry> = keepUnlisted
+    ? { ...LIVE_CATALOG.get(catalogKey)?.models }
+    : {};
   for (const model of models) {
     const id = model.id?.trim().toLowerCase();
     if (id) entries[id] = fromLiveModel(model);

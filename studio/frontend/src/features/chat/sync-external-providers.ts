@@ -719,9 +719,10 @@ export async function refreshProviderModelCatalogs(
   if (isCurrent && !isCurrent()) return;
   for (const provider of providers) {
     const providerType = provider.providerType;
-    if (providerType !== "openrouter") continue;
+    const selfHosted = providerType === "llama_cpp";
+    if (providerType !== "openrouter" && !selfHosted) continue;
     const catalogKey = providerLiveCatalogKey(providerType, provider);
-    const fetchedAt = providerModelCatalogFetchedAt(catalogKey);
+    const fetchedAt = selfHosted ? null : providerModelCatalogFetchedAt(catalogKey);
     if (fetchedAt != null && Date.now() - fetchedAt < MODEL_CATALOG_TTL_MS) continue;
     try {
       const models = await listProviderModelCapabilities({
@@ -730,7 +731,7 @@ export async function refreshProviderModelCatalogs(
         apiKey: "",
       });
       if (isCurrent && !isCurrent()) return;
-      if (models.length > 0) setProviderModelCatalog(catalogKey, models);
+      if (models.length > 0) setProviderModelCatalog(catalogKey, models, Date.now(), selfHosted);
     } catch {
       // Offline or unauthorized: the built-in tables answer until the next sync.
     }
