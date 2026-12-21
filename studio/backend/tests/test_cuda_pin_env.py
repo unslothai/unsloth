@@ -1228,3 +1228,182 @@ def test_fa_q8_inline_needs_one_device(inline_lib):
 def test_fa_q8_inline_skips_other_models(inline_lib):
     assert _inline(GEMMA_CMD, lib_dir = inline_lib, gemma4 = False) is None
     assert _inline(QWEN4_CMD, lib_dir = inline_lib, gemma4 = False, qwen4 = True) == QWEN4
+
+
+MISS = "LLAMA_MOE_CPU_MISS"
+PROMOTE = "LLAMA_MOE_CPU_POOL_PROMOTE"
+PCIE3_X16 = 0.985 * 16
+PCIE4_X16 = 1.969 * 16
+
+
+@pytest.mark.parametrize(
+    "link, cores, platform, want",
+    [
+        (PCIE3_X16, 8, "linux", True),  # PCIe 3 x16 = 15.76, at the core edge
+        (1.969 * 8, 16, "linux", True),  # PCIe 4 x8
+        (0.985 * 8, 12, "linux", True),  # PCIe 3 x8
+        (16.0, 8, "linux", True),  # link edge is inclusive
+        (16.01, 8, "linux", False),
+        (PCIE4_X16, 16, "linux", False),  # PCIe 4 x16
+        (3.938 * 8, 16, "linux", False),  # PCIe 5 x8
+        (PCIE3_X16, 7, "linux", False),  # one core short
+        (PCIE3_X16, None, "linux", False),
+        (None, 16, "linux", False),  # unknown link
+        (0, 16, "linux", False),
+        (PCIE3_X16, 16, "win32", False),
+        (PCIE3_X16, 16, "darwin", False),
+    ],
+)
+def test_cpu_miss_host_rule(link, cores, platform, want):
+    assert lc._moe_cpu_miss_host_wins(link, cores, 12288, platform) is want
+
+
+def test_cpu_miss_host_rule_vram_bounds(monkeypatch):
+    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, None, "linux")  # no VRAM bound by default
+    monkeypatch.setattr(lc, "_MOE_CPU_MISS_MAX_VRAM_MIB", 16384)
+    monkeypatch.setattr(lc, "_MOE_CPU_MISS_MIN_VRAM_MIB", 8192)
+    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, 16384, "linux")
+    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, 8192, "linux")
+    assert not lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, 24576, "linux")
+    assert not lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, 6144, "linux")
+    assert not lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, None, "linux")
+
+
+@pytest.mark.parametrize(
+    "row, want",
+    [
+        # RTX 5060 Ti (an x8 card) on a gen3 host at idle: width.max reads 16, gen.current 1.
+        (("3", "5", "3", "16", "8"), 0.985 * 8),
+        # RTX 4070 Ti on a gen3 host.
+        (("3", "4", "3", "16", "16"), PCIE3_X16),
+        (("4", "4", "4", "16", "16"), PCIE4_X16),
+        (("4", "[N/A]", "[N/A]", "16", "8"), 1.969 * 8),  # gpumax / hostmax unread: gen.max
+        (("3", "4", "3", "16", "[N/A]"), PCIE3_X16),  # width.current unread: width.max
+        (("[N/A]", "[N/A]", "[N/A]", "16", "16"), None),
+        (("3", "4", "3", "[N/A]", "[N/A]"), None),
+        (("9", "9", "9", "16", "16"), None),
+    ],
+)
+def test_cpu_miss_link_from_smi_row(row, want):
+    got = lc._pcie_row_link_gbps(*row)
+    if want is None:
+        assert got is None
+    else:
+        assert got == pytest.approx(want)
+
+
+def test_cpu_miss_rule_on_measured_rows():
+    # 16 GB Vast box (RTX 5060 Ti, gen3 host, x8): 7.9 GB/s -> on; RTX 4070 Ti on gen3 x16: 15.8 GB/s -> on.
+    assert lc._moe_cpu_miss_host_wins(
+        lc._pcie_row_link_gbps("3", "5", "3", "16", "8"), 10, 16311, "linux"
+    )
+    assert lc._moe_cpu_miss_host_wins(
+        lc._pcie_row_link_gbps("3", "4", "3", "16", "16"), 14, 12282, "linux"
+    )
+    assert not lc._moe_cpu_miss_host_wins(
+        lc._pcie_row_link_gbps("4", "4", "4", "16", "16"), 16, 12282, "linux"
+    )
+
+
+def test_cpu_miss_link_query_once(monkeypatch):
+    from utils.hardware import gpu_query
+
+    calls = []
+
+    class R:
+        returncode = 0
+        stdout = "0, 3, 5, 3, 16, 8\n1, 4, 4, 4, 16, 16\n"
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", lambda *a, **k: calls.append(a) or R())
+    monkeypatch.setattr(lc, "_MOE_CPU_MISS_LINKS", None)
+    assert lc._moe_cpu_miss_link_gbps(0, True) == pytest.approx(0.985 * 8)
+    assert lc._moe_cpu_miss_link_gbps(1, True) == pytest.approx(PCIE4_X16)
+    assert (
+        lc._moe_cpu_miss_link_gbps(0, None) is None
+    )  # ids not mapped and the cards disagree: unknown
+    assert len(calls) == 1
+    monkeypatch.setattr(lc, "_MOE_CPU_MISS_LINKS", {0: PCIE3_X16})
+    assert lc._moe_cpu_miss_link_gbps(None, None) == pytest.approx(PCIE3_X16)
+
+
+@pytest.fixture
+def miss_lib(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    (tmp_path / "libllama.so").write_bytes(b"\0LLAMA_MOE_CPU_MISS\0")
+    return tmp_path
+
+
+def _miss(
+    lib,
+    switch = None,
+    env = None,
+    cmd = QWEN4_CMD,
+    qwen4 = True,
+    link = PCIE3_X16,
+    cores = 16,
+):
+    return (
+        lc._cuda_pin_env(
+            cmd,
+            {} if env is None else env,
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = not qwen4,
+            qwen4 = qwen4,
+            switch_env = {**NO_COMPACT, **(switch or {})},
+            lib_dir = lib,
+            gpu_total_mib = 12288,
+            host_link_gbps = lambda: link,
+            physical_cores = lambda: cores,
+        )
+        or {}
+    )
+
+
+def test_cpu_miss_auto_follows_host_rule(miss_lib):
+    for switch in ({}, {"UNSLOTH_MOE_CPU_MISS": "auto"}, {"UNSLOTH_MOE_CPU_MISS": ""}):
+        out = _miss(miss_lib, switch)
+        assert out[MISS] == "1" and out[PROMOTE] == "4"
+        assert MISS not in _miss(miss_lib, switch, link = PCIE4_X16)
+        assert MISS not in _miss(miss_lib, switch, cores = 6)
+        assert MISS not in _miss(miss_lib, switch, link = None)
+
+
+def test_cpu_miss_override_values(miss_lib):
+    for value in ("1", "on"):
+        out = _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": value}, link = PCIE4_X16, cores = 4)
+        assert out[MISS] == "1" and out[PROMOTE] == "4"
+    for value in ("0", "off"):
+        assert MISS not in _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": value})
+
+
+def test_cpu_miss_keeps_user_env(miss_lib):
+    assert _miss(miss_lib, env = {MISS: "0"}).get(MISS) == "0"
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, env = {MISS: "0"}).get(MISS) == "0"
+    out = _miss(miss_lib, env = {PROMOTE: "2"})
+    assert out[MISS] == "1" and out[PROMOTE] == "2"
+
+
+def test_cpu_miss_dormant_without_lib_marker(miss_lib):
+    on = {"UNSLOTH_MOE_CPU_MISS": "1"}
+    assert MISS not in _miss(None, on)
+    (miss_lib / "libllama.so").write_bytes(b"\0nothing\0")  # r14.2: a libllama without the switch
+    assert MISS not in _miss(miss_lib)
+    assert MISS not in _miss(miss_lib, on)
+
+
+def test_cpu_miss_other_models_need_force(miss_lib):
+    gemma_cache = [*GEMMA_CMD, "--moe-cache-mib", "auto"]
+    assert MISS not in _miss(miss_lib, cmd = gemma_cache, qwen4 = False)
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, cmd = gemma_cache, qwen4 = False)[MISS] == "1"
+    no_cache = [a for a in QWEN4_CMD if a != "--moe-cache-mib"]
+    if "--moe-cache-mib" in QWEN4_CMD:
+        i = QWEN4_CMD.index("--moe-cache-mib")
+        no_cache = QWEN4_CMD[:i] + QWEN4_CMD[i + 2 :]
+    assert MISS not in _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, cmd = no_cache)
+
+
+def test_cpu_miss_non_linux_default_off(miss_lib, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert MISS not in _miss(miss_lib)
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"})[MISS] == "1"
