@@ -54,6 +54,8 @@ export function parseCsv(text: string): string[][] {
       else if (text[i] === "\n") { i++; finishRow(); }
     }
   }
+  // A trailing comma is an empty last field even when the file has no final newline.
+  if (text.endsWith(",")) row.push("");
   if (row.length > 0) rows.push(row);
   return rows;
 }
