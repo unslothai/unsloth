@@ -339,7 +339,6 @@ def _name_tables() -> dict[str, object]:
 
 
 def _name_table_py_literal(path: Path, name: str) -> list:
-    """Read a module-level mapping or list of pairs without importing the module."""
     import ast
 
     tree = ast.parse(path.read_text(encoding = "utf-8"))
@@ -387,7 +386,6 @@ class TestGpuNameArchParity:
     """All four name -> gfx tables must resolve the same GPU the same way."""
 
     def test_chat_only_hip_names_match_documented_arch(self):
-        # The chat-only fast path lists just the cards measured for prompt fusion.
         rows = _name_table_py_literal(
             PACKAGE_ROOT / "studio/backend/core/inference/llama_cpp.py", "_HIP_LISTED_ARCH_BY_NAME"
         )
