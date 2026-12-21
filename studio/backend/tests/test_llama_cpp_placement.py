@@ -1541,7 +1541,7 @@ def _dsv41_spilled_backend(
     card_mib: int = 32607,
     free_mib: int = 30_000,
 ):
-    """DeepSeek-V4.1-Flash-1214 UD-IQ1_S with 120 GB of routed experts and its DSpark on one RTX 5090 (or ``card_mib``), 241 GiB host."""
+    """DeepSeek-V4.1-Flash-1214 UD-IQ1_S, 120 GB of routed experts, its DSpark, one ``card_mib`` card, 241 GiB host."""
     gb = 1024**3
     monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
     for key in list(os.environ):

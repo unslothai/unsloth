@@ -7787,11 +7787,8 @@ _DSV41_EXPERT_FIRST_MODEL = "DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gg
 _DSV41_EXPERT_FIRST_DRAFT = "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
 _DSV41_EXPERT_FIRST_SHAPE = ("deepseek41", 40, 384, 6)
 _DSV41_EXPERT_FIRST_VRAM_MIB = (31 * 1024, 32 * 1024)
-# The same trade on one 24 GB card (RTX 4090, 24564 MiB): the sidecar's 8.1 GB reserve leaves ~2% of the routed experts
-# resident, so the cache is refused and the --fit split computes every miss on the CPU. Dropping DSpark for ngram-mod and
-# a 14 GB expert cache (EPYC 7J13, 252 GB, PCIe 4 x16, 3 rotated rounds, A/A <= 2%): d0 23.5 -> 35.7, d16k 23.2 -> 33.3,
-# chat 31.6 -> 32.1 tok/s, pp8k 431 -> 564 tok/s, context 176,896 -> 190,208; DSpark kept beside the cache lost (d0 17.3).
-# UNSLOTH_DSV41_EXPERT_FIRST_24G=0 keeps the drafter there (the 32 GB rule is unchanged).
+# 24 GB cards (#24828): DSpark's reserve leaves ~2% of experts resident, so the cache is refused and every miss runs on the
+# CPU; DSpark beside a forced cache was slower still. =0 keeps the drafter on 24 GB only.
 _DSV41_EXPERT_FIRST_24G_ENV = "UNSLOTH_DSV41_EXPERT_FIRST_24G"
 _DSV41_EXPERT_FIRST_24G_VRAM_MIB = (23 * 1024, 24 * 1024)
 _DSV41_EXPERT_FIRST_MIN_HOST_MIB = 240 * 1024

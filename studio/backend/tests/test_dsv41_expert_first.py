@@ -61,7 +61,7 @@ def test_kill_switch(value, monkeypatch):
 
 
 SWITCH_24G = "UNSLOTH_DSV41_EXPERT_FIRST_24G"
-# ds_4090 box: RTX 4090 24564 MiB, 252 GB RAM; planner probe 12.9% resident without DSpark vs 5.5% with it.
+# RTX 4090 host: probe 12.9% resident without DSpark vs 5.5% with it.
 GOOD_24G = dict(gpu_total_mib = [24564], host_ram_mib = 251 * 1024, expert_shares = (0.129, 0.055))
 
 
@@ -69,7 +69,6 @@ def test_24g_card_on_by_default(monkeypatch):
     monkeypatch.delenv(SWITCH_24G, raising = False)
     assert _ok(**GOOD_24G)
     assert _ok(env = {SWITCH_24G: "1"}, **GOOD_24G)
-    # RTX 3090 / A5000 report 24564-24576 MiB.
     assert _ok(**dict(GOOD_24G, gpu_total_mib = [24576]))
     assert _ok(**dict(GOOD_24G, gpu_total_mib = [23 * 1024]))
 
@@ -79,7 +78,6 @@ def test_24g_kill_switch_keeps_the_32g_rule(value, monkeypatch):
     assert not _ok(env = {SWITCH_24G: value}, **GOOD_24G)
     monkeypatch.setenv(SWITCH_24G, value)
     assert not lc._dsv41_expert_first_ok(env = None, **dict(GOOD, **GOOD_24G))
-    # The 32 GB rule is unchanged by the 24 GB switch.
     assert _ok(env = {SWITCH_24G: value})
     assert lc._dsv41_expert_first_ok(env = None, **GOOD)
 
