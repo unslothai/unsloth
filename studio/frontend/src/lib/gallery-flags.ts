@@ -55,7 +55,10 @@ export interface FlaggableItem {
 
 /** Images store seconds, videos an ISO string. */
 function orderKey(item: FlaggableItem): number {
-  if (typeof item.order_at === "number") return item.order_at;
+  return item.order_at ?? creationTime(item);
+}
+
+function creationTime(item: FlaggableItem): number {
   return typeof item.created_at === "number"
     ? item.created_at
     : Date.parse(item.created_at) / 1000;
@@ -164,7 +167,7 @@ export interface NewRecordProbeBaseline {
   knownIds: ReadonlySet<string>;
   /** An all-pinned window with pages behind cannot judge: every unpinned row is unfamiliar. */
   canJudgeUnpinned: boolean;
-  newestUnpinnedOrder?: number;
+  newestCreatedAt?: number;
 }
 
 export function newRecordProbeBaseline<T extends FlaggableItem>(
@@ -172,16 +175,22 @@ export function newRecordProbeBaseline<T extends FlaggableItem>(
   hasMore: boolean,
   knownIds: ReadonlySet<string>,
 ): NewRecordProbeBaseline {
-  const first = loaded.find((item) => !item.pinned);
+  let newestCreatedAt: number | undefined;
+  if (hasMore) {
+    for (const item of loaded) {
+      const timestamp = creationTime(item);
+      if (newestCreatedAt === undefined || timestamp > newestCreatedAt) newestCreatedAt = timestamp;
+    }
+  }
   return {
     knownIds,
-    canJudgeUnpinned: Boolean(first) || !hasMore,
-    newestUnpinnedOrder: hasMore && first ? orderKey(first) : undefined,
+    canJudgeUnpinned: loaded.some((item) => !item.pinned) || !hasMore,
+    newestCreatedAt,
   };
 }
 
 // Paging during a pending POST can reveal older records with the same seed as
-// the current compare cell. Only new arrivals sort ahead of the original window.
+// the current compare cell. Dragging changes order_at, but never created_at.
 export function recoveredGalleryItems<T extends FlaggableItem>(
   baseline: NewRecordProbeBaseline,
   items: T[],
@@ -190,7 +199,7 @@ export function recoveredGalleryItems<T extends FlaggableItem>(
   const seen = new Set(baseline.knownIds);
   return items.filter((item) => {
     if (seen.has(item.id)) return false;
-    if (baseline.newestUnpinnedOrder !== undefined && orderKey(item) <= baseline.newestUnpinnedOrder) return false;
+    if (baseline.newestCreatedAt !== undefined && creationTime(item) <= baseline.newestCreatedAt) return false;
     seen.add(item.id);
     return true;
   });

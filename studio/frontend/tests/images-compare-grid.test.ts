@@ -536,8 +536,8 @@ test("older paged archives cannot claim a lost compare cell with the same seed",
   run.request(1, base(), 5);
   const initial = [{ id: "known", created_at: 10 }];
   const baseline = newRecordProbeBaseline(initial, true, new Set(["known"]));
-  const old = { id: "old", seed: 12, created_at: 5 };
-  const fresh = { id: "fresh", seed: 12, created_at: 15 };
+  const old = { id: "old", seed: 12, created_at: 5, order_at: 20 };
+  const fresh = { id: "fresh", seed: 12, created_at: 15, order_at: 4 };
   const gained = recoveredGalleryItems(baseline, [old, fresh, fresh]);
   assert.deepEqual(gained, [fresh]);
   run.onImages(1, gained as never);
