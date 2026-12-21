@@ -26666,6 +26666,47 @@ def _status_is_embedding(llama_backend) -> bool:
     return value
 
 
+def _gguf_context_status(backend):
+    if getattr(backend, "is_diffusion", False):
+        return {}
+    total = _positive_int_or_none(getattr(backend, "_kv_cache_context_total", None))
+    unified = getattr(backend, "_kv_cache_unified", None)
+    fit = _positive_int_or_none(getattr(backend, "vram_fit_context_length", None))
+    slots = _positive_int_or_none(getattr(backend, "effective_parallel_slots", None))
+    native = _positive_int_or_none(getattr(backend, "native_context_length", None))
+    requested = getattr(backend, "requested_n_ctx", None)
+    served = _positive_int_or_none(getattr(backend, "context_length", None))
+    if requested:
+        reason = f"Explicit request for {requested:,} tokens."
+    elif requested is None:
+        reason = "The original context request is unknown."
+    elif total and total == native:
+        reason = "Auto selected the native context."
+    elif fit and total == fit:
+        reason = "Auto selected the estimated GPU memory fit."
+    elif fit and native and fit < native:
+        reason = f"Auto sizing estimated {fit:,} tokens would fit in GPU memory."
+    else:
+        reason = "Auto used the local backend's context allocation."
+    if getattr(backend, "_gpu_offload_active", None) is False:
+        reason += " The model is running on CPU."
+    elif getattr(backend, "offloaded_layers", None) and getattr(
+        backend, "offload_total_layers", None
+    ):
+        reason += f" GPU offload covers {backend.offloaded_layers} of {backend.offload_total_layers} layers."
+    if slots and slots > 1 and unified is not None:
+        layout = "shared" if unified else "split"
+        reason += f" KV cache is {layout} across {slots} slots."
+    if served:
+        reason += f" Each request can use up to {served:,} tokens including output."
+    return dict(
+        kv_cache_context_total = total,
+        kv_cache_unified = unified,
+        vram_fit_context_length = fit,
+        context_sizing_reason = reason,
+    )
+
+
 async def _slot_status(current_subject: str):
     """Reports whichever backend (Unsloth or llama-server) is active."""
     on_primary = routed_slot.get() is None
@@ -26793,6 +26834,7 @@ async def _slot_status(current_subject: str):
                 inference = _inference_cfg,
                 **_runtime_fields,
                 requested_context_length = llama_backend.requested_n_ctx,
+                **_gguf_context_status(llama_backend),
                 llama_cpp_supports_mtp = _supports_mtp,
                 spec_fallback_binary_changed = _spec_fallback_binary_changed(llama_backend),
                 spec_probe_retry_pending = _spec_probe_retry_pending(llama_backend),
@@ -50790,6 +50832,14 @@ def _count_response(
     passthrough = False,
 ):
     content = {"input_tokens": int(total), "model": model}
+    reserve = getattr(payload, "reserve_output_tokens", None)
+    if reserve is not None:
+        window = _positive_int_or_none(context_length)
+        content.update(
+            context_length = window,
+            available_output_tokens = max(0, window - total) if window else None,
+            fits_context = total + reserve <= window if window else None,
+        )
     if parts is not None:
         from core.inference.context_window import local_fit_limits, prompt_budget
         content.update(

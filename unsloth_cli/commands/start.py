@@ -6430,6 +6430,19 @@ def _remember_start(base: str, entry: dict) -> None:
         pass
 
 
+@start_app.command("doctor")
+def doctor(
+    agent: Optional[str] = typer.Argument(None),
+    as_json: bool = typer.Option(False, "--json", help = "Print machine-readable diagnostics."),
+    check_tools: bool = typer.Option(
+        False, "--check-tools", help = "Request one synthetic tool call without executing it."
+    ),
+):
+    """Check installed clients and the active Studio model without starting an agent."""
+    from .agent_doctor import inspect_agent
+    inspect_agent(agent, as_json, check_tools)
+
+
 @start_app.callback(invoke_without_command = True)
 def _start_group(
     ctx: typer.Context,
