@@ -20313,6 +20313,36 @@ def _note_text_search_outcome(found: bool, error, timeout) -> None:
         _text_search_failed_at = None if empty else time.monotonic()
 
 
+def _search_snippets(parts, footer):
+    separator = "\n\n---\n\n"
+    room = _request_result_room()
+    if room is not None and len(parts) > 1:
+        cap = _other_tool_result_char_budget("web_search")
+        overhead = len(footer) + len(separator) * (len(parts) - 1)
+        overhead += sum(_charged_quarters(header) for header, _ in parts)
+        sizes = [_charged_quarters(body) for _, body in parts]
+        if (
+            room * 4 * _UNMEASURED_ROOM_MARGIN < min(cap, overhead + sum(sizes))
+            and _loaded_token_counter(_window_context_tokens() or 0) is None
+        ):
+            room = int(room * _UNMEASURED_ROOM_MARGIN)
+        remaining = min(cap, room * 4) - overhead
+        if remaining < min(len(footer), sum(sizes)):
+            short = separator + 'Use web_search({"url":"..."})'
+            remaining += len(footer) - len(short)
+            footer = short
+        if 3 * len(parts) < remaining < sum(sizes):
+            # Satisfy short hits first so an encyclopedia extract cannot hide later sources.
+            for count, i in enumerate(sorted(range(len(parts)), key = sizes.__getitem__)):
+                share = remaining // (len(parts) - count)
+                if sizes[i] > share:
+                    header, body = parts[i]
+                    keep = _dense_prefix_chars(body, (share - 3) / 4)
+                    parts[i] = header, body[:keep] + "..."
+                remaining -= min(sizes[i], share)
+    return separator.join(header + body for header, body in parts) + footer
+
+
 def _web_search(
     query: str,
     max_results: int = 5,
@@ -20469,7 +20499,7 @@ def _web_search(
                 continue
             title = " ".join(str(r.get("title") or href).split())
             snippet = " ".join(str(r.get("body") or "").split())
-            parts.append(f"Title: {title}\nURL: {href}\nSnippet: {snippet}")
+            parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
         if not parts:
             return _empty_result_with_requested_images(
                 EMPTY_SEARCH_RESULTS[1],
@@ -20480,18 +20510,18 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        text = "\n\n---\n\n".join(parts)
+        footer = (
+            "\n\n---\n\nIMPORTANT: These are only short snippets. "
+            "To get the full page content, call web_search with "
+            'the url parameter (e.g. {"url": "<URL>"}).'
+        )
+        text = _search_snippets(parts, footer)
         if wikipedia_fallback:
             text = (
                 "General web search was unavailable or returned no usable results. "
                 "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
                 + text
             )
-        text += (
-            "\n\n---\n\nIMPORTANT: These are only short snippets. "
-            "To get the full page content, call web_search with "
-            'the url parameter (e.g. {"url": "<URL>"}).'
-        )
         if include_images and subjects:
             # named subjects require one image each rather than a generic image batch.
             found = _image_search_or_none(subjects, timeout, cancel_event, website_policy, sweep)
