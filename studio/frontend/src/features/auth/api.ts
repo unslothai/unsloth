@@ -101,7 +101,7 @@ async function fetchWithNetworkRetry(
       ) {
         throw error;
       }
-      if (isTauri && attempt === 0 && (await nativeBackendIsGone())) throw error;
+      if (attempt === 0 && (await nativeBackendIsGone())) throw error;
       const signal = init?.signal ??
         (typeof Request !== "undefined" && input instanceof Request ? input.signal : null);
       signal?.throwIfAborted();
