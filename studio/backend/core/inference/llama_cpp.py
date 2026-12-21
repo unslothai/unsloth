@@ -18324,7 +18324,9 @@ class LlamaCppBackend:
         if not stop or not self._supports_reasoning:
             return None
         if enable_thinking is False and not self._reasoning_always_on:
-            return None
+            effort = (self._request_reasoning_kwargs(False) or {}).get("reasoning_effort")
+            if effort is None or reasoning_effort_is_off(effort):
+                return None
         return AnswerStops(stop)
 
     @property
