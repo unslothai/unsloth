@@ -15666,6 +15666,24 @@ def mcp_project_excludes(server_id: str, session_id: str | None) -> bool:
     return selected is not None and server_id not in selected
 
 
+def mcp_thread_scope(thread_id: str) -> tuple[str | None, frozenset[str] | None]:
+    from core.characters.cards import assistant_config
+    from storage import characters_db
+    from storage.studio_db import get_chat_thread
+
+    project_id = (get_chat_thread(thread_id) or {}).get("projectId")
+    session_id = project_session_id(project_id) if project_id else None
+    allowed = _mcp_project_server_ids(session_id)
+    cast = (characters_db.get_chat_scene(thread_id) or {}).get("cast") or ()
+    if len(cast) == 1:
+        character = characters_db.get_character(cast[0]["characterId"]) or {}
+        assistant = assistant_config(character.get("extensions")) or {}
+        if assistant.get("mcpTools") and "mcpServers" in assistant:
+            chosen = frozenset(assistant["mcpServers"])
+            allowed = chosen if allowed is None else allowed & chosen
+    return session_id, allowed
+
+
 def set_mcp_server_scope(
     server_ids: frozenset[str] | None, *, allow_disabled: bool = False
 ) -> None:

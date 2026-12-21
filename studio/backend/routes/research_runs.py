@@ -489,10 +489,18 @@ def _sanitize_config(
         non_scalar = any(isinstance(value, (dict, list, tuple)) for value in rag_scope.values())
         if unknown_rag or non_scalar or _contains_sensitive_key(rag_scope):
             raise HTTPException(status_code = 400, detail = "Unsupported or sensitive ragScope field")
+    from core.inference.tools import mcp_thread_scope
+
     mcp_sources = []
+    allowed_servers = mcp_thread_scope(payload.threadId)[1] if payload.mcpSources else None
     for source in payload.mcpSources:
         server = mcp_servers_db.get_server(source.serverId)
-        if server and server.get("is_enabled") and source.model_dump() not in mcp_sources:
+        if (
+            server
+            and server.get("is_enabled")
+            and (allowed_servers is None or source.serverId in allowed_servers)
+            and source.model_dump() not in mcp_sources
+        ):
             mcp_sources.append(source.model_dump())
     budgets = {
         "maxSteps": 12,
