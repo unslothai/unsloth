@@ -24112,6 +24112,9 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+_FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
+
+
 def _truncate(
     text: str,
     limit: int | None = None,
@@ -24124,15 +24127,13 @@ def _truncate(
     session_id: str | None = None,
     reader: str | None = None,
     task = None,
+    failed_command: bool = False,
 ) -> str:
-    # Resolved per call: an import-time default freezes before any model loads.
     if limit is None:
         limit = _tool_result_char_budget()
-    # `omitted` is the (chars, lines) the drain dropped between its head and tail, so only the head may be shown.
     size = len(text) + omitted[0]
     if omitted[0]:
         limit = min(limit, _SPILL_MAX_BYTES)
-    # Reserve room for text the loop or caller appends later, so that room is not spent twice.
     cap, cost = limit, _appended_by_the_loop(text) + reserve_tokens
     if hint:
         # Priced in tokens and capped at half the room; dense paths cost more than their length.
@@ -24146,14 +24147,12 @@ def _truncate(
             limit, hint, cost = plain, "", _appended_by_the_loop(text) + reserve_tokens
     else:
         limit = _dense_char_limit(text, limit, cost)
-    # Mode-neutral and byte-identical with or without an output_callback (tested invariant).
     if len(text) <= limit:
         return text + hint
-    # Charged only if certain and only against a priced room; legacy caps appended it past cap.
     if _request_result_room() is not None:
-        limit = _dense_char_limit(text, cap, cost + _RESULT_NOTICE_RESERVE)
+        cost += _RESULT_NOTICE_RESERVE
+        limit = _dense_char_limit(text, cap, cost)
     if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
-        # Before the spill: no file for output that is never cut.
         return text + hint
     if reader in _TOOL_TEXT_READERS:
         spill, complete = _save_reader_output(text, session_id, None)
@@ -24168,18 +24167,31 @@ def _truncate(
     if spill and task is not None and task.handed_off.is_set():
         task.output_notice = _spill_phrase(spill, complete)
     if limit <= 0:
-        # No room: a one-line stub keeps the thread servable so the next fit can recover.
         stub = _zero_room_stub(size, spill, complete)
-        # The call already ran: without its exit status a failure reads as a success (#19352).
         status = _EXIT_STATUS_LINE.match(text)
         if status:
             stub = status.group(0) + stub
-        # A short result costs less than any notice about it; a longer rewording saves nothing.
         return (stub if len(stub) < len(text) else text) + hint
     head, on_boundary = _head_whole_lines(text, limit)
+    preview = head
+    if failed_command and limit >= 128 and not omitted[0]:
+        prefix, boundary = _head_whole_lines(text, limit // 3)
+        marker = "\n... [output omitted] ...\n"
+        tail_chars = limit - len(prefix) - len(marker)
+        # Include one complete diagnostic without scanning a multi-MB log.
+        hidden_end = len(text) - tail_chars
+        match = _FAILURE_LINE.search(text, len(prefix), min(hidden_end, 65536))
+        if match and limit >= 512:
+            end = text.find("\n", match.end(), min(hidden_end, match.start() + limit // 4))
+            if end >= 0:
+                marker += text[match.start() : end] + marker
+                tail_chars = limit - len(prefix) - len(marker)
+        split = prefix + marker + text[-tail_chars:]
+        if _dense_char_limit(split, cap, cost) >= len(split):
+            head, on_boundary, preview = prefix, boundary, split
     if spill is None:
         return (
-            head
+            preview
             + (
                 f"\n\n... (truncated to {limit} chars for the model; {size} chars "
                 "total. The full output is not retained here; any files the code wrote "
@@ -24187,7 +24199,6 @@ def _truncate(
             )
             + hint
         )
-    # Name the exact paging command, or the model re-runs and truncates identically.
     if on_boundary:
         # No +1 when the head ends in a newline, or the hint skips a line.
         shown = 0 if not head else head.count("\n") + (0 if head.endswith("\n") else 1)
@@ -24197,21 +24208,18 @@ def _truncate(
     else:
         # Cut mid-line: resume by byte offset, which is what `tail -c` counts.
         offset = len(head.encode("utf-8", "surrogatepass"))
-        # Byte length of the next chunk's characters so `head -c` never splits a code point.
         chunk = text[len(head) : len(head) * 2 or None]
         span = len(chunk.encode("utf-8", "surrogatepass"))
         resume = f"tail -c +{offset + 1} {spill} | head -c {max(1, span)}"
         where = f"showing the first {len(head)} chars of {size}"
-    # Always kept: the only thing telling the model its written files survive.
     common = (
         f"\n\n... (truncated to {limit} chars for the model; {where}, {size} chars "
         f"total. {_capitalise(_spill_phrase(spill, complete))}, and any files the code "
         "wrote persist in the working directory"
     )
     if not _posix_tools_available():
-        # cmd-only Windows lacks sed/tail/head; do not promise paging.
-        return head + common + ".)" + hint
-    return head + common + f" -- continue with:\n  {resume})" + hint
+        return preview + common + ".)" + hint
+    return preview + common + f" -- continue with:\n  {resume})" + hint
 
 
 def _model_text_fits(text: str) -> bool:
@@ -26236,7 +26244,13 @@ def _python_exec(
         result = _defuse_sentinels(result)
         result = (
             _truncate(
-                result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted, task = task
+                result,
+                workdir = spill_dir,
+                scope = spill_scope,
+                hint = hint,
+                omitted = omitted,
+                task = task,
+                failed_command = proc.returncode != 0,
             )
             if result.strip()
             else "(no output)" + hint
@@ -26573,7 +26587,13 @@ def _bash_exec(
         result = _defuse_sentinels(result)  # before the fit; see _python_exec
         result = (
             _truncate(
-                result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted, task = task
+                result,
+                workdir = spill_dir,
+                scope = spill_scope,
+                hint = hint,
+                omitted = omitted,
+                task = task,
+                failed_command = proc.returncode != 0,
             )
             if result.strip()
             else "(no output)" + hint
