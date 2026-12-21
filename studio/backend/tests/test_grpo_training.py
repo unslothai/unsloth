@@ -203,6 +203,17 @@ def test_numeric_match_compares_whole_fractions():
     assert _score({**spec, "extract": "last_line"}, ["work\nAnswer: 3/4"], ["0.75"]) == [1]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_fractions_before_a_comma(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    half = _chat("The probability is 1/2, or one half.")
+    assert _score(
+        spec,
+        [half, half, "1/0, undefined", "0.5", "1/2,500"],
+        ["0.5", "2", "0", "1/2, exactly", "0.5"],
+    ) == [1, 0, 0, 1, 0]
+
+
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
     completions = [
         _chat("<think>2+2</think><answer>1,234</answer>"),

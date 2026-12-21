@@ -186,7 +186,9 @@ def parse_number(value: Any) -> Optional[float]:
     if last is None:
         return None
     if "/" in text or "frac" in text:
-        fraction = _trailing_fraction(text, last.end())
+        # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
+        number_end = last.start() + len(last.group().rstrip(","))
+        fraction = _trailing_fraction(text, number_end)
         if fraction is not False:
             return fraction
     try:
