@@ -13851,6 +13851,38 @@ _MOE_CACHE_DIRECT_IO_BAD_TAGS = frozenset(
     {"b13029-mix-3d14997", "b13042-mix-4eb7550", "b13043-mix-0991e41", "b13043-mix-6501605"}
 )
 
+# llama.cpp's MoE cache prices its direct-I/O reader by summing the mapped expert bytes of every layer
+# visit, so Inkling-2's looped core (blocks 6-17 run three times) counts 10.7 GiB of experts as 23.5 GiB
+# and turns the reader on with ~21 GiB free: mmap is 45-65% faster there (RTX 4060 Ti 8 GB, r14.2).
+# When the physical experts, the prompt cache and a margin fit RAM, launch with direct I/O off.
+# UNSLOTH_INKLING_MAPPED_ONCE=0 keeps llama.cpp's choice.
+_INKLING_MAPPED_ONCE_ENV = "UNSLOTH_INKLING_MAPPED_ONCE"
+_INKLING_MAPPED_ONCE_HEADROOM_MIB = 3072
+
+
+def _inkling_mapped_fits(
+    argv: Sequence[str], env: Mapping[str, str], expert_bytes: int, available_mib: Optional[int]
+) -> bool:
+    """Whether the physical expert bytes plus the --cache-ram allowance and a 3 GiB margin fit the
+    host RAM budget on a mapped auto MoE cache launch with no direct-I/O choice already made."""
+    if (
+        _moe_switch(_INKLING_MAPPED_ONCE_ENV) == "off"
+        or not available_mib
+        or expert_bytes <= 0
+        or env.get(_MOE_CACHE_DIRECT_IO_ENV)
+        or _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV, env) == "off"
+        or not _argv_moe_cache_auto(argv)
+        or not load_mode_left_auto(argv, env)
+        or "LLAMA_ARG_MOE_CACHE_MIB" in env
+        or argv.count("--cache-ram") != 1
+    ):
+        return False
+    i = list(argv).index("--cache-ram") + 1
+    if i >= len(argv) or not str(argv[i]).isdecimal():
+        return False
+    room_mib = int(available_mib) - int(argv[i]) - _INKLING_MAPPED_ONCE_HEADROOM_MIB
+    return expert_bytes <= room_mib * 1024 * 1024
+
 
 def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
     """Whether the installed managed prebuilt is a build with the #268 direct-I/O seed bug. Never raises."""
@@ -38968,6 +39000,7 @@ class LlamaCppBackend:
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
+                _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 # A fixed --moe-cache-mib in MiB instead of auto (_MOE_CACHE_LOWRAM_FIXED_ENV).
                 _moe_cache_fixed_mib: Optional[int] = None
@@ -51914,6 +51947,28 @@ class LlamaCppBackend:
                                     for k in sorted(set(_vk_env) - set(env))
                                     if k.startswith("GGML_VK_")
                                 ),
+                            )
+                        if (
+                            sys.platform.startswith(("linux", "win"))
+                            and _moe_cache_on_mmap
+                            and not label
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and self._architecture == "inkling2_loop"
+                            and self._mtp_draft_gpu_backend(binary) != "unified"
+                            and _inkling_mapped_fits(
+                                run_cmd,
+                                _attempt_env,
+                                _moe_expert_bytes,
+                                self._host_ram_budget_mib(),
+                            )
+                        ):
+                            _attempt_env = {**_attempt_env, _MOE_CACHE_DIRECT_IO_ENV: "0"}
+                            logger.info(
+                                "Inkling 2: the expert banks fit in RAM once, launching with %s=0 "
+                                "(llama.cpp prices each loop pass; set %s=0 to keep its choice).",
+                                _MOE_CACHE_DIRECT_IO_ENV,
+                                _INKLING_MAPPED_ONCE_ENV,
                             )
                         # Spawn-only: retries rebuild from run_cmd, so the reserve and OOM margin never stack.
                         _spawn_argv = self._device_fit_target_argv(
