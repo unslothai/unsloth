@@ -11,7 +11,7 @@ import {
   createSandboxHtmlOpener,
 } from "../src/components/assistant-ui/sandbox-html-open.ts";
 
-type Opened = { code: string; name: string; key: string; view: HtmlView };
+type Opened = { sandbox: { sessionId: string; file: string }; code: string; name: string; key: string; view: HtmlView };
 
 function harness(load: (sessionId: string, file: string) => Promise<Blob>) {
   const loads: string[] = [];
@@ -34,6 +34,7 @@ test("opening hands the page's text to the file chip's tab", async () => {
   assert.equal(opened.length, 1);
   assert.equal(opened[0].key, "sandbox:t1:site/index.html");
   assert.equal(opened[0].name, "index.html");
+  assert.deepEqual(opened[0].sandbox, { sessionId: "t1", file: "site/index.html" });
   assert.equal(opened[0].view, "preview");
   assert.equal(opened[0].code, "<h1>hi</h1>");
 });

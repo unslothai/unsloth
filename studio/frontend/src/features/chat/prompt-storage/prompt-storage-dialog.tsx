@@ -48,9 +48,7 @@ import {
   ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  PlayIcon,
-} from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { SortablePromptItems } from "./sortable-prompt-items";
 import {

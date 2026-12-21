@@ -18,6 +18,9 @@ const { offerKey, offerKeyMatches } = loadWithStubs<typeof HookModule>(
     "@/features/model-picker/api/llama-flags": {
       invalidateLlamaFlagCatalog() {},
     },
+    "@/hooks/use-notification-frequency": {
+      getNotificationFrequency: () => "always",
+    },
     "@/hooks/use-hardware-info": { refreshHardwareInfo: async () => {} },
     "@/lib/model-lifecycle-events": { notifyModelLifecycle() {} },
     "@/lib/llama-job-events": {

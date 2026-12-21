@@ -135,6 +135,7 @@ def _transform_winograd_filter_f4x3(weight: torch.Tensor) -> torch.Tensor:
 
 def _pack_cache_key(w: torch.Tensor, block: int) -> tuple:
     """Identity for a packed weight, including aliases and in-place updates."""
+    # After a park another weight can reuse the old pointer + version; the weakref never pins the storage.
     return (
         w.data_ptr(),
         w.device.type,
@@ -144,6 +145,8 @@ def _pack_cache_key(w: torch.Tensor, block: int) -> tuple:
         w.dtype,
         w._version,
         block,
+        id(w),
+        weakref.ref(w.untyped_storage()),
     )
 
 

@@ -510,6 +510,7 @@ from routes import (
     inference_router,
     inference_studio_router,
     mcp_servers_router,
+    mcp_servers_public_router,
     openai_fine_tuning_router,
     skills_router,
     computer_use_router,
@@ -533,6 +534,7 @@ from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
+from routes.system_live import router as system_live_router
 from routes.preview import router as preview_router
 from routes.editor_preview import (
     FRAME_UPLOAD_PATH,
@@ -553,6 +555,7 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.settings import router as settings_router
+from routes.claude_desktop import router as claude_desktop_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
@@ -716,7 +719,7 @@ def _run_llama_cpp_startup_probes(app: FastAPI) -> None:
             and not _caps.get("mtp_probe_inconclusive")
         ):
             _msg = (
-                "llama.cpp prebuilt lacks MTP support "
+                "Unsloth optimized llama.cpp prebuilt lacks MTP support "
                 "(--spec-type mtp/draft-mtp). Run `unsloth studio update`. "
                 "MTP GGUFs will load without speculative decoding."
             )
@@ -1208,6 +1211,17 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
+    def _claude_desktop(step: str) -> None:
+        try:
+            from routes import claude_desktop
+            getattr(claude_desktop, step)()
+        except Exception as exc:
+            _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
+
+    threading.Thread(
+        target = _claude_desktop, args = ("recover",), name = "claude-desktop-recover", daemon = True
+    ).start()
+
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
     _first_response_sent.clear()
     if _ml_warmup_enabled():
@@ -1247,11 +1261,16 @@ async def lifespan(app: FastAPI):
         _invalidate_detection()
     _first_response_sent.set()
 
+    await asyncio.to_thread(_claude_desktop, "shutdown")
+
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
     await shutdown_flows()
+    from core.inference.mcp_connectors import shutdown_flows as shutdown_mcp_sign_ins
+
+    await shutdown_mcp_sign_ins()
     try:
         from core.rag.folder_sync import stop_auto_sync
         stop_auto_sync()
@@ -2407,8 +2426,10 @@ app.include_router(providers_router, prefix = "/api/providers", tags = ["provide
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
+app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
 app.include_router(computer_use_router, prefix = "/api/computer-use", tags = ["computer-use"])
@@ -2426,6 +2447,7 @@ app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
 app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
+app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
 app.include_router(rag_router, prefix = "/api/rag", tags = ["rag"])
@@ -2896,6 +2918,26 @@ def _schedule_shutdown(request: Request) -> dict:
     return {"status": "shutting_down"}
 
 
+def _flag_rocm_gpus_without_llama_kernels(devices: list) -> None:
+    """Flags ROCm rows the llama.cpp prebuilt has no kernels for (the GGUF load's own gate); fails open."""
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        archs = LlamaCppBackend._installed_llama_gfx_archs()
+        if archs is None:
+            return
+        arch_by_id = LlamaCppBackend._rocm_arch_by_physical_id()
+    except Exception as e:
+        logger.debug(f"Could not read llama.cpp GPU arch coverage: {e}")
+        return
+    for dev in devices:
+        if dev.get("index_kind") != "physical":
+            continue
+        arch = arch_by_id.get(dev.get("index"))
+        if arch and arch not in archs:
+            dev["no_llama_kernels"] = True
+
+
 _SYSTEM_GPU_MIN_AGE_SECONDS = 1.0
 # Slow probes (about 1.5 s on Windows ROCm) space fast polls out.
 _SYSTEM_GPU_PROBE_SPACING = 4.0
@@ -3038,6 +3080,8 @@ def _get_cached_system_gpu_info(
         } == {d.get("index") for d in enriched_devices}
 
         llama_uses_vulkan, gpu_ids_supported = _gguf_pin_support(logger, refresh = not within_window)
+        if not llama_uses_vulkan and visibility_backend == "rocm":
+            _flag_rocm_gpus_without_llama_kernels(enriched_devices)
         # physical_devices and mismatch hold GPUs the OS sees but PyTorch cannot open; devices is usable.
         gpu_info = {
             **visibility_info,
@@ -3692,6 +3736,13 @@ def get_hardware_info(
             }
             for d in sorted(devices, key = lambda d: d.get("visible_ordinal", 0))
         ]
+        try:
+            from utils.hardware.nvidia import get_row_remap_health
+
+            # Diagnostics only: spawns nvidia-smi, so keep it off the default path.
+            body["gpu_health"] = get_row_remap_health() if get_device() == DeviceType.CUDA else None
+        except Exception:
+            body["gpu_health"] = None
         body["llama_cpp"] = get_installed_llama_version()
         body["audio_cpp"] = get_installed_audio_cpp_version()
     return body

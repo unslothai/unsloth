@@ -4,6 +4,7 @@
 import type { TranslationKey } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { type LibraryDisk, type LibraryItem, type LibraryLocation, getLibrary } from "./api";
+import { bytesOnDisk } from "./storage-bytes";
 import { fileKind } from "./file-kind";
 import type { LibrarySearch } from "./search";
 import { includedBySettings, useLibrarySettingsStore } from "./settings-store";
@@ -51,11 +52,6 @@ const KIND_CATEGORIES: Partial<Record<string, StorageCategory>> = {
   model: "fineTunes",
 };
 
-function diskSource(id: string): string {
-  const [source, origin] = id.split(":", 2);
-  return source === "model" ? `${source}:${origin}` : source!;
-}
-
 const STALE_EVENT = "unsloth:library-storage-stale";
 
 export function refreshLibraryStorage(): void {
@@ -95,10 +91,8 @@ export function useLibraryStorage(): LibraryStorage {
     let hiddenBytes = 0;
     for (const item of snapshot.items) {
       const bytes = item.storageBytes ?? item.sizeBytes ?? 0;
-      if (!onDisk || onDisk.has(diskSource(item.id))) {
-        diskBytes += bytes;
-      }
-      if (!includedBySettings(item.id, settings)) {
+      diskBytes += bytesOnDisk(item, onDisk);
+      if (!includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))) {
         hiddenBytes += bytes;
         continue;
       }

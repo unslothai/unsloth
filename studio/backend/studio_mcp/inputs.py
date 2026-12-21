@@ -47,7 +47,9 @@ class ImageInput(BaseModel):
             raise ValueError("Give exactly one of path, data_url, gallery_id or video_id.")
         if self.frame is not None and self.video_id is None:
             raise ValueError("frame goes with video_id.")
-        if self.video_id is not None and not _MEDIA_ID.match(self.video_id):
+        if self.gallery_id is not None and not _MEDIA_ID.fullmatch(self.gallery_id):
+            raise ValueError("Unsloth Studio gallery ids are letters, digits, - and _.")
+        if self.video_id is not None and not _MEDIA_ID.fullmatch(self.video_id):
             raise ValueError("Unsloth Studio video ids are letters, digits, - and _.")
         return self
 

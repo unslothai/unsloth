@@ -104,11 +104,9 @@ def _store_reducers() -> str:
     checkpoint = slice_between(
         text,
         "setCheckpoint: (modelId, ggufVariant, options) =>",
-        "  setActiveThreadId: (activeThreadId) =>",
+        "  setActiveThreadId: (activeThreadId",
     )
-    active = slice_between(
-        text, "setActiveThreadId: (activeThreadId) =>", "applyThreadScopedSettings:"
-    )
+    active = slice_between(text, "setActiveThreadId: (activeThreadId", "applyThreadScopedSettings:")
     usage = slice_between(text, "setContextUsage: (contextUsage) =>", "setThreadContextUsage:")
     thread_usage = slice_between(text, "setThreadContextUsage: (threadId, usage) =>", "}));")
     return (
@@ -271,6 +269,15 @@ __STORE_REDUCERS__
   // the tail depends on, so the merge is what this does.
   setParams: (params: any) =>
     set((current: any) => ({ params: { ...current.params, ...params } })),
+  // Called by the New Chat switch between two drafts. Mirrors the real action's unconditional
+  // reset (clearDraftChatSettings); the real one also flushes thread-scoped settings and
+  // restores the draft's MCP pills, which this harness does not model.
+  resetDraftChatSettings: () =>
+    set((current: any) => ({
+      codexFastMode: false,
+      mcpChatServerIds: undefined,
+      mcpChatEpoch: (current.mcpChatEpoch ?? 0) + 1,
+    })),
 };
 
 export const useChatRuntimeStore: any = {
@@ -563,6 +570,8 @@ export async function adoptResidentModel(props: any): Promise<void> {
   const selection = "pick";
   const modelId: string = props.modelId;
   const loadPath: string = props.modelId;
+  // loadPathForEngine keeps loadPath off Strata.
+  const adoptPath: string = loadPath;
   const selectedCheckpoint: string | null = state.params?.checkpoint ?? null;
   const previousGgufVariant: string | null = state.activeGgufVariant ?? null;
   const pendingConfig: any = undefined;

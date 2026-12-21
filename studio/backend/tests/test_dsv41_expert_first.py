@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""r75 expert-first: Auto drops DSpark for DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB CUDA card."""
+
+from __future__ import annotations
+
+import inspect
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import core.inference.llama_cpp as lc  # noqa: E402
+
+SWITCH = "UNSLOTH_DSV41_EXPERT_FIRST"
+MODEL = "/m/dsv4/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf"
+DRAFT = "/m/dsv4/dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
+# FLEET4 dsv4 box: RTX 5090 32607 MiB, 241 GiB RAM; planner probe at the corrected Auto context.
+GOOD = dict(
+    architecture = "deepseek41",
+    n_layers = 40,
+    n_experts = 384,
+    n_expert_used = 6,
+    model_path = MODEL,
+    draft_path = DRAFT,
+    gpu_total_mib = [32607],
+    n_detected_gpus = 1,
+    host_ram_mib = 241 * 1024,
+    expert_shares = (0.201, 0.126),
+)
+
+
+@pytest.fixture(autouse = True)
+def _linux(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.delenv(SWITCH, raising = False)
+
+
+def _ok(env = None, **kw):
+    args = dict(GOOD)
+    args.update(kw)
+    return lc._dsv41_expert_first_ok(env = {} if env is None else env, **args)
+
+
+def test_measured_case_on_by_default():
+    assert _ok()
+    assert _ok(env = {SWITCH: "1"})
+    # 5090 cards report 31.8-32 GiB.
+    assert _ok(gpu_total_mib = [31 * 1024])
+    assert _ok(gpu_total_mib = [32 * 1024])
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false", "no"])
+def test_kill_switch(value, monkeypatch):
+    assert not _ok(env = {SWITCH: value})
+    monkeypatch.setenv(SWITCH, value)
+    assert not lc._dsv41_expert_first_ok(env = None, **GOOD)
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_linux_only(platform, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    assert not _ok()
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(architecture = "deepseek4"),
+        dict(architecture = "qwen4moe"),
+        dict(n_layers = 61),
+        dict(n_experts = 256),
+        dict(n_expert_used = 8),
+        dict(architecture = None, n_layers = None, n_experts = None, n_expert_used = None),
+        # Other quants spill differently: not measured.
+        dict(model_path = MODEL.replace("UD-IQ1_S", "UD-IQ2_XXS")),
+        dict(model_path = None),
+        dict(draft_path = DRAFT.replace("Q8_0", "BF16")),
+        dict(draft_path = None),
+    ],
+)
+def test_other_models(kw):
+    assert not _ok(**kw)
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(gpu_total_mib = [24564]),  # 4090
+        dict(gpu_total_mib = [49140]),  # 6000 Ada
+        dict(gpu_total_mib = [97887]),  # RTX PRO 6000
+        dict(gpu_total_mib = [32607, 32607]),
+        dict(gpu_total_mib = [32607], n_detected_gpus = 2),
+        dict(gpu_total_mib = []),
+        dict(host_ram_mib = 128 * 1024),
+        dict(host_ram_mib = None),
+    ],
+)
+def test_other_hosts(kw):
+    assert not _ok(**kw)
+
+
+@pytest.mark.parametrize(
+    "shares, want",
+    [
+        ((0.201, 0.126), True),
+        ((0.20, 0.14), True),
+        ((0.20, 0.15), False),  # drafter already leaves >= 15% resident
+        ((0.18, 0.13), False),  # < 6 points back
+        ((1.0, 1.0), False),  # resident either way
+        (None, False),  # probe declined
+    ],
+)
+def test_probe_threshold(shares, want):
+    assert _ok(expert_shares = shares) is want
+
+
+def test_planner_call_site_is_auto_only_and_keeps_ub_1024():
+    src = inspect.getsource(lc.LlamaCppBackend)
+    i = src.index("_dsv41_expert_first_ok(")
+    gate = src[src.rindex("if (", 0, src.rindex("_sidecar_spill_expert_shares()", 0, i)) : i]
+    # Explicit spec choices (DSpark, ngram, off) never reach it; only Auto with an engaged GPU DSpark does.
+    for cond in (
+        '_spec_canon_requested == "auto"',
+        '_mtp_effective == "dspark"',
+        "and _mtp_will_engage\n",
+        "and not _draft_on_cpu\n",
+        "not _target_fits_somewhere",
+        "not explicit_ctx",
+        "not _user_named_batch",
+        "spec_draft_n_max is None",
+        'gpu_memory_mode == "auto"',
+        'server_caps.get("supports_ngram_mod")',
+        '_moe_switch(_DSV41_EXPERT_FIRST_ENV) != "off"',
+    ):
+        assert cond in gate, cond
+    assert "host_ram_mib = self._host_memory_capacity_mib()" in src[i : i + 1200]
+    assert "if _dsv41_expert_first and _spill_n_ubatch == 2048:" in src
+    assert "_spill_n_ubatch = 1024" in src

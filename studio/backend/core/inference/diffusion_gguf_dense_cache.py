@@ -218,6 +218,8 @@ class _State:
         reserve: int,
         multiplier: float = 1.0,
         dense_bytes: Optional[int] = None,
+        target_bytes: Optional[int] = None,
+        auto: bool = False,
         total: Optional[int] = None,
         logger: Any = None,
     ) -> None:
@@ -227,6 +229,8 @@ class _State:
         self.multiplier = multiplier
         # set in auto: the whole priced fill must fit at the first forward, else nothing is kept
         self.dense_bytes = dense_bytes
+        self.target_bytes = dense_bytes if target_bytes is None else target_bytes
+        self.auto = auto
         self.total = total
         self.logger = logger
         self.kept = 0
@@ -518,13 +522,16 @@ def install(
         # kept weights live on the discrete device: price against its memory, not the host's
         total = reading[1]
     multiplier = footprint_multiplier(device)
+    full_dense = dense_bytes(layers)
     state = _State(
         cap = _cap_bytes(),
         free = free or (lambda: free_bytes(device)),
         reserve = reserve_bytes(total) if reserve is None else int(reserve),
         multiplier = multiplier,
         # auto prices the whole fill at the first forward (the pipeline is placed by then)
-        dense_bytes = dense_bytes(layers) if requested == MODE_AUTO else None,
+        dense_bytes = full_dense if requested == MODE_AUTO else None,
+        target_bytes = full_dense,
+        auto = requested == MODE_AUTO,
         total = total,
         logger = logger,
     )
@@ -581,3 +588,74 @@ def kept_bytes(model: Any) -> int:
         if entry is not None:
             total += _storage_bytes(entry[1])
     return total
+
+
+def _installed_state(model: Any) -> Optional[_State]:
+    for module in getattr(model, "modules", lambda: ())():
+        state = getattr(module, "__dict__", {}).get(_STATE_ATTR)
+        if isinstance(state, _State):
+            return state
+    return None
+
+
+def has_installed_cache(model: Any) -> bool:
+    return _installed_state(model) is not None
+
+
+def needs_extra_bytes(model: Any, extra_bytes: int) -> tuple[bool, str]:
+    """Whether freeing ``extra_bytes`` before denoise unlocks a GGUF dense-cache fill or eases a reserve breach."""
+    state = _installed_state(model)
+    extra = int(extra_bytes or 0)
+    if state is None or extra <= 0:
+        return False, ""
+    with state.lock:
+        if state.refused:
+            return False, ""
+        avail = state.free()
+        if avail is None:
+            return False, ""
+        if state.kept > 0:
+            if avail < state.reserve:
+                return (
+                    True,
+                    f"kept GGUF dense cache ({state.kept / _GIB:.1f} GiB) leaves "
+                    f"{avail / _GIB:.1f} GiB free, below the {state.reserve / _GIB:.1f} GiB reserve",
+                )
+            return False, ""
+        if state.full:
+            return False, ""
+        target = state.dense_bytes if state.dense_bytes is not None else state.target_bytes
+        if not target:
+            return False, ""
+        without = plan_fill(
+            target,
+            available = avail,
+            total = state.total,
+            multiplier = state.multiplier,
+            cap = state.cap,
+            reserve = state.reserve,
+        )
+        if without["on"]:
+            return False, ""
+        with_extra = plan_fill(
+            target,
+            available = avail + extra,
+            total = state.total,
+            multiplier = state.multiplier,
+            cap = state.cap,
+            reserve = state.reserve,
+        )
+        if with_extra["on"]:
+            return (
+                True,
+                f"priced GGUF dense cache ({with_extra['priced_bytes'] / _GIB:.1f} GiB + "
+                f"{state.reserve / _GIB:.1f} GiB reserve) fits with {extra / _GIB:.1f} GiB freed "
+                f"({avail / _GIB:.1f} -> {(avail + extra) / _GIB:.1f} GiB available)",
+            )
+        if not state.auto and avail + extra > state.reserve:
+            return (
+                True,
+                f"forced GGUF dense cache gains {extra / _GIB:.1f} GiB above the "
+                f"{state.reserve / _GIB:.1f} GiB reserve",
+            )
+        return False, ""

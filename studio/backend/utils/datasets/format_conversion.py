@@ -8,7 +8,7 @@ import functools
 import os
 from numbers import Number
 
-from .cells import cell_text, content_text
+from .cells import cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
 from .remote_images import (
     fetch_opted_in_image_bytes,
@@ -370,7 +370,7 @@ def convert_chatml_to_alpaca(
         outputs = []
         inputs = []
         sources = []
-        column_systems = examples.get("system") or [None] * len(chatml_data)
+        column_systems = system_cells(examples, len(chatml_data))
 
         for index, convo, column_system in zip(
             indices or range(len(chatml_data)), chatml_data, column_systems
@@ -642,6 +642,11 @@ def convert_to_vlm_format(
             current_instruction = sample[instruction_column]
             if not isinstance(current_instruction, str) or not current_instruction.strip():
                 current_instruction = "Describe this image in detail."
+            elif instruction_column == "question" and sample.get("question_type") == "multi_choice":
+                choices = sample.get("choices")
+                if isinstance(choices, list) and all(isinstance(c, str) for c in choices):
+                    if text_data in choices and "choices:" not in current_instruction.lower():
+                        current_instruction += "\nChoices:\n" + "\n".join(choices)
         else:
             current_instruction = instruction
 

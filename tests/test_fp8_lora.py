@@ -202,7 +202,8 @@ def test_linear_fallback_counts_its_input_gradient_once():
     assert xi.is_inference() and xi.requires_grad
     lin(xi).float().sum().backward()
     assert xi.grad is not None
-    torch.jit.trace(lin, x.detach().requires_grad_())
+    if hasattr(torch.jit, "trace"):
+        torch.jit.trace(lin, x.detach().requires_grad_())
 
 
 def test_fused_lora_16bit_fallbacks_are_counted(monkeypatch):
@@ -2001,3 +2002,18 @@ def test_native_operator_binding_preserves_keywords_and_restores_instances(
     assert torch.equal(mlp(x = x), expected_mlp)
     assert torch.equal(norm(hidden_states = x), expected_norm)
     assert calls == {"norm": 1, "mlp": int(mode in ("full", "private_norm", "generated"))}
+
+
+def test_host_master_decode_rows_follow_an_in_place_edit(offload_on_cpu):
+    # Below the fp8 row threshold the forward dequantizes cached codes, which must follow a host master edit.
+    lin = _frozen_linear()
+    state = FL.attach_fp8_lora_base(lin)
+    x = torch.randn(1, 3, 256).bfloat16()
+    before = lin(x)
+    with torch.no_grad():
+        lin.weight.neg_()
+    assert state.offloaded and lin.weight.device.type == "cpu"
+    torch.testing.assert_close(lin(x), -before)
+    quantizations = state.quantizations
+    lin(x)
+    assert state.quantizations == quantizations

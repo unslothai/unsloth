@@ -326,6 +326,7 @@ def test_oom_respawn_adds_no_drafter_the_crashed_load_lacked(
 ):
     # Auto must not add the drafter the one-card load dropped; a user-chosen one stays. A floor above what two cards keep makes Auto drop the sidecar.
     monkeypatch.setattr(llama_cpp, "_FAST_MTP_MIN_CTX", 1 << 21)
+    monkeypatch.setattr(llama_cpp, "_DRAFTER_TRIM_CTX_FLOOR", 1 << 21)
     backend, gguf = _two_card_backend(tmp_path, monkeypatch, weights_mib = 17_000)
     intent = GgufLoadIntent(
         gguf_path = str(gguf),

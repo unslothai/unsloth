@@ -209,7 +209,14 @@ _H3_FILES = (
 )
 
 
-def _h3_plan_with_hub_down(monkeypatch, cached):
+def _h3_plan_with_hub_down(
+    monkeypatch,
+    cached,
+    *,
+    wrong_size = False,
+):
+    from types import SimpleNamespace
+
     import httpx
     from core.inference import hub_reachability
     from core.inference.diffusion import DiffusionBackend
@@ -219,14 +226,19 @@ def _h3_plan_with_hub_down(monkeypatch, cached):
     monkeypatch.setattr(hub_reachability, "_UNREACHABLE", {})
 
     class _Down:
+        calls = 0
+
         def model_info(self, *args, **kwargs):
+            self.calls += 1
+            if wrong_size and self.calls == 1:
+                return SimpleNamespace(siblings = [SimpleNamespace(rfilename = _H3_FILES[0], size = 100)])
             raise httpx.ReadTimeout("timed out")
 
     monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Down())
     monkeypatch.setattr(
         DiffusionBackend,
         "_hub_file_is_loadable",
-        staticmethod(lambda repo, name, revision = None, size = None: name in cached),
+        staticmethod(lambda repo, name, revision = None, size = None: name in cached and size is None),
     )
     monkeypatch.setattr("core.inference.video._cached_checkpoint_file", lambda repo, name: None)
     return VideoBackend._h3_native_download_plan(
@@ -242,4 +254,9 @@ def test_an_unanswered_hub_plans_a_cached_h3_gguf_from_the_cache(monkeypatch):
 
 def test_an_unanswered_hub_with_a_file_missing_stays_unverified(monkeypatch):
     plan = _h3_plan_with_hub_down(monkeypatch, set(_H3_FILES[:-1]))
+    assert plan["plan_failed"] is True
+
+
+def test_a_timeout_does_not_erase_a_known_checkpoint_size_mismatch(monkeypatch):
+    plan = _h3_plan_with_hub_down(monkeypatch, set(_H3_FILES), wrong_size = True)
     assert plan["plan_failed"] is True

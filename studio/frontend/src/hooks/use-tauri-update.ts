@@ -443,7 +443,10 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
             resolve(e.payload),
           ).then((u) => cleanups.push(u));
 
-          invoke("start_backend_update").catch((e) => resolve(String(e)));
+          invoke("start_backend_update").then(
+            () => resolve("complete"),
+            (e) => resolve(String(e)),
+          );
         },
       );
 

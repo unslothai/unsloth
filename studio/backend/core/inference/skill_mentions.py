@@ -14,10 +14,13 @@ from collections import OrderedDict
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline.backticks import backtick
 
-from core.inference.skills import SkillError, list_skills, read_skill_instructions
+from core.inference.skills import SkillError, list_skills, read_skill_instructions, skill_in_scope
 from state.tool_approvals import (
+    DECISION_UNATTENDED,
+    TOOL_UNATTENDED_MESSAGE,
     abort_tool_decision,
     begin_tool_decision,
+    decision_reason,
     new_approval_id,
     wait_tool_decision,
 )
@@ -210,7 +213,11 @@ def load_mentioned_skills(
         if s["valid"] and not s["shadowed"] and s.get("user_invocable") is False
     }
     known_names = {s["name"] for s in known} - agent_only
-    loadable = {s["name"] for s in known if s["valid"] and not s["shadowed"] and s["enabled"]}
+    loadable = {
+        s["name"]
+        for s in known
+        if s["valid"] and not s["shadowed"] and s["enabled"] and skill_in_scope(s["name"])
+    }
     request_permissions = normalize_tool_permissions(permission_mode, bypass_permissions)
     budget = (
         min(_MAX_LOAD_BYTES, max(0, int(context_length) * 2)) if context_length else _MAX_LOAD_BYTES
@@ -254,7 +261,9 @@ def load_mentioned_skills(
                     abort_tool_decision(slot, approval_id)
                 if verdict != "allow":
                     detail = (
-                        f"Skill @{name} not loaded: approval was denied, expired, or cancelled."
+                        f"Skill @{name} not loaded: {TOOL_UNATTENDED_MESSAGE}"
+                        if decision_reason(slot) == DECISION_UNATTENDED
+                        else f"Skill @{name} not loaded: approval was denied, expired, or cancelled."
                     )
                     _append_system(messages, detail)
                     yield {**event, "status": "unavailable", "detail": detail}

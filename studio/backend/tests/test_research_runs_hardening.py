@@ -1484,7 +1484,7 @@ def _response(
     return httpx.Response(status, text = body, request = request)
 
 
-_NO_MODEL = "No model loaded. Call POST /inference/load first."
+_NO_MODEL = "No model loaded. Call POST /models/load first."
 
 
 def test_model_unloaded_only_matches_the_no_model_refusal():

@@ -250,7 +250,7 @@ def test_a_status_poll_lists_a_custom_folder_once_and_probes_only_candidates(
     monkeypatch.setattr(
         local_inventory,
         "run_custom_folder_bounded_sync",
-        lambda raw, work: bounded.append(raw) or real_bounded(raw, work),
+        lambda raw, work, *rest: bounded.append(raw) or real_bounded(raw, work, *rest),
     )
     monkeypatch.setattr(stt_mtmd_sidecar, "_pair_in", lambda *args: probes.append(args))
     for _ in range(2):

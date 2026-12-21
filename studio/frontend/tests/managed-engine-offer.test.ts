@@ -68,7 +68,10 @@ test("the chat load asks before unloading anything and loads with the chosen eng
   const unloadAt = source.indexOf("await unloadModel({ model_path: currentCheckpoint })");
   assert.ok(offerAt > 0 && unloadAt > offerAt, "the offer must come before the preliminary unload");
   // The request reads loadEngineFields when built, so both the re-validate and the load see the pick.
-  assert.match(source, /loadRequest = \(\): LoadModelRequest => \(\{\s*model_path: loadPath,\s*\.\.\.loadEngineFields,/);
+  assert.match(
+    source,
+    /loadRequest = \(\): LoadModelRequest => \(\{\s*model_path: loadPathForEngine\([^)]*\)[^)]*\),\s*\.\.\.loadEngineFields,/,
+  );
   assert.match(source, /loadModel\(\{\s*\.\.\.loadRequest\(\),/);
   const revalidateAt = source.indexOf("validateModel(loadRequest(), { signal: abortCtrl.signal })", offerAt);
   assert.ok(revalidateAt > offerAt && revalidateAt < unloadAt, "the chosen engine must be validated before the unload");

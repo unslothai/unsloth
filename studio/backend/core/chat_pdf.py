@@ -6,10 +6,12 @@ PyMuPDF is not thread safe, so the server renders each export in a child process
 
 from __future__ import annotations
 
+import base64
 import html
 import io
 import itertools
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -57,6 +59,55 @@ a { color: #212327; }
 hr { border: 0; border-top: 0.7pt solid #dbdcde; margin: 14pt 0; }
 """
 
+_WEBP_IMAGE_SRC = re.compile(r'<img src="data:image/webp;base64,([a-z0-9+/=\s]+)"', re.IGNORECASE)
+
+
+def _webp_is_lossy(webp: bytes) -> bool:
+    position = 12
+    while position + 8 <= len(webp):
+        fourcc = webp[position : position + 4]
+        if fourcc in (b"VP8 ", b"VP8L"):
+            return fourcc == b"VP8 "
+        size = int.from_bytes(webp[position + 4 : position + 8], "little")
+        position += 8 + size + (size & 1)
+    return False
+
+
+def _webp_to_supported(match: re.Match[str]) -> str:
+    """MuPDF's Story does not draw WebP; opaque lossy ones become JPEG, since PNG bloats photos."""
+    from PIL import Image
+
+    try:
+        webp = base64.b64decode(match[1])
+        with Image.open(io.BytesIO(webp), formats = ("WEBP",)) as image:
+            converted = io.BytesIO()
+            if image.mode == "RGB" and _webp_is_lossy(webp):
+                kind = "jpeg"
+                image.save(converted, "JPEG", quality = 95, icc_profile = image.info.get("icc_profile"))
+            else:
+                kind = "png"
+                image.save(converted, "PNG")
+    except (EOFError, OSError, ValueError, Image.DecompressionBombError):
+        return match[0]
+    encoded = base64.b64encode(converted.getvalue()).decode("ascii")
+    return f'<img src="data:image/{kind};base64,{encoded}"'
+
+
+def _without_code_ligatures(font: bytes) -> bytes:
+    """MuPDF cannot map ligature-only glyphs back to their original text."""
+    from fontTools.ttLib import TTFont
+    with TTFont(io.BytesIO(font), recalcTimestamp = False) as face:
+        if "GSUB" not in face:
+            return font
+        # Fira Code draws operators with contextual alternates. Keep composition,
+        # localized forms and script shaping in the original feature list.
+        for record in face["GSUB"].table.FeatureList.FeatureRecord:
+            if record.FeatureTag in {"calt", "liga", "dlig"}:
+                record.Feature.LookupListIndex = []
+        output = io.BytesIO()
+        face.save(output)
+        return output.getvalue()
+
 
 class ChatPdfTooLong(Exception):
     pass
@@ -72,6 +123,7 @@ def render_chat_pdf(
 
     heading = html.escape(" ".join(title.split()) or "Conversation")
     model_label = f"Model: {html.escape(model)}" if model else ""
+    body_html = _WEBP_IMAGE_SRC.sub(_webp_to_supported, body_html)
     document = (
         '<table class="masthead"><tr><td class="brand">&#160;</td>'
         f'<td class="masthead-model">{model_label}</td></tr></table>'
@@ -80,7 +132,7 @@ def render_chat_pdf(
     archive = pymupdf.Archive()
     font_dir = Path(__file__).resolve().parents[1] / "assets/pdf"
     for name in ("Hellix-Regular.ttf", "Hellix-SemiBold.ttf", "FiraCode-Regular.ttf"):
-        archive.add((font_dir.joinpath(name).read_bytes(), name))
+        archive.add((_without_code_ligatures(font_dir.joinpath(name).read_bytes()), name))
     story = pymupdf.Story(html = document, user_css = _PDF_CSS, archive = archive)
     # Backgrounds are painted beneath the text after layout: Story has no inline backgrounds and repeats
     # block ones (pre, th) on every later page. set_attribute, not set_id: set_id scans the document per call.

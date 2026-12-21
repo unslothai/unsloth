@@ -85,6 +85,9 @@ export function LearnedMemorySection() {
         <MemoryEditor
           key={`${projectId}:${threadId}:${incognito}`}
           projectId={projectId}
+          projectMemoryMode={
+            projects.find((project) => project.id === projectId)?.memoryMode
+          }
           threadId={incognito ? undefined : (threadId ?? undefined)}
           scopeControl={
             <Select
@@ -97,7 +100,7 @@ export function LearnedMemorySection() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">
-                <SelectItem value="personal">Personal · all chats</SelectItem>
+                <SelectItem value="personal">Personal</SelectItem>
                 {projects.length > 0 && (
                   <SelectGroup>
                     <SelectLabel>Projects</SelectLabel>
@@ -117,11 +120,25 @@ export function LearnedMemorySection() {
   );
 }
 
+const PROJECT_SCOPE_HINTS = {
+  default:
+    "Used only in this project's chats, along with your personal memories. Good for its stack, conventions and decisions.",
+  project_only:
+    "Used only in this project's chats, which leave your personal memories out. Good for its stack, conventions and decisions.",
+  off: "Memory is off for this project, so its chats don't use these. Change it in Edit project.",
+} as const;
+
 function MemoryEditor({
   projectId,
+  projectMemoryMode = "default",
   threadId,
   scopeControl,
-}: { projectId: string; threadId?: string; scopeControl: ReactNode }) {
+}: {
+  projectId: string;
+  projectMemoryMode?: keyof typeof PROJECT_SCOPE_HINTS;
+  threadId?: string;
+  scopeControl: ReactNode;
+}) {
   const factId = useId();
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
   const [draft, setDraft] = useState(newMemoryDraft);
@@ -201,6 +218,7 @@ function MemoryEditor({
     }
   }
   const count = Object.keys(memory?.entries ?? {}).length;
+  const chatProjectOff = memory?.project_mode === "off";
   return (
     <div className="flex flex-col">
       <SettingsRow
@@ -217,12 +235,18 @@ function MemoryEditor({
       {threadId && (
         <SettingsRow
           label="Memory in this chat"
-          description="Controls reading and saving facts in the current chat."
+          description={
+            chatProjectOff
+              ? "Off because this chat's project has memory turned off. Change it in Edit project."
+              : "Controls reading and saving facts in the current chat."
+          }
         >
           <Switch
             aria-label="Memory in this chat"
-            disabled={!memory?.enabled || busy}
-            checked={Boolean(memory?.enabled && memory.thread_enabled)}
+            disabled={!memory?.enabled || busy || chatProjectOff}
+            checked={Boolean(
+              memory?.enabled && memory.thread_enabled && !chatProjectOff,
+            )}
             onCheckedChange={(threadEnabled) =>
               void save({ thread_enabled: threadEnabled })
             }
@@ -233,8 +257,8 @@ function MemoryEditor({
         label="Memories for"
         description={
           projectId
-            ? "Used only in this project's chats, along with your personal memories. Good for its stack, conventions and decisions."
-            : "Used in every chat, project chats included. Good for preferences like answer style or the tools you use."
+            ? PROJECT_SCOPE_HINTS[projectMemoryMode]
+            : "Used in every chat, including project chats unless a project keeps its memory separate or turns it off. Good for preferences like answer style or the tools you use."
         }
       >
         {scopeControl}
@@ -279,11 +303,13 @@ function MemoryEditor({
         ))}
       {memory && count === 0 && (
         <p className="py-3 text-xs text-muted-foreground">
-          {projectId
-            ? "No memories for this project yet. Add one below, or ask the model to remember something in one of this project's chats."
-            : "No personal memories yet. Add one below, or ask the model to remember something when memory is on."}{" "}
-          The model picks where to save: preferences go to personal, project
-          details to the project.
+          {!projectId
+            ? "No personal memories yet. Add one below, or ask the model to remember something when memory is on."
+            : projectMemoryMode === "off"
+              ? "No memories for this project yet. Its chats don't use or save memories while memory is off for the project."
+              : projectMemoryMode === "project_only"
+                ? "No memories for this project yet. Add one below, or ask the model to remember something in one of this project's chats; it saves everything here."
+                : "No memories for this project yet. Add one below, or ask the model to remember something in one of this project's chats. The model picks where to save: preferences go to personal, project details to the project."}
         </p>
       )}
       <div className="flex flex-col gap-2 py-3">
