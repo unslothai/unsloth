@@ -60809,10 +60809,8 @@ class LlamaCppBackend:
                 and len(probe) >= _MAX_BARE_JSON_BUFFER
                 and _json_data.incomplete(probe)
             ):
-                if not _json_data.after_header:
-                    return cleaned
-                # Preserve the pending-key hold even on mismatched delimiters.
-                # It counts both bracket types, while the name scan counts just one.
+                # Preserve the pending-key hold even on mismatched delimiters, also for a
+                # first-field container: it counts both bracket types, the name scan just one.
                 kept = answer
             else:
                 kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
