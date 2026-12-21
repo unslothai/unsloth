@@ -19,6 +19,8 @@ const base = {
   residentCheckpoint: RESIDENT as string | null | undefined,
 };
 
+const formatCount = new Intl.NumberFormat().format;
+
 test("a resident GGUF's window is known before the first turn", () => {
   assert.equal(hasKnownContextWindow(base), true);
 });
@@ -57,7 +59,7 @@ test("an uncounted chat names the window and claims no usage", () => {
   assert.ok(state);
   assert.equal(state.face, "— / 32.8k");
   assert.equal(state.totalRowName, "Context window");
-  assert.equal(state.totalRowValue, "32,768");
+  assert.equal(state.totalRowValue, formatCount(32768));
   // null, not 0: an unmeasured prompt must not read as 0%.
   assert.equal(state.percent, null);
   assert.match(state.label, /usage not counted yet/);
@@ -81,7 +83,7 @@ test("a counted chat states the ratio", () => {
   assert.ok(state);
   assert.equal(state.face, "4.1k / 32.8k");
   assert.equal(state.percent, 12.5);
-  assert.equal(state.totalRowValue, "4,096 / 32,768");
+  assert.equal(state.totalRowValue, `${formatCount(4096)} / ${formatCount(32768)}`);
   assert.equal(state.hasUsageDetails, true);
 });
 

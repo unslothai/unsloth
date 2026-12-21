@@ -26,6 +26,8 @@ function memoryApi(body: object) {
   return { api, urls };
 }
 
+const formatCount = new Intl.NumberFormat().format;
+
 test("reads selected facts and chat attribution independently of prompt wording", async () => {
   const personal = {
     scope: "personal",
@@ -186,8 +188,11 @@ test("a standalone consumer renders its own categories and memory without a chat
   const technical = html.match(/<details[^>]*>.*<\/details>/)?.[0];
   assert.ok(technical);
   assert.match(technical, /common\.technicalDetails/);
-  assert.match(technical, /<dt>Agent steps<\/dt><dd[^>]*>1,759<\/dd>/);
-  assert.match(technical, /context\.compactsAt 5,268/);
+  assert.equal(
+    technical.match(/<dt>Agent steps<\/dt><dd[^>]*>([^<]+)<\/dd>/)?.[1],
+    formatCount(1759),
+  );
+  assert.ok(technical.includes(`context.compactsAt ${formatCount(5268)}`));
   assert.match(technical, /Generation usage/);
 
   const inline = renderToStaticMarkup(
@@ -196,6 +201,6 @@ test("a standalone consumer renders its own categories and memory without a chat
       exactCounts: true,
     }),
   );
-  assert.match(inline, /aria-hidden="true">1,759<\/span>/);
-  assert.match(inline, /context\.compactsAt 5,268/);
+  assert.ok(inline.includes(`aria-hidden="true">${formatCount(1759)}</span>`));
+  assert.ok(inline.includes(`context.compactsAt ${formatCount(5268)}`));
 });

@@ -29,6 +29,8 @@ function record(
   };
 }
 
+const formatCount = new Intl.NumberFormat().format;
+
 test("text length over four, at least one token", () => {
   assert.equal(estimateMessagesTokenCount([record("1", "user", "a".repeat(3600), 1)]), 900);
   assert.equal(estimateMessagesTokenCount([record("1", "user", "hi", 1)]), 1);
@@ -71,7 +73,7 @@ test("an estimate without a window reads as approximate tokens", () => {
   assert.ok(state);
   assert.equal(state.face, "~4.1k tokens");
   assert.equal(state.compactFace, "~4.1k");
-  assert.equal(state.totalRowValue, "~4,100");
+  assert.equal(state.totalRowValue, `~${formatCount(4100)}`);
   assert.equal(state.percent, null);
   assert.equal(state.hasUsageDetails, false);
 });
