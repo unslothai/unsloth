@@ -20,6 +20,13 @@ test("titles become file names every OS accepts", () => {
   assert.equal(safeFileName("x".repeat(200)).length, 80);
 });
 
+test("the export name cap never splits an emoji into a lone surrogate", () => {
+  const name = safeFileName("x".repeat(79) + "😀yyyy");
+  assert.equal(name, "x".repeat(79));
+  assert.equal(name.length, 79);
+  assert.equal(/[\uD800-\uDFFF]/.test(name), false);
+});
+
 test("per-chat zips use titles, project folders and numbered duplicates", () => {
   const paths = zipEntryPaths(
     [
