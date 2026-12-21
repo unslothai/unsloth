@@ -513,20 +513,20 @@ export const CUSTOM_PROVIDER_PRESETS = [
     providerType: "llama_cpp",
     displayName: "llama.cpp",
     baseUrlPlaceholder: "http://localhost:9931/v1",
-    modelIdsPlaceholder: "gpt-oss-20b\nqwen3-14b",
+    modelIdsPlaceholder: "gpt-6.3-astra\nqwen4-32b\ndeepseek-v4",
   },
   {
     providerType: "vllm",
     displayName: "vLLM",
     baseUrlPlaceholder: "https://my-vllm-server.com/v1",
-    modelIdsPlaceholder: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+    modelIdsPlaceholder: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   },
   // An OpenAI-compatible server like any custom one; the preset only fills in its defaults.
   {
     providerType: "sglang",
     displayName: "SGLang",
     baseUrlPlaceholder: "http://localhost:30000/v1",
-    modelIdsPlaceholder: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+    modelIdsPlaceholder: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   },
   {
     providerType: "ollama",
@@ -643,7 +643,7 @@ const CUSTOM_PROVIDER_BASE_URL_PLACEHOLDERS: Record<string, string> = {
 };
 
 const CUSTOM_PROVIDER_MODEL_IDS_PLACEHOLDERS: Record<string, string> = {
-  [LEGACY_CUSTOM_PROVIDER_TYPE]: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+  [LEGACY_CUSTOM_PROVIDER_TYPE]: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   ...Object.fromEntries(
     CUSTOM_PROVIDER_PRESETS.map((preset) => [
       preset.providerType,
