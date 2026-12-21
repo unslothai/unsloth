@@ -427,6 +427,8 @@ def test_qa_answer_lists_and_dicts_compare_against_their_first_answer():
         ]
     )
     assert grpo.build_prompt_dataset(nq, rewards = rewards)[0][0]["answer"] == "4"
+    blank_first = _dataset([{"question": "Capital?", "answer": ["", " ", "Berlin"]}])
+    assert grpo.build_prompt_dataset(blank_first, rewards = rewards)[0][0]["answer"] == "Berlin"
     assert grpo.build_prompt_dataset(trivia, rewards = rewards)[0][0]["answer"] == "David Seville"
     mapped = grpo.build_prompt_dataset(squad, answer_column = "answers", rewards = rewards)[0]
     assert mapped[0]["answer"] == "Paris"
