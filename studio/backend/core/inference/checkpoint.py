@@ -42,7 +42,9 @@ from core.inference.context_window import (
     _counted_overflow,
     clamp_compaction_headroom_ratio,
     compact_completed_tool_arguments,
+    context_length_for_prompt_budget,
     estimate_message_tokens,
+    estimate_messages_tokens_conservative,
     group_turns,
     has_unpriced_media,
     prompt_budget,
@@ -81,6 +83,11 @@ _CUMULATIVE_RULE = re.compile(
     re.IGNORECASE,
 )
 
+_TASK_UPDATE = re.compile(
+    r"^(?:correction|change of plan|actually|pending|todo|blocked|constraint|error)\b"
+    r"|\sinstead[.!?]?$",
+    re.IGNORECASE,
+)
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
@@ -268,7 +275,9 @@ def _pick(
     if reserve_leading:
         # The newest fresh request can complete a series in the prior block.
         spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
-    chosen = _walk(recent[:1] + spend + recent[1:])
+    # Preserve explicit changes and open work through unrelated follow-ups.
+    updates = [i for i in recent[1:] if _TASK_UPDATE.search(entries[i][0])]
+    chosen = _walk(recent[:1] + spend + updates + recent[1:])
     if len(unit) < 2:
         return chosen
     opening_text = _item(unit[0])[0]
@@ -343,12 +352,19 @@ def _resolved(value):
     return value() if callable(value) else value
 
 
-def render_checkpoint(items: list[str], *, searchable: bool = True) -> str:
+def render_checkpoint(
+    items: list[str],
+    *,
+    searchable: bool = True,
+    client_history: bool = False,
+) -> str:
     if not items:
         return ""
     # Indented so a multi-line instruction stays one bullet when read back by `_block_items`.
     lines = "\n".join("- " + item.replace("\n", "\n" + _CONTINUATION) for item in items)
     tail = _SEARCHABLE if searchable else _NOT_SEARCHABLE
+    if client_history:
+        tail = "The client is responsible for retaining the original transcript."
     return f"{_OPEN}\n{_HEADER}{tail}\n\n{lines}\n{_CLOSE}"
 
 
@@ -385,6 +401,7 @@ def _recap(
     max_tokens: int,
     max_items: int,
     carried: int = 0,
+    client_history: bool = False,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> list[str]:
     """Re-caps a merged list; the leading carried block is held whole or loses its first bullet."""
@@ -392,7 +409,8 @@ def _recap(
         [(item, estimate_message({"role": "user", "content": item})) for item in items],
         max_tokens = max_tokens,
         max_items = max_items,
-        reserve_leading = carried,
+        reserve_oldest = client_history,
+        reserve_leading = 0 if client_history else carried,
     )
 
 
@@ -630,12 +648,21 @@ _RESTATED_RESULT_CHARS = 1024
 _RESTATED_RESULT = "[Output compacted to save room; the answer that follows was written from it.]"
 
 
+def _result_excerpt(message: dict) -> str:
+    if _has_non_text_part(message):
+        return _RESTATED_RESULT
+    tail = _text_of(message)[-384:]
+    if re.search(r"(?i)(?:error\b|failed\b|\.unsloth_tool_output/)", tail):
+        return _RESTATED_RESULT + "\n[End of output]\n" + tail
+    return _RESTATED_RESULT
+
+
 def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, dict]]:
     copies = [dict(messages[index]) for index in span]
     if len(span) > 2:
         exchange, _ = compact_completed_tool_arguments(copies[1:-1])
         copies[1:-1] = [
-            {**message, "content": _RESTATED_RESULT}
+            {**message, "content": _result_excerpt(message)}
             if message.get("role") == "tool"
             and (_has_non_text_part(message) or len(_text_of(message)) > _RESTATED_RESULT_CHARS)
             else dict(message)
@@ -685,6 +712,7 @@ def fit_checkpoint_context(
     keeps_boundary: bool = False,
     can_reset: bool = False,
     searchable: bool = True,
+    client_history: bool = False,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
     # Spent only on the turn in progress a reset holds, so the next tool call does not reset and re-prefill it again.
     headroom_ratio: Optional[float] = None,
@@ -726,6 +754,14 @@ def fit_checkpoint_context(
         prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
     )
 
+    # Both adding and stripping a block would rewrite a pinned instruction.
+    pinned_instruction = (
+        client_history
+        and protected_message_ids
+        and next((id(m) for m in messages if m.get("role") in ("system", "developer")), None)
+        in protected_message_ids
+    )
+
     def _project(
         kept: list[dict],
         spans: list[tuple[int, ...]] = (),
@@ -738,6 +774,8 @@ def fit_checkpoint_context(
                 else _OMITTED_TOOL_EXCHANGE
             )
             kept = _with_turns(messages, kept, spans, gap)
+        if pinned_instruction:
+            return kept, ""
         if not with_block:
             return _without_block(kept), ""
         alive = {id(message) for message in kept}
@@ -757,18 +795,21 @@ def fit_checkpoint_context(
             )
         )
         if prior:
-            # Re-cap could drop a correction; rendered text cannot re-pair, so keep it whole.
+            # Client resubmissions can span many epochs. Rank their updates alongside fresh ones.
             items = _recap(
                 prior + items,
                 max_tokens = budget,
                 max_items = MAX_ITEMS,
                 carried = len(prior),
+                client_history = client_history,
                 estimate_message = estimate_message,
             )
         if not items:
             # The old block must still go: `_append_to_system` returns early on an empty block.
             return _without_block(kept), ""
-        text = render_checkpoint(items, searchable = _resolved(searchable))
+        text = render_checkpoint(
+            items, searchable = _resolved(searchable), client_history = client_history
+        )
         return _append_to_system(kept, text), text
 
     def _settle(
@@ -1043,4 +1084,53 @@ def fit_checkpoint_context(
         "carried_forward_chars": len(block),
         # Explicit on a new epoch: the client merges a reply's fits, and a stale True would outlive it.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),
+    }
+
+
+def compact_client_history(
+    messages: list[dict],
+    window: int,
+    max_tokens: int,
+    preserve_indices = (),
+) -> dict:
+    """Stateless projection. Client keeps the complete source branch, including shortened tool results."""
+    if any(_has_non_text_part(message) for message in messages):
+        raise ValueError("Only text and tool messages can be estimated for client compaction.")
+    target = window - max_tokens
+    # Track source positions through recap copies, even for byte-identical messages.
+    indexed = [dict(row, _source_index = i) for i, row in enumerate(messages)]
+    if any(i < 0 or i >= len(indexed) for i in preserve_indices):
+        raise ValueError("preserve_indices must reference messages in this request.")
+    required = {id(indexed[i]) for i in preserve_indices}
+
+    def count(rows):
+        return estimate_messages_tokens_conservative(
+            [{k: v for k, v in row.items() if k != "_source_index"} for row in rows]
+        )
+
+    fitted, report = fit_checkpoint_context(
+        indexed,
+        context_length = context_length_for_prompt_budget(target, max_tokens),
+        max_tokens = max_tokens,
+        count_tokens = count,
+        protected_message_ids = required,
+        estimate_message = lambda row: count([row]),
+        can_reset = True,
+        searchable = False,
+        client_history = True,
+    )
+    after = count(fitted)
+    if after > target or (report and not report["fits"]):
+        raise ValueError("The retained messages exceed the prompt budget.")
+    indices = [row.pop("_source_index", None) for row in fitted]
+    retained = dict(zip(indices, fitted))
+    if any(retained.get(i) != messages[i] for i in preserve_indices):
+        raise ValueError("The selected messages cannot be retained exactly within the budget.")
+    return {
+        "messages": fitted,
+        "context_length": window,
+        "estimated_tokens_before": estimate_messages_tokens_conservative(messages),
+        "estimated_tokens_after": after,
+        "source_indices": indices,
+        "omitted_indices": sorted(set(range(len(messages))) - set(indices)),
     }
