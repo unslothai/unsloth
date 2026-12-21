@@ -583,7 +583,7 @@ export function KeyboardShortcutsTab() {
       if (binding.code === "Tab" && bare) return;
       event.preventDefault();
       event.stopPropagation();
-      // Escape clears the chord, then the mode, never the dialog; decline's bare Escape is found by name.
+      // Escape steps back rather than closing the dialog.
       if (binding.code === "Escape" && bare && !binding.shift) {
         if (keystroke) setKeystroke(null);
         else setByKeystroke(false);
