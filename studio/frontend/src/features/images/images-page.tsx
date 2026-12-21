@@ -826,10 +826,10 @@ const SETTLE_MAX_FAILS = 5;
 async function settleLostGeneration(
   isCurrent: () => boolean,
   baseline: NewRecordProbeBaseline,
+  sawActive: boolean,
 ): Promise<void> {
   const start = Date.now();
   let fails = 0;
-  let sawActive = false;
   while (Date.now() - start < SETTLE_MAX_MS) {
     await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
     if (!isCurrent()) return;
@@ -2993,12 +2993,11 @@ export function ImagesPage({
     })();
   }, [selected, ensureSrc]);
 
-  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh> | null>(null);
+  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
 
   // Drop an image from the strip. `discardBlob` is for a real delete: the bytes are gone, so
   // the object URL is revoked and any in-flight fetch discards. An archived image keeps both.
   const dropFromStrip = useCallback((id: string, discardBlob: boolean) => {
-    pendingGallery.current?.removed.add(id);
     if (discardBlob) {
       galleryCache.srcById.delete(id);
       galleryCache.thumbById.delete(id);
@@ -3024,6 +3023,7 @@ export function ImagesPage({
     stripEpoch.current += 1;
     // No setSelectedId inside a setImages updater: that would run a side effect during dispatch.
     const at = galleryCache.images.findIndex((i) => i.id === id);
+    pendingGallery.current?.remove(id, discardBlob ? undefined : galleryCache.images[at]);
     const next = removeGalleryItem(galleryCache.images, id);
     galleryCache.images = next;
     setImages(next);
@@ -6220,7 +6220,7 @@ export function ImagesPage({
         // would regenerate batch-mates.
         const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
         let res: DiffusionGenerateResponse;
-        const pending = createGalleryIdleRefresh(refreshLoadedGallery);
+        const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
         try {
           pendingGallery.current = pending;
           try {
@@ -6231,11 +6231,11 @@ export function ImagesPage({
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;
-          await settleLostGeneration(() => isMounted.current, probeBaseline);
+          await settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive);
           if (!isMounted.current) break;
           await loadGallery();
           // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
-          const gained = galleryCache.images.filter((image) => !knownIds.has(image.id));
+          const gained = [...galleryCache.images, ...pending.archived()].filter((image) => !knownIds.has(image.id));
           compare?.onImages(i, gained);
           // loadGallery refreshes the module cache synchronously, so this run's records are folded in
           // before the next run.
@@ -6277,7 +6277,7 @@ export function ImagesPage({
             description: detailFailed.join("; "),
           });
         }
-        compare?.onImages(i, visibleImages);
+        compare?.onImages(i, pending.available(res.images));
         setGenDone(i + 1);
       }
     } catch (err) {
