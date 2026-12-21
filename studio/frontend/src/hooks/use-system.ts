@@ -104,6 +104,7 @@ export interface SystemInfoResponse {
     temperature_c?: number | null;
     power_draw_w?: number | null;
     sample_age_ms?: number | null;
+    sampled_at_ms?: number | null;
     frequency_mhz: number | null;
   };
   memory: {
@@ -346,10 +347,11 @@ export function useSystemInfo({
           }
           setSystemInfo((previous) => {
             const status = settledFailureStatus(previous.status);
-            return status === previous.status
-              ? { ...previous, cpu: { ...previous.cpu, temperature_c: null,
-                  power_draw_w: null } }
-              : { ...DEFAULT_SYSTEM, status };
+            if (status !== previous.status) return { ...DEFAULT_SYSTEM, status };
+            if (previous.cpu?.temperature_c == null && previous.cpu?.power_draw_w == null)
+              return previous;
+            return { ...previous, cpu: { ...previous.cpu, temperature_c: null,
+              power_draw_w: null, sample_age_ms: null, sampled_at_ms: null } };
           });
         })
         .finally(() => {

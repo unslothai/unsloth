@@ -276,16 +276,21 @@ def _lhm_sample(with_age: bool = False):
             round(temp, 1) if 0 < temp < 130 else None,
             round(watts, 1) if 0 <= watts < 10000 * count else None,
         )
-        return (*values, round(age * 1000)) if with_age else values
+        return (*values, round(age * 1000), round(stamp * 1000)) if with_age else values
     except (OSError, ValueError, struct.error):
         return None
 
 
 def cpu_telemetry() -> dict:
     if sys.platform == "win32":
-        temp, watts, age = _lhm_sample(True) or (None, None, None)
+        temp, watts, age, sampled_at = _lhm_sample(True) or (None,) * 4
         if age is not None:
-            return {"temperature_c": temp, "power_draw_w": watts, "sample_age_ms": age}
+            return {
+                "temperature_c": temp,
+                "power_draw_w": watts,
+                "sample_age_ms": age,
+                "sampled_at_ms": sampled_at,
+            }
     else:
         temp, watts = _cached_cpu_temperature(), None
     return {"temperature_c": temp, "power_draw_w": watts}

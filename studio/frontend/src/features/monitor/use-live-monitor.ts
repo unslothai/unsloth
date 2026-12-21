@@ -121,11 +121,19 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const previous = continuous ? state.samples.at(-1) : undefined;
     const rates = throughputAt(api, state.api);
     const memory = system?.memory;
+    // Keep the sensor clock anchored across replies. Network jitter must not
+    // change the duration between two hardware readings.
+    const stamp = system?.cpu?.sampled_at_ms;
+    const age = system?.cpu?.sample_age_ms ?? 0;
+    const reset = !previous || measured - previous.t > 15000 || !system;
+    const offset = stamp == null ? undefined :
+      (!reset && previous.cpuOffset != null ? previous.cpuOffset : measured - age - stamp);
     const sample: MonitorSample = {
       t: measured,
-      cpuTime: measured - (system?.cpu?.sample_age_ms ?? 0),
+      cpuTime: stamp != null && offset != null ? stamp + offset : measured - age,
+      cpuOffset: offset,
       cpu: system ? finite(system.cpu?.usage_percent) : null,
-      breakBefore: !previous || measured - previous.t > 15000 || !system,
+      breakBefore: reset,
       cpuPowerW: finite(system?.cpu?.power_draw_w),
       cpuTempC: finite(system?.cpu?.temperature_c === undefined
         ? counters?.cpu.temperature_c : system.cpu.temperature_c),

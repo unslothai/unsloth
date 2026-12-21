@@ -116,6 +116,7 @@ export function sensorWidgets({
                 {
                   label: "CPU",
                   color: COLORS.tertiary,
+                  sensor: "cpuTempC",
                   values: samples.map((sample) => sample.cpuTempC),
                 },
               ]}
@@ -150,7 +151,7 @@ export function sensorWidgets({
               samples={samples}
               windowMs={windowMs}
               max={Math.max(10, Math.ceil(peak))}
-              series={[{ label: powerLabel, color: COLORS.tertiary, values: cpuWatts }]}
+              series={[{ label: powerLabel, color: COLORS.tertiary, sensor: "cpuPowerW", values: cpuWatts }]}
               formatValue={(value) => value == null ? "–" : `${Math.round(value)} W`}
             />
           }
@@ -194,7 +195,7 @@ export function sensorWidgets({
                 windowMs={windowMs}
                 max={100}
                 series={[
-                  { label: "Temperature", color: COLORS.warm, values: temps },
+                  { label: "Temperature", color: COLORS.warm, sensor: "temperatureC:" + key, values: temps },
                 ]}
                 formatValue={(value) =>
                   value == null ? "–" : formatTemperature(value, temperatureUnit)
@@ -236,7 +237,7 @@ export function sensorWidgets({
                 windowMs={windowMs}
                 max={limit ?? Math.max(10, Math.ceil(peak * 1.2))}
                 series={[
-                  { label: "Power", color: COLORS.tertiary, values: watts },
+                  { label: "Power", color: COLORS.tertiary, sensor: "powerW:" + key, values: watts },
                 ]}
                 formatValue={(value) =>
                   value == null ? "–" : `${Math.round(value)} W`

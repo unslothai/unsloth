@@ -73,6 +73,7 @@ class Samples(unittest.TestCase):
         data = struct.pack("<qddddii", int(time.time() * 1000), 45, 80, 142, 105, 1, 1)
         with patch.dict(globals(), _read_cpu_map = lambda v, n: data):
             result = cpu_telemetry()
+            self.assertEqual(result.pop("sampled_at_ms", None), struct.unpack_from("<q", data)[0])
             self.assertGreaterEqual(result.pop("sample_age_ms"), 0)
             self.assertEqual(result, {"temperature_c": 45, "power_draw_w": 80})
 

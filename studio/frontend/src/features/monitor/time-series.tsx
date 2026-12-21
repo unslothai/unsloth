@@ -10,6 +10,8 @@ export interface ChartSeries {
   color: string;
   values: readonly (number | null)[];
   fill?: boolean;
+  sensor?: string;
+  breaks?: readonly boolean[];
 }
 
 const VIEW_W = 1000;
@@ -102,7 +104,7 @@ export function TimeSeriesChart({
       ? Math.min(maxWindowMs, Math.max(MIN_SPAN_MS, end - times[0]))
       : maxWindowMs;
   const interactive = formatValue !== undefined && times.length > 0;
-  const maxGapMs = chartGapMs(times);
+  const maxGapMs = breaks ? Number.POSITIVE_INFINITY : chartGapMs(times);
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -178,7 +180,7 @@ export function TimeSeriesChart({
             windowMs,
             max,
             maxGapMs,
-            breaks,
+            entry.breaks ?? breaks,
           );
           return (
             <g key={entry.label}>
