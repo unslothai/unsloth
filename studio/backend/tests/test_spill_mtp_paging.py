@@ -107,6 +107,8 @@ CACHED = [
     ("cuda-linux", IQ3, 10, 20),
     # ROCm 24 GB at 30 GiB: the cache is refused (ROCm pin share) but the experts fit in RAM: MTP stays.
     ("rocm-linux", Q4, 24, 30),
+    # ROCm 24 GB at 13 GiB: the fit leaves ~8 GiB of experts on the CPU, which fit; not every expert.
+    ("rocm-linux", Q4, 24, 13),
 ]
 
 

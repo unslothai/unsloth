@@ -15044,13 +15044,8 @@ def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = Fa
     return resident_share is not None and resident_share < floor
 
 
-# Qwen4 keeps its embedded MTP head on a spill (_moe_cache_on_any_spill) because the expert cache serves the misses
-# from RAM. When the cache guard refuses the cache and the experts left on the CPU (plus the host-only checkpoints) do
-# not fit in available RAM, there is no cache and those experts page from disk: every drafted token makes the verify
-# batch route more of them through the page-in, and the draft reserve displaces more of the target from VRAM. Auto
-# then stands MTP down, as the #24543 disk-spill rule does for drafters (that rule prices all free VRAM as weights,
-# so it misses these loads). UNSLOTH_SPILL_MTP_PAGING_OFF=0 keeps MTP (the old plan); so does
-# UNSLOTH_SPEC_ON_DISK_SPILL=1.
+# With the expert cache refused and the CPU experts outgrowing RAM they page from disk, and each drafted token reads
+# more of them; the #24543 disk-spill rule misses this (it prices all free VRAM as weights).
 _SPILL_MTP_PAGING_OFF_ENV = "UNSLOTH_SPILL_MTP_PAGING_OFF"
 
 
@@ -47934,9 +47929,16 @@ class LlamaCppBackend:
                                 "--moe-cache-mib.",
                                 _moe_host_expert_bytes / (1024**3),
                             )
-                            _moe_cache_refused_need = int(_moe_host_expert_bytes or 0) + int(
-                                _fit_load_mode_kwargs.get("host_only_bytes") or 0
-                            )
+                            # ROCm skips the shortfall above (pin-for-cache is CUDA only); price it here.
+                            _paging_short = _moe_host_short
+                            if _paging_short is None:
+                                try:
+                                    _paging_short = _fitter_vram_shortfall()
+                                except Exception as e:  # noqa: BLE001 -- unpriced counts every expert
+                                    logger.debug(f"MTP paging check: shortfall unpriced ({e})")
+                            _moe_cache_refused_need = _moe_cache_host_expert_bytes(
+                                _moe_expert_bytes, _paging_short
+                            ) + int(_fit_load_mode_kwargs.get("host_only_bytes") or 0)
                         elif _cache_mmap_left:
                             # Dropped here, not at launch, so the micro-batch and MTP floor below see it.
                             _moe_cache_ram_ok = _moe_cache_lazy_table = False
