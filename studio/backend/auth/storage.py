@@ -2164,7 +2164,11 @@ def revoke_matching_api_key(
         conn.close()
 
 
-def revoke_desktop_key(key_id: int, proof: Optional[str], name: str = "Claude Desktop") -> bool:
+def revoke_desktop_key(
+    key_id: int,
+    proof: Optional[str],
+    name: str = "Claude Desktop",
+) -> bool:
     """Revoke a Claude Desktop key whose raw secret is no longer readable.
 
     Claude Desktop seals gateway keys in the profile ("__sealed__:v1:"), so the

@@ -125,7 +125,7 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
 def test_connect_declares_the_1m_variant_only_for_a_1m_window(library, window, declares_1m):
     desktop.connect(BASE, "sk-unsloth-key", "unsloth/model", key_id = 7, window = window)
 
-    entry, = _json(library / f"{desktop.PROFILE_ID}.json")["inferenceModels"]
+    (entry,) = _json(library / f"{desktop.PROFILE_ID}.json")["inferenceModels"]
     assert entry == (
         {
             "name": "claude-unsloth",
@@ -810,9 +810,7 @@ def test_open_works_without_a_loaded_model(client):
 def test_open_app_without_a_window_skips_the_context_env(monkeypatch):
     monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "darwin"))
     calls = []
-    monkeypatch.setattr(
-        desktop.subprocess, "Popen", lambda cmd, **kw: calls.append(cmd)
-    )
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda cmd, **kw: calls.append(cmd))
     desktop.open_app(0)
     assert calls, "the app should still launch"
     assert not any("CLAUDE_CODE_MAX_CONTEXT_TOKENS" in arg for arg in calls[0])
