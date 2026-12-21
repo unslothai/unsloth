@@ -12,6 +12,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { visibleInterval } from "@/lib/visible-interval";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Collapsible,
@@ -855,8 +856,7 @@ export function ChatProvidersSettings({
   useEffect(() => {
     if (page !== "list") return;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => setNow(Date.now()), 30_000);
   }, [page]);
 
   useEffect(() => {

@@ -2130,39 +2130,37 @@ def culprit(result: dict, turns: int, mode: str, area: str) -> list[str]:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(args = result["launch_args"])
             try:
-                page = Page(browser, base, turns, result["modes"][mode], [])
-                try:
-                    run = with_deps([area])
+                run = with_deps([area])
 
-                    def cpu() -> float:
+                def cpu(css: str = "") -> float:
+                    page = Page(browser, base, turns, result["modes"][mode], [])
+                    try:
+                        if css:
+                            page.page.evaluate(OVERRIDE, css)
+                            page.page.wait_for_timeout(300)
                         cell = page.sweep(run)[area]
                         if "cpu_ms" not in cell:
                             raise RuntimeError(f"{area} did not run again: {cell.get('status')}")
                         return cell["cpu_ms"]
+                    finally:
+                        page.close()
 
-                    shipped = min(cpu() for _ in range(2))
+                shipped = min(cpu() for _ in range(2))
+                out.append(
+                    f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
+                )
+                found = []
+                for prop, css in OFF.items():
+                    ms = min(cpu(css) for _ in range(2))
                     out.append(
-                        f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
+                        f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
                     )
-                    found = []
-                    for prop, css in OFF.items():
-                        page.page.evaluate(OVERRIDE, css)
-                        page.page.wait_for_timeout(300)
-                        ms = min(cpu() for _ in range(2))
-                        page.page.evaluate(OVERRIDE, "")
-                        out.append(
-                            f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
-                        )
-                        if ms <= 0.8 * shipped:
-                            found.append((ms, prop))
-                    for _, prop in sorted(found):
-                        out.append(f"    likely culprit: {prop}: {HINTS[prop]}")
-                    if not found:
-                        out.append(
-                            "    no single paint property explains it; see the threads above"
-                        )
-                finally:
-                    page.close()
+                    if ms <= 0.8 * shipped:
+                        found.append((ms, prop))
+                for _, prop in sorted(found):
+                    out.append(f"    likely culprit: {prop}: {HINTS[prop]}")
+                if not found:
+                    out.append("    no single paint property explains it; see the threads above")
             finally:
                 browser.close()
     finally:

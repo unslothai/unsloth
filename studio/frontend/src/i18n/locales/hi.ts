@@ -646,6 +646,12 @@ export const hi = {
     readOnly: "{path} (केवल पढ़ने के लिए)",
     writable: "{path} (लिखने योग्य)",
   },
+  askUser: {
+    label: "प्रश्न",
+    typeOwn: "या अपना उत्तर लिखें",
+    skip: "छोड़ें",
+    skipMessage: "छोड़ें, आप तय करें",
+  },
   computerUse: {
     label: "कंप्यूटर उपयोग",
     pill: "कंप्यूटर",
@@ -705,7 +711,7 @@ export const hi = {
   },
   managedEngines: {
     strataFullInstall: "Strata के लिए Unsloth का पूरा इंस्टॉलेशन ज़रूरी है।",
-    useLlamaCpp: "llama.cpp का उपयोग करें",
+    useLlamaCpp: "Unsloth optimized llama.cpp का उपयोग करें",
     gpu: "GPU",
     gpuHelp: "चुनें कि कौन-से GPU इस्तेमाल करने हैं।",
     parallelism: "मल्टी-GPU मोड",
@@ -2745,6 +2751,13 @@ export const hi = {
         menuBarIconDescription:
           "macOS मेनू बार में Unsloth आइकन दिखाएं। छिपाने पर, Unsloth इसके बजाय Dock में बना रहता है, यहां तक कि लॉगिन पर शुरू होने पर भी।",
         menuBarIconSaveError: "मेनू बार आइकन सेटिंग अपडेट नहीं हो सकी।",
+        hideFromDock: "Dock से छिपाएं",
+        hideFromDockDescription:
+          "Unsloth विंडो बंद रहने पर Dock आइकन और Cmd-Tab प्रविष्टि हटा दें, ताकि Unsloth मेनू बार से चले। विंडो खुली होने पर वे वापस आ जाते हैं।",
+        hideFromDockNeedsMenuBar:
+          "पहले मेनू बार में दिखाएं चालू करें: मेनू बार आइकन के बिना, Dock आइकन ही Unsloth पर लौटने का एकमात्र तरीका है।",
+        hideFromDockSaveError:
+          "Dock से छिपाने की सेटिंग अपडेट नहीं हो सकी।",
         loadError: "लॉगिन पर चलाने की सेटिंग लोड नहीं हो सकी।",
         saveError: "लॉगिन पर चलाने की सेटिंग अपडेट नहीं हो सकी।",
       },
@@ -2809,7 +2822,7 @@ export const hi = {
         speedLimitDescription:
           "कोई सीमा नहीं जब तक कोई मान सेट न हो। सीमित डाउनलोड HTTPS का उपयोग करता है।",
         speedLimitNoLimit: "कोई सीमा नहीं",
-        speedLimitInvalid: "Mbit/s में कोई संख्या दर्ज करें या फ़ील्ड खाली छोड़ दें।",
+        speedLimitInvalid: "{unit} में कोई संख्या दर्ज करें या फ़ील्ड खाली छोड़ दें।",
         speedLimitUsesHttps: "जब तक गति सीमा सेट है, डाउनलोड HTTPS का उपयोग करते हैं। 50 GB से बड़ी फ़ाइलें अब भी बिना सीमा के Xet का उपयोग करती हैं।",
       },
       uploads: {
@@ -3408,7 +3421,7 @@ export const hi = {
         sharedWithSystemRam: "सिस्टम RAM के साथ साझा",
         estimatedAvailable: "अनुमानित उपलब्ध: {value}",
         alsoSystemRam: "सिस्टम RAM से {value} तक और भी उधार ले सकता है",
-        llamaCppBuild: "llama.cpp का {backend} बिल्ड",
+        llamaCppBuild: "Unsloth optimized llama.cpp का {backend} बिल्ड",
         ggufInference: "GGUF मॉडल मेमोरी",
         unavailable: "उपलब्ध नहीं",
         detecting: "GPU खोजे जा रहे हैं...",
@@ -3445,25 +3458,25 @@ export const hi = {
       llamaBackend: {
         title: "GGUF इनफ़रेंस इंजन",
         label: "कंप्यूट बैकएंड",
-        description: "वह बैकएंड जिस पर llama.cpp GGUF मॉडल चलाता है।",
-        runningOn: "llama.cpp अभी {backend} पर चल रहा है।",
-        hint: "इस बैकएंड के लिए llama.cpp बिल्ड इंस्टॉल करता है और अपडेट के बाद भी वही रखता है। जब स्वचालित चुनाव क्रैश हो या आपका GPU ड्राइवर उसे सपोर्ट न करे, तब उपयोगी है। केवल वही बैकएंड दिखते हैं जिनका बिल्ड इस मशीन के लिए मौजूद है; ट्रेनिंग पर कोई असर नहीं पड़ता।",
+        description: "वह बैकएंड जिस पर Unsloth optimized llama.cpp GGUF मॉडल चलाता है।",
+        runningOn: "Unsloth optimized llama.cpp अभी {backend} पर चल रहा है।",
+        hint: "इस बैकएंड के लिए Unsloth optimized llama.cpp बिल्ड इंस्टॉल करता है और अपडेट के बाद भी वही रखता है। जब स्वचालित चुनाव क्रैश हो या आपका GPU ड्राइवर उसे सपोर्ट न करे, तब उपयोगी है। केवल वही बैकएंड दिखते हैं जिनका बिल्ड इस मशीन के लिए मौजूद है; ट्रेनिंग पर कोई असर नहीं पड़ता।",
         autoWith: "स्वचालित ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm इंस्टॉल नहीं है",
           rocmNoAccess: "GPU तक पहुंच नहीं है",
-          otherRelease: "llama.cpp अपडेट की ज़रूरत है",
+          otherRelease: "Unsloth optimized llama.cpp अपडेट की ज़रूरत है",
           checkFailed: "जांच नहीं हो सकी",
           noBuild: "इस मशीन के लिए कोई बिल्ड नहीं",
         },
         apply: "लागू करें",
         applying: "इंस्टॉल हो रहा है...",
-        applyHint: "नया बिल्ड डाउनलोड करके llama.cpp को फिर से शुरू करता है। लोड किया गया मॉडल अनलोड हो जाएगा।",
-        applyHintWithSize: "{size} डाउनलोड करके llama.cpp को फिर से शुरू करता है। लोड किया गया मॉडल अनलोड हो जाएगा।",
-        switchedTo: "अब llama.cpp {backend} पर चल रहा है।",
-        switchFailed: "llama.cpp बैकएंड नहीं बदला जा सका।",
+        applyHint: "नया बिल्ड डाउनलोड करके Unsloth optimized llama.cpp को फिर से शुरू करता है। लोड किया गया मॉडल अनलोड हो जाएगा।",
+        applyHintWithSize: "{size} डाउनलोड करके Unsloth optimized llama.cpp को फिर से शुरू करता है। लोड किया गया मॉडल अनलोड हो जाएगा।",
+        switchedTo: "अब Unsloth optimized llama.cpp {backend} पर चल रहा है।",
+        switchFailed: "Unsloth optimized llama.cpp बैकएंड नहीं बदला जा सका।",
         switchInterrupted: "स्विच पूरा होने से पहले बाधित हो गया।",
         envLocked: "पर्यावरण चर UNSLOTH_LLAMA_CPP_BACKEND ने इसे {backend} पर तय किया है, जो इस सेटिंग पर भारी पड़ता है।",
         customPath: {
@@ -3471,7 +3484,7 @@ export const hi = {
           description: "अपना llama-server बिल्ड इस्तेमाल करें।",
           hint: "वह llama.cpp फ़ोल्डर चुनें जिसमें llama-server हो, या ऐसा बिल्ड जहाँ यह build/bin में हो। कस्टम रनटाइम GGUF चैट, एम्बेडिंग और समर्थित वॉइस मॉडल के लिए इस्तेमाल होता है। पर्यावरण चर को फिर भी प्राथमिकता मिलती है।",
           automatic: "स्वचालित (बंडल किया हुआ)",
-          bundled: "Unsloth द्वारा इंस्टॉल किया गया llama.cpp रनटाइम इस्तेमाल करता है।",
+          bundled: "Unsloth द्वारा इंस्टॉल किया गया Unsloth optimized llama.cpp रनटाइम इस्तेमाल करता है।",
           active: "अगली बार मॉडल लोड होने पर आपका कस्टम llama-server इस्तेमाल होगा।",
           environmentManaged: "{variable} पर्यावरण चर द्वारा प्रबंधित।",
           missingBinary: "इस फ़ोल्डर में llama-server अब उपलब्ध नहीं है। दूसरा फ़ोल्डर चुनें या बंडल रनटाइम इस्तेमाल करें।",
@@ -3493,7 +3506,7 @@ export const hi = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "कोई प्रबंधित llama.cpp इंस्टॉल नहीं मिला, इसलिए बदलने के लिए कोई बैकएंड नहीं है।",
+          notInstalled: "कोई प्रबंधित Unsloth optimized llama.cpp इंस्टॉल नहीं मिला, इसलिए बदलने के लिए कोई बैकएंड नहीं है।",
           localLink: "llama.cpp आपकी अपनी लिंक की हुई लोकल डायरेक्टरी है, इसलिए Unsloth उसे नहीं बदलेगा।",
           sourceBuild: "यह llama.cpp सोर्स से बनाया गया है, इसलिए इसका बैकएंड यहाँ से नहीं बदला जा सकता।",
           customPath: "एक कस्टम llama.cpp फ़ोल्डर चुना गया है। उसका बिल्ड कंप्यूट बैकएंड तय करता है।",
@@ -3502,7 +3515,7 @@ export const hi = {
             "अपडेट जाँच बंद है (UNSLOTH_DISABLE_UPDATE_CHECK=1), इसलिए उपलब्ध बैकएंड नहीं खोजे जाते।",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf इनफ़रेंस cuda rocm hip vulkan metal cpu gpu एक्सेलेरेटर prebuilt बदलें इंजन",
+          "Unsloth optimized llama.cpp backend gguf इनफ़रेंस cuda rocm hip vulkan metal cpu gpu एक्सेलेरेटर prebuilt बदलें इंजन",
       },
       modelMemory: {
         title: "मॉडल लोडिंग",
@@ -3702,6 +3715,10 @@ export const hi = {
       configurationFlagsSuffix: "देखें।",
       modelNote:
         "Claude Code और Codex को llama-server द्वारा सर्व किया गया GGUF मॉडल या MLX मॉडल चाहिए। दूसरे एजेंट Transformers-आधारित मॉडल भी उपयोग कर सकते हैं; Unsloth में पहले से लोड किए गए मॉडल का उपयोग करने के लिए --model हटा दें।",
+      health: {
+        notDetected: "नहीं मिला",
+        terminal: "टर्मिनल में {agent} का सेटअप जाँचें।",
+      },
       subagent: {
         title: "लोकल मॉडल को सबएजेंट के रूप में उपयोग करें",
         description:
@@ -3710,7 +3727,7 @@ export const hi = {
         copySetupCommand: "सबएजेंट सेटअप कमांड कॉपी करें",
         usagePrompt: "फिर {agent} में यह टाइप करें:",
         copyUsagePrompt: "सबएजेंट उपयोग प्रॉम्प्ट कॉपी करें",
-        defaultPrompt: "इस फ़ंक्शन को लागू करने के लिए एक लोकल एजेंट चलाओ।",
+        defaultPrompt: "किसी स्थानीय एजेंट से इस फ़ंक्शन का काम समझाने के लिए कहें।",
         opencodePrompt: "@unsloth इस टेस्ट के फेल होने की वजह ढूंढो",
       },
       quickstart: {
@@ -3749,7 +3766,7 @@ export const hi = {
         persist:
           "Unsloth द्वारा प्रबंधित एजेंट स्टोरेज को रनों के बीच बनाए रखता है।",
         asSubagent:
-          "मूल एजेंट को उसके मौजूदा मॉडल पर रखता है और Unsloth को लोकल सबएजेंट के रूप में दर्ज करता है (Claude Code, Codex, OpenCode और Pi)।",
+          "मूल एजेंट को उसके मौजूदा मॉडल पर रखता है और Unsloth को लोकल सबएजेंट के रूप में दर्ज करता है (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode और Pi)।",
         apiKey:
           "आपकी Unsloth API key लेता है (या UNSLOTH_API_KEY सेट करें)।",
         reasoning:
@@ -4024,6 +4041,9 @@ export const hi = {
         visibility: "टूल कॉल",
         visibilityDescription:
           "टूल गतिविधि कैसे खुलती है। आप किसी भी कॉल को खुद विस्तृत या संक्षिप्त कर सकते हैं।",
+        followUpQuestions: "अनुवर्ती प्रश्न",
+        followUpQuestionsDescription:
+          "अनुरोध अस्पष्ट होने पर मॉडल को एक छोटा बहुविकल्पीय प्रश्न पूछने दें।",
         foldIntoThinking: "टूल कॉल को थिंकिंग के अंतर्गत समूहित करें",
         foldIntoThinkingDescription:
           "किसी टर्न के टूल कॉल अलग पंक्तियों के बजाय उसके थिंकिंग ब्लॉक के भीतर दिखाएँ।",
@@ -4603,7 +4623,7 @@ export const hi = {
       packageVersion: "पैकेज संस्करण",
       backendVersion: "बैकएंड संस्करण",
       desktopAppVersionUnavailable: "उपलब्ध नहीं",
-      llamaCppVersion: "llama.cpp संस्करण",
+      llamaCppVersion: "Unsloth optimized llama.cpp संस्करण",
       audioCppVersion: "audio.cpp संस्करण",
       mlxVersion: "MLX संस्करण",
       fastflowlmVersion: "FastFlowLM संस्करण",
@@ -7261,7 +7281,7 @@ export const hi = {
     noItemisedNotes:
       "यह बिल्ड बिंदुवार रिलीज़ नोट्स से पहले का है, इसलिए इसके बदलावों की तुलना नहीं की जा सकती।",
     compareFailed: "इन रिलीज़ की तुलना नहीं की जा सकी।",
-    llamaChangesLabel: "{from} से {to} तक llama.cpp के नए बदलाव",
+    llamaChangesLabel: "{from} से {to} तक Unsloth optimized llama.cpp के नए बदलाव",
     showingChanges: "{total} में से {shown} बदलाव दिखाए जा रहे हैं",
     noCarriedChanges: "इस बिल्ड में शामिल कोई नया बदलाव सूचीबद्ध नहीं है।",
     notesFor: "{release} के रिलीज़ नोट्स",
@@ -7837,9 +7857,9 @@ export const hi = {
       information: "जानकारी",
     },
     llama: {
-      update: "llama.cpp अपडेट करें",
+      update: "Unsloth optimized llama.cpp अपडेट करें",
       updating: "अपडेट हो रहा है...",
-      updated: "llama.cpp को {tag} पर अपडेट किया गया।",
+      updated: "Unsloth optimized llama.cpp को {tag} पर अपडेट किया गया।",
       latestBuild: "नवीनतम बिल्ड",
       modelReloaded: "आपका मॉडल फिर से लोड किया गया।",
       reloadToEnable: "{drafter} चालू करने के लिए अपना मॉडल फिर से लोड करें।",
@@ -7870,10 +7890,10 @@ export const hi = {
       mtpNotFoundLocal:
         "यह लोकल मॉडल MTP सपोर्ट करता है, लेकिन मेल खाने वाली कोई ड्राफ्टर फ़ाइल नहीं मिली। इसकी mtp-*.gguf फ़ाइल मॉडल के साथ या उसके MTP फ़ोल्डर में रखें, फिर मॉडल फिर से लोड करें।",
       mtpNotFoundRemote:
-        "यह मॉडल MTP सपोर्ट करता है, लेकिन इसकी ड्राफ्टर फ़ाइल डाउनलोड नहीं हो सकी, इसलिए MTP बंद है और जहाँ llama.cpp बिल्ड सपोर्ट करता है वहाँ यह n-gram स्पेक्युलेटिव डिकोडिंग पर चला जाता है। अपना नेटवर्क कनेक्शन या Hugging Face की पहुंच जाँचें, फिर ड्राफ्टर दोबारा आज़माने के लिए मॉडल फिर से लोड करें।",
+        "यह मॉडल MTP सपोर्ट करता है, लेकिन इसकी ड्राफ्टर फ़ाइल डाउनलोड नहीं हो सकी, इसलिए MTP बंद है और जहाँ Unsloth optimized llama.cpp बिल्ड सपोर्ट करता है वहाँ यह n-gram स्पेक्युलेटिव डिकोडिंग पर चला जाता है। अपना नेटवर्क कनेक्शन या Hugging Face की पहुंच जाँचें, फिर ड्राफ्टर दोबारा आज़माने के लिए मॉडल फिर से लोड करें।",
       notInBuild:
-        "इंस्टॉल किए गए llama.cpp बिल्ड में {drafter} उपलब्ध नहीं है, इसलिए यह मॉडल इसके बिना चल रहा है।",
-      updateToEnable: "इसे चालू करने के लिए llama.cpp अपडेट करें।",
+        "इंस्टॉल किए गए Unsloth optimized llama.cpp बिल्ड में {drafter} उपलब्ध नहीं है, इसलिए यह मॉडल इसके बिना चल रहा है।",
+      updateToEnable: "इसे चालू करने के लिए Unsloth optimized llama.cpp अपडेट करें।",
     },
     context: {
       aboveFreeMemory:
@@ -8445,8 +8465,8 @@ export const hi = {
       anePrefillHint: "हर लेयर का कुछ हिस्सा GPU के साथ Neural Engine पर चलाकर लंबे प्रॉम्प्ट तेज़ी से पढ़ता है। उत्तर थोड़े बदल सकते हैं। पहली बार लोड होने में ज़्यादा समय लगता है, जब यह इस Mac को मापता है।",
     },
     engram: {
-      unsupportedSwapped: "यह llama.cpp बिल्ड अलग टेबल लोड नहीं कर सकता, इसलिए अगला लोड विफल होगा। llama.cpp अपडेट करें, या बिल्ट-इन टेबल चुनें।",
-      unsupported: "टेबल बदलने के लिए नया llama.cpp चाहिए। दूसरी प्रिसिज़न चुनने के लिए इसे अपडेट करें।",
+      unsupportedSwapped: "यह Unsloth optimized llama.cpp बिल्ड अलग टेबल लोड नहीं कर सकता, इसलिए अगला लोड विफल होगा। Unsloth optimized llama.cpp अपडेट करें, या बिल्ट-इन टेबल चुनें।",
+      unsupported: "टेबल बदलने के लिए नया Unsloth optimized llama.cpp चाहिए। दूसरी प्रिसिज़न चुनने के लिए इसे अपडेट करें।",
       downloadsTable: "अगला लोड {precision} टेबल ({size}) डाउनलोड करेगा।",
       builtInNotNeeded: "बिल्ट-इन {precision} टेबल ({size}) की ज़रूरत नहीं है।",
       downloadsBuiltIn: "अगला लोड बिल्ट-इन {precision} टेबल ({size}) डाउनलोड करेगा।",

@@ -34,6 +34,7 @@ import {
 // An error without a message: the model or branch changed while counting.
 type Count =
   | { state: "loading" }
+  | { state: "measured" }
   | { state: "done"; view: ContextView }
   | { state: "error"; message?: string };
 
@@ -163,6 +164,7 @@ const ContextCard: FC<{
 }> = ({ onDismiss, renderUsage, compactAt: liveCompactAt, autoCompact }) => {
   const t = useT();
   const aui = useAui();
+  const panel = !!renderUsage;
   const ref = useRef<HTMLElement>(null);
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   // The report describes the branch it was asked under.
@@ -194,6 +196,10 @@ const ContextCard: FC<{
     ).then(
       (counted) => {
         if (cancelled) return;
+        if (counted?.replayOnly && panel) {
+          setCount({ state: "measured" });
+          return;
+        }
         const view =
           counted &&
           deriveContextView(
@@ -214,8 +220,19 @@ const ContextCard: FC<{
     return () => {
       cancelled = true;
     };
-  }, [aui, branch, cached, remoteId]);
+  }, [aui, branch, cached, remoteId, panel]);
 
+  if (renderUsage && (count.state === "measured" || count.state === "loading")) {
+    return (
+      <ContextSummary>
+        {renderUsage()}
+        {count.state === "loading" && (
+          <p role="status" className="text-xs text-muted-foreground">{t("context.loading")}</p>
+        )}
+        {autoCompact}
+      </ContextSummary>
+    );
+  }
   const view = count.state === "done" ? count.view : null;
   const shownCompactAt = liveCompactAt ?? view?.compactAt?.tokens;
   const labels = {

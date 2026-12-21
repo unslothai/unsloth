@@ -179,8 +179,8 @@ jobs:
     env:
       # A release published mid-run puts an update card over the controls the scripts click.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
-    # Must stay above the browser install step's own 33m bound so the step timeout fires first.
-    timeout-minutes: 40
+    # Slow runners can reach the last browser checks 39 minutes into the job.
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: studio/frontend
@@ -672,8 +672,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python3 tests/studio/playwright_nonmodal_menus.py
 
-      # Step bound is the smaller one, leaving 25 min for earlier steps; a job timeout cancels and
-      # skips the failure-only upload, so a hung check leaves no log.
+      # A job timeout skips the failure-only upload, so bound this step separately.
       - name: Browser smoke groups for data settings and frontend controls
         working-directory: ${{ github.workspace }}
         timeout-minutes: 15

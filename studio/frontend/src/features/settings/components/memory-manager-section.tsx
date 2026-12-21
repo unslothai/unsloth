@@ -132,6 +132,7 @@ export function MemoryManagerSection() {
           bindingVersion: data.binding_version,
         }
       : null;
+  const writeDisabled = !target || busy;
 
   useEffect(() => {
     void listChatProjects()
@@ -478,7 +479,7 @@ export function MemoryManagerSection() {
           variant="outline"
           size="sm"
           className="ml-auto"
-          disabled={busy}
+          disabled={writeDisabled}
           onClick={() => void maintain()}
         >
           Consolidate now
@@ -497,7 +498,7 @@ export function MemoryManagerSection() {
           <Button
             variant="outline"
             size="sm"
-            disabled={!data || busy || summaryDraft === data.summary.text}
+            disabled={writeDisabled || summaryDraft === data?.summary.text}
             onClick={() => void saveSummary()}
           >
             Save summary
@@ -507,7 +508,7 @@ export function MemoryManagerSection() {
           aria-label="Memory summary"
           rows={3}
           value={summaryDraft}
-          disabled={!data}
+          disabled={!target}
           onChange={(event) => setSummaryDraft(event.target.value)}
           className="text-sm"
         />
@@ -523,12 +524,14 @@ export function MemoryManagerSection() {
           <div className="flex flex-col gap-2 rounded-md border border-border/70 p-3">
             <Textarea
               aria-label="Edit memory fact"
+              disabled={!target}
               rows={2}
               value={draftFact}
               onChange={(event) => setDraftFact(event.target.value)}
             />
             <Input
               aria-label="Edit memory key"
+              disabled={!target}
               value={draftKey}
               onChange={(event) => setDraftKey(event.target.value)}
               placeholder="key (optional)"
@@ -537,7 +540,7 @@ export function MemoryManagerSection() {
             <div className="flex gap-2">
               <Button
                 size="sm"
-                disabled={busy || !draftFact.trim()}
+                disabled={writeDisabled || !draftFact.trim()}
                 onClick={() => void saveRecord()}
               >
                 Save changes
@@ -587,7 +590,7 @@ export function MemoryManagerSection() {
             <Button
               variant="ghost"
               size="sm"
-              disabled={busy}
+              disabled={writeDisabled}
               onClick={() => void act(record, record.pinned ? "unpin" : "pin")}
             >
               {record.pinned ? "Unpin" : "Pin"}
@@ -595,7 +598,7 @@ export function MemoryManagerSection() {
             <Button
               variant="ghost"
               size="sm"
-              disabled={busy}
+              disabled={writeDisabled}
               onClick={() => void act(record, "archive")}
             >
               Archive
@@ -603,7 +606,7 @@ export function MemoryManagerSection() {
             <Button
               variant="ghost"
               size="sm"
-              disabled={busy}
+              disabled={writeDisabled}
               onClick={() => {
                 setEditing(record);
                 setDraftFact(record.fact);
@@ -615,7 +618,7 @@ export function MemoryManagerSection() {
             <Button
               variant="ghost"
               size="sm"
-              disabled={busy}
+              disabled={writeDisabled}
               onClick={() => setConfirmDelete(record)}
             >
               Delete
@@ -636,6 +639,7 @@ export function MemoryManagerSection() {
           </label>
           <Textarea
             id="new-memory-fact"
+            disabled={!target}
             rows={2}
             value={newFact}
             placeholder={
@@ -649,7 +653,7 @@ export function MemoryManagerSection() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!data || busy || !newFact.trim()}
+              disabled={writeDisabled || !newFact.trim()}
               onClick={() => void saveRecord()}
             >
               Add memory
@@ -669,6 +673,7 @@ export function MemoryManagerSection() {
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={writeDisabled}
                 onClick={() => void act(record, "restore")}
               >
                 Restore
@@ -693,6 +698,7 @@ export function MemoryManagerSection() {
               <Button
                 size="sm"
                 variant="outline"
+                disabled={writeDisabled}
                 onClick={() => void resolveConflict(conflict, true)}
               >
                 Use this
@@ -700,6 +706,7 @@ export function MemoryManagerSection() {
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={writeDisabled}
                 onClick={() => void resolveConflict(conflict, false)}
               >
                 Keep current
@@ -713,7 +720,7 @@ export function MemoryManagerSection() {
         <Button
           variant="ghost"
           size="sm"
-          disabled={!target || busy}
+          disabled={writeDisabled}
           onClick={() => setConfirmClear("scope")}
         >
           Delete all in this scope
@@ -721,7 +728,7 @@ export function MemoryManagerSection() {
         <Button
           variant="destructive"
           size="sm"
-          disabled={!target || busy}
+          disabled={writeDisabled}
           onClick={() => setConfirmClear("all")}
         >
           Delete all for this profile{data ? " (" + data.profile + ")" : ""}
@@ -748,6 +755,7 @@ export function MemoryManagerSection() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
+              disabled={writeDisabled}
               onClick={() => {
                 const record = confirmDelete;
                 setConfirmDelete(null);
@@ -781,6 +789,7 @@ export function MemoryManagerSection() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
+              disabled={writeDisabled}
               onClick={() => {
                 const scope = confirmClear;
                 if (scope) void clearScope(scope);

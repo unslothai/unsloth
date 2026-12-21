@@ -959,3 +959,120 @@ def test_project_only_rechecked_inside_tool_writer(db, monkeypatch):
         chat_memory.update(
             None, "editor", "Neovim", 0, "t", expected_profile = "default", tool_project = "p"
         )
+
+
+@pytest.mark.parametrize("retrieval", [False, True])
+def test_omitted_lookup_preserves_live_account_profile_and_validity(db, monkeypatch, retrieval):
+    from core import chat_memory
+    from utils.account_context import AccountContext, run_as
+
+    monkeypatch.setattr(store.studio_db, "get_chat_thread", lambda _: {"projectId": None})
+    db[1]["memory_retrieval_enabled"] = retrieval
+    chat_memory.update(None, "editor", "Vim", 0)
+    chat_memory.update(None, "theme", "Dark", 1)
+    args = {"scope": "personal", "lookup": "editor"}
+    assert chat_memory.context("t", 16)["omitted"] == 2
+    assert "lookup" in chat_memory.offer("t")[0]["function"]["parameters"]["properties"]
+    assert "Vim" in chat_memory.execute(args, "t")
+    other = AccountContext("bob", "bob")
+    assert run_as(other, chat_memory.execute, args, "t").startswith("Error:")
+    conn = _conn(db)
+    conn.execute("UPDATE memory_records SET expires_at=1 WHERE key='editor'")
+    conn.commit()
+    assert "Vim" not in chat_memory.execute(args, "t")
+    assert chat_memory.context("t", 16)["omitted"] == 1
+    assert chat_memory.execute(args, "t") == "No matching memory."
+    store.upsert_profile(conn, "work", "Work")
+    store.add(conn, scope = "personal", profile = "work", key = "editor", fact = "Emacs")
+    store.bind_profile(
+        conn, subject_type = "thread", subject_id = "t", profile_id = "work", can_write = False
+    )
+    conn.commit()
+    assert chat_memory.execute(args, "t").startswith("Error:")
+    assert chat_memory.context("t", 16)["omitted"] == 1
+    assert "Emacs" in chat_memory.execute(args, "t")
+    assert "read-only" in chat_memory.execute(
+        {"scope": "personal", "key": "editor", "value": "Other"}, "t"
+    )
+    conn.close()
+
+
+def test_omitted_lookup_rechecks_unmirrored_structured_facts(db, monkeypatch):
+    from core import chat_memory
+
+    monkeypatch.setattr(store.studio_db, "get_chat_thread", lambda _: {"projectId": "p"})
+    conn = _conn(db)
+    record, _ = store.add(conn, scope = "project", project_id = "p", key = "stack", fact = "Rust")
+    conn.commit()
+    args = {"scope": "project", "lookup": "stack"}
+    assert chat_memory.context("t", 16)["omitted"] == 1
+    assert "Rust" in chat_memory.execute(args, "t")
+    assert chat_memory.execute({**args, "scope": "personal"}, "t") == "No matching memory."
+    store.update_record(conn, record["id"], {"fact": "Go"})
+    conn.commit()
+    assert chat_memory.execute(args, "t").startswith("Error:")
+    assert chat_memory.context("t", 16)["omitted"] == 1
+    assert "Go" in chat_memory.execute(args, "t")
+    db[1]["memory_retrieval_enabled"] = False
+    assert chat_memory.execute(args, "t").startswith("Error:")
+    assert not chat_memory.context("t", 16)["omitted"]
+    assert chat_memory.execute(args, "t").startswith("Error:")
+    conn.close()
+
+
+def test_omitted_lookup_rechecks_consent_after_opening_storage(db, monkeypatch):
+    from core import chat_memory
+
+    monkeypatch.setattr(store.studio_db, "get_chat_thread", lambda _: {"projectId": None})
+    chat_memory.update(None, "editor", "Vim", 0)
+    assert chat_memory.context("t", 16)["omitted"] == 1
+    connect = chat_memory._connection
+
+    def revoke():
+        conn = connect()
+        db[1]["memory_disabled:t"] = True
+        return conn
+
+    monkeypatch.setattr(chat_memory, "_connection", revoke)
+    assert chat_memory.execute({"scope": "personal", "lookup": "editor"}, "t").startswith("Error:")
+
+
+@pytest.mark.parametrize("retrieval", [False, True])
+@pytest.mark.parametrize("change", ["thread_disabled", "settings_disabled", "project_only"])
+def test_context_rechecks_consent_after_opening_storage(tmp_path, monkeypatch, retrieval, change):
+    from core import chat_memory
+    from storage import studio_db
+
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: tmp_path / "studio.db")
+    studio_db.upsert_app_settings(
+        {"learned_memory_enabled": True, "memory_retrieval_enabled": retrieval}
+    )
+    with studio_db.connection() as conn:
+        conn.execute("INSERT INTO chat_projects(id,name,created_at,updated_at) VALUES('p','P',1,1)")
+    studio_db.upsert_chat_thread(
+        dict(id = "t", title = "T", modelType = "base", modelId = "local", createdAt = 1, projectId = "p")
+    )
+    chat_memory.update(None, "editor", "Neovim", 0)
+    chat_memory.update("p", "stack", "Rust", 0)
+    assert chat_memory.context("t", 16)["omitted"] == 2
+    connect = chat_memory._connection
+
+    def revoke():
+        conn = connect()
+        if change == "project_only":
+            studio_db.update_chat_project("p", {"memoryMode": "project_only"})
+        elif change == "thread_disabled":
+            studio_db.upsert_app_settings({"memory_disabled:t": True})
+        else:
+            studio_db.upsert_app_settings({"learned_memory_enabled": False})
+        return conn
+
+    monkeypatch.setattr(chat_memory, "_connection", revoke)
+    block = chat_memory.context("t", 65536)
+    assert "Neovim" not in str(block)
+    if change == "project_only":
+        assert "Rust" in block["text"]
+    else:
+        assert block["status"] == change
+        assert block["text"] == "" and not block["facts"] and not block["omitted"]
+        assert chat_memory._snapshot.get() is None

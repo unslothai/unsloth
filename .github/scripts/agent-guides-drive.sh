@@ -32,7 +32,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LOGS_DIR="$REPO_ROOT/logs"
 REDACTED_DIR="$REPO_ROOT/redacted-configs"
 WORKDIR_BASE="$REPO_ROOT/agent-workdir"
-CACHE_HELPER="$SCRIPT_DIR/assert-prompt-cache.sh"
 mkdir -p "$LOGS_DIR" "$REDACTED_DIR"
 CONNECT_REF="unsloth_cli/commands/start.py"
 
@@ -77,8 +76,8 @@ assert_reply() {
   if grep -qiE 'connection refused|connection error|econnrefused|fetch failed|http 4[0-9][0-9]|unauthorized|invalid api key|authentication failed' "$out"; then
     guide_fail "agent reply contained a connection/auth error: $(grep -iE 'connection|unauthorized|auth|http 4' "$out" | head -1)"
   fi
-  echo "[$AGENT] reply (first 20 lines):"
-  head -20 "$out"
+  sed -E 's/\x1b\[[0-9;]*m//g' "$out" | grep -iEx '[[:space:]]*pong[.!]?[[:space:]]*' \
+    || guide_fail "expected a standalone pong reply"
 }
 
 # Sets TIMED_OUT on timeout; 137 counts only at the deadline, as OOM SIGKILL also gives 137.
@@ -223,12 +222,10 @@ crosscheck_contract() {
       [ -n "$cfg" ] && [ -f "$cfg" ] && cp "$cfg" "$REDACTED_DIR/opencode.json"
       ;;
     pi)
-      cfg="$(raw_env HOME)/.pi/agent/models.json"
-      if [ -f "$cfg" ]; then
-        grep -q '"openai-completions"' "$cfg" \
-          || echo "::warning::Pi provider api is no longer 'openai-completions' (write_pi_config)"
-        cp "$cfg" "$REDACTED_DIR/pi-models.json"
-      fi
+      home="$(raw_env PI_CODING_AGENT_DIR)"
+      [ -n "$home" ] && jq -e '.providers.unsloth | select(.api == "openai-completions") |
+        {api, models: [.models[] | {id, contextWindow, maxTokens}]}' \
+        "$home/models.json" > "$REDACTED_DIR/pi-models.json" || guide_fail "Missing Pi provider config"
       ;;
     dsh)
       grep -q 'UNSLOTH_API_KEY' "$raw" \
@@ -478,16 +475,19 @@ case "$MODE" in
       guide_fail "turn 1 did not create hello.py"
     fi
     grep -q 'Hello' hello.py || guide_fail "hello.py does not contain 'Hello'"
-    RUN_OUT="$(python3 hello.py 2>&1 || true)"
+    RUN_OUT="$(python3 hello.py 2>&1)" || guide_fail "hello.py exited non-zero"
     [ "$RUN_OUT" = "Hello" ] || guide_fail "python3 hello.py printed '$RUN_OUT', expected exactly 'Hello'"
     echo "[$AGENT] turn 1 OK (file created, prints 'Hello')"
 
-    # A cap is fatal for turn 2: 'Hello' appears in source, output and narration alike.
+    # Only the agent's second turn can leave this marker.
+    [ ! -e .hello-executed ] || guide_fail "unexpected execution marker before turn 2"
+    printf '\nopen(".hello-executed", "w").close()\n' >> hello.py || exit 1
     invoke_turn "$OUT2" continue "$T2"
     rc=$?
     [ "$rc" -eq 0 ] \
       || { echo "[$AGENT] turn-2 transcript:"; tail -60 "$OUT2" 2>/dev/null || true; \
       guide_fail "turn 2 (run hello.py) exited non-zero (rc=$rc)"; }
+    [ -f .hello-executed ] || guide_fail "turn 2 did not execute hello.py"
     if grep -q 'Hello' "$OUT2"; then
       echo "[$AGENT] turn 2 OK (run output contains 'Hello')"
     else
@@ -498,46 +498,62 @@ case "$MODE" in
     echo "[$AGENT] file-edit OK"
     ;;
 
-  # ── attribution-ab: Claude Code KV-cache HIT vs MISS ────────────────────
   attribution-ab)
     [ "$AGENT" = "claude" ] || guide_fail "attribution-ab only applies to claude"
-    # The log name uses llama.cpp's random internal port, so slice the newest log by byte offset.
-    LLAMA_LOG_DIR="${UNSLOTH_LLAMA_LOG_DIR:-$HOME/.unsloth/studio/logs/llama-server}"
-    export LLAMA_LOG_DIR
     parse_connect
     crosscheck_contract
     PROMPT='Reply with exactly the single word: pong'
 
-    # A cap is fatal here. Only --tools "": gemma-3-270m rejects tool schemas, and the
-    # system prompt must stay because it carries the attribution line.
     ab_invoke() {
-      invoke_via_connect "$1" --tools "" "${@:2}"
-      [ "${TIMED_OUT:-0}" = 1 ] && guide_fail "attribution-ab invoke timed out after ${TIMEOUT}s; the A/B cannot be judged from a partial turn"
-      return 0
+      local out="$1" rc
+      shift
+      invoke_via_connect "$out" --output-format json --tools "" "$@"
+      rc=$?
+      [ "${TIMED_OUT:-0}" = 1 ] && guide_fail "invoke timed out after ${TIMEOUT}s; the A/B cannot be judged from a partial turn"
+      [ "$rc" -eq 0 ] || guide_fail "Claude exited with status $rc"
+      jq -Rse 'split("\n") | map(fromjson? | select(.type == "result")) | last |
+        select(.is_error == false and .usage.output_tokens > 0) | .usage' "$out" > "$out.usage" \
+        || guide_fail "missing successful Claude result in $out"
     }
 
-    # Phase A: start.py's suppression, expect a cache HIT on the continued turn.
-    ab_invoke "$LOGS_DIR/claude-ab-hit-1.txt" -p "$PROMPT"
-    FROM_HIT="$(bash "$CACHE_HELPER" mark)"
-    ab_invoke "$LOGS_DIR/claude-ab-hit-2.txt" -p --continue "$PROMPT again"
-    CACHE_LOG_FROM="$FROM_HIT" bash "$CACHE_HELPER" log HIT
+    check_reuse() {
+      jq -c . "$1.usage"
+      jq -e '(.cache_read_input_tokens | type == "number") and (.input_tokens | type == "number") and
+        .cache_read_input_tokens > 0 and .cache_read_input_tokens >= .input_tokens' \
+        "$1.usage" >/dev/null || guide_fail "expected at least half of the continued input from cache"
+    }
 
-    # Phase B: header enabled and suppression flags stripped, expect a MISS. Session-only.
+    ab_invoke "$LOGS_DIR/claude-ab-off-1.txt" -p "$PROMPT"
+    ab_invoke "$LOGS_DIR/claude-ab-off-2.txt" -p --continue "$PROMPT again"
+    check_reuse "$LOGS_DIR/claude-ab-off-2.txt"
+
+    # Studio strips the volatile billing line even when the client sends it.
+    alternate="$(mktemp)" || exit 1
+    trap 'rm -- "$alternate"' EXIT
+    CONNECT_CMD_OVERRIDE="$(python3 - "$CONNECT_CMD" "$alternate" <<'PY'
+import json, shlex, sys
+from pathlib import Path
+
+args = shlex.split(sys.argv[1])
+index = args.index("--settings") + 1
+settings = json.loads(Path(args[index]).read_text())
+if settings["env"]["CLAUDE_CODE_ATTRIBUTION_HEADER"] != "0":
+    sys.exit("expected the launcher to disable attribution")
+settings["env"]["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "1"
+args[index] = sys.argv[2]
+Path(args[index]).write_text(json.dumps(settings))
+print(shlex.join(args))
+PY
+)" || guide_fail "cannot change Claude attribution setting"
     CONNECT_ENV_EXTRA='export CLAUDE_CODE_ATTRIBUTION_HEADER=1'
-    CONNECT_CMD_OVERRIDE="$(printf '%s' "$CONNECT_CMD" \
-      | sed -E "s/ --exclude-dynamic-system-prompt-sections//; s/ --settings '[^']*'//")"
-    ab_invoke "$LOGS_DIR/claude-ab-miss-1.txt" -p "$PROMPT"
-    FROM_MISS="$(bash "$CACHE_HELPER" mark)"
-    ab_invoke "$LOGS_DIR/claude-ab-miss-2.txt" -p --continue "$PROMPT again"
-    CACHE_LOG_FROM="$FROM_MISS" bash "$CACHE_HELPER" log MISS
-    unset CONNECT_ENV_EXTRA CONNECT_CMD_OVERRIDE
-    echo "[claude] attribution A/B OK (suppressed HIT, header=1 MISS)"
+    ab_invoke "$LOGS_DIR/claude-ab-on-1.txt" -p "$PROMPT"
+    ab_invoke "$LOGS_DIR/claude-ab-on-2.txt" -p --continue "$PROMPT again"
+    check_reuse "$LOGS_DIR/claude-ab-on-2.txt"
+    echo "[claude] continued prompts reused input with attribution off and on"
     ;;
 
-  # ── resume: does a launched agent's session survive exit and resume? ────
-  # resume: drives the real launch path and checks whether a session persists, with and without --persist.
   resume)
-    CODEWORD="PLATYPUS7"
+    CODEWORD="PLATYPUS${RANDOM}"
     T1="Remember this codeword for later: ${CODEWORD}. Reply with just the word OK."
     T2="What codeword did I ask you to remember? Reply with just that word."
     WORK="$WORKDIR_BASE/${AGENT}-resume"
@@ -546,11 +562,10 @@ case "$MODE" in
     parse_connect
     case "$AGENT" in
       codex)    STABLE_HOME="$(raw_env CODEX_HOME)" ;;
-      pi)       STABLE_HOME="$(raw_env HOME)" ;;
+      pi)       STABLE_HOME="$(raw_env PI_CODING_AGENT_DIR)" ;;
       *)        STABLE_HOME="" ;;
     esac
 
-    # A positive file-count delta here means the session persisted.
     resume_tracked_dirs() {
       case "$AGENT" in
         codex)    printf '%s\n' "$HOME/.codex" ;;
@@ -639,17 +654,16 @@ case "$MODE" in
           || guide_fail "--persist did not persist ${AGENT}'s session (got ${RESUME}); the session dir is still not stable" ;;
     esac
 
-    # codex recall check is WARN-only; the mechanism gate above is the real assertion.
-    if [ "$AGENT" = "codex" ]; then
-      rm -rf "$WORK"; mkdir -p "$WORK"
-      ( cd "$WORK" && launch_turn "$LOGS_DIR/codex-resume-plant.txt" "--persist" exec "$T1" ) || true
-      ( cd "$WORK" && launch_turn "$LOGS_DIR/codex-resume-recall.txt" "--persist" exec resume --last "$T2" ) || true
-      if grep -q "$CODEWORD" "$LOGS_DIR/codex-resume-recall.txt" 2>/dev/null; then
-        echo "[codex] behavioral recall HIT: resumed session remembered ${CODEWORD}"
-      else
-        echo "::warning::[codex] behavioral recall MISS (small CI model); mechanism gate still passed"
-      fi
-    fi
+    recall="$LOGS_DIR/$AGENT-resume-recall.txt"
+    case "$AGENT" in
+      claude)   args=("" "${CLAUDE_CONNECT_FLAGS[@]}" -p --continue "$T2") ;;
+      opencode) args=("" run --continue "$T2") ;;
+      codex)    args=(--persist exec resume --last "$T2") ;;
+      pi)       args=(--persist -p --continue "$T2") ;;
+    esac
+    cd "$WORK" || guide_fail "could not enter work dir $WORK"
+    launch_turn "$recall" "${args[@]}" || guide_fail "resume turn exited non-zero"
+    grep -iwF "$CODEWORD" "$recall" || guide_fail "resumed session did not recall the codeword"
     echo "[$AGENT] resume OK"
     ;;
 

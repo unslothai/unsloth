@@ -1105,6 +1105,7 @@ def test_write_codex_subagent_bridge_keeps_parent_credentials_out(tmp_path, monk
         "api_key": "private-token",
         "codex_home": str(tmp_path / "child"),
         "bypass_permissions": False,
+        "sandbox": "read-only",
     }
     # POSIX mode bits: Windows reports 0o666 for any writable file, whatever the open mode.
     assert os.name == "nt" or path.stat().st_mode & 0o077 == 0
@@ -1507,11 +1508,53 @@ def test_subagent_model_id_warns_when_status_unavailable(monkeypatch, capsys):
     assert "could not verify the loaded GGUF variant" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("flag", ["--as-subagent", "--as-subagent=true", "--as-subagent=false"])
-def test_hermes_rejects_as_subagent(flag):
-    result = CliRunner().invoke(start.start_app, ["hermes", flag])
-    assert result.exit_code == 1
-    assert "--as-subagent is not supported for hermes." in result.output
+@pytest.mark.parametrize("dotenv", [False, True])
+def test_hermes_subagent_requires_exported_parent_key(fake_studio, tmp_path, monkeypatch, dotenv):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("MY_CLOUD_KEY", raising = False)
+    (tmp_path / "config.yaml").write_text(
+        "model: {provider: 'custom:cloud', default: main}\n"
+        "providers: {cloud: {base_url: 'https://example.org/v1', key_env: MY_CLOUD_KEY}}\n"
+    )
+    if dotenv:
+        (tmp_path / ".env").write_text("MY_CLOUD_KEY=parent-only")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 1, result.output
+    assert "MY_CLOUD_KEY" in result.output and "parent-only" not in result.output
+    assert not fake_studio
+
+
+def test_hermes_subagent_separates_parent_window_and_worker_route(
+    fake_studio, tmp_path, monkeypatch
+):
+    yaml = pytest.importorskip("yaml")
+    source = tmp_path / "parent"
+    source.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(source))
+    monkeypatch.setenv("MY_CLOUD_KEY", "exported-parent-key")
+    config = source / "config.yaml"
+    original = """model: {provider: 'custom:cloud', default: main, context_length: 262144}
+providers:
+  cloud: {base_url: 'https://example.org/v1', key_env: MY_CLOUD_KEY}
+  unused: {api_key: unrelated}
+"""
+    config.write_text(original)
+    (source / ".env").write_text("UNRELATED=unrelated")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    home = tmp_path / "agents" / "hermes-subagent"
+    raw = (home / "config.yaml").read_text()
+    assert "exported-parent-key" not in raw + result.output
+    assert "unrelated" not in raw and not (home / ".env").exists()
+    assert config.read_text() == original
+    data = yaml.safe_load(raw)
+    assert data["model"] == {"provider": "custom:cloud", "default": "main"}
+    assert data["providers"]["cloud"]["models"]["main"]["context_length"] == 262144
+    delegation = data["delegation"]
+    provider = data["providers"][delegation["provider"].split(":")[1]]
+    assert provider["base_url"] == BASE + "/v1"
+    assert provider["key_env"] == "UNSLOTH_SUBAGENT_KEY"
+    assert provider["models"][delegation["model"]]["context_length"] == MODEL["context_length"]
 
 
 @pytest.mark.parametrize("agent", ["openclaw", "hermes", "dsh", "vibe"])
@@ -2012,6 +2055,7 @@ def test_connect_claude_as_subagent_preserves_cloud_parent(fake_studio, tmp_path
         "UNSLOTH_CLAUDE_SUBAGENT_API_KEY": "sk-unsloth-feedfacefeedface",
         "UNSLOTH_CLAUDE_SUBAGENT_MODEL": MODEL["id"] + ":UD-Q4_K_XL",
         "UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS": "0",
+        "UNSLOTH_CLAUDE_SUBAGENT_SANDBOX": "read-only",
         "UNSLOTH_CLAUDE_SUBAGENT_CONTEXT_WINDOW": str(MODEL["context_length"]),
         start._CLAUDE_SUBAGENT_SETTINGS_ENV: str(settings_path),
     }
@@ -3557,6 +3601,45 @@ def test_codex_carries_mcp_servers_with_multiline_values(fake_studio, tmp_path, 
         "notes": {"command": "notes", "args": ["--banner", "[welcome]\nhi"]},
         "docs": {"url": "http://d/mcp"},
     }
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["exec", "--sandbox", "read-only"],
+        ["-sread-only"],
+        ["--sandbox=read-only"],
+        ["-c", 'sandbox_mode="read-only"'],
+        ["--config=sandbox_mode=read-only"],
+    ],
+)
+def test_parent_sandbox_caps_worker_permissions(args):
+    assert start._worker_sandbox("codex", args, "workspace-write", True, True, False) == "read-only"
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+@pytest.mark.parametrize("restricted", [True, False])
+def test_worker_sandbox_override(fake_studio, tmp_path, monkeypatch, agent, restricted):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "user-codex"))
+    args = [agent, "--no-launch", "--as-subagent", "--subagent-sandbox", "workspace-write"]
+    if restricted:
+        if agent == "codex":
+            args += ["exec", "--sandbox", "read-only"]
+        else:
+            args += ["--permission-mode=plan", "--disallowedTools=Grep,Bash(git push:*)"]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    home = tmp_path / "agents" / f"{agent}-subagent"
+    if agent == "codex":
+        sandbox = json.loads((home / "subagent.json").read_text())["sandbox"]
+    else:
+        mcp = json.loads((home / "unsloth-local-agent" / ".mcp.json").read_text())
+        env = mcp["mcpServers"]["unsloth"]["env"]
+        sandbox = env["UNSLOTH_CLAUDE_SUBAGENT_SANDBOX"]
+        if restricted:
+            settings = json.loads(Path(env[start._CLAUDE_SUBAGENT_SETTINGS_ENV]).read_text())
+            assert settings["permissions"]["deny"] == ["Grep", "Bash(git push:*)"]
+    assert sandbox == ("read-only" if restricted else "workspace-write")
 
 
 def test_connect_codex_as_subagent_preserves_cloud_parent(fake_studio, tmp_path, monkeypatch):
@@ -7212,16 +7295,19 @@ def test_connect_explicit_api_key_skips_mint(fake_studio):
     assert not any(c[1].endswith("/api/auth/api-keys") for c in fake_studio)
 
 
-def test_openclaw_subagent_overlays_parent_without_switching_it(fake_studio, tmp_path, monkeypatch):
+@pytest.mark.parametrize("args", [[], ["gateway", "run"]])
+def test_openclaw_subagent_overlays_parent_without_switching_it(
+    fake_studio, tmp_path, monkeypatch, args
+):
     parent = tmp_path / "cloud.json"
     original = '{"agents":{"defaults":{"model":{"primary":"cloud/main"}}}}'
     parent.write_text(original)
     monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(parent))
     monkeypatch.setenv("OPENAI_API_KEY", "parent-only")
     monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/openclaw")
-    captured = _capture_launch(monkeypatch, ["openclaw", "--as-subagent", "--persist"])
+    captured = _capture_launch(monkeypatch, ["openclaw", "--as-subagent", "--persist", *args])
     env = captured["env"]
-    assert captured["command"][-2:] == ["tui", "--local"]
+    assert captured["command"][-2:] == (args or ["tui", "--local"])
     assert env["OPENAI_API_KEY"] == "parent-only" and parent.read_text() == original
     overlay = json.loads(Path(env["OPENCLAW_CONFIG_PATH"]).read_text())
     assert overlay["$include"] == str(parent)
@@ -7232,6 +7318,22 @@ def test_openclaw_subagent_overlays_parent_without_switching_it(fake_studio, tmp
     defaults = overlay["agents"]["defaults"]
     assert "model" not in defaults
     assert defaults["subagents"]["model"] == "unsloth-local/" + provider["models"][0]["id"]
+
+
+@pytest.mark.parametrize(
+    "policy, tools", [("research-only", {"allow": ["read", "ls"]}), ("no-files", {"deny": ["*"]})]
+)
+def test_openclaw_worker_policy(fake_studio, tmp_path, monkeypatch, policy, tools):
+    parent = tmp_path / "parent.json"
+    parent.write_text("{}")
+    monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(parent))
+    result = CliRunner().invoke(
+        start.start_app,
+        ["openclaw", "--as-subagent", "--no-launch", "--subagent-policy", policy, "gateway", "run"],
+    )
+    assert result.exit_code == 0, result.output
+    path = tmp_path / "agents" / "openclaw-subagent" / "openclaw.json"
+    assert json.loads(path.read_text())["tools"] == {"subagents": {"tools": tools}}
 
 
 def test_write_openclaw_config_fresh(tmp_path):
@@ -10245,6 +10347,88 @@ def test_agent_checks_the_context_fits_its_own_prompt(
     assert ("so it will compact often" in result.output) is (outcome == "tight")
     assert (f"--max-seq-length {suggested}" in result.output) is (suggested is not None)
     assert bool(launched) is (mode != "no-launch" and not refused)
+
+
+@pytest.mark.parametrize(
+    "agent,flags,window,expected",
+    [
+        ("claude", ["--tools", "minimal"], 16384, ["--tools=Read"]),
+        ("claude", ["--tools=coding"], 65536, ["--tools=Bash,Read,Edit,Write"]),
+        ("claude", ["--tools", "auto"], 16384, ["--tools=Bash,Read,Edit,Write"]),
+        ("claude", ["--tools", "auto"], 131072, []),
+        ("pi", ["--tools", "minimal"], 8192, ["--tools", "read"]),
+        ("pi", ["--tools=coding"], 8192, ["--tools", "read,bash,edit,write"]),
+        ("pi", ["--tools", "auto"], 8192, []),
+        ("pi", ["--tools", "auto", "-t", "read"], 8192, ["-t", "read"]),
+        ("pi", ["--no-tools", "--tools", "coding"], 8192, ["--no-tools"]),
+        ("claude", ["--tools", "minimal", "-p", "Review"], 16384, ["--tools=Read", "-p", "Review"]),
+        ("claude", ["--tools", "coding", "--tools="], 65536, ["--tools="]),
+        ("claude", ["--", "--tools", "minimal"], 65536, ["--", "--tools", "minimal"]),
+    ],
+)
+def test_tool_profile(fake_studio, launched, agent, flags, window, expected):
+    fake_studio.state["models"] = [{**MODEL, "context_length": window}]
+    result = CliRunner().invoke(start.start_app, [agent, *flags])
+    assert result.exit_code == 0, result.output
+    [command] = launched
+    if expected:
+        assert command[-len(expected) :] == expected
+        command = command[: -len(expected)]
+    assert not any(flag.startswith("--tools") for flag in command)
+    assert not any(flag in command for flag in ("--allowedTools", "--dangerously-skip-permissions"))
+
+
+def test_measured_profile(monkeypatch, tmp_path):
+    import click.testing
+
+    path = tmp_path / "profiles.json"
+    monkeypatch.setenv("UNSLOTH_AGENT_PROFILES", str(path))
+    seen = []
+
+    def capture(**params):
+        seen.append(params)
+
+    command = typer.main.get_command(start.start_app).commands["pi"]
+    command.callback = capture
+    runner = click.testing.CliRunner()
+    match = {"agent": "pi", "model": "unsloth/gemma-*", "quant": "UD-Q4_K_XL"}
+    rule = {"match": match, "options": {"top_k": 9, "temperature": 0.1}}
+    args = ["--model", "unsloth/gemma-4-E2B-it-GGUF:ud-q4_k_xl", "--top-k", "24"]
+    path.write_text(json.dumps({"version": 1, "profiles": [rule]}))
+    result = runner.invoke(command, args)
+    assert result.exit_code == 0, result.output
+    assert seen[-1]["top_k"] == 24 and seen[-1]["temperature"] == 0.1
+    assert seen[-1]["max_seq_length"] == 0
+    assert runner.invoke(command, [*args, "--gguf-variant", "Q8_0"]).exit_code == 0
+    assert seen[-1]["temperature"] is None
+    for invalid in ({"yolo": True}, {"top_p": 3}, {"max_seq_length": 9}):
+        rule["options"] = invalid
+        path.write_text(json.dumps({"version": 1, "profiles": [rule]}))
+        assert runner.invoke(command, args).exit_code != 0
+    assert len(seen) == 2
+
+
+def test_tool_profile_continue(fake_studio, launched):
+    runner = CliRunner()
+    for args in (["claude", "--tools", "minimal"], ["--continue"]):
+        result = runner.invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert "--tools=Read" in launched[-1]
+
+
+def test_tool_profile_conflict(fake_studio, launched):
+    result = CliRunner().invoke(start.start_app, ["pi", "--tools", "minimal", "--tools=coding"])
+    assert result.exit_code == 1
+    assert "only one --tools profile" in result.output
+    assert not launched
+
+
+@pytest.mark.parametrize("flags", [["codex"], ["pi", "--as-subagent"], ["claude", "--app"]])
+def test_tool_profile_unsupported(fake_studio, launched, flags):
+    result = CliRunner().invoke(start.start_app, [*flags, "--tools", "minimal"])
+    assert result.exit_code == 1
+    assert "tool profiles" in result.output
+    assert not launched
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,8 @@ import { restoreDisplacedChatModel, speakerModelRun } from "@/features/character
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
 import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
+import { ASK_USER_TOOL_NAME, askUserSkipped } from "../utils/ask-user";
+import { useChatPreferencesStore } from "../stores/chat-preferences-store";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
@@ -586,6 +588,16 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
+
+function askUserTool(messages: Parameters<typeof userTexts>[0], interactive = true): string[] {
+  if (!interactive || !useChatPreferencesStore.getState().followUpQuestions) return [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role !== "user") continue;
+    if (askUserSkipped(messageText(messages[i].content), translate("askUser.skipMessage"))) return [];
+    break;
+  }
+  return [ASK_USER_TOOL_NAME];
+}
 
 /** A dropped connection no longer ends the server's reply, so Stop ends it by stream id. */
 function resumableLegacyStream(): { id: string; stop: () => void } {
@@ -2239,7 +2251,7 @@ export function findLatestUserAudioBase64(
   return pendingAudio ?? undefined;
 }
 
-/** Counting cannot price current audio or the earlier recording replayed by an audio GGUF. */
+/** Counting cannot price current audio or the earlier recording replayed by an audio GGUF or MLX model. */
 export function hasUncountableChatAudio(
   messages: RunMessages,
   includePendingAudio = true,
@@ -2247,14 +2259,18 @@ export function hasUncountableChatAudio(
   if (findLatestUserAudioBase64(messages, includePendingAudio)) return true;
   const state = useChatRuntimeStore.getState();
   const checkpoint = state.params.checkpoint;
+  const model = state.models?.find((entry) => entry.id === checkpoint);
   if (
-    !isServedByLlamaCpp({
-      loadedIsGguf: state.loadedIsGguf,
-      activeGgufVariant: state.activeGgufVariant,
-      activeNativePathToken: state.activeNativePathToken,
-      checkpoint,
-    }) ||
-    !state.models?.find((model) => model.id === checkpoint)?.hasAudioInput
+    !(
+      isServedByLlamaCpp({
+        loadedIsGguf: state.loadedIsGguf,
+        activeGgufVariant: state.activeGgufVariant,
+        activeNativePathToken: state.activeNativePathToken,
+        checkpoint,
+      }) ||
+      (!isExternalModelId(checkpoint) && state.loadedIsMlx === true && model?.chatAudio === true)
+    ) ||
+    !model?.hasAudioInput
   ) return false;
   return previousAudioTurn(pruneOutboundHistory(messages, true), false) !== undefined;
 }
@@ -2572,6 +2588,7 @@ export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
   rolling = false,
+  rawMessages = messages,
 ): Promise<Record<string, unknown>> {
   const state = useChatRuntimeStore.getState();
   const {
@@ -2671,6 +2688,7 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ...askUserTool(rawMessages),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -3242,6 +3260,7 @@ function queuedResolvedModelFromStore(
           hasAudioInput: activeModel.hasAudioInput,
           hasVideoInput: activeModel.hasVideoInput,
           speaks: activeModel.speaks,
+          chatAudio: activeModel.chatAudio,
         }
       : null,
   };
@@ -4981,6 +5000,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
               hasAudioInput: status.has_audio_input ?? false,
               hasVideoInput: status.has_video_input ?? false,
               speaks: status.speaks ?? false,
+              chatAudio: status.chat_audio ?? false,
             },
           },
         };
@@ -6028,8 +6048,13 @@ export function createOpenAIStreamAdapter(
         checkpoint: params.checkpoint,
       });
       const activeModel = runtime.models.find((m) => m.id === params.checkpoint);
+      // MLX replays only where its chat hears clips; the server drops the clip elsewhere.
+      const servedByMlx =
+        !isExternalModelId(params.checkpoint) &&
+        runtime.loadedIsMlx === true &&
+        activeModel?.chatAudio === true;
       const replayAudio =
-        isGgufForCompaction && activeModel?.hasAudioInput
+        (isGgufForCompaction || servedByMlx) && activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
       const replayVideo =
@@ -6722,6 +6747,7 @@ export function createOpenAIStreamAdapter(
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
+      let reasoningCheckpoint: boolean | undefined;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
@@ -7686,6 +7712,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
+                      ...askUserTool(messages, !options.pairId && !queuedRunSettings),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -7929,6 +7956,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ...askUserTool(messages, !options.pairId && !queuedRunSettings),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -8098,6 +8126,7 @@ export function createOpenAIStreamAdapter(
               const lengthCheck = createReasoningOnlyLengthCheck({
                 cap: requestPayload.max_tokens ?? null,
                 contextLength: servedContextLength,
+                local: !isExternalRequest,
                 kvCacheHint,
               });
               try {
@@ -8254,6 +8283,7 @@ export function createOpenAIStreamAdapter(
                   contextTruncation,
                   chunk.context_truncated,
                 );
+                const previousMarkers = compactionMarkers;
                 compactionMarkers = appendCompactionMarker(
                   compactionMarkers,
                   chunk.context_truncated,
@@ -8262,14 +8292,21 @@ export function createOpenAIStreamAdapter(
                     chunk.context_truncated,
                   ),
                 );
+                if (compactionMarkers !== previousMarkers && toolCallParts.length > 0) {
+                  canPublish.published();
+                  yield {
+                    content: liveAssistantContent(),
+                    metadata: {
+                      timing: buildTiming(streamStartTime, totalChunks, firstTokenTime),
+                      custom: liveCustom(),
+                    },
+                  };
+                }
                 const activeThreadId = useChatRuntimeStore.getState().activeThreadId;
-                // Stay silent when the fit returned the ORIGINAL messages; not `fits`, which is also false for
-                // a shortened prompt.
                 const reallyCompacted = promptWasShortened(chunk.context_truncated);
                 const noticeKind = reallyCompacted
                   ? compactionNoticeKind(chunk.context_truncated)
                   : null;
-                // The divider records every compaction; only dropped history also toasts.
                 if (
                   (noticeKind === "dropped" || noticeKind === "dropped-after-failed-summary") &&
                   resolvedThreadId &&
@@ -8982,6 +9019,7 @@ export function createOpenAIStreamAdapter(
               // Latched, not read off the last chunk: a provider can send the terminal reason ahead of its usage chunk.
               if (chunk.choices?.[0]?.finish_reason === "length") {
                 incompleteReason = "length";
+                if (!isExternalRequest) reasoningCheckpoint = chunk.reasoning_checkpoint;
               } else if (chunk.choices?.[0]?.finish_reason) {
                 incompleteReason = null;
               }
@@ -9778,7 +9816,7 @@ export function createOpenAIStreamAdapter(
         ) {
           incompleteReason = "length";
         }
-        if (incompleteReason === "length") {
+        if (incompleteReason === "length" && !reasoningCheckpoint) {
           incompleteReason = lengthIncompleteReason(
             lengthStopCause({
               cap: requestedMaxTokens ?? null,
@@ -9939,6 +9977,7 @@ export function createOpenAIStreamAdapter(
 
               openaiCodexReasoning: codexReasoningLedger,
               openaiResponsesReasoning: openAIResponsesReasoningLedger,
+              reasoningCheckpoint,
               contextTruncation,
               compactionMarkers,
               providerCompaction,
