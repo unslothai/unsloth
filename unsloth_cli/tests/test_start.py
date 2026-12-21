@@ -10309,6 +10309,88 @@ def test_agent_checks_the_context_fits_its_own_prompt(
 
 
 @pytest.mark.parametrize(
+    "agent,flags,window,expected",
+    [
+        ("claude", ["--tools", "minimal"], 16384, ["--tools=Read"]),
+        ("claude", ["--tools=coding"], 65536, ["--tools=Bash,Read,Edit,Write"]),
+        ("claude", ["--tools", "auto"], 16384, ["--tools=Bash,Read,Edit,Write"]),
+        ("claude", ["--tools", "auto"], 131072, []),
+        ("pi", ["--tools", "minimal"], 8192, ["--tools", "read"]),
+        ("pi", ["--tools=coding"], 8192, ["--tools", "read,bash,edit,write"]),
+        ("pi", ["--tools", "auto"], 8192, []),
+        ("pi", ["--tools", "auto", "-t", "read"], 8192, ["-t", "read"]),
+        ("pi", ["--no-tools", "--tools", "coding"], 8192, ["--no-tools"]),
+        ("claude", ["--tools", "minimal", "-p", "Review"], 16384, ["--tools=Read", "-p", "Review"]),
+        ("claude", ["--tools", "coding", "--tools="], 65536, ["--tools="]),
+        ("claude", ["--", "--tools", "minimal"], 65536, ["--", "--tools", "minimal"]),
+    ],
+)
+def test_tool_profile(fake_studio, launched, agent, flags, window, expected):
+    fake_studio.state["models"] = [{**MODEL, "context_length": window}]
+    result = CliRunner().invoke(start.start_app, [agent, *flags])
+    assert result.exit_code == 0, result.output
+    [command] = launched
+    if expected:
+        assert command[-len(expected) :] == expected
+        command = command[: -len(expected)]
+    assert not any(flag.startswith("--tools") for flag in command)
+    assert not any(flag in command for flag in ("--allowedTools", "--dangerously-skip-permissions"))
+
+
+def test_measured_profile(monkeypatch, tmp_path):
+    import click.testing
+
+    path = tmp_path / "profiles.json"
+    monkeypatch.setenv("UNSLOTH_AGENT_PROFILES", str(path))
+    seen = []
+
+    def capture(**params):
+        seen.append(params)
+
+    command = typer.main.get_command(start.start_app).commands["pi"]
+    command.callback = capture
+    runner = click.testing.CliRunner()
+    match = {"agent": "pi", "model": "unsloth/gemma-*", "quant": "UD-Q4_K_XL"}
+    rule = {"match": match, "options": {"top_k": 9, "temperature": 0.1}}
+    args = ["--model", "unsloth/gemma-4-E2B-it-GGUF:ud-q4_k_xl", "--top-k", "24"]
+    path.write_text(json.dumps({"version": 1, "profiles": [rule]}))
+    result = runner.invoke(command, args)
+    assert result.exit_code == 0, result.output
+    assert seen[-1]["top_k"] == 24 and seen[-1]["temperature"] == 0.1
+    assert seen[-1]["max_seq_length"] == 0
+    assert runner.invoke(command, [*args, "--gguf-variant", "Q8_0"]).exit_code == 0
+    assert seen[-1]["temperature"] is None
+    for invalid in ({"yolo": True}, {"top_p": 3}, {"max_seq_length": 9}):
+        rule["options"] = invalid
+        path.write_text(json.dumps({"version": 1, "profiles": [rule]}))
+        assert runner.invoke(command, args).exit_code != 0
+    assert len(seen) == 2
+
+
+def test_tool_profile_continue(fake_studio, launched):
+    runner = CliRunner()
+    for args in (["claude", "--tools", "minimal"], ["--continue"]):
+        result = runner.invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert "--tools=Read" in launched[-1]
+
+
+def test_tool_profile_conflict(fake_studio, launched):
+    result = CliRunner().invoke(start.start_app, ["pi", "--tools", "minimal", "--tools=coding"])
+    assert result.exit_code == 1
+    assert "only one --tools profile" in result.output
+    assert not launched
+
+
+@pytest.mark.parametrize("flags", [["codex"], ["pi", "--as-subagent"], ["claude", "--app"]])
+def test_tool_profile_unsupported(fake_studio, launched, flags):
+    result = CliRunner().invoke(start.start_app, [*flags, "--tools", "minimal"])
+    assert result.exit_code == 1
+    assert "tool profiles" in result.output
+    assert not launched
+
+
+@pytest.mark.parametrize(
     "flags",
     [["--lean"], ["--tools=Bash,Read,Edit,Write"], ["--tools", "Bash,Read,Edit,Write"]],
 )

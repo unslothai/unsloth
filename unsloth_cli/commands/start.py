@@ -249,6 +249,40 @@ _PROVIDER_HEADER = f"[model_providers.{_CODEX_PROFILE}]"
 _PASSTHROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 
+def _take_tool_profile(ctx: click.Context) -> Optional[str]:
+    args = ctx.args
+    end = args.index("--") if "--" in args else len(args)
+    selection = None
+    for index, arg in enumerate(args[:end]):
+        name, equals, profile = arg.partition("=")
+        if name != "--tools":
+            continue
+        if not equals and index + 1 < end:
+            profile = args[index + 1]
+        if profile not in ("auto", "minimal", "coding"):
+            continue
+        if ctx.info_name not in ("claude", "pi") or any(
+            ctx.params.get(flag) for flag in ("app", "as_subagent", "auto_route")
+        ):
+            _fail("Use tool profiles only with local Claude Code or Pi CLI sessions.")
+        if selection:
+            _fail("Choose only one --tools profile.")
+        selection = (index, 1 if equals else 2, profile)
+    if selection:
+        index, count, profile = selection
+        del args[index : index + count]
+        before = args[: args.index("--") if "--" in args else len(args)]
+        native = {"--tools"}
+        if ctx.info_name == "pi":
+            native.update(("-t", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"))
+        if any(flag.partition("=")[0] in native for flag in before):
+            return None
+        if ctx.params.get("lean"):
+            _fail("Choose either --lean or a --tools profile.")
+        return profile
+    return None
+
+
 class _PassthroughCommand(TyperCommand):
     """Preserve the option separator when forwarding arguments to an agent."""
 
@@ -269,6 +303,9 @@ class _PassthroughCommand(TyperCommand):
     def invoke(self, ctx: click.Context):
         global _agent_ctx
         _agent_ctx = ctx
+        ctx.meta["tool_profile"] = _take_tool_profile(ctx)
+        if profiles := os.getenv("UNSLOTH_AGENT_PROFILES"):
+            _apply_agent_profile(ctx, Path(profiles))
         ctx.meta["unsloth_raw_args"] = list(ctx.args)
         return super().invoke(ctx)
 
@@ -1033,6 +1070,73 @@ _SAMPLING_FIELDS = (
 _REASONING_FIELDS = frozenset({"reasoning", "reasoning_effort"})
 _ALL_REQUEST_FIELDS = frozenset(_SAMPLING_FIELDS) | _REASONING_FIELDS
 _REQUEST_BODY_KEYS = (*_SAMPLING_FIELDS, "enable_thinking", "reasoning_effort")
+
+
+def _apply_agent_profile(ctx, path):
+    from fnmatch import fnmatchcase
+
+    model, _ = _consume_positional_model(ctx.params.get("model"), ctx.args)
+    if not model or model.startswith(_CONNECTION_MODEL_PREFIX):
+        return
+    repo, quant = _split_repo_variant(model)
+    selectors = dict(
+        agent = ctx.info_name,
+        model = repo,
+        quant = ctx.params.get("gguf_variant") or quant,
+        engine = ctx.params.get("engine"),
+        hardware = os.getenv("UNSLOTH_AGENT_HARDWARE"),
+        task = os.getenv("UNSLOTH_AGENT_TASK"),
+    )
+    config = _read_json_object(path)
+    if not config or config.get("version") != 1 or not isinstance(config.get("profiles"), list):
+        _fail("UNSLOTH_AGENT_PROFILES must point to a version 1 JSON file with a profiles list.")
+    allowed = _ALL_REQUEST_FIELDS | {
+        "max_tokens",
+        "parallel",
+        "speculative_type",
+        "spec_draft_n_max",
+        "tool_call_healing",
+        "tool_call_nudging",
+    }
+    params = {p.name: p for p in ctx.command.params if p.name in allowed}
+    for i, rule in enumerate(config["profiles"], 1):
+        match = rule.get("match") if isinstance(rule, dict) else None
+        if (
+            not isinstance(match, dict)
+            or not match.get("model")
+            or not all(key in selectors and isinstance(value, str) for key, value in match.items())
+        ):
+            _fail(f"Invalid agent profile match at rule {i}.")
+        if not all(
+            selectors[k] and fnmatchcase(selectors[k].casefold(), v.casefold())
+            for k, v in match.items()
+        ):
+            continue
+        options = rule.get("options")
+        if not isinstance(options, dict) or not options or options.keys() - params.keys():
+            _fail(f"Invalid or unsupported options for {ctx.info_name} at agent profile {i}.")
+        applied = []
+        for name, value in options.items():
+            if ctx.get_parameter_source(name).name != "DEFAULT":
+                continue
+            if (
+                type(value) not in (float, int, str, bool)
+                or isinstance(value, float)
+                and not math.isfinite(value)
+            ):
+                _fail(f"Invalid value for {name} in agent profile {i}.")
+            converted = params[name].process_value(ctx, value)
+            if isinstance(converted, float) and not math.isfinite(converted):
+                _fail(f"Invalid value for {name} in agent profile {i}.")
+            ctx.params[name] = converted
+            applied.append(name)
+        if applied:
+            typer.echo(
+                f"Using agent profile {i} for {ctx.info_name} ({', '.join(applied)}).", err = True
+            )
+        return
+
+
 _STUDIO_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "max", "xhigh")
 _CODEX_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 
@@ -6403,6 +6507,8 @@ def _remember_start(base: str, entry: dict) -> None:
     )
     subagent = ctx.params.get("as_subagent") or ctx.params.get("auto_route")
     args = _typed_options(ctx)
+    if ctx.meta.get("tool_profile"):
+        args += ["--tools", ctx.meta["tool_profile"]]
     if agent == "codex":
         # The user's profile is merged into ours on every launch, so --continue must pass it again.
         profile, _ = _forwarded_codex_profile(getattr(ctx, "args", []))
@@ -9597,7 +9703,8 @@ def claude(
     auto_route: bool = _AUTO_ROUTE_OPTION,
     app: bool = _CLAUDE_APP_OPTION,
 ):
-    """Point Claude Code at the running Unsloth server and start it."""
+    """Start Claude Code. Use --tools minimal (Read), coding (basic tools) or auto (fit context)."""
+    profile = ctx.meta.get("tool_profile")
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _check_app_flags(app, ctx.args, as_subagent or auto_route)
     if app:
@@ -9643,6 +9750,10 @@ def claude(
     def check_context(entry, *, loaded = True):
         nonlocal lean
         window = _model_window(entry)
+        if profile:
+            lean = profile != "auto" or bool(
+                window and _agent_compacts_at("claude", int(window)) < _CLAUDE_PROMPT_TOKENS
+            )
         alternative = ""
         if window and refuse_small_context and not ctx.args and not lean:
             compact_at = _agent_compacts_at("claude", int(window))
@@ -9761,7 +9872,8 @@ def claude(
     # Claude keeps only the last --settings, so a forwarded one is merged into ours instead of dropped.
     user_settings, args = _forwarded_claude_settings(ctx.args)
     if lean:
-        args = ["--tools=" + ",".join(_CLAUDE_LEAN_TOOLS), *args]
+        tools = ("Read",) if profile == "minimal" else _CLAUDE_LEAN_TOOLS
+        args = ["--tools=" + ",".join(tools), *args]
     keep_auto_mode = yolo or any(
         arg.split("=", 1)[0] in ("--permission-mode", "--dangerously-skip-permissions")
         for arg in args[: args.index("--") if "--" in args else len(args)]
@@ -10497,7 +10609,7 @@ def pi(
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     share_providers: bool = _SHARE_PROVIDERS_OPTION,
 ):
-    """Point Pi (coding agent) at the running Unsloth server and start it."""
+    """Start Pi. Use --tools minimal (read), coding (read, bash, edit, write) or auto (Pi defaults)."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _reject_auto_route("pi", ctx.args)
     install_hint = _npm_install_hint(
@@ -10558,6 +10670,7 @@ def pi(
                 clear_screen = True,
             )
         return
+    tools = {"minimal": "read", "coding": "read,bash,edit,write"}.get(ctx.meta.get("tool_profile"))
     command = [
         "pi",
         "--provider",
@@ -10565,6 +10678,7 @@ def pi(
         "--model",
         entry["id"],
         *_yolo_command_flags("pi", yolo),
+        *(["--tools", tools] if tools else []),
         *ctx.args,
     ]
     with _session_config("pi", launch, persist = persist) as home:
