@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm CPU miss path for a spilled Qwen4 behind a slow host link: the AMD slot-link probe (sysfs, past the card's on-board
-switch) and the _hip_pin_env rule that sets LLAMA_MOE_CPU_MISS + GGML_HIP_CPU_EXPERTS (unslothai/llama.cpp#799)."""
-
 from __future__ import annotations
 
 import os
@@ -38,7 +35,6 @@ def _sysfs(
     igpu = False,
     vram_bytes = int(GIB16 * 1024 * 1024),
 ):
-    """A Navi card behind its on-board switch: root port 00:01.1 -> switch up 03:00.0 -> switch down 04:00.0 -> GPU 05:00.0."""
     root = tmp_path / "sys"
     rp = _fn(
         root / "devices" / "pci0000:00" / "0000:00:01.1",
@@ -70,7 +66,7 @@ def _sysfs(
         **{"class": "0x030000"},
     )
     devs = [rp, up, down, gpu]
-    if igpu:  # a Ryzen iGPU on an internal bridge, 512 MiB carve-out
+    if igpu:
         br = _fn(
             root / "devices" / "pci0000:00" / "0000:00:08.1",
             max_link_speed = "16.0 GT/s PCIe",
@@ -100,7 +96,7 @@ def _linux(monkeypatch):
 
 
 def test_slot_link_not_the_card_link(tmp_path):
-    # the endpoint and the switch read 32 GT/s x16; the slot (PCIe 3 x16) decides: 0.985 * 16
+    # PCIe 3 x16 = 0.985 GB/s per lane * 16
     assert lc._amd_host_link_gbps(GIB16, _sysfs(tmp_path)) == pytest.approx(15.76)
 
 
@@ -120,10 +116,8 @@ def test_slot_generations(tmp_path, gts, width, want):
 def test_igpu_beside_the_card(tmp_path):
     root = _sysfs(tmp_path, igpu = True)
     assert lc._amd_host_link_gbps(GIB16, root) == pytest.approx(15.76)
-    assert (
-        lc._amd_host_link_gbps(None, root) is None
-    )  # two AMD display functions and no VRAM to tell them apart
-    assert lc._amd_host_link_gbps(8192.0, root) is None  # no card of that size
+    assert lc._amd_host_link_gbps(None, root) is None
+    assert lc._amd_host_link_gbps(8192.0, root) is None
 
 
 def test_unreadable(tmp_path):
@@ -187,12 +181,11 @@ def test_fast_link_few_cores_or_wrong_size_stay_off(tmp_path):
     assert _pin(tmp_path, host_link_gbps = 31.5) is None
     assert _pin(tmp_path, host_link_gbps = None) is None
     assert _pin(tmp_path, physical_cores = 4) is None
-    assert _pin(tmp_path, gpu_total_mib = 24560.0) is None  # 24 GB: not measured
+    assert _pin(tmp_path, gpu_total_mib = 24560.0) is None
     assert _pin(tmp_path, gpu_total_mib = 8176.0) is None
 
 
 def test_needs_every_library_string(tmp_path):
-    # a build without the device-lookup share (or the coherent mailbox) would freeze a full cache: every string or nothing
     assert {
         MISS,
         SHARE,
@@ -203,7 +196,7 @@ def test_needs_every_library_string(tmp_path):
     for drop in sorted(set(FULL)):
         keys = tuple(k for k in FULL if k != drop)
         assert _pin(tmp_path, keys = keys) is None, drop
-    # the strings in the wrong library do not count: the HIP switch lives in libggml-hip, the share in libllama
+    # a string only counts in its own library: the HIP switch in libggml-hip, the share in libllama
     lib = tmp_path / "swapped"
     lib.mkdir()
     (lib / "libllama.so").write_bytes(b"x\0" + b"".join(k.encode() + b"\0" for k in HIP_STRINGS))
@@ -225,25 +218,22 @@ def test_needs_every_library_string(tmp_path):
 
 
 def test_rule_coexists_with_kv_lend(tmp_path):
-    # LLAMA_KV_LEND (a _PIN_OPT_INS row) is already in env when the ROCm pins run: the CPU miss rule keeps it and adds its own
     env = {"LLAMA_KV_LEND": "20480"}
     out = _pin(tmp_path, env = env)
     assert out == {"LLAMA_KV_LEND": "20480", MISS: "1", HIPX: "1"}
-    assert env == {"LLAMA_KV_LEND": "20480"}  # the caller's env is not mutated
+    assert env == {"LLAMA_KV_LEND": "20480"}
 
 
 def test_scope(tmp_path):
     assert _pin(tmp_path, qwen4 = False) is None
-    assert _pin(tmp_path, cmd = ["llama-server", "-m", "q.gguf"]) is None  # no expert cache
-    assert (
-        _pin(tmp_path, cmd = None) is None
-    )  # callers that do not pass the argv keep the old behaviour
+    assert _pin(tmp_path, cmd = ["llama-server", "-m", "q.gguf"]) is None
+    assert _pin(tmp_path, cmd = None) is None
     assert _pin(tmp_path, gpu_backend = "cuda") is None
     assert _pin(tmp_path, gpu_backend = "vulkan") is None
     assert _pin(tmp_path, single_gpu = False) is None
     assert (
         _pin(tmp_path, arch = "gfx1151") is None
-    )  # Strix Halo: unified memory, nothing to miss over a link
+    )  # Strix Halo: unified memory, no link to miss over
     assert _pin(tmp_path, arch = "gfx1100") == {MISS: "1", HIPX: "1"}
 
 
@@ -268,7 +258,6 @@ def test_callables_only_asked_when_qualified(tmp_path):
 
 
 def test_other_rocm_pins_unchanged(tmp_path):
-    # the existing input-batch pin still comes alone when the CPU miss rule does not apply
     assert _pin(tmp_path, keys = (IB,), qwen4 = False) == {IB: "1"}
     assert _pin(tmp_path, keys = (IB, *FULL)) == {IB: "1", MISS: "1", HIPX: "1"}
 

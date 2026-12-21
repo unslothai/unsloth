@@ -184,8 +184,7 @@ PROFILES = {
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
     # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
     "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
-    # A ROCm build with unslothai/llama.cpp#799 + its HIP CPU expert switch (every string the rule needs), the pin opt-ins
-    # (LLAMA_KV_LEND) too, on a 6-core host behind a PCIe 3 x16 slot; "_nofix": the same build without the device-lookup share.
+    # ROCm build with the #799 HIP CPU expert switch and the pin opt-ins; "_nofix": no device-lookup share.
     "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
     "hip_cpu_miss_lib_nofix": {
         "pin_oi_lib": True,

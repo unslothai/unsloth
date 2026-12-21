@@ -13173,11 +13173,11 @@ def _moe_cpu_miss_link_gbps(
     return values.pop() if len(values) == 1 else None
 
 
-# ROCm: the same CPU miss path on one discrete AMD card through GGML_HIP_CPU_EXPERTS (unslothai/llama.cpp#799); 6 cores = the measured host.
+# ROCm CPU misses (unslothai/llama.cpp#799); 6 cores = the measured host.
 _HIP_CPU_EXPERTS_ENV = "GGML_HIP_CPU_EXPERTS"
 _LLAMA_MOE_CPU_MISS_DEV_SHARE_ENV = "LLAMA_MOE_CPU_MISS_DEV_SHARE"
 _MOE_CPU_MISS_ROCM_MIN_PHYSICAL_CORES = 6
-# Every string #799 adds: a build missing any predates the fix (without DEV_SHARE a full cache freezes), so the rule stays off.
+# Every string #799 adds: a build missing any one predates the fix (without DEV_SHARE a full cache freezes).
 _ROCM_CPU_MISS_LLAMA_STRINGS = (
     _LLAMA_MOE_CPU_MISS_ENV,
     _LLAMA_MOE_CPU_MISS_DEV_SHARE_ENV,
@@ -13215,10 +13215,7 @@ def _sysfs_link_caps(dev_dir: str) -> Optional[tuple[int, int]]:
 def _amd_host_link_gbps(
     total_mib: Optional[float] = None, sysfs_root: str = "/sys"
 ) -> Optional[float]:
-    """GB/s of the slowest PCIe hop between the one discrete AMD GPU (Linux) and the root complex, else None.
-
-    An RDNA card's on-board switch reports 32 GT/s x16 whatever the slot, so every hop counts at what both ends support.
-    ``total_mib`` picks the card by mem_info_vram_total (within 512 MiB) beside another AMD display function (an iGPU)."""
+    """Slowest PCIe hop (GB/s) from the AMD GPU to the root complex, else None. An RDNA card's on-board switch reports 32 GT/s whatever the slot, so each hop is capped by its slower end."""
     if not sys.platform.startswith("linux"):
         return None
     base = os.path.join(sysfs_root, "bus", "pci", "devices")
@@ -13250,7 +13247,7 @@ def _amd_host_link_gbps(
     while _PCI_BDF_RE.match(os.path.basename(node)):
         parent = os.path.dirname(node)
         if not _PCI_BDF_RE.match(os.path.basename(parent)):
-            break  # the root complex (pciDDDD:BB): the hop below it was the last
+            break
         mine, theirs = _sysfs_link_caps(node), _sysfs_link_caps(parent)
         if mine is None or theirs is None:
             return None
@@ -13806,7 +13803,7 @@ def _hip_pin_env(
     """``env`` plus the default-on ROCm pins this launch qualifies for, or None. ``arch`` is the one GPU's base gfx
     target (a callable is only asked once the backend and device count qualify); without ROCm torch, ``listed``
     (one measured card in this load's HIP inventory, Linux only) stands in for it. A value the user already set
-    is left alone. ``cmd`` .. ``physical_cores``: the Qwen4 CPU miss rule (CUDA's host rule, 6 cores)."""
+    is left alone."""
     if gpu_backend != "rocm" or not single_gpu:
         return None
     hip_libs = _GGML_GPU_LIB_GLOBS["hip"]

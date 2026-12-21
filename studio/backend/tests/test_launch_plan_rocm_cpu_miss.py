@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real load_model launches (plan-only harness) of a spilled Qwen4 on a 16 GB ROCm card behind a PCIe 3 slot: the ROCm CPU miss
-rule (LLAMA_MOE_CPU_MISS + GGML_HIP_CPU_EXPERTS) lands beside the KV lend row (LLAMA_KV_LEND), and stays off on a build without
-the device-lookup share or under the kill switch."""
-
 from __future__ import annotations
 
 import json
