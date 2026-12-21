@@ -75,7 +75,7 @@ def _capture(root):
             work.mkdir(parents = True)
             rows.update(h.run_group(group, group_cells, str(models), str(work), jobs = 1))
     h._LIBS["base"]["libllama.so"] = base_lib
-    (root / "plans.json").write_text(json.dumps(rows))
+    (root / "plans.json").write_text(json.dumps(rows), encoding = "utf-8")
 
 
 if __name__ == "__main__":
