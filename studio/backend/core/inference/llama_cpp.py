@@ -14185,7 +14185,12 @@ class _PinOptIn:
     value: str = "1"
     # ggml types, at least one tensor of which must run on the CPU (_cpu_runs_weight_types); =on never lifts it
     cpu_types: frozenset = frozenset()
+    # output layer must run on a GPU; =on never lifts it
+    gpu_only: bool = False
 
+
+_GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
+_NEMOCHONK_ARCHS = frozenset({"nemochonk"})
 
 # GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
 _GGML_TYPE_NVFP4 = 40
@@ -14303,16 +14308,18 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
+        return _argv_moe_cache_enabled(cmd)
+    return _argv_moe_cache_enabled(
+        ["--moe-cache-mib", str(env.get("LLAMA_ARG_MOE_CACHE_MIB") or "")]
+    )
+
+
 def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """MoE cache on (last --moe-cache-mib, else its env twin, is auto or > 0) and the weights stay mmap-loaded:
     no --load-mode none / mlock / dio and no env twin selecting one, so spilled experts sit in a CPU_Mapped buffer."""
-    if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
-        cache_on = _argv_moe_cache_enabled(cmd)
-    else:
-        cache_on = _argv_moe_cache_enabled(
-            ["--moe-cache-mib", str(env.get("LLAMA_ARG_MOE_CACHE_MIB") or "")]
-        )
-    if not cache_on:
+    if not _moe_cache_on(cmd, env):
         return False
     _mlock, reserves_ram, direct_io = resolve_effective_load_state(list(cmd), env)
     return not reserves_ram and not direct_io
@@ -14320,6 +14327,34 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _linux_amd_x86() -> bool:
     return _linux_x86_cpu_vendor() == "AuthenticAMD"
+
+
+_GGML_TYPE_Q4_K = 12
+
+
+@functools.lru_cache(maxsize = 1)
+def _cpu_has_avx512_vnni() -> bool:
+    if not _x86_64_linux_or_windows():
+        return False
+    try:
+        import numpy as np
+
+        core = getattr(np, "_core", None) or getattr(np, "core")
+        features = core._multiarray_umath.__cpu_features__
+        return bool(features.get("AVX512VNNI") and features.get("AVX512BW"))
+    except Exception:  # noqa: BLE001
+        pass
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        with open("/proc/cpuinfo", "r", encoding = "utf-8", errors = "replace") as f:
+            for line in f:
+                if line.startswith("flags") and ":" in line:
+                    flags = line.split(":", 1)[1].split()
+                    return "avx512_vnni" in flags and "avx512bw" in flags
+    except OSError:
+        pass
+    return False
 
 
 _PIN_OPT_INS = (
@@ -14398,6 +14433,51 @@ _PIN_OPT_INS = (
         # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
         when = _moe_cache_on_mapped,
     ),
+    _PinOptIn(
+        "LLAMA_DEV_TOPK_NUCLEUS",
+        "UNSLOTH_DEV_TOPK_NUCLEUS",
+        _LLAMA_COMMON_LIB_GLOBS,
+        None,
+        gpu_only = True,
+    ),
+    _PinOptIn(
+        "GGML_CPU_Q4K_ROUTE4",
+        "UNSLOTH_CPU_Q4K_ROUTE4",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        host = lambda: _cpu_has_avx512_vnni(),  # late bound: tests swap the probe
+        cpu_types = frozenset({_GGML_TYPE_Q4_K}),
+    ),
+    _PinOptIn(
+        "GGML_ALLOC_NEMO_PAIR",
+        "UNSLOTH_NEMOCHONK_PAIR_PACK",
+        _GGML_BASE_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _moe_cache_on,
+    ),
+    _PinOptIn(
+        "LLAMA_NEMOCHONK_LM_MIX",
+        "UNSLOTH_NEMOCHONK_LM_MIX",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        requires = ("GGML_ALLOC_NEMO_PAIR",),
+        when = _moe_cache_on,
+    ),
+    _PinOptIn(
+        "LLAMA_Q35_ORDER",
+        "UNSLOTH_Q35_ORDER",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
+    ),
+    _PinOptIn(
+        "LLAMA_SERVER_LM_TAIL_MERGE",
+        "UNSLOTH_SERVER_LM_TAIL_MERGE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        gpu_only = True,  # layer-major prompts need the experts' GPU copies
+    ),
 )
 
 
@@ -14453,6 +14533,8 @@ def _pin_opt_in_env(
                 continue
             lib_dir = lib_dir or _llama_lib_dir(binary)
             if not _lib_reads_env(lib_dir, row.globs, row.env):
+                continue
+            if row.gpu_only and (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
             # Last: a build without the switch never pays the no-GPU probe or the GGUF header read.
             if row.cpu_types and not _cpu_runs_weight_types(

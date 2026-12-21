@@ -463,6 +463,7 @@ def cells(full = None):
     for vram, profile in ((12, "pin_oi_lib_ot"), (12, "pin_oi_lib"), (24, "pin_oi_lib")):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for group in ("cuda-linux", "cuda-win"):
         add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
@@ -1440,6 +1441,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
+        L._cpu_has_avx512_vnni = lambda: True
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(

@@ -33,8 +33,12 @@ CELLS = {
     "g_cpu": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r32|pin_oi_lib",
     "ink12_ot": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib_ot",
     "ink24": "cuda-linux|inkling2_mini_q4kxl|v24|g4|r64|pin_oi_lib",
+    "nc16": "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r64|pin_oi_lib",
 }
 FP4 = "GGML_CPU_FP4_ROWS4"
+NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
+ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
+TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 PINS = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
@@ -118,7 +122,11 @@ def test_kill_switches(plans):
 def test_build_without_the_switches_is_left_alone(plans):
     assert _pins(plans["g12_stock"]) == set()
     stock = dict(plans["g12_stock"]["env_added"] or {})
-    on = {k: v for k, v in (plans["g12"]["env_added"] or {}).items() if k not in PINS}
+    on = {
+        k: v
+        for k, v in (plans["g12"]["env_added"] or {}).items()
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL)
+    }
     assert on == stock
     # Same plan (context, batch, fit, cache, spec): the rows only add env.
     plain = {**plans["g12"], "env_added": {}}
@@ -148,3 +156,39 @@ def test_fp4_rows4_needs_nvfp4_weights_on_the_cpu(plans):
     assert _fp4(plans["ink24"]) is None
     for key in ("g12", "g12_ot", "g24", "g16_rocm", "ink", "q4"):
         assert _fp4(plans[key]) is None, key
+
+
+def _env(row, name):
+    assert row.get("argv"), row.get("error")
+    return (row.get("env_added") or {}).get(name)
+
+
+def test_nucleus_reaches_single_gpu_cuda_launches_only(plans):
+    for key in ("g12", "g12_ot", "g24", "q4", "ink", "ink12_ot", "ink24"):
+        assert _env(plans[key], NUCLEUS) == "1", key
+    for key in ("g16_rocm", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
+        assert _env(plans[key], NUCLEUS) is None, key
+
+
+def test_route4_reaches_gemma_q4k_experts_on_the_cpu_only(plans):
+    for key in ("g_cpu", "g12_ot"):
+        assert _env(plans[key], ROUTE4) == "1", key
+    for key in ("g12", "g24", "g16_rocm", "q4", "ink_cpu", "ink12_ot", "g12_stock"):
+        assert _env(plans[key], ROUTE4) is None, key
+
+
+def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
+    env = plans["nc16"].get("env_added") or {}
+    assert plans["nc16"].get("argv") and "--moe-cache-mib" in plans["nc16"]["argv"]
+    assert env.get("GGML_ALLOC_NEMO_PAIR") == "1" and env.get("LLAMA_NEMOCHONK_LM_MIX") == "1"
+    for key in ("g12", "g24", "q4", "ink", "g_cpu"):
+        row = plans[key].get("env_added") or {}
+        assert "GGML_ALLOC_NEMO_PAIR" not in row and "LLAMA_NEMOCHONK_LM_MIX" not in row, key
+        assert "LLAMA_Q35_ORDER" not in row, key
+
+
+def test_tail_merge_reaches_single_gpu_cuda_launches_only(plans):
+    for key in ("nc16", "g12", "q4", "ink"):
+        assert _env(plans[key], TAIL) == "1", key
+    for key in ("g16_rocm", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
+        assert _env(plans[key], TAIL) is None, key

@@ -27,6 +27,12 @@ ALL = (
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
+    "LLAMA_DEV_TOPK_NUCLEUS",
+    "GGML_CPU_Q4K_ROUTE4",
+    "GGML_ALLOC_NEMO_PAIR",
+    "LLAMA_NEMOCHONK_LM_MIX",
+    "LLAMA_Q35_ORDER",
+    "LLAMA_SERVER_LM_TAIL_MERGE",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -479,3 +485,273 @@ def test_mmq_few_multi_kill_switch(tmp_path, monkeypatch):
     assert done == ["GGML_CUDA_MMQ_FEW_MULTI"]
     done, _ = _run(binary, MTP, arch = "muse-glimmer", n_gpus = 2)
     assert done == []
+
+
+NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
+NUCLEUS_LIBS = {**LIBS, "libllama-common.so.1.1.1": ("LLAMA_GRAMMAR_TILES", NUCLEUS)}
+
+
+@pytest.mark.parametrize("arch", ["gemma4", "gpt-oss", "llama", "nemochonk", "qwen35"])
+def test_nucleus_any_model_on_cuda(tmp_path, arch):
+    done, env = _run(_build(tmp_path, NUCLEUS_LIBS), [], arch = arch)
+    assert NUCLEUS in done and env[NUCLEUS] == "1"
+
+
+@pytest.mark.parametrize(
+    "backend", ["cpu", "rocm", "vulkan", "metal", "sycl", "unified", "unknown"]
+)
+def test_nucleus_only_where_the_device_top_k_runs(tmp_path, backend):
+    done, env = _run(_build(tmp_path, NUCLEUS_LIBS), [], arch = "gpt-oss", backend = backend)
+    assert done == [] and env == {}
+
+
+def test_nucleus_gates(tmp_path, monkeypatch):
+    binary = _build(tmp_path, NUCLEUS_LIBS)
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old), [], arch = "llama") == ([], {})
+    assert _run(binary, [], arch = "llama", n_gpus = 2) == ([], {})
+    assert NUCLEUS in _run(binary, [], arch = "llama", n_gpus = None)[0]
+    for value in ("0", "", "1"):
+        done, env = _run(binary, [], env = {NUCLEUS: value}, arch = "llama")
+        assert done == [] and env == {NUCLEUS: value}
+    for args in (["-ngl", "0"], ["--device", "none"]):
+        assert _run(binary, args, arch = "llama") == ([], {})
+    env = {}
+    assert (
+        lc._pin_opt_in_env(
+            [binary, "-m", "m.gguf"],
+            env,
+            architecture = "llama",
+            backend = "cuda",
+            n_gpus = 1,
+            weights_on_cpu = True,
+        )
+        == []
+        and env == {}
+    )
+    monkeypatch.setenv("UNSLOTH_DEV_TOPK_NUCLEUS", "off")
+    assert _run(binary, [], arch = "llama") == ([], {})
+    monkeypatch.setenv("UNSLOTH_DEV_TOPK_NUCLEUS", "on")
+    assert _run(binary, [], arch = "llama", backend = "rocm", n_gpus = 2)[1] == {NUCLEUS: "1"}
+    assert _run(binary, ["-ngl", "0"], arch = "llama") == ([], {})
+
+
+ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
+ROUTE4_LIBS = {"libggml-cpu-icelake.so": (ROUTE4,)}
+GEMMA_Q4K = (
+    ("token_embd.weight", Q8_0),
+    ("blk.0.attn_q.weight", Q8_0),
+    ("blk.0.ffn_gate_up_exps.weight", Q4_K),
+    ("blk.0.ffn_down_exps.weight", Q8_0),
+    ("blk.0.ffn_gate_inp.weight", F32),
+)
+
+
+@pytest.fixture
+def vnni(monkeypatch):
+    monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: True)
+
+
+def _route4(
+    binary,
+    model,
+    args = (),
+    env = None,
+    on_cpu = False,
+    arch = "gemma4",
+    backend = "cuda",
+):
+    env = {} if env is None else env
+    cmd = [binary, "-m", model, *args]
+    done = lc._pin_opt_in_env(
+        cmd, env, architecture = arch, backend = backend, n_gpus = 1, weights_on_cpu = on_cpu
+    )
+    return done, env
+
+
+def test_route4_cpu_only_gemma_q4k(tmp_path, vnni):
+    binary, model = (
+        _build(tmp_path, ROUTE4_LIBS),
+        _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
+    )
+    assert _route4(binary, model, on_cpu = True, backend = "cpu") == ([ROUTE4], {ROUTE4: "1"})
+    for args in (["--device", "none"], ["-ngl", "0"]):
+        assert _route4(binary, model, args)[1] == {ROUTE4: "1"}
+
+
+@pytest.mark.parametrize(
+    "args, env",
+    [
+        (["-ot", "blk\\..*_exps\\.=CPU"], {}),
+        (["--n-cpu-moe", "12"], {}),
+        ([], {"LLAMA_ARG_N_CPU_MOE": "4"}),
+    ],
+)
+def test_route4_spilled_q4k_experts(tmp_path, vnni, args, env):
+    binary, model = (
+        _build(tmp_path, ROUTE4_LIBS),
+        _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
+    )
+    done, out = _route4(binary, model, args, dict(env), backend = "rocm")
+    assert done == [ROUTE4] and out == {**env, ROUTE4: "1"}
+
+
+def test_route4_left_alone(tmp_path, vnni, monkeypatch):
+    binary, model = (
+        _build(tmp_path, ROUTE4_LIBS),
+        _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
+    )
+    assert _route4(binary, model) == ([], {})
+    assert _route4(binary, model, on_cpu = True, arch = "qwen4exp") == ([], {})
+    q8 = _gguf(tmp_path / "q8.gguf", (("blk.0.ffn_gate_up_exps.weight", Q8_0),), arch = "gemma4")
+    assert _route4(binary, q8, on_cpu = True) == ([], {})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _route4(
+        _build(old, {"libggml-cpu-icelake.so": ("GGML_CPU_Q4K_ROUTE4X",)}), model, on_cpu = True
+    ) == ([], {})
+    for value in ("0", "", "1"):
+        assert _route4(binary, model, env = {ROUTE4: value}, on_cpu = True) == ([], {ROUTE4: value})
+    monkeypatch.setenv("UNSLOTH_CPU_Q4K_ROUTE4", "off")
+    assert _route4(binary, model, on_cpu = True) == ([], {})
+
+
+def test_route4_needs_avx512_vnni(tmp_path, monkeypatch):
+    binary, model = (
+        _build(tmp_path, ROUTE4_LIBS),
+        _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
+    )
+    monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: False)
+    assert _route4(binary, model, on_cpu = True) == ([], {})
+    monkeypatch.setenv("UNSLOTH_CPU_Q4K_ROUTE4", "on")
+    assert _route4(binary, model, on_cpu = True) == ([], {})
+
+
+def test_route4_windows_dll(tmp_path, vnni):
+    binary = _build(tmp_path, {"ggml-cpu-icelake.dll": (ROUTE4,)})
+    model = _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4")
+    assert _route4(binary, model, on_cpu = True)[1] == {ROUTE4: "1"}
+
+
+@pytest.mark.parametrize(
+    "platform_name, machine", [("darwin", "arm64"), ("linux", "aarch64"), ("win32", "ARM64")]
+)
+def test_vnni_probe_needs_x86_64(monkeypatch, platform_name, machine):
+    lc._cpu_has_avx512_vnni.cache_clear()
+    monkeypatch.setattr(lc.sys, "platform", platform_name)
+    monkeypatch.setattr("platform.machine", lambda: machine)
+    monkeypatch.delenv("PROCESSOR_ARCHITEW6432", raising = False)
+    try:
+        assert lc._cpu_has_avx512_vnni() is False
+    finally:
+        lc._cpu_has_avx512_vnni.cache_clear()
+
+
+PAIR, MIX, Q35 = "GGML_ALLOC_NEMO_PAIR", "LLAMA_NEMOCHONK_LM_MIX", "LLAMA_Q35_ORDER"
+NEW_LIBS = {
+    "libggml-base.so": (PAIR,),
+    "libllama.so.1.1.1": ("LLAMA_GRAMMAR_INDEX", MIX, Q35),
+}
+
+
+def test_nemochonk_moe_cache_launch_gets_pair_and_mix(tmp_path):
+    binary = _build(tmp_path, NEW_LIBS)
+    assert _run(binary, CACHE, arch = "nemochonk") == ([PAIR, MIX], {PAIR: "1", MIX: "1"})
+    assert _run(binary, [], env = {"LLAMA_ARG_MOE_CACHE_MIB": "9000"}, arch = "nemochonk")[0] == [
+        PAIR,
+        MIX,
+    ]
+    assert _run(binary, [], arch = "nemochonk") == ([], {})
+    assert _run(binary, ["--moe-cache-mib", "0"], arch = "nemochonk") == ([], {})
+    assert not {PAIR, MIX} & set(_run(binary, CACHE, arch = "qwen4exp")[0])
+    for backend in ("rocm", "vulkan", "metal", "cpu", "unified"):
+        assert _run(binary, CACHE, arch = "nemochonk", backend = backend) == ([], {})
+    assert _run(binary, CACHE, arch = "nemochonk", n_gpus = 2) == ([], {})
+
+
+def test_nemochonk_mix_is_stacked_on_the_pair_pack(tmp_path, monkeypatch):
+    binary = _build(tmp_path, NEW_LIBS)
+    for value in ("0", ""):
+        done, env = _run(binary, CACHE, env = {PAIR: value}, arch = "nemochonk")
+        assert done == [] and env == {PAIR: value}
+    assert _run(binary, CACHE, env = {PAIR: "1"}, arch = "nemochonk") == ([MIX], {PAIR: "1", MIX: "1"})
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_PAIR_PACK", "off")
+    assert _run(binary, CACHE, arch = "nemochonk") == ([], {})
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_PAIR_PACK", "on")
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_LM_MIX", "off")
+    assert _run(binary, CACHE, arch = "nemochonk") == ([PAIR], {PAIR: "1"})
+
+
+def test_nemochonk_rows_dormant_without_the_markers(tmp_path):
+    assert _run(_build(tmp_path), CACHE, arch = "nemochonk") == ([], {})
+    only_pair = tmp_path / "pair"
+    only_pair.mkdir()
+    assert _run(
+        _build(only_pair, {"libggml-base.so": (PAIR,), "libllama.so.1.1.1": ()}),
+        CACHE,
+        arch = "nemochonk",
+    )[0] == [PAIR]
+
+
+def test_q35_order_dense_qwen35_on_one_cuda_gpu(tmp_path, monkeypatch):
+    binary = _build(tmp_path, NEW_LIBS)
+    assert _run(binary, [], arch = "qwen35") == ([Q35], {Q35: "1"})
+    for arch in ("qwen35moe", "qwen4exp", "gemma4"):
+        assert Q35 not in _run(binary, [], arch = arch)[0]
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert _run(binary, [], arch = "qwen35", backend = backend) == ([], {})
+    assert _run(binary, [], arch = "qwen35", n_gpus = 2) == ([], {})
+    stock = tmp_path / "stock"
+    stock.mkdir()
+    assert _run(_build(stock), [], arch = "qwen35") == ([], {})
+    for value in ("0", "", "1"):
+        assert _run(binary, [], env = {Q35: value}, arch = "qwen35") == ([], {Q35: value})
+    monkeypatch.setenv("UNSLOTH_Q35_ORDER", "off")
+    assert _run(binary, [], arch = "qwen35") == ([], {})
+
+
+TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
+
+
+def _server_build(
+    tmp_path: Path,
+    keys,
+    name = "llama-server",
+) -> str:
+    _build(tmp_path, {})
+    server = tmp_path / name
+    server.write_bytes(
+        b"\x7fELF" + b"\0" * 32 + b"".join(k.encode() + b"\0" for k in keys) + b"\0" * 32
+    )
+    return str(server)
+
+
+@pytest.mark.parametrize("arch", ["nemochonk", "qwen4exp", "gemma4", "llama"])
+def test_tail_merge_any_model_on_one_cuda_gpu(tmp_path, arch):
+    assert _run(_server_build(tmp_path, (TAIL,)), [*MTP, *CACHE], arch = arch) == (
+        [TAIL],
+        {TAIL: "1"},
+    )
+
+
+def test_tail_merge_in_the_server_impl_library(tmp_path):
+    binary = _build(tmp_path, {"libllama-server-impl.so": (TAIL,)})
+    assert _run(binary, [], arch = "nemochonk") == ([TAIL], {TAIL: "1"})
+
+
+def test_tail_merge_gates(tmp_path, monkeypatch):
+    binary = _server_build(tmp_path, (TAIL,))
+    stock = tmp_path / "stock"
+    stock.mkdir()
+    assert _run(_server_build(stock, ("LLAMA_SERVER_CKPT_TAIL_FUSE",)), [], arch = "nemochonk") == (
+        [],
+        {},
+    )
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert _run(binary, [], arch = "nemochonk", backend = backend) == ([], {})
+    assert _run(binary, [], arch = "nemochonk", n_gpus = 2) == ([], {})
+    for value in ("0", "", "2"):
+        assert _run(binary, [], env = {TAIL: value}, arch = "nemochonk") == ([], {TAIL: value})
+    monkeypatch.setenv("UNSLOTH_SERVER_LM_TAIL_MERGE", "off")
+    assert _run(binary, [], arch = "nemochonk") == ([], {})
