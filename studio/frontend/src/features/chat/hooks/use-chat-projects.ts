@@ -151,7 +151,6 @@ export function useChatProjects(): {
       lastProjectsUpdateEvent = event;
       void refresh(true, followUpIfPending);
     };
-    // Each consumer must remove only its own listener.
     const onActivity = () => onChatActivity();
     void refresh(
       projectsLoaded && Date.now() - projectsLoadedAt > MOUNT_REVALIDATE_AFTER_MS,
