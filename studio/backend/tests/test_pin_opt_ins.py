@@ -25,16 +25,18 @@ ALL = (
     "GGML_CUDA_FA_SERIAL_KV",
     "GGML_CPU_MMID_LOCAL_WIDE",
     "GGML_CPU_FP4_ROWS4",
+    "GGML_CUDA_MMQ_FEW_MULTI",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
     "libllama.so.1.1.1": ("LLAMA_GRAMMAR_INDEX",),
     "libllama-common.so.1.1.1": ("LLAMA_GRAMMAR_TILES",),
-    "libggml-cuda.so": ("GGML_CUDA_FA_SERIAL_KV",),
+    "libggml-cuda.so": ("GGML_CUDA_FA_SERIAL_KV", "GGML_CUDA_MMQ_FEW_MULTI"),
     "libggml-cpu-x64.so": ("GGML_CPU_MMID_LOCAL_WIDE", "GGML_CPU_FP4_ROWS4"),
 }
 MTP = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 DSPARK = ["--spec-type", "draft-dspark"]
+DFLASH = ["--spec-type", "draft-dflash", "--spec-draft-n-max", "7"]
 CACHE = ["--moe-cache-mib", "auto"]
 CPU_EXPERTS = ["-ot", "blk\\..*_exps\\.=CPU"]
 GRAMMAR = ["LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"]
@@ -434,3 +436,52 @@ def test_fp4_spawn_env(tmp_path, x86):
     # Spilled experts on a GPU launch; the AMD-only MMID row also applies to this Inkling.
     out = backend._pin_opt_in_spawn_env(cmd + ["--cpu-moe"], base, (0,))
     assert out == {**base, FP4: "2", "GGML_CPU_MMID_LOCAL_WIDE": "1"}
+
+
+def test_muse_dflash2_gets_mmq_few_multi(tmp_path):
+    binary = _build(tmp_path)
+    done, env = _run(binary, DFLASH, arch = "muse-glimmer")
+    assert done == ["GGML_CUDA_MMQ_FEW_MULTI"] and env == {"GGML_CUDA_MMQ_FEW_MULTI": "1"}
+    done, _ = _run(binary, [], env = {"LLAMA_ARG_SPEC_TYPE": "draft-dflash"}, arch = "muse-glimmer")
+    assert done == ["GGML_CUDA_MMQ_FEW_MULTI"]
+
+
+def test_mmq_few_multi_only_where_measured(tmp_path):
+    binary = _build(tmp_path)
+    for args, arch, backend, n_gpus in (
+        ([], "muse-glimmer", "cuda", 1),
+        (MTP, "muse-glimmer", "cuda", 1),
+        (DFLASH, "qwen4exp", "cuda", 1),
+        (DFLASH, "muse-glimmer", "rocm", 1),
+        (DFLASH, "muse-glimmer", "vulkan", 1),
+        (DFLASH, "muse-glimmer", "cuda", 2),
+    ):
+        done, _ = _run(binary, args, arch = arch, backend = backend, n_gpus = n_gpus)
+        assert "GGML_CUDA_MMQ_FEW_MULTI" not in done, (args, arch, backend, n_gpus)
+    old = tmp_path / "old"
+    old.mkdir()
+    done, env = _run(
+        _build(old, {"libggml-cuda.so": ("GGML_CUDA_FA_SERIAL_KV",)}), DFLASH, arch = "muse-glimmer"
+    )
+    assert done == [] and env == {}
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_mmq_few_multi_user_value_wins(tmp_path, value):
+    done, env = _run(
+        _build(tmp_path), DFLASH, env = {"GGML_CUDA_MMQ_FEW_MULTI": value}, arch = "muse-glimmer"
+    )
+    assert done == [] and env == {"GGML_CUDA_MMQ_FEW_MULTI": value}
+
+
+def test_mmq_few_multi_kill_switch(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    monkeypatch.setenv("UNSLOTH_MMQ_FEW_MULTI", "0")
+    done, env = _run(binary, DFLASH, arch = "muse-glimmer")
+    assert done == [] and env == {}
+    # =on lifts the GPU-count gate, never the drafter or the build check.
+    monkeypatch.setenv("UNSLOTH_MMQ_FEW_MULTI", "on")
+    done, _ = _run(binary, DFLASH, arch = "muse-glimmer", n_gpus = 2)
+    assert done == ["GGML_CUDA_MMQ_FEW_MULTI"]
+    done, _ = _run(binary, MTP, arch = "muse-glimmer", n_gpus = 2)
+    assert done == []
