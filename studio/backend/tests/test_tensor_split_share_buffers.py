@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_tensor_split_share_buffers_env: a --split-mode tensor launch pins LLAMA_SHARE_COMPUTE_BUFFERS=0, since the meta
-backend loses graph reuse when a draft context shares the target's compute buffers. Layer split and single-GPU
-launches keep llama.cpp's default, a user value wins, and UNSLOTH_TENSOR_SHARE_BUFFERS=1 leaves the env untouched."""
+"""--split-mode tensor launches pin LLAMA_SHARE_COMPUTE_BUFFERS=0; a user value or UNSLOTH_TENSOR_SHARE_BUFFERS=1 wins."""
 
 from __future__ import annotations
 
@@ -21,7 +19,6 @@ import core.inference.llama_cpp as lc  # noqa: E402
 SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
 SWITCH = "UNSLOTH_TENSOR_SHARE_BUFFERS"
 
-# Studio main's 2-GPU argv for Qwen3.8-27B + MTP (paths shortened).
 _BASE = (
     "/fake/llama-server -m Qwen3.8-27B.gguf -c 262144 --parallel 4 -fa on --kv-unified "
     "--spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-sampling probabilistic"

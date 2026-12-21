@@ -12742,11 +12742,8 @@ def _nemochonk_mtp_slim_launch(
     return trial, {**env, _SHARE_COMPUTE_BUFFERS_ENV: "1"}
 
 
-# -sm tensor runs on llama.cpp's meta backend, whose compute buffer resets on every graph a child (draft) context
-# allocates in its parent's buffers: graph reuse collapses and decode drops ~60% (2x RTX 3090, Qwen3.8-27B + MTP,
-# r14.2 with LLAMA_SHARE_COMPUTE_BUFFERS=1). r14.2 shares only on =1; the next release shares by default and only =0
-# turns it off, so tensor-split launches pin =0 (the r14.2 default). Layer split and single-GPU launches keep
-# llama.cpp's default. A user value (empty included) wins; UNSLOTH_TENSOR_SHARE_BUFFERS=1 leaves the env untouched.
+# A draft context sharing a -sm tensor target's compute buffers loses graph reuse (decode -60%, 2x RTX 3090 + MTP):
+# ggml-org/llama.cpp v1.2.0 shares by default (#34202, fixed by #34863), r14.2 only on =1. A user value wins.
 _TENSOR_SHARE_BUFFERS_SWITCH = "UNSLOTH_TENSOR_SHARE_BUFFERS"
 
 
