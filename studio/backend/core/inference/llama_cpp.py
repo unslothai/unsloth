@@ -21777,13 +21777,12 @@ class LlamaCppBackend:
 
     @staticmethod
     def _child_runtime_is_hip() -> bool:
-        """Whether the child's GPU runtime is HIP: a ROCm torch, or a HIP-only llama.cpp build with no CUDA torch."""
+        """Whether the child's GPU runtime is HIP: a ROCm torch, or a HIP-only llama.cpp build, whatever
+        other torch is installed (hip_device_inventory sizes it beside a CUDA torch too)."""
         try:
             import torch as _torch
             if LlamaCppBackend._torch_is_rocm(_torch):
                 return True
-            if getattr(getattr(_torch, "version", None), "cuda", None) is not None:
-                return False
         except Exception:  # noqa: BLE001 - no torch is the chat-only case
             pass
         if _env_switch_off(_HIP_MASKED_INVENTORY_SWITCH):

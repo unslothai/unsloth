@@ -180,6 +180,22 @@ def test_the_child_pin_on_windows_masks_hip(host, monkeypatch):
     assert "ROCR_VISIBLE_DEVICES" not in env
 
 
+def test_a_cuda_torch_beside_a_hip_build_still_masks_rocr(host, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(__version__ = "2.9.0+cu128", version = SimpleNamespace(hip = None, cuda = "12.8")),
+    )
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1")
+    host["rows"] = [R9700]
+    host["kfd"] = ["gfx1036", "gfx1201"]
+    assert _sizes() == [(1, 32556, 32624)]
+    env = {"ROCR_VISIBLE_DEVICES": "1"}
+    LlamaCppBackend._emit_child_gpu_visibility(env, "1", prefer_rocr = True)
+    assert env["ROCR_VISIBLE_DEVICES"] == "1"
+    assert env["CUDA_VISIBLE_DEVICES"] == "0"
+
+
 def test_a_cuda_build_child_pin_is_unchanged(host, monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend,
