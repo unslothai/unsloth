@@ -264,6 +264,24 @@ def test_args_optional():
     assert entries[0].headers is None
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_one_string_command_is_split_like_cursor(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    cfg = {"mcpServers": {"playwright": {"command": "npx @playwright/mcp@latest"}}}
+    entries, errors = parse_mcp_config(cfg)
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == ["npx", "@playwright/mcp@latest"]
+
+
+def test_one_string_command_keeps_an_existing_path_with_spaces(tmp_path):
+    server = tmp_path / "my tools" / "server"
+    server.parent.mkdir()
+    server.write_text("")
+    entries, errors = parse_mcp_config({"mcpServers": {"s": {"command": str(server)}}})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == [str(server)]
+
+
 def test_bad_entry_does_not_sink_batch():
     cfg = {
         "mcpServers": {
