@@ -8272,6 +8272,7 @@ export function createOpenAIStreamAdapter(
                   contextTruncation,
                   chunk.context_truncated,
                 );
+                const previousMarkers = compactionMarkers;
                 compactionMarkers = appendCompactionMarker(
                   compactionMarkers,
                   chunk.context_truncated,
@@ -8280,14 +8281,21 @@ export function createOpenAIStreamAdapter(
                     chunk.context_truncated,
                   ),
                 );
+                if (compactionMarkers !== previousMarkers && toolCallParts.length > 0) {
+                  canPublish.published();
+                  yield {
+                    content: liveAssistantContent(),
+                    metadata: {
+                      timing: buildTiming(streamStartTime, totalChunks, firstTokenTime),
+                      custom: liveCustom(),
+                    },
+                  };
+                }
                 const activeThreadId = useChatRuntimeStore.getState().activeThreadId;
-                // Stay silent when the fit returned the ORIGINAL messages; not `fits`, which is also false for
-                // a shortened prompt.
                 const reallyCompacted = promptWasShortened(chunk.context_truncated);
                 const noticeKind = reallyCompacted
                   ? compactionNoticeKind(chunk.context_truncated)
                   : null;
-                // The divider records every compaction; only dropped history also toasts.
                 if (
                   (noticeKind === "dropped" || noticeKind === "dropped-after-failed-summary") &&
                   resolvedThreadId &&

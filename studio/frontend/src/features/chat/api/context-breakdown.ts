@@ -19,7 +19,7 @@ export async function countContext(
   branch: readonly ThreadMessage[],
   threadId: string | undefined,
   readBranch: () => readonly ThreadMessage[],
-): Promise<ChatCountTokensResponse | null> {
+): Promise<(ChatCountTokensResponse & { replayOnly?: true }) | null> {
   const start = useChatRuntimeStore.getState();
   const refusal = uncountable(branch, start.loadedIsGguf);
   if (refusal) throw new Error(refusal);
@@ -54,6 +54,12 @@ export async function countContext(
       !usage.estimated &&
       (!usage.modelId || usage.modelId === checkpoint)
     ) {
+      // Replaying a compacted reply can include tools evicted within that reply.
+      const window = counted.context_length || now.loadedContextLength;
+      if (
+        window && counted.input_tokens > window &&
+        usage.contextTokens != null && branch.at(-1)?.metadata?.custom?.contextTruncation
+      ) return { ...counted, replayOnly: true };
       now.setContextUsage({ ...usage, recountedTokens: counted.input_tokens });
     } else {
       now.setContextUsage({
