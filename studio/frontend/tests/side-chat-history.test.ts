@@ -88,5 +88,6 @@ test("a temporary chat's side chats stay in memory and never reach storage", () 
   assert.deepEqual(closed("single:temp"), []);
   const stored = storedSideChats(useSideChatHistory.getState());
   assert.deepEqual(stored.sessions.map((session) => session.id), ["k1"]);
-  assert.deepEqual(stored.open, { tab2: "k1" });
+  // Tab bindings never reach localStorage: a new window restores no tabs to release them.
+  assert.equal("open" in stored, false);
 });
