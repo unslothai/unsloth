@@ -54121,6 +54121,19 @@ class LlamaCppBackend:
                                 and _vision_gpu_env[0] == _vision_gpu_cmd
                                 else env
                             )
+                            # The slim NemoChonk drafter's ubatch is added after _last_spawn_cmd; keep it with its env.
+                            if (
+                                self._architecture == "nemochonk"
+                                and _SHARE_COMPUTE_BUFFERS_ENV not in env
+                                and _retry_env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1"
+                                and not _extra_args_set_any_flag(cmd, {"--spec-draft-n-ubatch"})
+                            ):
+                                cmd = [
+                                    *cmd,
+                                    "--spec-draft-n-ubatch",
+                                    str(_NEMOCHONK_MTP_SLIM_DRAFT_UBATCH),
+                                ]
+                                _last_spawn_cmd = list(cmd)
                             _textonly_env = (
                                 _cuda_fa_compact_off_env(
                                     _retry_env,

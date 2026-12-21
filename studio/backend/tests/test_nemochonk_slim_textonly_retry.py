@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A confirmed projector startup failure retries NemoChonk text-only with the vision attempt's env. When that env
+carries the slim MTP drafter's LLAMA_SHARE_COMPUTE_BUFFERS=1, the retry argv must keep --spec-draft-n-ubatch 256."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+
+HERE = Path(__file__).resolve().parent
+for _p in (str(HERE), str(HERE.parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import _launch_plan_harness as h  # noqa: E402
+
+MODEL = "nemochonk_95b_a7b_q4kxl"
+
+
+def _capture(root: Path) -> None:
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    os.environ["LAUNCH_PLAN_TEXTONLY_RETRY"] = "1"
+    LlamaCppBackend._find_free_port = staticmethod(lambda: 18443)
+    models = root / "models"
+    h.materialize(str(models))
+    slim = {**h.PROFILES["r142"], "hip_auto_lib": True}
+    h.PROFILES["slim"] = slim
+    h.PROFILES["slim_off"] = {**slim, "env": {"UNSLOTH_NEMOCHONK_MTP_SLIM": "0"}}
+    cells = [
+        dict(id = p, group = "cuda-linux", model = MODEL, vram_gb = 32, ram_gb = 128, gen = 4, profile = p)
+        for p in ("slim", "slim_off")
+    ]
+    (root / "w").mkdir()
+    rows = h.run_group("cuda-linux", cells, str(models), str(root / "w"), jobs = 1)
+    (root / "plans.json").write_text(json.dumps(rows))
+
+
+if __name__ == "__main__":
+    _capture(Path(sys.argv[1]))
+
+
+@pytest.fixture(scope = "module")
+def rows(tmp_path_factory):
+    root = tmp_path_factory.mktemp("nemo_slim_retry")
+    subprocess.run([sys.executable, __file__, str(root)], check = True, timeout = 300)
+    rows = json.loads((root / "plans.json").read_text())
+    assert all(not r["error"] and r.get("retry_argv") for r in rows.values()), rows
+    return rows
+
+
+def test_retry_keeps_slim_draft_ubatch_with_shared_buffers(rows):
+    row = rows["slim"]
+    assert h.flag(row["argv"], "--spec-draft-n-ubatch") == "256"
+    r_argv, r_env = row["retry_argv"], row.get("retry_env_added") or {}
+    assert "--mmproj" not in r_argv
+    assert r_env.get("LLAMA_SHARE_COMPUTE_BUFFERS") == "1"
+    assert h.flag(r_argv, "--spec-draft-n-ubatch") == "256"
+    assert r_argv.count("--spec-draft-n-ubatch") == 1
+
+
+def test_retry_without_slim_adds_nothing(rows):
+    row = rows["slim_off"]
+    r_argv, r_env = row["retry_argv"], row.get("retry_env_added") or {}
+    assert "--mmproj" not in r_argv
+    assert "LLAMA_SHARE_COMPUTE_BUFFERS" not in r_env
+    assert "--spec-draft-n-ubatch" not in r_argv
