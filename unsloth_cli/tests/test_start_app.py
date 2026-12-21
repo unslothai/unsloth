@@ -1691,7 +1691,9 @@ def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_de
     assert studio["opened"] == MODEL["context_length"]
 
 
-def test_release_desktop_key_falls_back_to_the_proof_when_sealed(studio, claude_desktop, monkeypatch):
+def test_release_desktop_key_falls_back_to_the_proof_when_sealed(
+    studio, claude_desktop, monkeypatch
+):
     revoked = []
     storage = SimpleNamespace(
         revoke_desktop_key = lambda *args: revoked.append(args) or True,
@@ -1709,7 +1711,9 @@ def test_release_desktop_key_falls_back_to_the_proof_when_sealed(studio, claude_
     assert revoked == [(3, "old-proof")]
 
 
-def test_release_desktop_key_without_a_proof_still_fails_when_sealed(studio, claude_desktop, monkeypatch):
+def test_release_desktop_key_without_a_proof_still_fails_when_sealed(
+    studio, claude_desktop, monkeypatch
+):
     # The CLI hands the proof to storage, which refuses to revoke by row id
     # without one — the same contract as the Studio server route.
     storage = SimpleNamespace(revoke_desktop_key = lambda key_id, proof: bool(proof))
