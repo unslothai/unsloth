@@ -8805,6 +8805,7 @@ export function createOpenAIStreamAdapter(
                         computerUseAsk(toolEvent.computer_use),
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
+                        typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);

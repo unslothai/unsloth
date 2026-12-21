@@ -1793,7 +1793,9 @@ async def call_mcp_ui_tool(
         mode != "auto"
         or is_potentially_unsafe_tool_call(f"{MCP_TOOL_PREFIX}{server_id}__{tool_name}", arguments)
     )
-    if needs_approval and not payload.approved:
+    connection = mcp_servers_db.approval_identity(server).hex()
+    approved = payload.approved and payload.connection in (None, connection)
+    if needs_approval and not approved:
         raise HTTPException(status_code = 409, detail = UI_TOOL_APPROVAL_REQUIRED)
     try:
         result = await asyncio.to_thread(
@@ -1810,7 +1812,7 @@ async def call_mcp_ui_tool(
             event = "mcp_servers.ui_tool_call_failed",
             log = logger,
         )
-    return McpUiToolCallResult(**result)
+    return McpUiToolCallResult(**result, connection = connection)
 
 
 @router.get("/connectors", response_model = list[McpConnectorResponse])

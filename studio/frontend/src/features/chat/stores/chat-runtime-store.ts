@@ -3250,7 +3250,8 @@ type ChatRuntimeStore = {
   /** Whether the bypass warning dialog is open. Lifted out of the composer menu so confirming
    *  it does not leave the menu frozen. */
   bypassConfirmOpen: boolean;
-  alwaysAllowToolsBySession: Map<string, Set<string>>;
+  /** Per chat: each always-allowed tool and the app connection it was allowed on ("" for other tools). */
+  alwaysAllowToolsBySession: Map<string, Map<string, string>>;
   /** Calls paused for allow/deny, keyed by scoped frontend tool-call id. Each carries the
    *  backend `approvalId` and the run's `sessionId` so the exact call resolves;
    *  `autoAllowKey` scopes "Always allow" per chat; `threadId` names the asking chat ("" for a
@@ -3269,6 +3270,7 @@ type ChatRuntimeStore = {
       /** The tool the approval is for: only a card naming that tool may ask or answer. */
       toolName?: string;
       sandboxPaths?: SandboxPaths;
+      mcpConnection?: string;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
@@ -3540,7 +3542,7 @@ type ChatRuntimeStore = {
   clearChatFullAccessGrants: () => void;
   setSandboxLevel: (level: SandboxLevel) => void;
   setBypassConfirmOpen: (open: boolean) => void;
-  allowToolAlways: (sessionId: string, toolName: string) => void;
+  allowToolAlways: (sessionId: string, toolName: string, connection?: string) => void;
   setToolConfirmation: (
     toolCallId: string,
     approvalId: string,
@@ -3552,6 +3554,7 @@ type ChatRuntimeStore = {
     computerUse?: ComputerUseAsk,
     toolName?: string,
     sandboxPaths?: SandboxPaths,
+    mcpConnection?: string,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
   setWebFetchToolsEnabled: (enabled: boolean) => void;
@@ -5421,7 +5424,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   chatFullAccessThreadByRunId: {},
   sandboxLevel: loadSandboxLevel(),
   bypassConfirmOpen: false,
-  alwaysAllowToolsBySession: new Map<string, Set<string>>(),
+  alwaysAllowToolsBySession: new Map<string, Map<string, string>>(),
   toolConfirmations: {},
   webFetchToolsEnabled: loadBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false),
   ragEnabled: false,
@@ -7315,12 +7318,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setBypassConfirmOpen: (bypassConfirmOpen) =>
     set(() => ({ bypassConfirmOpen })),
-  allowToolAlways: (sessionId, toolName) =>
+  allowToolAlways: (sessionId, toolName, connection = "") =>
     set((state) => {
       const current = state.alwaysAllowToolsBySession.get(sessionId);
-      if (current?.has(toolName)) return state;
+      if (current?.get(toolName) === connection) return state;
       const next = new Map(state.alwaysAllowToolsBySession);
-      next.set(sessionId, new Set(current ?? []).add(toolName));
+      next.set(sessionId, new Map(current ?? []).set(toolName, connection));
       return { alwaysAllowToolsBySession: next };
     }),
   setToolConfirmation: (
@@ -7334,6 +7337,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     computerUse,
     toolName,
     sandboxPaths,
+    mcpConnection,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -7348,6 +7352,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           computerUse,
           toolName,
           sandboxPaths,
+          mcpConnection,
         },
       },
     })),
