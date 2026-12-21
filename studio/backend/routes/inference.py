@@ -8344,12 +8344,26 @@ def _monitor_usage(
                     timings = timings,
                 )
     # isinstance, not truthiness: a non-dict usage would raise into the stream.
+    cached_prompt_tokens_val = None
+    if isinstance(usage, dict):
+        details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
+        if isinstance(details, dict):
+            cached_prompt_tokens_val = details.get("cached_tokens")
+    if cached_prompt_tokens_val is None and isinstance(timings, dict):
+        cached_prompt_tokens_val = timings.get("cache_n")
     if isinstance(usage, dict) and usage:
         api_monitor.set_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
+            cached_prompt_tokens = cached_prompt_tokens_val,
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
+            context_length = context_length,
+        )
+    elif cached_prompt_tokens_val is not None:
+        api_monitor.set_usage(
+            monitor_id,
+            cached_prompt_tokens = cached_prompt_tokens_val,
             context_length = context_length,
         )
     tok_per_sec = prompt_tok_per_sec = prompt_ms = decode_ms = None
@@ -25999,6 +26013,24 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
         "logging_enabled": api_monitor.enabled,
         "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
     }
+
+
+@studio_router.get("/monitor/history")
+async def get_api_monitor_history(
+    days: int = 30,
+    tz_offset_minutes: int = 0,
+    tz_name: str = "",
+    current_subject: str = Depends(get_current_subject),
+):
+    """Return multi-day persisted API token usage, cache hit rates, and per-model breakdown."""
+    from storage.api_usage_db import summarize_api_usage
+    return await asyncio.to_thread(
+        summarize_api_usage,
+        days,
+        subject = current_subject,
+        tz_offset_minutes = tz_offset_minutes,
+        tz_name = tz_name,
+    )
 
 
 @studio_router.get("/sampling-defaults")

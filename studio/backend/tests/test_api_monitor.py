@@ -1791,3 +1791,39 @@ def test_remove_hides_a_shared_row_for_that_caller_only():
     assert monitor.remove(shared, subject = "alice") == "removed"
     assert monitor.get(shared, subject = "alice") is None
     assert monitor.get(shared, subject = "bob") is not None
+
+
+def test_monitor_usage_extracts_cached_tokens_and_preserves_prompt_tokens(monkeypatch):
+    receipts = []
+    monitor = ApiMonitor(max_entries = 10, terminal_callback = receipts.append)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+
+    chat_id = _start(monitor, endpoint = "/v1/chat/completions", via_api_key = True, subject = "alice")
+    inference_route._monitor_usage(
+        chat_id,
+        usage = {
+            "prompt_tokens": 120,
+            "completion_tokens": 30,
+            "total_tokens": 150,
+            "prompt_tokens_details": {"cached_tokens": 80},
+        },
+        context_length = 4096,
+    )
+    monitor.finish(chat_id)
+
+    comp_id = _start(monitor, endpoint = "/v1/completions", via_api_key = True, subject = "alice")
+    inference_route._monitor_usage(
+        comp_id,
+        usage = {"prompt_tokens": 60, "completion_tokens": 10, "total_tokens": 70},
+        context_length = 4096,
+        timings = {"cache_n": 45},
+    )
+    monitor.finish(comp_id)
+
+    assert len(receipts) == 2
+    assert receipts[0].prompt_tokens == 120
+    assert receipts[0].cached_tokens == 80
+    assert receipts[0].total_tokens == 150
+    assert receipts[1].prompt_tokens == 60
+    assert receipts[1].cached_tokens == 45
+    assert receipts[1].total_tokens == 70

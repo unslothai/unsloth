@@ -883,11 +883,16 @@ class ApiMonitor:
                     entry.cached_prompt_tokens = cached_prompt_tokens
                 if cache_creation_prompt_tokens is not None:
                     entry.cache_creation_prompt_tokens = cache_creation_prompt_tokens
-                prompt_tokens = (
-                    (entry.uncached_prompt_tokens or 0)
-                    + (entry.cached_prompt_tokens or 0)
-                    + (entry.cache_creation_prompt_tokens or 0)
-                )
+                if prompt_tokens is None and (
+                    uncached_prompt_tokens is not None or entry.uncached_prompt_tokens is not None
+                ):
+                    prompt_tokens = (
+                        (entry.uncached_prompt_tokens or 0)
+                        + (entry.cached_prompt_tokens or 0)
+                        + (entry.cache_creation_prompt_tokens or 0)
+                    )
+            elif cached_prompt_tokens == 0 and entry.cached_prompt_tokens is None:
+                entry.cached_prompt_tokens = 0
             if prompt_tokens is not None:
                 entry.prompt_tokens = prompt_tokens
             if completion_tokens is not None:
@@ -1012,6 +1017,7 @@ class ApiMonitor:
                 completion_tokens = entry.completion_tokens or 0,
                 total_tokens = entry.total_tokens or 0,
                 created_at = int(entry.finished_at * 1000),
+                cached_tokens = entry.cached_prompt_tokens,
                 kind = entry.kind,
                 via_api_key = entry.via_api_key,
             ),

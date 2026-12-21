@@ -190,6 +190,7 @@ class _ApiUsageFold:
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.total_tokens = 0
+        self.cached_tokens = 0
         self.by_day: dict[date, int] = {}
         self.requests_by_day: dict[date, int] = {}
         self.models: dict[str, dict[str, Any]] = {}
@@ -205,7 +206,7 @@ def _fold_api_usage(
     fold = _ApiUsageFold()
     rows = conn.execute(
         """
-        SELECT model, prompt_tokens, completion_tokens, total_tokens, created_at
+        SELECT model, prompt_tokens, completion_tokens, total_tokens, cached_tokens, created_at
         FROM api_usage_events
         WHERE subject = ?
         ORDER BY created_at
@@ -216,10 +217,12 @@ def _fold_api_usage(
         prompt_tokens = _as_int(row["prompt_tokens"])
         completion_tokens = _as_int(row["completion_tokens"])
         total_tokens = _as_int(row["total_tokens"])
+        cached_tokens = _as_int(row["cached_tokens"])
         fold.prompt_tokens += prompt_tokens
         fold.completion_tokens += completion_tokens
         # Preserve the provider's authoritative total even when it differs from the input/output sum.
         fold.total_tokens += total_tokens
+        fold.cached_tokens += cached_tokens
         fold.requests += 1
 
         created_at = _as_int(row["created_at"])
@@ -231,7 +234,15 @@ def _fold_api_usage(
 
         model_id = _clean_str(row["model"])
         if on_usage is not None:
-            on_usage(created_at, "api", model_id, prompt_tokens, completion_tokens, total_tokens, 0)
+            on_usage(
+                created_at,
+                "api",
+                model_id,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                cached_tokens,
+            )
         if model_id:
             model_id = _row_model_id(model_id)
             model = fold.models.setdefault(
@@ -672,7 +683,8 @@ def compute_profile_stats(
                 "apiPromptTokens": api_fold.prompt_tokens,
                 "apiCompletionTokens": api_fold.completion_tokens,
                 "apiTokens": api_fold.total_tokens,
-                "cachedTokens": fold.cached_tokens,
+                "apiCachedTokens": api_fold.cached_tokens,
+                "cachedTokens": fold.cached_tokens + api_fold.cached_tokens,
                 "toolCalls": fold.tool_calls,
                 "attachments": fold.attachments,
                 "activeDays": len(past_days),
