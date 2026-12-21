@@ -191,8 +191,7 @@ def test_compaction_off_keeps_the_reserve_when_pending_calls_are_estimated(monke
 
 
 def test_a_parallel_batch_prices_its_pending_calls_exactly(monkeypatch):
-    # llama-server reads a trailing assistant turn as a prefill and answers 400 when the turn
-    # before it is also the assistant's, so one message per pending call failed to count.
+    # Refuses what llama-server does: two trailing assistant messages.
     rejected = []
 
     def _count(
@@ -210,6 +209,5 @@ def test_a_parallel_batch_prices_its_pending_calls_exactly(monkeypatch):
     budgets, _ = _run_batch(monkeypatch, context_overflow = None, count = _count, calls = 3)
 
     assert rejected == []
-    # Every call keeps the exact count and the reply floor, including the first.
     room = int((_CTX - _reply_floor(_CTX)) * 0.99)
     assert budgets == [(room - _SPENT - 100) // 3, (room - _SPENT - 100) // 2, room - _SPENT]
