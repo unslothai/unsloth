@@ -507,18 +507,15 @@ def test_nucleus_only_where_the_device_top_k_runs(tmp_path, backend):
 
 def test_nucleus_gates(tmp_path, monkeypatch):
     binary = _build(tmp_path, NUCLEUS_LIBS)
-    # r14.2 libraries do not read it: dormant.
     old = tmp_path / "old"
     old.mkdir()
     assert _run(_build(old), [], arch = "llama") == ([], {})
     # Measured on one GPU; an unknown count is not a refusal.
     assert _run(binary, [], arch = "llama", n_gpus = 2) == ([], {})
     assert NUCLEUS in _run(binary, [], arch = "llama", n_gpus = None)[0]
-    # The user's value (empty included) wins.
     for value in ("0", "", "1"):
         done, env = _run(binary, [], env = {NUCLEUS: value}, arch = "llama")
         assert done == [] and env == {NUCLEUS: value}
-    # The output layer on the CPU (CPU-only host or binary, -ngl 0, --device none): only the untimed host scan tier.
     for args in (["-ngl", "0"], ["--device", "none"]):
         assert _run(binary, args, arch = "llama") == ([], {})
     env = {}
@@ -606,7 +603,6 @@ def test_route4_left_alone(tmp_path, vnni, monkeypatch):
         _build(tmp_path, ROUTE4_LIBS),
         _gguf(tmp_path / "g.gguf", GEMMA_Q4K, arch = "gemma4"),
     )
-    # Experts on the GPU, another model, no Q4_K on the CPU, a library without the kernel.
     assert _route4(binary, model) == ([], {})
     assert _route4(binary, model, on_cpu = True, arch = "qwen4exp") == ([], {})
     q8 = _gguf(tmp_path / "q8.gguf", (("blk.0.ffn_gate_up_exps.weight", Q8_0),), arch = "gemma4")
@@ -668,7 +664,6 @@ def test_nemochonk_moe_cache_launch_gets_pair_and_mix(tmp_path):
         PAIR,
         MIX,
     ]
-    # No MoE cache (resident or plain -ot plan), cache switched off, another model, another backend, two GPUs.
     assert _run(binary, [], arch = "nemochonk") == ([], {})
     assert _run(binary, ["--moe-cache-mib", "0"], arch = "nemochonk") == ([], {})
     assert not {PAIR, MIX} & set(_run(binary, CACHE, arch = "qwen4exp")[0])
@@ -691,7 +686,6 @@ def test_nemochonk_mix_is_stacked_on_the_pair_pack(tmp_path, monkeypatch):
 
 
 def test_nemochonk_rows_dormant_without_the_markers(tmp_path):
-    # r14.2: neither library reads them. A build with only the pair pack gets only the pair pack.
     assert _run(_build(tmp_path), CACHE, arch = "nemochonk") == ([], {})
     only_pair = tmp_path / "pair"
     only_pair.mkdir()

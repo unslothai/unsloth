@@ -96,8 +96,7 @@ def test_other_models_and_stock_builds_are_left_alone(plans):
 
 
 def test_only_env_changes(plans):
-    # LLAMA_DEV_TOPK_NUCLEUS and LLAMA_SERVER_LM_TAIL_MERGE are the other rows a single-GPU CUDA launch with every
-    # pin marker gets.
+    # The nucleus and tail-merge rows also land on this launch; leave them out of the comparison.
     on = {
         k: v
         for k, v in (plans["m32"]["env_added"] or {}).items()

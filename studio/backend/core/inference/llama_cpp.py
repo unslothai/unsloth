@@ -14185,7 +14185,7 @@ class _PinOptIn:
     value: str = "1"
     # ggml types, at least one tensor of which must run on the CPU (_cpu_runs_weight_types); =on never lifts it
     cpu_types: frozenset = frozenset()
-    # the output layer must run on a GPU: closed for CPU-only hosts / binaries and -ngl 0; =on never lifts it
+    # output layer must run on a GPU (CPU-only hosts, binaries, -ngl 0); =on never lifts it
     gpu_only: bool = False
 
 
@@ -14309,7 +14309,6 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """MoE cache on: the last --moe-cache-mib, else its env twin, is auto or > 0."""
     if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
         return _argv_moe_cache_enabled(cmd)
     return _argv_moe_cache_enabled(
@@ -14335,7 +14334,6 @@ _GGML_TYPE_Q4_K = 12
 
 @functools.lru_cache(maxsize = 1)
 def _cpu_has_avx512_vnni() -> bool:
-    """x86-64 host whose CPU has AVX-512 VNNI + BW (numpy's runtime dispatch probe, else /proc/cpuinfo flags)."""
     if not _x86_64_linux_or_windows():
         return False
     try:
@@ -14344,7 +14342,7 @@ def _cpu_has_avx512_vnni() -> bool:
         core = getattr(np, "_core", None) or getattr(np, "core")
         features = core._multiarray_umath.__cpu_features__
         return bool(features.get("AVX512VNNI") and features.get("AVX512BW"))
-    except Exception:  # noqa: BLE001 -- no numpy probe: read the kernel's flags
+    except Exception:  # noqa: BLE001
         pass
     if not sys.platform.startswith("linux"):
         return False
@@ -14435,13 +14433,7 @@ _PIN_OPT_INS = (
         # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
         when = _moe_cache_on_mapped,
     ),
-    # Device top-k shortlist for min_p / top_p chains with top_k off: settles the nucleus from the k candidates the
-    # CUDA graph already keeps (else one host scan) instead of copying and sorting the full vocabulary row. Studio
-    # argv, one RTX 5090, resident models, Studio presets: gpt-oss-20b +8.0% decode / +8.5% chat, Llama-3.1-8B
-    # +10.6% / +10.3%, NemoChonk IQ2_XXS +6.3% / +7.1%, same seeded text; a spilled 24 GB plan +1.2%. The pin
-    # itself stays inert per request for top_k > 0, temperature 0, mirostat, grammar or a non -inf logit bias.
-    # CUDA only: llama.cpp keeps the device top-k off on other backends by default. A CPU-resident output layer
-    # would only take the host scan tier, never timed, so CPU-only and -ngl 0 launches stay closed.
+    # CUDA only (llama.cpp keeps device top-k off elsewhere); a CPU output layer takes the untimed host scan tier.
     _PinOptIn(
         "LLAMA_DEV_TOPK_NUCLEUS",
         "UNSLOTH_DEV_TOPK_NUCLEUS",
@@ -14449,10 +14441,7 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,
     ),
-    # Q4_K routed-expert GEMV that unpacks each repacked weight block once for four routes of the same expert
-    # (AVX-512 VNNI kernel, same output bits). Studio CPU-only argv, Gemma-4-26B-A4B on a Ryzen 7 9700X: prompt
-    # 4K +18.7%, decode +1.7%, same text. Spilled GPU plans (experts on the CPU) were not timed. The kernel is only
-    # built into the VNNI CPU variants, so other hosts would ignore it; the host gate keeps the env off there too.
+    # Only AVX-512 VNNI CPU builds ship the Q4_K kernel; spilled GPU plans were not timed.
     _PinOptIn(
         "GGML_CPU_Q4K_ROUTE4",
         "UNSLOTH_CPU_Q4K_ROUTE4",
@@ -14463,10 +14452,6 @@ _PIN_OPT_INS = (
         host = lambda: _cpu_has_avx512_vnni(),  # late bound: tests swap the probe
         cpu_types = frozenset({_GGML_TYPE_Q4_K}),
     ),
-    # NemoChonk layer-major expert pairs with the MoE cache on one CUDA card (spilled plans): the allocator packs
-    # whole lifetimes largest first, so the pair's up products stop fragmenting the compute buffer. Studio argv,
-    # NemoChonk-Nano-95B-A7B UD-Q4_K_XL on an RTX 5080 16 GB: prompt 8K +15.6%, 32K +17.2%, 64K +7.9%, decode
-    # flat, same text, same context and expert slots. llama.cpp only engages it on the exact NemoChonk pair graph.
     _PinOptIn(
         "GGML_ALLOC_NEMO_PAIR",
         "UNSLOTH_NEMOCHONK_PAIR_PACK",
@@ -14474,9 +14459,7 @@ _PIN_OPT_INS = (
         _NEMOCHONK_ARCHS,
         when = _moe_cache_on,
     ),
-    # Stacked on GGML_ALLOC_NEMO_PAIR (measured with it): the pair's attention write is ordered before the two up
-    # products, so more pairs fit without a split. Same runs, on top of the pair pack: prompt 32K +8.6%, 64K-deep
-    # prompt +2.0%, decode flat, greedy text identical (24/24, through a 64K context).
+    # Measured only stacked on GGML_ALLOC_NEMO_PAIR.
     _PinOptIn(
         "LLAMA_NEMOCHONK_LM_MIX",
         "UNSLOTH_NEMOCHONK_LM_MIX",
@@ -14485,22 +14468,13 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
-    # Qwen3.5 dense: an output-free prompt ubatch skips the last full-attention layer's Q and attention, whose
-    # result the zero-row output gather drops anyway (KV cache unchanged). Studio argv, one RTX 5090 (WSL2):
-    # Qwen3.5-9B prompt 64K +4.9% / 128K +5.2%, Qwen3.5-4B +4.7% / +6.0% (A/A under 1%), decode within noise,
-    # same text. Single device only (llama.cpp gates it too).
     _PinOptIn(
         "LLAMA_Q35_ORDER",
         "UNSLOTH_Q35_ORDER",
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
-    # Layer-major prompts (spilled MoE: one sweep over the host experts per decode call): the context checkpoint cut
-    # n_ubatch + 4 tokens before the end of a prompt no longer costs its own decode call and sweep; the batch keeps
-    # those tokens and an exact ubatch cut gives the same ubatches and outputs. Studio 24 GB argv, NemoChonk
-    # UD-Q4_K_XL + MTP on an RTX 4090: prompt 8K +15.4%, 32K +3.9%, time to first token on a 3.4K prompt -28%, same
-    # text and MTP draft counts, same VRAM. The server engages it only with layer-major prompts, one slot's tokens
-    # per batch and no drafter or an MTP drafter, so any other plan is unchanged: any model, no plan gate.
+    # No arch or plan gate: llama-server engages it only for layer-major prompts, one slot per batch, no drafter/MTP.
     _PinOptIn(
         "LLAMA_SERVER_LM_TAIL_MERGE",
         "UNSLOTH_SERVER_LM_TAIL_MERGE",
