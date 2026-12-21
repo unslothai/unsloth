@@ -7270,7 +7270,13 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671); ask_user only shows a question."""
-    return name in {"search_conversation", "update_memory", "update_todos", "background_task", "ask_user"}
+    return name in {
+        "search_conversation",
+        "update_memory",
+        "update_todos",
+        "background_task",
+        "ask_user",
+    }
 
 
 def is_always_safe_tool(name: str) -> bool:
