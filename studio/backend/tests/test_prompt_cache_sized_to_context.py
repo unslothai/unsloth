@@ -33,6 +33,10 @@ SINGLE_SLOT_MIB = FULL_CONTEXT_MIB + 1024 * KV_BYTES_PER_TOKEN // MIB
 @pytest.fixture
 def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
+    if not hasattr(lc.os, "uname"):
+        monkeypatch.setattr(
+            lc.os, "uname", lambda: SimpleNamespace(machine = "x86_64"), raising = False
+        )
     monkeypatch.delenv("LLAMA_ARG_CACHE_RAM", raising = False)
 
     def run(
