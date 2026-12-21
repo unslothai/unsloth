@@ -102,7 +102,9 @@ def _capture(root: Path, retry: bool = False) -> None:
         work = root / ("retry_" + group if retry else group)
         work.mkdir(parents = True, exist_ok = True)
         rows.update(h.run_group(group, cells, str(models), str(work), jobs = 2))
-    (root / ("retry_plans.json" if retry else "plans.json")).write_text(json.dumps(rows))
+    (root / ("retry_plans.json" if retry else "plans.json")).write_text(
+        json.dumps(rows), encoding = "utf-8"
+    )
 
 
 if __name__ == "__main__":
@@ -113,7 +115,7 @@ if __name__ == "__main__":
 def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("gemma_res_shared_ctx")
     subprocess.run([sys.executable, __file__, str(root)], check = True, timeout = 300)
-    rows = json.loads((root / "plans.json").read_text())
+    rows = json.loads((root / "plans.json").read_text(encoding = "utf-8"))
     assert all(not r["error"] and r.get("argv") for r in rows.values()), rows
     return rows
 
@@ -122,7 +124,7 @@ def plans(tmp_path_factory):
 def retry_plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("gemma_res_shared_ctx_retry")
     subprocess.run([sys.executable, __file__, str(root), "--retry"], check = True, timeout = 300)
-    rows = json.loads((root / "retry_plans.json").read_text())
+    rows = json.loads((root / "retry_plans.json").read_text(encoding = "utf-8"))
     assert all(not r["error"] and r.get("retry_argv") for r in rows.values()), rows
     return rows
 
