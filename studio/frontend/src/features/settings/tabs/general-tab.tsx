@@ -333,7 +333,6 @@ export function GeneralTab() {
     loadError: t("settings.general.startup.loadError"),
     saveError: t("settings.general.startup.hideFromDockSaveError"),
   });
-  // The Dock icon is the only way back to a hidden window without the menu bar icon.
   const hideFromDockAvailable = trayIconSetting.value === true;
 
   const draftRef = useRef(draftToken);

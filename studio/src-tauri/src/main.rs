@@ -119,13 +119,10 @@ const CLOSE_TO_TRAY_PREFERENCE_FILE: &str = "close-to-tray-v1";
 /// Absent or unreadable = shown, so a hidden start never loses its only way back (see `.setup`).
 const TRAY_ICON_VISIBLE_PREFERENCE_FILE: &str = "tray-icon-visible-v1";
 
-/// macOS only, and only honoured while the menu bar icon is shown: without it the Dock icon is
-/// the only way back to a hidden window.
 const HIDE_FROM_DOCK_PREFERENCE_FILE: &str = "hide-from-dock-v1";
 
 const TRAY_ID: &str = "main";
 
-/// Whether the menu bar icon is on screen now, as last applied, not as stored.
 #[cfg(target_os = "macos")]
 static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 
@@ -383,8 +380,6 @@ fn write_hide_from_dock_preference(config_dir: &Path, enabled: bool) -> Result<(
     })
 }
 
-/// Whether hiding the main window should also drop the Dock icon. The window, while shown,
-/// always keeps it (see `show_main_window`), so the app menu and Cmd-Tab work as usual.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn hide_dock_icon_with_window(hide_from_dock: bool, tray_icon_visible: bool) -> bool {
     hide_from_dock && tray_icon_visible
@@ -412,7 +407,6 @@ fn get_hide_from_dock(app: tauri::AppHandle) -> Result<Option<bool>, String> {
     Ok(Some(read_hide_from_dock_preference(&config_dir)))
 }
 
-/// Takes effect the next time the main window is hidden; the window is open while this runs.
 #[tauri::command]
 fn set_hide_from_dock(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
     if !cfg!(target_os = "macos") {
@@ -567,7 +561,6 @@ fn set_tray_icon_visible(app: tauri::AppHandle, enabled: bool) -> Result<bool, S
     let previous = stored_tray_icon_visible_preference(&app);
     apply_tray_icon_visible(&tray, enabled)
         .map_err(|error| format!("Could not update the menu bar icon: {error}"))?;
-    // A window closed while this was in flight may have dropped the Dock icon already.
     #[cfg(target_os = "macos")]
     if !enabled {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -1729,8 +1722,6 @@ fn setup_unix_termination_signals(app: &tauri::App) -> Result<(), Box<dyn std::e
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
-    // Hidden login starts and "Hide from Dock" run as an accessory app (no Dock icon) while the
-    // window is hidden; restore the regular policy.
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     // Not get_webview_window: that is None while browser views are children of the window.
