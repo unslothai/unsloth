@@ -158,6 +158,9 @@ def _text_of(content, *, include_tool_calls: bool = False) -> str:
         for part in content:
             if not isinstance(part, dict):
                 continue
+            # Reasoning parts also carry a "text" field; indexing them would store thinking the wire never sent.
+            if part.get("type") in ("reasoning", "thinking"):
+                continue
             if part.get("type") in ("text", "input_text") or "text" in part:
                 parts.append(str(part.get("text") or ""))
             elif include_tool_calls and part.get("type") == "tool-call":

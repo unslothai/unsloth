@@ -5351,6 +5351,8 @@ def test_a_reasoning_turn_is_reconstructed_without_its_thinking():
 
     assert stored == [conversation_archive._probe_text(live[0])] == ["There are two files."]
     assert conversation_archive._occurrences([stored], live) == [0]
+    assert conversation_archive._text_of(row["content"]) == "There are two files."
+    assert conversation_archive.render_turn([row]) == "assistant: There are two files."
 
 
 def test_a_unicode_tool_result_is_serialised_the_way_javascript_serialises_it():
