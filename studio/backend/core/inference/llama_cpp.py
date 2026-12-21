@@ -475,23 +475,80 @@ def _fit_with_instruction_pins(
     *,
     anchor_ids = None,
     on_compacting = None,
+    continue_final_message = False,
     **kwargs,
 ):
     """Pins are recomputed each fit (inline recall swaps the user dict), dropped if they block a fit, and must never mutate the anchor set the caller passed."""
     if on_compacting is not None:
         kwargs["on_evict"] = _once(on_compacting)
     percent = kwargs.pop("compaction_percent", None)
-    if not percent or not kwargs.get("context_length"):
-        return _fit_pinned(messages, anchor_ids, kwargs)
-    limited = {**kwargs, "attachment_window": (kwargs["context_length"], kwargs.get("max_tokens"))}
-    limited["context_length"], limited["max_tokens"] = local_fit_limits(
-        kwargs["context_length"], kwargs.get("max_tokens"), percent
-    )
-    fitted, truncation = _fit_pinned(messages, anchor_ids, limited)
-    # A trigger below the window must not refuse what the window serves: refit against the window.
-    if truncation and not truncation.get("fits") and not kwargs.get("replay_only"):
-        return _fit_pinned(messages, anchor_ids, kwargs)
+    window = kwargs.get("context_length")
+    if percent and window:
+        limited = {**kwargs, "attachment_window": (window, kwargs.get("max_tokens"))}
+        limited["context_length"], limited["max_tokens"] = local_fit_limits(
+            window, kwargs.get("max_tokens"), percent
+        )
+        fitted, truncation = _fit_pinned(messages, anchor_ids, limited)
+        if not truncation or truncation.get("fits") or kwargs.get("replay_only"):
+            return fitted, truncation
+    fitted, truncation = _fit_pinned(messages, anchor_ids, kwargs)
+    if (
+        continue_final_message
+        and kwargs.get("keeps_boundary")
+        and not kwargs.get("replay_only")
+        and _window_exhausted(truncation, window)
+    ):
+        return _fit_visible_replay(fitted, truncation, anchor_ids, kwargs["count_tokens"])
     return fitted, truncation
+
+
+def _fit_visible_replay(messages, refusal, anchors, count_tokens):
+    from core.inference.chat_template_helpers import trailing_assistant_text
+    from core.inference.context_window import truncate_oldest_messages
+
+    text = trailing_assistant_text(messages)
+    if not text or len(text) <= 256:
+        return messages, refusal
+    kept, dropped = truncate_oldest_messages(
+        messages, 1.0, protected_message_ids = anchors, min_dropped = len(messages)
+    )
+    window = refusal["context_length"]
+    target = refusal["prompt_target"]
+    best = messages, refusal
+    low, high = 256, len(text)
+    over = max(window, refusal["irreducible_tokens"])
+    size = low
+    for _ in range(4):
+        head = size // 4
+        replay = text[:head] + "\n[… omitted …]\n" + text[head - size :]
+        candidate = [*kept[:-1], {**kept[-1], "content": replay}]
+        try:
+            tokens = count_tokens(candidate)
+        except Exception:
+            break
+        if size == low:
+            if tokens > max(target, window - _reply_floor(window)):
+                break
+            target = max(target, tokens)
+        if tokens <= target:
+            best = (
+                candidate,
+                {
+                    "fits": True,
+                    "continuation_trimmed": True,
+                    "context_length": window,
+                    "dropped_messages": dropped,
+                    "prompt_tokens_before": refusal["prompt_tokens_before"],
+                    "prompt_tokens_after": tokens,
+                },
+            )
+            low, under = size, tokens
+        else:
+            high, over = size, tokens
+        if high - low <= 1 or target - under <= target // 100:
+            break
+        size = low + max(1, (high - low) * (target - under) * 99 // ((over - under) * 100))
+    return best
 
 
 def _fit_pinned(messages, anchor_ids, kwargs):
@@ -2081,9 +2138,14 @@ def _sent_recall_blocks(
         return conversation, 0
 
 
+def _needs_archive(truncation: dict) -> bool:
+    return not truncation.get("continuation_trimmed") or bool(truncation.get("dropped_messages"))
+
+
 def _records_boundary(truncation: dict) -> bool:
-    """Not the fits flag: a rescued fit still evicts, and skipping the save compacts silently. Saving is not replaying: sticky logic declines fits-false records."""
-    return bool(truncation.get("fits")) or bool(truncation.get("dropped_messages"))
+    return _needs_archive(truncation) and bool(
+        truncation.get("fits") or truncation.get("dropped_messages")
+    )
 
 
 def _effective_headroom_ratio(compaction_headroom_ratio: Optional[float] = None) -> float:
@@ -60621,6 +60683,7 @@ class LlamaCppBackend:
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
+                    continue_final_message = continue_final_message,
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
                     max_tokens = payload["max_tokens"],
@@ -60651,8 +60714,7 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
-                if truncation:
-                    # Inline: no tools array here, and strict templates reject a lone tool role.
+                if truncation and _needs_archive(truncation):
                     _recalled = _archive_and_recall(
                         openai_messages,
                         _before_fit,
@@ -60662,7 +60724,8 @@ class LlamaCppBackend:
                         # Checkpoint mode recalls once; rolling recalls every turn that evicted.
                         force_recall = bool(truncation.get("checkpoint_started", True)),
                         # A rescued refusal may evict messages; archive them without recall.
-                        recall_done = not truncation["fits"],
+                        recall_done = not truncation["fits"]
+                        or bool(truncation.get("continuation_trimmed")),
                         # This single-shot answer never returns to the prompt.
                         recall_budget_tokens = _retrieval_budget(
                             self._effective_context_length,
@@ -61833,6 +61896,8 @@ class LlamaCppBackend:
             try:
                 _fitted, _truncation = _fit_with_instruction_pins(
                     list(candidate),
+                    continue_final_message = continue_flag,
+                    keeps_boundary = continue_flag and _keeps_compaction_boundary(thread_id),
                     context_length = self._effective_context_length,
                     # Room the continuation needs, not the caller's cap (a small cap overstates room).
                     max_tokens = max(
@@ -61856,6 +61921,8 @@ class LlamaCppBackend:
             except Exception:
                 logger.debug("continuation eviction: fit failed", exc_info = True)
                 return None
+            if _truncation and _truncation.get("continuation_trimmed"):
+                return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
                 return None
             logger.info(
@@ -62072,6 +62139,7 @@ class LlamaCppBackend:
             )
             _preflight_context_length = None
             _preflight_succeeded = False
+            _full_reply = None
             _round_anchors = _rolling_anchor_ids
             if _retry_pins:
                 _round_anchors = _round_anchors.union(map(id, _retry_pins))
@@ -62106,6 +62174,7 @@ class LlamaCppBackend:
                         _fit_count_prefetch.join()
                     conversation, truncation = _fit_with_instruction_pins(
                         conversation,
+                        continue_final_message = continue_final_message,
                         on_compacting = _compaction_reporter(perf_callback),
                         context_length = self._effective_context_length,
                         max_tokens = _iteration_max_tokens,
@@ -62234,7 +62303,9 @@ class LlamaCppBackend:
                         _prompt_token_offset = int(
                             truncation.get("prompt_tokens_after") or 0
                         ) - sum(self._estimate_countable_message(m) for m in conversation)
-                    if truncation:
+                    if truncation and truncation.get("continuation_trimmed"):
+                        _full_reply = _before_fit[-1]
+                    if truncation and _needs_archive(truncation):
                         _extend_live_branch(_before_fit)
                         _projected = {
                             id(m): m for m in conversation if id(m) not in _live_branch_ids
@@ -62252,7 +62323,9 @@ class LlamaCppBackend:
                             # Checkpoint recalls once on reset; rolling recalls per eviction.
                             force_recall = bool(truncation.get("checkpoint_started", True)),
                             # A rescued refusal may evict messages; archive them without recall.
-                            recall_done = _conversation_recall_done or not truncation["fits"],
+                            recall_done = _conversation_recall_done
+                            or not truncation["fits"]
+                            or _full_reply is not None,
                             # Leave room for the answer appended on the next iteration.
                             recall_budget_tokens = min(
                                 _retrieval_budget(
@@ -62413,7 +62486,7 @@ class LlamaCppBackend:
             _respawn_truncations: list[dict] = []
 
             def _refit_iteration_after_respawn() -> None:
-                nonlocal conversation, _loop_cut
+                nonlocal conversation, _loop_cut, _full_reply
                 _before_respawn_fit = conversation
                 if (
                     _preflight_context_length is None
@@ -62429,6 +62502,7 @@ class LlamaCppBackend:
                 try:
                     conversation, truncation = _fit_with_instruction_pins(
                         conversation,
+                        continue_final_message = continue_final_message,
                         on_compacting = _compaction_reporter(perf_callback),
                         context_length = self._effective_context_length,
                         max_tokens = _iteration_max_tokens,
@@ -62476,8 +62550,13 @@ class LlamaCppBackend:
                     from core.inference import context_refusal  # noqa: PLC0415
 
                     context_refusal.record_fit(truncation)
-                    if truncation:
-                        # Cards with a first tool_args event; later fragments stream so big payloads don't look frozen.
+                    if (
+                        truncation
+                        and truncation.get("continuation_trimmed")
+                        and _full_reply is None
+                    ):
+                        _full_reply = _before_respawn_fit[-1]
+                    if truncation and _needs_archive(truncation):
                         truncation.update(
                             _archive_and_recall(
                                 conversation,
@@ -62635,6 +62714,8 @@ class LlamaCppBackend:
                     response,
                     first_token_deadline,
                 ):
+                    if _full_reply is not None:
+                        conversation = [*conversation[:-1], _full_reply]
                     for truncation in _respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
@@ -63395,7 +63476,8 @@ class LlamaCppBackend:
                                     if _evicted_c is not None and _loop_continuation_fits(
                                         _evicted_c, safe_tools, _reasoning_kw, True
                                     ):
-                                        _cand_c = _evicted_c
+                                        if _evicted_c[-1] is _cand_c[-1]:
+                                            _cand_c = _evicted_c
                                         _fits_c = True
                                 if _cap_left_c == 0 or not _fits_c:
                                     logger.info(
@@ -65952,7 +66034,6 @@ class LlamaCppBackend:
                         _candidate_messages = neutralize_control_markup_in_messages(
                             _candidate_messages, None, self.markup_profile
                         )
-                        _continuation_tail = _candidate_messages[-1:]
                         _next_cap = _remaining_output_budget()
                         _served = _next_cap != 0 and _continuation_would_be_served(
                             _candidate_messages, True
@@ -65976,7 +66057,9 @@ class LlamaCppBackend:
                             stream_payload["messages"] = tool_controller.messages_to_send(
                                 _candidate_messages
                             )
-                            _record_refit_tail(_candidate_messages, _continuation_tail, _merged_f)
+                            _record_refit_tail(
+                                _candidate_messages, _candidate_messages[-1:], _merged_f
+                            )
                             _final_replayed_chars = len(_last_emitted)
                             stream_payload["continue_final_message"] = True
                             stream_payload["add_generation_prompt"] = False
