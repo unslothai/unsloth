@@ -2950,14 +2950,17 @@ def _recall(
     # Separate queries: concatenating would dilute identifiers and AND unrelated intents. At a limit of one the anchor wins.
     queries = [query] + [q.strip() for q in (extra_queries or []) if (q or "").strip()]
     if len(queries) > 1:
-        share = max(1, -(-limit // len(queries)))
         merged: list = []
         seen_ids: set = set()
         for index, one in enumerate(reversed(queries)):
             # Anchors first: they are the reason the extra query was added at all.
-            room = limit - len(merged) if index == len(queries) - 1 else share
-            if room <= 0:
+            # Re-divide the remaining budget across the remaining queries so earlier anchors
+            # never overflow limit and never starve the primary query when limit >= len(queries).
+            remaining = limit - len(merged)
+            if remaining <= 0:
                 break
+            left = len(queries) - index
+            room = remaining if left == 1 else -(-remaining // left)
             # Over-fetch by what is held: overlapping queries otherwise lose slots to dedup.
             found = recall(
                 thread_id,
@@ -2981,9 +2984,11 @@ def _recall(
                 merged.append(source)
         if not merged:
             return None
+        # Slice before chronological sorting so a cap never evicts newer higher-priority turns.
+        kept = merged[:limit]
         if config.CONVERSATION_RECALL_ORDER == "chronological":
             # Must be the exact key _conversation_order uses.
-            merged.sort(
+            kept.sort(
                 key = lambda source: _order_key(
                     source.get("turn"),
                     source.get("createdAt"),
@@ -2991,9 +2996,7 @@ def _recall(
                     source.get("chunkIndex"),
                 )
             )
-            kept = merged[:limit]
             return tool.render_conversation_sources(kept), kept
-        kept = merged[:limit]
         return tool.render_sources(kept), kept
     conn = None
     try:
