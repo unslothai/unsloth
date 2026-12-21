@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Figure captioning and scanned-page OCR for ingestion; no-op (never raises) without a loaded
-vision model; chat endpoint needs --ubatch-size >= the tokens of one image."""
+GGUF or MLX vision model; the GGUF chat endpoint needs --ubatch-size >= the tokens of one image."""
 
 from __future__ import annotations
 
@@ -63,13 +63,21 @@ def _collapse_runaway(
     return "\n".join(out)
 
 
+_IN_PROCESS = "in-process"
+
+
 def vision_endpoint() -> tuple[str, str] | None:
-    """``(base_url, model)`` for a loaded vision GGUF model, else None."""
     try:
-        from routes.inference import get_llama_cpp_backend
+        from routes.inference import _peek_inference_backend, get_llama_cpp_backend
+
         backend = get_llama_cpp_backend()
         if getattr(backend, "is_loaded", False) and getattr(backend, "is_vision", False):
             return backend.base_url, "local"
+        orchestrator = _peek_inference_backend()
+        if orchestrator is not None and orchestrator._serves_mlx():
+            name = orchestrator.active_model_name
+            if (orchestrator.models.get(name) or {}).get("is_vision"):
+                return _IN_PROCESS, name
     except Exception:  # noqa: BLE001 - never let discovery break ingestion
         return None
     return None
@@ -85,7 +93,6 @@ def _vision_auth_headers() -> dict | None:
 
 
 def _direct_llama_slot():
-    """Holds a chat slot for the call; it goes straight to llama-server, unseen by the readout."""
     try:
         from routes.inference import _direct_llama_request
         return _direct_llama_request()
@@ -104,6 +111,15 @@ def _vision_complete(
     temperature: float = 0.0,
 ) -> str | None:
     """Vision call (image in, text out); returns stripped text, or None on empty or failure."""
+    if base_url == _IN_PROCESS:
+        return _mlx_vision_complete(
+            model,
+            image_bytes,
+            prompt = prompt,
+            timeout = timeout,
+            max_tokens = max_tokens,
+            temperature = temperature,
+        )
     import httpx
 
     data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
@@ -141,6 +157,73 @@ def _vision_complete(
     except Exception:  # noqa: BLE001 - a failed vision call is non-fatal
         logger.debug("vision request failed", exc_info = True)
         return None
+
+
+def _mlx_vision_complete(
+    model: str,
+    image_bytes: bytes,
+    *,
+    prompt: str,
+    timeout: float,
+    max_tokens: int,
+    temperature: float,
+) -> str | None:
+    import contextvars
+    import io
+    import threading
+
+    from PIL import Image
+
+    try:
+        from core.inference.llama_cpp import _text_outside_think
+        from core.inference.orchestrator import GenStreamError
+        from routes.inference import _peek_inference_backend, _sf_rendered_features
+
+        backend = _peek_inference_backend()
+        if backend is None or backend.active_model_name != model or not backend._serves_mlx():
+            return None
+        features, _ = _sf_rendered_features(backend, backend.models[model])
+        can_disable = features.get("supports_reasoning") and not features.get("reasoning_always_on")
+        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    except Exception:  # noqa: BLE001
+        logger.debug("MLX vision request failed", exc_info = True)
+        return None
+    cancel = threading.Event()
+    reply: list[str] = []
+
+    def generate() -> None:
+        text = ""
+        try:
+            with _direct_llama_slot():
+                for chunk in backend.generate_chat_response(
+                    messages = [{"role": "user", "content": prompt}],
+                    image = image,
+                    temperature = temperature,
+                    max_new_tokens = max_tokens,
+                    enable_thinking = False if can_disable else None,
+                    cancel_event = cancel,
+                ):
+                    if isinstance(chunk, GenStreamError):
+                        return
+                    if isinstance(chunk, str):
+                        text = chunk
+            # The slot can free after a switch: another model's reply is not this one's caption.
+            if backend.active_model_name == model:
+                reply.append(
+                    _text_outside_think(text) if features.get("supports_reasoning") else text
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug("MLX vision request failed", exc_info = True)
+
+    # The worker's generation lock can be held by a long chat: bound the wait, not just the decode.
+    run = contextvars.copy_context().run
+    worker = threading.Thread(target = run, args = (generate,), name = "rag-mlx-vision", daemon = True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        cancel.set()
+        return None
+    return (reply[0].strip() or None) if reply else None
 
 
 def _caption_one(base_url: str, model: str, image_bytes: bytes, timeout: float) -> str | None:
