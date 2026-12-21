@@ -9,6 +9,7 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/ui/alert";
+import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -495,7 +496,12 @@ export function ArtifactHtmlFrame({
                   <Button
                     size="xs"
                     className={NOTICE_PRIMARY}
-                    onClick={() => onFixWithModel(buildCanvasFixPrompt(title, errors, kind, chatPreview))}
+                    onClick={() => {
+                      const preview = chatPreview
+                        ? browserAgentToolsForTurn().includes("browser_read_file") ? "browser" : "chat"
+                        : undefined;
+                      onFixWithModel(buildCanvasFixPrompt(title, errors, kind, preview));
+                    }}
                     title={t("settings.chat.artifacts.errorHint")}
                   >
                     {t("settings.chat.artifacts.errorBannerAction")}

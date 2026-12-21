@@ -172,11 +172,16 @@ test("the fix prompt quotes each error with its location and labels it as data",
 
 test("only generated chat previews explain where to find the source", () => {
   const errors = [parseCanvasReport(thrown("ctx is null", 42, 7))!];
-  const prompt = buildCanvasFixPrompt("invoice.html", errors, "html", true);
+  const prompt = buildCanvasFixPrompt("invoice.html", errors, "html", "browser");
   assert.match(prompt, /chat preview/);
   assert.match(prompt, /Do not search the disk or web/);
   assert.match(prompt, /browser_read_file and browser_edit_file if available/);
   assert.match(prompt, /HTML in this conversation/);
+  const chat = buildCanvasFixPrompt("invoice.html", errors, "html", "chat");
+  assert.match(chat, /search_conversation/);
+  assert.match(chat, /Preview label: "invoice.html"/);
+  assert.doesNotMatch(prompt, /search_conversation/);
+  assert.doesNotMatch(chat, /browser_edit_file/);
   const plain = buildCanvasFixPrompt("invoice.html", errors);
   assert.doesNotMatch(plain, /chat preview|browser_read_file/);
   assert.equal(prompt.slice(prompt.indexOf("Error output")), plain.slice(plain.indexOf("Error output")));
@@ -278,7 +283,8 @@ test("the source and changes views hide the frame instead of unmounting it", () 
 test("the Fix button stages text in the composer and never sends it", () => {
   assert.match(readBrowserSource("tab-view.tsx"), /chatPage=\{entry\.chatPage\}/);
   assert.match(readBrowserSource("file-view.tsx"), /chatPreview=\{chatPage && !origin\}/);
-  assert.match(frameSource, /onFixWithModel\(buildCanvasFixPrompt\(title, errors, kind, chatPreview\)\)/);
+  assert.match(frameSource, /browserAgentToolsForTurn\(\)\.includes\("browser_read_file"\)/);
+  assert.match(frameSource, /onFixWithModel\(buildCanvasFixPrompt\(title, errors, kind, preview\)\)/);
   assert.doesNotMatch(frameSource, /\.send\(/);
   assert.match(readBrowserSource("file-view.tsx"), /onFixWithModel=\{requestEdits \?\? stageEditsPrompt\}/);
   assert.match(readBrowserSource("stage-edits.ts"), /stageFixPrompt\(prompt\);/);
