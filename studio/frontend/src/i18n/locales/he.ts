@@ -731,7 +731,7 @@ export const he = {
   },
   managedEngines: {
     strataFullInstall: "כדי להשתמש ב-Strata נדרשת התקנה מלאה של Unsloth.",
-    useLlamaCpp: "השתמש ב-llama.cpp",
+    useLlamaCpp: "השתמש ב-Unsloth optimized llama.cpp",
     gpu: "GPUs",
     gpuHelp: "בחר באילו GPUs להשתמש.",
     parallelism: "מצב ריבוי GPU",
@@ -3455,7 +3455,7 @@ export const he = {
         sharedWithSystemRam: "משותף עם RAM המערכת",
         estimatedAvailable: "זמין משוער: {value}",
         alsoSystemRam: "יכול לשאול גם עד {value} מ-RAM המערכת",
-        llamaCppBuild: "llama.cpp, גרסת {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp, גרסת {backend}",
         ggufInference: "זיכרון מודל GGUF",
         unavailable: "לא זמין",
         detecting: "בודק קיום מעבדים גרפיים (GPUs)...",
@@ -3491,27 +3491,27 @@ export const he = {
       llamaBackend: {
         title: "מנוע הסקה GGUF",
         label: "סביבת חישוב (Backend)",
-        description: "סביבת החישוב שבה llama.cpp משתמש להרצת מודלי GGUF.",
-        runningOn: "llama.cpp פועל כעת על {backend}.",
-        hint: "מתקין את גרסת llama.cpp עבור סביבה זו ושומר עליה לאורך עדכונים. שימושי כאשר הבחירה האוטומטית קורסת או שמנהל ההתקן של ה-GPU אינו תומך בה. רק סביבות עם גרסה מתאימה למחשב זה מוצגות ברשימה; תהליך האימון אינו מושפע.",
+        description: "סביבת החישוב שבה Unsloth optimized llama.cpp משתמש להרצת מודלי GGUF.",
+        runningOn: "Unsloth optimized llama.cpp פועל כעת על {backend}.",
+        hint: "מתקין את גרסת Unsloth optimized llama.cpp עבור סביבה זו ושומר עליה לאורך עדכונים. שימושי כאשר הבחירה האוטומטית קורסת או שמנהל ההתקן של ה-GPU אינו תומך בה. רק סביבות עם גרסה מתאימה למחשב זה מוצגות ברשימה; תהליך האימון אינו מושפע.",
         autoWith: "אוטומטי ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm לא מותקן",
           rocmNoAccess: "אין גישה ל-GPU",
-          otherRelease: "נדרש עדכון של llama.cpp",
+          otherRelease: "נדרש עדכון של Unsloth optimized llama.cpp",
           checkFailed: "לא ניתן היה לבדוק",
           noBuild: "אין גרסה למחשב הזה",
         },
         apply: "החל",
         applying: "מתקין...",
         applyHint:
-          "מוריד את הגרסה החדשה ומפעיל מחדש את llama.cpp. מודל טעון ייפרק מהזיכרון.",
+          "מוריד את הגרסה החדשה ומפעיל מחדש את Unsloth optimized llama.cpp. מודל טעון ייפרק מהזיכרון.",
         applyHintWithSize:
-          "מוריד {size} ומפעיל מחדש את llama.cpp. מודל טעון ייפרק מהזיכרון.",
-        switchedTo: "llama.cpp פועל כעת על {backend}.",
-        switchFailed: "לא ניתן לשנות את סביבת החישוב של llama.cpp.",
+          "מוריד {size} ומפעיל מחדש את Unsloth optimized llama.cpp. מודל טעון ייפרק מהזיכרון.",
+        switchedTo: "Unsloth optimized llama.cpp פועל כעת על {backend}.",
+        switchFailed: "לא ניתן לשנות את סביבת החישוב של Unsloth optimized llama.cpp.",
         switchInterrupted: "ההחלפה הופסקה לפני השלמתה.",
         envLocked:
           "הוגדר ל-{backend} באמצעות משתנה הסביבה UNSLOTH_LLAMA_CPP_BACKEND, העוקף הגדרה זו.",
@@ -3520,7 +3520,7 @@ export const he = {
           description: "השתמש בגרסת llama-server משלך.",
           hint: "בחר את תיקיית llama.cpp המכילה את llama-server, או גרסה שבה הוא נמצא תחת build/bin. זמן הריצה המותאם ישמש לצ'אט GGUF, שיבוצים (Embeddings) ומודלי קול נתמכים. למשתני סביבה עדיין יש עדיפות.",
           automatic: "אוטומטי (מובנה)",
-          bundled: "משתמש בזמן הריצה של llama.cpp שהותקן על ידי Unsloth.",
+          bundled: "משתמש בזמן הריצה של Unsloth optimized llama.cpp שהותקן על ידי Unsloth.",
           active:
             "קובץ ה-llama-server המותאם אישית שלך ישמש בטעינת המודל הבאה.",
           environmentManaged: "מנוהל על ידי משתנה הסביבה {variable}.",
@@ -3545,7 +3545,7 @@ export const he = {
         },
         unsupported: {
           notInstalled:
-            "לא נמצאה התקנה מנוהלת של llama.cpp, ולכן אין סביבה להחלפה.",
+            "לא נמצאה התקנה מנוהלת של Unsloth optimized llama.cpp, ולכן אין סביבה להחלפה.",
           localLink:
             "llama.cpp היא תיקייה מקומית שקישרת בעצמך, לכן Unsloth לא יחליף אותה.",
           sourceBuild:
@@ -3558,7 +3558,7 @@ export const he = {
             "בדיקות העדכונים מושבתות (UNSLOTH_DISABLE_UPDATE_CHECK=1), ולכן לא מתבצע חיפוש של ה-backends הזמינים.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary הסקה מאיץ החלפה מנוע מותאם בנייה",
+          "Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary הסקה מאיץ החלפה מנוע מותאם בנייה",
       },
       modelMemory: {
         title: "טעינת מודל",
@@ -4685,7 +4685,7 @@ export const he = {
       packageVersion: "גרסת חבילה",
       backendVersion: "גרסת השרת",
       desktopAppVersionUnavailable: "לא זמין",
-      llamaCppVersion: "גרסת llama.cpp",
+      llamaCppVersion: "גרסת Unsloth optimized llama.cpp",
       audioCppVersion: "גרסת audio.cpp",
       mlxVersion: "גרסת MLX",
       fastflowlmVersion: "גרסת FastFlowLM",
@@ -7353,7 +7353,7 @@ export const he = {
     noItemisedNotes:
       "גרסה זו קודמת להערות גרסה מפורטות לפי פריטים, ולכן לא ניתן להשוות את השינויים שלה.",
     compareFailed: "לא ניתן להשוות בין הגרסאות האלה.",
-    llamaChangesLabel: "שינויים חדשים ב-llama.cpp מ-{from} עד {to}",
+    llamaChangesLabel: "שינויים חדשים ב-Unsloth optimized llama.cpp מ-{from} עד {to}",
     showingChanges: "מוצגים {shown} מתוך {total} שינויים",
     noCarriedChanges: "לא רשומים שינויים חדשים שנכללו בגרסה זו.",
     notesFor: "הערות גרסה עבור {release}",
@@ -7922,9 +7922,9 @@ export const he = {
       information: "מידע",
     },
     llama: {
-      update: "עדכן את llama.cpp",
+      update: "עדכן את Unsloth optimized llama.cpp",
       updating: "מעדכן...",
-      updated: "llama.cpp עודכן ל-{tag}.",
+      updated: "Unsloth optimized llama.cpp עודכן ל-{tag}.",
       latestBuild: "הגרסה האחרונה",
       modelReloaded: "המודל שלך נטען מחדש.",
       reloadToEnable: "טען מחדש את המודל כדי להפעיל את {drafter}.",
@@ -7955,9 +7955,9 @@ export const he = {
       mtpNotFoundLocal:
         "המודל המקומי הזה תומך ב-MTP, אבל לא נמצא קובץ מנסח מתאים. הנח את קובץ ה-mtp-*.gguf שלו לצד המודל או בתיקיית MTP שלו, ואז טען מחדש את המודל.",
       mtpNotFoundRemote:
-        "המודל הזה תומך ב-MTP, אבל לא ניתן היה להוריד את קובץ המנסח שלו, ולכן MTP כבוי והמודל עובר לפענוח ספקולטיבי מסוג n-gram, אם גרסת llama.cpp תומכת בכך. בדוק את החיבור לרשת או את הגישה ל-Hugging Face, ואז טען מחדש את המודל כדי לנסות שוב להוריד את המנסח.",
-      notInBuild: "{drafter} אינו זמין בגרסת llama.cpp המותקנת, ולכן המודל הזה רץ בלעדיו.",
-      updateToEnable: "עדכן את llama.cpp כדי להפעיל אותו.",
+        "המודל הזה תומך ב-MTP, אבל לא ניתן היה להוריד את קובץ המנסח שלו, ולכן MTP כבוי והמודל עובר לפענוח ספקולטיבי מסוג n-gram, אם גרסת Unsloth optimized llama.cpp תומכת בכך. בדוק את החיבור לרשת או את הגישה ל-Hugging Face, ואז טען מחדש את המודל כדי לנסות שוב להוריד את המנסח.",
+      notInBuild: "{drafter} אינו זמין בגרסת Unsloth optimized llama.cpp המותקנת, ולכן המודל הזה רץ בלעדיו.",
+      updateToEnable: "עדכן את Unsloth optimized llama.cpp כדי להפעיל אותו.",
     },
     context: {
       aboveFreeMemory:
@@ -8525,8 +8525,8 @@ export const he = {
       anePrefillHint: "קורא הנחיות ארוכות מהר יותר על ידי הרצת חלק מכל שכבה ב-Neural Engine לצד ה-GPU. התשובות עשויות להשתנות מעט. הטעינה הראשונה נמשכת זמן רב יותר בזמן שהוא מודד את ה-Mac הזה.",
     },
     engram: {
-      unsupportedSwapped: "גרסת llama.cpp הזו לא יכולה לטעון טבלה נפרדת, ולכן הטעינה הבאה תיכשל. עדכן את llama.cpp, או בחר בטבלה המובנית.",
-      unsupported: "החלפת הטבלה דורשת llama.cpp חדש יותר. עדכן אותו כדי לבחור דיוק אחר.",
+      unsupportedSwapped: "גרסת Unsloth optimized llama.cpp הזו לא יכולה לטעון טבלה נפרדת, ולכן הטעינה הבאה תיכשל. עדכן את Unsloth optimized llama.cpp, או בחר בטבלה המובנית.",
+      unsupported: "החלפת הטבלה דורשת Unsloth optimized llama.cpp חדש יותר. עדכן אותו כדי לבחור דיוק אחר.",
       downloadsTable: "הטעינה הבאה תוריד את טבלת ה-{precision} ({size}).",
       builtInNotNeeded: "טבלת ה-{precision} המובנית ({size}) אינה נחוצה.",
       downloadsBuiltIn: "הטעינה הבאה תוריד את טבלת ה-{precision} המובנית ({size}).",

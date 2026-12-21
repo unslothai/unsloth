@@ -772,7 +772,7 @@ export const fa = {
   },
   managedEngines: {
     strataFullInstall: "Strata به نصب کامل Unsloth نیاز دارد.",
-    useLlamaCpp: "استفاده از llama.cpp",
+    useLlamaCpp: "استفاده از Unsloth optimized llama.cpp",
     gpu: "GPUها",
     gpuHelp: "GPUهای مورد استفاده را انتخاب کنید.",
     parallelism: "حالت چند GPU",
@@ -3593,7 +3593,7 @@ export const fa = {
         sharedWithSystemRam: "مشترک با RAM سیستم",
         estimatedAvailable: "تخمین فضای در دسترس: {value}",
         alsoSystemRam: "می‌تواند تا {value} از RAM سیستم را نیز قرض بگیرد",
-        llamaCppBuild: "نسخهٔ {backend} از llama.cpp",
+        llamaCppBuild: "نسخهٔ {backend} از Unsloth optimized llama.cpp",
         ggufInference: "حافظهٔ مدل GGUF",
         unavailable: "در دسترس نیست",
         detecting: "در حال بررسی GPUها...",
@@ -3632,27 +3632,27 @@ export const fa = {
         title: "موتور استنتاج GGUF",
         label: "بک‌اند محاسباتی",
         description:
-          "بک‌اندی که llama.cpp برای اجرای مدل‌های GGUF استفاده می‌کند.",
-        runningOn: "llama.cpp در حال حاضر روی {backend} اجرا می‌شود.",
-        hint: "بیلد llama.cpp مربوط به این بک‌اند را نصب می‌کند و در به‌روزرسانی‌ها حفظ می‌کند. وقتی انتخاب خودکار از کار می‌افتد یا درایور GPU شما از آن پشتیبانی نمی‌کند مفید است. فقط بک‌اندهایی فهرست شده‌اند که برای این دستگاه بیلد دارند؛ آموزش تحت تأثیر قرار نمی‌گیرد.",
+          "بک‌اندی که Unsloth optimized llama.cpp برای اجرای مدل‌های GGUF استفاده می‌کند.",
+        runningOn: "Unsloth optimized llama.cpp در حال حاضر روی {backend} اجرا می‌شود.",
+        hint: "بیلد Unsloth optimized llama.cpp مربوط به این بک‌اند را نصب می‌کند و در به‌روزرسانی‌ها حفظ می‌کند. وقتی انتخاب خودکار از کار می‌افتد یا درایور GPU شما از آن پشتیبانی نمی‌کند مفید است. فقط بک‌اندهایی فهرست شده‌اند که برای این دستگاه بیلد دارند؛ آموزش تحت تأثیر قرار نمی‌گیرد.",
         autoWith: "خودکار ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm نصب نشده است",
           rocmNoAccess: "دسترسی به GPU وجود ندارد",
-          otherRelease: "به به‌روزرسانی llama.cpp نیاز دارد",
+          otherRelease: "به به‌روزرسانی Unsloth optimized llama.cpp نیاز دارد",
           checkFailed: "بررسی ممکن نشد",
           noBuild: "بیلدی برای این دستگاه وجود ندارد",
         },
         apply: "اعمال",
         applying: "در حال نصب...",
         applyHint:
-          "بیلد جدید را دانلود می‌کند و llama.cpp را دوباره راه‌اندازی می‌کند. مدل بارگذاری‌شده تخلیه می‌شود.",
+          "بیلد جدید را دانلود می‌کند و Unsloth optimized llama.cpp را دوباره راه‌اندازی می‌کند. مدل بارگذاری‌شده تخلیه می‌شود.",
         applyHintWithSize:
-          "{size} دانلود می‌کند و llama.cpp را دوباره راه‌اندازی می‌کند. مدل بارگذاری‌شده تخلیه می‌شود.",
-        switchedTo: "llama.cpp اکنون روی {backend} اجرا می‌شود.",
-        switchFailed: "تغییر بک‌اند llama.cpp ممکن نشد.",
+          "{size} دانلود می‌کند و Unsloth optimized llama.cpp را دوباره راه‌اندازی می‌کند. مدل بارگذاری‌شده تخلیه می‌شود.",
+        switchedTo: "Unsloth optimized llama.cpp اکنون روی {backend} اجرا می‌شود.",
+        switchFailed: "تغییر بک‌اند Unsloth optimized llama.cpp ممکن نشد.",
         switchInterrupted: "تغییر پیش از تکمیل قطع شد.",
         envLocked:
           "با متغیر محیطی UNSLOTH_LLAMA_CPP_BACKEND روی {backend} تنظیم شده است که این تنظیم را نادیده می‌گیرد.",
@@ -3661,7 +3661,7 @@ export const fa = {
           description: "از بیلد llama-server خودتان استفاده کنید.",
           hint: "پوشهٔ llama.cpp حاوی llama-server یا بیلدی را که llama-server در build/bin آن قرار دارد انتخاب کنید. محیط اجرای سفارشی برای گفتگوی GGUF، جاسازی‌ها و مدل‌های صوتی پشتیبانی‌شده استفاده می‌شود. متغیرهای محیطی همچنان اولویت دارند.",
           automatic: "خودکار (همراه برنامه)",
-          bundled: "از محیط اجرای llama.cpp نصب‌شده توسط Unsloth استفاده می‌کند.",
+          bundled: "از محیط اجرای Unsloth optimized llama.cpp نصب‌شده توسط Unsloth استفاده می‌کند.",
           active:
             "llama-server سفارشی شما برای بارگذاری بعدی مدل استفاده خواهد شد.",
           environmentManaged: "با متغیر محیطی {variable} مدیریت می‌شود.",
@@ -3687,7 +3687,7 @@ export const fa = {
         },
         unsupported: {
           notInstalled:
-            "هیچ نصب مدیریت‌شده‌ای از llama.cpp پیدا نشد، بنابراین بک‌اندی برای تغییر وجود ندارد.",
+            "هیچ نصب مدیریت‌شده‌ای از Unsloth optimized llama.cpp پیدا نشد، بنابراین بک‌اندی برای تغییر وجود ندارد.",
           localLink:
             "llama.cpp یک پوشهٔ محلی است که خودتان پیوند داده‌اید، بنابراین Unsloth آن را جایگزین نمی‌کند.",
           sourceBuild:
@@ -3700,7 +3700,7 @@ export const fa = {
             "بررسی به‌روزرسانی غیرفعال است (UNSLOTH_DISABLE_UPDATE_CHECK=1)، بنابراین بک‌اندهای در دسترس جستجو نمی‌شوند.",
         },
         llamaBackendKeywords:
-          "بک‌اند استنتاج شتاب‌دهنده موتور مسیر سفارشی پوشه تغییر llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "بک‌اند استنتاج شتاب‌دهنده موتور مسیر سفارشی پوشه تغییر Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "بارگذاری مدل",
@@ -4887,7 +4887,7 @@ export const fa = {
       packageVersion: "نسخهٔ بسته",
       backendVersion: "نسخهٔ بک‌اند",
       desktopAppVersionUnavailable: "در دسترس نیست",
-      llamaCppVersion: "نسخهٔ llama.cpp",
+      llamaCppVersion: "نسخهٔ Unsloth optimized llama.cpp",
       audioCppVersion: "نسخهٔ audio.cpp",
       mlxVersion: "نسخهٔ MLX",
       fastflowlmVersion: "نسخهٔ FastFlowLM",
@@ -7636,7 +7636,7 @@ export const fa = {
     noItemisedNotes:
       "این نسخه پیش از یادداشت‌های انتشار فهرست‌وار ساخته شده است، بنابراین نمی‌توان تغییرات آن را مقایسه کرد.",
     compareFailed: "مقایسهٔ این نسخه‌ها ممکن نشد.",
-    llamaChangesLabel: "تغییرات جدید llama.cpp از {from} تا {to}",
+    llamaChangesLabel: "تغییرات جدید Unsloth optimized llama.cpp از {from} تا {to}",
     showingChanges: "نمایش {shown} از {total} تغییر",
     noCarriedChanges: "هیچ تغییر منتقل‌شدهٔ جدیدی برای این نسخه فهرست نشده است.",
     notesFor: "یادداشت‌های انتشار {release}",
@@ -8217,9 +8217,9 @@ export const fa = {
       information: "اطلاعات",
     },
     llama: {
-      update: "به‌روزرسانی llama.cpp",
+      update: "به‌روزرسانی Unsloth optimized llama.cpp",
       updating: "در حال به‌روزرسانی...",
-      updated: "llama.cpp به {tag} به‌روزرسانی شد.",
+      updated: "Unsloth optimized llama.cpp به {tag} به‌روزرسانی شد.",
       latestBuild: "جدیدترین بیلد",
       modelReloaded: "مدل شما دوباره بارگذاری شد.",
       reloadToEnable: "برای فعال شدن {drafter} مدل خود را دوباره بارگذاری کنید.",
@@ -8250,10 +8250,10 @@ export const fa = {
       mtpNotFoundLocal:
         "این مدل محلی از MTP پشتیبانی می‌کند، اما فایل پیش‌نویس‌ساز منطبقی پیدا نشد. فایل mtp-*.gguf آن را کنار مدل یا در پوشهٔ MTP آن بگذارید و سپس مدل را دوباره بارگذاری کنید.",
       mtpNotFoundRemote:
-        "این مدل از MTP پشتیبانی می‌کند، اما دانلود فایل پیش‌نویس‌ساز آن ممکن نشد؛ بنابراین MTP خاموش است و هر جا بیلد llama.cpp پشتیبانی کند، مدل به رمزگشایی حدسی n-gram برمی‌گردد. اتصال شبکه یا دسترسی به Hugging Face را بررسی کنید و سپس برای تلاش دوبارهٔ دریافت پیش‌نویس‌ساز، مدل را دوباره بارگذاری کنید.",
+        "این مدل از MTP پشتیبانی می‌کند، اما دانلود فایل پیش‌نویس‌ساز آن ممکن نشد؛ بنابراین MTP خاموش است و هر جا بیلد Unsloth optimized llama.cpp پشتیبانی کند، مدل به رمزگشایی حدسی n-gram برمی‌گردد. اتصال شبکه یا دسترسی به Hugging Face را بررسی کنید و سپس برای تلاش دوبارهٔ دریافت پیش‌نویس‌ساز، مدل را دوباره بارگذاری کنید.",
       notInBuild:
-        "{drafter} در بیلد نصب‌شدهٔ llama.cpp موجود نیست، بنابراین این مدل بدون آن اجرا می‌شود.",
-      updateToEnable: "برای فعال شدنش llama.cpp را به‌روزرسانی کنید.",
+        "{drafter} در بیلد نصب‌شدهٔ Unsloth optimized llama.cpp موجود نیست، بنابراین این مدل بدون آن اجرا می‌شود.",
+      updateToEnable: "برای فعال شدنش Unsloth optimized llama.cpp را به‌روزرسانی کنید.",
     },
     context: {
       aboveFreeMemory:
@@ -8823,8 +8823,8 @@ export const fa = {
       anePrefillHint: "با اجرای بخشی از هر لایه روی Neural Engine در کنار GPU، پرامپت‌های طولانی را سریع‌تر می‌خواند. پاسخ‌ها ممکن است کمی تغییر کنند. نخستین بارگذاری بیشتر طول می‌کشد چون این Mac را اندازه‌گیری می‌کند.",
     },
     engram: {
-      unsupportedSwapped: "این نسخهٔ llama.cpp نمی‌تواند جدول جداگانه‌ای بارگذاری کند، بنابراین بارگذاری بعدی ناموفق می‌شود. llama.cpp را به‌روزرسانی کنید یا جدول داخلی را انتخاب کنید.",
-      unsupported: "تعویض جدول به llama.cpp جدیدتری نیاز دارد. برای انتخاب دقت دیگر آن را به‌روزرسانی کنید.",
+      unsupportedSwapped: "این نسخهٔ Unsloth optimized llama.cpp نمی‌تواند جدول جداگانه‌ای بارگذاری کند، بنابراین بارگذاری بعدی ناموفق می‌شود. Unsloth optimized llama.cpp را به‌روزرسانی کنید یا جدول داخلی را انتخاب کنید.",
+      unsupported: "تعویض جدول به Unsloth optimized llama.cpp جدیدتری نیاز دارد. برای انتخاب دقت دیگر آن را به‌روزرسانی کنید.",
       downloadsTable: "بارگذاری بعدی جدول {precision} ({size}) را دانلود می‌کند.",
       builtInNotNeeded: "جدول داخلی {precision} ({size}) لازم نیست.",
       downloadsBuiltIn: "بارگذاری بعدی جدول داخلی {precision} ({size}) را دانلود می‌کند.",

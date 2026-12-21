@@ -737,7 +737,7 @@ export const sv = {
   },
   managedEngines: {
     strataFullInstall: "Strata kräver en fullständig installation av Unsloth.",
-    useLlamaCpp: "Använd llama.cpp",
+    useLlamaCpp: "Använd Unsloth optimized llama.cpp",
     gpu: "GPU:er",
     gpuHelp: "Välj vilka GPU:er som ska användas.",
     parallelism: "Multi-GPU-läge",
@@ -3535,7 +3535,7 @@ export const sv = {
         sharedWithSystemRam: "Delas med systemets RAM",
         estimatedAvailable: "Uppskattat tillgängligt: {value}",
         alsoSystemRam: "Kan även låna upp till {value} system-RAM",
-        llamaCppBuild: "llama.cpp {backend}-bygge",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend}-bygge",
         ggufInference: "Minne för GGUF-modeller",
         unavailable: "otillgänglig",
         detecting: "Kontrollerar GPU:er ...",
@@ -3573,27 +3573,27 @@ export const sv = {
         title: "GGUF-inferensmotor",
         label: "Beräkningsbakände",
         description:
-          "Bakänden som llama.cpp använder för att köra GGUF-modeller.",
-        runningOn: "llama.cpp kör för närvarande på {backend}.",
-        hint: "Installerar llama.cpp-bygget för denna bakände och behåller det mellan uppdateringar. Användbart när det automatiska valet kraschar eller din GPU-drivrutin inte stöder den. Endast bakändar med ett bygge för denna dator listas; träningen påverkas inte.",
+          "Bakänden som Unsloth optimized llama.cpp använder för att köra GGUF-modeller.",
+        runningOn: "Unsloth optimized llama.cpp kör för närvarande på {backend}.",
+        hint: "Installerar Unsloth optimized llama.cpp-bygget för denna bakände och behåller det mellan uppdateringar. Användbart när det automatiska valet kraschar eller din GPU-drivrutin inte stöder den. Endast bakändar med ett bygge för denna dator listas; träningen påverkas inte.",
         autoWith: "Automatiskt ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm är inte installerat",
           rocmNoAccess: "ingen åtkomst till GPU:n",
-          otherRelease: "kräver en uppdatering av llama.cpp",
+          otherRelease: "kräver en uppdatering av Unsloth optimized llama.cpp",
           checkFailed: "kunde inte kontrolleras",
           noBuild: "ingen build för den här datorn",
         },
         apply: "Tillämpa",
         applying: "Installerar ...",
         applyHint:
-          "Hämtar det nya bygget och startar om llama.cpp. En inläst modell avlastas.",
+          "Hämtar det nya bygget och startar om Unsloth optimized llama.cpp. En inläst modell avlastas.",
         applyHintWithSize:
-          "Hämtar {size} och startar om llama.cpp. En inläst modell avlastas.",
-        switchedTo: "llama.cpp kör nu på {backend}.",
-        switchFailed: "Det gick inte att byta llama.cpp-bakände.",
+          "Hämtar {size} och startar om Unsloth optimized llama.cpp. En inläst modell avlastas.",
+        switchedTo: "Unsloth optimized llama.cpp kör nu på {backend}.",
+        switchFailed: "Det gick inte att byta Unsloth optimized llama.cpp-bakände.",
         switchInterrupted: "Bytet avbröts innan det slutfördes.",
         envLocked:
           "Anges till {backend} av miljövariabeln UNSLOTH_LLAMA_CPP_BACKEND, som åsidosätter denna inställning.",
@@ -3602,7 +3602,7 @@ export const sv = {
           description: "Använd ditt eget llama-server-bygge.",
           hint: "Välj llama.cpp-katalogen som innehåller llama-server, eller ett bygge där den finns under build/bin. Den anpassade körmiljön används för GGUF-chatt, inbäddningar och röstmodeller som stöds. Miljövariabler har fortfarande företräde.",
           automatic: "Automatiskt (medföljande)",
-          bundled: "Använder llama.cpp-körmiljön som installerats av Unsloth.",
+          bundled: "Använder Unsloth optimized llama.cpp-körmiljön som installerats av Unsloth.",
           active:
             "Din anpassade llama-server används vid nästa modellinläsning.",
           environmentManaged: "Hanteras av miljövariabeln {variable}.",
@@ -3628,7 +3628,7 @@ export const sv = {
         },
         unsupported: {
           notInstalled:
-            "Ingen hanterad llama.cpp-installation hittades, så det finns ingen bakände att byta.",
+            "Ingen hanterad Unsloth optimized llama.cpp-installation hittades, så det finns ingen bakände att byta.",
           localLink:
             "llama.cpp är en lokal katalog som du själv har länkat, så Unsloth ersätter den inte.",
           sourceBuild:
@@ -3641,7 +3641,7 @@ export const sv = {
             "Uppdateringskontroller är inaktiverade (UNSLOTH_DISABLE_UPDATE_CHECK=1), så tillgängliga bakändar slås inte upp.",
         },
         llamaBackendKeywords:
-          "llama.cpp bakände gguf inferens cuda rocm hip vulkan metal cpu gpu accelerator förbyggd byta motor anpassad sökväg katalog mapp llama-server körbar fil binär llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "Unsloth optimized llama.cpp bakände gguf inferens cuda rocm hip vulkan metal cpu gpu accelerator förbyggd byta motor anpassad sökväg katalog mapp llama-server körbar fil binär Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "Modellinläsning",
@@ -4795,7 +4795,7 @@ export const sv = {
       packageVersion: "Paketversion",
       backendVersion: "Backendversion",
       desktopAppVersionUnavailable: "Inte tillgänglig",
-      llamaCppVersion: "llama.cpp-version",
+      llamaCppVersion: "Unsloth optimized llama.cpp-version",
       audioCppVersion: "audio.cpp-version",
       mlxVersion: "MLX-version",
       fastflowlmVersion: "FastFlowLM-version",
@@ -7507,7 +7507,7 @@ export const sv = {
     noItemisedNotes:
       "Den här versionen är äldre än specificerade versionsnyheter, så dess ändringar kan inte jämföras.",
     compareFailed: "Det gick inte att jämföra dessa versioner.",
-    llamaChangesLabel: "Nya ändringar i llama.cpp från {from} till {to}",
+    llamaChangesLabel: "Nya ändringar i Unsloth optimized llama.cpp från {from} till {to}",
     showingChanges: "Visar {shown} av {total} ändringar",
     noCarriedChanges: "Inga nya medföljande ändringar listas för den här versionen.",
     notesFor: "Versionsnyheter för {release}",
@@ -8089,9 +8089,9 @@ export const sv = {
       information: "Information",
     },
     llama: {
-      update: "Uppdatera llama.cpp",
+      update: "Uppdatera Unsloth optimized llama.cpp",
       updating: "Uppdaterar...",
-      updated: "llama.cpp uppdaterades till {tag}.",
+      updated: "Unsloth optimized llama.cpp uppdaterades till {tag}.",
       latestBuild: "det senaste bygget",
       modelReloaded: "Din modell lästes in igen.",
       reloadToEnable: "Läs in modellen igen för att aktivera {drafter}.",
@@ -8122,10 +8122,10 @@ export const sv = {
       mtpNotFoundLocal:
         "Den här lokala modellen stöder MTP, men ingen matchande drafterfil hittades. Lägg dess mtp-*.gguf bredvid modellen eller i dess MTP-mapp och läs sedan in modellen igen.",
       mtpNotFoundRemote:
-        "Modellen stöder MTP, men dess drafterfil kunde inte hämtas. MTP är därför av och modellen faller tillbaka på spekulativ n-gram-avkodning där llama.cpp-bygget stöder det. Kontrollera nätverksanslutningen eller åtkomsten till Hugging Face och läs sedan in modellen igen för att försöka hämta draftern på nytt.",
+        "Modellen stöder MTP, men dess drafterfil kunde inte hämtas. MTP är därför av och modellen faller tillbaka på spekulativ n-gram-avkodning där Unsloth optimized llama.cpp-bygget stöder det. Kontrollera nätverksanslutningen eller åtkomsten till Hugging Face och läs sedan in modellen igen för att försöka hämta draftern på nytt.",
       notInBuild:
-        "{drafter} finns inte i det installerade llama.cpp-bygget, så modellen körs utan det.",
-      updateToEnable: "Uppdatera llama.cpp för att aktivera det.",
+        "{drafter} finns inte i det installerade Unsloth optimized llama.cpp-bygget, så modellen körs utan det.",
+      updateToEnable: "Uppdatera Unsloth optimized llama.cpp för att aktivera det.",
     },
     context: {
       aboveFreeMemory:
@@ -8700,8 +8700,8 @@ export const sv = {
       anePrefillHint: "Läser långa prompter snabbare genom att köra en del av varje lager på Neural Engine bredvid GPU:n. Svaren kan ändras något. Första inläsningen tar längre tid medan den här Macen mäts.",
     },
     engram: {
-      unsupportedSwapped: "Den här llama.cpp-versionen kan inte läsa in en separat tabell, så nästa inläsning misslyckas. Uppdatera llama.cpp eller välj den inbyggda tabellen.",
-      unsupported: "Att byta tabell kräver en nyare llama.cpp. Uppdatera den för att välja en annan precision.",
+      unsupportedSwapped: "Den här Unsloth optimized llama.cpp-versionen kan inte läsa in en separat tabell, så nästa inläsning misslyckas. Uppdatera Unsloth optimized llama.cpp eller välj den inbyggda tabellen.",
+      unsupported: "Att byta tabell kräver en nyare Unsloth optimized llama.cpp. Uppdatera den för att välja en annan precision.",
       downloadsTable: "Nästa inläsning laddar ned {precision}-tabellen ({size}).",
       builtInNotNeeded: "Den inbyggda {precision}-tabellen ({size}) behövs inte.",
       downloadsBuiltIn: "Nästa inläsning laddar ned den inbyggda {precision}-tabellen ({size}).",

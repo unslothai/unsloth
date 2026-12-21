@@ -3163,7 +3163,7 @@ cd "$SCRIPT_DIR"
 
 if [ "$_COLAB_NO_VENV" = true ]; then
     step "python" "backend deps installed into system Python"
-    substep "continuing to llama.cpp install for GGUF inference support"
+    substep "continuing to Unsloth optimized llama.cpp install for GGUF inference support"
 fi
 
 # ── Check if Python deps need updating ──
@@ -4825,9 +4825,9 @@ else
             substep "existing install was restored"
         fi
         substep "close Unsloth or other llama.cpp users and retry"
-        setup_fail 3 "llama.cpp install is blocked by an active llama.cpp process"
+        setup_fail 3 "Unsloth optimized llama.cpp install is blocked by an active llama.cpp process"
     elif [ "$_PREBUILT_STATUS" -eq 4 ]; then
-        step "llama.cpp" "not enough disk space to install llama.cpp" "$C_WARN"
+        step "llama.cpp" "not enough disk space to install Unsloth optimized llama.cpp" "$C_WARN"
         print_llama_error_log "$_PREBUILT_LOG"
         rm -f "$_PREBUILT_LOG"
         substep "free up disk or move UNSLOTH_STUDIO_HOME/TMPDIR to a larger volume, then re-run"
@@ -4846,7 +4846,7 @@ else
             substep "prebuilt update failed; existing install restored"
         fi
         substep "check the error above, choose another backend, or retry"
-        setup_fail 1 "The selected llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
+        setup_fail 1 "The selected Unsloth optimized llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
     elif [ "$_PREBUILT_STATUS" -eq 2 ]; then
         step "llama.cpp" "prebuilt install failed" "$C_WARN"
         print_llama_error_log "$_PREBUILT_LOG"
@@ -4870,7 +4870,7 @@ else
             substep "existing install was restored or left unchanged"
         fi
         substep "source build was not started because it cannot repair an unexpected helper or permissions error"
-        setup_fail 1 "llama.cpp prebuilt helper failed unexpectedly (exit code $_PREBUILT_STATUS). Check the error above and retry setup."
+        setup_fail 1 "Unsloth optimized llama.cpp prebuilt helper failed unexpectedly (exit code $_PREBUILT_STATUS). Check the error above and retry setup."
     fi
 fi
 
@@ -5662,9 +5662,9 @@ if [ "$_LLAMA_ONLY" = "1" ]; then
     echo ""
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "llama.cpp update finished (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth optimized llama.cpp update finished (limited: GGUF inference unavailable)"
     else
-        printf "  ${C_TITLE}%s${C_RST}\n" "llama.cpp update finished"
+        printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth optimized llama.cpp update finished"
     fi
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     _print_llama_gpu_notes
@@ -5672,7 +5672,7 @@ elif [ "$IS_COLAB" = true ]; then
     echo ""
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Setup Complete (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Setup Complete (limited: Unsloth optimized llama.cpp unavailable)"
     else
         printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth Studio Setup Complete"
     fi
@@ -5683,7 +5683,7 @@ elif [ "$IS_COLAB" = true ]; then
 else
     printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
     if [ "$_LLAMA_CPP_DEGRADED" = true ]; then
-        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Installed (limited: llama.cpp unavailable)"
+        printf "  ${C_WARN}%s${C_RST}\n" "Unsloth Studio Installed (limited: Unsloth optimized llama.cpp unavailable)"
     else
         printf "  ${C_TITLE}%s${C_RST}\n" "Unsloth Studio Installed"
     fi
@@ -5720,7 +5720,7 @@ if [ "$_LLAMA_CPP_DEGRADED" = true ] && [ "${SKIP_STUDIO_BASE:-0}" = "1" ]; then
     case "${UNSLOTH_TAURI_MODE:-0}" in
         1|true)
             printf '[TAURI:PROGRESS] %s\n' \
-                "llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds"
+                "Unsloth optimized llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds"
             printf '[TAURI:DIAG] %s\n' "llama_cpp=unavailable"
             ;;
         *)

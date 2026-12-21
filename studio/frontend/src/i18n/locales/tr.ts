@@ -773,7 +773,7 @@ export const tr = {
   },
   managedEngines: {
     strataFullInstall: "Strata için Unsloth’un tam kurulumu gerekir.",
-    useLlamaCpp: "llama.cpp kullan",
+    useLlamaCpp: "Unsloth optimized llama.cpp kullan",
     gpu: "GPU'lar",
     gpuHelp: "Kullanılacak GPU'ları seçin.",
     parallelism: "Çoklu GPU modu",
@@ -3603,7 +3603,7 @@ export const tr = {
         sharedWithSystemRam: "Sistem RAM'iyle paylaşılıyor",
         estimatedAvailable: "Tahmini kullanılabilir: {value}",
         alsoSystemRam: "Sistem RAM'inden {value} kadar daha ödünç alabilir",
-        llamaCppBuild: "llama.cpp {backend} derlemesi",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend} derlemesi",
         ggufInference: "GGUF model belleği",
         unavailable: "kullanılamıyor",
         detecting: "GPU'lar denetleniyor...",
@@ -3642,27 +3642,27 @@ export const tr = {
         title: "GGUF çıkarım motoru",
         label: "Hesaplama arka ucu",
         description:
-          "llama.cpp'nin GGUF modellerini çalıştırmak için kullandığı arka uç.",
-        runningOn: "llama.cpp şu anda şu arka uçta çalışıyor: {backend}.",
-        hint: "Bu arka uç için llama.cpp derlemesini kurar ve güncellemeler boyunca korur. Otomatik seçim çöktüğünde veya GPU sürücünüz onu desteklemediğinde kullanışlıdır. Yalnızca bu makine için derlemesi olan arka uçlar listelenir; eğitim etkilenmez.",
+          "Unsloth optimized llama.cpp'nin GGUF modellerini çalıştırmak için kullandığı arka uç.",
+        runningOn: "Unsloth optimized llama.cpp şu anda şu arka uçta çalışıyor: {backend}.",
+        hint: "Bu arka uç için Unsloth optimized llama.cpp derlemesini kurar ve güncellemeler boyunca korur. Otomatik seçim çöktüğünde veya GPU sürücünüz onu desteklemediğinde kullanışlıdır. Yalnızca bu makine için derlemesi olan arka uçlar listelenir; eğitim etkilenmez.",
         autoWith: "Otomatik ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm yüklü değil",
           rocmNoAccess: "GPU'ya erişim yok",
-          otherRelease: "llama.cpp güncellemesi gerekiyor",
+          otherRelease: "Unsloth optimized llama.cpp güncellemesi gerekiyor",
           checkFailed: "kontrol edilemedi",
           noBuild: "bu makine için derleme yok",
         },
         apply: "Uygula",
         applying: "Kuruluyor...",
         applyHint:
-          "Yeni derlemeyi indirir ve llama.cpp'yi yeniden başlatır. Yüklü bir model bellekten kaldırılır.",
+          "Yeni derlemeyi indirir ve Unsloth optimized llama.cpp'yi yeniden başlatır. Yüklü bir model bellekten kaldırılır.",
         applyHintWithSize:
-          "{size} indirir ve llama.cpp'yi yeniden başlatır. Yüklü bir model bellekten kaldırılır.",
-        switchedTo: "llama.cpp artık şu arka uçta çalışıyor: {backend}.",
-        switchFailed: "llama.cpp arka ucu değiştirilemedi.",
+          "{size} indirir ve Unsloth optimized llama.cpp'yi yeniden başlatır. Yüklü bir model bellekten kaldırılır.",
+        switchedTo: "Unsloth optimized llama.cpp artık şu arka uçta çalışıyor: {backend}.",
+        switchFailed: "Unsloth optimized llama.cpp arka ucu değiştirilemedi.",
         switchInterrupted: "Geçiş tamamlanmadan kesintiye uğradı.",
         envLocked:
           "UNSLOTH_LLAMA_CPP_BACKEND ortam değişkeniyle {backend} olarak ayarlandı; bu değişken bu ayarı geçersiz kılar.",
@@ -3672,7 +3672,7 @@ export const tr = {
           hint: "llama-server dosyasını içeren llama.cpp klasörünü veya bu dosyanın build/bin altında bulunduğu bir derlemeyi seçin. Özel çalışma zamanı GGUF sohbeti, gömmeler ve desteklenen ses modelleri için kullanılır. Ortam değişkenleri yine önceliklidir.",
           automatic: "Otomatik (paketle gelen)",
           bundled:
-            "Unsloth tarafından kurulan llama.cpp çalışma zamanını kullanır.",
+            "Unsloth tarafından kurulan Unsloth optimized llama.cpp çalışma zamanını kullanır.",
           active:
             "Bir sonraki model yüklemesinde özel llama-server'ınız kullanılacak.",
           environmentManaged:
@@ -3699,7 +3699,7 @@ export const tr = {
         },
         unsupported: {
           notInstalled:
-            "Yönetilen bir llama.cpp kurulumu bulunamadı, bu nedenle değiştirilecek bir arka uç yok.",
+            "Yönetilen bir Unsloth optimized llama.cpp kurulumu bulunamadı, bu nedenle değiştirilecek bir arka uç yok.",
           localLink:
             "llama.cpp sizin bağladığınız yerel bir dizin olduğundan Unsloth onu değiştirmeyecek.",
           sourceBuild:
@@ -3712,7 +3712,7 @@ export const tr = {
             "Güncelleme denetimleri devre dışı (UNSLOTH_DISABLE_UPDATE_CHECK=1), bu nedenle kullanılabilir arka uçlar aranmıyor.",
         },
         llamaBackendKeywords:
-          "llama.cpp arka uç gguf çıkarım cuda rocm hip vulkan metal cpu gpu hızlandırıcı hazır derleme değiştir geçiş motor özel yol klasör dizin llama-server yürütülebilir ikili dosya backend inference engine",
+          "Unsloth optimized llama.cpp arka uç gguf çıkarım cuda rocm hip vulkan metal cpu gpu hızlandırıcı hazır derleme değiştir geçiş motor özel yol klasör dizin llama-server yürütülebilir ikili dosya backend inference engine",
       },
       modelMemory: {
         title: "Model yükleme",
@@ -4901,7 +4901,7 @@ export const tr = {
       packageVersion: "Paket Sürümü",
       backendVersion: "Arka uç sürümü",
       desktopAppVersionUnavailable: "Kullanılamıyor",
-      llamaCppVersion: "llama.cpp Sürümü",
+      llamaCppVersion: "Unsloth optimized llama.cpp Sürümü",
       audioCppVersion: "audio.cpp Sürümü",
       mlxVersion: "MLX Sürümü",
       fastflowlmVersion: "FastFlowLM Sürümü",
@@ -7660,7 +7660,7 @@ export const tr = {
       "Bu derleme, madde madde sürüm notlarından önceye ait olduğundan değişiklikleri karşılaştırılamıyor.",
     compareFailed: "Bu sürümler karşılaştırılamadı.",
     llamaChangesLabel:
-      "{from} sürümünden {to} sürümüne yeni llama.cpp değişiklikleri",
+      "{from} sürümünden {to} sürümüne yeni Unsloth optimized llama.cpp değişiklikleri",
     showingChanges: "{total} değişiklikten {shown} tanesi gösteriliyor",
     noCarriedChanges:
       "Bu derleme için listelenen yeni aktarılmış değişiklik yok.",
@@ -8243,9 +8243,9 @@ export const tr = {
       information: "Bilgi",
     },
     llama: {
-      update: "llama.cpp'yi güncelle",
+      update: "Unsloth optimized llama.cpp'yi güncelle",
       updating: "Güncelleniyor...",
-      updated: "llama.cpp güncellendi: {tag}.",
+      updated: "Unsloth optimized llama.cpp güncellendi: {tag}.",
       latestBuild: "en son derleme",
       modelReloaded: "Modeliniz yeniden yüklendi.",
       reloadToEnable: "{drafter} özelliğini etkinleştirmek için modelinizi yeniden yükleyin.",
@@ -8276,9 +8276,9 @@ export const tr = {
       mtpNotFoundLocal:
         "Bu yerel model MTP'yi destekliyor ancak eşleşen bir taslakçı dosyası bulunamadı. İlgili mtp-*.gguf dosyasını modelin yanına veya modelin MTP klasörüne yerleştirin, ardından modeli yeniden yükleyin.",
       mtpNotFoundRemote:
-        "Bu model MTP'yi destekliyor ancak taslakçı dosyası indirilemedi. Bu yüzden MTP kapalı ve llama.cpp derlemesi destekliyorsa model n-gram spekülatif kod çözmeye geri dönüyor. Ağ bağlantınızı veya Hugging Face erişiminizi denetleyin, ardından taslakçıyı yeniden denemek için modeli yeniden yükleyin.",
-      notInBuild: "{drafter}, kurulu llama.cpp derlemesinde bulunmuyor; bu model onsuz çalışıyor.",
-      updateToEnable: "Etkinleştirmek için llama.cpp'yi güncelleyin.",
+        "Bu model MTP'yi destekliyor ancak taslakçı dosyası indirilemedi. Bu yüzden MTP kapalı ve Unsloth optimized llama.cpp derlemesi destekliyorsa model n-gram spekülatif kod çözmeye geri dönüyor. Ağ bağlantınızı veya Hugging Face erişiminizi denetleyin, ardından taslakçıyı yeniden denemek için modeli yeniden yükleyin.",
+      notInBuild: "{drafter}, kurulu Unsloth optimized llama.cpp derlemesinde bulunmuyor; bu model onsuz çalışıyor.",
+      updateToEnable: "Etkinleştirmek için Unsloth optimized llama.cpp'yi güncelleyin.",
     },
     context: {
       aboveFreeMemory:
@@ -8851,8 +8851,8 @@ export const tr = {
       anePrefillHint: "Her katmanın bir kısmını GPU'nun yanında Neural Engine'de çalıştırarak uzun istemleri daha hızlı okur. Yanıtlar biraz değişebilir. Bu Mac'i ölçerken ilk yükleme daha uzun sürer.",
     },
     engram: {
-      unsupportedSwapped: "Bu llama.cpp derlemesi ayrı bir tablo yükleyemez, bu yüzden bir sonraki yükleme başarısız olur. llama.cpp'yi güncelleyin veya yerleşik tabloyu seçin.",
-      unsupported: "Tabloyu değiştirmek daha yeni bir llama.cpp gerektirir. Başka bir hassasiyet seçmek için güncelleyin.",
+      unsupportedSwapped: "Bu Unsloth optimized llama.cpp derlemesi ayrı bir tablo yükleyemez, bu yüzden bir sonraki yükleme başarısız olur. Unsloth optimized llama.cpp'yi güncelleyin veya yerleşik tabloyu seçin.",
+      unsupported: "Tabloyu değiştirmek daha yeni bir Unsloth optimized llama.cpp gerektirir. Başka bir hassasiyet seçmek için güncelleyin.",
       downloadsTable: "Bir sonraki yükleme {precision} tablosunu ({size}) indirir.",
       builtInNotNeeded: "Yerleşik {precision} tablosu ({size}) gerekmiyor.",
       downloadsBuiltIn: "Bir sonraki yükleme yerleşik {precision} tablosunu ({size}) indirir.",

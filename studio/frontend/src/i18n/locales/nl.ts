@@ -777,7 +777,7 @@ export const nl = {
   },
   managedEngines: {
     strataFullInstall: "Strata vereist een volledige installatie van Unsloth.",
-    useLlamaCpp: "llama.cpp gebruiken",
+    useLlamaCpp: "Unsloth optimized llama.cpp gebruiken",
     gpu: "GPU's",
     gpuHelp: "Kies welke GPU's je wilt gebruiken.",
     parallelism: "Multi-GPU-modus",
@@ -3644,7 +3644,7 @@ export const nl = {
         sharedWithSystemRam: "Gedeeld met systeem-RAM",
         estimatedAvailable: "Geschat beschikbaar: {value}",
         alsoSystemRam: "Kan daarnaast tot {value} systeem-RAM lenen",
-        llamaCppBuild: "llama.cpp {backend}-build",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend}-build",
         ggufInference: "Geheugen voor GGUF-modellen",
         unavailable: "niet beschikbaar",
         detecting: "Zoeken naar GPU's...",
@@ -3684,27 +3684,27 @@ export const nl = {
         title: "GGUF-inferentie-engine",
         label: "Rekenbackend",
         description:
-          "De backend die llama.cpp gebruikt om GGUF-modellen uit te voeren.",
-        runningOn: "llama.cpp draait momenteel op {backend}.",
-        hint: "Installeert de llama.cpp-build voor deze backend en behoudt die bij updates. Handig als de automatische keuze crasht of je GPU-stuurprogramma die niet ondersteunt. Alleen backends met een build voor deze machine worden getoond; training wordt niet beïnvloed.",
+          "De backend die Unsloth optimized llama.cpp gebruikt om GGUF-modellen uit te voeren.",
+        runningOn: "Unsloth optimized llama.cpp draait momenteel op {backend}.",
+        hint: "Installeert de Unsloth optimized llama.cpp-build voor deze backend en behoudt die bij updates. Handig als de automatische keuze crasht of je GPU-stuurprogramma die niet ondersteunt. Alleen backends met een build voor deze machine worden getoond; training wordt niet beïnvloed.",
         autoWith: "Automatisch ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm niet geïnstalleerd",
           rocmNoAccess: "geen toegang tot de GPU",
-          otherRelease: "vereist een llama.cpp-update",
+          otherRelease: "vereist een Unsloth optimized llama.cpp-update",
           checkFailed: "kon niet worden gecontroleerd",
           noBuild: "geen build voor deze computer",
         },
         apply: "Toepassen",
         applying: "Installeren...",
         applyHint:
-          "Downloadt de nieuwe build en start llama.cpp opnieuw. Een geladen model wordt ontladen.",
+          "Downloadt de nieuwe build en start Unsloth optimized llama.cpp opnieuw. Een geladen model wordt ontladen.",
         applyHintWithSize:
-          "Downloadt {size} en start llama.cpp opnieuw. Een geladen model wordt ontladen.",
-        switchedTo: "llama.cpp draait nu op {backend}.",
-        switchFailed: "Kan de llama.cpp-backend niet wijzigen.",
+          "Downloadt {size} en start Unsloth optimized llama.cpp opnieuw. Een geladen model wordt ontladen.",
+        switchedTo: "Unsloth optimized llama.cpp draait nu op {backend}.",
+        switchFailed: "Kan de Unsloth optimized llama.cpp-backend niet wijzigen.",
         switchInterrupted:
           "Het wisselen is onderbroken voordat het was voltooid.",
         envLocked:
@@ -3715,7 +3715,7 @@ export const nl = {
           hint: "Kies de llama.cpp-map met llama-server, of een build waarin die onder build/bin staat. De aangepaste runtime wordt gebruikt voor GGUF-chat, embeddings en ondersteunde spraakmodellen. Omgevingsvariabelen hebben nog steeds voorrang.",
           automatic: "Automatisch (meegeleverd)",
           bundled:
-            "Gebruikt de llama.cpp-runtime die door Unsloth is geïnstalleerd.",
+            "Gebruikt de Unsloth optimized llama.cpp-runtime die door Unsloth is geïnstalleerd.",
           active:
             "Je aangepaste llama-server wordt gebruikt bij het volgende laden van een model.",
           environmentManaged: "Beheerd door de omgevingsvariabele {variable}.",
@@ -3741,7 +3741,7 @@ export const nl = {
         },
         unsupported: {
           notInstalled:
-            "Er is geen beheerde llama.cpp-installatie gevonden, dus er is geen backend om te wisselen.",
+            "Er is geen beheerde Unsloth optimized llama.cpp-installatie gevonden, dus er is geen backend om te wisselen.",
           localLink:
             "llama.cpp is een lokale map die je zelf hebt gekoppeld, dus Unsloth vervangt die niet.",
           sourceBuild:
@@ -3754,7 +3754,7 @@ export const nl = {
             "Controles op updates zijn uitgeschakeld (UNSLOTH_DISABLE_UPDATE_CHECK=1), dus de beschikbare backends worden niet opgezocht.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inferentie inference cuda rocm hip vulkan metal cpu gpu versneller accelerator prebuilt wisselen engine aangepast pad map directory llama-server uitvoerbaar bestand binary",
+          "Unsloth optimized llama.cpp backend gguf inferentie inference cuda rocm hip vulkan metal cpu gpu versneller accelerator prebuilt wisselen engine aangepast pad map directory llama-server uitvoerbaar bestand binary",
       },
       modelMemory: {
         title: "Model laden",
@@ -4947,7 +4947,7 @@ export const nl = {
       packageVersion: "Pakketversie",
       backendVersion: "Backendversie",
       desktopAppVersionUnavailable: "Niet beschikbaar",
-      llamaCppVersion: "llama.cpp-versie",
+      llamaCppVersion: "Unsloth optimized llama.cpp-versie",
       audioCppVersion: "audio.cpp-versie",
       mlxVersion: "MLX-versie",
       fastflowlmVersion: "FastFlowLM-versie",
@@ -7719,7 +7719,7 @@ export const nl = {
     noItemisedNotes:
       "Deze build is ouder dan gespecificeerde release notes, dus de wijzigingen kunnen niet worden vergeleken.",
     compareFailed: "Kan deze releases niet vergelijken.",
-    llamaChangesLabel: "Nieuwe llama.cpp-wijzigingen van {from} tot {to}",
+    llamaChangesLabel: "Nieuwe Unsloth optimized llama.cpp-wijzigingen van {from} tot {to}",
     showingChanges: "{shown} van {total} wijzigingen getoond",
     noCarriedChanges:
       "Er zijn geen nieuwe overgenomen wijzigingen vermeld voor deze build.",
@@ -8313,9 +8313,9 @@ export const nl = {
       information: "Informatie",
     },
     llama: {
-      update: "llama.cpp bijwerken",
+      update: "Unsloth optimized llama.cpp bijwerken",
       updating: "Bijwerken...",
-      updated: "llama.cpp bijgewerkt naar {tag}.",
+      updated: "Unsloth optimized llama.cpp bijgewerkt naar {tag}.",
       latestBuild: "de nieuwste build",
       modelReloaded: "Je model is opnieuw geladen.",
       reloadToEnable: "Laad je model opnieuw om {drafter} in te schakelen.",
@@ -8346,10 +8346,10 @@ export const nl = {
       mtpNotFoundLocal:
         "Dit lokale model ondersteunt MTP, maar er is geen bijpassend drafterbestand gevonden. Zet de bijbehorende mtp-*.gguf naast het model of in de MTP-map ervan en laad het model opnieuw.",
       mtpNotFoundRemote:
-        "Dit model ondersteunt MTP, maar het drafterbestand kon niet worden gedownload. MTP staat daarom uit en het model valt terug op speculatieve n-gram-decodering als de llama.cpp-build dat ondersteunt. Controleer je netwerkverbinding of de toegang tot Hugging Face en laad het model opnieuw om de drafter nogmaals te proberen.",
+        "Dit model ondersteunt MTP, maar het drafterbestand kon niet worden gedownload. MTP staat daarom uit en het model valt terug op speculatieve n-gram-decodering als de Unsloth optimized llama.cpp-build dat ondersteunt. Controleer je netwerkverbinding of de toegang tot Hugging Face en laad het model opnieuw om de drafter nogmaals te proberen.",
       notInBuild:
-        "{drafter} is niet beschikbaar in de geïnstalleerde llama.cpp-build, dus dit model draait zonder.",
-      updateToEnable: "Werk llama.cpp bij om het in te schakelen.",
+        "{drafter} is niet beschikbaar in de geïnstalleerde Unsloth optimized llama.cpp-build, dus dit model draait zonder.",
+      updateToEnable: "Werk Unsloth optimized llama.cpp bij om het in te schakelen.",
     },
     context: {
       aboveFreeMemory:
@@ -8927,8 +8927,8 @@ export const nl = {
       anePrefillHint: "Leest lange prompts sneller door een deel van elke laag op de Neural Engine naast de GPU uit te voeren. Antwoorden kunnen iets veranderen. Het eerste laden duurt langer omdat deze Mac dan wordt gemeten.",
     },
     engram: {
-      unsupportedSwapped: "Deze llama.cpp-build kan geen aparte tabel laden, dus het volgende laden mislukt. Werk llama.cpp bij of kies de ingebouwde tabel.",
-      unsupported: "Voor het wisselen van de tabel is een nieuwere llama.cpp nodig. Werk die bij om een andere precisie te kiezen.",
+      unsupportedSwapped: "Deze Unsloth optimized llama.cpp-build kan geen aparte tabel laden, dus het volgende laden mislukt. Werk Unsloth optimized llama.cpp bij of kies de ingebouwde tabel.",
+      unsupported: "Voor het wisselen van de tabel is een nieuwere Unsloth optimized llama.cpp nodig. Werk die bij om een andere precisie te kiezen.",
       downloadsTable: "Bij het volgende laden wordt de {precision}-tabel ({size}) gedownload.",
       builtInNotNeeded: "De ingebouwde {precision}-tabel ({size}) is niet nodig.",
       downloadsBuiltIn: "Bij het volgende laden wordt de ingebouwde {precision}-tabel ({size}) gedownload.",

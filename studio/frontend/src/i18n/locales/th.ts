@@ -747,7 +747,7 @@ export const th = {
   },
   managedEngines: {
     strataFullInstall: "Strata ต้องใช้ Unsloth แบบติดตั้งเต็มรูปแบบ",
-    useLlamaCpp: "ใช้ llama.cpp",
+    useLlamaCpp: "ใช้ Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "เลือก GPU ที่จะใช้",
     parallelism: "โหมดหลาย GPU",
@@ -3491,7 +3491,7 @@ export const th = {
         sharedWithSystemRam: "ใช้ร่วมกับ RAM ของระบบ",
         estimatedAvailable: "พร้อมใช้งานโดยประมาณ: {value}",
         alsoSystemRam: "ยืม RAM ของระบบเพิ่มได้สูงสุด {value}",
-        llamaCppBuild: "llama.cpp รุ่น {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp รุ่น {backend}",
         ggufInference: "หน่วยความจำโมเดล GGUF",
         unavailable: "ไม่พร้อมใช้งาน",
         detecting: "กำลังตรวจหา GPU...",
@@ -3528,27 +3528,27 @@ export const th = {
       llamaBackend: {
         title: "เอนจินการอนุมาน GGUF",
         label: "แบ็กเอนด์การประมวลผล",
-        description: "แบ็กเอนด์ที่ llama.cpp ใช้รันโมเดล GGUF",
-        runningOn: "ขณะนี้ llama.cpp ทำงานบน {backend}",
-        hint: "ติดตั้งบิลด์ llama.cpp สำหรับแบ็กเอนด์นี้และคงไว้เมื่ออัปเดต มีประโยชน์เมื่อตัวเลือกอัตโนมัติแครชหรือไดรเวอร์ GPU ของคุณไม่รองรับ แสดงเฉพาะแบ็กเอนด์ที่มีบิลด์สำหรับเครื่องนี้ การเทรนไม่ได้รับผลกระทบ",
+        description: "แบ็กเอนด์ที่ Unsloth optimized llama.cpp ใช้รันโมเดล GGUF",
+        runningOn: "ขณะนี้ Unsloth optimized llama.cpp ทำงานบน {backend}",
+        hint: "ติดตั้งบิลด์ Unsloth optimized llama.cpp สำหรับแบ็กเอนด์นี้และคงไว้เมื่ออัปเดต มีประโยชน์เมื่อตัวเลือกอัตโนมัติแครชหรือไดรเวอร์ GPU ของคุณไม่รองรับ แสดงเฉพาะแบ็กเอนด์ที่มีบิลด์สำหรับเครื่องนี้ การเทรนไม่ได้รับผลกระทบ",
         autoWith: "อัตโนมัติ ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ไม่ได้ติดตั้ง ROCm",
           rocmNoAccess: "ไม่มีสิทธิ์เข้าถึง GPU",
-          otherRelease: "ต้องอัปเดต llama.cpp",
+          otherRelease: "ต้องอัปเดต Unsloth optimized llama.cpp",
           checkFailed: "ตรวจสอบไม่ได้",
           noBuild: "ไม่มีบิลด์สำหรับเครื่องนี้",
         },
         apply: "ใช้",
         applying: "กำลังติดตั้ง...",
         applyHint:
-          "ดาวน์โหลดบิลด์ใหม่และรีสตาร์ท llama.cpp โมเดลที่โหลดอยู่จะถูกยกเลิกการโหลด",
+          "ดาวน์โหลดบิลด์ใหม่และรีสตาร์ท Unsloth optimized llama.cpp โมเดลที่โหลดอยู่จะถูกยกเลิกการโหลด",
         applyHintWithSize:
-          "ดาวน์โหลด {size} และรีสตาร์ท llama.cpp โมเดลที่โหลดอยู่จะถูกยกเลิกการโหลด",
-        switchedTo: "ขณะนี้ llama.cpp ทำงานบน {backend}",
-        switchFailed: "ไม่สามารถเปลี่ยนแบ็กเอนด์ llama.cpp ได้",
+          "ดาวน์โหลด {size} และรีสตาร์ท Unsloth optimized llama.cpp โมเดลที่โหลดอยู่จะถูกยกเลิกการโหลด",
+        switchedTo: "ขณะนี้ Unsloth optimized llama.cpp ทำงานบน {backend}",
+        switchFailed: "ไม่สามารถเปลี่ยนแบ็กเอนด์ Unsloth optimized llama.cpp ได้",
         switchInterrupted: "การเปลี่ยนถูกขัดจังหวะก่อนเสร็จสิ้น",
         envLocked:
           "ตั้งเป็น {backend} โดยตัวแปรสภาพแวดล้อม UNSLOTH_LLAMA_CPP_BACKEND ซึ่งมีผลเหนือการตั้งค่านี้",
@@ -3557,7 +3557,7 @@ export const th = {
           description: "ใช้บิลด์ llama-server ของคุณเอง",
           hint: "เลือกโฟลเดอร์ llama.cpp ที่มี llama-server หรือบิลด์ที่มีไฟล์นี้อยู่ใน build/bin รันไทม์แบบกำหนดเองจะใช้สำหรับแชท GGUF เอ็มเบดดิง และโมเดลเสียงพูดที่รองรับ ตัวแปรสภาพแวดล้อมยังคงมีลำดับความสำคัญสูงกว่า",
           automatic: "อัตโนมัติ (ที่มาพร้อมแอป)",
-          bundled: "ใช้รันไทม์ llama.cpp ที่ Unsloth ติดตั้งไว้",
+          bundled: "ใช้รันไทม์ Unsloth optimized llama.cpp ที่ Unsloth ติดตั้งไว้",
           active: "llama-server แบบกำหนดเองของคุณจะถูกใช้ในการโหลดโมเดลครั้งถัดไป",
           environmentManaged: "จัดการโดยตัวแปรสภาพแวดล้อม {variable}",
           missingBinary:
@@ -3580,7 +3580,7 @@ export const th = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "ไม่พบการติดตั้ง llama.cpp ที่มีการจัดการ จึงไม่มีแบ็กเอนด์ให้เปลี่ยน",
+          notInstalled: "ไม่พบการติดตั้ง Unsloth optimized llama.cpp ที่มีการจัดการ จึงไม่มีแบ็กเอนด์ให้เปลี่ยน",
           localLink:
             "llama.cpp เป็นไดเรกทอรีภายในเครื่องที่คุณลิงก์ไว้เอง Unsloth จึงจะไม่แทนที่",
           sourceBuild: "llama.cpp นี้บิลด์จากซอร์สโค้ด จึงเปลี่ยนแบ็กเอนด์จากที่นี่ไม่ได้",
@@ -3592,7 +3592,7 @@ export const th = {
             "การตรวจหาอัปเดตปิดใช้อยู่ (UNSLOTH_DISABLE_UPDATE_CHECK=1) จึงไม่มีการค้นหาแบ็กเอนด์ที่พร้อมใช้งาน",
         },
         llamaBackendKeywords:
-          "แบ็กเอนด์ การอนุมาน เอนจิน โฟลเดอร์ พาธ llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "แบ็กเอนด์ การอนุมาน เอนจิน โฟลเดอร์ พาธ Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "การโหลดโมเดล",
@@ -4733,7 +4733,7 @@ export const th = {
       packageVersion: "เวอร์ชันแพ็กเกจ",
       backendVersion: "เวอร์ชันแบ็กเอนด์",
       desktopAppVersionUnavailable: "ไม่พร้อมใช้งาน",
-      llamaCppVersion: "เวอร์ชัน llama.cpp",
+      llamaCppVersion: "เวอร์ชัน Unsloth optimized llama.cpp",
       audioCppVersion: "เวอร์ชัน audio.cpp",
       mlxVersion: "เวอร์ชัน MLX",
       fastflowlmVersion: "เวอร์ชัน FastFlowLM",
@@ -7387,7 +7387,7 @@ export const th = {
     noItemisedNotes:
       "บิลด์นี้เก่ากว่าบันทึกประจำรุ่นแบบแยกรายการ จึงไม่สามารถเปรียบเทียบการเปลี่ยนแปลงได้",
     compareFailed: "ไม่สามารถเปรียบเทียบรีลีสเหล่านี้ได้",
-    llamaChangesLabel: "การเปลี่ยนแปลงใหม่ของ llama.cpp จาก {from} ถึง {to}",
+    llamaChangesLabel: "การเปลี่ยนแปลงใหม่ของ Unsloth optimized llama.cpp จาก {from} ถึง {to}",
     showingChanges: "แสดง {shown} จาก {total} การเปลี่ยนแปลง",
     noCarriedChanges: "ไม่มีการเปลี่ยนแปลงใหม่ที่นำมารวมไว้สำหรับบิลด์นี้",
     notesFor: "บันทึกประจำรุ่นสำหรับ {release}",
@@ -7955,9 +7955,9 @@ export const th = {
       information: "ข้อมูล",
     },
     llama: {
-      update: "อัปเดต llama.cpp",
+      update: "อัปเดต Unsloth optimized llama.cpp",
       updating: "กำลังอัปเดต...",
-      updated: "อัปเดต llama.cpp เป็น {tag} แล้ว",
+      updated: "อัปเดต Unsloth optimized llama.cpp เป็น {tag} แล้ว",
       latestBuild: "บิลด์ล่าสุด",
       modelReloaded: "โหลดโมเดลของคุณใหม่แล้ว",
       reloadToEnable: "โหลดโมเดลของคุณใหม่เพื่อเปิดใช้ {drafter}",
@@ -7988,9 +7988,9 @@ export const th = {
       mtpNotFoundLocal:
         "โมเดลภายในเครื่องนี้รองรับ MTP แต่ไม่พบไฟล์ drafter ที่ตรงกัน ให้วางไฟล์ mtp-*.gguf ไว้ข้างโมเดลหรือในโฟลเดอร์ MTP ของโมเดล แล้วโหลดโมเดลใหม่",
       mtpNotFoundRemote:
-        "โมเดลนี้รองรับ MTP แต่ไม่สามารถดาวน์โหลดไฟล์ drafter ได้ MTP จึงปิดอยู่และโมเดลจะใช้การถอดรหัสแบบคาดการณ์ด้วย n-gram แทนหากบิลด์ llama.cpp รองรับ ตรวจสอบการเชื่อมต่อเครือข่ายหรือการเข้าถึง Hugging Face แล้วโหลดโมเดลใหม่เพื่อลอง drafter อีกครั้ง",
-      notInBuild: "บิลด์ llama.cpp ที่ติดตั้งอยู่ไม่มี {drafter} โมเดลนี้จึงทำงานโดยไม่ใช้",
-      updateToEnable: "อัปเดต llama.cpp เพื่อเปิดใช้",
+        "โมเดลนี้รองรับ MTP แต่ไม่สามารถดาวน์โหลดไฟล์ drafter ได้ MTP จึงปิดอยู่และโมเดลจะใช้การถอดรหัสแบบคาดการณ์ด้วย n-gram แทนหากบิลด์ Unsloth optimized llama.cpp รองรับ ตรวจสอบการเชื่อมต่อเครือข่ายหรือการเข้าถึง Hugging Face แล้วโหลดโมเดลใหม่เพื่อลอง drafter อีกครั้ง",
+      notInBuild: "บิลด์ Unsloth optimized llama.cpp ที่ติดตั้งอยู่ไม่มี {drafter} โมเดลนี้จึงทำงานโดยไม่ใช้",
+      updateToEnable: "อัปเดต Unsloth optimized llama.cpp เพื่อเปิดใช้",
     },
     context: {
       aboveFreeMemory:
@@ -8560,8 +8560,8 @@ export const th = {
       anePrefillHint: "อ่านพรอมต์ยาวได้เร็วขึ้นโดยรันบางส่วนของแต่ละเลเยอร์บน Neural Engine ควบคู่กับ GPU คำตอบอาจเปลี่ยนเล็กน้อย การโหลดครั้งแรกจะนานขึ้นขณะวัดผลบน Mac เครื่องนี้",
     },
     engram: {
-      unsupportedSwapped: "บิลด์ llama.cpp นี้โหลดตารางแยกไม่ได้ การโหลดครั้งถัดไปจะล้มเหลว อัปเดต llama.cpp หรือเลือกตารางในตัว",
-      unsupported: "การสลับตารางต้องใช้ llama.cpp ที่ใหม่กว่า อัปเดตเพื่อเลือกความแม่นยำอื่น",
+      unsupportedSwapped: "บิลด์ Unsloth optimized llama.cpp นี้โหลดตารางแยกไม่ได้ การโหลดครั้งถัดไปจะล้มเหลว อัปเดต Unsloth optimized llama.cpp หรือเลือกตารางในตัว",
+      unsupported: "การสลับตารางต้องใช้ Unsloth optimized llama.cpp ที่ใหม่กว่า อัปเดตเพื่อเลือกความแม่นยำอื่น",
       downloadsTable: "การโหลดครั้งถัดไปจะดาวน์โหลดตาราง {precision} ({size})",
       builtInNotNeeded: "ไม่จำเป็นต้องใช้ตาราง {precision} ในตัว ({size})",
       downloadsBuiltIn: "การโหลดครั้งถัดไปจะดาวน์โหลดตาราง {precision} ในตัว ({size})",
