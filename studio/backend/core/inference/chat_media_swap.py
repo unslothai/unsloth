@@ -206,7 +206,6 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
         credential = (_account_key(), SecretStr(request.hf_token)) if request.hf_token else None,
         launch = request.model_copy(
             update = {
-                # The loader inherits precision and context on a private request copy.
                 "load_in_4bit": entry.get("load_in_4bit_requested", request.load_in_4bit),
                 "mlx_preserve_dtype": entry.get("mlx_preserve_dtype", request.mlx_preserve_dtype),
                 "max_seq_length": entry.get("max_seq_length_requested", request.max_seq_length),
@@ -517,7 +516,7 @@ class StudioChat:
             if kv:
                 from core.inference.llama_keepwarm import _set_kv_resume
 
-                # Restored by the next load, as after any eviction; no identity: it holds a Process.
+                # No identity: an identity would hold a Process.
                 _set_kv_resume({**kv, "origin": "swap"})
             launch = snap.launch
             if snap.credential is not None:
