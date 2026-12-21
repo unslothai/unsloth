@@ -13922,12 +13922,10 @@ _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
 
 @dataclass(frozen = True)
 class _PinOptIn:
-    env: str  # the llama.cpp switch, set to ``value``
+    env: str
     switch: str  # UNSLOTH_* kill switch
     globs: tuple  # libraries one of which must read ``env``
-    archs: Optional[
-        frozenset
-    ]  # GGUF general.architecture values measured; None: any (``cpu_types`` gates)
+    archs: Optional[frozenset]  # None: any architecture (cpu_types gates)
     backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
     single_gpu: bool = True
     requires: tuple = ()  # switches that must be "1" first (stacked measurements)
@@ -13936,19 +13934,17 @@ class _PinOptIn:
     )
     host: Optional[Callable[[], bool]] = None  # host predicate (CPU vendor), not lifted by =on
     value: str = "1"
-    # ggml weight types of which at least one tensor must run on the CPU (_cpu_runs_weight_types), not lifted by =on
+    # ggml types, at least one tensor of which must run on the CPU (_cpu_runs_weight_types); =on never lifts it
     cpu_types: frozenset = frozenset()
 
 
 # GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
 _GGML_TYPE_NVFP4 = 40
-# Windows names the CPU backend ggml-cpu-<isa>.dll; a glob family joins every scan of the files it names.
 _GGML_CPU_FP4_LIB_GLOBS = ("libggml-cpu*.so*", "ggml-cpu*.dll", "llama-server")
 
 
 @functools.lru_cache(maxsize = 64)
 def _gguf_file_weight_types(path: str, _size: int, _mtime_ns: int) -> "tuple[frozenset, frozenset]":
-    """(routed expert, other) ggml type ids of one GGUF's tensors, read from its header only."""
     from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
 
     experts: set = set()
@@ -13970,7 +13966,7 @@ def _gguf_file_weight_types(path: str, _size: int, _mtime_ns: int) -> "tuple[fro
 
 
 def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
-    """``_gguf_file_weight_types`` over every shard of a split; cached per file identity. Raises on a missing shard."""
+    """Over every shard of a split; a missing shard raises, so the row stays closed."""
     from core.inference.offload_layout import split_shard_paths
 
     experts: frozenset = frozenset()
@@ -13986,9 +13982,6 @@ def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
 def _cpu_runs_weight_types(
     cmd: Sequence[str], env: Mapping[str, str], types: frozenset, weights_on_cpu: bool
 ) -> bool:
-    """Whether a tensor of one of ``types`` in the target GGUF runs on the CPU: any weight when the whole target
-    does (no GPU, a CPU device, -ngl 0), else a routed expert when argv keeps the experts in host RAM
-    (-ot exps=CPU, --cpu-moe, --n-cpu-moe N)."""
     model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
     if not model:
         return False
@@ -14070,10 +14063,7 @@ _PIN_OPT_INS = (
         when = _cpu_experts_no_cache,
         host = _linux_amd_x86,
     ),
-    # 4-row FP4 x Q8_0 dot reusing one activation block (MUL_MAT / MUL_MAT_ID; AVX-512 VNNI builds skip decode
-    # columns). On x86 only NVFP4 tensors take it (MXFP4 only on ARM NEON, never timed). Inkling-2-Mini UD-Q4_K_XL
-    # (NVFP4 experts) CPU-only on a Ryzen 9 9950X: pp512 +28.6%, server 4K prompt +22.4%, decode flat; AVX2 (experts
-    # on the CPU): decode +2.9%, 4K prompt +13.4%; same greedy text, KLD equal to A/A.
+    # Measured on Inkling-2-Mini UD-Q4_K_XL (NVFP4 experts). On x86 NVFP4 only (MXFP4 only on ARM NEON, never timed).
     _PinOptIn(
         "GGML_CPU_FP4_ROWS4",
         "UNSLOTH_CPU_FP4_ROWS4",
@@ -14110,9 +14100,7 @@ def _pin_opt_in_env(
 ) -> list:
     """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
 
-    ``backend`` may be a callable: it is probed once, and only for a backend-gated row whose other gates passed.
-    ``weights_on_cpu`` (the whole target runs on the CPU: no usable GPU) may be one too, asked only by a
-    ``cpu_types`` row."""
+    ``backend`` and ``weights_on_cpu`` may be callables: each runs lazily, at most once."""
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
         return []
@@ -37167,9 +37155,7 @@ class LlamaCppBackend:
         cpu_only: Optional[bool] = None,
         no_gpu: Optional[bool] = None,
     ) -> Optional[dict]:
-        """A copy of ``env`` with the measured pin opt-ins for this spawn, or None when no row applies.
-
-        ``no_gpu``: the load found no GPU the model can use; None reads the last load's count and the build."""
+        """``no_gpu`` None: the last load's GPU count, else whether the binary ships no GPU backend."""
         _arch = getattr(self, "_architecture", None)
         if not cmd or not any(row.archs is None or _arch in row.archs for row in _PIN_OPT_INS):
             return None

@@ -226,7 +226,6 @@ def test_spawn_env_is_a_copy(tmp_path):
     assert backend._pin_opt_in_spawn_env(cmd, base, (0,)) is None
 
 
-# GGML_CPU_FP4_ROWS4=2: a property of the weights (NVFP4 tensors that run on the CPU), not of the architecture.
 NVFP4, MXFP4, Q4_K, Q8_0, F32 = 40, 39, 12, 8, 0
 FP4 = "GGML_CPU_FP4_ROWS4"
 EXPERTS_NVFP4 = (
@@ -270,7 +269,6 @@ def _fp4(
     on_cpu = False,
     arch = "nvfp4_arch",
 ):
-    # An architecture no other row lists, so only the FP4 row can answer.
     env = {} if env is None else env
     cmd = [binary, "-m", model, *args]
     done = lc._pin_opt_in_env(
@@ -283,12 +281,10 @@ def test_fp4_cpu_only_nvfp4_gets_2(tmp_path, x86):
     binary, model = _build(tmp_path), _gguf(tmp_path / "m.gguf", EXPERTS_NVFP4)
     done, env = _fp4(binary, model, on_cpu = True)
     assert done == [FP4] and env == {FP4: "2"}
-    # Read lazily, and the argv forms of a CPU-only target count too.
     done, env = _fp4(binary, model, on_cpu = lambda: True)
     assert env == {FP4: "2"}
     for args in (["--device", "none"], ["-ngl", "0"]):
         assert _fp4(binary, model, args)[1] == {FP4: "2"}
-    # Any architecture: the file decides.
     assert _fp4(binary, model, on_cpu = True, arch = "some_new_arch")[1] == {FP4: "2"}
 
 
@@ -320,9 +316,7 @@ def test_fp4_spill_needs_nvfp4_in_the_experts(tmp_path, x86):
         tmp_path / "d.gguf",
         (("blk.0.attn_q.weight", NVFP4), ("blk.0.ffn_gate_exps.weight", Q4_K)),
     )
-    # Experts on the CPU are Q4_K; the NVFP4 projection stays on the GPU.
     assert _fp4(binary, dense_only, ["--cpu-moe"]) == ([], {})
-    # On a CPU-only launch it runs on the CPU too.
     assert _fp4(binary, dense_only, on_cpu = True)[1] == {FP4: "2"}
 
 
@@ -346,7 +340,6 @@ def test_fp4_needs_an_x86_linux_or_windows_host(tmp_path, monkeypatch, platform_
     monkeypatch.setattr("platform.machine", lambda: machine)
     monkeypatch.delenv("PROCESSOR_ARCHITEW6432", raising = False)
     assert not lc._x86_64_linux_or_windows()
-    # The host gate runs before the build and the file are read.
     binary, model = _build(tmp_path), _gguf(tmp_path / "m.gguf", EXPERTS_NVFP4)
     assert _fp4(binary, model, on_cpu = True) == ([], {})
     monkeypatch.setattr(lc.sys, "platform", "linux")
@@ -379,7 +372,6 @@ def test_fp4_build_without_the_marker_is_left_alone(tmp_path, x86, monkeypatch):
     binary, model = _build(tmp_path, libs), _gguf(tmp_path / "m.gguf", EXPERTS_NVFP4)
     asked = []
     monkeypatch.setattr(lc, "_gguf_weight_types", lambda path: asked.append(path))
-    # Neither the no-GPU probe nor the header read runs on a build without the switch.
     assert _fp4(binary, model, on_cpu = lambda: asked.append("probe") or True) == ([], {})
     assert asked == []
 
@@ -388,7 +380,6 @@ def test_fp4_kill_switch(tmp_path, x86, monkeypatch):
     binary, model = _build(tmp_path), _gguf(tmp_path / "m.gguf", EXPERTS_NVFP4)
     monkeypatch.setenv("UNSLOTH_CPU_FP4_ROWS4", "off")
     assert _fp4(binary, model, on_cpu = True) == ([], {})
-    # =on never lifts the weights, host or build gates.
     monkeypatch.setenv("UNSLOTH_CPU_FP4_ROWS4", "on")
     assert _fp4(binary, model) == ([], {})
     assert _fp4(binary, model, on_cpu = True)[1] == {FP4: "2"}
@@ -397,7 +388,7 @@ def test_fp4_kill_switch(tmp_path, x86, monkeypatch):
 def test_fp4_reads_every_shard_and_fails_closed(tmp_path, x86):
     binary = _build(tmp_path)
     first = _gguf(tmp_path / "M-00001-of-00002.gguf", (("blk.0.attn_q.weight", Q8_0),))
-    assert _fp4(binary, first, ["--cpu-moe"]) == ([], {})  # shard 2 missing: unknown, left alone
+    assert _fp4(binary, first, ["--cpu-moe"]) == ([], {})
     _gguf(tmp_path / "M-00002-of-00002.gguf", (("blk.1.ffn_up_exps.weight", NVFP4),), arch = "")
     assert _fp4(binary, first, ["--cpu-moe"])[1] == {FP4: "2"}
     (tmp_path / "bad.gguf").write_bytes(b"GGUF\3\0\0\0")
@@ -426,18 +417,16 @@ def test_fp4_spawn_env(tmp_path, x86):
     backend._detected_gpu_count = 1
     base = {"PATH": "/usr/bin"}
     cmd = [_build(tmp_path), "-m", _gguf(tmp_path / "m.gguf", EXPERTS_NVFP4)]
-    # Every GPU-resident layer: nothing to add.
     assert backend._pin_opt_in_spawn_env(cmd, base, (0,)) is None
     for kwargs in ({"cpu_only": True}, {"no_gpu": True}):
         out = backend._pin_opt_in_spawn_env(cmd, base, (0,), **kwargs)
         assert out == {**base, FP4: "2"} and base == {"PATH": "/usr/bin"}
     assert backend._pin_opt_in_spawn_env(cmd, base, ()) == {**base, FP4: "2"}
-    # The text-only retry passes no no_gpu: the last load's GPU count answers.
     backend._detected_gpu_count = 0
     assert backend._pin_opt_in_spawn_env(cmd, base, None) == {**base, FP4: "2"}
     backend._detected_gpu_count = 1
     assert backend._pin_opt_in_spawn_env(cmd, base, None, no_gpu = False) is None
-    # Spilled experts on a GPU launch; the AMD-only MMID row also applies to this Inkling.
+    # Spilled experts also take the AMD-only MMID row.
     out = backend._pin_opt_in_spawn_env(cmd + ["--cpu-moe"], base, (0,))
     assert out == {**base, FP4: "2", "GGML_CPU_MMID_LOCAL_WIDE": "1"}
 

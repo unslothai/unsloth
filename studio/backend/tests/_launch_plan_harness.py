@@ -403,7 +403,6 @@ def cells(full = None):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
-    # GGML_CPU_FP4_ROWS4: Inkling-2-Mini's routed experts are NVFP4; Gemma-4 has no FP4 tensor.
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
     add("cpu-linux", "gemma4_26b_a4b_q4kxl", 0, 0, 32, "pin_oi_lib")

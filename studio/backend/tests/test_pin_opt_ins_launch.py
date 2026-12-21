@@ -131,12 +131,9 @@ def _fp4(row):
 
 
 def test_cpu_only_nvfp4_launch_gets_fp4_rows4(plans):
-    # Inkling-2-Mini UD-Q4_K_XL: routed experts are NVFP4, and a CPU-only host runs them all.
     assert _fp4(plans["ink_cpu"]) == "2"
     assert _fp4(plans["ink_cpu_off"]) is None
-    # A build that does not read the switch (the stub libraries) is left alone.
     assert _fp4(plans["ink_cpu_stock"]) is None
-    # Same plan otherwise.
     plain = {**plans["ink_cpu"], "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["ink_cpu_stock"], "env_added": {}})
 
@@ -147,7 +144,6 @@ def test_spilled_nvfp4_experts_get_fp4_rows4(plans):
 
 
 def test_fp4_rows4_needs_nvfp4_weights_on_the_cpu(plans):
-    # Gemma-4 has no FP4 tensor; a GPU-resident Inkling keeps its NVFP4 experts on the GPU.
     assert _fp4(plans["g_cpu"]) is None
     assert _fp4(plans["ink24"]) is None
     for key in ("g12", "g12_ot", "g24", "g16_rocm", "ink", "q4"):
