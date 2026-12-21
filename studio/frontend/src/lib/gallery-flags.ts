@@ -195,7 +195,6 @@ export function recoveredGalleryItems<T extends FlaggableItem>(
   baseline: NewRecordProbeBaseline,
   items: T[],
 ): T[] {
-  if (!baseline.canJudgeUnpinned) return [];
   const seen = new Set(baseline.knownIds);
   return items.filter((item) => {
     if (seen.has(item.id)) return false;
