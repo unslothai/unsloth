@@ -803,8 +803,8 @@ _LIBS = {
         "llama-common.dll": _COMMON_LIB,
     },
     "cuda": {
-        "libggml-cuda.so": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0",
-        "ggml-cuda.dll": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0",
+        "libggml-cuda.so": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0GGML_CUDA_MMQ_PREC\0",
+        "ggml-cuda.dll": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0GGML_CUDA_MMQ_PREC\0",
     },
     "rocm": {"libggml-hip.so": b"x\0HIP\0", "ggml-hip.dll": b"x\0HIP\0"},
     "vulkan": {"libggml-vulkan.so": b"x\0", "ggml-vulkan.dll": b"x\0"},
