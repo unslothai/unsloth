@@ -38,6 +38,14 @@ const main=document.querySelector("main");
 const root=createRoot(main);
 const all=s=>[...main.querySelectorAll(s)];
 const check=(ok,name)=>{if(!ok)throw Error(name)};
+const checkScheduleGap=tag=>{
+  const first=main.querySelector("button[aria-pressed]");
+  const group=first.parentElement;
+  const title=group.previousElementSibling;
+  const gap=group.getBoundingClientRect().top-title.getBoundingClientRect().bottom;
+  const expected=parseFloat(getComputedStyle(group).columnGap)*Number(main.style.zoom||1);
+  check(gap>0 && Math.abs(gap-expected)<1,tag+" schedule gap "+gap+" expected "+expected);
+};
 let count=0;
 try{
  for(const lang of [en,ru]){
@@ -100,7 +108,9 @@ try{
     for(const el of all(".energy-grid,input,button,select")){
       check(el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1,tag+" "+el.outerHTML.slice(0,120));
     }
+    checkScheduleGap(tag+" timeline");
     click(lang.electricity.byZone);
+    checkScheduleGap(tag+" by zone");
     for (const el of all(".energy-ranges,textarea")){
       check(el.scrollWidth<=el.clientWidth+1,tag+" by zone overflow");
     }

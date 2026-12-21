@@ -68,6 +68,11 @@ const poll=location.search.includes("sampler")?null:setInterval(()=>{
  const button=document.querySelector('[data-testid="settings-tab-resources"]'),rail=rect(button.closest("nav")),tab=rect(button);
  const close=rect(scroll.previousElementSibling);const arrow=getComputedStyle(rows[0].querySelector("span"),"::before").content;
  const r={clear:close.bottom<=pane.top+1||close.right<=pane.left+1,arrow:(arrow==="none"&&getComputedStyle(form.querySelector(".energy-head")).display!=="none")||arrow.includes("\\u2192"),nav:tab.left>=rail.left-1&&tab.right<=rail.right+1,touch:matchMedia("(pointer:coarse)").matches,none:matchMedia("(pointer:none)").matches,w:innerWidth,h:innerHeight,rows:rows.length,outer:Math.round(dialog.left),left:Math.round(box.left-pane.left),right:Math.round(pane.right-box.right),overflow:scroll.scrollWidth-scroll.clientWidth,cuts,actions:new Set(rows.map(x=>rect(x.querySelector("button")).left)).size,min:Math.min(...[...form.querySelectorAll("button,select,input:not([type=checkbox])")].filter(x=>x.offsetWidth).map(x=>rect(x).height))};
+ const heading=form.querySelector(":scope > strong");
+ const presets=form.querySelector(".energy-presets");
+ r.scheduleGap=rect(heading.nextElementSibling).top-rect(heading).bottom;
+ // At tablet widths the preset label and buttons share a row.
+ r.presetGap=parseFloat(getComputedStyle(presets).rowGap);
  if(location.search.includes("ranges")) {
    form.querySelectorAll("button[aria-pressed]")[1].click();
    setTimeout(()=>{
@@ -254,6 +259,8 @@ try {
       r.clear &&
         r.arrow &&
         r.nav &&
+        r.scheduleGap > 0 &&
+        Math.abs(r.scheduleGap - r.presetGap) < 1 &&
         r.rows === 7 &&
         r.actions === 1 &&
         !r.cuts.length &&

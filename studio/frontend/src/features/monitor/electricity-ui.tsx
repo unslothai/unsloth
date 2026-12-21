@@ -450,7 +450,7 @@ export function ElectricitySettings() {
           </div>
         ))}
       </div>
-      <strong>{t("electricity.schedule")} (HH:MM)</strong>
+      <strong className="mb-2 block">{t("electricity.schedule")} (HH:MM)</strong>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} aria-pressed={!ranges}
           disabled={!!ranges && !parsed?.slots}
