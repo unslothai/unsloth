@@ -14120,6 +14120,51 @@ def _cpu_runs_weight_types(
     return bool(types & _gguf_weight_types(model)[0])
 
 
+_GGML_TYPE_MXFP4 = 39
+# ggml-cuda MMQ quantizes the activations of MXFP4 / NVFP4 weights to 4 bit on Blackwell by default (W4A4);
+# q8 keeps q8_1 activations (W4A8). Only MMQ (batches above 8 tokens: prompt processing) is affected, decode
+# (MMVQ, MTP verify included) is q8_1 already. NemoChonk UD-Q4_K_XL (MXFP4 experts), RTX PRO 6000 Blackwell,
+# KLD vs CPU: 0.034 (PPL +3.1%) default, 0.0017 (PPL +0.15%) with q8.
+_CUDA_MMQ_PREC_ENV = "GGML_CUDA_MMQ_PREC"
+_FP4_ACT_PREC_ENV = "UNSLOTH_FP4_ACT_PREC"  # q8 (default) or auto (llama.cpp's default)
+# NVFP4-only models (Inkling NVFP4 experts, Maya-L NVFP4) are left out: their 4-bit-activation accuracy is not measured yet.
+_FP4_ACT_PREC_TYPES = frozenset({_GGML_TYPE_MXFP4})
+
+
+def _blackwell_sm(sm: Optional[int]) -> bool:
+    """sm_100 / sm_103 / sm_110 / sm_120 / sm_121; ggml's 4-bit path itself is sm_120+ only."""
+    return sm is not None and 100 <= sm < 130
+
+
+def _fp4_act_prec_value(
+    env: Mapping[str, str],
+    *,
+    gpu_sms: Iterable[Optional[int]],
+    model_types: Callable[[], "tuple[frozenset, frozenset]"],
+    lib_reads_env: Callable[[], bool],
+) -> Optional[str]:
+    """GGML_CUDA_MMQ_PREC for llama-server, or None to leave its env as is (a user value always wins)."""
+    if _CUDA_MMQ_PREC_ENV in env:
+        return None
+    raw = str(env.get(_FP4_ACT_PREC_ENV) or "q8").strip().lower()
+    if raw == "auto" or raw in _SWITCH_OFF:
+        return None
+    if raw != "q8":
+        logger.warning("Ignoring %s=%r (q8 or auto); using q8.", _FP4_ACT_PREC_ENV, raw)
+    if not any(_blackwell_sm(sm) for sm in gpu_sms):
+        return None
+    try:
+        if not lib_reads_env():
+            return None
+        experts, other = model_types()
+    except Exception as exc:  # noqa: BLE001 -- unknown build or GGUF: leave llama.cpp's default
+        logger.debug("%s probe failed: %s", _CUDA_MMQ_PREC_ENV, exc)
+        return None
+    if not _FP4_ACT_PREC_TYPES & (experts | other):
+        return None
+    return "q8"
+
+
 def _x86_64_linux_or_windows() -> bool:
     if not (sys.platform.startswith("linux") or sys.platform == "win32"):
         return False
@@ -37354,6 +37399,58 @@ class LlamaCppBackend:
             return None
         return _env
 
+    def _fp4_act_prec_spawn_env(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        child_gpu_physical_ids: Optional[tuple[int, ...]],
+        *,
+        cpu_only: Optional[bool] = None,
+    ) -> Optional[dict]:
+        """``env`` plus GGML_CUDA_MMQ_PREC=q8 for an MXFP4 model on a Blackwell card, else None."""
+        if not cmd or _CUDA_MMQ_PREC_ENV in env:
+            return None
+        if cpu_only is None:
+            cpu_only = _device_selection_is_cpu(cmd, env)
+        if cpu_only or (child_gpu_physical_ids is not None and not child_gpu_physical_ids):
+            return None
+
+        def _gpu_sms():
+            if child_gpu_physical_ids is not None and len(child_gpu_physical_ids) == 1:
+                yield self._single_cuda_gpu_sm(child_gpu_physical_ids[0])
+                return
+            caps = self._cuda_compute_caps()
+            ids = caps if child_gpu_physical_ids is None else child_gpu_physical_ids
+            for i in ids:
+                yield caps.get(i)
+
+        def _model_types():
+            model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get(
+                "LLAMA_ARG_MODEL"
+            )
+            if not model:
+                return frozenset(), frozenset()
+            return _gguf_weight_types(model)
+
+        value = _fp4_act_prec_value(
+            env,
+            gpu_sms = _gpu_sms(),
+            model_types = _model_types,
+            lib_reads_env = lambda: _lib_reads_env(
+                _llama_lib_dir(cmd[0]), _GGML_CUDA_LIB_GLOBS, _CUDA_MMQ_PREC_ENV
+            ),
+        )
+        if value is None:
+            return None
+        logger.info(
+            "Launching with %s=%s: 8-bit activations for MXFP4 weights on Blackwell "
+            "(prompt processing; %s=auto keeps llama.cpp's 4-bit default).",
+            _CUDA_MMQ_PREC_ENV,
+            value,
+            _FP4_ACT_PREC_ENV,
+        )
+        return {**env, _CUDA_MMQ_PREC_ENV: value}
+
     def _start_llama_process(
         self,
         cmd: list[str],
@@ -37410,6 +37507,9 @@ class LlamaCppBackend:
         _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids)
         if _pin_env is not None:
             env = _pin_env
+        _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
+        if _fp4_env is not None:
+            env = _fp4_env
         self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
@@ -52101,6 +52201,14 @@ class LlamaCppBackend:
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
+                        _fp4_env = self._fp4_act_prec_spawn_env(
+                            _spawn_argv,
+                            _attempt_env,
+                            _child_gpu_physical_ids,
+                            cpu_only = _spawn_cpu_only,
+                        )
+                        if _fp4_env is not None:
+                            _attempt_env = _fp4_env
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -66110,6 +66218,7 @@ _binary_scan.register(
             _CUDA_HC_PROMPT_FUSE_ENV,
             _CUDA_MMQ_FIXUP_FAST_ENV,
             _CUDA_MMVQ_F32_ACT_ENV,
+            _CUDA_MMQ_PREC_ENV,
             _CUDA_MOE_REDUCE_INPLACE_ENV,
             _CUDA_MOE_SCALE_REDUCE_ENV,
             _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
