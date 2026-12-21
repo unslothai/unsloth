@@ -149,8 +149,8 @@ export function useTauriBackend() {
   const [startupMessage, setStartupMessageState] = useState<StartupMessage>(
     INITIAL_STARTUP_MESSAGE,
   );
-  // Backend and installer output arrives one event per line, hundreds at a time (a trained-model
-  // scan logs a line per run). One state update per frame instead of a TauriWrapper render per line.
+  // Output arrives one event per line, hundreds at a time: one state update per frame, not a
+  // TauriWrapper render per line.
   const [logBuffer] = useState(() => new BackendLogBuffer());
   const lineFlushRef = useRef<{ frame: number; timer: number } | null>(null);
   const flushLogLines = useCallback(() => {

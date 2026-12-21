@@ -7,8 +7,7 @@
 // (2,550 per body-level restyle at 40 turns in Liquid Glass; thread scroll at 200 turns 0.6-1.2 s
 // of main-thread CPU against 0.17-0.21 s). Only class-declared transitions and the overlays
 // native-view.ts follows keep the 0.01ms that still fires transitionend. `initial`, not a written 0s:
-// both compute to 0s, but a written 0s on every element made WebKit's restyles far slower (a model
-// picker with 600 rows reopened in 5.7 s against 2.8 s with `initial`).
+// both compute to 0s, but WebKit restyles far slower with the written one.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
