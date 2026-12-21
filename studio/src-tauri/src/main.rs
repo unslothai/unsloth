@@ -226,7 +226,6 @@ fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
     start_hidden
 }
 
-/// Only a login start with a way back to the window can honor `--hidden`.
 #[tauri::command]
 fn was_launched_hidden(app: tauri::AppHandle) -> bool {
     *LAUNCHED_HIDDEN.get_or_init(|| resolve_launched_hidden(&app))

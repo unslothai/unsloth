@@ -243,8 +243,7 @@ fn gstreamer_library_dir() -> Option<PathBuf> {
     Some(library.canonicalize().ok()?.parent()?.to_path_buf())
 }
 
-/// libappindicator-sys panics if neither library loads. Check in the running
-/// desktop so the optional tray never decides which WebKitGTK AppRun picks.
+/// libappindicator-sys panics if neither library loads; the tray must never decide which WebKitGTK AppRun picks.
 #[cfg(target_os = "linux")]
 pub fn tray_available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

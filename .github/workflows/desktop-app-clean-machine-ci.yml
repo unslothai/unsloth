@@ -834,7 +834,6 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$SECOND_REMOVE" ]]; then
-            # Without AppIndicator, auto must still launch on the host WebKitGTK.
             DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq "$SECOND_REMOVE"
             if ldconfig -p | grep -Eq 'lib(ayatana-)?appindicator3\.so\.1'; then
               echo "::error::an AppIndicator library is still installed after removing $SECOND_REMOVE"
