@@ -224,3 +224,95 @@ def test_the_bos_probe_runs_once_per_tokenizer(raw_text, tokenizer):
 
     assert [chunk["input_ids"][0] for chunk in chunks] == [2, 2]
     assert sum(probes) == 1
+
+
+@pytest.mark.parametrize("tokenized", [True, False])
+def test_batch_encoding_matches_independent_documents(raw_text, tokenizer, tokenized):
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    calls = []
+
+    class Counting(type(tokenizer)):
+        def __call__(self, text, **kwargs):
+            calls.append(text)
+            return super().__call__(text, **kwargs)
+
+    tokenizer.__class__ = Counting
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 5, stride = 2)
+    docs = ["[BOS] alpha", " ", "beta gamma", "delta . [USER] beta ? alpha " * 3]
+    expected = [row for text in docs for row in loader.chunk_text(text, tokenized)]
+    calls.clear()
+
+    assert loader._chunk_documents(docs, tokenized) == expected
+    assert calls == [[docs[0], docs[2], docs[3]]]
+
+
+@pytest.mark.parametrize("error", [TypeError, AttributeError])
+def test_batch_encoding_limits_live_records_and_falls_back(raw_text, tokenizer, error):
+    sizes = []
+
+    class Limited(type(tokenizer)):
+        def __call__(self, text, **kwargs):
+            if isinstance(text, list):
+                sizes.append(len(text))
+                if "delta" in text:
+                    raise error("single input only")
+            return super().__call__(text, **kwargs)
+
+    tokenizer.__class__ = Limited
+    loader = raw_text.RawTextDataLoader(tokenizer)
+    docs = ["alpha"] * 1024 + ["beta", "delta"]
+    rows = loader._chunk_documents(docs, True)
+    assert sizes == [256, 256, 256, 256, 2]
+    assert [row["input_ids"] for row in rows] == [[5, 1]] * 1024 + [[6, 1], [8, 1]]
+
+
+@pytest.mark.parametrize("batch_ids", [1, [[[5]]] * 256])
+def test_invalid_batch_shape_retries_documents_individually(raw_text, tokenizer, batch_ids):
+    attempts = []
+
+    class Scalar(type(tokenizer)):
+        def __call__(self, text, **kwargs):
+            if isinstance(text, list):
+                attempts.append(len(text))
+                return {"input_ids": batch_ids}
+            return super().__call__(text, **kwargs)
+
+    tokenizer.__class__ = Scalar
+    loader = raw_text.RawTextDataLoader(tokenizer)
+    rows = loader._chunk_documents(["alpha"] * 300, True)
+    assert attempts == [256]
+    assert [row["input_ids"] for row in rows] == [[5, 1]] * 300
+
+
+def test_batching_isolates_oversized_documents(raw_text):
+    long_doc = "x" * 256001
+    groups = raw_text.RawTextDataLoader._document_batches(["a", long_doc, "b", "c"])
+    assert list(groups) == [["a"], [long_doc], ["b", "c"]]
+
+
+def test_document_chunking_respects_smart_chunk_text_override(raw_text, tokenizer):
+    class Loader(raw_text.RawTextDataLoader):
+        def smart_chunk_text(self, text, chunk_size, stride, return_tokenized):
+            return [(text, chunk_size, stride, return_tokenized)]
+
+    loader = Loader(tokenizer, chunk_size = 5, stride = 2)
+    docs = ["alpha", " ", "beta"]
+    assert loader._chunk_documents(docs, False) == [(text, 5, 2, False) for text in docs]
+
+
+def test_single_document_uses_smart_chunk_text_directly(raw_text, tokenizer):
+    class Loader(raw_text.RawTextDataLoader):
+        def chunk_text(self, text):
+            return [text]
+
+    loader = Loader(tokenizer)
+    assert loader._chunk_documents(["alpha"], True)[0]["input_ids"] == [5, 1]
+
+
+def test_document_batches_validate_updated_stride(raw_text, tokenizer):
+    loader = raw_text.RawTextDataLoader(tokenizer)
+    loader.stride = loader.chunk_size
+    with pytest.raises(ValueError, match = "stride"):
+        loader._chunk_documents(["alpha", "beta"], True)
