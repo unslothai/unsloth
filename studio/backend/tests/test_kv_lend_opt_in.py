@@ -420,7 +420,6 @@ def test_every_lend_row_keeps_the_shared_conditions():
         assert r.free_mib is not None and r.backends
     idx = [r for r in rows if "qwen4exp" in r.archs]
     assert len(idx) == 1 and idx[0].markers == (lc._KV_LEND_HYBRID_IDX_MARKER,)
-    # The other lend rows need no marker (LLAMA_KV_LEND_CARRY is its own row, with its own marker).
     assert all(r.markers == () for r in rows if "qwen4exp" not in (r.archs or ()))
 
 

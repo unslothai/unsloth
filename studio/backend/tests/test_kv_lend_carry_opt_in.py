@@ -146,7 +146,6 @@ def test_outside_the_16gb_class_gets_no_carry(tmp_path, free):
 
 @pytest.mark.parametrize("carry, carry_log", [(False, False), (True, False), (False, True)])
 def test_build_without_the_carry_lends_only(tmp_path, carry, carry_log):
-    # Today's prebuilts (pin before the carry commit) lend but would ignore the switch: do not set it.
     done, env = _run(_build(tmp_path, carry = carry, carry_log = carry_log))
     assert done == [LEND] and CARRY not in env
 
@@ -179,7 +178,6 @@ def test_no_carry_without_lending(tmp_path, monkeypatch):
     for value in ("0", "x", ""):
         done, env = _run(binary, env = {LEND: value})
         assert done == [] and CARRY not in env, value
-    # No MoE cache or a context under twice the lent start: no lend launch.
     for args in (["-c", "139776"], ["-c", "40959", *CACHE]):
         done, env = _run(binary, args)
         assert done == [] and CARRY not in env, args

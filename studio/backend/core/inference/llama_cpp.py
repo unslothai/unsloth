@@ -14758,9 +14758,7 @@ _PIN_OPT_INS = (
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         markers = (_KV_LEND_HYBRID_IDX_MARKER,),
     ),
-    # A lend growth refills the new MoE cache with the old one's experts instead of starting it empty. Studio Auto argv,
-    # Gemma-4-26B-A4B on an RX 9060 XT 16 GB: growth-turn TTFT 22.45 -> 20.88 s, same text, other turns within A/A.
-    # Qwen4 on the same card was 0.95 s slower (its refill is cheap) and CUDA was not measured, so ROCm Gemma 4 only.
+    # Measured a win on ROCm Gemma 4 only: Qwen4 was slower (cheap refill), CUDA unmeasured (#24831).
     _PinOptIn(
         "LLAMA_KV_LEND_CARRY",
         "UNSLOTH_KV_LEND_CARRY",
