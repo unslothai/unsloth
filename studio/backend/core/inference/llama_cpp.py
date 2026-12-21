@@ -54203,13 +54203,16 @@ class LlamaCppBackend:
                             self._mmproj_has_audio = False
                             # A confirmed projector failure keeps the vision attempt's env: the plan was priced with its
                             # switches. A bare signal crash may be a switch's fault, so it retries from the base env.
-                            _retry_env = (
-                                _vision_gpu_env[1]
-                                if (_projector_msg or _projector_memory)
+                            _retry_env = env
+                            if (
+                                (_projector_msg or _projector_memory)
                                 and _vision_gpu_env is not None
                                 and _vision_gpu_env[0] == _vision_gpu_cmd
-                                else env
-                            )
+                            ):
+                                _retry_env = _vision_gpu_env[1].copy()
+                                # The snapshot predates repricing without the projector.
+                                if "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env:
+                                    _retry_env.pop("GGML_CUDA_ENABLE_UNIFIED_MEMORY", None)
                             # The slim NemoChonk drafter's ubatch is added after _last_spawn_cmd; keep it with its env.
                             _nc_slim_retry_ub = (
                                 self._architecture == "nemochonk"

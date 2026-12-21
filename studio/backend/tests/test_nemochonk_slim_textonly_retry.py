@@ -32,6 +32,8 @@ def _capture(root: Path, mode: str) -> None:
 
     os.environ["LAUNCH_PLAN_TEXTONLY_RETRY"] = mode
     LlamaCppBackend._find_free_port = staticmethod(lambda: 18443)
+    # The simulated RTX 5090 must not inherit the runner's ROCm torch build.
+    LlamaCppBackend._torch_is_rocm = staticmethod(lambda _torch: False)
     models = root / "models"
     h.materialize(str(models))
     slim = {**h.PROFILES["r142"], "hip_auto_lib": True}
@@ -43,7 +45,7 @@ def _capture(root: Path, mode: str) -> None:
     ]
     (root / "w").mkdir()
     rows = h.run_group("cuda-linux", cells, str(models), str(root / "w"), jobs = 1)
-    (root / "plans.json").write_text(json.dumps(rows))
+    (root / "plans.json").write_text(json.dumps(rows), encoding = "utf-8")
 
 
 if __name__ == "__main__":
@@ -53,7 +55,7 @@ if __name__ == "__main__":
 def _rows(tmp_path_factory, mode: str, key: str):
     root = tmp_path_factory.mktemp(f"nemo_slim_retry_{mode}")
     subprocess.run([sys.executable, __file__, str(root), mode], check = True, timeout = 300)
-    rows = json.loads((root / "plans.json").read_text())
+    rows = json.loads((root / "plans.json").read_text(encoding = "utf-8"))
     assert all(not r["error"] and r.get(key) for r in rows.values()), rows
     return rows
 
