@@ -796,3 +796,94 @@ def test_open_app_without_a_window_skips_the_context_env(monkeypatch):
     desktop.open_app(0)
     assert calls, "the app should still launch"
     assert not any("CLAUDE_CODE_MAX_CONTEXT_TOKENS" in arg for arg in calls[0])
+
+
+def test_disconnect_revokes_a_sealed_profile_key_by_its_proof(client, library, monkeypatch):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+
+    # Claude Desktop seals the gateway key in the profile; the raw key is gone.
+    profile = library / f"{desktop.PROFILE_ID}.json"
+    data = _json(profile)
+    data["inferenceGatewayApiKey"] = "__sealed__:v1:opaque"
+    profile.write_text(json.dumps(data), encoding = "utf-8")
+    assert desktop.profile_key() is None
+
+    sealed_calls = []
+
+    def revoke_desktop(key_id, proof):
+        sealed_calls.append((key_id, proof))
+        return True
+
+    monkeypatch.setattr(route.storage, "revoke_desktop_key", revoke_desktop)
+    monkeypatch.setattr(
+        route.storage,
+        "revoke_matching_api_key",
+        lambda *args: calls["revoked"].append("matching") or True,
+    )
+
+    response = http.post("/claude-desktop/disconnect")
+
+    assert response.status_code == 200, response.text
+    assert sealed_calls == [(9, "proof")]
+    assert "matching" not in calls["revoked"]
+    assert response.json()["connected"] is False
+
+
+def test_disconnect_fails_when_a_sealed_key_has_no_proof(client, library, monkeypatch):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+
+    profile = library / f"{desktop.PROFILE_ID}.json"
+    data = _json(profile)
+    data["inferenceGatewayApiKey"] = "__sealed__:v1:opaque"
+    profile.write_text(json.dumps(data), encoding = "utf-8")
+    state_path = library.parent / "unsloth.json"
+    state = _json(state_path)
+    state.pop("key_proof")
+    state_path.write_text(json.dumps(state), encoding = "utf-8")
+
+    response = http.post("/claude-desktop/disconnect")
+
+    assert response.status_code == 409
+    assert "Could not verify" in response.json()["detail"]
+
+
+def test_sealed_detection_ignores_plaintext_keys():
+    assert desktop.sealed("  __sealed__:v1:x")
+    assert desktop.sealed("__sealed__:v1:x")
+    assert not desktop.sealed("sk-unsloth-plain")
+    assert not desktop.sealed(None)
+    assert not desktop.sealed("")
+
+
+def test_revoke_desktop_key_needs_proof_and_a_desktop_row(tmp_path, monkeypatch):
+    import secrets
+
+    from auth import storage
+
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "auth.db")
+    monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", tmp_path / ".bootstrap_password")
+    monkeypatch.setattr(storage, "_bootstrap_password", None)
+    monkeypatch.setattr(storage, "_api_key_pbkdf2_salt_cache", None)
+    monkeypatch.setattr(storage, "_credential_encryption_key_cache", None)
+    storage.create_initial_user(
+        username = storage.DEFAULT_ADMIN_USERNAME,
+        password = "human-password-123",
+        jwt_secret = secrets.token_urlsafe(64),
+    )
+    _, row = storage.create_api_key(storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop")
+    key_id = int(row["id"])
+    _, other = storage.create_api_key(storage.DEFAULT_ADMIN_USERNAME, name = "my script")
+
+    # Without a proof, nothing is revoked.
+    assert storage.revoke_desktop_key(key_id, None) is False
+    assert storage.revoke_desktop_key(key_id, "") is False
+
+    # The proof revokes only the named desktop row.
+    assert storage.revoke_desktop_key(key_id, "proof") is True
+    # Re-running is a no-op that still reports success.
+    assert storage.revoke_desktop_key(key_id, "proof") is True
+    # A different key is untouched, and unknown ids fail.
+    assert storage.revoke_desktop_key(int(other["id"]), "proof") is False
+    assert storage.revoke_desktop_key(key_id + 1000, "proof") is False

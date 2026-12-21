@@ -118,8 +118,12 @@ def _revoke(record: dict) -> bool:
     if record.get("key_id") is None:
         return True
     key = desktop.profile_key(record)
+    if key is None:
+        # Claude Desktop sealed the profile key, or it is already gone. The
+        # proof we recorded at creation authorizes revoking by row id.
+        return storage.revoke_desktop_key(int(record["key_id"]), record.get("key_proof"))
     return bool(
-        key and storage.revoke_matching_api_key(int(record["key_id"]), key, record.get("key_proof"))
+        storage.revoke_matching_api_key(int(record["key_id"]), key, record.get("key_proof"))
     )
 
 

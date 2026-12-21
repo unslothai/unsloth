@@ -2164,6 +2164,34 @@ def revoke_matching_api_key(
         conn.close()
 
 
+def revoke_desktop_key(key_id: int, proof: Optional[str], name: str = "Claude Desktop") -> bool:
+    """Revoke a Claude Desktop key whose raw secret is no longer readable.
+
+    Claude Desktop seals gateway keys in the profile ("__sealed__:v1:"), so the
+    hash match in revoke_matching_api_key can't run. The state file we wrote at
+    connect time (key id + proof we computed over the raw key) is what ties the
+    row to this connection; only then is revoking by row id safe.
+    """
+    if not isinstance(proof, str) or not proof:
+        return False
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT is_internal, is_active FROM api_keys WHERE id = ? AND name = ?",
+            (key_id, name),
+        ).fetchone()
+        if row is None or row[0]:
+            return False
+        if not row[1]:
+            return True  # already revoked
+        conn.execute("UPDATE api_keys SET is_active = 0 WHERE id = ?", (key_id,))
+        _revoke_key_copy(conn, key_id)
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
 def update_api_key(
     username: str,
     key_id: int,

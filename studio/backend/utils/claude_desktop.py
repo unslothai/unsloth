@@ -129,7 +129,13 @@ def state() -> dict:
 def profile_key(record: Optional[dict] = None) -> Optional[str]:
     if record and record.get("pending_key"):
         return record["pending_key"]
-    return _read(_paths()[0]).get("inferenceGatewayApiKey")
+    key = _read(_paths()[0]).get("inferenceGatewayApiKey")
+    return None if sealed(key) else key
+
+
+def sealed(value: object) -> bool:
+    """Claude Desktop seals profile secrets; the raw key is gone once sealed."""
+    return isinstance(value, str) and value.lstrip().startswith("__sealed__:")
 
 
 def connected() -> bool:
