@@ -90,7 +90,6 @@ async function saveName(name: string): Promise<void> {
   await refreshClawStatus();
 }
 
-const SHAPES: ClawAvatarShape[] = ["transparent", "circle", "rounded"];
 const TILE =
   "relative flex aspect-square items-center justify-center overflow-hidden rounded-[22%] bg-muted transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -183,10 +182,11 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
             label={t("settings.profile.avatarShape")}
             value={shape}
             onChange={(value) => set({ shape: value })}
-            options={SHAPES.map((value) => ({
-              value,
-              label: shapeLabel[value],
-            }))}
+            options={[
+              { value: "transparent", label: shapeLabel.transparent },
+              { value: "circle", label: shapeLabel.circle },
+              { value: "rounded", label: shapeLabel.rounded },
+            ]}
           />
         </div>
         <div className="mt-8 grid grid-cols-5 gap-2.5">
