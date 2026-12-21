@@ -835,7 +835,7 @@ function TabStrip({
       </div>
       <NewTabContextMenu>
         <IconButton label={t("browser.newTab")} onClick={newTab} className={STRIP_BUTTON}>
-          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.25)]" />
+          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.1)]" />
         </IconButton>
       </NewTabContextMenu>
       {/* New tab follows the last tab, as in a browser; the panel's controls keep to the row's end. */}
@@ -847,11 +847,11 @@ function TabStrip({
           onClick={() => setFullView(!fullView)}
           className={STRIP_BUTTON}
         >
-          {/* Marks sit inside the box; drawn larger to match the plus. */}
+          {/* Its marks sit inside the box, so it reads smaller than the plus at this size. */}
           <HugeiconsIcon
             icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
             strokeWidth={1.75}
-            className="size-[calc(var(--icon-size)*1.2)]"
+            className="size-[calc(var(--icon-size)*0.95)]"
           />
         </IconButton>
       ) : null}
