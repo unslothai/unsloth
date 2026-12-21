@@ -32,6 +32,7 @@ ALL = (
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_Q35_ORDER",
+    "LLAMA_SERVER_LM_TAIL_MERGE",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -716,3 +717,49 @@ def test_q35_order_dense_qwen35_on_one_cuda_gpu(tmp_path, monkeypatch):
         assert _run(binary, [], env = {Q35: value}, arch = "qwen35") == ([], {Q35: value})
     monkeypatch.setenv("UNSLOTH_Q35_ORDER", "off")
     assert _run(binary, [], arch = "qwen35") == ([], {})
+
+
+TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
+
+
+def _server_build(
+    tmp_path: Path,
+    keys,
+    name = "llama-server",
+) -> str:
+    _build(tmp_path, {})
+    server = tmp_path / name
+    server.write_bytes(
+        b"\x7fELF" + b"\0" * 32 + b"".join(k.encode() + b"\0" for k in keys) + b"\0" * 32
+    )
+    return str(server)
+
+
+@pytest.mark.parametrize("arch", ["nemochonk", "qwen4exp", "gemma4", "llama"])
+def test_tail_merge_any_model_on_one_cuda_gpu(tmp_path, arch):
+    assert _run(_server_build(tmp_path, (TAIL,)), [*MTP, *CACHE], arch = arch) == (
+        [TAIL],
+        {TAIL: "1"},
+    )
+
+
+def test_tail_merge_in_the_server_impl_library(tmp_path):
+    binary = _build(tmp_path, {"libllama-server-impl.so": (TAIL,)})
+    assert _run(binary, [], arch = "nemochonk") == ([TAIL], {TAIL: "1"})
+
+
+def test_tail_merge_gates(tmp_path, monkeypatch):
+    binary = _server_build(tmp_path, (TAIL,))
+    stock = tmp_path / "stock"
+    stock.mkdir()
+    assert _run(_server_build(stock, ("LLAMA_SERVER_CKPT_TAIL_FUSE",)), [], arch = "nemochonk") == (
+        [],
+        {},
+    )
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert _run(binary, [], arch = "nemochonk", backend = backend) == ([], {})
+    assert _run(binary, [], arch = "nemochonk", n_gpus = 2) == ([], {})
+    for value in ("0", "", "2"):
+        assert _run(binary, [], env = {TAIL: value}, arch = "nemochonk") == ([], {TAIL: value})
+    monkeypatch.setenv("UNSLOTH_SERVER_LM_TAIL_MERGE", "off")
+    assert _run(binary, [], arch = "nemochonk") == ([], {})

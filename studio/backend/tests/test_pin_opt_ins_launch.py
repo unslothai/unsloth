@@ -38,6 +38,7 @@ CELLS = {
 FP4 = "GGML_CPU_FP4_ROWS4"
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
 ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
+TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 PINS = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
@@ -124,7 +125,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     on = {
         k: v
         for k, v in (plans["g12"]["env_added"] or {}).items()
-        if k not in PINS + (NUCLEUS, ROUTE4)
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL)
     }
     assert on == stock
     # Same plan (context, batch, fit, cache, spec): the rows only add env.
@@ -184,3 +185,10 @@ def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
         row = plans[key].get("env_added") or {}
         assert "GGML_ALLOC_NEMO_PAIR" not in row and "LLAMA_NEMOCHONK_LM_MIX" not in row, key
         assert "LLAMA_Q35_ORDER" not in row, key
+
+
+def test_tail_merge_reaches_single_gpu_cuda_launches_only(plans):
+    for key in ("nc16", "g12", "q4", "ink"):
+        assert _env(plans[key], TAIL) == "1", key
+    for key in ("g16_rocm", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
+        assert _env(plans[key], TAIL) is None, key

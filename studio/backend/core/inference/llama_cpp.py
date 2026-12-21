@@ -14278,6 +14278,19 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
+    # Layer-major prompts (spilled MoE: one sweep over the host experts per decode call): the context checkpoint cut
+    # n_ubatch + 4 tokens before the end of a prompt no longer costs its own decode call and sweep; the batch keeps
+    # those tokens and an exact ubatch cut gives the same ubatches and outputs. Studio 24 GB argv, NemoChonk
+    # UD-Q4_K_XL + MTP on an RTX 4090: prompt 8K +15.4%, 32K +3.9%, time to first token on a 3.4K prompt -28%, same
+    # text and MTP draft counts, same VRAM. The server engages it only with layer-major prompts, one slot's tokens
+    # per batch and no drafter or an MTP drafter, so any other plan is unchanged: any model, no plan gate.
+    _PinOptIn(
+        "LLAMA_SERVER_LM_TAIL_MERGE",
+        "UNSLOTH_SERVER_LM_TAIL_MERGE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        gpu_only = True,  # layer-major prompts need the experts' GPU copies
+    ),
 )
 
 
