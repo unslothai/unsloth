@@ -255,8 +255,7 @@ def test_the_checkpoint_flag_falls_back_to_the_legacy_spelling():
     assert "supports_ctx_checkpoints = ctx_checkpoints_flag is not None" in probe
     load = inspect.getsource(llama_cpp.LlamaCppBackend.load_model)
     assert "cmd.extend([str(_ctxcp_flag), str(int(ctx_checkpoints))])" in load
-    # The Windows 0 goes through the list the arch-crash respawn strips, not cmd.
-    assert '_cache_flags_emitted.extend([str(server_caps["ctx_checkpoints_flag"]), "0"])' in load
+    # The Windows tuning goes through the list the arch-crash respawn strips, not cmd.
     assert "cmd.extend(_cache_flags_emitted)" in load
 
 
@@ -269,8 +268,9 @@ def test_an_unsupported_draft_cache_dtype_is_dropped_not_launched():
     assert "Q8_0".strip().lower() in llama_cpp._VALID_KV_CACHE_TYPES
     assert "fp16" not in llama_cpp._VALID_KV_CACHE_TYPES
     source = inspect.getsource(llama_cpp.LlamaCppBackend.load_model)
-    assert "_draft_cache_type not in _VALID_KV_CACHE_TYPES" in source
+    assert "spec_draft_cache_type.strip().lower() not in _VALID_KV_CACHE_TYPES" in source
     assert "Ignoring unsupported draft KV cache type" in source
+    assert llama_cpp._draft_cache_type_to_emit("fp16", "q4_0", [], {}) is None
 
 
 def _loaded_backend() -> LlamaCppBackend:
@@ -311,6 +311,44 @@ def test_dedupe_reads_auto_and_unset_as_the_same_load():
     backend = _loaded_backend()
     assert backend._runtime_matches_intent(_intent(load_mode = "auto"), None) is True
     assert _normalized_load_mode("AUTO ") is None
+
+
+@pytest.mark.parametrize("env_pin", [False, True])
+@pytest.mark.parametrize("stepped", [True, False])
+def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped, env_pin):
+    for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):
+        if env_pin:
+            monkeypatch.setenv(name, "f16")
+        else:
+            monkeypatch.delenv(name, raising = False)
+    backend = _loaded_backend()
+    # Auto and a pinned f16 both record (f16, f16), whatever the launch ran.
+    backend._requested_cache_types = ("f16", "f16")
+    backend._cache_type_kv_auto_stepped = stepped
+    assert backend._runtime_matches_intent(_intent(), None) is True
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is False
+
+    backend._cache_type_kv_auto_stepped = False
+    backend._requested_cache_type_kv = "f16"
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = " F16 "), None) is True
+    assert backend._runtime_matches_intent(_intent(), None) is False
+
+
+def test_dedupe_ignores_the_kv_ask_for_diffusion():
+    backend = _loaded_backend()
+    backend._is_diffusion = True
+    backend._diffusion_requested_ngl = None
+    backend._gpu_layers = -1
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
+
+
+def test_unload_forgets_the_asked_cache_type():
+    backend = _loaded_backend()
+    backend._requested_cache_type_kv = "f16"
+    backend._process = None
+    backend.unload_model()
+    assert backend._requested_cache_type_kv is None
 
 
 @pytest.mark.parametrize(

@@ -517,12 +517,26 @@ const digitLayout = memo((format) => {
   };
 });
 
+/** Excel rounds the 15-digit decimal it shows, halves up; toFixed rounds the binary value, so 1.005 gave "1.00". */
+function decimalFixed(number: number, places: number): string {
+  const shifted = number * 10 ** places;
+  // Only a fraction within reach of a written half (15 digits, ~1e-14 relative) rounds differently; integers keep every digit.
+  const nearHalf = Math.abs(shifted - Math.floor(shifted) - 0.5) <= 1e-9 + shifted * 1e-13;
+  if (Number.isInteger(number) || !nearHalf) return number.toFixed(places);
+  const [mantissa, exponent] = number.toExponential(14).split("e");
+  const scaled = Math.round(Number(`${mantissa}e${Number(exponent) + places}`));
+  // 1e21 and up print as exponents, which the caller already hands to generalText.
+  if (!(scaled < 1e21)) return number.toFixed(places);
+  return Number(`${scaled}e-${places}`).toFixed(places);
+}
+
 function placeDigits(number: number, format: string): string {
   const { dot, whole, part, first, places, grouped, zeros, before, after } = digitLayout(format);
   const shown = number ? 14 - Math.floor(Math.log10(Math.abs(number))) : 100;
-  const [intDigits = "", fracDigits = ""] = number
-    .toFixed(Math.max(0, Math.min(places.length, shown, 100)))
-    .split(".");
+  const [intDigits = "", fracDigits = ""] = decimalFixed(
+    number,
+    Math.max(0, Math.min(places.length, shown, 100)),
+  ).split(".");
   if (/e/i.test(intDigits)) return generalText(number);
   const significant = intDigits === "0" ? "" : intDigits;
   let integer: string;
@@ -658,16 +672,13 @@ function formatScientific(value: number, format: string): string {
   const dot = tokens.indexOf(".");
   const places = Math.min(dot === -1 ? 0 : tokens.slice(dot + 1).filter(isPlaceholder).length, 100);
   const step = Math.max(1, (dot === -1 ? tokens : tokens.slice(0, dot)).filter(isPlaceholder).length);
-  const [normalized = "0", exponentText = "0"] = value.toExponential(places).split("e");
-  let mantissa = normalized;
-  let exponent = Number(exponentText);
-  if (step > 1 && value !== 0) {
-    exponent = Math.floor(Math.log10(value) / step) * step;
-    mantissa = (value / 10 ** exponent).toFixed(places);
-    if (Number(mantissa) >= 10 ** step) {
-      exponent += step;
-      mantissa = (value / 10 ** exponent).toFixed(places);
-    }
+  const [digits = "0", exponentText = "0"] = value.toExponential(14).split("e");
+  const at10 = Number(exponentText);
+  let exponent = Math.floor(at10 / step) * step;
+  let mantissa = decimalFixed(Number(`${digits}e${at10 - exponent}`), places);
+  if (Number(mantissa) >= 10 ** step) {
+    exponent += step;
+    mantissa = decimalFixed(Number(`${digits}e${at10 - exponent}`), places);
   }
   const expSign = exponent < 0 ? "-" : format[at + 1] === "+" ? "+" : "";
   return `${placeDigits(Number(mantissa), mantissaFormat)}E${expSign}${placeDigits(Math.abs(exponent), exponentFormat)}`;
@@ -1252,6 +1263,8 @@ export interface SlideBox {
   image?: Blob;
   crop?: { l: number; t: number; r: number; b: number };
   table?: string[][];
+  /** Rows of `table` that are headers. Only the first row when absent. */
+  headerRows?: number[];
   caption?: string;
 }
 
@@ -1396,17 +1409,22 @@ function readDiagram(doc: Document, limit: number): NonNullable<SlideBox["paragr
   return paragraphs;
 }
 
-function readChart(doc: Document, budget: number): { caption?: string; table: string[][] } | null {
+function readChart(doc: Document, budget: number): { caption?: string; table: string[][]; headerRows?: number[] } | null {
   const serNodes = all(doc, "ser");
   const width = Math.min(serNodes.length, MAX_CHART_SERIES) + 1;
-  if (serNodes.length && width > Math.min(budget, MAX_CHART_CELLS)) return { table: [["…"]] };
-  const limit = Math.floor(Math.min(budget, MAX_CHART_CELLS) / width) - 1;
+  const cells = Math.min(budget, MAX_CHART_CELLS);
+  if (serNodes.length && width > cells) return { table: [["…"]] };
+  const limit = Math.floor(cells / width) - 1;
+  const blockRows = Math.floor(cells / 2);
+  const xy = !serNodes.some((ser) => children(ser, "cat")[0]);
+  // Only charts without categories can use the blocks, so only they read past the table's row limit.
+  const reach = xy ? blockRows : limit;
   let cut = serNodes.length > MAX_CHART_SERIES;
   const cache = (node: Element | undefined) => {
     const out: string[] = [];
     for (const pt of node ? all(node, "pt") : []) {
       const idx = Number(pt.getAttribute("idx") ?? out.length);
-      if (idx >= limit) cut = true;
+      if (idx >= reach) cut = true;
       else if (idx >= 0) out[idx] = clip(first(pt, "v")?.textContent ?? "");
     }
     return out;
@@ -1420,14 +1438,62 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
     };
   });
   if (!series.length) return null;
-  const categories = series.find((s) => s.categories.length)?.categories ?? [];
-  const count = series.reduce((n, s) => Math.max(n, s.values.length), categories.length);
-  const table = [["", ...series.map((s) => s.name)]];
-  for (let i = 0; i < count; i++) table.push([categories[i] ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
+  const xs = series.map((s) =>
+    Array.from({ length: Math.max(s.categories.length, s.values.length) }, (_, i) => s.categories[i] ?? String(i + 1)),
+  );
+  const longest = xs.reduce((a, b) => (b.length > a.length ? b : a));
+  // Scatter and bubble series each have their own X values, so one shared column is only right when they agree row by row.
+  const ownX = xy && xs.some((x) => x.some((v, i) => v !== longest[i]));
+  const filled = (points: string[], rows: number) => {
+    let count = Math.min(points.length, rows);
+    while (count && !(count - 1 in points)) count--;
+    return count;
+  };
+  const table: string[][] = [];
+  let headerRows: number[] | undefined;
+  if (ownX) {
+    const blocks = series.map((s, k) => {
+      const ends: number[] = [];
+      for (let i = 0; i < xs[k]!.length; i++) if (i in s.categories || i in s.values) ends.push(i + 1);
+      return { s, x: xs[k]!, ends, next: 0, rows: 0 };
+    });
+    // Grow the block whose next point fits and ends shortest, so one far point does not starve the others.
+    let room = blockRows - series.length;
+    for (;;) {
+      let pick: (typeof blocks)[number] | undefined;
+      for (const block of blocks) {
+        const end = block.ends[block.next];
+        if (end !== undefined && end - block.rows <= room && (!pick || end < pick.ends[pick.next]!)) pick = block;
+      }
+      if (!pick) break;
+      room -= pick.ends[pick.next]! - pick.rows;
+      pick.rows = pick.ends[pick.next++]!;
+    }
+    if (blocks.some((block) => block.next < block.ends.length)) cut = true;
+    headerRows = [];
+    for (const block of blocks) {
+      headerRows.push(table.length);
+      table.push(["", block.s.name]);
+      for (let i = 0; i < block.rows; i++) table.push([block.x[i]!, block.s.values[i] ?? ""]);
+    }
+    if (table.length > blockRows) {
+      table.length = blockRows;
+      cut = true;
+    }
+  } else {
+    const categories = series.find((s) => filled(s.categories, limit))?.categories ?? [];
+    table.push(["", ...series.map((s) => s.name)]);
+    const count = series.reduce(
+      (n, s) => Math.max(n, filled(s.values, limit), xy ? filled(s.categories, limit) : 0),
+      filled(categories, limit),
+    );
+    if (series.some((s) => Math.max(s.categories.length, s.values.length) > limit)) cut = true;
+    for (let i = 0; i < count; i++) table.push([(xy ? longest[i] : categories[i]) ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
+  }
   if (cut) table.push(["…"]);
   const title = first(doc, "title");
   const caption = title ? clip(all(title, "t").map((t) => t.textContent ?? "").join("")) : "";
-  return { caption: caption || undefined, table };
+  return { caption: caption || undefined, table, headerRows };
 }
 
 const clip = (text: string) => (text.length > MAX_CELL_TEXT ? text.slice(0, MAX_CELL_TEXT) : text);

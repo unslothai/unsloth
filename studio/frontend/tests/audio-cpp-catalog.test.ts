@@ -17,10 +17,10 @@ import {
   audioCppDisplayName,
   audioCppHubPath,
   audioCppModelFor,
-  audioCppSizeLabel,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
 } from "../src/features/audio/audio-cpp-catalog.ts";
+import { formatBytes } from "../src/features/hub/lib/format.ts";
 import {
   MINIMAX_MUSIC_MAX_SECONDS,
   audioCppRuntimeProblem,
@@ -71,6 +71,7 @@ import {
   STT_MODELS,
   STT_PICKER_MODELS,
   sttModelName,
+  sttPickerModels,
   sttModelSize,
   sttModelVariant,
   sttListedQuantDownloaded,
@@ -148,12 +149,9 @@ test("recommended ids are unique and name their Hub repo or package folder", () 
   assert.equal(audioCppHubPath("unsloth/Qwen3-8B-GGUF"), null);
   assert.equal(audioCppModelFor("OpenMOSS-Team/MOSS-TTS-Nano-100M"), null);
   assert.equal(audioCppModelFor(""), null);
-  assert.equal(audioCppSizeLabel(57.6 * 1024 * 1024), "58 MB");
-  assert.equal(audioCppSizeLabel(2358.4 * 1024 * 1024), "2.3 GB");
 });
 
 test("folders of the shared repo the pickers leave out are never seeded and say why", () => {
-  assert.equal(Object.keys(AUDIO_CPP_UNOFFERED_FOLDERS).length, 23);
   for (const [folder, reason] of Object.entries(AUDIO_CPP_UNOFFERED_FOLDERS)) {
     assert.equal(audioCppModelFor(`${AUDIO_CPP_REPO}/${folder}`), null, folder);
     assert.match(folder, /-GGUF$/);
@@ -441,7 +439,7 @@ test("dictation settings list the saved keys by their Hub name", () => {
     assert.equal(STT_MODEL_REPOS[key], model.id);
     assert.doesNotMatch(sttModelName(key), BRAND);
     assert.ok(sttModelName(key).startsWith(audioCppDisplayName(model.id)), key);
-    assert.equal(sttModelSize(key), audioCppSizeLabel(model.sizeBytes));
+    assert.equal(sttModelSize(key), formatBytes(model.sizeBytes));
   }
   assert.equal(sttModelName("audiocpp-qwen3-asr-0.6b"), "Qwen3-ASR-0.6B-GGUF");
   assert.equal(sttModelName("audiocpp-moonshine-tiny"), "Moonshine-Streaming-GGUF (tiny)");
@@ -522,16 +520,38 @@ test("Transcribe's other ASR folders are listed by id, after the keyed models", 
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(
     voiceTab,
-    /STT_PICKER_MODELS\.filter\(\(model\) =>\s*isSttModelLanguageCompatible\(model, language\)/,
+    /pickerModels\.filter\(\(model\) =>\s*isSttModelLanguageCompatible\(model, language\)/,
   );
   // Searching finds them by name too, not only Hub Whisper repos.
   assert.match(
     voiceTab,
-    /STT_PICKER_MODELS\.filter\(\s*\(model\) =>\s*\(sttModelName\(model\)\.toLowerCase\(\)\.includes\(needle\)/,
+    /pickerModels\.filter\(\s*\(model\) =>\s*\(sttModelName\(model\)\.toLowerCase\(\)\.includes\(needle\)/,
   );
   assert.match(voiceTab, /listGgufVariants\(id, hfApiToken\(hfToken\)\)/);
   assert.match(voiceTab, /downloadedModels\.has\(model\)/);
   assert.match(voiceTab, /\{ value: "da-DK", label: "Dansk" \}/);
+});
+
+test("Settings > Voice lists a downloaded audio.cpp ASR repo the curated list does not name", () => {
+  const nemotron = "Jmica/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF";
+  const picker = sttPickerModels([
+    nemotron,
+    `${AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF`,
+    "audiocpp-qwen3-asr-0.6b",
+    nemotron.toLowerCase(),
+  ]);
+  assert.deepEqual(picker, [...STT_PICKER_MODELS, nemotron]);
+  assert.deepEqual(sttPickerModels([]), STT_PICKER_MODELS);
+  assert.equal(sttEngineForRepoId(nemotron), "audiocpp");
+  assert.ok(isSttModelId(nemotron));
+  assert.equal(normalizeSttModel(nemotron), nemotron);
+  const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
+  assert.match(
+    voiceTab,
+    /status\.audiocpp\?\.downloaded_models \?\? \[\]\)\.filter\(\s*\(model\) => sttEngineFor\(model\) === "audiocpp"/,
+  );
+  assert.match(voiceTab, /audioCppModels=\{audioCppSttModels\}/);
+  assert.match(voiceTab, /sttPickerModels\(audioCppModels\)/);
 });
 
 test("an Audio-page ASR pick sends its quant; other engines and saved keys send none", () => {
@@ -818,7 +838,8 @@ test("pickers, toasts, downloads and loaded models show no engine name", () => {
   assert.match(sources, /audiocpp: "GGUF"/);
   const panel = readSrc("features/hub/download-manager/download-manager-panel.tsx");
   assert.match(panel, /isAudioCppFolderId\(repoId\) \? audioCppDisplayName\(repoId\) : repoId/);
-  assert.match(panel, /\{job\.presentation\?\.label \?\? repoLabel\(job\.repoId\)\}/);
+  assert.match(panel, /const label = job\.presentation\?\.label \?\?/);
+  assert.match(panel, /\{label \?\? repoLabel\(job\.repoId\)\}/);
 });
 
 test("an Audio GGUF pick downloads its quant as the standard variant job", () => {

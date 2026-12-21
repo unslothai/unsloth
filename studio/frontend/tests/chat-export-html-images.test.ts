@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "@typescript/typescript6";
 
@@ -19,6 +20,7 @@ import {
 } from "../src/features/chat/utils/conversation-markdown-export.ts";
 import { orderByParentChain } from "../src/features/chat/utils/message-order.ts";
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
+import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
@@ -95,7 +97,9 @@ async function exportedBodies() {
     liveThreadBranch: () => null,
     savedBranchHead: () => undefined,
     conversationExportBasename: () => "chart",
+    conversationModelLabel,
     orderByParentChain,
+    characterChatTranscript,
     unwrapPastedTextContent,
     toolResultModelText: (result: unknown) => result,
     contentBlocksToMarkdownBlocks,

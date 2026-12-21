@@ -32,6 +32,7 @@ import { DEXIE_DB_NAME, db } from "../db";
 import type {
   MessageRecord,
   ModelType,
+  ProjectMemoryMode,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -43,6 +44,29 @@ import {
 import { ThreadRecordWriteCoordinator } from "./thread-record-write-coordinator";
 // eslint-disable-next-line no-restricted-imports -- this file is in the startup cycle; the chat barrel closes it.
 import { setForkBoundary } from "../stores/fork-boundary-store";
+
+const stoppedByUser = new Set<string>();
+
+/** assistant-ui drops the adapter's last yield after an abort, so a Stop's "cancelled" is applied at save time. */
+export function noteStoppedByUser(messageId: string | null | undefined): void {
+  if (messageId) stoppedByUser.add(messageId);
+}
+
+function withUserStop(
+  messageId: string,
+  metadata: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!stoppedByUser.has(messageId)) return metadata;
+  const reason = (metadata?.incomplete as { reason?: unknown } | undefined)?.reason;
+  if (reason !== undefined && reason !== "interrupted") return metadata;
+  return { ...metadata, incomplete: { reason: "cancelled" } };
+}
+
+function withStopReason(message: MessageRecord): MessageRecord {
+  if (message.role !== "assistant") return message;
+  const metadata = withUserStop(message.id, message.metadata as Record<string, unknown> | undefined);
+  return metadata === message.metadata ? message : { ...message, metadata } as MessageRecord;
+}
 
 // Incognito is tagged per thread at creation, never read from the live toggle, so mid-stream
 // toggling is safe.
@@ -786,9 +810,15 @@ export async function listStoredChatMessages(
   return (await readStoredChatMessages(threadId)).messages;
 }
 
+type StoredChatMessagesRead = {
+  messages: MessageRecord[];
+  fromBackend: boolean;
+  backendMessages?: MessageRecord[];
+};
+
 export async function readStoredChatMessages(
   threadId: string,
-): Promise<{ messages: MessageRecord[]; fromBackend: boolean }> {
+): Promise<StoredChatMessagesRead> {
   if (isThreadIncognito(threadId)) return { messages: [], fromBackend: false };
   if (isChatThreadDeleted(threadId)) return { messages: [], fromBackend: false };
   if (isPendingNewThread(threadId)) return { messages: [], fromBackend: false };
@@ -819,16 +849,20 @@ export async function readStoredChatMessages(
       const messages = await syncChatMessages(threadId, merged.messages, {
         pruneMissing: false,
       }).catch(() => merged.messages);
-      return { messages, fromBackend: true };
+      return { messages, fromBackend: true, backendMessages };
     }
-    return { messages: merged.messages, fromBackend: true };
+    return {
+      messages: merged.messages,
+      fromBackend: true,
+      backendMessages,
+    };
   }
   if (
     backendMessages &&
     isLegacyChatImportDone() &&
     legacyMessages.length === 0
   ) {
-    return { messages: [], fromBackend: true };
+    return { messages: [], fromBackend: true, backendMessages };
   }
   return {
     messages: legacyMessages.filter(
@@ -951,15 +985,20 @@ export async function listStoredChatProjects(
 
 export async function getStoredChatProject(
   projectId: string,
+  args: { requireWorkspace?: boolean } = {},
 ): Promise<ProjectRecord | null> {
-  return getChatProject(projectId);
+  return getChatProject(projectId, args);
 }
+
+export type CreateChatProjectOptions = SaveChatProjectOptions & {
+  memoryMode?: ProjectMemoryMode;
+};
 
 export async function createStoredChatProject(
   name: string,
   nativePathLease?: string,
   id: string = crypto.randomUUID(),
-  options: SaveChatProjectOptions = {},
+  options: CreateChatProjectOptions = {},
 ): Promise<ProjectRecord> {
   const trimmed = name.trim();
   if (!trimmed) {
@@ -970,6 +1009,7 @@ export async function createStoredChatProject(
     id,
     name: trimmed,
     instructions: "",
+    ...(options.memoryMode ? { memoryMode: options.memoryMode } : {}),
     archived: false,
     createdAt: now,
     updatedAt: now,
@@ -1085,8 +1125,9 @@ function forgetChatThreads(threadIds: string[]): void {
 }
 
 export async function saveStoredChatMessage(
-  message: MessageRecord,
+  incoming: MessageRecord,
 ): Promise<MessageRecord> {
+  const message = withStopReason(incoming);
   if (isThreadIncognito(message.threadId)) return message;
   if (isChatThreadDeleted(message.threadId)) {
     throw new Error(`Thread ${message.threadId} was deleted`);
@@ -1111,12 +1152,16 @@ export async function saveStoredChatMessage(
 export async function syncStoredChatMessages(
   threadId: string,
   messages: MessageRecord[],
-  options: { pruneMissing?: boolean; deletedMessageIds?: string[] } = {},
+  options: {
+    pruneMissing?: boolean;
+    deletedMessageIds?: string[];
+    echo?: boolean;
+  } = {},
 ): Promise<MessageRecord[]> {
   if (isThreadIncognito(threadId)) return messages;
   if (isChatThreadDeleted(threadId)) return [];
   await ensureStoredChatThread(threadId);
-  const synced = await syncChatMessages(threadId, messages, options);
+  const synced = await syncChatMessages(threadId, messages.map(withStopReason), options);
   // Only on actual deletions; ordinary syncs run constantly and would wipe the cache.
   if (options.pruneMissing || (options.deletedMessageIds?.length ?? 0) > 0) {
     clearServerOwnedChatMessages();
@@ -1356,12 +1401,14 @@ async function clearStoredChatsWithAdmissionClosed(
   return result;
 }
 
-export async function buildStoredChatExport(): Promise<ExportedChat> {
+export async function buildStoredChatExport(
+  archived = false,
+): Promise<ExportedChat> {
   await importLegacyChatsIfNeeded().catch(() => undefined);
   const [legacyThreads, legacyMessages] = await readLegacyStore<
     [ThreadRecord[], MessageRecord[]]
   >(() => Promise.all([db.threads.toArray(), db.messages.toArray()]), [[], []]);
-  const backend = await buildBackendChatExport();
+  const backend = await buildBackendChatExport(archived);
   const threadsById = new Map<string, unknown>();
   const backendThreadIds = new Set<string>();
   const messagesById = new Map<string, unknown>();

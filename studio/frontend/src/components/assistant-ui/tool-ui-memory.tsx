@@ -27,7 +27,7 @@ function MemoryIcon(props: { className?: string }) {
   return <HugeiconsIcon icon={Brain03Icon} strokeWidth={1.75} {...props} />;
 }
 
-type MemoryArgs = { scope?: unknown; value?: unknown };
+type MemoryArgs = { scope?: unknown; value?: unknown; lookup?: unknown };
 
 export const MemoryToolUI: ToolCallMessagePartComponent<MemoryArgs> = ({
   args,
@@ -56,6 +56,7 @@ export const MemoryToolUI: ToolCallMessagePartComponent<MemoryArgs> = ({
           ? "cancelled"
           : "settled",
     forgetting,
+    lookup: args?.lookup !== undefined,
     project: scope === "project",
     resultText: text,
   });
@@ -86,7 +87,7 @@ export const MemoryToolUI: ToolCallMessagePartComponent<MemoryArgs> = ({
                 type="button"
                 className="underline underline-offset-4 hover:text-foreground"
                 onClick={() =>
-                  useSettingsDialogStore.getState().openDialog("chat", {
+                  useSettingsDialogStore.getState().openDialog("personalization", {
                     scrollTarget: "chat-memory",
                     memoryScope: {
                       projectId: scope === "project" ? projectId : null,

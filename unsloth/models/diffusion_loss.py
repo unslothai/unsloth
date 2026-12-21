@@ -70,14 +70,17 @@ def _logits(h, weight, bias, softcap):
 
 def _chunk_forward(h, weight, bias, targets, token_weights, softcap):
     z = _logits(h, weight, bias, softcap)
-    lse = torch.logsumexp(z, dim = -1)
     valid = targets != -100
-    picked = z.gather(1, targets.clamp_min(0)[:, None]).squeeze(1)
-    ce = torch.where(valid, lse - picked, 0.0)
-    return (ce * token_weights).sum(), ce.sum(), lse
+    label = targets.clamp_min(0)[:, None]
+    picked = z.gather(1, label).squeeze(1)
+    is_label = torch.arange(z.shape[1], device = z.device) == label
+    # Label excluded from the normaliser: logsumexp(z) - x rounds to 0 for confident tokens (softmax collapse).
+    others = torch.logsumexp(torch.where(is_label, torch.finfo(z.dtype).min, z), dim = -1)
+    ce = torch.where(valid, F.softplus(others - picked), 0.0)
+    return (ce * token_weights).sum(), ce.sum(), torch.logaddexp(others, picked), ce
 
 
-def _chunk_backward(h, weight, bias, targets, token_weights, lse, grad, softcap):
+def _chunk_backward(h, weight, bias, targets, token_weights, lse, ce, grad, softcap):
     z = h if weight is None else F.linear(h, weight, bias)
     z = z.float()
     if softcap is not None:
@@ -85,8 +88,9 @@ def _chunk_backward(h, weight, bias, targets, token_weights, lse, grad, softcap)
         z = tanh * softcap
     valid = targets != -100
     scale = torch.where(valid, token_weights * grad, 0.0)
-    dz = torch.exp(z - lse[:, None])
-    dz = dz.scatter_add(1, targets.clamp_min(0)[:, None], -valid.to(dz.dtype)[:, None])
+    is_label = torch.arange(z.shape[1], device = z.device) == targets.clamp_min(0)[:, None]
+    # p - 1 as expm1(-ce): exp(z - lse) - 1 rounds to 0 for confident tokens.
+    dz = torch.where(is_label, torch.expm1(-ce)[:, None], torch.exp(z - lse[:, None]))
     dz = dz * scale[:, None]
     if softcap is not None:
         dz = dz * (1 - tanh * tanh)
@@ -146,9 +150,9 @@ class _ChunkedCrossEntropy(torch.autograd.Function):
         token_weights = token_weights.float()
         weighted = hidden.new_zeros((), dtype = torch.float32)
         total = hidden.new_zeros((), dtype = torch.float32)
-        lses = []
+        lses, ces = [], []
         for start in range(0, n, rows):
-            w_sum, ce_sum, lse = forward_kernel(
+            w_sum, ce_sum, lse, ce = forward_kernel(
                 _chunk(hidden, start, rows, 0),
                 weight,
                 bias,
@@ -159,8 +163,10 @@ class _ChunkedCrossEntropy(torch.autograd.Function):
             weighted = weighted + w_sum
             total = total + ce_sum
             lses.append(lse)
+            ces.append(ce)
         lse = torch.cat(lses) if lses else hidden.new_zeros((0,), dtype = torch.float32)
-        ctx.save_for_backward(hidden, weight, bias, targets, token_weights, lse)
+        ce = torch.cat(ces) if ces else lse
+        ctx.save_for_backward(hidden, weight, bias, targets, token_weights, lse, ce)
         ctx.rows, ctx.softcap, ctx.compiled = rows, softcap, compiled
         ctx.mark_non_differentiable(total)
         return weighted, total
@@ -176,7 +182,7 @@ class _ChunkedCrossEntropy(torch.autograd.Function):
 
     @staticmethod
     def _backward(ctx, grad_weighted):
-        hidden, weight, bias, targets, token_weights, lse = ctx.saved_tensors
+        hidden, weight, bias, targets, token_weights, lse, ce = ctx.saved_tensors
         _, backward_kernel = _kernels(ctx.compiled)
         rows, n = ctx.rows, hidden.shape[0]
         need_h, need_w, need_b = ctx.needs_input_grad[:3]
@@ -195,6 +201,7 @@ class _ChunkedCrossEntropy(torch.autograd.Function):
                 _chunk(targets, start, rows, -100),
                 _chunk(token_weights, start, rows, 0),
                 lse[start : start + rows],  # one padded entry per row, so every slice is full
+                ce[start : start + rows],
                 grad,
                 ctx.softcap,
             )
@@ -267,15 +274,21 @@ def is_plain_linear(module):
     )
 
 
+def _frozen_under_ddp(model, head):
+    """DDP keeps a full replica and syncs only trainable params, so a frozen head may run outside its forward."""
+    return (
+        type(model).__name__ == "DistributedDataParallel"
+        and isinstance(head, torch.nn.Module)
+        and not any(p.requires_grad for p in head.parameters())
+    )
+
+
 def fusable_head(model, base):
     """Plain nn.Linear head whose input can replace logits, else None; LoRA, quantized, offloaded,
-    tied, post-scaled or distributed-wrapped heads stay dense"""
-    if is_distributed_wrapper(model):
-        return None
+    tied, post-scaled, FSDP / DeepSpeed-wrapped or trainable DDP-wrapped heads stay dense"""
     head = base.get_output_embeddings() if hasattr(base, "get_output_embeddings") else None
-    cached = base.__dict__.get("_unsloth_diffusion_fused_head")
-    if cached is not None and cached[0] is head:
-        return cached[1]
+    if is_distributed_wrapper(model) and not _frozen_under_ddp(model, head):
+        return None
     config = getattr(base, "config", None)
     ok = (
         is_plain_linear(head)
@@ -285,7 +298,6 @@ def fusable_head(model, base):
         and not getattr(config, "scale_logits", False)
         and head.weight.device.type != "meta"
     )
-    base.__dict__["_unsloth_diffusion_fused_head"] = (head, head if ok else None)
     return head if ok else None
 
 

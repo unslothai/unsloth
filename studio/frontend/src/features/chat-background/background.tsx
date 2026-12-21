@@ -7,7 +7,12 @@ import {
 	type CSSProperties,
 } from "react";
 import { useAppearanceCustomStore } from "@/features/settings/stores/appearance-custom-store";
-import { useChatBackground, setBackgroundError } from "./storage";
+import {
+	clearBackgroundError,
+	setBackgroundError,
+	useChatBackground,
+} from "./storage";
+import { loadImage } from "./image";
 import { acquireRender } from "./render";
 import { safeArtworkOpacity, type RGB } from "./contrast";
 import {
@@ -16,7 +21,8 @@ import {
 	visibilityKey,
 } from "./model";
 import { useAppliedMaterial } from "./material";
-import { ComposerGlassLenses } from "./lens";
+import { GlassLenses } from "./lens";
+import { startStaticGlass } from "./static-glass";
 import { WallpaperArtwork } from "./artwork";
 import { useWallpaperHostFlags } from "./host-flags";
 import { type ImageTone, glassReadability, measureTone } from "./tone";
@@ -172,10 +178,8 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 			.then(async (blob) => {
 				if (cancelled) return;
 				const url = URL.createObjectURL(blob);
-				const image = new Image();
-				image.src = url;
 				try {
-					await image.decode();
+					await loadImage(new Image(), url);
 				} catch {
 					urls.current.delete(url);
 					URL.revokeObjectURL(url);
@@ -187,6 +191,7 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 					return;
 				}
 				adoptFrame(url);
+				clearBackgroundError("effect");
 			})
 			.catch(() => {
 				if (!cancelled) setBackgroundError("effect");
@@ -216,6 +221,7 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 	const shownReady = Boolean(value && active && frames.current);
 	const glass = useAppliedMaterial() !== "solid";
 	const [appWallpaper, setAppWallpaper] = useState<HTMLDivElement | null>(null);
+	const [previewWallpaper, setPreviewWallpaper] = useState<HTMLDivElement | null>(null);
 	const [tone, setTone] = useState<ImageTone | null>(null);
 	const frameUrl = frames.current?.url;
 	useEffect(() => {
@@ -241,6 +247,10 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 			root.style.removeProperty("--glass-shade");
 		};
 	}, [appWallpaper, tone, skin.light, glass]);
+	useEffect(
+		() => (appWallpaper && glass ? startStaticGlass(appWallpaper) : undefined),
+		[appWallpaper, glass],
+	);
 	useEffect(() => {
 		// Firefox can keep a backdrop-filter's snapshot from before the image painted (a dark box until
 		// something repaints), so nudge every glass blur once the frame has faded in.
@@ -263,6 +273,10 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 		// Only the app's own wallpaper drives the titlebar; a settings preview never marks the root.
 		const parent = host.current?.parentElement;
 		if (!shownReady || !parent) return;
+		if (parent.classList.contains("wallpaper-preview")) {
+			setPreviewWallpaper(host.current);
+			return () => setPreviewWallpaper(null);
+		}
 		const workspace = parent.hasAttribute("data-wallpaper-workspace");
 		if (workspace || parent.hasAttribute("data-auth-wallpaper"))
 			setAppWallpaper(host.current);
@@ -321,7 +335,8 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 					</div>
 				);
 			})}
-			<ComposerGlassLenses wallpaper={appWallpaper} />
+			<GlassLenses wallpaper={appWallpaper} />
+			{previewWallpaper && <GlassLenses wallpaper={previewWallpaper} preview />}
 		</div>
 	);
 }

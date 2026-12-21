@@ -626,6 +626,33 @@ def test_audio_input_generation_bails_when_unload_pending(monkeypatch):
     o._gen_lock.release()
 
 
+def test_audio_input_command_carries_only_the_reasoning_controls_set(monkeypatch):
+    o = _bare_orchestrator()
+    o.active_model_name, sent = "m", []
+    monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)
+    monkeypatch.setattr(o, "_claim_worker", lambda _cancel: None)
+    monkeypatch.setattr(o, "_release_worker", lambda _cancel: None)
+    monkeypatch.setattr(o, "_send_cmd", sent.append)
+    monkeypatch.setattr(o, "_direct_reader", lambda *_a: (None, None, lambda: None))
+    monkeypatch.setattr(o, "_consume_token_stream", lambda *_a, **_k: iter(()))
+    args = dict(messages = [], system_prompt = "", audio_array = [0.0])
+
+    list(o.generate_audio_input_response(**args))
+    set_ = {"reasoning_effort": "low", "preserve_thinking": False, "presence_penalty": 0.5}
+    set_.update(frequency_penalty = 0.25, seed = 0, logit_bias = {"5": 1.0})
+    list(o.generate_audio_input_response(**args, **set_))
+    controls = (
+        "enable_thinking",
+        "reasoning_effort",
+        "preserve_thinking",
+        "presence_penalty",
+        "frequency_penalty",
+        "seed",
+        "logit_bias",
+    )
+    assert [{k: cmd[k] for k in controls if k in cmd} for cmd in sent] == [{}, set_]
+
+
 def test_audio_response_bails_when_unload_pending(monkeypatch):
     o = _bare_orchestrator()
     monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)
@@ -673,7 +700,8 @@ def test_worker_generate_branches_check_drain_before_clearing_cancel():
     # Each guarded branch checks twice: before and after clearing cancel_event.
     src = inspect.getsource(worker.run_inference_process)
     audio_prepare = inspect.getsource(worker._prepare_generate_audio)
-    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event") == 6
+    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event)") == 6
+    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event, audio = True)") == 1
     assert audio_prepare.count("_drain_skip_generate(cmd, resp_queue, drain_event") == 2
 
 
@@ -1422,7 +1450,7 @@ def test_stale_unload_does_not_hide_an_update_refusal():
     llama._cancel_event.set()
     llama._llama_update_in_progress = True
 
-    with pytest.raises(RuntimeError, match = "llama.cpp is updating"):
+    with pytest.raises(RuntimeError, match = "Unsloth optimized llama.cpp is updating"):
         asyncio.run(
             inference_route._run_gguf_load_attempt(
                 llama,
@@ -3471,6 +3499,7 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
     guarded = {
         "core/export/orchestrator.py",
         "core/inference/audio_cpp_server.py",
+        "core/inference/diffusion_card_replicas.py",
         "core/inference/diffusion_vae_prebuild.py",
         "core/inference/engine_install.py",
         "core/inference/flux3_prompt_upsampler.py",
@@ -3592,3 +3621,41 @@ def test_a_count_during_a_dispatched_generation_is_refused_at_once():
 
     assert sent == [], "the count reached a worker that reads no command until the reply ends"
     assert o._gen_lock.acquire(blocking = False), "the refusal kept the generation lock"
+
+
+def test_thought_spans_survive_the_worker_and_the_relay(monkeypatch):
+    import pickle
+
+    from core.inference import worker
+    from core.inference.chat_template_helpers import ThoughtSpans
+
+    snapshot = ThoughtSpans("<think>t</think>A <think>x</think>.")
+    snapshot.thought_spans = ((0, 1),)
+
+    class _Backend:
+        last_generation_stats = None
+
+        def generate_chat_response(self, **_kwargs):
+            yield "plain"
+            yield snapshot
+
+    sent = []
+    monkeypatch.setattr(worker, "_generation_kwargs", lambda *_a: {})
+    # The response queue pickles each message across the process boundary.
+    monkeypatch.setattr(
+        worker,
+        "_send_response",
+        lambda _q, message: sent.append(pickle.loads(pickle.dumps(message))),
+    )
+    worker._handle_generate(_Backend(), {"request_id": "r"}, None, threading.Event())
+
+    o = _bare_orchestrator()
+    monkeypatch.setattr(o, "_mark_worker_started", lambda *_a: None)
+    monkeypatch.setattr(o, "_forget_request", lambda *_a: None)
+    replies = iter(sent)
+    relayed = list(
+        o._consume_token_stream(lambda _t: next(replies), lambda: None, crash_context = "g")
+    )
+    assert relayed == ["plain", str(snapshot)]
+    assert not hasattr(relayed[0], "thought_spans")
+    assert relayed[1].thought_spans == ((0, 1),)

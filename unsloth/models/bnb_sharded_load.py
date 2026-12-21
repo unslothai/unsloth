@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pre-quantized bitsandbytes 4-bit checkpoints under sharded loading (tensor / pipeline parallel, native FSDP2).
-
-transformers builds the model on meta with its own Linear4bit replacement (no weight is read), then every rank
-fills it from the safetensors checkpoint: the packed 4-bit bytes it keeps (all, a dim-0 byte range, a tensor
-parallel slice, or none) and the QuantState statistics of what it keeps (absmax and maps, 1/64 of the bytes)."""
+"""Pre-quantized bitsandbytes 4-bit under sharded loading: each rank fills only the packed bytes and
+QuantState stats it keeps (stats are 1/64 of the bytes)"""
 
 from __future__ import annotations
 
@@ -16,9 +13,24 @@ import torch
 __all__ = [
     "bnb4_quantization",
     "is_linear4bit",
+    "meta_load_kwargs",
     "quantized_weights",
     "prequantized_skeleton",
 ]
+
+
+def meta_load_kwargs(kwargs):
+    """Hub kernels off on meta (kernelize refuses it); drop kernel_config, since 5.24 forces use_kernels on when set."""
+    kwargs = {k: v for k, v in kwargs.items() if k != "kernel_config"}
+    try:
+        import transformers
+        from packaging.version import Version
+        if Version(transformers.__version__) < Version("4.53.0"):
+            return kwargs
+    except Exception:
+        return kwargs
+    return dict(kwargs, use_kernels = False)
+
 
 _STAT_SUFFIXES = (
     "absmax",
@@ -185,9 +197,8 @@ def meta_state_dict(reader):
 
 
 def prequantized_skeleton(original, cls, name, args, kwargs, config, state_dict):
-    """transformers' own model for a pre-quantized bitsandbytes 4-bit checkpoint, on meta, nothing read.
-    `state_dict` holds the non-quantized tensors as meta tensors: transformers' loading (and any patch of it)
-    gives each its parameter dtype, as the full load does; the 4-bit weights stay unloaded."""
+    """The transformers model on meta for a pre-quantized checkpoint; state_dict tensors get their
+    parameter dtype; 4-bit weights stay unloaded"""
     kwargs = {
         k: v
         for k, v in kwargs.items()
@@ -202,6 +213,7 @@ def prequantized_skeleton(original, cls, name, args, kwargs, config, state_dict)
             "low_cpu_mem_usage",
         )
     }
+    kwargs = meta_load_kwargs(kwargs)
     with torch.random.fork_rng(devices = []), _no_missing_key_init():
         loaded = original(
             cls, None, *args, config = config, state_dict = state_dict, device_map = "meta", **kwargs

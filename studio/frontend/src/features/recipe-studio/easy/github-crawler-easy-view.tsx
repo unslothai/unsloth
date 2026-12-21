@@ -10,7 +10,7 @@ import { LocalRecipeModelSelector } from "../dialogs/models/local-recipe-model-s
 import { GithubRepoSeedForm } from "../dialogs/seed/seed-dialog";
 import { FieldLabel } from "../dialogs/shared/field-label";
 import type { ModelConfig, NodeConfig, SeedConfig } from "../types";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 type GithubCrawlerEasyViewProps = {
   configs: Record<string, NodeConfig>;

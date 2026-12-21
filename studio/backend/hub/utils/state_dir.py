@@ -29,6 +29,7 @@ _HUB_STATE_DIRNAME = "hub-state"
 _MANIFESTS_SUBDIR = "manifests"
 _CANCELLED_SUBDIR = "cancelled"
 _WORKERS_SUBDIR = "workers"
+_RESERVATIONS_SUBDIR = "reservations"
 _SAFE_VARIANT_FRAGMENT = re.compile(r"^[a-z0-9._-]{1,64}$")
 _MAX_STATE_BASENAME_BYTES = 255
 _STATE_EXTENSION = ".json"
@@ -368,3 +369,7 @@ def cancelled_dir(*, create: bool = False) -> Optional[Path]:
 def workers_dir() -> Optional[Path]:
     """Worker PID-breadcrumb subdirectory, created on demand. ``None`` on failure. Each live download worker drops one breadcrumb here so a backend that restarts after a hard crash can reap workers it can no longer reach through its in-memory registry."""
     return _subdir(_WORKERS_SUBDIR, create = True)
+
+
+def reservations_dir() -> Optional[Path]:
+    return _subdir(_RESERVATIONS_SUBDIR, create = True)

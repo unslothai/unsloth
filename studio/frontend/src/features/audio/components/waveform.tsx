@@ -18,7 +18,7 @@ import {
   useState,
 } from "react";
 import { formatSeconds, resamplePeaks } from "./waveform-peaks";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SEEK_STEP_SECONDS = 5;
 const BAR_GAP_PX = 2;

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -13,6 +14,7 @@ from typing import Optional
 import structlog
 
 from utils.prebuilt import freshness_flow as _flow
+from utils.prebuilt import single_flight
 
 logger = structlog.get_logger(__name__)
 
@@ -21,9 +23,10 @@ STALENESS_THRESHOLD_DAYS = 3
 
 _INSTALL_MARKER_NAME = "UNSLOTH_PREBUILT_INFO.json"
 
-_marker_cache: dict[str, Optional[dict]] = {}
+_marker_cache: dict[str, tuple] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
-_release_failed_at: dict[str, float] = {}
+_release_failed_at: dict[str, tuple[float, float]] = {}
+_OWNER = "llama.cpp"
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
 
@@ -54,12 +57,19 @@ def _save_disk_cache(repo: str, latest_tag: Optional[str]) -> None:
 
 
 def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
-    """Newest published release tag for `repo`, by publish time (see freshness_flow for why this is not GitHub's /releases/latest pointer)."""
-    return _flow.fetch_latest_release_tag(repo, timeout, log_message = "freshness fetch failed")
+    """Newest release tag for `repo` by publish time (not /releases/latest, see freshness_flow); also caches its asset sizes so the picker needs no second GitHub read."""
+    gen = single_flight.generation(_assets_memo)
+    newest = _flow._newest_published_release_in_pass(
+        repo, timeout, log_message = "freshness fetch failed", owner = _OWNER
+    )
+    if newest is None:
+        return None
+    if single_flight.generation(_assets_memo) == gen:
+        _assets_memo[repo] = (time.time(), _flow.release_asset_sizes(newest))
+    return newest["tag_name"]
 
 
 def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optional[str]:
-    """Latest release tag with 24h success and 60s failure caches."""
     return _flow.latest_published_release(
         repo,
         force_refresh = force_refresh,
@@ -74,17 +84,23 @@ def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optio
 def _fetch_latest_release_assets(repo: str, timeout: float = 5.0) -> Optional[dict[str, int]]:
     """Asset name -> size (bytes) for the newest published release of `repo`, selected exactly like _fetch_latest_release_tag. None on any failure."""
     return _flow.fetch_latest_release_assets(
-        repo, timeout, log_message = "freshness asset fetch failed"
+        repo, timeout, log_message = "freshness asset fetch failed", owner = _OWNER
     )
 
 
-def latest_release_assets(repo: str, *, force_refresh: bool = False) -> Optional[dict[str, int]]:
-    """Newest-release asset sizes for `repo`, memoized (24h TTL). None when offline and never fetched. In-memory only, so a restart simply re-fetches."""
+def latest_release_assets(
+    repo: str,
+    *,
+    force_refresh: bool = False,
+    max_age: Optional[float] = None,
+) -> Optional[dict[str, int]]:
+    """Memoized newest-release asset sizes; see freshness_flow.latest_release_assets."""
     return _flow.latest_release_assets(
         repo,
         force_refresh = force_refresh,
         memo = _assets_memo,
         fetch = lambda r: _fetch_latest_release_assets(r),
+        max_age = max_age,
     )
 
 
@@ -171,7 +187,7 @@ def check_prebuilt_freshness(
 
 def format_stale_warning(info: dict) -> str:
     """Human-readable one-liner for stale prebuilt info."""
-    return _flow.format_stale_warning(info, component = "llama.cpp")
+    return _flow.format_stale_warning(info, component = "Unsloth optimized llama.cpp")
 
 
 def reset_caches(*, drop_disk: bool = False) -> None:
@@ -180,4 +196,5 @@ def reset_caches(*, drop_disk: bool = False) -> None:
         (_marker_cache, _release_memo, _release_failed_at, _assets_memo),
         drop_disk = drop_disk,
         cache_dir = lambda: _cache_dir(),
+        owner = _OWNER,
     )

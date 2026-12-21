@@ -82,6 +82,13 @@ SLIDING_WINDOW = {
 }
 
 
+@pytest.fixture(autouse = True)
+def _f16_kv(monkeypatch):
+    # These fixtures price slot reduction at f16; the KV step would buy the context instead.
+    monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
+
+
 def _plan(
     tmp_path,
     *,

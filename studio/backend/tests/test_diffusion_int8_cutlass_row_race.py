@@ -17,30 +17,19 @@ from core.inference import diffusion_int8_gemm as g8
 torch = pytest.importorskip("torch")
 
 
+def _cut_dicts():
+    """Every per-device ``_CUT_*`` dict diffusion_int8_gemm keeps, including ones added after this file was written."""
+    return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)]
+
+
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
     monkeypatch.delenv(cut.ROW_RACE_ENV, raising = False)
     monkeypatch.delenv(cut.HUGE_RACE_ENV, raising = False)
-    for d in (
-        g8._CUT_PLAN,
-        g8._CUT_FAMILY,
-        g8._CUT_RACES,
-        g8._CUT_DONE,
-        g8._CUT_ROWS,
-        g8._CUT_ROWS_PENDING,
-        g8._CUT_CKEY,
-    ):
+    for d in (*_cut_dicts(),):
         d.clear()
     yield
-    for d in (
-        g8._CUT_PLAN,
-        g8._CUT_FAMILY,
-        g8._CUT_RACES,
-        g8._CUT_DONE,
-        g8._CUT_ROWS,
-        g8._CUT_ROWS_PENDING,
-        g8._CUT_CKEY,
-    ):
+    for d in (*_cut_dicts(),):
         d.clear()
 
 
@@ -86,7 +75,6 @@ def test_large_calls_record_their_buckets_once(monkeypatch):
         g8._note_rows(0, key, m)
     assert len(writes) == 2  # one per new bucket, none for repeats or small calls
     assert table["ck|rows"] == {repr(key): [4096, 4224]}
-    # the kill switch records nothing
     monkeypatch.setenv(cut.ROW_RACE_ENV, "0")
     g8._note_rows(0, key, 5000)
     assert len(writes) == 2

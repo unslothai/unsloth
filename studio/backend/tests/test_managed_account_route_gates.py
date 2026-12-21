@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -64,11 +65,11 @@ def imports(monkeypatch):
 
     ran = []
 
-    def run_import(source):
+    def import_source(source, **_kwargs):
         ran.append(source)
         return type("Summary", (), {})()
 
-    monkeypatch.setattr(external_import, "run_import", run_import)
+    monkeypatch.setattr(external_import.sync, "import_source", import_source)
     return ran
 
 
@@ -107,6 +108,8 @@ def _launch_gate(monkeypatch, stored_by_account):
         load_id,
         alias_id = None,
         variant = None,
+        *,
+        folder_fallback = True,
     ):
         # As the real resolver: a managed account without its own row falls back to the owner's.
         row = stored_by_account.get("owner" if is_owner_context() else "managed")
@@ -171,18 +174,35 @@ _HTTP_PAYLOAD = {
 }
 
 
+def _shaped_like(real, fake):
+    """A stub that takes whatever the real function takes, and nothing else: a call the real
+    signature would reject still fails here, and a parameter added to it does not break the stub."""
+    signature = inspect.signature(real)
+
+    def stub(*args, **kwargs):
+        signature.bind(*args, **kwargs)
+        return fake(*args, **kwargs)
+
+    return stub
+
+
 @pytest.fixture
 def recipe_store(monkeypatch):
     from routes.data_recipe import library
 
     saved = []
     monkeypatch.setattr(
-        library.db, "upsert_recipe", lambda record, base: saved.append(record) or record
+        library.db,
+        "upsert_recipe",
+        _shaped_like(library.db.upsert_recipe, lambda record, *_: saved.append(record) or record),
     )
     monkeypatch.setattr(
         library.db,
         "import_legacy",
-        lambda recipes, executions: saved.extend(recipes) or {"recipes": len(recipes)},
+        _shaped_like(
+            library.db.import_legacy,
+            lambda recipes, *_: saved.extend(recipes) or {"recipes": len(recipes)},
+        ),
     )
     return saved
 

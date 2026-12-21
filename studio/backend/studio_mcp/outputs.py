@@ -92,7 +92,6 @@ class Placement(ToolOutput):
 
 
 class MusicModeBounds(ToolOutput):
-    # A music mode's duration_s range and default, in seconds.
     id: RouteText
     min_s: Optional[float] = None
     max_s: Optional[float] = None
@@ -149,6 +148,8 @@ class ImageSlot(ToolOutput):
     dimension_multiple: Optional[int] = None
     # init_image plus reference_images together hold at most this many images.
     max_condition_images: Optional[int] = None
+    # The reference_resolution values generate_image takes; empty when the model has no such control.
+    reference_resolutions: list[StrictInt] = []
     # How the loaded model reads prompts, in one or two sentences.
     prompt_hint: Optional[RouteText] = None
     generating: bool = False
@@ -434,7 +435,6 @@ class AudioResult(ToolOutput):
     model: Optional[RouteText] = None
     group_id: Optional[RouteText] = None
     clips: list[AudioClip] = []
-    # Options sent that the model does not take; they were left out.
     ignored_options: list[RouteText] = []
     # Values Unsloth Studio used instead of the ones asked for, such as a clamped duration_s.
     applied: dict[str, float] = {}

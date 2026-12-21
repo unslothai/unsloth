@@ -282,6 +282,57 @@ def test_liveness_covers_the_image_persist_tail():
     assert routes_inference.generation_in_flight() is False
 
 
+def test_liveness_covers_a_model_load_in_flight():
+    """A registered /load is busy: a 125 GB GGUF load starved the probes and was killed at three misses (#22198)."""
+    import importlib
+
+    routes_inference = importlib.import_module("routes.inference")
+    assert routes_inference.generation_in_flight() is False
+    routes_inference._pending_load_attempts["issue-22198"] = object()
+    try:
+        assert routes_inference.model_load_in_flight() is True
+        assert routes_inference.generation_in_flight() is True
+    finally:
+        routes_inference._pending_load_attempts.pop("issue-22198", None)
+    assert routes_inference.generation_in_flight() is False
+
+
+def test_load_start_and_end_are_logged_for_the_desktop_watchdog(monkeypatch):
+    """The watchdog reads the count from stdout; it must cover start and end, under the event name process.rs parses."""
+    import ast
+    import importlib
+
+    routes_inference = importlib.import_module("routes.inference")
+    calls = []
+
+    class _Recorder:
+        def info(self, event, **kwargs):
+            calls.append((event, kwargs))
+
+    monkeypatch.setattr(routes_inference, "logger", _Recorder())
+    routes_inference._log_model_loads_in_flight(2)
+    assert calls == [("model_loads_in_flight", {"count": 2})]
+    process_rs = (_COMMANDS_RS.parent / "process.rs").read_text(encoding = "utf-8")
+    assert 'const EVENT: &str = "\\"model_loads_in_flight\\"";' in process_rs
+
+    source = Path(routes_inference.__file__).read_text(encoding = "utf-8")
+    gated = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "load_model_gated"
+    )
+    logged = [
+        node
+        for node in ast.walk(gated)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_log_model_loads_in_flight"
+    ]
+    assert (
+        len(logged) == 2
+    ), "load_model_gated must log the in-flight count when a load registers and when it ends"
+
+
 _PERSIST_COUNTER = "_diffusion_persist_active"
 # The image routes' run bodies: /images/generate, its X/Y grid, and the OpenAI-compatible /images/generations.
 _PERSIST_ROUTES = {"_generate_diffusion_image_run", "_generate_openai_images", "_generate_xy_grid"}
@@ -441,7 +492,7 @@ def test_the_persist_marker_check_catches_each_imbalance():
     source = inspect.getsource(importlib.import_module("routes.inference"))
     detailer_drop = "_diffusion_persist_active -= 2 if detailer is not None else 1"
     handoff_drop = "        except BaseException:\n            _diffusion_persist_active -= 1\n            raise\n"
-    openai_raise = '    global _diffusion_persist_active\n    _diffusion_persist_active += 1\n    try:\n        with account_access.media_generation("diffusion"):\n            data ='
+    openai_raise = '\n    _diffusion_persist_active += 1\n    try:\n        with account_access.media_generation("diffusion"):\n            data ='
     assert source.count(detailer_drop) == 1
     assert source.count(handoff_drop) == 1
     assert source.count(openai_raise) == 1

@@ -6,6 +6,7 @@ import test from "node:test";
 import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 import { hasChatFullAccess, withChatFullAccess, type ChatFullAccessGrant } from "../src/features/chat/utils/chat-full-access.ts";
 import { alwaysAllowableApp } from "../src/features/computer-use/summary.ts";
+import { formatBytes } from "../src/features/hub/lib/format.ts";
 
 type Node = StubElement;
 function descendants(node: unknown): Node[] {
@@ -15,7 +16,7 @@ function descendants(node: unknown): Node[] {
   return [element, ...descendants(element.props.children)];
 }
 
-function harness({ owner = true, disclosure = false, grantedThread = "", scopedFull = false } = {}) {
+function harness({ owner = true, disclosure = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
   const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [];
   const values: unknown[] = [];
   let index = 0, epoch = 0;
@@ -23,7 +24,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
   let answer: () => Promise<boolean> = async () => true;
   const confirmation = {
     approvalId: "approval-a", sessionId: "project-shared", threadId: "chat-a",
-    runId: "run-a", autoAllowKey: "project-shared:chat-a",
+    runId: "run-a", autoAllowKey: "project-shared:chat-a", toolName: approvalFor as string | undefined,
     ...(disclosure ? { imageDisclosure: { size_bytes: 1, server: "remote", tool: "view", destination: "outside" } } : {}),
   };
   const state = {
@@ -35,7 +36,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     deepResearchEnabled: false,
     chatPermissionChoiceVersion: 0,
     chatFullAccessGrants: grantedThread ? { other: { runId: "other", threadId: grantedThread, sessionId: "project-shared" } } : {},
-    alwaysAllowToolsBySession: new Map(),
+    alwaysAllowToolsBySession: new Map([["project-shared:chat-a", new Set(alwaysAllowed)]]),
     allowToolAlways: () => {},
     grantChatFullAccess: (grant: ChatFullAccessGrant) => { grants.push(grant); },
     clearToolConfirmation: (id: string) => { delete state.toolConfirmations[id]; },
@@ -54,9 +55,15 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
         },
       },
       "@/components/ui/button": { Button: "Button" },
+      "@/components/ui/dropdown-menu": {
+        DropdownMenu: "Menu", DropdownMenuContent: "MenuContent", DropdownMenuItem: "MenuItem", DropdownMenuTrigger: "MenuTrigger",
+      },
+      "@hugeicons/core-free-icons": { ArrowDown01Icon: "chevron" },
+      "@hugeicons/react": { HugeiconsIcon: "Icon" },
       "@/components/ui/alert-dialog": { AlertDialog: "Dialog" },
       "@/features/auth": { getAuthSessionEpoch: () => epoch },
       "@/features/auth/account-session": { useFullAccessAllowed: () => owner },
+      "@/features/hub": { formatBytes },
       "@/features/chat/permission-mode-select": { FullAccessConfirmContent: "FullAccessWarning" },
       "@/features/chat/utils/chat-full-access": { hasChatFullAccess, withChatFullAccess },
       "@/features/chat/api/chat-api": {
@@ -82,6 +89,8 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     },
   );
   const render = (toolName = "terminal") => {
+    // By default the approval is for the tool the card is drawn for.
+    if (!approvalFor) confirmation.toolName = toolName;
     index = 0;
     effects = [];
     const tree = module.ToolConfirmationControls({ toolCallId: "call", toolName, result: undefined, status: { type: "running" } });
@@ -105,7 +114,7 @@ function click(node: Node, prop = "onClick") { (node.props[prop] as () => void)(
 
 test("the shortcut opens the existing warning and cancel grants nothing", async () => {
   const h = harness();
-  click(h.get(h.render(), "Button", "Full Access"));
+  click(h.get(h.render(), "MenuItem", "Full Access"));
   const nodes = h.render();
   assert.equal(h.get(nodes, "Dialog").props.open, true);
   assert.equal(h.requests.length, 0);
@@ -118,7 +127,7 @@ test("the shortcut opens the existing warning and cancel grants nothing", async 
 
 test("Turn on upgrades the parked call before recording a grant for that chat", async () => {
   const h = harness();
-  click(h.get(h.render(), "Button", "Full Access"));
+  click(h.get(h.render(), "MenuItem", "Full Access"));
   click(h.get(h.render(), "FullAccessWarning"), "onConfirm");
   assert.deepEqual(h.grants, [], "a pending POST is not a grant");
   await settle();
@@ -130,7 +139,7 @@ test("server failure or an unacknowledged legacy upgrade never records Full acce
   for (const answer of [async () => false, async () => { throw new Error("offline"); }]) {
     const h = harness();
     h.setAnswer(answer);
-    click(h.get(h.render(), "Button", "Full Access"));
+    click(h.get(h.render(), "MenuItem", "Full Access"));
     click(h.get(h.render(), "FullAccessWarning"), "onConfirm");
     await settle();
     assert.deepEqual(h.grants, []);
@@ -142,7 +151,7 @@ test("a delayed acknowledgment cannot grant the next signed-in account", async (
   const h = harness();
   let finish!: (ok: boolean) => void;
   h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
-  click(h.get(h.render(), "Button", "Full Access"));
+  click(h.get(h.render(), "MenuItem", "Full Access"));
   click(h.get(h.render(), "FullAccessWarning"), "onConfirm");
   h.changeAccount();
   finish(true);
@@ -154,7 +163,7 @@ test("restricted accounts and explicit image disclosure never offer the shortcut
   for (const options of [{ owner: false }, { disclosure: true }]) {
     const h = harness(options);
     const nodes = h.render();
-    assert.ok(!nodes.some((node) => node.type === "Button" && node.props.children === "Full Access"));
+    assert.ok(!nodes.some((node) => node.type === "MenuItem" && node.props.children === "Full Access"));
   }
 });
 
@@ -172,7 +181,7 @@ test("already parked calls upgrade only within the confirmed chat", async () => 
 
 test("a different chat's scoped Full Access does not hide this card's shortcut", () => {
   const h = harness({ grantedThread: "chat-b", scopedFull: true });
-  assert.ok(h.get(h.render(), "Button", "Full Access"));
+  assert.ok(h.get(h.render(), "MenuItem", "Full Access"));
   assert.deepEqual(h.requests, []);
 });
 
@@ -182,7 +191,7 @@ test("a newer explicit permission choice wins over a delayed Full Access acknowl
     const h = harness();
     let finish!: (ok: boolean) => void;
     h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
-    click(h.get(h.render(), "Button", "Full Access"));
+    click(h.get(h.render(), "MenuItem", "Full Access"));
     click(h.get(h.render(), "FullAccessWarning"), "onConfirm");
     h.state.chatPermissionChoiceVersion += 1;
     h.state.permissionMode = mode;
@@ -203,9 +212,9 @@ test("a computer call offers Allow and Deny but never Always allow", async () =>
   assert.deepEqual(h.requests, []);
   assert.ok(h.get(nodes, "Button", "Allow"));
   assert.ok(h.get(nodes, "Button", "Deny"));
-  assert.equal(nodes.some((node) => node.type === "Button" && node.props.children === "Always allow"), false);
+  assert.equal(nodes.some((node) => node.type === "MenuItem" && node.props.children === "Always allow"), false);
   assert.ok(nodes.some((node) => node.type === "p" && node.props.children === "computerUse.approval.note"));
-  assert.ok(h.get(harness().render(), "Button", "Always allow"));
+  assert.ok(h.get(harness().render(), "MenuItem", "Always allow"));
 });
 
 test("an app new to the chat can be always allowed from its card, a risky call cannot", async () => {
@@ -214,7 +223,7 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   Object.assign(h.state.toolConfirmations.call, { computerUse: { risks: [], apps: ["Safari"] } });
   const nodes = h.render("computer");
   assert.ok(nodes.some((node) => node.type === "p" && String(node.props.children).includes("computerUse.approval.because")));
-  click(h.get(nodes, "Button", "computerUse.approval.alwaysAllowApp Safari"));
+  click(h.get(nodes, "MenuItem", "computerUse.approval.alwaysAllowApp Safari"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
   assert.deepEqual(h.alwaysApps, ["Safari"]);
@@ -223,7 +232,7 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   risky.state.permissionMode = "auto";
   Object.assign(risky.state.toolConfirmations.call, { computerUse: { risks: ["Terminal is a terminal"], apps: [] } });
   const riskyNodes = risky.render("computer");
-  assert.equal(riskyNodes.filter((node) => node.type === "Button").map((node) => node.props.children).join("|"), "Allow|Deny|Full Access");
+  assert.equal(riskyNodes.filter((node) => node.type === "Button" || node.type === "MenuItem").map((node) => node.props["aria-label"] ?? node.props.children).join("|"), "Allow|More ways to allow|Full Access|Deny");
 
   // Ask mode asks every call anyway, so an Always allow there would promise what it can't keep.
   const asking = harness();
@@ -232,4 +241,35 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   click(asking.get(asking.render("computer"), "Button", "Allow"));
   await settle();
   assert.deepEqual(asking.alwaysApps, []);
+});
+
+test("an approval parked on a card still drawn for another tool is neither answered nor offered", async () => {
+  // tool_start stores the approval before the reused card redraws: the card (terminal here) is not the approval's tool.
+  const allowed = harness({ alwaysAllowed: ["terminal"] });
+  allowed.render(); allowed.runEffects(); await settle();
+  assert.deepEqual(allowed.requests, [["project-shared", "approval-a", "allow", false]], "Always allow answers its own tool");
+  for (const options of [{ alwaysAllowed: ["terminal"] }, { grantedThread: "chat-a" }, {}]) {
+    const h = harness({ ...options, approvalFor: "python" });
+    const nodes = h.render();
+    h.runEffects(); await settle();
+    assert.deepEqual(h.requests, []);
+    assert.ok(!nodes.some((node) => node.type === "Button"));
+  }
+});
+
+test("the card leaves an automatic decision in flight alone and offers retry after failure", async () => {
+  const h = harness({ alwaysAllowed: ["python"] });
+  Object.assign(h.state.toolConfirmations.call, { rememberedApproval: "pending" });
+  assert.deepEqual(h.render("python"), []);
+  h.runEffects();
+  assert.deepEqual(h.requests, []);
+
+  Object.assign(h.state.toolConfirmations.call, { rememberedApproval: "retry" });
+  const nodes = h.render("python");
+  h.runEffects();
+  assert.deepEqual(h.requests, []);
+  assert.ok(h.get(nodes, "span", "Could not send your decision. Try again."));
+  click(h.get(nodes, "Button", "Allow"));
+  await settle();
+  assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
 });

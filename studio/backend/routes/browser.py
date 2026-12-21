@@ -14,6 +14,7 @@ import hmac
 import html as _html
 import json
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -65,7 +66,14 @@ _MAX_BROWSER_FETCH_BYTES = 50 * 1024 * 1024
 _MAX_BROWSER_HTML_BYTES = 10 * 1024 * 1024
 _FETCH_TIMEOUT_S = 25
 _MAX_REFRESH_DELAY_S = 10
-_BROWSER_UA = _USER_AGENTS[1]
+_HOST_UA_PLATFORM = {"win32": "Windows NT", "darwin": "Macintosh"}.get(sys.platform, "X11; Linux")
+_DEFAULT_BROWSER_UA = next(
+    agent for agent in _USER_AGENTS if _HOST_UA_PLATFORM in agent and "Chrome/" in agent
+)
+_BROWSER_UA_RE = re.compile(
+    r"Mozilla/5\.0 \([ -~]*?(?:\b(?:Chrome|Firefox|CriOS|FxiOS|EdgiOS)/\d|\bVersion/\d[\d.]* (?:Mobile/\w+ )?Safari/)[ -~]*",
+    re.ASCII,
+)
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 # Own pool, so slow sites can't starve chat inference's default executor.
 _FETCH_POOL = ThreadPoolExecutor(max_workers = 8, thread_name_prefix = "browser-fetch")
@@ -75,6 +83,8 @@ _REQUEST_POOL = ThreadPoolExecutor(max_workers = 8, thread_name_prefix = "browse
 # Queued plus running; held until the worker ends, which a disconnect does not cut short, so a page
 # that aborts and resends can't pile request bodies up behind a stalled site.
 _PAGE_REQUEST_SLOTS = threading.BoundedSemaphore(64)
+# The same bound for page loads: each queued fetch keeps its request (up to a 1 MB body).
+_FETCH_SLOTS = threading.BoundedSemaphore(64)
 _MAX_PAGE_REQUEST_BODY = 1024 * 1024
 _MAX_PAGE_RESPONSE_BYTES = 10 * 1024 * 1024
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}")
@@ -169,7 +179,10 @@ _MODULE_TIMEOUT_S = 8
 # Separate from _FETCH_POOL, whose workers wait on these.
 _MODULE_POOL = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "browser-module")
 # (url, integrity, credentials) -> (expiry, code or None); kept only while the response says fresh, failures never.
-_MODULE_CACHE: "OrderedDict[tuple[str, str, bool], tuple[float, Optional[str]]]" = OrderedDict()
+# Keyed on the user agent too: a site may serve each browser its own build.
+_MODULE_CACHE: "OrderedDict[tuple[str, str, bool, str], tuple[float, Optional[str]]]" = (
+    OrderedDict()
+)
 _MODULE_CACHE_LOCK = threading.Lock()
 _MODULE_CACHE_TTL_S = 600
 _MODULE_CACHE_ENTRIES = 128
@@ -1805,7 +1818,7 @@ def _fresh_for(cache_control: Optional[str], age: Optional[str]) -> float:
     return float(min(max(lifetime, 0), _MODULE_CACHE_TTL_S))
 
 
-def _module_cached(key: tuple[str, str, bool]) -> tuple[bool, Optional[str]]:
+def _module_cached(key: tuple[str, str, bool, str]) -> tuple[bool, Optional[str]]:
     with _MODULE_CACHE_LOCK:
         hit = _MODULE_CACHE.get(key)
         if hit is None or time.monotonic() >= hit[0]:
@@ -1814,7 +1827,7 @@ def _module_cached(key: tuple[str, str, bool]) -> tuple[bool, Optional[str]]:
         return True, hit[1]
 
 
-def _cache_module(key: tuple[str, str, bool], code: Optional[str], fresh_for: float) -> None:
+def _cache_module(key: tuple[str, str, bool, str], code: Optional[str], fresh_for: float) -> None:
     global _module_cache_chars
     size = len(code or "")
     if fresh_for <= 0 or size > _MODULE_CACHE_CHARS // 4:
@@ -1838,9 +1851,10 @@ def _fetch_module(
     credentials: bool,
     deadline: float,
     cancel_event: Optional[threading.Event],
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Optional[str]:
     """A self-contained module's code, safe to inline; None to leave its tag alone."""
-    key = (url, integrity, credentials)
+    key = (url, integrity, credentials, user_agent)
     found, code = _module_cached(key)
     if found:
         return code
@@ -1849,7 +1863,7 @@ def _fetch_module(
         error, body, content_type = _fetch_url_raw(
             url,
             timeout = _MODULE_TIMEOUT_S,
-            extra_headers = {"User-Agent": _BROWSER_UA, "Accept": "*/*"},
+            extra_headers = {"User-Agent": user_agent, "Accept": "*/*"},
             deadline = deadline,
             raw_bytes_max = _MAX_MODULE_BYTES,
             meta_out = meta,
@@ -1983,6 +1997,7 @@ def _inline_module_scripts(
     page: str,
     base_url: str,
     cancel_event: Optional[threading.Event] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> str:
     """Inline the page's self-contained module scripts, which the sandbox can't load itself."""
     tags: list[tuple[re.Match[str], str, str, bool]] = []
@@ -2012,7 +2027,9 @@ def _inline_module_scripts(
         return page
     deadline = time.monotonic() + _MODULE_TIMEOUT_S
     codes = list(
-        _MODULE_POOL.map(lambda tag: _fetch_module(*tag[1:], deadline, cancel_event), tags)
+        _MODULE_POOL.map(
+            lambda tag: _fetch_module(*tag[1:], deadline, cancel_event, user_agent), tags
+        )
     )
     parts: list[str] = []
     end = 0
@@ -2050,6 +2067,7 @@ def _fetch(
     request: BrowserFetchRequest,
     cancel_event: threading.Event,
     subject: Optional[str] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> tuple[Optional[str], bytes, str, dict]:
     meta: dict = {}
     jar = None if request.credentials == "omit" else subject
@@ -2080,7 +2098,7 @@ def _fetch(
         request.url,
         timeout = _FETCH_TIMEOUT_S,
         extra_headers = {
-            "User-Agent": _BROWSER_UA,
+            "User-Agent": user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         },
@@ -2094,13 +2112,23 @@ def _fetch(
         on_redirect = on_redirect,
         proxy_hostname = True,
     )
+    body = body if isinstance(body, bytes) else b""
     if jar is not None:
         final_url = meta.get("url") or at["url"]
         store_cookies(jar, final_url, meta.get("headers"))
-        meta["cookies_version"], meta["cookies"], meta["site_cookies"] = site_cookie_state(
-            jar, final_url
-        )
-    return error, body if isinstance(body, bytes) else b"", content_type, meta
+        # Only _build_response's HTML branch reads the cookie state.
+        if _is_html(body, content_type):
+            meta["cookies_version"], meta["cookies"], meta["site_cookies"] = site_cookie_state(
+                jar, final_url
+            )
+    return error, body, content_type, meta
+
+
+def _is_html(body: bytes, content_type: str) -> bool:
+    looks_html = not content_type and body[:512].removeprefix(
+        codecs.BOM_UTF8
+    ).lstrip().lower().startswith((b"<!doctype html", b"<html"))
+    return content_type in _HTML_TYPES or looks_html
 
 
 def _attachment_name(meta: dict) -> Optional[str]:
@@ -2127,12 +2155,10 @@ def _build_response(
     content_type: str,
     meta: dict,
     cancel_event: Optional[threading.Event] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Response:
     """build the panel response in the fetch pool to keep large pages off the event loop."""
-    looks_html = not content_type and body[:512].removeprefix(
-        codecs.BOM_UTF8
-    ).lstrip().lower().startswith((b"<!doctype html", b"<html"))
-    is_html = content_type in _HTML_TYPES or looks_html
+    is_html = _is_html(body, content_type)
     if error is not None and (meta.get("bot_check") or not (is_html and body.strip())):
         # log the host only because page URLs can carry sign-in tokens.
         try:
@@ -2153,7 +2179,7 @@ def _build_response(
             )
         page, own_base, refresh = _prepare_page(_decode_html(body, meta.get("charset")), final_url)
         base_url = own_base or final_url
-        page = _inline_module_scripts(page, base_url, cancel_event)
+        page = _inline_module_scripts(page, base_url, cancel_event, user_agent)
         payload = {
             "url": final_url,
             "base": base_url,
@@ -2274,6 +2300,7 @@ def _page_request(
     request: BrowserPageRequest,
     cancel_event: threading.Event,
     subject: Optional[str] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> dict:
     """The page's request, made as its browser would make a same-origin one; every status is the page's."""
     origin = _origin(request.page)
@@ -2403,7 +2430,7 @@ def _page_request(
     error, raw, _content_type = _fetch_url_raw(
         request.url,
         timeout = _FETCH_TIMEOUT_S,
-        extra_headers = {"User-Agent": _BROWSER_UA},
+        extra_headers = {"User-Agent": user_agent},
         deadline = time.monotonic() + _FETCH_TIMEOUT_S,
         raw_bytes_max = _MAX_PAGE_RESPONSE_BYTES,
         post_data = body,
@@ -2478,9 +2505,10 @@ def _fetch_and_build(
     request: BrowserFetchRequest,
     cancel_event: threading.Event,
     subject: Optional[str] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Response:
-    error, body, content_type, meta = _fetch(request, cancel_event, subject)
-    return _build_response(request.url, error, body, content_type, meta, cancel_event)
+    error, body, content_type, meta = _fetch(request, cancel_event, subject, user_agent)
+    return _build_response(request.url, error, body, content_type, meta, cancel_event, user_agent)
 
 
 async def _run_in_pool(
@@ -2524,6 +2552,14 @@ async def _run_in_pool(
         task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
 
 
+def _page_user_agent(http_request: Request) -> str:
+    """The viewer's own browser user agent, which the page's scripts and subresources already report."""
+    agent = http_request.headers.get("user-agent") or ""
+    if len(agent) <= 512 and _BROWSER_UA_RE.fullmatch(agent):
+        return agent
+    return _DEFAULT_BROWSER_UA
+
+
 def _cookie_jar_key(current_subject: str) -> str:
     """Cookie jars key on the immutable account_id: a deleted or renamed account's username can be reused."""
     account = current_account()
@@ -2541,11 +2577,13 @@ async def browser_fetch(
     """Fetch a page: HTML as JSON for the shell, anything else raw with its content type."""
     request.url = _normalize_url_scheme(request.url.strip())
     jar_key = _cookie_jar_key(current_subject)
+    user_agent = _page_user_agent(http_request)
     return await _run_in_pool(
         _FETCH_POOL,
-        lambda request, cancel: _fetch_and_build(request, cancel, jar_key),
+        lambda request, cancel: _fetch_and_build(request, cancel, jar_key, user_agent),
         request,
         http_request,
+        slots = _FETCH_SLOTS,
     )
 
 
@@ -2557,9 +2595,10 @@ async def browser_page_request(
 ):
     """A page's fetch or XHR to its own site, which its opaque-origin sandbox can't make (browser_network.py)."""
     jar_key = _cookie_jar_key(current_subject)
+    user_agent = _page_user_agent(http_request)
     return await _run_in_pool(
         _REQUEST_POOL,
-        lambda request, cancel: _page_request(request, cancel, jar_key),
+        lambda request, cancel: _page_request(request, cancel, jar_key, user_agent),
         request,
         http_request,
         slots = _PAGE_REQUEST_SLOTS,

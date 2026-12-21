@@ -118,10 +118,10 @@ test("vision follows the model rather than the provider type", () => {
   assert.equal(providerModelSupportsVision("openrouter", "deepseek/deepseek-r1"), false);
   assert.equal(providerModelSupportsVision("openrouter", "openai/gpt-5.5"), true);
   assert.equal(providerModelSupportsVision("openrouter", "acme/never-heard-of-it"), true);
-  // The catalog lists image input for v4-flash, but the backend strips DeepSeek images before sending.
-  assert.equal(providerModelSupportsVision("deepseek", "deepseek-v4-flash"), false);
+  // #24358: deepseek-flash reads images; deepseek-v4-pro is text-only.
+  assert.equal(providerModelSupportsVision("deepseek", "deepseek-flash"), true);
   assert.equal(providerModelSupportsVision("deepseek", "deepseek-v4-pro"), false);
-  assert.equal(providerModelSupportsVision("deepseek", "deepseek-unknown"), false);
+  assert.equal(providerModelSupportsVision("deepseek", "deepseek-unknown"), null);
 });
 
 test("Ollama models resolve by tag then by base name", () => {
@@ -232,6 +232,23 @@ test("vLLM and llama.cpp resolve by bare model name and clamp to low / medium / 
   assert.equal(getExternalReasoningCapabilities("llama_cpp", "Llama-3.2-1B-Instruct-Q4_K_M.gguf").supportsReasoning, false);
   assert.equal(getExternalReasoningCapabilities("llama_cpp", "mystery-7b.gguf").supportsReasoning, false);
   assert.equal(getExternalReasoningCapabilities("custom", "openai/gpt-oss-20b").supportsReasoning, false);
+});
+
+test("llama.cpp resolves `-hf` repo ids, shards and dated checkpoints like the plain file name", () => {
+  const file = getExternalReasoningCapabilities("llama_cpp", "Qwen3-0.6B-Q4_K_M.gguf");
+  for (const id of [
+    "unsloth/Qwen3-0.6B-GGUF",
+    "unsloth/Qwen3-0.6B-GGUF:Q4_K_M",
+    "Qwen3-0.6B-Q8_0-00001-of-00002.gguf",
+    "C:\\models\\Qwen3-0.6B-Q4_K_M.gguf",
+  ]) {
+    assert.deepEqual(getExternalReasoningCapabilities("llama_cpp", id), file, id);
+  }
+  const dated = getExternalReasoningCapabilities("llama_cpp", "unsloth/DeepSeek-V4.1-Flash-1017-GGUF");
+  assert.deepEqual(dated, getExternalReasoningCapabilities("llama_cpp", "DeepSeek-V4.1-Flash-Q4_K_M.gguf"));
+  assert.equal(dated.supportsReasoning, true);
+  assert.equal(getExternalReasoningCapabilities("llama_cpp", "unsloth/Llama-3.2-1B-Instruct-GGUF").supportsReasoning, false);
+  assert.equal(getExternalReasoningCapabilities("llama_cpp", "unsloth/mystery-7b-GGUF").supportsReasoning, false);
 });
 
 test("vLLM forwards the model's own ladder; llama.cpp still clamps it", () => {

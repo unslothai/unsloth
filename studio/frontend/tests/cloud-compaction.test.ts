@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   compactMarkPercent,
@@ -17,6 +18,7 @@ import {
 import {
   COMPACTION_NOTICE_LABEL,
   compactionNoticeKind,
+  mergeContextTruncation,
 } from "../src/features/chat/utils/context-truncation.ts";
 
 import { readSrc } from "./helpers/kit.ts";
@@ -84,44 +86,36 @@ test("the Auto-compact after field takes whole tokens within the server's range"
   assert.equal(parseAutoCompactTokens("  "), null);
   assert.equal(parseAutoCompactTokens("300,000"), 300_000);
   assert.equal(parseAutoCompactTokens("1000"), 1_000);
-  assert.equal(parseAutoCompactTokens("2000000"), 2_000_000);
-  for (const bad of ["999", "2000001", "12.5", "lots", "-5"]) {
+  assert.equal(parseAutoCompactTokens("1200000"), 1_200_000);
+  for (const bad of ["999", "1200001", "12.5", "lots", "-5"]) {
     assert.throws(() => parseAutoCompactTokens(bad), /Auto-compact after/);
   }
   assert.equal(normalizeAutoCompactTokens(300_000), 300_000);
-  for (const bad of [999, 2_000_001, 1.5, "300000", null, undefined]) {
+  for (const bad of [999, 1.5, "300000", null, undefined]) {
     assert.equal(normalizeAutoCompactTokens(bad), undefined);
   }
+  assert.equal(normalizeAutoCompactTokens(2_000_001), 1_200_000);
 });
 
-test("the meter's trigger mirrors what each provider really does", () => {
-  // Generic connections compact at three quarters of the window.
-  assert.equal(
-    cloudCompactionTrigger({ providerType: "openrouter", contextLength: 400_000 }),
-    300_000,
-  );
-  // Native compaction stops at 200K unless the connection says otherwise.
-  for (const providerType of ["anthropic", "openai"]) {
-    assert.equal(cloudCompactionTrigger({ providerType, contextLength: 1_000_000 }), 200_000);
+test("the meter marks the threshold Studio compacts at, on every provider", () => {
+  for (const options of [
+    { contextLength: 400_000 },
+    { contextLength: 1_000_000 },
+    { contextLength: 1_000_000, autoCompactTokens: 600_000 },
+    { contextLength: 200_000, autoCompactTokens: 5_000 },
+    { contextLength: 200_000, autoCompactPercent: 50 },
+    { contextLength: null, autoCompactTokens: 6_000 },
+  ]) {
     assert.equal(
-      cloudCompactionTrigger({ providerType, contextLength: 1_000_000, autoCompactTokens: 600_000 }),
-      600_000,
+      cloudCompactionTrigger(options),
+      apiCompactionRequestFields({ autoCompactEnabled: true, ...options }).compaction_threshold ??
+        null,
     );
   }
-  // Claude never compacts below 50K.
-  assert.equal(
-    cloudCompactionTrigger({ providerType: "anthropic", contextLength: 200_000, autoCompactTokens: 5_000 }),
-    50_000,
-  );
-  assert.equal(
-    cloudCompactionTrigger({ providerType: "openai", contextLength: 200_000, autoCompactTokens: 5_000 }),
-    5_000,
-  );
-  assert.equal(cloudCompactionTrigger({ providerType: "custom", contextLength: null }), null);
-  assert.equal(
-    cloudCompactionTrigger({ providerType: "custom", contextLength: null, autoCompactTokens: 6_000 }),
-    6_000,
-  );
+  assert.equal(cloudCompactionTrigger({ contextLength: 1_000_000 }), 750_000);
+  assert.equal(cloudCompactionTrigger({ contextLength: null }), null);
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.doesNotMatch(page, /cloudCompactionTrigger\(\{\s*providerType/);
 });
 
 test("the context meter marks where a cloud chat compacts", () => {
@@ -134,20 +128,21 @@ test("the context meter marks where a cloud chat compacts", () => {
     total: 200_000,
     cloud: true,
     compactAt: 150_000,
-  });
+  }, enText);
   assert.equal(state?.compactMarkPercent, 75);
   // The window belongs to the provider: no "raise Context Length" advice.
   assert.equal(state?.advice, "none");
-  assert.equal(deriveContextUsageBar({ used: 190_000, total: 200_000 })?.advice, "stops-at-limit");
-  assert.equal(deriveContextUsageBar({ used: 10, total: 200 })?.compactMarkPercent, null);
+  assert.equal(deriveContextUsageBar({ used: 190_000, total: 200_000 }, enText)?.advice, "stops-at-limit");
+  assert.equal(deriveContextUsageBar({ used: 10, total: 200 }, enText)?.compactMarkPercent, null);
 
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
-  assert.match(bar, /data-slot="compaction-mark"/);
-  assert.match(bar, /Auto-compacts at/);
+  assert.doesNotMatch(bar, /data-slot="compaction-mark"/);
+  assert.match(bar, /t\("chatExtras\.contextUsage\.autoCompactsAt"\)/);
+  assert.equal(enText("chatExtras.contextUsage.autoCompactsAt"), "Auto-compacts at");
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /total=\{isExternalModel \? cloudContextWindow : loadedContextLength\}/);
-  assert.match(page, /compactAt=\{cloudCompactAt\}/);
-  assert.match(page, /isExternalModel && autoCompactEnabled && activeExternalProviderType !== "openai_codex"/);
+  assert.match(page, /compactAt=\{isExternalModel \? cloudCompactionThreshold : localCompactAt\}/);
+  assert.match(page, /const cloudCompactionThreshold =\s*isExternalModel && autoCompactEnabled/);
 });
 
 test("the thread says whether history was summarized or had to be dropped", () => {
@@ -176,19 +171,54 @@ test("the thread says whether history was summarized or had to be dropped", () =
   assert.doesNotMatch(adapter, /This conversation was compacted/);
 });
 
-test("the connection form stores Auto-compact after with the connection", () => {
+test("the connection form stores Auto-compact at with the connection", () => {
   const dialog = readSrc("features/chat/chat-providers-dialog.tsx");
+  assert.doesNotMatch(dialog, /const supportsAutoCompactTokens =[^;]*openai_codex/);
   assert.match(dialog, /id="provider-auto-compact-tokens"/);
-  assert.match(dialog, /parseAutoCompactTokens\(autoCompactTokensDraft\)/);
+  assert.match(dialog, /parseAutoCompactPercent\(autoCompactPercentDraft\)/);
+  assert.match(dialog, /autoCompactPercent != null \? \{ autoCompactTokens: null \} : \{\}/);
   assert.match(dialog, /autoCompactTokens: updated\.auto_compact_tokens \?\? undefined/);
   const api = readSrc("features/chat/api/providers-api.ts");
+  assert.equal(api.match(/auto_compact_percent: payload\.autoCompactPercent/g)?.length, 2);
   assert.equal(api.match(/auto_compact_tokens: payload\.autoCompactTokens/g)?.length, 2);
   const sync = readSrc("features/chat/sync-external-providers.ts");
   assert.match(sync, /autoCompactTokens: config\.auto_compact_tokens \?\? undefined/);
+  assert.match(sync, /autoCompactPercent: normalizeAutoCompactPercent\(config\.auto_compact_percent\)/);
 });
 
 test("the composer offers no Compact chip: the header meter shows the context", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.doesNotMatch(thread, /CompactOnReturnChip|compact-on-return/);
   assert.match(thread, /<AuiIf[\s\S]{0,200}?>\s*<ComposerPrimitive\.Send asChild=\{true\}>/);
+});
+
+test("summary_covered survives mergeContextTruncation and preserves the dropped notice kind", () => {
+  const first = {
+    dropped_messages: 4,
+    boundary_messages: 14,
+    boundary_anchor: "TURN_U_7",
+    fits: true,
+    summary_failed: false,
+    summary_covered: 10,
+  };
+  assert.equal(compactionNoticeKind(first), "dropped");
+  assert.equal(
+    compactionNoticeKind({ ...first, summary_failed: true }),
+    "dropped-after-failed-summary",
+  );
+  const single = mergeContextTruncation(undefined, first);
+  assert.equal(single.summary_covered, 10);
+  const merged = mergeContextTruncation(single, {
+    dropped_messages: 2,
+    boundary_messages: 16,
+    boundary_anchor: "TURN_U_8",
+    fits: true,
+    summary_failed: false,
+    summary_covered: 10,
+  });
+  const persisted = JSON.parse(JSON.stringify(merged));
+  assert.equal(persisted.summary_covered, 10);
+  assert.equal(persisted.boundary_messages, 16);
+  assert.equal(persisted.boundary_anchor, "TURN_U_8");
+  assert.equal(compactionNoticeKind(persisted), "dropped");
 });

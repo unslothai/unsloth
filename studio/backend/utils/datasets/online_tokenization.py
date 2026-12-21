@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Online (overlapped) dataset tokenization for the plain-text SFT path. TRL's ``_prepare_dataset`` maps over every row before ``train()`` may begin: the largest fixed startup cost (97s of 106s of preparation on 100k rows of OpenMathReasoning at ``dataset_num_proc = 8``), and all of it overlappable with the GPU, so this module moves it into the DataLoader workers. Four pieces, all needed together: ``datasets.Dataset.with_transform`` attaches a per-batch tokenizer that runs on ``__getitem__`` and returns an immutable *view* (``set_transform`` would mutate the caller's object, which the preview/eval code also holds); TRL gets ``dataset_kwargs = {"skip_prepare_dataset": True}`` so it does not map over the view and materialise the pass we are avoiding, the same hook Unsloth's VLM branch uses; ``dataloader_num_workers`` > 0 with prefetch and persistent workers runs the tokenizer overlapped with the GPU; and a prewarm barrier pulls ``max(grad_accum, workers * prefetch)`` microbatches before ``train()``, since plain prefetch does not promise the first ``__next__``. The transform reproduces ``unsloth_zoo.dataset_utils.sft_prepare_dataset``'s tokenize step exactly (truncation, ``max_length``, double-BOS rule), so rows are byte-identical to the eager path, and anything where that is not provable stays eager; see :func:`decide_online_tokenization`. Two costs worth stating: the pass gate counts TRAIN passes only, so a lazy eval split is re-tokenized on every evaluation where the eager map tokenized once, which scales with ``eval_steps``; and the workers are persistent by design (the barrier's workers must survive into ``train()``), so they need explicit shutdown at the end, see :func:`release_train_dataloader`."""
+"""Online tokenization for the plain-text SFT path: tokenize in DataLoader workers, not TRL's up-front map. Persistent workers must be shut down with :func:`release_train_dataloader`."""
 
 from __future__ import annotations
 
@@ -249,7 +249,7 @@ def host_memory_fork_veto(
 
 
 def prewarm_batch_count(grad_accum: int, workers: int, prefetch_factor: int) -> int:
-    """Microbatches to pull before ``train()``: ``grad_accum`` because step 1 needs that many, and ``workers * prefetch_factor`` because that is the in-flight depth to fill."""
+    """Nonzero marks the run as online; the preflight pulls one batch, not this many."""
     return max(1, int(grad_accum or 1), int(workers or 0) * int(prefetch_factor or 0))
 
 

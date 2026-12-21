@@ -24,6 +24,8 @@ const originals = loadWithStubs<typeof import("../src/features/chat/attachment-o
         return { sha256: SHA, sizeBytes: 3 };
       },
     },
+    "@/lib/audio-utils": {},
+    "@/lib/base64-bytes": {},
   },
 );
 const { persistAttachmentOriginals, reuseStagedUpload, withAttachmentOriginal } = originals;
@@ -180,7 +182,7 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   const adapter = read("api/chat-adapter.ts");
   assert.match(
     adapter,
-    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = renderedMessages/,
+    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
   );
   assert.equal(adapter.split("{ sandbox_attachments: sandboxAttachments }").length, 3);
   for (const extension of TOOL_ONLY_ATTACHMENT_EXTENSIONS.split(",")) {

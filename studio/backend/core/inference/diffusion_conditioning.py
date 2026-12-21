@@ -17,6 +17,7 @@ MAX_CONDITION_SOURCE_PIXELS = 64_000_000
 MIN_OUTPUT_SIDE = 256
 # Largest family max_output_side; per-family bounds live in check_output_size.
 MAX_REQUEST_SIDE = 6272
+MAX_REQUEST_IMAGES = 10
 
 # Upstream QwenImage21Pipeline's own ``output_resolution`` default.
 DEFAULT_REFERENCE_RESOLUTION = 1024
@@ -56,8 +57,7 @@ def check_conditioned_fields(
 
 
 def check_output_size(fam: Any, width: int, height: int) -> None:
-    """Refuse an output size the loaded family cannot render as asked. A size the pipeline would
-    silently floor to its own grid is refused rather than changed behind the caller's back."""
+    """Refuse output sizes the family cannot render, or that the pipeline would silently floor."""
     multiple = int(getattr(fam, "dimension_multiple", 16) or 16)
     max_side = int(getattr(fam, "max_output_side", 2048) or 2048)
     max_pixels = int(getattr(fam, "max_output_pixels", 2048 * 2048) or 2048 * 2048)
@@ -125,8 +125,7 @@ def omitted_txt2img_size(family_name: Optional[str]) -> Optional[tuple[int, int]
 
 
 def effective_reference_resolution(fam: Any, requested: Optional[int]) -> Optional[int]:
-    """The condition-image preprocessing resolution this call uses, or None for a family without
-    the control. Refuses a value the family does not list rather than rounding it."""
+    """Condition-image resolution, or None without the control; an unlisted value is refused."""
     allowed = tuple(getattr(fam, "reference_resolutions", ()) or ())
     if not allowed:
         if requested is not None:
@@ -161,6 +160,7 @@ def default_reference_pixels(fam: Any) -> int:
 
 def _decode_bounded(data: str, mode: str, budget: list[int], what: str) -> Any:
     from core.inference.diffusion import decode_b64_image
+    from .image_color import condition_srgb
 
     try:
         img = decode_b64_image(data, mode = mode, max_pixels = max(1, budget[0]))
@@ -172,12 +172,11 @@ def _decode_bounded(data: str, mode: str, budget: list[int], what: str) -> Any:
             ) from exc
         raise ValueError(f"{what}: {exc}") from exc
     budget[0] -= img.width * img.height
-    return img
+    return condition_srgb(img, in_place = True)
 
 
 def _to_source_geometry(img: Any, source: Any, what: str, resample: Any) -> Any:
-    """``img`` at the source's pixel size. Only a pure scale is accepted: a different aspect ratio
-    means the layer was drawn over another image."""
+    """``img`` at source size; only pure scale (other ratios: layer drawn over another image)."""
     if img.size == source.size:
         return img
     sw, sh = source.size
@@ -191,8 +190,7 @@ def _to_source_geometry(img: Any, source: Any, what: str, resample: Any) -> Any:
 
 
 def apply_localized_edit(source: Any, localized: LocalizedEdit, budget: list[int]) -> list[Any]:
-    """The images the localized edit contributes, source first: ``[marked_source]`` for annotate
-    and paint, ``[source, mask]`` for a separate mask. Alpha outside the marks is preserved."""
+    """Annotate/paint: [marked_source]; mask: [source, mask]; alpha outside the marks is kept."""
     from PIL import Image
 
     if localized.mode == "annotate":
@@ -225,8 +223,7 @@ def decode_condition_images(
     reference_images: Optional[Sequence[str]],
     localized: Optional[LocalizedEdit] = None,
 ) -> list[Any]:
-    """The ordered condition list: the (possibly marked) source, a separate mask if any, then every
-    reference in request order. More images than the family takes is refused, not truncated."""
+    """Ordered list: source, any mask, then references in request order; any excess is refused."""
     limit = int(getattr(fam, "max_condition_images", 4) or 4)
     mode = getattr(fam, "condition_image_mode", "RGB") or "RGB"
     refs = [r for r in (reference_images or []) if r]
@@ -244,6 +241,13 @@ def decode_condition_images(
         images = apply_localized_edit(source, localized, budget)
     for ref in refs:
         images.append(_decode_bounded(ref, mode, budget, f"Image {len(images) + 1}"))
+    if getattr(fam, "name", None) == "minimax-h3-image":
+        from .image_orientation import drop_orientation_sources, h3_upload_orientation_enabled
+
+        # Orientation is already applied on upload; drop the tags PIL keeps so H3 doesn't re-apply it.
+        if h3_upload_orientation_enabled():
+            for image in images:
+                drop_orientation_sources(image)
     return images
 
 
@@ -260,13 +264,13 @@ def edit_takes_extra_images(fam: Any) -> bool:
 
 
 def conditioning_capabilities(fam: Any, workflows: Sequence[str]) -> dict[str, Any]:
-    """What the UI may offer for ``fam`` given the ``workflows`` the active engine runs for it.
-    Localized editing is advertised only where the unified edit workflow itself is."""
     localized = bool(getattr(fam, "unified_edit", False)) and "edit" in workflows
     # The page's unified Edit form (Image 1 + extras, output sized from Image 1) fits a reference-edit family too.
     unified = localized or (bool(getattr(fam, "reference_edit", False)) and "edit" in workflows)
     return {
-        "max_condition_images": int(getattr(fam, "max_condition_images", 4) or 4),
+        "max_condition_images": min(
+            MAX_REQUEST_IMAGES, int(getattr(fam, "max_condition_images", 4) or 4)
+        ),
         "alpha": (getattr(fam, "condition_image_mode", "RGB") or "RGB") == "RGBA",
         "dimension_multiple": int(getattr(fam, "dimension_multiple", 16) or 16),
         "max_output_side": int(getattr(fam, "max_output_side", 2048) or 2048),

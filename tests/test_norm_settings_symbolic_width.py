@@ -40,11 +40,12 @@ def test_a_symbolic_width_reads_the_cuda_warps_table(module, dw, monkeypatch):
     monkeypatch.setattr(kernel_utils, "_NORM_ARCH_WARPS", True)
     monkeypatch.setattr(kernel_utils, "_cuda_capability", lambda index: capability)
     monkeypatch.setattr(torch.version, "hip", None)
+    # A ROCm wheel also says so in its version tag (is_rocm_torch reads both): drop the tag too.
+    monkeypatch.setattr(torch, "__version__", str(torch.__version__).split("+")[0])
     device = torch.device("cuda", 0)
     expected = module._arch_settings(n, device, dw)
     assert expected == (calculate_settings(n)[0], warps)
     assert tuple(module._settings(_symbolic(n), device, dw)) == expected
-    # A width the table does not list keeps calculate_settings' warps.
     assert tuple(module._settings(_symbolic(n + 1), device, dw)) == tuple(calculate_settings(n + 1))
 
 

@@ -2500,3 +2500,8 @@ def test_every_leg_installs_bitsandbytes_and_probes_that_it_imports():
             f"leg {name!r} does not probe bitsandbytes, so a broken or missing "
             f"copy surfaces minutes later as a model-loading error"
         )
+
+
+def test_the_inflight_registry_is_private_to_the_test(tmp_path):
+    """A stale registry entry outside the test made the delete-retry tests count an extra slug."""
+    assert launch.INFLIGHT == tmp_path / "logs" / "kaggle_inflight.json"

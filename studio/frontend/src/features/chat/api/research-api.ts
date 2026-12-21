@@ -2,10 +2,12 @@
 
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { authFetch } from "@/features/auth/api";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { watchStreamSilence } from "@/lib/stream-silence";
 import type {
   CreateResearchRunInput,
   ResearchEvent,
+  ResearchInferenceRequest,
   ResearchPlan,
   ResearchRun,
   ResearchWebsitePolicy,
@@ -51,15 +53,9 @@ function camelize(value: unknown): unknown {
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail = (body as { detail?: unknown; message?: unknown } | null)
-      ?.detail;
-    const message = (body as { message?: unknown } | null)?.message;
     throw new ResearchApiError(
-      typeof detail === "string"
-        ? detail
-        : typeof message === "string"
-          ? message
-          : `Research request failed (${response.status})`,
+      formatApiErrorBody(body) ??
+        `Research request failed (${response.status})`,
       response.status,
     );
   }
@@ -69,13 +65,23 @@ async function json<T>(response: Response): Promise<T> {
 export async function createResearchRun(
   input: CreateResearchRunInput,
 ): Promise<ResearchRun> {
-  return json<ResearchRun>(
-    await authFetch("/api/chat/research-runs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }),
-  );
+  const response = await authFetch("/api/chat/research-runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (response.status === 409 && input.assistantMessageId && !input.recoveredGenerationId) {
+    const state = await getResearchThreadState(input.threadId).catch(() => null);
+    const run = state?.activeRun;
+    if (
+      run?.threadId === input.threadId &&
+      run.userMessageId === input.userMessageId &&
+      run.assistantMessageId === input.assistantMessageId
+    ) {
+      return run;
+    }
+  }
+  return json<ResearchRun>(response);
 }
 
 export async function getResearchRun(
@@ -125,12 +131,17 @@ export const approveResearchRun = (
   planRevision: number,
   planHash: string,
 ) => mutate(id, "approve", { planRevision, planHash });
-export const cancelResearchRun = (id: string) => mutate(id, "cancel");
+export const cancelResearchRun = (id: string, expectedAttempt?: number) =>
+  mutate(id, expectedAttempt === undefined ? "cancel" : `cancel?expected_attempt=${expectedAttempt}`);
+// An early Stop predates the create response, which could already be an adopted retry.
+export const cancelResearchHandoff = (id: string, attempt: number) =>
+  mutate(id, `cancel?expected_attempt=${attempt}&original_attempt_only=true`);
 export const retryResearchRun = (
   id: string,
   settings?: {
     modelTimeoutSeconds: number;
     websitePolicy: ResearchWebsitePolicy;
+    inferenceRequest?: ResearchInferenceRequest;
   },
 ) =>
   mutate(
@@ -143,6 +154,9 @@ export const retryResearchRun = (
             allowedDomains: [...settings.websitePolicy.allowedDomains],
             blockedDomains: [...settings.websitePolicy.blockedDomains],
           },
+          ...(settings.inferenceRequest
+            ? { inferenceRequest: settings.inferenceRequest }
+            : {}),
         }
       : undefined,
   );
@@ -238,7 +252,7 @@ export interface ResearchRunUpdate {
   source: "snapshot" | "event";
 }
 
-function isPermanentResearchError(error: unknown): boolean {
+export function isPermanentResearchError(error: unknown): boolean {
   return (
     error instanceof ResearchApiError &&
     error.status >= 400 &&

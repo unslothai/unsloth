@@ -94,8 +94,7 @@ def test_payload_matches_the_templates_text_generator(edit, max_tokens):
             user["content"][0]["image_url"]["url"]
             == "data:image/png;base64," + base64.b64encode(refs[0]).decode()
         )
-    # TextGenerateV2 widgets: max_length, "on", temperature 1, top_k 20, top_p 0.95, min_p 0, repetition 1,
-    # presence 0, seed 0, thinking true.
+    # Values from the TextGenerateV2 widgets: temperature 1, top_k 20, top_p 0.95, min_p 0.
     assert body["max_tokens"] == max_tokens
     assert (body["temperature"], body["top_k"], body["top_p"], body["min_p"]) == (
         1.0,
@@ -576,3 +575,13 @@ def test_off_costs_nothing(routes, monkeypatch):
     assert r.status_code == 200, r.text
     assert backend.calls[-1]["prompt"] == "a cat" and sidecar.calls == []
     assert r.json()["images"][0]["prompt_enhancement"] == "off"
+
+
+def test_caption_cache_separates_upload_orientation_policies(monkeypatch):
+    sidecar = _runnable(monkeypatch, _FakeSidecar(_echo))
+    monkeypatch.setattr(h3pe, "REFERENCE_MEGAPIXELS", 64 * 32 / 1024**2)
+    refs = [_png_url((64, 32))]
+    for setting in ("1", "0", "1"):
+        monkeypatch.setenv("UNSLOTH_H3_IMAGE_UPLOAD_ORIENTATION", setting)
+        h3pe.upsample("keep the top left", reference_images = refs)
+    assert len(sidecar.calls) == 2

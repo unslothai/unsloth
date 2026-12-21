@@ -34,9 +34,30 @@ _TOOL_PARSE_REJECTIONS = (
     "failed to parse tool call arguments as json",
 )
 
+# llama-server failing on an attached image or audio clip.
+_MEDIA_FAILURE_MARKERS = (
+    "failed to process mtmd chunk",
+    "failed to load image or audio file",
+)
+
+# Same constraint as KV_STARVATION_MESSAGE: none of isContextLimitError's substrings.
+_MEDIA_FAILURE_HINT = (
+    "The model server could not process an attached image or audio clip. This usually means "
+    "there was not enough free GPU memory or KV cache for it while other chats were generating. "
+    "Try again, attach a smaller image, or lower the Context Length or GPU layers in Model settings."
+)
+
 _OVERSIZE_HINT = "Raise the Context Length in Model settings, or shorten the request."
 
 _GENERIC_MESSAGE = "The model stopped generating early."
+
+# Sampling from NaN logits streams one token forever (Qwen4-35B-A3B: "/" every step), and llama-server keeps the
+# poisoned state in the slot for the next turn; also llama-server's own guard for it ("non-finite logits").
+DEGENERATE_OUTPUT_MESSAGE = (
+    "The model produced corrupted output; its cache was reset. Please retry."
+)
+DEGENERATE_OUTPUT_MESSAGE_NO_RESET = "The model produced corrupted output. Please retry."
+_NONFINITE_MARKERS = ("non-finite logits",)
 
 
 class LlamaStreamError(RuntimeError):
@@ -74,7 +95,6 @@ class LlamaStreamError(RuntimeError):
 
 
 def stream_error_from_chunk(chunk: Any) -> Optional[LlamaStreamError]:
-    """A raisable error for a streamed chunk, or None when the chunk is not one."""
     message = error_message_from_chunk(chunk)
     if message is None:
         return None
@@ -85,6 +105,23 @@ def stream_error_from_chunk(chunk: Any) -> Optional[LlamaStreamError]:
         kv_starvation = starvation,
         context_oversize = is_context_oversize(message),
     )
+
+
+def is_generation_limit(chunk: dict, error: LlamaStreamError) -> bool:
+    detail = chunk.get("error")
+    return not error.kv_starvation and (
+        error.context_oversize
+        or isinstance(detail, dict)
+        and (
+            detail.get("code") == "context_length_exceeded"
+            or detail.get("type") == "exceed_context_size_error"
+        )
+    )
+
+
+def stopping_word_from_chunk(chunk: Any) -> Optional[str]:
+    verbose = chunk.get("__verbose") if isinstance(chunk, dict) else None
+    return (verbose.get("stopping_word") or None) if isinstance(verbose, dict) else None
 
 
 def error_message_from_chunk(chunk: Any) -> Optional[str]:
@@ -117,6 +154,60 @@ def is_context_oversize(message: Optional[str]) -> bool:
     return any(marker in lowered for marker in _OVERSIZE_MARKERS)
 
 
+def is_media_failure(message: Optional[str]) -> bool:
+    """Whether llama-server failed on the request's image or audio rather than on its text."""
+    if not message:
+        return False
+    lowered = message.lower()
+    return any(marker in lowered for marker in _MEDIA_FAILURE_MARKERS)
+
+
+def is_nonfinite_output(message: Optional[str]) -> bool:
+    """Whether llama-server ended the task because the model produced NaN logits (it reset the slot already)."""
+    if not message:
+        return False
+    lowered = message.lower()
+    return any(marker in lowered for marker in _NONFINITE_MARKERS)
+
+
+class DegenerateRunDetector:
+    """Spots a stream that is one character repeated with nothing else, fed the reasoning and content deltas in order.
+
+    Trips on slash_deltas deltas in a row that are only "/" (one token each when NaN logits pick "/"; a "////"
+    comment banner is a few multi-slash tokens), or on any one non-whitespace character repeated generic_chars times.
+    """
+
+    def __init__(
+        self,
+        slash_deltas: int = 64,
+        generic_chars: int = 256,
+    ):
+        self.slash_deltas = slash_deltas
+        self.generic_chars = generic_chars
+        self._char: Optional[str] = None
+        self._n_chars = 0
+        self._n_deltas = 0
+
+    def feed(self, text: str) -> bool:
+        if not text:
+            return False
+        first = text[0]
+        if first.isspace() or text.count(first) != len(text):
+            self._char = None
+            self._n_chars = 0
+            self._n_deltas = 0
+            return False
+        if first != self._char:
+            self._char = first
+            self._n_chars = 0
+            self._n_deltas = 0
+        self._n_chars += len(text)
+        self._n_deltas += 1
+        return (
+            first == "/" and self._n_deltas >= self.slash_deltas
+        ) or self._n_chars >= self.generic_chars
+
+
 def is_tool_parse_rejection(chunk: Any) -> bool:
     message = error_message_from_chunk(chunk)
     return bool(message) and message.lower().startswith(_TOOL_PARSE_REJECTIONS)
@@ -126,8 +217,13 @@ def describe_stream_error(message: Optional[str], *, prefix: str = "") -> str:
     """Starvation gets its own text; oversize keeps server token counts; other errors pass through unchanged, since a fixed string made them undiagnosable."""
     if is_kv_starvation(message):
         body = KV_STARVATION_MESSAGE
+    elif is_nonfinite_output(message):
+        body = DEGENERATE_OUTPUT_MESSAGE
     elif is_context_oversize(message):
         body = f"{message.rstrip('. ')}. {_OVERSIZE_HINT}"
+    elif is_media_failure(message):
+        # Server text kept for bug reports, after the remedy.
+        body = f"{_MEDIA_FAILURE_HINT} (llama-server: {message.rstrip('. ')})"
     elif message:
         body = message
     else:

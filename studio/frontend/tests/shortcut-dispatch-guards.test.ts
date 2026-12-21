@@ -350,7 +350,7 @@ test("the sandbox probe leaves the shared project folder alone", async () => {
 
 // An effort the model does not list makes indexOf return -1.
 test("an unlisted reasoning effort steps to the first supported level", async () => {
-  const at = CHAT_PAGE.indexOf("const current = levels.indexOf(state.reasoningEffort);");
+  const at = CHAT_PAGE.indexOf("const current = levels.indexOf(");
   assert.notEqual(at, -1);
   const body = CHAT_PAGE.slice(at, at + 700);
   assert.match(

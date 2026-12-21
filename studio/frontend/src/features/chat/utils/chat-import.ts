@@ -9,12 +9,14 @@ import {
   notifyChatHistoryUpdated,
   saveChatProject,
 } from "../api/chat-api";
+import { restoreAttachmentOriginals } from "../attachment-originals";
 import type { MessageRecord, ParsedConversation, ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
+import { writeBranchHead } from "./branch-head";
 import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
 import {
@@ -40,6 +42,8 @@ import {
   studioBackupToConversations,
 } from "./studio-backup-import";
 import { parseConversationMarkdownDocument } from "./conversation-markdown-import";
+import { isChatImportName } from "./chat-import-names";
+import { SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -105,6 +109,7 @@ export function nativeImportSource(handle: {
     size: handle.size,
     // Fatal decoding: invalid UTF-8 is rejected rather than saved as U+FFFD.
     chunks: () => decodeTextChunks(nativeBytes(handle), true),
+    bytes: () => nativeBytes(handle),
   };
 }
 
@@ -201,6 +206,8 @@ function oaiMessagesToRecords(
   const records: MessageRecord[] = [];
   let prevId: string | null = null;
   let idx = 0;
+  // Stored messages sort by createdAt, so timestamps must strictly increase.
+  let previousTs = 0;
 
   for (const m of oaiMsgs) {
     if (m === null || typeof m !== "object") continue;
@@ -309,14 +316,20 @@ function oaiMessagesToRecords(
 
     if (content.length === 0) continue;
 
+    const sourceTs = (msg as { [SOURCE_TIME]?: number })[SOURCE_TIME];
+    const ts =
+      idx === 0
+        ? (sourceTs ?? baseTs)
+        : Math.max(previousTs + 1, sourceTs ?? 0);
+    previousTs = ts;
     records.push({
       id,
       threadId,
       parentId: prevId,
       role: (role === "developer" ? "system" : role) as MessageRecord["role"],
       content: content as MessageRecord["content"],
-      createdAt: baseTs + idx,
-      metadata: { createdAtEstimated: true },
+      createdAt: ts,
+      ...(ts !== sourceTs && { metadata: { createdAtEstimated: true } }),
     });
     prevId = id;
     idx++;
@@ -341,6 +354,19 @@ const SHAREGPT_ROLES = new Map<string, MessageRecord["role"]>([
   ["developer", "system"],
   ["system", "system"],
 ]);
+
+// ShareGPT's own speaker names; an OpenAI message never uses them.
+const SHAREGPT_ONLY_ROLES = new Set(["human", "gpt", "input", "output"]);
+
+function isShareGptTurn(turn: unknown): boolean {
+  if (typeof turn !== "object" || turn === null) {
+    return false;
+  }
+  const { role, from } = turn as Record<string, unknown>;
+  return typeof role === "string" && role.trim()
+    ? SHAREGPT_ONLY_ROLES.has(role.trim().toLowerCase())
+    : typeof from === "string";
+}
 
 function sharegptToRecords(
   conversations: unknown[],
@@ -385,6 +411,33 @@ function sharegptToRecords(
   return records;
 }
 
+/** Renames a ShareGPT turn's speaker and from/value keys to OpenAI ones; per turn, so rich turns in the same list keep the OpenAI reader. */
+function sharegptTurnToOpenAI(turn: unknown): unknown {
+  if (!isShareGptTurn(turn)) return turn;
+  const msg = turn as Record<string, unknown>;
+  const speaker =
+    typeof msg.role === "string" && msg.role.trim() ? msg.role : (msg.from as string);
+  // Same field order as sharegptToRecords: non-empty content beats value.
+  const content =
+    (typeof msg.content === "string" && msg.content.trim()) ||
+    (Array.isArray(msg.content) && msg.content.length > 0)
+      ? msg.content
+      : msg.value;
+  return {
+    ...msg,
+    role: SHAREGPT_ROLES.get(speaker.trim().toLowerCase()) ?? "assistant",
+    content,
+  };
+}
+
+function messagesListToRecords(
+  list: unknown[],
+  threadId: string,
+  baseTs: number,
+): MessageRecord[] {
+  return oaiMessagesToRecords(list.map(sharegptTurnToOpenAI), threadId, baseTs);
+}
+
 function markdownToRecords(
   messages: Array<{ role: string; content: string }>,
   threadId: string,
@@ -395,15 +448,7 @@ function markdownToRecords(
   let idx = 0;
   for (const { role, content } of messages) {
     if (!content.trim()) continue;
-    const normalizedRole = role.trim().toLowerCase();
-    const validRole =
-      normalizedRole === "developer"
-        ? "system"
-        : normalizedRole === "user" ||
-            normalizedRole === "assistant" ||
-            normalizedRole === "system"
-          ? normalizedRole
-          : "user";
+    const validRole = TEXT_ROLES.get(role.trim().toLowerCase()) ?? "user";
     const id = crypto.randomUUID();
     records.push({
       id,
@@ -420,6 +465,14 @@ function markdownToRecords(
   return records;
 }
 
+// Markdown and CSV roles; developer maps to system as in the JSONL and ShareGPT importers.
+const TEXT_ROLES = new Map<string, MessageRecord["role"]>([
+  ["user", "user"],
+  ["assistant", "assistant"],
+  ["system", "system"],
+  ["developer", "system"],
+]);
+
 // A combined export starts each row with the chat's number and title; a new number starts a new chat.
 function csvToConversations(csvText: string, basename: string): ParsedConversation[] {
   const parsed = parseCsv(csvText);
@@ -427,9 +480,8 @@ function csvToConversations(csvText: string, basename: string): ParsedConversati
   const baseTs = Date.now();
   if (header.map((cell) => cell.trim().toLowerCase()).join(",") !== COMBINED_CSV_HEADER) {
     const threadId = crypto.randomUUID();
-    const first = header[0]?.trim().toLowerCase();
     // Row 0 is data only in a headerless file, where it starts with a role.
-    const body = first === "user" || first === "assistant" || first === "system" ? parsed : rows;
+    const body = TEXT_ROLES.has(header[0]?.trim().toLowerCase() ?? "") ? parsed : rows;
     const messages = csvToRecords(body, threadId, baseTs);
     return messages.length > 0 ? [{ title: basename, threadId, messages }] : [];
   }
@@ -459,7 +511,7 @@ function csvToRecords(rows: string[][], threadId: string, baseTs: number): Messa
     const role = row[0]?.trim().toLowerCase();
     const content = row.slice(1).join(",");
     if (!content.trim()) continue;
-    const validRole = role === "user" || role === "assistant" || role === "system" ? role : "user";
+    const validRole = TEXT_ROLES.get(role ?? "") ?? "user";
     const id = crypto.randomUUID();
     records.push({
       id,
@@ -669,9 +721,10 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
 }
 
 export function recordToConversation(
-  record: unknown,
+  input: unknown,
   fallbackTitle: string,
 ): ParsedConversation | null {
+  const record = serviceExportToRecord(input) ?? input;
   if (isOpenWebUIRecord(record)) {
     return openWebUIRecordToConversation(record, fallbackTitle);
   }
@@ -692,7 +745,7 @@ export function recordToConversation(
 
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
-    messages = oaiMessagesToRecords(obj.messages, threadId, baseTs);
+    messages = messagesListToRecords(obj.messages, threadId, baseTs);
   }
   if (
     messages.length === 0 &&
@@ -709,7 +762,12 @@ export function recordToConversation(
   }
 
   if (messages.length === 0) return null;
-  return { title, threadId, messages };
+  return {
+    title,
+    threadId,
+    messages,
+    ...(!Number.isNaN(createdAt) && { thread: { createdAt: baseTs } }),
+  };
 }
 
 export function parseImportText(
@@ -798,6 +856,7 @@ async function writeConversation(
     await deleteStoredChatThreads([threadId]).catch(() => {});
     throw error;
   }
+  if (conversation.branchHeadId) writeBranchHead(threadId, conversation.branchHeadId);
 }
 
 async function restoreBackupProjects(
@@ -835,6 +894,37 @@ export async function importConversationsFromSource(
   const report = () => options.onProgress?.({ ...progress });
   const saved = (conversation: { threadId: string; thread?: { pairId?: string } }) =>
     options.onSaved?.(conversation.thread?.pairId ?? conversation.threadId);
+
+  if (/\.zip$/i.test(source.name)) {
+    if (!source.bytes) throw new Error(`${source.name} cannot be read as an archive.`);
+    let found = false;
+    // Loaded on demand, so the unzipper stays out of the chat bundle.
+    const { zipEntries } = await import("./zip-entries");
+    for await (const entry of zipEntries(
+      source.bytes(),
+      (name) => isChatImportName(name) && !/\.zip$/i.test(name),
+    )) {
+      found = true;
+      const result = await importConversationsFromSource(
+        { name: entry.name, chunks: () => decodeTextChunks(entry.data) },
+        projectId,
+        {
+          onSaved: options.onSaved,
+          onProgress: ({ imported, failed }) =>
+            options.onProgress?.({ ...progress, imported: progress.imported + imported, failed: progress.failed + failed }),
+        },
+      );
+      progress.imported += result.imported;
+      progress.failed += result.failed;
+    }
+    if (!found) {
+      throw new Error(
+        `${source.name} has no chats in it. Use the zip from ChatGPT or Claude's Export data, or one exported from Unsloth.`,
+      );
+    }
+    report();
+    return { imported: progress.imported, failed: progress.failed };
+  }
 
   if (/\.(?:csv|md|markdown)$/i.test(source.name)) {
     const label = /\.csv$/i.test(source.name) ? "CSV" : "Markdown";
@@ -877,6 +967,7 @@ export async function importConversationsFromSource(
         messageRecords.push(record);
         continue;
       }
+      if (isStudioChatBackup(record)) await restoreAttachmentOriginals(record);
       const conversations = isStudioChatBackup(record)
         ? studioBackupToConversations(
             record,

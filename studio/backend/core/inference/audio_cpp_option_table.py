@@ -61,6 +61,9 @@ class OptionRule:
     values: Mapping[str, tuple[str, ...]] = field(default_factory = lambda: _EMPTY)
     # Option names a workflow never shows or sends, keyed by workflow id or "*" for every workflow.
     hidden: Mapping[str, frozenset[str]] = field(default_factory = lambda: _EMPTY)
+    requires: Mapping[str, tuple[tuple[str, tuple[str, ...]], ...]] = field(
+        default_factory = lambda: _EMPTY
+    )
     # Where each recommended value comes from: a model_params.json key, a C++ file:line or a URL.
     sources: Mapping[str, str] = field(default_factory = lambda: _EMPTY)
 
@@ -273,6 +276,13 @@ STUDIO_OPTION_LISTS: Mapping[str, tuple[dict, ...]] = MappingProxyType(
 
 OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
     {
+        # join-cfg only: the default independent-cfg sampling refuses a request carrying it.
+        "echo_tts": (
+            OptionRule(
+                defaults = {"guidance_scale": None},
+                sources = {"guidance_scale": "audio.cpp model_specs/echo_tts.json (join-cfg only)"},
+            ),
+        ),
         "ace_step": (
             OptionRule(
                 extra = (
@@ -420,6 +430,9 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
                     "max_tokens": None,
                     "text_chunk_size": 8192,
                 },
+                hidden = {"speak": frozenset({"text_conditioning_mode", "x_vector_only_mode"})},
+                # session.cpp refuses text_conditioning_mode unless x_vector_only_mode=true.
+                requires = {"text_conditioning_mode": (("x_vector_only_mode", ("true",)),)},
                 sources = {
                     "temperature": "model_params.json qwen3_tts",
                     "top_k": "model_params.json qwen3_tts",

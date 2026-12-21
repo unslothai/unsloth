@@ -232,6 +232,7 @@ export function DesktopTitlebarNavigation({
       )}
       role="toolbar"
       aria-label={t("desktopShell.navigation")}
+      data-titlebar-nav=""
     >
       {showSidebarToggle ? (
         <button
@@ -599,6 +600,7 @@ export function WindowTitlebar({
           </div>
         )}
         <div
+          data-slot="window-titlebar-drag"
           className="pointer-events-auto absolute top-0 h-full"
           style={{
             left: titlebarNavigationWidth,

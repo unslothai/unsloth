@@ -62,9 +62,16 @@ if [ ! -x "$_UNSLOTH_EXE" ]; then
     echo "ERROR: unsloth executable not found or not executable: $_UNSLOTH_EXE" >&2
     exit 1
 fi
+# Not [0-9]: that is a collation range, and some locales put full-width digits in it.
 case "$_PORT" in
-    ''|*[!0-9]*|0) echo "ERROR: --port must be a positive integer." >&2; exit 2 ;;
+    ''|*[!0123456789]*) echo "ERROR: --port must be an integer from 1 to 65535." >&2; exit 2 ;;
 esac
+# Length first: [ -gt ] errors past 64 bits, and `if` reads that error as false.
+_port_number=${_PORT#"${_PORT%%[!0]*}"}
+if [ -z "$_port_number" ] || [ "${#_port_number}" -gt 5 ] || [ "$_port_number" -gt 65535 ]; then
+    echo "ERROR: --port must be an integer from 1 to 65535." >&2
+    exit 2
+fi
 if [ -z "$_HOST" ]; then
     echo "ERROR: --host must not be empty." >&2
     exit 2
@@ -139,7 +146,7 @@ while IFS= read -r _line || [ -n "$_line" ]; do
     case "$_line" in
         *"<string>@@UNSLOTH_EXE@@</string>") printf '    <string>%s</string>\n' "$(_xml_escape "$_UNSLOTH_EXE")" ;;
         *"<string>@@HOST@@</string>") printf '    <string>%s</string>\n' "$(_xml_escape "$_HOST")" ;;
-        *"<string>@@PORT@@</string>") printf '    <string>%s</string>\n' "$_PORT" ;;
+        *"<string>@@PORT@@</string>") printf '    <string>%s</string>\n' "$_port_number" ;;
         *"<string>@@PATH@@</string>") printf '    <string>%s</string>\n' "$(_xml_escape "$_path")" ;;
         @@ENVIRONMENT_LINES@@)
             if [ -n "$_env_home" ]; then

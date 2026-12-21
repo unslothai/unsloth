@@ -364,6 +364,23 @@ def test_save_directory_becomes_the_merge_base(tmp_path):
     assert saved.get("num_experts", saved.get("num_local_experts")) == 12
 
 
+def test_gguf_reuses_the_pruned_copy_of_a_merged_model(tmp_path):
+    peft = pytest.importorskip("peft")
+    from unsloth import save as unsloth_save
+
+    lora = peft.get_peft_model(_qwen3_moe(), peft.LoraConfig(r = 2, target_modules = ["q_proj"]))
+    merged = lora.merge_and_unload()
+    reap.reap_prune(
+        merged,
+        None,
+        sparsity = 0.25,
+        dataset = _samples(),
+        device = "cpu",
+        save_directory = str(tmp_path / "pruned"),
+    )
+    assert unsloth_save._gguf_reuses_loaded_checkpoint(merged)
+
+
 @pytest.mark.parametrize(
     "build",
     [
@@ -493,7 +510,9 @@ def test_latent_moe_scores_expert_outputs_in_hidden_space():
     hook = block.experts.register_forward_pre_hook(lambda module, args: calls.append(args[:3]))
     with torch.no_grad():
         for x in samples:
-            model(torch.tensor([x]))
+            # As reap_prune runs it: no cache (transformers 5.27.1 Nemotron-H cannot build one when
+            # layer 0 is a MoE block, since its DynamicCache asks the DummyLayer for a length).
+            model(torch.tensor([x]), use_cache = False)
     hook.remove()
     total = torch.zeros(8, dtype = torch.float64)
     count = torch.zeros(8, dtype = torch.float64)
@@ -1078,3 +1097,24 @@ def test_provenance_names_a_local_source_without_its_path(tmp_path):
     )
     data = json.loads((out / reap.REAP_PROVENANCE_FILE).read_text(encoding = "utf-8"))
     assert data["source_model"] == "my-moe"
+
+
+class _SyncsOnTrain(torch.nn.Module):
+    """A train() override that keeps its own copy of the mode, as Int4PackedLinear does."""
+
+    def __init__(self):
+        super().__init__()
+        self.synced = self.training
+
+    def train(self, mode = True):
+        self.synced = bool(mode)
+        return super().train(mode)
+
+
+def test_restores_mode_through_train_overrides():
+    model = _qwen3_moe()
+    model.probe = _SyncsOnTrain()
+    model.train()
+    reap.reap_prune(model, None, sparsity = 0.25, dataset = _samples(), device = "cpu")
+    assert model.training and model.probe.training
+    assert model.probe.synced is True  # reap_prune's model.eval() ran it with False

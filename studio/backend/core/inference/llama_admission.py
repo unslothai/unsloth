@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-backend concurrency limit with a cancellable FIFO queue for llama-server; no FastAPI or SSE"""
 
 from __future__ import annotations
 
@@ -157,7 +156,6 @@ class LlamaAdmissionCancelled(LlamaAdmissionError):
 
 
 def _raw_env(name: str) -> Optional[str]:
-    """Value for a canonical name, falling back to its legacy spelling."""
     value = os.environ.get(name)
     if value is None or not value.strip():
         legacy = _LEGACY_ENV.get(name)
@@ -243,8 +241,8 @@ class _Waiter:
     future: asyncio.Future
     cancelled: bool = False
     granted_lease: Optional["LlamaAdmissionLease"] = None
-    # Read at the head of the line, so a large request cannot be overtaken by small ones.
     tokens: int = 0
+    bypasses_left: int = 0
 
 
 class LlamaAdmissionLease:
@@ -406,7 +404,6 @@ class LlamaAdmissionLease:
     ) -> bool:
         """Waits for cache room; call between rounds; allow_yield needs --cache-idle-slots; False on timeout."""
         want = max(0, int(tokens or 0))
-        # Cheap path first: growth that already fits never touches the wait line.
         if self.recost(want):
             return True
         if not allow_yield:
@@ -546,11 +543,10 @@ class LlamaAdmissionReservation:
 
 
 class LlamaAdmissionQueue:
-    """A fixed pool of generation slots for one llama-server, plus a FIFO wait line.
+    """
 
     The pool mirrors llama-server's own ``--parallel`` slots: ``capacity`` slot ids are each either
-    free or held by exactly one caller, and a caller that finds every slot busy waits in arrival
-    order and is handed the next slot to free, so no caller is starved. This bounds only the callers
+    free or held by exactly one caller. This bounds only the callers
     that reserve: chat completions and messages do, while /v1/completions, Unsloth's own chat
     endpoint and RAG captioning all reach llama-server directly, so it is not a global cap.
 
@@ -676,6 +672,7 @@ class LlamaAdmissionQueue:
         config: LlamaAdmissionConfig,
         tokens: Optional[int] = None,
         budget: Optional[int] = None,
+        background: bool = False,
     ) -> LlamaAdmissionReservation:
         """Unset tokens, budget or kv_budget reserves a slot only, as before token accounting existed."""
         capacity = max(1, int(capacity or 1))
@@ -717,8 +714,22 @@ class LlamaAdmissionQueue:
                 loop = loop,
                 future = loop.create_future(),
                 tokens = cost,
+                bypasses_left = 3 if background else 0,
             )
-            self._waiters.append(waiter)
+            position = len(self._waiters)
+            if not background:
+                for older in reversed(self._waiters):
+                    if not older.bypasses_left:
+                        break
+                    older.bypasses_left -= 1
+                    position -= 1
+            if position == len(self._waiters):
+                self._waiters.append(waiter)
+            else:
+                self._waiters.insert(position, waiter)
+                if position == 0:
+                    # A smaller new head may fit the free KV immediately.
+                    self._grant_waiters_locked()
             return LlamaAdmissionReservation(
                 queue = self,
                 waiter = waiter,
@@ -752,7 +763,6 @@ class LlamaAdmissionQueue:
             if self._budget <= 0:
                 return True
             if tokens_to <= tokens_from:
-                # Shrinking always applies, and may let a waiter in.
                 self._committed = max(0, self._committed - (tokens_from - tokens_to))
                 self._grant_waiters_locked()
                 return True
@@ -955,7 +965,6 @@ class LlamaAdmissionQueue:
             return self._in_use == 0 and not self._waiters and not self._parked
 
     def wait_for_change(self, seen: int, timeout_s: float) -> None:
-        """Sleeps up to ``timeout_s``, returning early once the state has changed since ``seen``."""
         with self._lock:
             if self._changes == seen:
                 self._change_sleepers += 1
@@ -1062,7 +1071,6 @@ def get_llama_admission_queue(key: str) -> LlamaAdmissionQueue:
 
 
 def peek_llama_admission_snapshot(key: str) -> Optional[LlamaAdmissionSnapshot]:
-    """Read-only view of one queue's state; never creates a queue."""
     with _QUEUES_LOCK:
         queue = _QUEUES.get(key)
     return queue.snapshot() if queue is not None else None

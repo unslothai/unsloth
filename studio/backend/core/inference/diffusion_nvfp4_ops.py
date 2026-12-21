@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 NVFP4_BACKEND_ENV = "UNSLOTH_NVFP4_BACKEND"
 NVFP4_BACKENDS = ("auto", "torchao", "flashinfer")
@@ -104,9 +105,13 @@ def global_scale(t: Any):
 
 
 def _quantize_impl(x: Any, global_sf: Any):
+    from .flashinfer_import import import_flashinfer
+
+    import_flashinfer()
     import flashinfer
 
     from . import diffusion_nvfp4_dispatch as dispatch
+
     with _device_guard(x):
         xq, sf = dispatch._fast_quantize(x, global_sf)
         if xq is not None:
@@ -117,6 +122,9 @@ def _quantize_impl(x: Any, global_sf: Any):
 def _mm_impl(xq: Any, wq: Any, x_sf: Any, w_sf: Any, alpha: Any, n: int, backend: str):
     """NVFP4 GEMM on a row-major ``[N, K/2]`` weight. A kernel (any, not ``torch.empty``) MUST run between
     the quantiser and this GEMM: cutlass launches with PDL but ``griddepcontrol`` is compiled out."""
+    from .flashinfer_import import import_flashinfer
+
+    import_flashinfer()
     import flashinfer
     import torch
 
@@ -172,7 +180,11 @@ def _mm_impl(xq: Any, wq: Any, x_sf: Any, w_sf: Any, alpha: Any, n: int, backend
 def _flashinfer_bucket(m: int) -> int:
     """The M FlashInfer's own mm_fp4 tuning keys ``m`` under (exact ``m`` when it cannot be read)."""
     try:
+        from .flashinfer_import import import_flashinfer
+
+        import_flashinfer()
         from flashinfer.gemm.gemm_base import _MM_FP4_TUNING_CONFIG_128x4
+
         return int(
             _MM_FP4_TUNING_CONFIG_128x4.dynamic_tensor_specs[0].map_to_tuning_buckets(int(m))
         )
@@ -296,7 +308,7 @@ def e2m1_lut(device: Any):
     import torch
 
     # Traced: a graph constant. Reading the memo would guard on it, and its first insert would recompile the caller.
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return torch.tensor(_E2M1_LUT, device = device, dtype = torch.float32)
     key = (str(device.type), device.index)
     table = _LUT_CACHE.get(key)
@@ -418,8 +430,12 @@ def nvfp4_preflight(device: Any = None, *, refresh: bool = False) -> dict:
 
 
 def _preflight_probe(dev: Any) -> bool:
+    from .flashinfer_import import import_flashinfer
+
+    import_flashinfer()
     import flashinfer
     import torch
+
     with torch.cuda.device(dev):
         # An explicit CPU generator: up to torch 2.11 a default-generator draw raises while another thread
         # records, and a CPU draw moved to the device needs no CUDA generator (absent on a spoofed / CPU-only torch).
@@ -474,7 +490,11 @@ def nvfp4_backend_env() -> str:
 
 def _flashinfer_available() -> tuple[bool, str]:
     try:
+        from .flashinfer_import import import_flashinfer
+
+        import_flashinfer()
         import flashinfer
+
         return True, str(getattr(flashinfer, "__version__", "unknown"))
     except Exception as exc:  # noqa: BLE001 - any import failure means torchao
         return False, f"{type(exc).__name__}: {str(exc)[:120]}"
@@ -500,6 +520,19 @@ def _resolve_backend(device: Any = None) -> tuple[str, str]:
     requested = nvfp4_backend_env()
     if requested == BACKEND_TORCHAO:
         return BACKEND_TORCHAO, f"{NVFP4_BACKEND_ENV}=torchao"
+    from .rocm_bf16 import is_rocm_torch
+
+    try:
+        import torch
+        rocm = is_rocm_torch(torch)
+    except Exception:  # noqa: BLE001
+        rocm = False
+    # ROCm gfx caps can equal an NVFP4 sm (gfx1201 reads 12.0); torch.version.hip is unset on AMD SDK wheels.
+    if rocm:
+        return (
+            BACKEND_TORCHAO,
+            "flashinfer NVFP4 kernels are CUDA only (this torch is a ROCm build)",
+        )
 
     available, detail = _flashinfer_available()
     if not available:

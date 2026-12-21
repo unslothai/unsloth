@@ -12,10 +12,17 @@ import {
   savedContextPin,
 } from "@/features/model-picker/model-config/per-model-config";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { pinnedReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
-import { modelDisplayName } from "@/features/hub/lib/model-identity";
+import {
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  modelDisplayName,
+  withoutNamedQuant,
+} from "@/features/hub/lib/model-identity";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
 import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
+import { isGgufEngine } from "@/lib/managed-engine";
 import { getInferenceStatus } from "../api/chat-api";
 import { isSpeechOnlyStatus } from "./speech-only-status";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
@@ -24,7 +31,7 @@ import {
   recommendedValuesForPick,
   replayMaxTokensCap,
 } from "../presets/preset-policy";
-import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   CHAT_REASONING_ENABLED_KEY,
   type ReasoningEffort,
@@ -34,6 +41,7 @@ import {
   normalizeSpeculativeType,
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
+  reasoningEffortSaved,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   takeEffortDisplacedByPin,
@@ -77,9 +85,11 @@ export function clampLocalReasoningEffort(
 export function reasoningCapsFromLoad(resp: {
   reasoning_style?: ReasoningStyle | null;
   reasoning_effort_levels?: string[] | null;
+  reasoning_effort_default?: string | null;
 }): {
   reasoningStyle: ReasoningStyle;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsReasoningOff: boolean;
 } {
   const reasoningStyle: ReasoningStyle =
@@ -92,15 +102,23 @@ export function reasoningCapsFromLoad(resp: {
   return {
     reasoningStyle,
     reasoningEffortLevels,
+    reasoningEffortDefault: (resp.reasoning_effort_default ?? null) as ReasoningEffort | null,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
   };
+}
+
+export function servedInferenceCheckpointId(
+  status: InferenceStatusResponse,
+): string | null {
+  if (!status.active_model) return null;
+  return status.model_identifier ?? status.active_model;
 }
 
 export function resolveInferenceCheckpointId(
   status: InferenceStatusResponse,
 ): string | null {
-  if (!status.active_model) return null;
-  return status.model_identifier ?? status.active_model;
+  const served = servedInferenceCheckpointId(status);
+  return served && withoutNamedQuant(served, status.gguf_variant);
 }
 
 function ensureActiveModelInStoreList(
@@ -115,6 +133,7 @@ function ensureActiveModelInStoreList(
     hasAudioInput: status.has_audio_input ?? false,
     hasVideoInput: status.has_video_input ?? false,
     speaks: status.speaks ?? false,
+    chatAudio: status.chat_audio ?? false,
   };
   const existing = store.models.find((model) => model.id === checkpointId);
   if (existing) {
@@ -156,6 +175,8 @@ function residentEngineParams(status: InferenceStatusResponse) {
     engineKvCacheDtype: status.engine_kv_cache_dtype ?? "auto",
     engineSeed: status.engine_seed ?? null,
     engineGpuMemoryUtilization: status.engine_gpu_memory_utilization ?? null,
+    engineMtp: status.engine_mtp ?? "auto",
+    engineParallelRequests: status.engine_parallel_requests ?? null,
     // As requested, so a model started with --no-load-in-4bit reloads in 16-bit too. vLLM / SGLang
     // record false because they take engine_precision instead, so they leave the choice alone.
     ...((status.engine ?? "auto") === "auto"
@@ -244,6 +265,7 @@ export function applyActiveModelStatusToStore(
   const incomingMlxInt8Prefill = status.mlx_int8_prefill_requested === true;
   const incomingMlxAnePrefill = status.mlx_ane_prefill_requested === true;
   const incomingMlxFastVerify = status.mlx_fast_verify_requested === true;
+  const incomingMlxPreserveDtype = status.mlx_preserve_dtype === true;
   const incomingMlxOffload = mlxOffloadStateFrom(status);
   const prevState = useChatRuntimeStore.getState();
   // A pin is one model's; clamp the chat's own level once the model is actually resident.
@@ -253,7 +275,13 @@ export function applyActiveModelStatusToStore(
   const clampedReasoningEffort =
     reasoningStyle === "enable_thinking_effort" ||
     reasoningStyle === "reasoning_effort"
-      ? clampReasoningEffortToLevels(effortToClamp, reasoningEffortLevels)
+      ? reasoningEffortOnLoad(
+          effortToClamp,
+          reasoningEffortLevels,
+          status.reasoning_effort_default,
+          hydratingExistingModel &&
+            (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
+        )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
     status.chat_template === undefined
@@ -356,6 +384,7 @@ export function applyActiveModelStatusToStore(
       (status.is_mlx ?? false) ||
       (status.is_npu ?? false),
     isMlx: (status.is_mlx ?? false) || (status.is_npu ?? false),
+    isStrata: isGgufEngine(status.engine),
     seedLoadParams,
     modelChanged: slotsModelChanged,
     // Both fields: older records still carry the MLX pin in maxSeqLength.
@@ -465,6 +494,7 @@ export function applyActiveModelStatusToStore(
     reasoningStyle,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
     reasoningEffortLevels,
+    reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
     reasoningEffort: clampedReasoningEffort,
     supportsPreserveThinking,
     ...(hydratingExistingModel && {
@@ -524,6 +554,7 @@ export function applyActiveModelStatusToStore(
     ...(seedLoadParams &&
       status.cache_type_kv !== undefined && {
         loadedKvCacheDtype: status.cache_type_kv,
+        loadedEffectiveKvCacheDtype: status.effective_cache_type_kv ?? status.cache_type_kv,
         ...((prevState.loadedKvCacheDtype === null ||
           hydratingExistingModel ||
           prevState.kvCacheDtype === prevState.loadedKvCacheDtype) && {
@@ -574,6 +605,7 @@ export function applyActiveModelStatusToStore(
             loadedMlxInt8PrefillRequested: incomingMlxInt8Prefill,
             loadedMlxAnePrefillRequested: incomingMlxAnePrefill,
             loadedMlxFastVerifyRequested: incomingMlxFastVerify,
+            loadedMlxPreserveDtype: incomingMlxPreserveDtype,
             ...incomingMlxOffload,
             ...((hydratingExistingModel ||
               (prevState.mlxPleOffload ?? null) ===
@@ -605,6 +637,10 @@ export function applyActiveModelStatusToStore(
                 prevState.loadedMlxFastVerifyRequested) && {
               mlxFastVerify: incomingMlxFastVerify,
             }),
+            ...((hydratingExistingModel ||
+              prevState.mlxPreserveDtype === prevState.loadedMlxPreserveDtype) && {
+              mlxPreserveDtype: incomingMlxPreserveDtype,
+            }),
           }
         : {
             loadedMlxKvQuantRequested: null,
@@ -614,6 +650,7 @@ export function applyActiveModelStatusToStore(
             loadedMlxInt8PrefillRequested: false,
             loadedMlxAnePrefillRequested: false,
             loadedMlxFastVerifyRequested: false,
+            loadedMlxPreserveDtype: false,
             ...incomingMlxOffload,
           })),
     ...(seedLoadParams && {
@@ -746,26 +783,9 @@ export function applyActiveModelStatusToStore(
     storedReasoningEnabled === null &&
     pinnedThinking === null
   ) {
-    // Anchored size regex; mirrors use-chat-model-runtime.ts and the inline regex in llama_cpp.py.
-    let reasoningDefault = true;
-    const mid = checkpointId.toLowerCase();
-    if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {
-      // Scan segments right to left; the trailing boundary prevents matching "8bit".
-      const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
-      const sizeMatch = mid
-        .replace(/\\/g, "/")
-        .split("/")
-        .reduceRight<RegExpMatchArray | null>(
-          (found, seg) => found ?? seg.match(sizeRe),
-          null,
-        );
-      if (sizeMatch) {
-        const size = Number.parseFloat(sizeMatch[1]);
-        const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
-        if (sizeB <= 9) reasoningDefault = false;
-      }
-    }
-    useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefault });
+    useChatRuntimeStore.setState({
+      reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),
+    });
   }
 
   noteLoadedModelReasoningMode(
@@ -780,6 +800,7 @@ export function applyActiveModelStatusToStore(
       resolveQwenThinkingParams(
         checkpointId,
         reasoningAlwaysOn || current.reasoningEnabled,
+        status.gguf_variant,
       ),
       current.activePresetSource,
       current.presetEditedKeys,

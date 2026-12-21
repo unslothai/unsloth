@@ -18,6 +18,21 @@ _DEBUG_DISTRIBUTED_ENV = (
 # deprecation warning.
 _FR_BUFFER_NAMES = ("TORCH_FR_BUFFER_SIZE", "TORCH_NCCL_TRACE_BUFFER_SIZE")
 _FR_BUFFER_SIZE = "2000"
+# torch 2.15 builds backend "nccl" as ProcessGroupNCCL2, which ignores TORCH_NCCL_DESYNC_DEBUG: a timeout
+# dumps the flight recorder on the timed-out rank only and names no lagging rank. TORCH_DIST_USE_NCCL2=0
+# still selects the legacy ProcessGroupNCCL there, whose watchdog writes the desync report and every
+# rank's dump. torch 2.16 OSS no longer builds the legacy backend, so nothing restores it.
+_LEGACY_NCCL_SELECTOR = ("TORCH_DIST_USE_NCCL2", "0")
+
+
+def _torch_version():
+    """(major, minor) of the installed torch, read from its metadata: this runs before torch is imported."""
+    try:
+        from importlib.metadata import version
+        major, minor = version("torch").split(".")[:2]
+        return int(major), int(minor)
+    except Exception:
+        return None
 
 
 def _enabled(environ):
@@ -40,8 +55,7 @@ def apply_debug_distributed_env(environ = None):
     except Exception:
         initialized = False
     if initialized:
-        # Too late to take effect, and ProcessGroupNCCL threads read the environment
-        # concurrently (setenv races getenv), so leave it untouched.
+        # Too late once a process group exists; setenv races NCCL's getenv, so leave it alone.
         print(
             "Unsloth: UNSLOTH_DEBUG_DISTRIBUTED=1 is set but the process group already exists, "
             "so it was not applied. Import unsloth before init_process_group, or export "
@@ -59,6 +73,18 @@ def apply_debug_distributed_env(environ = None):
         if name not in environ:
             environ[name] = given[0] if given else _FR_BUFFER_SIZE
             changed.append(name)
+    torch_version = _torch_version()
+    name, value = _LEGACY_NCCL_SELECTOR
+    if torch_version == (2, 15) and name not in environ:
+        environ[name] = value
+        changed.append(name)
+    elif torch_version is not None and torch_version >= (2, 16):
+        print(
+            "Unsloth: UNSLOTH_DEBUG_DISTRIBUTED=1: torch >= 2.16 runs NCCL as nccl2, which has no "
+            "TORCH_NCCL_DESYNC_DEBUG report. A collective timeout still dumps the flight recorder "
+            "(TORCH_FR_DUMP_TEMP_FILE) on the rank that timed out.",
+            file = sys.stderr,
+        )
     return changed
 
 

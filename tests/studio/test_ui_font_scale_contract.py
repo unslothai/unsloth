@@ -32,6 +32,49 @@ CSS_FONTSIZE_LAYOUT_RULES = {
 }
 
 
+# A spacing scale: it derives from --ui-font-scale, but text sized by it is a layout choice that
+# needs a reason in CSS_FONTSIZE_LAYOUT_RULES, so it never counts as a typography token.
+_NOT_A_TYPE_TOKEN = frozenset({"--ui-space-scale"})
+
+
+def _scaled_tokens():
+    """Custom properties every CSS definition of which scales with --ui-font-scale, directly or
+    through another such property (--plus-font -> --text-ui-14 -> --ui-font-scale)."""
+    defs = {}
+    for path in _frontend_sources():
+        if path.suffix != ".css":
+            continue
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(encoding = "utf-8"), flags = re.S)
+        for m in re.finditer(r"(?<![\w-])(--[\w-]+)\s*:\s*([^;{}]+?)\s*(?:;|(?=\}))", text):
+            defs.setdefault(m.group(1), []).append(m.group(2))
+    scaled = {"--ui-font-scale"}
+    changed = True
+    while changed:
+        changed = False
+        for name, values in defs.items():
+            if name in scaled or name in _NOT_A_TYPE_TOKEN:
+                continue
+            if all(set(re.findall(r"var\(\s*(--[\w-]+)", v)) & scaled for v in values):
+                scaled.add(name)
+                changed = True
+    return scaled
+
+
+def _scales(value, scaled):
+    """True when the value multiplies by --ui-font-scale or reads a token that does."""
+    return "--ui-font-scale" in value or bool(
+        set(re.findall(r"var\(\s*(--[\w-]+)", value)) & scaled
+    )
+
+
+def test_scaled_token_resolver():
+    scaled = _scaled_tokens()
+    assert {"--plus-font", "--text-ui-14"} <= scaled
+    assert not {"--ui-space-scale", "--plus-s"} & scaled
+    assert not _scales("calc(13px - 2px * var(--ui-space-scale, 1))", scaled)
+    assert _scales("var(\n  --text-ui-14)", scaled)
+
+
 def _css_selector_before(text, pos):
     head = re.sub(r"/\*.*?\*/", "", text[:pos].rsplit("{", 1)[0], flags = re.S)
     return re.split(r"[{};]", head)[-1].strip()
@@ -159,8 +202,28 @@ def test_no_raw_pixel_text_utilities():
     )
 
 
+def test_ui_type_utilities_have_a_token():
+    # A text-ui-* / leading-ui-* class without its --token in index.css renders nothing, silently.
+    defined = set(re.findall(r"--((?:text|leading)-ui-[0-9a-z]+):", INDEX_CSS))
+    missing = sorted(
+        {
+            f"{_rel(path)}: {m.group(1)}"
+            for path in _frontend_sources()
+            for m in re.finditer(
+                r"(?<![\w-])((?:text|leading)-ui-[0-9]+(?:p5)?)(?![\w-])",
+                path.read_text(encoding = "utf-8"),
+            )
+            if m.group(1) not in defined
+        }
+    )
+    assert (
+        missing == []
+    ), f"text-ui-* / leading-ui-* classes with no token in index.css: {missing[:10]}"
+
+
 def test_css_font_sizes_reference_the_scale():
     offenders = []
+    scaled = _scaled_tokens()
     for path in _frontend_sources():
         if path.suffix != ".css":
             continue
@@ -169,7 +232,7 @@ def test_css_font_sizes_reference_the_scale():
             decl = m.group(0)
             if re.search(r"[0-9.]+(px|rem)", decl) is None:
                 continue
-            if "--ui-font-scale" in decl:
+            if _scales(decl, scaled):
                 continue
             if "1px" in decl:
                 continue  # library layout tricks (KaTeX-style), not text
@@ -185,6 +248,7 @@ def test_css_font_sizes_reference_the_scale():
 
 def test_inline_font_size_styles_reference_the_scale():
     offenders = []
+    scaled = _scaled_tokens()
     for path in _frontend_sources():
         rel = _rel(path)
         if rel in FONTSIZE_STYLE_ALLOWLIST:
@@ -192,7 +256,7 @@ def test_inline_font_size_styles_reference_the_scale():
         text = path.read_text(encoding = "utf-8")
         for m in re.finditer(r"fontSize:\s*([\"'][^\"']+[\"']|[0-9.]+)", text):
             value = m.group(1)
-            if "--ui-font-scale" in value:
+            if _scales(value, scaled):
                 continue
             if value.replace(".", "").isdigit() and any(
                 rel.startswith(d) for d in FONTSIZE_PROP_ALLOWED_DIRS

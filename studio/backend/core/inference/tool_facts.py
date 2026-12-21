@@ -14,8 +14,11 @@ from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 # Tools that work a task step by step, where announcing the next step and stopping ends it.
 STEPWISE = BROWSER_TOOL_NAMES | COMPUTER_TOOL_NAMES
 # Never deduplicated: an identical call is new work (the page as it is now, another image).
-REPEATABLE = STEPWISE | MEDIA_CHAT_TOOLS
+REPEATABLE = STEPWISE | MEDIA_CHAT_TOOLS | {"background_task"}
 _BUILT_IN_READS = frozenset({"view_image"})
+# Rerun once their result is gone. Not MCP (readOnlyHint is the server's claim), not
+# knowledge-base searches (their own per-turn cap), not view_image (its pixels travel apart).
+_BUILT_IN_SAFE_RERUNS = frozenset({"web_search", "read_skill"})
 # Unsloth's own tools where an identical call is new work: get_job's answer moves while a job runs,
 # and a generator with no seed draws a fresh one.
 _STUDIO_REPEATS = frozenset({"get_job", "generate_image", "generate_audio", "generate_video"})
@@ -23,6 +26,8 @@ _mcp_polls: set[str] = set()
 # readOnlyHint MCP functions; trusting the hint only makes deduplication stricter.
 _mcp_reads: set[str] = set()
 
+
+ASK_USER_TOOL_NAME = "ask_user"
 
 # Results blocked until the user acts: telling the user what to do is the answer, not a stall.
 AWAITS_USER = ("[needs_user_load",)
@@ -60,3 +65,7 @@ def repeatable(name: Any) -> bool:
 
 def reads_only(name: Any) -> bool:
     return name in _BUILT_IN_READS or name in _mcp_reads
+
+
+def safe_to_rerun(name: Any) -> bool:
+    return name in _BUILT_IN_SAFE_RERUNS

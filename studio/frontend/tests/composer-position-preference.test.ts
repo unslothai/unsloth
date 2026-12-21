@@ -11,10 +11,14 @@ const { normaliseComposerPosition, useChatPreferencesStore } = await import(
   "../src/features/chat/stores/chat-preferences-store.ts"
 );
 
-test("new installs put the composer a little above the middle", () => {
+test("new installs put the composer above the middle: 40 on the web, 45 in the desktop app", () => {
   assert.equal(
     useChatPreferencesStore.getInitialState().newChatComposerPosition,
     40,
+  );
+  assert.match(
+    readSrc("features/chat/stores/chat-preferences-store.ts"),
+    /COMPOSER_POSITION_DEFAULT = isTauri \? 45 : 40;/,
   );
 });
 

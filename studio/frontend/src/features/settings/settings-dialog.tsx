@@ -22,6 +22,8 @@ import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/l
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  Download01Icon,
+  Refresh01Icon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -37,9 +39,18 @@ import {
   LibrariesIcon,
   Search01Icon,
   UserCircleIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
-import { ChipIcon, MessageCircleIcon, Settings01Icon } from "@/lib/hugeicons-derived";
+import {
+  AssistantIcon,
+  ChipIcon,
+  FileSearchIcon,
+  MessageCircleIcon,
+  PersonalizationIcon,
+  Settings01Icon,
+} from "@/lib/hugeicons-derived";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -61,7 +72,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DIALOG_SETTINGS_SEARCH_INDEX as SETTINGS_SEARCH_INDEX } from "./dialog-search-index";
-import { SETTINGS_SEARCH_KEYWORDS, renderedSearchEntries } from "./settings-search";
+import { foldSearchText, searchTerms } from "@/lib/search-match";
+import {
+  renderedSearchEntries,
+  searchRowMatches,
+  searchTabMatches,
+  settingsSearchRows,
+} from "./settings-search";
 import {
   type SettingsTab,
   useSettingsDialogStore,
@@ -84,6 +101,14 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  characters: () =>
+    import("./tabs/characters-tab").then((m) => ({ default: m.CharactersTab })),
+  assistants: () =>
+    import("./tabs/assistants-tab").then((m) => ({ default: m.AssistantsTab })),
+  personalization: () =>
+    import("./tabs/personalization-tab").then((m) => ({
+      default: m.PersonalizationTab,
+    })),
   sandbox: () =>
     import("./tabs/sandbox-tab").then((m) => ({ default: m.SandboxTab })),
   browser: () =>
@@ -96,9 +121,16 @@ const TAB_LOADERS = {
     import("./tabs/connections-tab").then((m) => ({
       default: m.ConnectionsTab,
     })),
+  connectors: () => import("@/features/connectors").then((m) => m.loadConnectorsPage()),
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),
+  "import-export": () =>
+    import("./tabs/import-export-tab").then((m) => ({
+      default: m.ImportExportTab,
+    })),
+  knowledge: () =>
+    import("./tabs/knowledge-tab").then((m) => ({ default: m.KnowledgeTab })),
   "keyboard-shortcuts": () =>
     import("./tabs/keyboard-shortcuts-tab").then((m) => ({
       default: m.KeyboardShortcutsTab,
@@ -232,6 +264,7 @@ class SettingsPanelBoundary extends Component<
             window.location.reload();
           }}
         >
+          <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
           {this.props.reloadLabel}
         </Button>
       </div>
@@ -258,7 +291,6 @@ const TABS: TabDef[] = [
     id: "appearance",
     labelKey: "settings.tabs.appearance",
     icon: BrushCleaningIcon,
-    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "resources",
@@ -271,9 +303,30 @@ const TABS: TabDef[] = [
     icon: MessageCircleIcon,
   },
   {
+    id: "personalization",
+    labelKey: "settings.tabs.personalization",
+    icon: PersonalizationIcon,
+  },
+  {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: Download01Icon,
+  },
+  {
+    id: "data",
+    labelKey: "settings.tabs.data",
+    icon: DatabaseSettingIcon,
+  },
+  {
     id: "sandbox",
     labelKey: "settings.tabs.sandbox",
     icon: ShieldCogIcon,
+  },
+  {
+    id: "connectors",
+    labelKey: "settings.tabs.connectors",
+    icon: ConnectorPlugIcon,
+    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "api-keys",
@@ -314,7 +367,16 @@ const TABS: TabDef[] = [
     id: "computer-use",
     labelKey: "computerUse.settings.title",
     icon: Cursor02Icon,
-    badgeKey: "shell.navigation.newBadge",
+  },
+  {
+    id: "characters",
+    labelKey: "settings.tabs.characters",
+    icon: MaskTheater02Icon,
+  },
+  {
+    id: "assistants",
+    labelKey: "settings.tabs.assistants",
+    icon: AssistantIcon,
   },
   {
     id: "keyboard-shortcuts",
@@ -322,14 +384,14 @@ const TABS: TabDef[] = [
     icon: EnergyRectangleIcon,
   },
   {
-    id: "data",
-    labelKey: "settings.tabs.data",
-    icon: DatabaseSettingIcon,
-  },
-  {
     id: "library",
     labelKey: "shell.navigation.library",
     icon: LibrariesIcon,
+  },
+  {
+    id: "knowledge",
+    labelKey: "settings.tabs.knowledge",
+    icon: FileSearchIcon,
   },
   {
     id: "debugging",
@@ -352,19 +414,23 @@ export const SETTINGS_NAV_GROUPS: {
       "appearance",
       "resources",
       "chat",
+      "personalization",
       "voice",
       "browser",
-      "computer-use",
       "keyboard-shortcuts",
     ],
   },
   {
     headingKey: "settings.navGroups.connections",
-    ids: ["api-keys", "remote-lan", "connections", "agents"],
+    ids: ["connectors", "api-keys", "remote-lan", "connections", "agents"],
+  },
+  {
+    headingKey: "settings.navGroups.assistants",
+    ids: ["computer-use", "characters", "assistants"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",
-    ids: ["sandbox", "accounts", "data", "library"],
+    ids: ["import-export", "data", "sandbox", "accounts", "library", "knowledge"],
   },
   { headingKey: null, ids: ["debugging", "about"] },
 ];
@@ -486,8 +552,7 @@ const SettingsPanelPane = memo(function SettingsPanelPane({
     return null;
   }
   return (
-    // Only a panel's first view waits, so the fallback is delayed and a
-    // promptly arriving panel never flashes it.
+    // Only a panel's first view waits, so a promptly arriving panel never flashes the fallback.
     <SettingsPanelBoundary
       tab={panelTab}
       message={t("settings.dialog.panelFailed")}
@@ -598,37 +663,55 @@ export function SettingsDialog() {
     return () => cancel?.();
   }, [open]);
 
+  const searching = query.trim() !== "";
+  const searchTabs = useMemo(
+    () =>
+      searching
+        ? visibleTabs.map((tab) => {
+            const tabLabel = t(tab.labelKey);
+            return {
+              tab,
+              tabLabel,
+              tabHaystack: foldSearchText(tabLabel),
+              rows: settingsSearchRows(
+                renderedSearchEntries(
+                  SETTINGS_SEARCH_INDEX,
+                  tab.id,
+                  hubSource,
+                  isOwner,
+                  canUpgradeToFullInstall,
+                ),
+                tab.id,
+                t,
+              ),
+            };
+          })
+        : null,
+    [searching, t, visibleTabs, hubSource, isOwner, canUpgradeToFullInstall],
+  );
+
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) {
+    const tokens = searchTerms(query);
+    if (!searchTabs || tokens.length === 0) {
       return null;
     }
-    return visibleTabs.map((tab) => {
-      const tabLabel = t(tab.labelKey);
-      const entries = renderedSearchEntries(
-        SETTINGS_SEARCH_INDEX,
-        tab.id,
-        hubSource,
-        isOwner,
-        canUpgradeToFullInstall,
-      )
-        .filter((key) => {
-          if (t(key).toLowerCase().includes(q)) {
-            return true;
+    return searchTabs
+      .map(({ tab, tabLabel, tabHaystack, rows }) => {
+        const entries = new Set<string>();
+        for (const row of rows) {
+          if (searchRowMatches(row, tabHaystack, tokens)) {
+            entries.add(row.label);
           }
-          const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
-          return keywordsKey ? t(keywordsKey).toLowerCase().includes(q) : false;
-        })
-        .map((key) => t(key));
-      const deduped = [...new Set(entries)];
-      return {
-        tab,
-        tabLabel,
-        entries: deduped,
-        tabMatches: tabLabel.toLowerCase().includes(q),
-      };
-    }).filter((r) => r.tabMatches || r.entries.length > 0);
-  }, [query, t, visibleTabs, hubSource, isOwner, canUpgradeToFullInstall]);
+        }
+        return {
+          tab,
+          tabLabel,
+          entries: [...entries],
+          tabMatches: searchTabMatches(tabHaystack, tokens),
+        };
+      })
+      .filter((r) => r.tabMatches || r.entries.length > 0);
+  }, [query, searchTabs]);
 
   const [pendingScroll, setPendingScroll] = useState<PendingScroll | null>(null);
   const clearPendingScroll = useCallback(() => setPendingScroll(null), []);
@@ -669,14 +752,20 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    characters: null,
+    assistants: null,
+    personalization: null,
     sandbox: null,
     browser: null,
     "computer-use": null,
     voice: null,
     connections: null,
+    connectors: null,
     "keyboard-shortcuts": null,
     library: null,
     data: null,
+    "import-export": null,
+    knowledge: null,
     "api-keys": null,
     "remote-lan": null,
     agents: null,
@@ -776,6 +865,16 @@ export function SettingsDialog() {
       <Dialog open={open} onOpenChange={(o) => !o && closeDialog()}>
         <DialogContent
           data-settings-dialog
+          onEscapeKeyDown={(event) => {
+            const input = event.target;
+            if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
+              event.preventDefault();
+            }
+            // Escape closes the suggestion popup, not the dialog.
+            if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox" && input.getAttribute("aria-expanded") === "true") {
+              event.preventDefault();
+            }
+          }}
           showCloseButton={false}
           // One focus move: each one restyles the page in WebKit.
           onOpenAutoFocus={(e) => {
@@ -921,9 +1020,8 @@ export function SettingsDialog() {
                 ref={railRef}
                 onScroll={onRailScroll}
                 className={cn(
-                  // A short window leaves the list taller than the clipped sidebar, so scroll it.
-                  // Full width, so the scroll bar sits at the panel edge; the right padding gives back
-                  // what the bar takes, and a bar wider than the inset widens the left to match.
+                  // Scroll bar at the panel edge: right padding gives back --rail-scrollbar, left
+                  // widens to match.
                   "hover-scrollbar settings-rail-fade -mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto py-1 pl-[max(calc(var(--spacing)*3),var(--rail-scrollbar,0px))] pr-[max(0px,calc(var(--spacing)*3-var(--rail-scrollbar,0px)))]",
                   railFadeClass,
                   "group-data-stacked/settings:mx-0 group-data-stacked/settings:flex-none group-data-stacked/settings:flex-row group-data-stacked/settings:overflow-x-auto group-data-stacked/settings:px-1 group-data-stacked/settings:py-0",

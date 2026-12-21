@@ -147,6 +147,9 @@ def test_graph_switches_key_apart_only_off_their_default(monkeypatch, name, defa
         flipped = {
             "on": "0",
             "off": "1",
+            "flag:on": "0",
+            "flag:off": "1",
+            "tri:auto": "0",
             "auto": "0",
             "raw": "torchao",
             "raw:auto": "torchao",

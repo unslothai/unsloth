@@ -96,7 +96,14 @@ def _patched_writer(module):
 
 @pytest.mark.parametrize(
     "version, expected",
-    [("0.36.2", False), ("1.17.0", False), ("1.18.0", True), ("1.28.0", True), ("2.0.0", False)],
+    [
+        ("0.36.2", False),
+        ("1.17.0", False),
+        ("1.18.0", True),
+        ("1.28.0", True),
+        ("2.7.0", True),
+        ("3.0.0", False),
+    ],
 )
 def test_only_the_versions_that_need_it_and_that_it_has_been_read_against(
     monkeypatch, version, expected

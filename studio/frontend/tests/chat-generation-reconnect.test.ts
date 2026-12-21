@@ -364,6 +364,18 @@ test("credential-safe durable admission errors select the legacy stream", async 
   );
 });
 
+test("a connection the server cannot replay selects the legacy stream", async () => {
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ detail: "This connection's chat runs use the legacy streaming path" }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+  await assert.rejects(
+    createChatGenerationRun(createInput()),
+    (error: unknown) => isLegacyFallbackChatGenerationAdmissionError(error),
+  );
+});
+
 test("an older backend's unknown-field refusal selects the legacy stream", async () => {
   globalThis.fetch = (async () =>
     new Response(
@@ -529,4 +541,37 @@ test("Stop before admission resolves still reaches the server", () => {
     cancelRunId: null,
     postLegacyCancel: false,
   });
+});
+
+test("recovery rereads hidden research events preceding a saved cursor", async () => {
+  const snapshot = run("completed", 2);
+  snapshot.requestPayload.research_handoff = { inferenceRequest: { model: "local" } };
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return sse([frame(1, "chunk", {}), frame(2, "chunk", {})]);
+  };
+  const seen: number[] = [];
+  for await (const update of followChatGenerationRun(snapshot.id, {
+    initialRun: snapshot, replayFrom: 1,
+  })) {
+    if (update.event) seen.push(update.event.seq);
+  }
+  assert.match(urls[0], /after=0$/);
+  assert.deepEqual(seen, [1, 2]);
+});
+
+test("only an unknown researchSettings envelope selects legacy streaming on 422", async () => {
+  const unknown = { type: "extra_forbidden", loc: ["body", "researchSettings"], msg: "Extra inputs are not permitted" };
+  const invalid = { type: "missing", loc: ["body", "userMessageId"], msg: "Field required" };
+  for (const detail of [[unknown], [invalid], [unknown, invalid], [{ ...unknown, loc: ["body", "other"] }]]) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ detail }), { status: 422 });
+    await assert.rejects(
+      createChatGenerationRun({ ...createInput(), researchSettings: { inferenceRequest: { model: "local" } } }),
+      (error: unknown) => {
+        assert.equal(isLegacyFallbackChatGenerationAdmissionError(error), detail.length === 1 && detail[0] === unknown);
+        return true;
+      },
+    );
+  }
 });

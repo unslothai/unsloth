@@ -386,3 +386,42 @@ def test_cost_gate_engages_long_prompts():
     for fn in (pg.build_group_layout, pg._build_group_layout_reference):
         assert fn(ids, 64, 0, 4, lp) is not None
     assert pg.min_saved() == 1024
+
+
+def test_real_mask_keeps_tokens_that_share_the_pad_id():
+    assert getattr(pg.build_group_layout, "_unsloth_real_mask", False)
+    built = differs = 0
+    for i, (ids, ltk, pad, num_gen, lp), kwargs in _cases():
+        keep = ids != pad
+        real = ids[keep]
+        if real.numel() == 0:
+            continue
+        shared = int(real[i % real.numel()])
+        ids2 = torch.where(ids == shared, torch.full_like(ids, pad), ids)
+        want = pg._build_group_layout_reference(ids, ltk, pad, num_gen, lp, **kwargs)
+        for builder in (pg._build_group_layout_reference, pg.build_group_layout):
+            got = builder(ids2, ltk, pad, num_gen, lp, real_mask = keep, **kwargs)
+            if want is None:
+                assert got is None
+                continue
+            assert torch.equal(
+                got.flat_ids, torch.where(want.flat_ids == shared, pad, want.flat_ids).to(ids.dtype)
+            )
+            for name in _LAYOUT_TENSORS[1:]:
+                assert torch.equal(getattr(want, name), getattr(got, name)), (i, name)
+            for name in ("total_rows", "L", "W", "tok_r", "signature", "group_sizes"):
+                assert getattr(want, name) == getattr(got, name), (i, name)
+        built += want is not None
+        plain = pg.build_group_layout(ids2, ltk, pad, num_gen, lp, **kwargs)
+        differs += want is not None and (
+            plain is None
+            or plain.flat_ids.shape != want.flat_ids.shape
+            or not torch.equal(plain.tgt_cols, want.tgt_cols)
+        )
+    assert built >= 30 and differs >= 10, (built, differs)
+
+
+def test_real_mask_must_match_input_ids():
+    ids, lp = _batch(torch.Generator().manual_seed(0), 2, 4, 8, 8)
+    with pytest.raises(ValueError):
+        pg.build_group_layout(ids, 8, 0, 4, lp, apply_tokr_gate = False, real_mask = (ids != 0)[:, 1:])
