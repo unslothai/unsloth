@@ -12,6 +12,7 @@ const overlays: {
   getBoundingClientRect: () => DOMRect;
   closest: () => null;
   querySelector: (selector: string) => object | null;
+  matches?: (selector: string) => boolean;
 }[] = [];
 const documentListeners = new Map<string, (event: { target: unknown }) => void>();
 const rect = (x: number, y: number, width: number, height: number) =>
@@ -334,6 +335,66 @@ test("a capture that never lands keeps the page on screen instead of parking it 
   } finally {
     stop();
     overlays.length = 0;
+  }
+});
+
+test("a page that never captures is parked blank once the tries run out, not left over the dialog", async () => {
+  const stop = startNativeViews();
+  try {
+    useBrowserStore.getState().openUrl("https://example.net/", { newTab: true });
+    await frame();
+    await frame();
+    const tabId = useBrowserStore.getState().activeTabId;
+    const parked = () =>
+      calls.some(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
+    overlays.push(menu);
+    for (let sync = 0; sync < 8 && !parked(); sync += 1) {
+      await frame();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    assert.equal(parked(), true, "parked without a snapshot");
+
+    // the parked page is captured again, and its snapshot shows once one lands
+    await frame();
+    captureDone?.(new Uint8Array([137, 80, 78, 71]).buffer);
+    await settle();
+    assert.match(placeholder.style.backgroundImage ?? "", /^url\(blob:/);
+  } finally {
+    stop();
+    overlays.length = 0;
+    await frame();
+  }
+});
+
+test("a modal dialog over the page parks it at once and captures it there, not after a capture lands", async () => {
+  const stop = startNativeViews();
+  try {
+    useBrowserStore.getState().openUrl("https://example.info/modal", { newTab: true });
+    await frame();
+    await frame();
+    const tabId = useBrowserStore.getState().activeTabId;
+    const since = calls.length;
+    overlays.push({
+      getBoundingClientRect: () => rect(0, 0, 1000, 800),
+      closest: () => null,
+      querySelector: () => null,
+      matches: (selector: string) => selector === '[data-slot$="-overlay"]',
+    });
+    await frame();
+    const after = calls.slice(since);
+    const park = after.findIndex(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
+    const capture = after.findIndex(({ command }) => command === "browser_capture");
+    assert.ok(park >= 0, "parked on the first sync, with no capture landed");
+    assert.ok(capture > park, "captured after it parked, where it sits");
+
+    // the snapshot shows under the backdrop once it lands
+    captureDone?.(new Uint8Array([137, 80, 78, 71]).buffer);
+    await settle();
+    assert.match(placeholder.style.backgroundImage ?? "", /^url\(blob:/);
+  } finally {
+    stop();
+    overlays.length = 0;
+    await frame();
   }
 });
 
