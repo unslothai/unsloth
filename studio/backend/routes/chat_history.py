@@ -1774,7 +1774,6 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
 def get_studio_device(current_subject: str = Depends(get_current_subject)):
     """The machine chats' tools run on, as the composer's Work in menu names it."""
     from core.device_name import device_name, device_platform
-
     return StudioDevice(
         name = device_name() if is_owner_context() else None, platform = device_platform()
     )
