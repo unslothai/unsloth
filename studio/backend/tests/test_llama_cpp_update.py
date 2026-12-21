@@ -733,9 +733,9 @@ def test_a_docker_update_says_it_lasts_until_the_container_is_recreated(
 
     job = _run_start_update_to_completion()
     assert job["state"] == "success", job
-    assert (
-        "Updated Unsloth optimized llama.cpp to b9596-mix-e6f2453." in job["message"]
-    ), job["message"]
+    assert "Updated Unsloth optimized llama.cpp to b9596-mix-e6f2453." in job["message"], job[
+        "message"
+    ]
     assert ("until the container is recreated" in job["message"]) is in_container, job["message"]
 
 
@@ -1647,16 +1647,16 @@ def _backend_move_update(monkeypatch, tmp_path, new_asset):
 def test_an_update_that_moves_the_backend_says_so(monkeypatch, tmp_path):
     """#24472: Automatic detection on update landed ROCm where Vulkan ran; the job must name it."""
     job = _backend_move_update(monkeypatch, tmp_path, "llama-b13171-bin-win-hip-gfx1151-x64.zip")
-    assert (
-        "Updated Unsloth optimized llama.cpp to b13171-mix-8dc11a8." in job["message"]
-    ), job["message"]
+    assert "Updated Unsloth optimized llama.cpp to b13171-mix-8dc11a8." in job["message"], job[
+        "message"
+    ]
     assert "from Vulkan to ROCm" in job["message"], job["message"]
     assert "choose Vulkan in Settings" in job["message"], job["message"]
 
 
 def test_an_update_on_the_same_backend_adds_no_note(monkeypatch, tmp_path):
     job = _backend_move_update(monkeypatch, tmp_path, "llama-b13171-bin-win-vulkan-x64.zip")
-    assert (
-        "Updated Unsloth optimized llama.cpp to b13171-mix-8dc11a8." in job["message"]
-    ), job["message"]
+    assert "Updated Unsloth optimized llama.cpp to b13171-mix-8dc11a8." in job["message"], job[
+        "message"
+    ]
     assert "Automatic backend selection" not in job["message"], job["message"]

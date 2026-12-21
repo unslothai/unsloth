@@ -320,7 +320,8 @@ def test_a_backend_with_no_build_here_is_reported_by_name(monkeypatch, tmp_path)
 
     assert job["state"] == "error"
     assert (
-        "Could not install the rocm Unsloth optimized llama.cpp build on this machine" in job["error"]
+        "Could not install the rocm Unsloth optimized llama.cpp build on this machine"
+        in job["error"]
     )
 
 
@@ -360,7 +361,8 @@ def test_update_failure_names_the_environment_pinned_backend(
 
     assert job["state"] == "error"
     assert (
-        f"Could not install the {expected} Unsloth optimized llama.cpp build on this machine" in job["error"]
+        f"Could not install the {expected} Unsloth optimized llama.cpp build on this machine"
+        in job["error"]
     )
 
 
