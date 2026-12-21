@@ -2677,9 +2677,7 @@ class ExternalProviderClient:
         try:
             bounds = self._stream_bounds(read_timeout)
             request_client = (
-                _loopback_http_client
-                if getattr(self, "_managed_loopback", False)
-                else _client()
+                _loopback_http_client if getattr(self, "_managed_loopback", False) else _client()
             )
             async with _stream_with_retries(
                 bounds,

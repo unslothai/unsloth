@@ -117,10 +117,7 @@ def backoff_delay(attempt: int, *, rng: random.Random = random) -> float:
 
 
 def http_retry_delay(
-    status_code: int,
-    headers: Optional[Mapping[str, str]],
-    error_text: str,
-    attempt: int,
+    status_code: int, headers: Optional[Mapping[str, str]], error_text: str, attempt: int
 ) -> Optional[float]:
     """Delay before resending a failed HTTP response, or None to surface the error."""
     if attempt >= MAX_RETRIES or not is_retryable_status(status_code, error_text):
@@ -155,7 +152,12 @@ def is_retryable_transport_error(exc: BaseException) -> bool:
     return not _has_certificate_failure(exc)
 
 
-def transport_retry_delay(exc: BaseException, attempt: int, *, timeout_retries: int = 0) -> Optional[float]:
+def transport_retry_delay(
+    exc: BaseException,
+    attempt: int,
+    *,
+    timeout_retries: int = 0,
+) -> Optional[float]:
     """Delay before reconnecting after a transport error, or None to surface it."""
     if attempt >= MAX_RETRIES or not is_retryable_transport_error(exc):
         return None
@@ -172,10 +174,7 @@ class ProviderRetryState:
         self.timeout_retries = 0
 
     def next_http_delay(
-        self,
-        status_code: int,
-        headers: Optional[Mapping[str, str]],
-        error_text: str,
+        self, status_code: int, headers: Optional[Mapping[str, str]], error_text: str
     ) -> Optional[float]:
         delay = http_retry_delay(status_code, headers, error_text, self.attempt)
         if delay is None:
@@ -184,7 +183,7 @@ class ProviderRetryState:
         return delay
 
     def next_transport_delay(self, exc: BaseException) -> Optional[float]:
-        delay = transport_retry_delay(exc, self.attempt, timeout_retries=self.timeout_retries)
+        delay = transport_retry_delay(exc, self.attempt, timeout_retries = self.timeout_retries)
         if delay is None:
             return None
         self.attempt += 1

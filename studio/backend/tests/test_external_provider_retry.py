@@ -48,9 +48,7 @@ def _sse(content: str = "ok") -> bytes:
     chunk = {
         "id": "chatcmpl-test",
         "object": "chat.completion.chunk",
-        "choices": [
-            {"index": 0, "delta": {"content": content}, "finish_reason": None}
-        ],
+        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
     }
     return (f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n").encode("utf-8")
 
@@ -110,9 +108,7 @@ def test_capacity_429_is_retried_until_the_stream_starts(monkeypatch):
     def handler(request, attempt):
         if attempt < 3:
             return httpx.Response(429, json = _capacity_error())
-        return httpx.Response(
-            200, content = _sse(), headers = {"content-type": "text/event-stream"}
-        )
+        return httpx.Response(200, content = _sse(), headers = {"content-type": "text/event-stream"})
 
     requests, sleeps, out = _stream(monkeypatch, handler)
 
@@ -140,9 +136,7 @@ def test_retry_after_seconds_is_honoured(monkeypatch):
     def handler(request, attempt):
         if attempt == 1:
             return httpx.Response(429, json = _capacity_error(), headers = {"Retry-After": "3"})
-        return httpx.Response(
-            200, content = _sse(), headers = {"content-type": "text/event-stream"}
-        )
+        return httpx.Response(200, content = _sse(), headers = {"content-type": "text/event-stream"})
 
     requests, sleeps, out = _stream(monkeypatch, handler)
 
@@ -157,9 +151,7 @@ def test_retry_after_http_date_is_honoured(monkeypatch):
     def handler(request, attempt):
         if attempt == 1:
             return httpx.Response(429, json = _capacity_error(), headers = {"Retry-After": when})
-        return httpx.Response(
-            200, content = _sse(), headers = {"content-type": "text/event-stream"}
-        )
+        return httpx.Response(200, content = _sse(), headers = {"content-type": "text/event-stream"})
 
     requests, sleeps, out = _stream(monkeypatch, handler)
 
@@ -211,9 +203,7 @@ def test_connect_error_is_retried_before_the_stream_starts(monkeypatch):
     def handler(request, attempt):
         if attempt < 3:
             raise httpx.ConnectError("connection refused", request = request)
-        return httpx.Response(
-            200, content = _sse(), headers = {"content-type": "text/event-stream"}
-        )
+        return httpx.Response(200, content = _sse(), headers = {"content-type": "text/event-stream"})
 
     requests, sleeps, out = _stream(monkeypatch, handler)
 
@@ -319,9 +309,7 @@ class _BrokenAfterFirstChunk(httpx.AsyncByteStream):
         chunk = {
             "id": "chatcmpl-test",
             "object": "chat.completion.chunk",
-            "choices": [
-                {"index": 0, "delta": {"content": "partial"}, "finish_reason": None}
-            ],
+            "choices": [{"index": 0, "delta": {"content": "partial"}, "finish_reason": None}],
         }
         yield f"data: {json.dumps(chunk)}\n\n".encode("utf-8")
         raise httpx.ReadError("connection reset")
