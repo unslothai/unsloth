@@ -92,6 +92,16 @@ def _vision_auth_headers() -> dict | None:
         return None
 
 
+def _thinking_off_kwargs() -> dict:
+    kwargs = {"enable_thinking": False}
+    try:
+        from routes.inference import get_llama_cpp_backend
+        kwargs.update(get_llama_cpp_backend()._request_reasoning_kwargs(False) or {})
+    except Exception:  # noqa: BLE001 - template discovery must never break ingestion
+        pass
+    return kwargs
+
+
 def _direct_llama_slot():
     try:
         from routes.inference import _direct_llama_request
@@ -138,8 +148,8 @@ def _vision_complete(
         # Deterministic by default: transcription must not randomly drop labels.
         "temperature": temperature,
         "stream": False,
-        # Off: thinking models would spend the budget reasoning, returning "".
-        "chat_template_kwargs": {"enable_thinking": False},
+        # Off, or its lowest effort: thinking models would spend the budget reasoning, returning "".
+        "chat_template_kwargs": _thinking_off_kwargs(),
     }
     try:
         with _direct_llama_slot():
@@ -251,7 +261,7 @@ def describe_image(image_bytes: bytes, endpoint: tuple[str, str]) -> str | None:
         image_bytes,
         prompt = _DESCRIBE_PROMPT,
         timeout = config.CAPTION_TIMEOUT_S,
-        max_tokens = 96,
+        max_tokens = config.CAPTION_MAX_TOKENS,
     )
     return " ".join(text.split()) if text else None
 

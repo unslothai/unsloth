@@ -5,8 +5,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from core.rag import captioner
 from core.rag.parsers import Page, ParsedImage
+
+from .test_reasoning_effort_allowlist import MUSE_GLIMMER_TEMPLATE, _gguf_backend
 
 
 def _img(page):
@@ -201,6 +205,38 @@ def test_vision_complete_omits_header_when_unauthenticated(monkeypatch):
     captioner._vision_complete("http://x", "local", b"i", prompt = "p", timeout = 5.0, max_tokens = 8)
     assert captured["headers"] is None
     assert captured["trust_env"] is False
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        (MUSE_GLIMMER_TEMPLATE, {"enable_thinking": False, "reasoning_effort": "low"}),
+        ("{%- if enable_thinking %}<think>{%- endif %}", {"enable_thinking": False}),
+        ("{{ messages }}", {"enable_thinking": False}),
+    ],
+)
+def test_image_description_leaves_room_for_a_model_that_always_reasons(
+    monkeypatch, template, expected
+):
+    import httpx
+
+    import routes.inference as inference_route
+
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: _gguf_backend(template))
+    sent: dict = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": "A red sign."}}]}
+
+    monkeypatch.setattr(httpx, "post", lambda url, *, json, **_kw: sent.update(json) or _Resp())
+
+    assert captioner.describe_image(b"img", ("http://x", "local")) == "A red sign."
+    assert sent["chat_template_kwargs"] == expected
+    assert sent["max_tokens"] == captioner.config.CAPTION_MAX_TOKENS
 
 
 def test_merge_page_captions_dedups():
