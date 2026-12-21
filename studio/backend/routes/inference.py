@@ -2457,7 +2457,7 @@ def _openai_llama_admission_messages_for_estimate(
 
 
 def _conversation_video_clips(messages) -> list[str]:
-    """Find video clips in both spellings, since the loop recosts after the video part has been renamed."""
+    """Find video clips without a token price, in both spellings, since the loop recosts after the video part has been renamed."""
     clips: list[str] = []
     for msg in messages or []:
         content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
@@ -2468,6 +2468,8 @@ def _conversation_video_clips(messages) -> list[str]:
                 continue
             media = part.get(part.get("type") or "")
             if part.get("type") not in _ADMISSION_VIDEO_PART_TYPES or not isinstance(media, dict):
+                continue
+            if part.get("studio_video_tokens"):
                 continue
             value = media.get("data") or media.get("url") or ""
             if isinstance(value, str) and value:
@@ -2522,6 +2524,13 @@ def _openai_llama_admission_media_tokens(
         for audio in _request_audio_clips(payload):
             if isinstance(audio, str) and audio:
                 extra += _openai_llama_admission_audio_tokens(audio)
+    extra += sum(
+        part.get("studio_video_tokens", 0)
+        for message in fitted_messages or ()
+        if isinstance(content := message.get("content"), list)
+        for part in content
+        if isinstance(part, dict) and part.get("type") == "input_video"
+    )
     # _inject_video_part already spliced the legacy clip in, so do not charge it twice.
     if message_video_clips is None:
         value = getattr(payload, "video_base64", None)
@@ -32649,6 +32658,18 @@ def _translate_video_parts(messages: list[dict]) -> None:
             )
 
 
+async def _price_video_parts(messages: list[dict], llama_backend) -> None:
+    for msg in messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "input_video":
+                clip = part["input_video"]["data"]
+                if tokens := await asyncio.to_thread(llama_backend.video_tokens, clip):
+                    part["studio_video_tokens"] = tokens
+
+
 def _inject_audio_part(
     messages: list[dict],
     audio_b64: str,
@@ -39557,6 +39578,7 @@ async def produce_openai_chat_completions(
         # A failed transcode hands back the original, so this also catches one clip still over budget.
         if _forwarded_video_chars(gguf_messages) > _LLAMA_VIDEO_FORWARD_B64_CHARS:
             raise _reject(413, _VIDEO_OVER_FORWARD_BUDGET)
+        await _price_video_parts(gguf_messages, llama_backend)
 
         cancel_event = _chat_cancel_event(request)
 

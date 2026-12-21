@@ -17789,6 +17789,14 @@ class LlamaCppBackend:
         return counts[(width, height)]
 
     def audio_tokens(self, audio_b64: str, audio_format: str) -> Optional[int]:
+        return self._clip_tokens(
+            {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        )
+
+    def video_tokens(self, video_b64: str) -> Optional[int]:
+        return self._clip_tokens({"type": "input_video", "input_video": {"data": video_b64}})
+
+    def _clip_tokens(self, clip: dict) -> Optional[int]:
         def tokens(client, content) -> Optional[int]:
             reply = client.post(
                 f"{self.base_url}/v1/chat/completions/input_tokens",
@@ -17797,8 +17805,7 @@ class LlamaCppBackend:
             count = reply.json().get("input_tokens") if reply.status_code == 200 else None
             return count if type(count) is int else None
 
-        text = {"type": "text", "text": "audio"}
-        clip = {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        text = {"type": "text", "text": "clip"}
         try:
             with httpx.Client(
                 timeout = 30,
@@ -17809,7 +17816,7 @@ class LlamaCppBackend:
                 base = tokens(client, [text])
                 count = tokens(client, [text, clip]) if base is not None else None
         except Exception as exc:  # noqa: BLE001
-            logger.debug("audio token count failed: %s", exc)
+            logger.debug("%s token count failed: %s", clip["type"], exc)
             return None
         return None if count is None or count <= base else count - base
 
