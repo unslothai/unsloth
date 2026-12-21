@@ -830,7 +830,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   if (owner && owner !== context.runKey) {
     return { ok: false, error: "Another reply in this chat is using the browser right now. Wait for it to finish, or tell the user." };
   }
-  const front = owner ? null : frontTab(chat);
+  const front = owner || agentChat(chat).shared ? null : frontTab(chat);
   if (front && currentEntry(front).kind === "file" && agentChat(chat).tabId !== front.id) moveRun(context, front.id);
   patchAgentChat(chat, { working: true, runKey: context.runKey, step: stepOf(action) });
 
@@ -1365,6 +1365,7 @@ async function openWorkspaceFile(action: BrowserAction, context: Run): Promise<R
     await sleep(100);
     tab = opened();
   }
+  if (context.signal?.aborted || agentChat(context.session.chat).targetVersion !== context.targetVersion) return { ok: false, error: STOPPED };
   if (!tab) return { ok: false, error: "the browser panel could not open the file." };
   moveRun(context, tab.id);
   showTab(tab, context);

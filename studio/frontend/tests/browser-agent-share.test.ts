@@ -230,3 +230,62 @@ test("late navigation after switching tabs cannot approve the new tab's host", a
   assert.equal(await trial("control.example.org", false), "open");
   assert.equal(await trial("late.example.org", true), "open");
 });
+
+test("listing tabs keeps the shared page when a file preview is in front", async () => {
+  const store = useBrowserStore.getState();
+  const chat = store.chat;
+  const tab = store.openTabIn(chat, "https://example.com/page")!;
+  store.activateTab(tab);
+  assert.equal(shareAgentTab(chat, tab), true);
+  store.openFile({ blob: new Blob(["notes"]), name: "notes.txt", contentType: "text/plain", key: "notes" });
+  assert.notEqual(useBrowserStore.getState().activeTabId, tab);
+  globals.__authFetch = async () => new Response(null, { status: 200 });
+  await runBrowserAction({ id: "list-shared", sessionId: "s", op: "tabs", policy }, { runKey: "list", chat, userText: "" });
+  agent.endBrowserAgentRun("list");
+  assert.equal(agent.agentChat(chat).tabId, tab);
+  assert.equal(agent.agentChat(chat).shared, true);
+});
+
+test("closing a shared tab cancels its pending snapshot", async () => {
+  const store = useBrowserStore.getState();
+  const chat = store.chat;
+  const tab = store.openTabIn(chat, "https://example.com/closing")!;
+  store.activateTab(tab);
+  assert.equal(shareAgentTab(chat, tab), true);
+  let start!: () => void;
+  let release!: (value: unknown) => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const response = new Promise((resolve) => { release = resolve; });
+  globals.__frameAgent = async () => { start(); return response; };
+  const results: { ok: boolean }[] = [];
+  globals.__authFetch = async (_url: string, init: { body: string }) => {
+    results.push(JSON.parse(init.body).result);
+    return new Response(null, { status: 200 });
+  };
+  const pending = runBrowserAction({ id: "closing", sessionId: "s", op: "snapshot", policy }, { runKey: "closing", chat, userText: "example.com" });
+  await started;
+  store.closeTab(tab);
+  release({ installed: true, result: { ok: true, text: "closed" } });
+  await pending;
+  agent.endBrowserAgentRun("closing");
+  assert.equal(results[0].ok, false);
+  assert.equal(agent.agentChat(chat).tabId, null);
+});
+
+test("a workspace file finishing after a new share cannot take control back", async () => {
+  const store = useBrowserStore.getState();
+  const chat = store.chat;
+  const tab = store.openTabIn(chat, "https://example.com/new")!;
+  const unsubscribe = useBrowserStore.subscribe((state) => {
+    if (!state.tabs.some((item) => item.openKey === "file:workspace:s:late.txt")) return;
+    unsubscribe();
+    store.activateTab(tab);
+    assert.equal(shareAgentTab(chat, tab), true);
+  });
+  globals.__authFetch = async () => new Response(null, { status: 200 });
+  await runBrowserAction({ id: "late-file", sessionId: "s", op: "open_file", name: "late.txt", data: btoa("late"), policy }, { runKey: "late-file", chat, userText: "" });
+  unsubscribe();
+  agent.endBrowserAgentRun("late-file");
+  assert.equal(agent.agentChat(chat).tabId, tab);
+  assert.equal(agent.agentChat(chat).shared, true);
+});

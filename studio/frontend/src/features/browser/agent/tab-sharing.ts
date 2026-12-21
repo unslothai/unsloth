@@ -8,6 +8,13 @@ import { adoptAgentChat, agentChat, liveChat, notifyAgentTargetChange, patchAgen
 
 onChatAdopted(adoptAgentChat);
 
+useBrowserStore.subscribe((state, previous) => {
+  if (state.tabs.length >= previous.tabs.length) return;
+  for (const [chat, agent] of Object.entries(useBrowserAgentStore.getState().chats)) {
+    if (agent.shared && !state.tabs.some((tab) => tab.id === agent.tabId)) setSharedTarget(chat, null);
+  }
+});
+
 export function shareAgentTab(chat: string, tabId: string | null): boolean {
   const key = liveChat(chat);
   const browser = useBrowserStore.getState();
@@ -19,15 +26,19 @@ export function shareAgentTab(chat: string, tabId: string | null): boolean {
     if (Object.entries(useBrowserAgentStore.getState().chats).some(([owner, agent]) => liveChat(owner) !== key && agent.tabId === tabId)) return false;
     setBrowserAgentEnabled(key, true);
   }
+  setSharedTarget(key, tabId);
+  return true;
+}
+
+function setSharedTarget(key: string, tabId: string | null): void {
   const current = agentChat(key);
-  if (current.tabId === tabId && current.shared === Boolean(tabId)) return true;
+  if (current.tabId === tabId && current.shared === Boolean(tabId)) return;
   stopBrowserAgent(key);
   patchAgentChat(key, { tabId, shared: Boolean(tabId), targetVersion: current.targetVersion + 1 });
   if (useNativeBrowser.getState().enabled) {
-    const previous = browser.tabs.find((item) => item.id === current.tabId && liveChat(item.chat) === key);
+    const previous = useBrowserStore.getState().tabs.find((item) => item.id === current.tabId && liveChat(item.chat) === key);
     if (previous && previous.id !== tabId) releaseBackground(previous.id);
     if (tabId) keepInBackground(tabId);
   }
   notifyAgentTargetChange(key, current.tabId);
-  return true;
 }
