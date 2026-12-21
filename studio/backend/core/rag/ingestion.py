@@ -650,19 +650,30 @@ def _run(
         ocr_on = config.OCR_SCANNED if ocr is None else ocr
         limit = config.OCR_MAX_PAGES if ocr_on else 0
         if is_pdf and 0 <= limit < len(scanned_pages):
-            uncovered = sorted(scanned_pages)[limit:]
-            if caption_on and captioner.vision_endpoint() is not None:
-                # pages_with_figures checks the limit after appending the first page.
-                uncovered = uncovered[max(1, config.CAPTION_MAX_PAGES) :]
-            if uncovered:
+            can_caption = caption_on and captioner.vision_endpoint() is not None
+            # pages_with_figures checks the limit after appending the first page.
+            caption_limit = max(1, config.CAPTION_MAX_PAGES) if can_caption else 0
+            if len(scanned_pages) > limit + caption_limit:
                 if ocr_on:
                     _progress(conn, job_id, "ocr", 0.25)
+                elif can_caption:
+                    _progress(conn, job_id, "captioning", 0.4)
+                covered = set(sorted(scanned_pages)[:limit])
+                if can_caption:
+                    try:
+                        covered.update(
+                            parsers.pages_with_figures(
+                                stored_path, max_pages = caption_limit, exclude_pages = covered
+                            )
+                        )
+                    except Exception:
+                        logger.warning("figure selection failed for job %s", job_id, exc_info = True)
                 if _abort_if_document_deleted(conn, job_id, document_id):
                     return
                 if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
                     conn.rollback()
                     raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-                raise pdf_ocr.unreadable_pages_error(uncovered)
+                raise pdf_ocr.unreadable_pages_error(scanned_pages - covered)
         if is_pdf:
             pages, ocred = _ocr_scanned_pages(pages, stored_path, conn, job_id, ocr = ocr)
         # Skip all figure work (PDF rasterization included) without a vision model.

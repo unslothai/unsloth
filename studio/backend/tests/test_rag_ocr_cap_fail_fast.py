@@ -3,6 +3,9 @@
 
 """A scan with more pages than OCR can reach fails before any OCR work, with the same error."""
 
+import pymupdf
+import pytest
+
 from core.rag import captioner, config, folder_sync, parsers
 
 from .test_pdf_local_ocr import local_ocr, scanned_pdf  # noqa: F401
@@ -22,12 +25,17 @@ def test_a_scan_past_the_ocr_cap_fails_without_ocr(
     assert local_ocr == []
 
 
+@pytest.mark.parametrize("ocr", [True, False])
 def test_unlink_during_parse_cancels_over_limit_scan(
-    rag_conn, stub_embeddings, tmp_path, monkeypatch, local_ocr
+    rag_conn, stub_embeddings, tmp_path, monkeypatch, local_ocr, ocr
 ):
     path = tmp_path / "unlink.pdf"
     scanned_pdf(path, scans = 2)
     monkeypatch.setattr(config, "OCR_MAX_PAGES", 1)
+    monkeypatch.setattr(config, "OCR_SCANNED", ocr)
+    monkeypatch.setattr(config, "CAPTION_IMAGES", not ocr)
+    monkeypatch.setattr(config, "CAPTION_MAX_PAGES", 1)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "vision"))
     monkeypatch.setattr(folder_sync._worker_state, "folder_id", "unlink", raising = False)
     parse = parsers.parse
 
@@ -46,6 +54,26 @@ def test_unlink_during_parse_cancels_over_limit_scan(
     ).fetchone()[0]
     assert status == "cancelled"
     assert local_ocr == []
+
+
+def test_over_limit_error_skips_the_actual_caption_candidate(
+    rag_conn, stub_embeddings, tmp_path, monkeypatch, local_ocr
+):
+    path = tmp_path / "figures.pdf"
+    with pymupdf.open() as doc:
+        image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 120))
+        image.clear_with(220)
+        for size in (500, 20, 500):
+            doc.new_page().insert_image(pymupdf.Rect(0, 0, size, size), pixmap = image)
+        doc.save(str(path))
+    monkeypatch.setattr(config, "OCR_MAX_PAGES", 1)
+    monkeypatch.setattr(config, "CAPTION_IMAGES", True)
+    monkeypatch.setattr(config, "CAPTION_MAX_PAGES", 1)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "vision"))
+    monkeypatch.setattr(captioner, "_ocr_one", lambda *a: "first scan")
+    monkeypatch.setattr(captioner, "_caption_one", lambda *a: "third scan")
+    result = _ingest(rag_conn, "figures", path.name, path)
+    assert "Could not read scanned PDF pages: 2." in result["error"]
 
 
 def test_a_scan_within_the_ocr_cap_is_still_read(
