@@ -12,6 +12,11 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { getAuthToken } from "@/features/auth";
+import {
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
+} from "@/features/chat/utils/composer-preferences";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n";
 import { toastError, toastSuccess } from "@/shared/toast";
@@ -90,6 +95,8 @@ export function ProfilePersonalizationPanel() {
   const [editingName, setEditingName] = useState(false);
   // Set by a cancel so the field's unmount blur doesn't save the discarded draft.
   const nameEditCancelled = useRef(false);
+  const nameImeRef = useRef(newInputImeState());
+  const nameIme = inputImeHandlers(nameImeRef.current);
   const cancelNameEdit = () => {
     nameEditCancelled.current = true;
     setDraftName(displayName);
@@ -273,6 +280,8 @@ export function ProfilePersonalizationPanel() {
               onEscapeKeyDown={(e) => {
                 if (!editingName) return;
                 e.preventDefault();
+                // An IME's Escape dismisses its candidate list, not the rename.
+                if (e.isComposing || e.keyCode === 229) return;
                 cancelNameEdit();
               }}
             >
@@ -295,12 +304,16 @@ export function ProfilePersonalizationPanel() {
                     maxLength={PROFILE_TEXT_MAX_LENGTH}
                     aria-label={t("settings.profile.displayName")}
                     onChange={(e) => setDraftName(e.target.value)}
+                    {...nameIme}
                     onBlur={() => {
+                      nameIme.onBlur();
                       if (nameEditCancelled.current) return;
                       saveName();
                       setEditingName(false);
                     }}
                     onKeyDown={(e) => {
+                      // Enter that confirms an IME candidate stays in the field.
+                      if (imeOwnsInputKeydown(e, nameImeRef.current)) return;
                       if (e.key === "Enter") e.currentTarget.blur();
                     }}
                     className="mt-4 w-full border-0 bg-transparent p-0 text-center font-heading text-ui-30 font-semibold tracking-[-0.02em] caret-foreground shadow-none outline-none ring-0 placeholder:text-muted-foreground focus:outline-none focus-visible:ring-0"
