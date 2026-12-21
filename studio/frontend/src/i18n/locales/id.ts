@@ -9728,7 +9728,7 @@ export const id = {
       heartbeatBrief: "Instruksi untuk pemeriksaan heartbeat ini",
     },
     avatar: {
-      transparent: "Transparan",
+      transparent: "Tidak ada",
       change: "Ganti avatar",
       editName: "Ubah nama",
       options: "Avatar dan nama",

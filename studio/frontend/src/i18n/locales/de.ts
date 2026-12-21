@@ -9417,7 +9417,7 @@ export const de = {
       heartbeatBrief: "Anweisungen für diese Heartbeat-Prüfung",
     },
     avatar: {
-      transparent: "Transparent",
+      transparent: "Keiner",
       change: "Avatar ändern",
       editName: "Namen bearbeiten",
       options: "Avatar und Name",

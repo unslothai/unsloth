@@ -9372,7 +9372,7 @@ export const en = {
       heartbeatBrief: "Heartbeat instructions",
     },
     avatar: {
-      transparent: "Transparent",
+      transparent: "None",
       change: "Change avatar",
       editName: "Edit name",
       options: "Avatar and name",

@@ -9723,7 +9723,7 @@ export const vi = {
       heartbeatBrief: "Hướng dẫn cho lần kiểm tra heartbeat này",
     },
     avatar: {
-      transparent: "Trong suốt",
+      transparent: "Không",
       change: "Đổi ảnh đại diện",
       editName: "Sửa tên",
       options: "Ảnh đại diện và tên",

@@ -9326,7 +9326,7 @@ export const hi = {
       heartbeatBrief: "इस हार्टबीट जाँच के निर्देश",
     },
     avatar: {
-      transparent: "पारदर्शी",
+      transparent: "कोई नहीं",
       change: "अवतार बदलें",
       editName: "नाम बदलें",
       options: "अवतार और नाम",

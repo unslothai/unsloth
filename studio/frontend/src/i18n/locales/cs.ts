@@ -9741,7 +9741,7 @@ export const cs = {
       heartbeatBrief: "Pokyny pro tuto kontrolu heartbeat",
     },
     avatar: {
-      transparent: "Průhledný",
+      transparent: "Žádný",
       change: "Změnit avatar",
       editName: "Upravit jméno",
       options: "Avatar a jméno",

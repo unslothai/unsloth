@@ -9157,7 +9157,7 @@ export const zhCN = {
       heartbeatBrief: "本次心跳检查的说明",
     },
     avatar: {
-      transparent: "透明",
+      transparent: "无",
       change: "更换头像",
       editName: "编辑名称",
       options: "头像和名称",

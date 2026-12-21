@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { create } from "zustand";
 import { MascotImg, publicAssetUrl } from "@/components/mascot-img";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { AvatarShapeToggle } from "@/features/profile/components/avatar-shape-toggle";
 import { SLOTH_AVATARS } from "@/features/profile/sloth-avatars";
 import { resizeImageFileToDataUrl } from "@/features/profile/utils/resize-image-file";
 import { useT } from "@/i18n";
@@ -177,22 +178,17 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
               {name}
             </button>
           )}
-          <div className="hub-tab-toggle mt-4 flex h-8 w-fit items-center rounded-full">
-            {SHAPES.map((value) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => set({ shape: value })}
-                aria-pressed={shape === value}
-                className={cn(
-                  "relative inline-flex h-8 items-center justify-center rounded-full px-3 text-ui-13 font-medium transition-colors",
-                  shape === value ? "bg-background text-foreground shadow-sm dark:bg-[rgb(255_255_255_/_0.12)]" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {shapeLabel[value]}
-              </button>
-            ))}
-          </div>
+          <AvatarShapeToggle
+            className="mt-4"
+            label={t("settings.profile.avatarShape")}
+            value={shape}
+            onChange={(value) => set({ shape: value })}
+            options={SHAPES.map((value) => ({
+              value,
+              kind: value === "transparent" ? "none" : value,
+              label: shapeLabel[value],
+            }))}
+          />
         </div>
         <div className="mt-8 grid grid-cols-5 gap-2.5">
           <button

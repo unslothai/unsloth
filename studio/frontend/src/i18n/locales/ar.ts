@@ -9308,7 +9308,7 @@ export const ar = {
       heartbeatBrief: "تعليمات فحص النبض هذا",
     },
     avatar: {
-      transparent: "شفاف",
+      transparent: "بلا",
       change: "تغيير الصورة الرمزية",
       editName: "تعديل الاسم",
       options: "الصورة الرمزية والاسم",

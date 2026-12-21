@@ -9425,7 +9425,7 @@ export const fr = {
       heartbeatBrief: "Consignes pour cette vérification de pulsation",
     },
     avatar: {
-      transparent: "Transparent",
+      transparent: "Aucune",
       change: "Changer d'avatar",
       editName: "Modifier le nom",
       options: "Avatar et nom",

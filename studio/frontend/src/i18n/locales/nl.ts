@@ -9795,7 +9795,7 @@ export const nl = {
       heartbeatBrief: "Instructies voor deze heartbeat-controle",
     },
     avatar: {
-      transparent: "Transparant",
+      transparent: "Geen",
       change: "Avatar wijzigen",
       editName: "Naam bewerken",
       options: "Avatar en naam",

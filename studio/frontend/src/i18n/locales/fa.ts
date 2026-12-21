@@ -9691,7 +9691,7 @@ export const fa = {
       heartbeatBrief: "دستورالعمل‌های این بررسی ضربان",
     },
     avatar: {
-      transparent: "شفاف",
+      transparent: "هیچ",
       change: "تغییر آواتار",
       editName: "ویرایش نام",
       options: "آواتار و نام",

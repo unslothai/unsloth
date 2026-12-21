@@ -9719,7 +9719,7 @@ export const tr = {
       heartbeatBrief: "Bu kalp atışı kontrolü için talimatlar",
     },
     avatar: {
-      transparent: "Saydam",
+      transparent: "Yok",
       change: "Avatarı değiştir",
       editName: "Adı düzenle",
       options: "Avatar ve ad",

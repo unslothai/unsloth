@@ -9393,7 +9393,7 @@ export const he = {
       heartbeatBrief: "הנחיות לבדיקת הדופק הזו",
     },
     avatar: {
-      transparent: "שקוף",
+      transparent: "ללא",
       change: "החלפת אווטאר",
       editName: "עריכת שם",
       options: "אווטאר ושם",

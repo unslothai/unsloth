@@ -9398,7 +9398,7 @@ export const es = {
       heartbeatBrief: "Instrucciones para esta comprobación de latido",
     },
     avatar: {
-      transparent: "Transparente",
+      transparent: "Ninguna",
       change: "Cambiar avatar",
       editName: "Editar nombre",
       options: "Avatar y nombre",

@@ -9333,7 +9333,7 @@ export const zhTW = {
       heartbeatBrief: "這次心跳檢查的指示",
     },
     avatar: {
-      transparent: "透明",
+      transparent: "無",
       change: "更換頭像",
       editName: "編輯名稱",
       options: "頭像和名稱",

@@ -9355,7 +9355,7 @@ export const ptBR = {
       heartbeatBrief: "Instruções para esta verificação de heartbeat",
     },
     avatar: {
-      transparent: "Transparente",
+      transparent: "Nenhuma",
       change: "Alterar avatar",
       editName: "Editar nome",
       options: "Avatar e nome",

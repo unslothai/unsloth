@@ -9768,7 +9768,7 @@ export const uk = {
       heartbeatBrief: "Інструкції для цієї перевірки пульсу",
     },
     avatar: {
-      transparent: "Прозорий",
+      transparent: "Без форми",
       change: "Змінити аватар",
       editName: "Змінити ім'я",
       options: "Аватар та ім'я",

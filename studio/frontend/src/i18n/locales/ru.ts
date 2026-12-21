@@ -9352,7 +9352,7 @@ export const ru = {
       heartbeatBrief: "Инструкции для этой проверки heartbeat",
     },
     avatar: {
-      transparent: "Прозрачный",
+      transparent: "Без формы",
       change: "Сменить аватар",
       editName: "Изменить имя",
       options: "Аватар и имя",

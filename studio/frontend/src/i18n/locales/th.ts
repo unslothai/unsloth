@@ -9428,7 +9428,7 @@ export const th = {
       heartbeatBrief: "คำสั่งสำหรับการตรวจสอบฮาร์ตบีตครั้งนี้",
     },
     avatar: {
-      transparent: "โปร่งใส",
+      transparent: "ไม่มี",
       change: "เปลี่ยนอวาตาร์",
       editName: "แก้ไขชื่อ",
       options: "อวาตาร์และชื่อ",

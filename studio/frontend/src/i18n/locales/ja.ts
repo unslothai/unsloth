@@ -9221,7 +9221,7 @@ export const ja = {
       heartbeatBrief: "今回のハートビートチェックへの指示",
     },
     avatar: {
-      transparent: "透明",
+      transparent: "なし",
       change: "アバターを変更",
       editName: "名前を編集",
       options: "アバターと名前",

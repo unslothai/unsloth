@@ -9568,7 +9568,7 @@ export const sv = {
       heartbeatBrief: "Instruktioner för den här heartbeat-kontrollen",
     },
     avatar: {
-      transparent: "Transparent",
+      transparent: "Ingen",
       change: "Byt avatar",
       editName: "Redigera namn",
       options: "Avatar och namn",

@@ -9402,7 +9402,7 @@ export const it = {
       heartbeatBrief: "Istruzioni per questo controllo heartbeat",
     },
     avatar: {
-      transparent: "Trasparente",
+      transparent: "Nessuna",
       change: "Cambia avatar",
       editName: "Modifica nome",
       options: "Avatar e nome",

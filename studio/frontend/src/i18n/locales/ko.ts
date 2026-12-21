@@ -9260,7 +9260,7 @@ export const ko = {
       heartbeatBrief: "이번 하트비트 확인의 지시 사항",
     },
     avatar: {
-      transparent: "투명",
+      transparent: "없음",
       change: "아바타 변경",
       editName: "이름 편집",
       options: "아바타와 이름",
