@@ -8438,6 +8438,15 @@ def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict
         allowed is not None or (len(physical) > 1 and not launcher_orders_pci)
     ):
         return []
+    if mask_order is not None:
+        # CUDA stops at the first invalid ordinal. Filtering by membership alone
+        # would make GPU 1 selectable on a two-card host with mask 0,9,1.
+        physical_ids = {row["index"] for row in physical}
+        allowed = set()
+        for index in mask_order:
+            if index not in physical_ids:
+                break
+            allowed.add(index)
     rows = [row for row in physical if allowed is None or row["index"] in allowed]
     if not rows:
         return []
@@ -8509,15 +8518,18 @@ def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
 
 
 def torchless_cuda_gpu_ids() -> Optional[list[int]]:
-    """nvidia-smi ids a GGUF pick may name on a torchless CUDA host, else None."""
+    """None delegates to torch. An empty list rejects all explicit picks."""
     if not torchless_cuda_llama_host():
         return None
     try:
         devices = _nvidia_inference_devices(launcher_orders_pci = True)
     except Exception as e:
         logger.debug("CUDA inference GPU query failed: %s", e)
-        return None
-    return [d["index"] for d in devices if d["index_kind"] == "physical"] or None
+        return []
+    # Never fall back to the raw parent mask when no usable cards remain.
+    if not devices or get_mixed_vulkan_inference_gpu_info({"backend": "cuda", "devices": devices}):
+        return []
+    return [d["index"] for d in devices if d["index_kind"] == "physical"]
 
 
 def resolve_torchless_cuda_gpu_ids(gpu_ids: list[int], available: list[int]) -> list[int]:

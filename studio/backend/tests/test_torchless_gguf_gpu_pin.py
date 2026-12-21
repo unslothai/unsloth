@@ -60,6 +60,9 @@ def _torchless_host(
     monkeypatch.setattr(hw, "_installed_llama_backend", lambda: llama_backend)
     monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda *a: False))
     monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda: {llama_backend})
+    )
+    monkeypatch.setattr(
         LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda binary = None: False)
     )
     monkeypatch.setattr(
@@ -180,7 +183,7 @@ def test_torchless_uuid_mask_offers_no_ids(monkeypatch):
     _torchless_host(monkeypatch, _TWO_CARDS)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-8a1b2c3d")
 
-    assert hw.torchless_cuda_gpu_ids() is None
+    assert hw.torchless_cuda_gpu_ids() == []
 
 
 async def _inline_to_thread(func, /, *args, **kwargs):
@@ -378,7 +381,7 @@ def test_driver_release_is_read_from_the_kernel_module(tmp_path, line, old):
     "mask, ids",
     [
         ("0,-1,1", [0]),
-        ("0,0", None),
+        ("0,0", []),
         ("1,0", [1, 0]),
     ],
 )
@@ -407,3 +410,56 @@ def test_route_rejects_a_gpu_after_a_terminating_mask_entry(monkeypatch):
 
     assert exc_info.value.status_code == 400
     assert "can use here: [0]" in exc_info.value.detail
+
+
+@pytest.mark.parametrize(
+    "mask, visible, hidden",
+    [("9,0", [], 0), ("0,9,1", [0], 1), ("1,2,0", [1], 0)],
+)
+def test_out_of_range_cuda_index_ends_torchless_mask(monkeypatch, mask, visible, hidden):
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+
+    _, info = _system()
+    assert [d["index"] for d in info["devices"]] == visible
+    _assert_pin_rejected(monkeypatch, hidden)
+
+
+def _assert_pin_rejected(monkeypatch, index):
+    route = _route(monkeypatch)
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            route._resolve_gguf_gpu_ids_for_request(
+                SimpleNamespace(is_gguf = True), [index], diffusion_kind = False
+            )
+        )
+    assert exc_info.value.status_code == 400
+    assert not asyncio.run(route._override_gpu_ids_still_resolve([index]))
+
+
+def test_torchless_mixed_inventory_keeps_capacity_but_disables_pins(monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda: {"cuda", "vulkan"})
+    )
+    extra = {
+        "index": 0,
+        "name": "AMD Radeon RX 7900 XTX",
+        "is_igpu": False,
+        "type_known": True,
+        "total_mib": 24576,
+        "free_mib": 23552,
+    }
+    monkeypatch.setattr(LlamaCppBackend, "vulkan_device_inventory", staticmethod(lambda: [extra]))
+
+    _, info = _system()
+    assert info["backend"] == "cuda+vulkan"
+    assert len(info["devices"]) == 3
+    assert info["gguf_gpu_ids_supported"] is False
+    _assert_pin_rejected(monkeypatch, 0)
