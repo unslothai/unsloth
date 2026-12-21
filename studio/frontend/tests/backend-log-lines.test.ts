@@ -81,3 +81,11 @@ test("copied diagnostics read the buffer, not the rendered log state", () => {
   assert.match(hook, /lastUiLogLines: logBuffer\.snapshot\(\)/);
   assert.doesNotMatch(hook, /slice\(-499\)|slice\(-500\)/);
 });
+
+test("the running shell keeps diagnostic lines without scheduling startup renders", () => {
+  const provider = readFileSync(path.join(ROOT, "src/app/provider.tsx"), "utf8");
+  assert.match(provider, /useTauriBackend\(desktopAuthReady && appShellReady\)/);
+  assert.match(hook, /const showApp = shellReady && status === "running"/);
+  assert.match(hook, /logsHidden.current = showApp;\s*if \(showApp\) cancelLogFlush\(\);\s*else flushLogLines\(\)/);
+  assert.match(hook, /logBuffer.push\(line, startup\);\s*if \(logsHidden.current \|\| lineFlushRef.current\) return/);
+});

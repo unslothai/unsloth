@@ -256,7 +256,7 @@ export function subscribeChatHistoryUpdated(
   return () => window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, onEvent);
 }
 
-const THREAD_READ_JOIN_MS = 2_000;
+const READ_JOIN_MS = 2_000;
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
@@ -286,7 +286,7 @@ function shareThreadRead(
   if (
     !shared
     || shared.authEpoch !== authEpoch
-    || performance.now() - shared.startedAt > THREAD_READ_JOIN_MS
+    || performance.now() - shared.startedAt > READ_JOIN_MS
   ) {
     const controller = new AbortController();
     const started: InFlightThreadRead = {
@@ -1971,10 +1971,21 @@ export interface BrowseFoldersResponse {
   model_files_here?: number;
 }
 
+let recommendedFolders: { epoch: number; startedAt: number; request: Promise<string[]> } | undefined;
+
 export async function listRecommendedFolders(): Promise<string[]> {
-  const response = await authFetch("/api/models/recommended-folders");
-  const data = await parseJsonOrThrow<{ folders: string[] }>(response);
-  return data.folders;
+  const epoch = getAuthSessionEpoch();
+  const startedAt = performance.now();
+  if (recommendedFolders?.epoch !== epoch || startedAt - recommendedFolders.startedAt > READ_JOIN_MS) {
+    const request = authFetch("/api/models/recommended-folders")
+      .then((response) => parseJsonOrThrow<{ folders: string[] }>(response))
+      .then((data) => data.folders)
+      .finally(() => {
+        if (recommendedFolders?.request === request) recommendedFolders = undefined;
+      });
+    recommendedFolders = { epoch, startedAt, request };
+  }
+  return (await recommendedFolders.request).slice();
 }
 
 export async function browseFolders(
