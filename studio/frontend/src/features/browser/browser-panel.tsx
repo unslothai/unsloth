@@ -261,7 +261,7 @@ const TOOLBAR_ICON_BUTTON =
 const NAV_BUTTON =
   "size-7 rounded-full text-foreground disabled:hover:text-foreground disabled:opacity-30";
 const NAV_ICON = "size-4";
-const ANNOTATE_BUTTON = "size-7 shrink-0 rounded-[9px] p-0 text-foreground";
+const ANNOTATE_BUTTON = "size-7 shrink-0 rounded-full p-0 text-foreground";
 // Half a pixel right and down: the frame's whole top-left corner and the pointer aimed back at it
 // read as up and left of centre, though the strokes are centred.
 // Under the row's 16px: its dashed square fills the box, so at full size it reads larger.
@@ -448,7 +448,7 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
     <ContextMenu>
       {/* A box-less span: IconButton passes no handlers on, and the right-click bubbles to here. */}
       <ContextMenuTrigger className="contents">{children}</ContextMenuTrigger>
-      <ContextMenuContent className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52" data-new-tab-menu="">
+      <ContextMenuContent className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52" data-new-tab-menu="" data-pill-menu="">
         <SurfaceContextItem id="side" />
         <ContextMenuItem onSelect={() => useBrowserStore.getState().newTab()}>
           <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-icon" />
@@ -674,6 +674,30 @@ function useTabDrag(listRef: RefObject<HTMLDivElement | null>, tabCount: number)
 // The chat header's button size, so the two rows match.
 const STRIP_BUTTON = "size-[calc(30px*var(--ui-space-scale,1))]";
 
+/** Which ends of a scrolled tab row have tabs past them, for its edge fades. */
+export function useTabOverflow(listRef: { current: HTMLElement | null }, deps: readonly unknown[]): void {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the tab count and active tab are triggers, read from the DOM
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const update = () => {
+      const start = list.scrollLeft > 1;
+      const end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+      const overflow = start && end ? "both" : start ? "start" : end ? "end" : "";
+      if (overflow) list.dataset.overflow = overflow;
+      else delete list.dataset.overflow;
+    };
+    update();
+    list.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    return () => {
+      list.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, deps);
+}
+
 function TabStrip({
   tabs,
   activeTabId,
@@ -700,6 +724,7 @@ function TabStrip({
   );
   const listRef = useRef<HTMLDivElement>(null);
   const tabDrag = useTabDrag(listRef, tabs.length);
+  useTabOverflow(listRef, [tabs.length, activeTabId]);
   // Tabs shrink to fit first, so this only scrolls once they're at their narrowest.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the active tab and tab count are triggers, read from the DOM
   useEffect(() => {
@@ -723,7 +748,7 @@ function TabStrip({
           if (Math.abs(event.deltaY) > Math.abs(event.deltaX))
             event.currentTarget.scrollLeft += event.deltaY;
         }}
-        className="browser-tablist flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden"
+        className="browser-tablist flex min-w-0 flex-initial items-center gap-1 overflow-x-auto overflow-y-hidden"
       >
         {tabs.map((tab) => {
           const active = tab.id === activeTabId;
@@ -750,7 +775,7 @@ function TabStrip({
                     activateTab(tab.id);
                 }}
                 className={cn(
-                  "group/tab relative flex h-[calc(32px*var(--ui-space-scale,1))] min-w-[calc(88px*var(--ui-space-scale,1))] max-w-60 flex-1 basis-0 cursor-pointer touch-none select-none items-center gap-1 rounded-full pl-2.5 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "group/tab relative flex h-[calc(32px*var(--ui-space-scale,1))] min-w-[calc(88px*var(--ui-space-scale,1))] w-60 max-w-60 shrink grow-0 cursor-pointer touch-none select-none items-center gap-1 rounded-full pl-2.5 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   // A light wash of the text colour over the page, as a browser's tab strip: about
                   // #f1f1f1 on white and #2a2a2a on #1a1a1a.
                   active
@@ -801,7 +826,7 @@ function TabStrip({
                   <HugeiconsIcon
                     icon={Cancel01Icon}
                     strokeWidth={2}
-                    className="size-3.5"
+                    className="size-3"
                   />
                 </button>
               </div>
@@ -810,23 +835,24 @@ function TabStrip({
         })}
       </div>
       <NewTabContextMenu>
-        <IconButton label={t("browser.newTab")} onClick={newTab} className={STRIP_BUTTON}>
-          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
+        <IconButton label={t("browser.newTab")} onClick={newTab} className={cn(STRIP_BUTTON, "me-1")}>
+          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.1)]" />
         </IconButton>
       </NewTabContextMenu>
-      <span aria-hidden={true} data-slot="browser-tab-divider" className="mx-1 h-4 w-px shrink-0 bg-border" />
+      {/* New tab follows the last tab, as in a browser; the panel's controls keep to the row's end. */}
+      <span aria-hidden={true} className="-me-1 flex-1" />
       {allowFullView ? (
         <IconButton
           label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
           shortcut={fullViewShortcut}
           onClick={() => setFullView(!fullView)}
-          className={STRIP_BUTTON}
+          className={cn(STRIP_BUTTON, "-me-1")}
         >
-          {/* Marks sit inside the box; drawn larger to match the plus. */}
+          {/* Its marks sit inside the box, so it reads smaller than the plus at this size. */}
           <HugeiconsIcon
             icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
             strokeWidth={1.75}
-            className="size-[calc(var(--icon-size)*1.2)]"
+            className="size-[calc(var(--icon-size)*0.95)]"
           />
         </IconButton>
       ) : null}
@@ -1161,7 +1187,7 @@ function SiteIdentity({ address, tab }: { address: string; tab: BrowserTab | und
   const verified = secure && pageVerified(tab);
   const label = t("browser.siteInfo.label");
   const row =
-    "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-start text-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none";
+    "flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-start text-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none";
   const iconButton =
     "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const padlock = secure ? PadlockIcon : PadlockOpenIcon;
@@ -1510,7 +1536,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
                 ref={triggerRef}
                 type="button"
                 aria-label={t("browser.more")}
-                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[9px] text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
+                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
               >
                 <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-4.5" />
               </button>
