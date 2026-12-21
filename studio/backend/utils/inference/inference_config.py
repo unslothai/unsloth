@@ -51,14 +51,15 @@ def get_inference_family(model_id: str) -> Optional[str]:
     if not _FAMILY_PATTERNS or not _FAMILY_DEFAULTS:
         return None
 
-    normalized = model_id.lower()
+    normalized = model_id.lower().replace("\\", "/")
     if "/" in normalized:
         normalized = normalized.split("/", 1)[1]
 
-    # Match patterns, ordered longest-match-first in the JSON.
-    for pattern in _FAMILY_PATTERNS:
-        if pattern in normalized and _FAMILY_DEFAULTS.get(pattern):
-            return pattern
+    # Match patterns, ordered longest-match-first in the JSON; the file name outranks its parent folders.
+    for part in reversed(normalized.split("/")):
+        for pattern in _FAMILY_PATTERNS:
+            if pattern in part and _FAMILY_DEFAULTS.get(pattern):
+                return pattern
     return None
 
 

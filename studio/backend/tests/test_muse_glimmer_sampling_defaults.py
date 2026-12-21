@@ -59,6 +59,22 @@ def test_family_lookup_is_case_insensitive_and_org_stripped():
     assert params.get("temperature") == 1.0
 
 
+@pytest.mark.parametrize(
+    ("model_id", "family"),
+    [
+        ("/data/qwen3-test/Muse-Glimmer-30B-UD-Q4_K_XL.gguf", "muse-glimmer"),
+        ("C:\\models\\qwen3\\Muse-Glimmer-30B-UD-Q4_K_XL.gguf", "muse-glimmer"),
+        ("/data/qwen3/gemma-3-4b-it-Q4_K_M.gguf", "gemma-3"),
+        ("/data/qwen3/Muse-Glimmer-30B-GGUF/UD-Q4_K_XL/model.gguf", "muse-glimmer"),
+        ("/data/Qwen3-8B-GGUF/model.gguf", "qwen3"),
+        ("/data/qwen3/my-finetune.gguf", "qwen3"),
+    ],
+)
+def test_the_file_name_outranks_the_folders_it_sits_in(model_id, family):
+    from utils.inference.inference_config import get_inference_family
+    assert get_inference_family(model_id) == family
+
+
 def test_top_k_is_within_the_api_bound():
     """Request validation caps top_k at 100, so a larger family default would be rejected."""
     from models.inference import ChatCompletionRequest
