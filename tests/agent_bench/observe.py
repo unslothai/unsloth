@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Never persist prompts or headers."""
+"""Observe a dedicated local Studio instance. Never persist prompts or headers."""
 
 import contextlib
 import http.client
