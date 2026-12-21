@@ -1298,7 +1298,6 @@ export function ChatSettingsPanel({
             </TooltipContent>
           </Tooltip>
         )}
-        {/* -ms-1: the chat header spaces these 4px apart, this header 8px; both stay where they were. */}
         {isCompact || dockSlot || !panelToggle ? null : (
           <span className="mt-[calc((var(--studio-chat-control-height,33px)-30px*var(--ui-space-scale,1))/2)] -ms-1 flex">
             {panelToggle}

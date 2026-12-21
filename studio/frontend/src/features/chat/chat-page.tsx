@@ -1037,7 +1037,6 @@ const SingleContent = memo(function SingleContent({
           id="chat-thread"
           defaultSize="100%"
           // Distinct per layout: re-registering re-sorts panels so resizing follows the chat.
-          // The panel can take most of the row (it opens small).
           // On WebKitGTK the open constraints stay registered while closed: the zero-width,
           // collapsed sibling already lets the chat fill the group.
           minSize={
@@ -1049,7 +1048,6 @@ const SingleContent = memo(function SingleContent({
                   ? "30%"
                   : "100%"
           }
-          // Relative: the run settings popover is placed against it.
           className="relative h-full min-h-0 min-w-0 overflow-hidden"
           style={browserFullView ? { overflow: "visible" } : undefined}
         >

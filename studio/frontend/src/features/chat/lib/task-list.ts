@@ -22,7 +22,6 @@ type PartLike = {
 };
 type MessageLike = { content: readonly unknown[] };
 
-/** Streaming args are partial: a step still being typed is left out, not shown half-written. */
 export function parseTaskList(args: unknown): TaskItem[] | null {
   const todos = (args as { todos?: unknown } | null)?.todos;
   if (!Array.isArray(todos)) return null;

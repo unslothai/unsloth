@@ -258,7 +258,6 @@ export async function openChatFile(
   file: ChatFile,
   options: {
     view?: "preview" | "changes";
-    /** Reads the bytes another way, as a project's folder does past the sandbox route's depth. */
     load?: () => Promise<Blob>;
   } = {},
 ): Promise<boolean> {
@@ -974,7 +973,6 @@ function ChatFilesContents({
 // Published from inside the chat's runtime, so the header's panel menu, outside it, sees it too.
 const useFilesProject = create<{ projectId: string | null }>(() => ({ projectId: null }));
 
-/** The project the shown chat belongs to, published outside the runtime for the panel's views. */
 export function useFilesProjectId(): string | null {
   return useFilesProject((state) => state.projectId);
 }
@@ -1008,10 +1006,8 @@ function ChatFilesList() {
   );
 }
 
-// Which list Files shows in a project chat; the composer's folder opens it on the project's.
 const useFilesSource = create<{ source: "chat" | "project" }>(() => ({ source: "chat" }));
 
-/** Opens Files on the project's folder. */
 export function openProjectFolderFiles(): void {
   useFilesSource.setState({ source: "project" });
   useBrowserStore.getState().openSurface({ surface: "files" });
@@ -1069,12 +1065,10 @@ export function ChatFilesPanel() {
   );
 }
 
-/** The chat's own edits marked in the project tree: A for a file it created, M for one it changed. */
 function changedByChat(edits: readonly EditedFile[]): ReadonlyMap<string, "A" | "M"> {
   return new Map(edits.map((file) => [file.path, file.created ? "A" : "M"]));
 }
 
-/** Opens the project's copy of an edited file in a panel tab, its edits under Changes. */
 export async function openEditedFile(
   projectId: string,
   file: EditedFile,
@@ -1095,7 +1089,6 @@ export async function openEditedFile(
   );
 }
 
-/** Opens a file of the project's folder in a panel tab, on the same key the chat's file cards use. */
 export function openProjectFile(projectId: string, path: string): Promise<boolean> {
   const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
   return openChatFile({
@@ -1146,7 +1139,6 @@ function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: Ju
           <ChatFileIcon file={file} className={SUMMARY_ICON} />
         )
       }
-      // As the Files list writes it: folder and extension dimmed, the same file icon.
       label={<FileName file={file} query="" />}
       onClick={open}
     />

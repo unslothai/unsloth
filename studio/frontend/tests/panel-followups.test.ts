@@ -2,19 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 const { taskListMarkdown } = await import("../src/features/chat/lib/task-list.ts");
 const { useSelectionQuotes } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
-const { queueSideChatQuote, sendToMainChat, setMainChat, takeSideChatQuotes } = await import(
-  "../src/features/chat/side-chat-return.ts"
-);
-
-const readSrc = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+const { queueSideChatQuote, sendToMainChat, setMainChat, takeSideChatQuotes } = await import("../src/features/chat/side-chat-return.ts");
 
 test("a side chat reply joins its own chat's next message as a quote, never another chat's", () => {
   let shown = "chat-a";
@@ -51,9 +46,8 @@ test("the plan copies and saves as Markdown task items", () => {
 });
 
 test("deep research opens in the panel on start only while the new tab's switch is on", () => {
-  const store = readSrc("features/chat/stores/research-run-store.ts");
   assert.match(
-    store,
+    readSrc("features/chat/stores/research-run-store.ts"),
     /if \(usePanelPrefs\.getState\(\)\.openResearchOnStart\) \{\s*useResearchRunStore\.getState\(\)\.openPanel\(run\.id\);/,
   );
 });

@@ -926,7 +926,6 @@ export function beginExternalResearchFollow(
   stop: () => void,
 ): () => void {
   ingestResearchUpdate(run);
-  // Off leaves the run to its card in the chat, which opens it on a click (openResearchRun).
   if (usePanelPrefs.getState().openResearchOnStart) {
     useResearchRunStore.getState().openPanel(run.id);
   }

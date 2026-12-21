@@ -25,7 +25,6 @@ export function sendToMainChat(origin: string, text: string): boolean {
   return true;
 }
 
-/** Selections waiting for a chat's side chat, by browser store `chat`; its side chat takes them. */
 export const useSideChatInbox = create<{ byChat: Record<string, string[]> }>(() => ({ byChat: {} }));
 
 export function queueSideChatQuote(chat: string, text: string): void {

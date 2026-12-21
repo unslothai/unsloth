@@ -15,7 +15,6 @@ export const EnterFullViewIcon: IconSvgElement = [
   ["path", { d: "M10.5 17.5H6.5V13.5", ...stroke, key: "1" }],
 ];
 
-// The corners point in, so their arms reach out to Enter's edges: the two read the same size.
 export const ExitFullViewIcon: IconSvgElement = [
   ["path", { d: "M18.5 10.5H13.5V5.5", ...stroke, key: "0" }],
   ["path", { d: "M5.5 13.5H10.5V18.5", ...stroke, key: "1" }],

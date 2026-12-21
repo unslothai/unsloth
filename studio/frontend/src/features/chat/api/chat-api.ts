@@ -1506,7 +1506,6 @@ export async function searchProjectFiles(
   return parseJsonOrThrow<ProjectFileSearch>(response);
 }
 
-/** A file of the project's folder at any depth; the sandbox route stops at four folders. */
 export async function readProjectFile(
   projectId: string,
   path: string,
@@ -1614,7 +1613,6 @@ export async function setChatProjectWorkingFolderPath(
 
 export type StudioDevice = { name: string | null; platform: "mac" | "windows" | "linux" };
 
-/** The machine chats' tools run on; the name is null for a managed account. */
 export async function getStudioDevice(): Promise<StudioDevice> {
   const response = await authFetch("/api/chat/device");
   return parseJsonOrThrow<StudioDevice>(response);

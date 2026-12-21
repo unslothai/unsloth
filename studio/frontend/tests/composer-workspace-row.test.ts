@@ -81,104 +81,66 @@ function load(env: {
   return { projectForFolder: mod.projectForFolder, calls };
 }
 
-test("a folder picked on Desktop reuses the project already on it", async () => {
-  const { projectForFolder, calls } = load({});
-  await projectForFolder({ token: "lease", displayName: "repo" });
-  assert.deepEqual(calls, ["create repo lease reuse"]);
-});
+test("picking a folder reuses its project, and a refused server folder leaves nothing behind", async () => {
+  let env = load({});
+  await env.projectForFolder({ token: "lease", displayName: "repo" });
+  assert.deepEqual(env.calls, ["create repo lease reuse"]);
 
-test("a server folder another project already uses opens that project, not a copy", async () => {
-  const { projectForFolder, calls } = load({
-    projects: [{ id: "p1", workingFolder: "/srv/repo" }],
+  env = load({ projects: [{ id: "p1", workingFolder: "/srv/repo" }] });
+  const found = await env.projectForFolder({
+    serverPath: "/srv/repo/",
+    displayName: "repo",
   });
-  assert.equal(
-    (await projectForFolder({ serverPath: "/srv/repo/", displayName: "repo" }))
-      .id,
-    "p1",
-  );
-  assert.deepEqual(calls, []);
-});
+  assert.deepEqual([found.id, env.calls], ["p1", []]);
 
-test("a refused server folder leaves no empty project or managed folder behind", async () => {
-  const { projectForFolder, calls } = load({ refuse: true });
+  env = load({ refuse: true });
   await assert.rejects(
-    projectForFolder({ serverPath: "/srv/x", displayName: "x" }),
+    env.projectForFolder({ serverPath: "/srv/x", displayName: "x" }),
     /not writable/,
   );
-  assert.deepEqual(calls, [
+  assert.deepEqual(env.calls, [
     "create x - new",
     "folder new1 /srv/x",
     "delete new1 true",
   ]);
 });
 
+const row = readSrc("features/chat/components/composer-workspace-row.tsx");
+
 test("the row sits under the composer; a started plain chat shows nothing, as before", () => {
-  const row = readSrc("features/chat/components/composer-workspace-row.tsx");
-  assert.match(
-    row,
+  for (const pattern of [
     /if \(detached \|\| incognito \|\| \(!isNew && !project\)\) return null;/,
-  );
-  // An existing chat that is still loading reads empty; the open chat id rules it out at once.
-  assert.match(row, /const isNew = emptyThread && !openingChat;/);
-  assert.match(
-    row,
+    // A loading existing chat reads empty; the open chat id rules it out.
+    /const isNew = emptyThread && !openingChat;/,
     /\(state\.location\.search as \{ thread\?: unknown \}\)\.thread/,
-  );
-  // Choosing only ever starts a new chat; an open chat's project is a way into its folder.
-  assert.match(
-    row,
     /runtime\.setActiveThreadId\(null\);\s*runtime\.setActiveProjectId\(id\);/,
-  );
-  assert.match(row, /onClick=\{openProjectFolderFiles\}/);
+    /onClick=\{openProjectFolderFiles\}/,
+  ])
+    assert.match(row, pattern);
   assert.doesNotMatch(row, /moveToProject/);
-  const thread = readSrc("components/assistant-ui/thread.tsx");
-  // Under every composer that can start a chat: the new chat page and a project's page.
   assert.match(
-    thread,
+    readSrc("components/assistant-ui/thread.tsx"),
     /disableQueue=\{disableQueue\}\s*\/>\s*<\/div>\s*<ComposerWorkspaceRow \/>/,
   );
 });
 
-test("the device and the project are two pills, each with its own searchable menu", () => {
-  const row = readSrc("features/chat/components/composer-workspace-row.tsx");
-  assert.match(row, /\{devicePill\}\s*\{projectPill\}/);
-  assert.match(row, /data-composer-device-picker=""/);
-  assert.match(row, /placeholder=\{t\("chatComposer\.workspace\.workIn"\)\}/);
-  assert.match(
-    row,
+test("device and project pills each have a searchable menu; New project and Open folder stay pinned", () => {
+  for (const pattern of [
+    /\{devicePill\}\s*\{projectPill\}/,
+    /data-composer-device-picker=""/,
+    /placeholder=\{t\("chatComposer\.workspace\.workIn"\)\}/,
     /placeholder=\{t\("chatComposer\.workspace\.searchProjects"\)\}/,
-  );
+    /const deviceName = device\?\.name \|\| t\("chatComposer\.workspace\.host"\);/,
+    /<NewProjectDialog open=\{true\} onOpenChange=\{setNewProjectOpen\} \/>/,
+    // Typing in a menu's search stays in the box.
+    /!\["ArrowDown", "ArrowUp", "Escape", "Tab"\]\.includes\(event\.key\)\s*\)\s*event\.stopPropagation\(\);/,
+    /footer=\{\s*<>\s*<DropdownMenuItem onSelect=\{\(\) => setNewProjectOpen\(true\)\}>/,
+    // Leaving a project is the X over the active project's icon, not a menu row.
+    /data-leave-project=""[\s\S]*?onClick=\{\(\) => start\(null\)\}/,
+    /className=\{cn\(PILL, !project && "text-muted-foreground\/60"\)\}/,
+  ])
+    assert.match(row, pattern);
   // Only this machine: tools run where Studio runs.
   assert.equal(row.match(/data-device-row=""/g)?.length, 1);
-  assert.match(
-    row,
-    /const deviceName = device\?\.name \|\| t\("chatComposer\.workspace\.host"\);/,
-  );
-  assert.match(
-    row,
-    /<NewProjectDialog open=\{true\} onOpenChange=\{setNewProjectOpen\} \/>/,
-  );
-  // Typing in a menu's search stays in the box.
-  assert.match(
-    row,
-    /!\["ArrowDown", "ArrowUp", "Escape", "Tab"\]\.includes\(event\.key\)\s*\)\s*event\.stopPropagation\(\);/,
-  );
-});
-
-test("New project and Open folder stay pinned under the list; leaving a project shows only inside one", () => {
-  const row = readSrc("features/chat/components/composer-workspace-row.tsx");
-  assert.match(
-    row,
-    /footer=\{\s*<>\s*<DropdownMenuItem onSelect=\{\(\) => setNewProjectOpen\(true\)\}>/,
-  );
-  // Leaving a project is the X over the active project's icon, not a menu row.
-  assert.match(
-    row,
-    /data-leave-project=""[\s\S]*?onClick=\{\(\) => start\(null\)\}/,
-  );
   assert.doesNotMatch(row, /data-no-project/);
-  assert.match(
-    row,
-    /className=\{cn\(PILL, !project && "text-muted-foreground\/60"\)\}/,
-  );
 });

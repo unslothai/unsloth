@@ -3400,7 +3400,6 @@ html[data-chat-font] .aui-root {
 		background-color: var(--dropdown-lift-surface) !important;
 	}
 
-	/* Concentric with the pill rows: half a 35px row plus the 4px inset. */
 	.pill-menu-items[data-slot],
 	:is(.browser-menu, [data-pill-menu]):is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"]) {
 		border-radius: calc(21.5px * var(--ui-space-scale, 1)) !important;
@@ -5848,13 +5847,11 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .chat-files-list::-webkit-scrollbar {
 	display: none;
 }
-/* The composer's Work in pickers: the search box stays, the rows scroll with the bar near the edge. */
 .workspace-picker-menu > [data-slot="dropdown-menu-viewport"] {
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
 }
-/* The plus menu's scrollbar: a 4px pill near the edge, not the system bar. */
 .workspace-picker-list {
 	margin-inline-end: calc(-8px * var(--ui-space-scale, 1));
 	/* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
@@ -6443,7 +6440,6 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	scrollbar-width: none;
 }
 
-/* Tabs scrolled out of view fade into the edge they're behind, so the strip reads as scrollable. */
 .browser-tablist[data-overflow="end"] {
 	mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
 }

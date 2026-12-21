@@ -74,7 +74,6 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/assistant-ui/chat-snippet-target": {},
       "@/components/assistant-ui/chat-output-target": {},
       "@/components/ui/touch-click": {},
-      // The Summary page: its Outputs rows are the Files list's own.
       "../lib/chat-summary": {
         summaryOutputs: outputs,
         isAttachmentCopy: () => false,

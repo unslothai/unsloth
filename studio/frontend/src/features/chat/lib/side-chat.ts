@@ -4,7 +4,6 @@
 type MessageLike = { role: string; content: readonly unknown[] };
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
-/** The newest turns of the main chat that fit; the server fits the rest to the loaded context. */
 export const SIDE_CHAT_HISTORY_CHARS = 48_000;
 
 function messageText(message: MessageLike): string {

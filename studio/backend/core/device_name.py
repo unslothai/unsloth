@@ -22,7 +22,6 @@ def _clean(name: Optional[str]) -> Optional[str]:
 
 
 def _mac_computer_name() -> Optional[str]:
-    # The friendly name from System Settings ("Michael's MacBook Pro"), not the .local hostname.
     try:
         result = subprocess.run(
             ["scutil", "--get", "ComputerName"],
@@ -55,7 +54,6 @@ def device_name() -> Optional[str]:
         except OSError:
             name = None
         if name:
-            # "studio-box.local" reads as "studio-box".
             return name.removesuffix(".local") or name
     return None
 

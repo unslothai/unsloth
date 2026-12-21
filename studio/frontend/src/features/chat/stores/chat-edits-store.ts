@@ -4,7 +4,6 @@
 import { create } from "zustand";
 import type { EditedFile } from "../lib/chat-edits";
 
-/** Files the shown chat's edit calls changed in its project folder; empty outside a project. */
 export const useEditsStore = create<{ files: EditedFile[] }>(() => ({
   files: [],
 }));

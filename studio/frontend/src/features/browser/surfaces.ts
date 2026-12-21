@@ -19,10 +19,6 @@ export type SurfaceId = SurfaceTarget["surface"];
 
 export type SurfaceEntry = { kind: "surface" } & SurfaceTarget;
 
-/**
- * What feeds the views: the chat runtime today, any other agent later. Each hook
- * answers from plain data, so a view's availability never reaches into chat code.
- */
 export type SurfaceHost = {
   useHasCalls: () => boolean;
   useHasSteps: () => boolean;
@@ -48,7 +44,6 @@ export function setSurfaceHost(host: SurfaceHost): void {
   useSurfaceHostStore.setState({ host });
 }
 
-/** The given host, else the one feeding the panel now. */
 export function useSurfaceHost(given?: SurfaceHost): SurfaceHost {
   const current = useSurfaceHostStore((state) => state.host);
   return given ?? current;
@@ -59,13 +54,11 @@ export type SurfaceView = {
   title: TranslationKey;
   description: TranslationKey;
   empty: TranslationKey;
-  /** Omit the host for the one feeding the panel now. */
   useTarget: (host?: SurfaceHost) => SurfaceTarget | null;
   component: ComponentType<{ entry: SurfaceEntry; active: boolean }>;
   shortcut?: ShortcutId;
 };
 
-/** Offered in the launchers. Plan shows inside Activity; a research run opens from its own card. */
 export const SURFACE_ORDER: readonly SurfaceId[] = ["activity", "files", "edits", "side"];
 
 export const useSurfaceViews = create<{

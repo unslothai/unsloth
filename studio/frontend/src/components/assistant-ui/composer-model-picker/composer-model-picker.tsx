@@ -932,7 +932,6 @@ function hasRowMark(row?: RowMarkRow): boolean {
     : rowMaker(row) !== null || rowMarkName(row) !== undefined;
 }
 
-/** The maker's logo for a loaded model, else `fallback`. */
 export function LoadedModelMark({
   modelId,
   label,

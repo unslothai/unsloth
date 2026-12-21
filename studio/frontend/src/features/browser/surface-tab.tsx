@@ -317,7 +317,6 @@ export function SurfaceLaunchers({
         <div className="grid grid-cols-2 gap-2 @md/browser:grid-cols-3">
           {visible.map((base) => (
             <Resolved key={base.id} base={base} tabId={tabId}>
-              {/* A view with nothing for this chat stays out of the grid (still in the "..." menu). */}
               {(tile) => (tile.open ? <Tile tile={tile} /> : null)}
             </Resolved>
           ))}

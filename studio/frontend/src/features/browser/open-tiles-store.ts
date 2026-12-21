@@ -14,7 +14,6 @@ export const DEFAULT_TILE_ORDER: readonly OpenTileId[] = [
 ];
 
 type OpenTilesState = {
-  /** null until the reader reorders; then their order, new tiles appended in default order. */
   order: OpenTileId[] | null;
   hidden: OpenTileId[];
   setShown: (id: OpenTileId, shown: boolean) => void;

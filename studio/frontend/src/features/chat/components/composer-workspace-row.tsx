@@ -67,24 +67,19 @@ import {
 
 const RECENT_LIMIT = 8;
 
-// The composer's pill buttons, a size down for the row beneath it.
 const ROW_BUTTON =
   "flex h-[calc(28px*var(--ui-space-scale,1))] min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const ROW_LABEL =
   "flex h-[calc(28px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 px-1.5";
-// Pill rows in a menu rounded to match, as the chat header's menus are.
 const MENU = "unsloth-plus-menu pill-menu-items";
-// The search box stays put; only the rows scroll, with the bar at the menu's edge.
 const PICKER = `${MENU} workspace-picker-menu`;
 const ROW_ICON = "size-[calc(14px*var(--ui-space-scale,1))] shrink-0";
-// A long computer name gives way to the project beside it.
 const DEVICE_NAME =
   "min-w-0 max-w-[calc(150px*var(--ui-space-scale,1))] truncate";
 
 const sameFolder = (a: string, b: string) =>
   a.replace(/[\\/]+$/, "") === b.replace(/[\\/]+$/, "");
 
-/** The project already on the folder, else a new one named after it; nothing is left behind if the folder is refused. */
 export async function projectForFolder(
   selection: WorkingFolderSelection,
 ): Promise<ProjectRecord> {
@@ -119,7 +114,6 @@ export async function projectForFolder(
 
 let deviceRequest: Promise<StudioDevice> | null = null;
 
-/** This machine, asked once per page. */
 function useStudioDevice(): StudioDevice | null {
   const [device, setDevice] = useState<StudioDevice | null>(null);
   useEffect(() => {
@@ -141,10 +135,6 @@ function useStudioDevice(): StudioDevice | null {
   return device;
 }
 
-/**
- * Starts the row's first icon where the composer's + glyph starts, whatever the interface scale
- * or layout, as Zeron lines its row up under the composer's first control.
- */
 function useAlignWithPlus(rowRef: RefObject<HTMLDivElement | null>): void {
   useLayoutEffect(() => {
     const row = rowRef.current;
@@ -196,7 +186,6 @@ function folderLabel(project: ProjectRecord, managed: string): string {
 const matches = (text: string, query: string) =>
   text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
 
-/** A submenu's search box: typing stays in the box, arrows and Escape still move through the menu. */
 function MenuSearch({
   value,
   onChange,
@@ -231,7 +220,6 @@ function NoMatches({ children }: { children: ReactNode }) {
   return <p className="px-3 py-2 text-sm text-muted-foreground">{children}</p>;
 }
 
-/** A pill's own menu: a search box on top, then its rows. */
 function PickerMenu({
   trigger,
   query,
@@ -245,7 +233,6 @@ function PickerMenu({
   onQuery: (value: string) => void;
   placeholder: string;
   children: ReactNode;
-  /** Actions pinned under the list, which scroll past them. */
   footer?: ReactNode;
 }) {
   return (
@@ -259,8 +246,7 @@ function PickerMenu({
       className={cn(PICKER, "w-[calc(280px*var(--ui-space-scale,1))]")}
       onCloseAutoFocus={(event) => {
         onQuery("");
-        // Focus goes back to the pill without its keyboard ring: the search box had focus, so the
-        // browser would otherwise treat the return as keyboard focus after a mouse pick.
+        // Without this the browser treats focus returning from the search box as keyboard focus.
         event.preventDefault();
         trigger.current?.focus({
           preventScroll: true,
@@ -285,18 +271,12 @@ function PickerMenu({
 
 const PILL = `${ROW_BUTTON} data-[state=open]:bg-accent data-[state=open]:text-foreground`;
 
-/**
- * The row under the composer: where this chat works, as two pills, the device and the project,
- * each with its own menu. A new chat picks them; an open project chat shows them and opens its
- * folder in Files. A plain chat that has started shows nothing, as before. Only this machine is
- * listed: tools run where Studio runs.
- */
+/** Only this machine is listed: tools run where Studio runs. */
 export function ComposerWorkspaceRow() {
   const t = useT();
   const navigate = useNavigate();
   const projectId = useChatProjectScope();
-  // The address names an existing chat the moment it opens, before its messages arrive; the
-  // thread itself reads as an empty new chat for those first frames.
+  // The address names an existing chat before its messages arrive; the thread reads as new until then.
   const openingChat = useRouterState({
     select: (state) =>
       Boolean((state.location.search as { thread?: unknown }).thread),
@@ -335,7 +315,6 @@ export function ComposerWorkspaceRow() {
     },
   });
 
-  // A side chat works where its main chat does.
   if (detached || incognito || (!isNew && !project)) return null;
   const deviceName = device?.name || t("chatComposer.workspace.host");
   const branch =
@@ -396,7 +375,6 @@ export function ComposerWorkspaceRow() {
   );
 
   const projectPill = isNew ? (
-    // The X sits over the pill's icon while hovered; a sibling, since a button cannot hold one.
     <span className="group/project relative flex min-w-0 items-center">
       {project ? (
         <Tooltip>
@@ -427,7 +405,6 @@ export function ComposerWorkspaceRow() {
             data-composer-project-picker=""
             disabled={picking}
             title={project ? folderLabel(project, managed) : undefined}
-            // Washed out until a project is chosen, like a placeholder.
             className={cn(PILL, !project && "text-muted-foreground/60")}
           >
             <HugeiconsIcon
@@ -508,7 +485,6 @@ export function ComposerWorkspaceRow() {
       aria-label={t("chatComposer.workspace.label")}
       ref={rowRef}
       data-composer-workspace=""
-      // Above the composer box (z-10), so its shadow never dims the row.
       className="relative z-20 mt-[calc(12px*var(--ui-space-scale,1))] flex min-w-0 items-center gap-1 px-[calc(6px*var(--ui-space-scale,1))] text-ui-13 text-muted-foreground"
     >
       {devicePill}

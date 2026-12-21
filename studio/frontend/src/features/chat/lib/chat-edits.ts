@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// What this chat changed in its folder, from the edit calls' own arguments: no Git, no snapshots.
 
 export type DiffLine = { kind: " " | "+" | "-"; text: string };
 
 export type FileEdit = {
-  /** `<message id>:<tool call id>`, as Activity names the call. */
   id: string;
   messageId: string;
   created: boolean;
@@ -24,7 +22,6 @@ export type EditedFile = {
   created: boolean;
   added: number;
   removed: number;
-  /** Oldest first, as they were applied. */
   edits: FileEdit[];
 };
 
@@ -39,22 +36,18 @@ type PartLike = {
 type MessageLike = { id: string; content: readonly unknown[] };
 type Args = Record<string, unknown>;
 
-/** The tools whose arguments carry the whole change. */
 export const EDIT_TOOLS: ReadonlySet<string> = new Set([
   "edit_file",
   "write_file",
 ]);
 
-// Above this many cells a hunk is shown as all removed, then all added.
 const MAX_DIFF_CELLS = 250_000;
-// Unchanged lines kept around each change; longer runs fold.
 const CONTEXT_LINES = 3;
 
 function lines(text: string): string[] {
   return text ? text.replace(/\n$/, "").split("\n") : [];
 }
 
-/** Line diff by longest common subsequence: what changed, with the lines both sides kept. */
 export function lineDiff(
   before: readonly string[],
   after: readonly string[],
@@ -67,7 +60,6 @@ export function lineDiff(
       ...after.map((text) => ({ kind: "+" as const, text })),
     ];
   }
-  // table[i][j]: common lines of before[i:] and after[j:].
   const table = Array.from(
     { length: rows + 1 },
     () => new Uint32Array(cols + 1),
@@ -105,7 +97,6 @@ export function lineDiff(
   return out;
 }
 
-/** Lines added and removed by one old/new pair. */
 export function lineCounts(oldText: string, newText: string): [number, number] {
   const diff = lineDiff(lines(oldText), lines(newText));
   return [
@@ -114,7 +105,6 @@ export function lineCounts(oldText: string, newText: string): [number, number] {
   ];
 }
 
-/** Folds unchanged runs longer than the context into a gap, so a one-line edit in a long block stays one line. */
 export function foldContext(
   diff: readonly DiffLine[],
   context = CONTEXT_LINES,
@@ -157,14 +147,12 @@ function resultText(result: unknown): string {
   return typeof text === "string" ? text : "";
 }
 
-/** Only calls that wrote: a refused edit changed nothing. */
 function applied(part: PartLike): boolean {
   if (part.result === undefined || part.isError === true) return false;
   const text = resultText(part.result).trimStart();
   return !/^(Error|Blocked:|Failed)/.test(text);
 }
 
-/** A path inside the folder, as `a/b.py`; null for an absolute one or one that climbs out. */
 export function folderPath(path: string): string | null {
   const raw = path.trim();
   if (
@@ -183,17 +171,13 @@ export function folderPath(path: string): string | null {
 // studio/backend/core/inference/tools.py: "Edited ./a.py (2 replacements)", "Created ./a.py (3 lines)".
 const RECEIPT = /^(?:Edited|Created) (.+) \([0-9]+ (?:replacements?|lines?)\)$/;
 
-/**
- * Where the call wrote: the receipt's resolved path, which starts with ./ only inside the folder,
- * else the argument. Null for a write outside the folder (full access), never shown as the project's.
- */
+/** Null for a write outside the folder (full access), never shown as the project's. */
 function writtenPath(result: unknown, args: Args): string | null {
   const receipt = RECEIPT.exec(resultText(result).split("\n")[0] ?? "")?.[1];
   if (receipt) return receipt.startsWith("./") ? folderPath(receipt) : null;
   return folderPath(str(args, "path"));
 }
 
-/** The sandbox the call ran in, when its result says. */
 function resultSession(result: unknown): string | undefined {
   const session = (result as { sessionId?: unknown } | null)?.sessionId;
   return typeof session === "string" ? session : undefined;
@@ -279,11 +263,7 @@ function messageEdits(message: MessageLike): Found[] {
   return found;
 }
 
-/**
- * Every file the chat's edit calls changed in the folder of sandbox `session`, most recently
- * changed first. Edits that ran elsewhere (the chat's own sandbox before it joined a project)
- * are left out; a result too old to name its sandbox is taken as the folder's.
- */
+/** A result too old to name its sandbox is taken as the folder's. */
 export function chatEdits(
   messages: readonly MessageLike[],
   session: string,
@@ -322,7 +302,6 @@ export function chatEdits(
   return [...byPath.values()].reverse();
 }
 
-/** The file's edits as one unified diff, for the file tab's Changes view. */
 export function unifiedDiff(file: EditedFile): string {
   const out = [
     `--- ${file.created ? "/dev/null" : `a/${file.path}`}`,

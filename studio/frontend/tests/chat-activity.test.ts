@@ -14,7 +14,6 @@ import {
 } from "../src/features/chat/lib/activity.ts";
 import { en } from "../src/i18n/locales/en.ts";
 
-// The English catalog, as the panel reads it.
 const tr: ActivityTranslate = (key, values = {}) => {
   let node: unknown = en.chatExtras.activity;
   for (const part of key.split("."))
@@ -127,59 +126,68 @@ test("each call reads as a verb and an object; bookkeeping tools stay out", () =
 });
 
 test("failures say what went wrong in plain words, never the raw error", () => {
-  const lines = say([
-    {
-      id: "m1",
-      content: [
-        tool(
-          "c1",
-          "web_search",
-          { url: "https://api-docs.deepseek.com/pricing" },
-          "Failed to fetch URL: timed out.",
-        ),
-        tool(
-          "c2",
-          "python",
-          { code: "1/0" },
-          { text: "Error: ZeroDivisionError", sessionId: "s", images: [] },
-        ),
-        tool("c3", "terminal", { command: "make" }, "Exit code 2"),
-        tool(
-          "c4",
-          "edit_file",
-          { path: "a.py", edits: [{ old_string: "x", new_string: "y" }] },
-          "Error: 'a.py' does not exist.",
-        ),
-        tool("c5", "browser_navigate", { url: "localhost:3000" }, "r", true),
-      ],
-    },
-  ]);
-  assert.deepEqual(lines, [
-    "Couldn't open api-docs.deepseek.com",
-    "Python stopped with an error",
-    "make stopped with an error",
-    "Couldn't edit a.py",
-    "Couldn't open localhost",
-  ]);
-  for (const line of lines)
-    assert.doesNotMatch(line, /Error|Exit code|timed out/);
+  assert.deepEqual(
+    say([
+      {
+        id: "m1",
+        content: [
+          tool(
+            "c1",
+            "web_search",
+            { url: "https://api-docs.deepseek.com/pricing" },
+            "Failed to fetch URL: timed out.",
+          ),
+          tool(
+            "c2",
+            "python",
+            { code: "1/0" },
+            { text: "Error: ZeroDivisionError", sessionId: "s", images: [] },
+          ),
+          tool("c3", "terminal", { command: "make" }, "Exit code 2"),
+          tool(
+            "c4",
+            "edit_file",
+            { path: "a.py", edits: [{ old_string: "x", new_string: "y" }] },
+            "Error: 'a.py' does not exist.",
+          ),
+          tool("c5", "browser_navigate", { url: "localhost:3000" }, "r", true),
+        ],
+      },
+    ]),
+    [
+      "Couldn't open api-docs.deepseek.com",
+      "Python stopped with an error",
+      "make stopped with an error",
+      "Couldn't edit a.py",
+      "Couldn't open localhost",
+    ],
+  );
 });
 
-test("only the running step gets a present-tense sentence", () => {
-  const live = {
-    id: "m1",
-    content: [
+test("a call runs only while its turn streams, in the present tense; one left without a result is dropped", () => {
+  const turn = (id: string, call: ReturnType<typeof tool>) => ({
+    id,
+    content: [call],
+  });
+  for (const [call, line] of [
+    [
       tool("c1", "python", { code: "import matplotlib.pyplot as plt" }),
+      "Making a chart in Python…",
     ],
-  };
-  assert.deepEqual(say([live], live), ["Making a chart in Python…"]);
-  const search = {
-    id: "m2",
-    content: [tool("c2", "web_search", { query: "llama sizes" })],
-  };
-  assert.deepEqual(say([search], search), [
-    "Searching the web for llama sizes…",
-  ]);
+    [
+      tool("c2", "web_search", { query: "llama sizes" }),
+      "Searching the web for llama sizes…",
+    ],
+  ] as const) {
+    const live = turn("m1", call);
+    assert.deepEqual(say([live], live), [line]);
+    assert.equal(chatToolActivity([live], live)[0]?.state, "running");
+    assert.deepEqual(chatToolActivity([live]), []);
+  }
+  assert.equal(
+    chatToolActivity([turn("m5", tool("c6", "x", {}, "r", true))])[0]?.state,
+    "failed",
+  );
 });
 
 const done = (
@@ -187,13 +195,7 @@ const done = (
   kind: "search" | "read" | "python" | "tool",
   subject: string,
   extra = {},
-) => ({
-  id,
-  kind,
-  subject,
-  state: "done" as const,
-  ...extra,
-});
+) => ({ id, kind, subject, state: "done" as const, ...extra });
 
 test("consecutive calls of one kind collapse into one line that names what they covered", () => {
   const items = [
@@ -202,11 +204,7 @@ test("consecutive calls of one kind collapse into one line that names what they 
     done("3", "search", "Qwen4 pricing"),
     done("4", "read", "unsloth.ai"),
     { ...done("5", "search", "Kimi pricing"), state: "failed" as const },
-    done("6", "search", "a"),
-    done("7", "search", "b"),
-    done("8", "search", "c"),
-    done("9", "search", "d"),
-    done("10", "search", "e"),
+    ...["a", "b", "c", "d", "e"].map((q, i) => done(`${6 + i}`, "search", q)),
   ];
   const groups = groupActivity(items);
   assert.deepEqual(
@@ -225,74 +223,48 @@ test("consecutive calls of one kind collapse into one line that names what they 
 });
 
 test("grouped runs of code name their files, and different tools never merge", () => {
-  const python = [
-    done("1", "python", "", { files: ["chart.png"] }),
-    done("2", "python", "", { files: ["data.csv"] }),
-  ];
   assert.equal(
-    describeGroup(python, tr),
+    describeGroup(
+      [
+        done("1", "python", "", { files: ["chart.png"] }),
+        done("2", "python", "", { files: ["data.csv"] }),
+      ],
+      tr,
+    ),
     "Ran Python 2 times · chart.png and data.csv",
   );
-  const tools = [
+  const groups = groupActivity([
     done("3", "tool", "files · read"),
     done("4", "tool", "github · search"),
     done("5", "tool", "github · search"),
-  ];
-  const groups = groupActivity(tools);
-  assert.equal(groups.length, 2);
-  assert.equal(
-    describeGroup(groups[1]?.items ?? [], tr),
-    "Used github · search 2 times",
-  );
-});
-
-test("a call is running only while its turn streams; one left without a result afterwards is dropped", () => {
-  const live = {
-    id: "m3",
-    content: [tool("c4", "terminal", { command: "ls" })],
-  };
-  assert.equal(chatToolActivity([live], live)[0]?.state, "running");
-  const ended = {
-    id: "m4",
-    content: [tool("c5", "terminal", { command: "ls" })],
-  };
-  assert.deepEqual(chatToolActivity([ended]), []);
-  assert.equal(
-    chatToolActivity([
-      { id: "m5", content: [tool("c6", "x", {}, "r", true)] },
-    ])[0]?.state,
-    "failed",
+  ]);
+  assert.deepEqual(
+    groups.map((group) => describeGroup(group.items, tr)),
+    ["Used files · read", "Used github · search 2 times"],
   );
 });
 
 test("running work leads, finished work follows newest first, and cleared entries stay hidden", () => {
-  const items = [
-    { id: "a", state: "done" as const },
-    { id: "b", state: "running" as const },
-    { id: "c", state: "failed" as const },
-    { id: "d", state: "done" as const },
-  ];
-  const { running, finished } = arrangeActivity(items, new Set(["a"]));
-  assert.deepEqual(
-    running.map((item) => item.id),
-    ["b"],
+  const { running, finished } = arrangeActivity(
+    [
+      { id: "a", state: "done" as const },
+      { id: "b", state: "running" as const },
+      { id: "c", state: "failed" as const },
+      { id: "d", state: "done" as const },
+    ],
+    new Set(["a"]),
   );
   assert.deepEqual(
-    finished.map((item) => item.id),
-    ["d", "c"],
+    [running, finished].map((list) => list.map((item) => item.id)),
+    [["b"], ["d", "c"]],
   );
-});
-
-test("a tool id the next turn reuses is a new entry, so clearing the old one does not hide it", () => {
-  const first = {
-    id: "m1",
-    content: [tool("call_0", "python", { code: "a" }, "ok")],
-  };
-  const second = {
-    id: "m2",
-    content: [tool("call_0", "python", { code: "b" }, "ok")],
-  };
-  const items = chatToolActivity([first, second]);
+  // A tool id the next turn reuses is a new entry, so clearing the old one does not hide it.
+  const items = chatToolActivity(
+    ["m1", "m2"].map((id) => ({
+      id,
+      content: [tool("call_0", "python", { code: id }, "ok")],
+    })),
+  );
   assert.deepEqual(
     items.map((item) => item.id),
     ["m1:call_0", "m2:call_0"],

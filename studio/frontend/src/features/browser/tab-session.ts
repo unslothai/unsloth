@@ -8,7 +8,6 @@ import { isWebUrl } from "./address";
 import type { BrowserEntry, BrowserTab, InternalPage } from "./store";
 import { surfaceOpenKey } from "./surfaces";
 
-// Their chat refills them after a reload; a research tab loads its run by id.
 const SURFACES = new Set(["files", "plan", "activity", "edits", "side"]);
 
 type ChatBrowser = { open: boolean; activeTabId: string | null; fullView: boolean; floating: boolean };

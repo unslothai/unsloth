@@ -88,7 +88,6 @@ import {
 } from "./open-chat-folder-item";
 import { ExportFormatItems } from "./export-format-items";
 
-// pill-menu-items: rows highlight as pills, like the rounded header buttons that open these menus.
 const MENU = "library-actions-menu pill-menu-items";
 const ICON = "size-icon";
 const LABEL = "px-3 pb-1 pt-2 font-normal text-muted-foreground";

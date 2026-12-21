@@ -47,12 +47,10 @@ import {
 import { useSideChatRunning } from "./side-chat";
 import { PlanSection, useTaskList } from "./task-list";
 
-/** One call as the view shows it: plain data, so any agent can feed Activity. */
 export type ActivityEntry = Pick<
   ToolActivity,
   "id" | "kind" | "subject" | "action" | "files" | "delta" | "state"
 > & {
-  /** Overrides the sentence built from kind and subject. */
   text?: string;
   open: () => void;
 };
@@ -61,7 +59,6 @@ type Item = ActivityEntry;
 const useToolActivityStore = create<{ items: ToolActivity[] }>(() => ({
   items: [],
 }));
-// Cleared finished items by chat key (browser store `chat`); a view filter, never a deletion.
 const useClearedStore = create<{
   cleared: Record<string, ReadonlySet<string>>;
 }>(() => ({ cleared: {} }));
@@ -81,7 +78,6 @@ function useActivityTranslate(): ActivityTranslate {
   );
 }
 
-/** What is running now, as one sentence, for the header Summary; null when nothing is. */
 export function useRunningActivityLine(): string | null {
   const tr = useActivityTranslate();
   const item = useToolActivityStore((state) =>
@@ -125,7 +121,6 @@ function StateIcon({ state }: { state: ActivityState }) {
   );
 }
 
-// The chat's Files list rows, so the panel's lists read alike.
 const ROW =
   "group/row relative flex items-center rounded-md transition-colors hover:bg-accent";
 const ROW_BUTTON =
@@ -150,7 +145,6 @@ function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
   );
 }
 
-/** A run of same-kind calls as one line; opening it lists each call. */
 function GroupRow({
   items,
   tr,
@@ -256,7 +250,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** The chat runtime's calls and steps, fed to Activity. */
 export function ActivityPanel() {
   const chat = useBrowserStore((state) => state.chat);
   return (
@@ -268,7 +261,6 @@ export function ActivityPanel() {
   );
 }
 
-/** Activity from plain data: the to-do steps, then the calls, newest first. `clearKey` scopes Clear finished. */
 export function ActivityView({
   calls: items,
   plan,
@@ -284,7 +276,6 @@ export function ActivityView({
   const { running, finished } = arrangeActivity(items, cleared);
   const tr = useActivityTranslate();
   const locale = useLocale();
-  // The model's checklist leads: what it means to do, then what it ran.
   if (!plan && running.length === 0 && finished.length === 0) {
     return (
       <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">

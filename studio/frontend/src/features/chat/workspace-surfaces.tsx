@@ -55,7 +55,6 @@ import {
   useResearchRunStore,
 } from "./stores/research-run-store";
 
-/** The New Chat runtime as a surface host. */
 const chatHost: SurfaceHost = {
   useHasCalls: useHasToolActivity,
   useHasSteps: () => Boolean(useTaskList()),
@@ -173,7 +172,6 @@ function WorkspaceShortcuts() {
   const research = Boolean(host.useResearchRunId());
   const plan = host.useHasSteps();
   const activity = host.useHasCalls() || plan || research;
-  // The plan is Activity's first section now; its chord opens Activity there.
   useShortcut("openSidePanelPlan", openView(ACTIVITY), viewShortcut(plan));
   useShortcut(
     "openSidePanelActivity",

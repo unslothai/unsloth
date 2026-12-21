@@ -16,12 +16,15 @@ const chatEdits = (session: string, messages: Parameters<typeof editsIn>[0]) =>
   editsIn(messages, session);
 
 const FOLDER = "project-p1";
-// The receipt names the path the backend resolved, as it does inside the folder.
-const receipt = (args: unknown) => ({
-  text: `Edited ./${String((args as { path?: string }).path).replace(/^\.\//, "")} (1 replacement)`,
-  sessionId: FOLDER,
+const res = (text: string, sessionId = FOLDER) => ({
+  text,
+  sessionId,
   images: [],
 });
+const receipt = (args: unknown) =>
+  res(
+    `Edited ./${String((args as { path?: string }).path).replace(/^\.\//, "")} (1 replacement)`,
+  );
 const call = (
   id: string,
   toolName: string,
@@ -90,11 +93,12 @@ test("a refused or unfinished edit changed nothing and is left out", () => {
           edit("a.py", "x", "y"),
           "Error: 'a.py' does not exist.",
         ),
-        call("c2", "edit_file", edit("b.py", "x", "y"), {
-          text: "Blocked: outside the folder",
-          sessionId: "s",
-          images: [],
-        }),
+        call(
+          "c2",
+          "edit_file",
+          edit("b.py", "x", "y"),
+          res("Blocked: outside the folder", "s"),
+        ),
         {
           ...call("c3", "edit_file", edit("c.py", "x", "y")),
           result: undefined,
@@ -112,26 +116,27 @@ test("only edits that ran in this folder count: not the chat's own sandbox, not 
     {
       id: "m1",
       content: [
-        // Before the chat joined the project, its tools ran in its own sandbox.
-        call("c1", "edit_file", edit("old.py", "a", "b"), {
-          text: "Edited ./old.py (1 replacement)",
-          sessionId: "thread-1",
-          images: [],
-        }),
-        // Full access: an absolute path is written where it says, outside the folder.
-        call("c2", "edit_file", edit("/etc/hosts", "a", "b"), {
-          text: "Edited /etc/hosts (1 replacement)",
-          sessionId: FOLDER,
-          images: [],
-        }),
+        call(
+          "c1",
+          "edit_file",
+          edit("old.py", "a", "b"),
+          res("Edited ./old.py (1 replacement)", "thread-1"),
+        ),
+        call(
+          "c2",
+          "edit_file",
+          edit("/etc/hosts", "a", "b"),
+          res("Edited /etc/hosts (1 replacement)"),
+        ),
         call("c3", "write_file", { path: "../up.txt", content: "x" }, "ok"),
-        // The receipt's resolved path wins over the argument's habit prefix.
-        call("c4", "edit_file", edit("/mnt/data/plot.py", "", "x"), {
-          text: "Created ./plot.py (1 lines)",
-          sessionId: FOLDER,
-          images: [],
-        }),
-        // Older results do not name their sandbox.
+        // The receipt's resolved path wins over the argument's /mnt/data prefix.
+        call(
+          "c4",
+          "edit_file",
+          edit("/mnt/data/plot.py", "", "x"),
+          res("Created ./plot.py (1 lines)"),
+        ),
+        // Legacy string results name no sandbox.
         call(
           "c5",
           "edit_file",
@@ -147,7 +152,7 @@ test("only edits that ran in this folder count: not the chat's own sandbox, not 
   );
 });
 
-test("write_file is a whole new file; the diff counts lines the way a diff does", () => {
+test("write_file is a whole new file; diffs count lines and fold long unchanged runs to three lines of context", () => {
   const [file] = chatEdits(FOLDER, [
     {
       id: "m1",
@@ -156,17 +161,13 @@ test("write_file is a whole new file; the diff counts lines the way a diff does"
       ],
     },
   ]);
-  assert.equal(file?.created, true);
-  assert.deepEqual([file?.added, file?.removed], [2, 0]);
+  assert.deepEqual([file?.created, file?.added, file?.removed], [true, 2, 0]);
   assert.deepEqual(
     lineDiff(["a", "b", "c"], ["a", "B", "c", "d"]).map(
       (line) => `${line.kind}${line.text}`,
     ),
     [" a", "-b", "+B", " c", "+d"],
   );
-});
-
-test("long unchanged runs fold away, leaving three lines of context around each change", () => {
   const before = Array.from({ length: 20 }, (_, index) => `line ${index}`);
   const after = [...before];
   after[2] = "changed 2";
@@ -210,7 +211,6 @@ test("Edits is a project chat's view, and Files opens project files in a tab bes
   const bridge = readSrc("features/chat/components/edits.tsx");
   assert.match(bridge, /if \(!projectId\) return "\[\]";/);
   const files = readSrc("features/chat/components/chat-files-menu.tsx");
-  // A plain chat lists only its own files, as before; a project chat keeps the two lists apart.
   assert.match(files, /if \(!projectId\) return <ChatFilesList \/>;/);
   assert.match(
     files,

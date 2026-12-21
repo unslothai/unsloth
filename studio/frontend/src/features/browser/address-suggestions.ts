@@ -98,7 +98,6 @@ export function addressSuggestions(
   if (resolved && resolved !== SEARCH_ENGINES[engine].searchUrl(text))
     out.push({ kind: "go", url: resolved });
   else if (resolved) out.push({ kind: "search", query: text, url: resolved });
-  // Bookmarks win ties: someone kept them on purpose.
   const recent = [...history].sort(
     (a, b) => (b.visitedAt ?? 0) - (a.visitedAt ?? 0),
   );

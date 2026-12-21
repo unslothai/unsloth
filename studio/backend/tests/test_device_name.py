@@ -34,22 +34,16 @@ def test_a_mac_uses_its_friendly_computer_name(monkeypatch):
     assert dn.device_name() == "Michael’s MacBook Pro"
 
 
-def test_the_hostname_is_the_fallback_without_local(monkeypatch):
+@pytest.mark.parametrize("node, expected", [("studio-box.local", "studio-box"), ("", None)])
+def test_the_hostname_is_the_fallback_without_local(monkeypatch, node, expected):
     monkeypatch.setattr(dn.sys, "platform", "linux")
     monkeypatch.setattr(dn.os, "name", "posix")
-    monkeypatch.setattr(dn.platform, "node", lambda: "studio-box.local")
-    assert dn.device_name() == "studio-box"
-
-
-def test_no_name_at_all_is_none(monkeypatch):
-    monkeypatch.setattr(dn.sys, "platform", "linux")
-    monkeypatch.setattr(dn.os, "name", "posix")
-    monkeypatch.setattr(dn.platform, "node", lambda: "")
+    monkeypatch.setattr(dn.platform, "node", lambda: node)
     monkeypatch.setattr(dn.socket, "gethostname", lambda: "")
-    assert dn.device_name() is None
+    assert dn.device_name() == expected
 
 
-def _client():
+def test_route_names_the_host_only_to_its_owner(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from routes import chat_history
@@ -57,18 +51,11 @@ def _client():
     app = FastAPI()
     app.include_router(chat_history.router, prefix = "/api/chat")
     app.dependency_overrides[chat_history.get_current_subject] = lambda: "owner-test"
-    return TestClient(app)
-
-
-def test_route_names_the_host_only_to_its_owner(monkeypatch):
-    from routes import chat_history
-
     monkeypatch.setenv("UNSLOTH_STUDIO_DEVICE_NAME", "Lab box")
-    monkeypatch.setattr(chat_history, "is_owner_context", lambda: True)
-    with _client() as client:
-        owner = client.get("/api/chat/device").json()
-    assert owner["name"] == "Lab box"
-    assert owner["platform"] in ("mac", "windows", "linux")
-    monkeypatch.setattr(chat_history, "is_owner_context", lambda: False)
-    with _client() as client:
-        assert client.get("/api/chat/device").json()["name"] is None
+    for owner, expected in ((True, "Lab box"), (False, None)):
+        monkeypatch.setattr(chat_history, "is_owner_context", lambda owner = owner: owner)
+        dn.device_name.cache_clear()
+        with TestClient(app) as client:
+            body = client.get("/api/chat/device").json()
+        assert body["name"] == expected
+        assert body["platform"] in ("mac", "windows", "linux")

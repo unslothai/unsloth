@@ -7109,7 +7109,6 @@ async def _select_request_tools(
     if tools_on and ui_events and payload.enabled_tools is not None:
         from core.inference.task_list import TOOL as TASK_LIST_TOOL, TOOL_NAME as TASK_LIST_NAME
 
-        # Opt-in by name: only a chat tab draws the checklist the calls carry.
         if TASK_LIST_NAME in payload.enabled_tools:
             tools.append(TASK_LIST_TOOL)
     tools = [

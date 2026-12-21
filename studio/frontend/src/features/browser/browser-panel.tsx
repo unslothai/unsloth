@@ -674,7 +674,6 @@ function useTabDrag(listRef: RefObject<HTMLDivElement | null>, tabCount: number)
 // The chat header's button size, so the two rows match.
 const STRIP_BUTTON = "size-[calc(30px*var(--ui-space-scale,1))]";
 
-/** Which ends of a scrolled tab row have tabs past them, for its edge fades. */
 export function useTabOverflow(listRef: { current: HTMLElement | null }, deps: readonly unknown[]): void {
   // biome-ignore lint/correctness/useExhaustiveDependencies: the tab count and active tab are triggers, read from the DOM
   useEffect(() => {
@@ -736,7 +735,6 @@ function TabStrip({
     // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks.
     <div
       data-tauri-drag-region={true}
-      // Centred on the chat header's controls, its last button where the header's panel button was.
       className="browser-chrome relative z-40 flex h-[var(--studio-chat-header-height,48px)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 pl-1.5 pt-[calc(2*var(--studio-chat-header-padding-top,11px)+var(--studio-chat-control-height,33px)-var(--studio-chat-header-height,48px))] pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
     >
       <div
@@ -776,8 +774,6 @@ function TabStrip({
                 }}
                 className={cn(
                   "group/tab relative flex h-[calc(32px*var(--ui-space-scale,1))] min-w-[calc(88px*var(--ui-space-scale,1))] w-60 max-w-60 shrink grow-0 cursor-pointer touch-none select-none items-center gap-1 rounded-full pl-2.5 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  // A light wash of the text colour over the page, as a browser's tab strip: about
-                  // #f1f1f1 on white and #2a2a2a on #1a1a1a.
                   active
                     ? "bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] text-foreground dark:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
                     : "text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground",
@@ -839,7 +835,6 @@ function TabStrip({
           <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.1)]" />
         </IconButton>
       </NewTabContextMenu>
-      {/* New tab follows the last tab, as in a browser; the panel's controls keep to the row's end. */}
       <span aria-hidden={true} className="-me-1 flex-1" />
       {allowFullView ? (
         <IconButton
@@ -848,7 +843,6 @@ function TabStrip({
           onClick={() => setFullView(!fullView)}
           className={cn(STRIP_BUTTON, "-me-1")}
         >
-          {/* Its marks sit inside the box, so it reads smaller than the plus at this size. */}
           <HugeiconsIcon
             icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
             strokeWidth={1.75}
@@ -2759,9 +2753,7 @@ export const BrowserPanel = memo(function BrowserPanel({
   const tabTitle = useTabTitle();
   const [pageElement, setPageElement] = useState<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
-  // Ctrl+Tab cycles the panel's tabs while focus is here; elsewhere it stays the chat switcher.
-  // A DOM listener, not onKeyDown: a side chat portals into its tab, so its React events bubble
-  // through the chat page instead of this section.
+  // A DOM listener, not onKeyDown: a side chat portals into its tab, so its React events bypass this section.
   useEffect(() => {
     const section = sectionRef.current;
     if (!section) return;
@@ -2851,7 +2843,6 @@ export const BrowserPanel = memo(function BrowserPanel({
         }
       }}
       className={cn(
-        // The page colour behind the tab row and toolbar, as the page below them.
         "side-pane-lock-cover relative flex h-full min-h-0 flex-col overflow-hidden bg-background",
         floating ? "rounded-[inherit]" : "pt-[var(--studio-content-top-inset,0px)]",
         documentShown
@@ -2919,7 +2910,6 @@ export const BrowserPanel = memo(function BrowserPanel({
           data-browser-new-tab={activeEntry?.kind === "newtab" || undefined}
           className={cn(
             "relative min-h-0 flex-1 overflow-hidden",
-            // The tab row draws the line above an empty tab or a Studio view; a page gets one under its toolbar.
             floatingFileControls ? "browser-file-page" : !floating && !surfaceShown && "border-t border-border/70",
             documentShown ? "bg-transparent" : "bg-background",
             deviceWidth && "bg-muted/60",

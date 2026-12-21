@@ -741,13 +741,9 @@ def _read(root, path, **kwargs):
 
 
 def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
-    _tree(tmp_path, ["a/b/c/d/e/deep.txt", "top.txt"])
+    _tree(tmp_path, ["a/b/c/d/e/deep.txt", "top.txt", ".ssh/id_rsa", ".git/config"])
     assert _read(tmp_path, "a/b/c/d/e/deep.txt") == (b"x", 1)
     assert _read(tmp_path, "./a\\b/c/d/e/deep.txt")[0] == b"x"
-    (tmp_path / ".ssh").mkdir()
-    (tmp_path / ".ssh" / "id_rsa").write_text("k")
-    (tmp_path / ".git").mkdir()
-    (tmp_path / ".git" / "config").write_text("c")
     for path in ("", "..", "../x", "/etc/passwd", "a", "a/b", "missing.txt", ".ssh/id_rsa", ".git/config"):
         with pytest.raises(project_files.ProjectPathError):
             project_files.open_file(str(tmp_path), path)

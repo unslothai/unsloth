@@ -391,7 +391,6 @@ class ChatProjectFolderAccess(BaseModel):
 
 
 class StudioDevice(BaseModel):
-    # None for a managed account: the host's name is the owner's to share.
     name: Optional[str] = None
     platform: Literal["mac", "windows", "linux"]
 

@@ -34,13 +34,9 @@ export type ToolActivity = {
   messageId: string;
   tool: string;
   kind: ActivityKind;
-  /** What the call acted on, in the user's terms: a query, a host, a file name. */
   subject: string;
-  /** browser: which step; background: "stop"; python: "chart" while it runs. */
   action?: string;
-  /** Files a code run made. */
   files?: string[];
-  /** Lines an edit added and removed. */
   delta?: [number, number];
   state: ActivityState;
 };
@@ -56,7 +52,6 @@ type PartLike = {
 type MessageLike = { id: string; content: readonly unknown[] };
 type Args = Record<string, unknown>;
 
-// Bookkeeping the user never asked for; the checklist has its own view.
 const HIDDEN_TOOLS = new Set([
   TASK_LIST_TOOL,
   "read_skill",
@@ -120,7 +115,6 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 }
 
-/** Lines an edit added and removed, the way a diff counts them. */
 export function editDelta(edits: unknown): [number, number] | undefined {
   if (!Array.isArray(edits)) return undefined;
   let added = 0;
@@ -306,7 +300,6 @@ export function arrangeActivity<T extends { id: string; state: ActivityState }>(
   };
 }
 
-/** Looks up a key under chatExtras.activity, e.g. "search.done". */
 export type ActivityTranslate = (
   key: string,
   values?: Record<string, string | number>,
@@ -366,7 +359,6 @@ function sentence(item: Line, tr: ActivityTranslate): string {
   return tr(`${kind}.done`, { subject });
 }
 
-/** One plain sentence for a call: "Searched the web for X", "Edited app.py (+12 −3)". */
 export function describeActivity(item: Line, tr: ActivityTranslate): string {
   let text = sentence(item, tr);
   if (item.state !== "done") return text;
@@ -385,7 +377,6 @@ function groupKey(item: Line): string | null {
   return item.kind === "tool" ? `tool:${item.subject}` : item.kind;
 }
 
-/** Runs of finished calls of the same kind collapse into one line; failures always stand alone. */
 export function groupActivity<T extends Line & { id: string }>(
   items: readonly T[],
 ): ActivityGroup<T>[] {
@@ -412,7 +403,6 @@ function subjectsOf(items: readonly Line[]): string[] {
   return [...seen];
 }
 
-/** "Searched the web 3 times · Qwen4 pricing, DeepSeek pricing and Kimi pricing". */
 export function describeGroup(
   items: readonly Line[],
   tr: ActivityTranslate,

@@ -65,7 +65,6 @@ export type WorkingFolderDetail = {
   problem?: string | null;
 };
 
-/** Whether this caller can pick a working folder at all. */
 export function useCanChooseFolder(): boolean {
   const isOwner = useIsAccountOwner();
   const supported = useNativePathLeasesSupported();
@@ -73,7 +72,6 @@ export function useCanChooseFolder(): boolean {
   return (isTauri && supported && isOwner) || browse;
 }
 
-/** Picks a folder the way this install can: the native dialog on Desktop, the server browser otherwise. */
 export function useFolderChoice({
   onChange,
   disabled,

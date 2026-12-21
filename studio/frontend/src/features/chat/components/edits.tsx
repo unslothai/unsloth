@@ -26,7 +26,6 @@ import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
 import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
 import { openEditedFile, useFilesProjectId } from "./chat-files-menu";
 
-/** Outside a project edits land in the chat's own folder, which Files already lists. */
 export function EditsBridge() {
   const projectId = useFilesProjectId();
   // A string, so streamed text that adds no edit does not re-render.
@@ -52,7 +51,6 @@ export function EditsBridge() {
   return null;
 }
 
-/** The chat runtime's edits, fed to the Edits view. */
 export function EditsPanel() {
   const projectId = useFilesProjectId();
   const t = useT();
@@ -75,7 +73,6 @@ export function EditsPanel() {
   );
 }
 
-// Beyond this a file's inline diff stops; its tab shows the rest.
 const MAX_INLINE_LINES = 400;
 
 function Counts({
@@ -115,7 +112,6 @@ function RowAction({
   );
 }
 
-/** The file's edits as the file tab shows them, without the ---/+++ header lines. */
 function inlineDiff(file: EditedFile): { code: string; hidden: number } {
   const lines = unifiedDiff(file).split("\n").slice(2);
   return {
@@ -152,7 +148,6 @@ function InlineDiff({
   );
 }
 
-/** As a sandbox file, so the row draws the same type icon as the chat's own Files list. */
 function asChatFile(file: EditedFile): ChatFile {
   return {
     id: file.path,
@@ -225,7 +220,6 @@ function FileRow({
   );
 }
 
-/** Edits from plain data: one row per changed file with its +/− counts and an inline diff. */
 export function EditsView({
   files,
   onOpen,

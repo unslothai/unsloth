@@ -166,7 +166,6 @@ function PlanActions({ items }: { items: readonly TaskItem[] }) {
   );
 }
 
-/** The checklist as Activity's first section: progress, the steps, and Copy / Save. */
 export function PlanSection({ items }: { items: readonly TaskItem[] }) {
   const t = useT();
   const progress = taskProgress(items);
@@ -192,12 +191,10 @@ export function PlanSection({ items }: { items: readonly TaskItem[] }) {
   );
 }
 
-/** The chat runtime's steps, fed to To-dos. */
 export function TaskListPanel() {
   return <TodosView steps={useTaskList()} />;
 }
 
-/** To-dos from plain data, so any agent's step list can show here. */
 export function TodosView({ steps: items }: { steps: readonly TaskItem[] | null }) {
   const t = useT();
   if (!items) {

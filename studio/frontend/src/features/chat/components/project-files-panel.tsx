@@ -175,7 +175,6 @@ function PathLabel({ path }: { path: string }): ReactElement {
   );
 }
 
-/** The row's body: a button that opens the file when the panel can show one, else plain. */
 function FileBody({
   path,
   onOpen,
@@ -211,7 +210,6 @@ function FileBody({
   );
 }
 
-/** The chat's own edits, drawn like the Git status labels of this panel. */
 function ChatMark({ mark }: { mark?: "A" | "M" }): ReactElement | null {
   if (!mark) return null;
   return (
@@ -289,9 +287,7 @@ export function ProjectFilesPanel({
 }: {
   projectId: string;
   className?: string;
-  /** Files this chat's edit calls created (A) or changed (M). */
   changedByChat?: ReadonlyMap<string, "A" | "M">;
-  /** Given where a file can open, as in the side panel. */
   onOpenFile?: (path: string) => void;
 }): ReactElement {
   const [dirs, setDirs] = useState<Record<string, DirState>>({});

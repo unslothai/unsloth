@@ -59,8 +59,6 @@ export function MainThreadBridge() {
   return null;
 }
 
-// By tab, since a duplicated Side chat tab is a second side chat of the same chat; read per chat
-// (browser store `chat`) for the Activity tab and the panel toggle's dot.
 const useSideChatRunningStore = create<{
   running: Record<string, { chat: string; running: boolean }>;
 }>(() => ({ running: {} }));
@@ -89,7 +87,6 @@ function SideChatLink({ tabId, chat }: { tabId: string; chat: string }) {
   return null;
 }
 
-/** Quotes a selection sent here with Ask in side chat into this side chat's composer. */
 function SideChatInboxReader({ chat }: { chat: string }) {
   const aui = useAui();
   const waiting = useSideChatInbox((state) => (state.byChat[chat]?.length ?? 0) > 0);
@@ -101,7 +98,6 @@ function SideChatInboxReader({ chat }: { chat: string }) {
   return null;
 }
 
-// Hooked once: a new chat's side chats follow it to its saved id, a deleted chat's go with it.
 let followingChats = false;
 function followMainChats(): void {
   if (followingChats) return;
@@ -112,10 +108,6 @@ function followMainChats(): void {
   });
 }
 
-/**
- * Keeps this tab's side chat under its main chat: restored on reload, saved as it changes, and
- * left in that chat's history when the tab closes. Only that chat can reopen it.
- */
 function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
   const aui = useAui();
   const chatRef = useRef(chat);
@@ -164,7 +156,6 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
 
 const MAX_REOPEN = 3;
 
-/** Reopens one of this chat's earlier side chats in this tab. */
 function ReopenSideChats({ tabId, chat }: { tabId: string; chat: string }) {
   const t = useT();
   const aui = useAui();
@@ -211,9 +202,7 @@ function SideChatEmpty({ tabId, chat }: { tabId: string; chat: string }) {
   );
 }
 
-// The panel tab only lends a slot: the panel sits inside the main chat's runtime, which cannot nest
-// another, so each side chat runs beside it (SideChatHost) and draws into its tab's slot. By tab,
-// not chat: a duplicated Side chat tab is a second side chat with a slot of its own.
+// The panel cannot nest another runtime, so each side chat runs beside it (SideChatHost) and draws into its tab's slot.
 const useSideChatSlots = create<{ slots: Record<string, HTMLElement> }>(() => ({
   slots: {},
 }));
@@ -259,7 +248,6 @@ function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string;
     [nativeDrop],
   );
   return (
-    // Active with the Chat page; window chords still go to the main chat (useChatShortcutsActive).
     <ChatActiveContext.Provider value={active}>
       <div
         ref={attach}
@@ -310,8 +298,7 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
   );
 }
 
-// Keyed by the tab, which keeps its id when its chat is adopted under a saved id, so the side
-// chat, which is never saved, survives the main chat's first send.
+// Keyed by tab, which keeps its id when its chat is adopted, so the unsaved side chat survives the first send.
 const sideChatTabs = (state: ReturnType<typeof useBrowserStore.getState>) =>
   state.tabs
     .flatMap((tab) => {

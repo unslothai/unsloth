@@ -8,11 +8,7 @@ from core.inference import task_list
 from core.inference import tools as tools_mod
 
 
-def _selected(
-    enabled,
-    ui_events = True,
-    tools_on = True,
-):
+def _selected(enabled, ui_events = True, tools_on = True):
     import routes.inference as routes_mod
 
     payload = types.SimpleNamespace(
@@ -31,12 +27,15 @@ def test_the_checklist_is_offered_only_to_a_chat_tab_that_names_it(monkeypatch):
 
     monkeypatch.setattr(routes_mod, "_thread_has_conversation_archive", lambda _tid: False)
     monkeypatch.setattr(routes_mod, "_enabled_agent_skills", lambda: [])
-    assert "update_todos" not in _selected(None)
-    assert "update_todos" not in _selected(["python"])
     assert {"python", "update_todos"} <= _selected(["python", "update_todos"])
     # Without UI frames nothing draws the list.
-    assert "update_todos" not in _selected(["update_todos"], ui_events = False)
-    assert "update_todos" not in _selected(["update_todos"], tools_on = False)
+    for enabled, kwargs in (
+        (None, {}),
+        (["python"], {}),
+        (["update_todos"], {"ui_events": False}),
+        (["update_todos"], {"tools_on": False}),
+    ):
+        assert "update_todos" not in _selected(enabled, **kwargs), (enabled, kwargs)
 
 
 def test_updating_the_checklist_runs_without_asking():

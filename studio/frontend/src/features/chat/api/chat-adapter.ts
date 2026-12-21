@@ -752,7 +752,6 @@ type RunMessage = RunMessages[number];
 type OpenAIStreamAdapterOptions = {
   modelType?: ModelType;
   pairId?: string;
-  /** Overrides the pane scope tool output is filed under; must match the cards' ToolPaneScopeContext. */
   toolScope?: string;
   side?: {
     context: () => { role: "user" | "assistant"; content: string }[];

@@ -2391,7 +2391,6 @@ function createStudioDbAdapter(
       // Tracked, not awaited: assistant-ui withholds the first message until this resolves.
       const claim = readThreadCreationClaim(threadId);
       const runtimeStateAtInit = useChatRuntimeStore.getState();
-      // A side chat is never saved, whatever the Temporary toggle says for the chat beside it.
       const incognitoAtInit = detached || (claim ? claim.incognito : runtimeStateAtInit.incognito);
       const modelIdAtInit = claim
         ? claim.modelId
@@ -4828,7 +4827,6 @@ export function useInDetachedChat(): boolean {
   return useContext(DetachedChatContext);
 }
 
-/** Window chords go to the main chat only; a side chat keeps its clicks (dictation, the library picker). */
 export function useChatShortcutsActive(): boolean {
   return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
 }
@@ -4864,8 +4862,7 @@ export function ChatRuntimeProvider({
 }): ReactElement {
   const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;
   const signalReady = useAppShellReadySignal();
-  // A ref so the memo never sees it change and rebuild the runtime. A side chat publishes like a
-  // hidden pane: never as the active chat.
+  // A ref so the memo never rebuilds the runtime; a side chat never publishes as the active chat.
   const backgroundedRef = useRef(backgrounded || detached);
   backgroundedRef.current = backgrounded || detached;
   const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({

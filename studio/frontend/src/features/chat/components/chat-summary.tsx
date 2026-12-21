@@ -358,7 +358,6 @@ function MemoryRow() {
   const disabled = incognito || !memory || projectOff;
   const toggle = () => {
     if (disabled || !memory) return;
-    // As the + menu's item: off is account-wide; on also turns this chat back on.
     const patch = on
       ? { enabled: false }
       : { enabled: true, ...(memory.thread_enabled ? {} : { thread_enabled: true }) };
@@ -393,7 +392,6 @@ function MemoryRow() {
   );
 }
 
-/** The plan's progress and what is running, each opening Activity, where both are in full. */
 function ActivitySection({ onClose }: { onClose: () => void }) {
   const t = useT();
   const plan = useTaskList();
@@ -428,7 +426,6 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
 type Tool = "search" | "code" | "mcp" | "research";
 
 function EnvironmentSection({ onClose }: { onClose: () => void }) {
-  // Each row opens where that thing is changed: the composer's model picker and its + menu.
   const pickModel = () => afterClose(onClose, () => triggerShortcut("openModelPicker"));
   const pickTools = () => afterClose(onClose, () => triggerShortcut("openComposerMenu"));
   const t = useT();
@@ -450,7 +447,6 @@ function EnvironmentSection({ onClose }: { onClose: () => void }) {
   return (
     <SummarySection id="environment" label={t("chatFiles.summary.environment")}>
       <SummaryRow
-        // The maker's logo as the model picker shows it, else the sparkles Studio gives models.
         icon={
           checkpoint ? (
             <span className="grid size-icon shrink-0 place-items-center">
