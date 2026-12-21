@@ -4442,6 +4442,18 @@ const Composer: FC<{
   const promptQueueActive = usePromptQueueUI((s) =>
     Boolean(findPromptQueueEntry(s, promptQueueThreadIds)),
   );
+  const queueBranchReady = useAuiState(({ thread }) =>
+    promptQueueActive && !thread.isRunning && thread.messages.length > 0 &&
+    !awaitsUserAnswer(thread.messages.at(-1)),
+  );
+  useEffect(() => {
+    if (!queueBranchReady) return;
+    const run = findPromptQueueRunByThreadIds(promptQueueThreadIds);
+    if (run?.waitingForTargetIdle && !run.prevStoreRunning && !run.paused) {
+      run.waitingForTargetIdle = false;
+      requestPromptQueuePump();
+    }
+  }, [queueBranchReady, promptQueueThreadIds]);
   const quoteCount = useSelectionQuotes(
     (s) => s.byThread[composerIdentity]?.length ?? 0,
   );
