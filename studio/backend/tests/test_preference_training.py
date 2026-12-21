@@ -156,6 +156,32 @@ def test_preference_prompt_keeps_the_alpaca_input():
     assert chosen["prompt"][0] == [{"role": "user", "content": "Translate."}]
 
 
+def test_alpaca_input_keeps_multi_turn_responses_that_repeat_the_instruction():
+    build = _pref().build_preference_dataset
+
+    def talk(first):
+        return [
+            {"role": "user", "content": "Translate."},
+            {"role": "assistant", "content": first},
+            {"role": "user", "content": "Why?"},
+            {"role": "assistant", "content": "It is French."},
+        ]
+
+    row = {"instruction": "Translate.", "input": "Good day"}
+    for prompt in ("Translate.", "Translate.\n\nGood day"):
+        good, bad = talk("Salut"), talk("No")
+        good[0]["content"] = bad[0]["content"] = prompt
+        pairs = _dataset([{**row, "chosen": good, "rejected": bad}])
+        for method in ("dpo", "orpo", "kto"):
+            mapped = build(pairs, method)[0]
+            if method == "kto":
+                assert [r["completion"] for r in mapped] == [good[1:], bad[1:]]
+            else:
+                assert (mapped[0]["chosen"], mapped[0]["rejected"]) == (good[1:], bad[1:])
+        labelled = _dataset([{**row, "output": good, "label": True}])
+        assert build(labelled, "kto")[0][0]["completion"] == good[1:]
+
+
 def test_preference_uses_the_row_system_message():
     build = _pref().build_preference_dataset
     rows = [
