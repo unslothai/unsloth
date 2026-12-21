@@ -5,6 +5,7 @@ import type { ResearchHandoffSettings } from "../types/research";
 import type { CharacterReplyMeta } from "@/features/characters";
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { authFetch } from "@/features/auth/api";
+import { isTauri } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { watchStreamSilence } from "@/lib/stream-silence";
 import type {
@@ -294,6 +295,7 @@ export async function supportsChatGenerationRuns(
       const response = await authFetch(
         `/api/inference/chat-runs/active?${query.toString()}`,
         { signal },
+        { retryNetworkErrors: isTauri },
       );
       if (response.status === 404 || response.status === 405) return false;
       await json<{ runs: ChatGenerationRun[] }>(response);

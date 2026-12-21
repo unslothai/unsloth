@@ -719,7 +719,7 @@ def _run_llama_cpp_startup_probes(app: FastAPI) -> None:
             and not _caps.get("mtp_probe_inconclusive")
         ):
             _msg = (
-                "llama.cpp prebuilt lacks MTP support "
+                "Unsloth optimized llama.cpp prebuilt lacks MTP support "
                 "(--spec-type mtp/draft-mtp). Run `unsloth studio update`. "
                 "MTP GGUFs will load without speculative decoding."
             )

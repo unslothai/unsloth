@@ -155,7 +155,8 @@ def test_text_only_retry_keeps_it(plans_retry, cell):
 
 
 def test_existing_draft_ubatch_rules_win(plans):
-    assert _dnub(plans["resident"]["argv"]) == "64"
+    # The resident 24 GB plan is priced at one row per slot (64 with UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX=0).
+    assert _dnub(plans["resident"]["argv"]) == "1"
     assert _dnub(plans["pair"]["argv"]) == "1"
     user = plans["user"]["argv"]
     assert _dnub(user) == "256" and user.count("--spec-draft-n-ubatch") == 1

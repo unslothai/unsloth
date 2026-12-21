@@ -711,7 +711,7 @@ export const es = {
   },
   managedEngines: {
     strataFullInstall: "Strata requiere la instalación completa de Unsloth.",
-    useLlamaCpp: "Usar llama.cpp",
+    useLlamaCpp: "Usar Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Elige qué GPU usar.",
     parallelism: "Modo multi-GPU",
@@ -3438,7 +3438,7 @@ export const es = {
         sharedWithSystemRam: "Compartida con la RAM del sistema",
         estimatedAvailable: "Disponible estimado: {value}",
         alsoSystemRam: "Puede usar además hasta {value} de RAM del sistema",
-        llamaCppBuild: "llama.cpp, compilación {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp, compilación {backend}",
         ggufInference: "Memoria para modelos GGUF",
         unavailable: "No disponible",
         detecting: "Buscando GPU...",
@@ -3476,25 +3476,25 @@ export const es = {
       llamaBackend: {
         title: "Motor de inferencia GGUF",
         label: "Backend de cómputo",
-        description: "El backend que llama.cpp usa para ejecutar modelos GGUF.",
-        runningOn: "llama.cpp se ejecuta actualmente en {backend}.",
-        hint: "Instala la compilación de llama.cpp para este backend y la mantiene entre actualizaciones. Útil cuando la elección automática falla o el controlador de tu GPU no la admite. Solo se listan los backends con una compilación para este equipo; el entrenamiento no se ve afectado.",
+        description: "El backend que Unsloth optimized llama.cpp usa para ejecutar modelos GGUF.",
+        runningOn: "Unsloth optimized llama.cpp se ejecuta actualmente en {backend}.",
+        hint: "Instala la compilación de Unsloth optimized llama.cpp para este backend y la mantiene entre actualizaciones. Útil cuando la elección automática falla o el controlador de tu GPU no la admite. Solo se listan los backends con una compilación para este equipo; el entrenamiento no se ve afectado.",
         autoWith: "Automático ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm no está instalado",
           rocmNoAccess: "sin acceso a la GPU",
-          otherRelease: "necesita una actualización de llama.cpp",
+          otherRelease: "necesita una actualización de Unsloth optimized llama.cpp",
           checkFailed: "no se pudo comprobar",
           noBuild: "no hay build para este equipo",
         },
         apply: "Aplicar",
         applying: "Instalando...",
-        applyHint: "Descarga la nueva compilación y reinicia llama.cpp. Se descargará el modelo que esté cargado.",
-        applyHintWithSize: "Descarga {size} y reinicia llama.cpp. Se descargará el modelo que esté cargado.",
-        switchedTo: "llama.cpp ahora se ejecuta en {backend}.",
-        switchFailed: "No se pudo cambiar el backend de llama.cpp.",
+        applyHint: "Descarga la nueva compilación y reinicia Unsloth optimized llama.cpp. Se descargará el modelo que esté cargado.",
+        applyHintWithSize: "Descarga {size} y reinicia Unsloth optimized llama.cpp. Se descargará el modelo que esté cargado.",
+        switchedTo: "Unsloth optimized llama.cpp ahora se ejecuta en {backend}.",
+        switchFailed: "No se pudo cambiar el backend de Unsloth optimized llama.cpp.",
         switchInterrupted: "El cambio se interrumpió antes de completarse.",
         envLocked: "Fijado en {backend} por la variable de entorno UNSLOTH_LLAMA_CPP_BACKEND, que tiene prioridad sobre este ajuste.",
         customPath: {
@@ -3502,7 +3502,7 @@ export const es = {
           description: "Usa tu propia compilación de llama-server.",
           hint: "Elige la carpeta de llama.cpp que contiene llama-server o una compilación donde esté en build/bin. El runtime personalizado se usa para chat GGUF, embeddings y modelos de voz compatibles. Las variables de entorno siguen teniendo prioridad.",
           automatic: "Automático (incluido)",
-          bundled: "Usa el runtime de llama.cpp instalado por Unsloth.",
+          bundled: "Usa el runtime de Unsloth optimized llama.cpp instalado por Unsloth.",
           active: "Tu llama-server personalizado se usará la próxima vez que cargues un modelo.",
           environmentManaged: "Gestionado por la variable de entorno {variable}.",
           missingBinary: "llama-server ya no está disponible en esta carpeta. Elige otra carpeta o usa el runtime incluido.",
@@ -3524,7 +3524,7 @@ export const es = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "No se encontró una instalación de llama.cpp gestionada, así que no hay backend que cambiar.",
+          notInstalled: "No se encontró una instalación de Unsloth optimized llama.cpp gestionada, así que no hay backend que cambiar.",
           localLink: "llama.cpp es un directorio local que enlazaste tú, así que Unsloth no lo reemplazará.",
           sourceBuild: "Este llama.cpp se compiló desde el código fuente, así que su backend no se puede cambiar desde aquí.",
           customPath: "Hay una carpeta personalizada de llama.cpp seleccionada. Su compilación determina el backend de cómputo.",
@@ -3533,7 +3533,7 @@ export const es = {
             "Las comprobaciones de actualizaciones están desactivadas (UNSLOTH_DISABLE_UPDATE_CHECK=1), así que no se consultan los backends disponibles.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inferencia cuda rocm hip vulkan metal cpu gpu acelerador prebuilt cambiar motor",
+          "Unsloth optimized llama.cpp backend gguf inferencia cuda rocm hip vulkan metal cpu gpu acelerador prebuilt cambiar motor",
       },
       modelMemory: {
         title: "Carga del modelo",
@@ -4652,7 +4652,7 @@ export const es = {
       packageVersion: "Versión del paquete",
       backendVersion: "Versión del backend",
       desktopAppVersionUnavailable: "No disponible",
-      llamaCppVersion: "Versión de llama.cpp",
+      llamaCppVersion: "Versión de Unsloth optimized llama.cpp",
       audioCppVersion: "Versión de audio.cpp",
       mlxVersion: "Versión de MLX",
       fastflowlmVersion: "Versión de FastFlowLM",
@@ -7340,7 +7340,7 @@ export const es = {
     noItemisedNotes:
       "Esta compilación es anterior a las notas de la versión detalladas, así que sus cambios no se pueden comparar.",
     compareFailed: "No se pudieron comparar estas versiones.",
-    llamaChangesLabel: "Cambios nuevos de llama.cpp de {from} a {to}",
+    llamaChangesLabel: "Cambios nuevos de Unsloth optimized llama.cpp de {from} a {to}",
     showingChanges: "Mostrando {shown} de {total} cambios",
     noCarriedChanges: "No hay cambios nuevos incorporados en esta compilación.",
     notesFor: "Notas de la versión {release}",
@@ -7922,9 +7922,9 @@ export const es = {
       information: "Información",
     },
     llama: {
-      update: "Actualizar llama.cpp",
+      update: "Actualizar Unsloth optimized llama.cpp",
       updating: "Actualizando...",
-      updated: "llama.cpp se actualizó a {tag}.",
+      updated: "Unsloth optimized llama.cpp se actualizó a {tag}.",
       latestBuild: "la última compilación",
       modelReloaded: "Tu modelo se ha recargado.",
       reloadToEnable: "Recarga tu modelo para activar {drafter}.",
@@ -7955,10 +7955,10 @@ export const es = {
       mtpNotFoundLocal:
         "Este modelo local es compatible con MTP, pero no se encontró ningún archivo de drafter compatible. Coloca su mtp-*.gguf junto al modelo o en su carpeta MTP y recarga el modelo.",
       mtpNotFoundRemote:
-        "Este modelo es compatible con MTP, pero no se pudo descargar su archivo de drafter, así que MTP está desactivado y se recurre a la decodificación especulativa n-gram si la compilación de llama.cpp la admite. Comprueba tu conexión de red o el acceso a Hugging Face y recarga el modelo para reintentar con el drafter.",
+        "Este modelo es compatible con MTP, pero no se pudo descargar su archivo de drafter, así que MTP está desactivado y se recurre a la decodificación especulativa n-gram si la compilación de Unsloth optimized llama.cpp la admite. Comprueba tu conexión de red o el acceso a Hugging Face y recarga el modelo para reintentar con el drafter.",
       notInBuild:
-        "{drafter} no está disponible en la compilación de llama.cpp instalada, así que este modelo se ejecuta sin él.",
-      updateToEnable: "Actualiza llama.cpp para activarlo.",
+        "{drafter} no está disponible en la compilación de Unsloth optimized llama.cpp instalada, así que este modelo se ejecuta sin él.",
+      updateToEnable: "Actualiza Unsloth optimized llama.cpp para activarlo.",
     },
     context: {
       aboveFreeMemory:
@@ -8530,8 +8530,8 @@ export const es = {
       anePrefillHint: "Lee los prompts largos más rápido ejecutando parte de cada capa en el Neural Engine junto a la GPU. Las respuestas pueden cambiar ligeramente. La primera carga tarda más mientras mide este Mac.",
     },
     engram: {
-      unsupportedSwapped: "Esta compilación de llama.cpp no puede cargar una tabla independiente, así que la próxima carga fallará. Actualiza llama.cpp o elige la tabla integrada.",
-      unsupported: "Para cambiar la tabla se necesita un llama.cpp más reciente. Actualízalo para elegir otra precisión.",
+      unsupportedSwapped: "Esta compilación de Unsloth optimized llama.cpp no puede cargar una tabla independiente, así que la próxima carga fallará. Actualiza Unsloth optimized llama.cpp o elige la tabla integrada.",
+      unsupported: "Para cambiar la tabla se necesita un Unsloth optimized llama.cpp más reciente. Actualízalo para elegir otra precisión.",
       downloadsTable: "La próxima carga descarga la tabla {precision} ({size}).",
       builtInNotNeeded: "La tabla integrada {precision} ({size}) no es necesaria.",
       downloadsBuiltIn: "La próxima carga descarga la tabla integrada {precision} ({size}).",
