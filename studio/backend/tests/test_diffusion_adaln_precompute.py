@@ -1208,3 +1208,28 @@ def test_bnb_int8_time_embedder_falls_back_when_off_the_card():
     st._embedder = off_card
     assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
     assert not ap.installed(model)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+@pytest.mark.parametrize("kind", ["nf4", "int8"])
+def test_bnb_whole_model_offload_matches_stock(family, kind):
+    """The hook that ``enable_model_cpu_offload`` installs: the precompute runs while the model is still on the host."""
+    accelerate = pytest.importorskip("accelerate")
+
+    def render(precompute):
+        model, calls = _bnb_case(family, (*_MODULATION, "time_text_embed"), kind)
+        if precompute:
+            assert ap.install(model, _pipe(len(calls)), offloaded = True)
+        model, hook = accelerate.cpu_offload_with_hook(model, "cuda")
+        out = []
+        for _ in range(2):
+            hook.offload()
+            assert next(model.time_text_embed.parameters()).device.type == "cpu"
+            out += _run(model, calls)
+        return model, out
+
+    _stock, ref = render(False)
+    model, out = render(True)
+    assert all(torch.equal(a, b) for a, b in zip(ref, out))
+    assert ap.installed(model) is (kind == "nf4")  # int8 embedder: the stock modules are restored
