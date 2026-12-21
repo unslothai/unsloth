@@ -222,6 +222,13 @@ def test_route_rejects_a_negative_limit(client):
     assert client.put("/download-speed-limit", json = {"mbps": -1}).status_code == 422
 
 
+@pytest.mark.parametrize("flag", [True, False])
+def test_route_rejects_a_boolean_and_keeps_the_limit(client, store, flag):
+    store[speed_limit.DOWNLOAD_SPEED_LIMIT_SETTING_KEY] = 25.0
+    assert client.put("/download-speed-limit", json = {"mbps": flag}).status_code == 422
+    assert store[speed_limit.DOWNLOAD_SPEED_LIMIT_SETTING_KEY] == 25.0
+
+
 def test_a_managed_account_downloads_under_the_owners_limit(monkeypatch):
     from utils.account_context import AccountContext, current_account_id, run_as
 
