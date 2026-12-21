@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { onHolidayFrame } from "./frame-clock.ts";
+import { surface2D } from "./canvas-2d.ts";
+import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
 
 export type SnowOptions = {
   color: string;
@@ -17,7 +18,6 @@ export type Snow = {
   readonly renderer: "webgl" | "2d";
 };
 
-const FPS = 30;
 const MAX_DPR = 1.5;
 const DENSITY = 1 / 10000;
 const BAND_DENSITY = 1 / 12000;
@@ -236,6 +236,7 @@ function createWebGL(
 
   return loop(
     canvas,
+    canvas,
     opts,
     "webgl",
     (t, w, h, px, color) => {
@@ -264,14 +265,16 @@ function create2D(
   opts: SnowOptions,
   flakes: Flake[],
 ): Snow | null {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
+  const surface = surface2D(canvas);
+  if (!surface) {
     return null;
   }
+  const { ctx, buffer } = surface;
   let tint = "";
   let img = sprite("#ffffff");
   return loop(
     canvas,
+    buffer,
     opts,
     "2d",
     (t, w, h, px, color) => {
@@ -303,6 +306,7 @@ function create2D(
 
 function loop(
   canvas: HTMLCanvasElement,
+  buffer: { width: number; height: number },
   initial: SnowOptions,
   renderer: "webgl" | "2d",
   draw: (
@@ -322,7 +326,6 @@ function loop(
   let stop: (() => void) | null = null;
   let last = 0;
   const start = performance.now() - Math.random() * 60_000;
-  const frameMs = 1000 / FPS;
 
   const paint = (now: number) => {
     last = now;
@@ -336,7 +339,7 @@ function loop(
       stop = null;
       return;
     }
-    if (now - last >= frameMs - 1) {
+    if (now - last >= holidayFrameMs() - 1) {
       paint(now);
     }
   };
@@ -349,8 +352,8 @@ function loop(
     w = canvas.clientWidth;
     h = canvas.clientHeight;
     px = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-    canvas.width = Math.max(1, Math.round(w * px));
-    canvas.height = Math.max(1, Math.round(h * px));
+    buffer.width = Math.max(1, Math.round(w * px));
+    buffer.height = Math.max(1, Math.round(h * px));
     paint(performance.now());
   };
   const ro = new ResizeObserver(resize);

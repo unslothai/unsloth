@@ -269,8 +269,15 @@ __STORE_REDUCERS__
   // the tail depends on, so the merge is what this does.
   setParams: (params: any) =>
     set((current: any) => ({ params: { ...current.params, ...params } })),
-  // Called by the New Chat switch between two drafts; the real one also flushes settings.
-  resetDraftCodexFastMode: () => set({ codexFastMode: false }),
+  // Called by the New Chat switch between two drafts. Mirrors the real action's unconditional
+  // reset (clearDraftChatSettings); the real one also flushes thread-scoped settings and
+  // restores the draft's MCP pills, which this harness does not model.
+  resetDraftChatSettings: () =>
+    set((current: any) => ({
+      codexFastMode: false,
+      mcpChatServerIds: undefined,
+      mcpChatEpoch: (current.mcpChatEpoch ?? 0) + 1,
+    })),
 };
 
 export const useChatRuntimeStore: any = {

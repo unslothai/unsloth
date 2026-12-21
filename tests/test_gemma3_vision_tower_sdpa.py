@@ -95,3 +95,89 @@ def test_text_only_gemma3_is_unchanged(a100):
         _utils.resolve_attention_implementation(Gemma3ForCausalLM, config, supports_sdpa = False)
         == "flex_attention"
     )
+
+
+@pytest.fixture
+def t4(a100, monkeypatch):
+    monkeypatch.setattr(_utils, "_flex_attention_gpu_is_supported", lambda: False)
+    monkeypatch.setattr(
+        _utils.torch.cuda,
+        "get_device_properties",
+        lambda index = 0: SimpleNamespace(shared_memory_per_block_optin = 65536),
+    )
+    monkeypatch.setattr(_utils.torch.cuda, "get_device_capability", lambda index = 0: (7, 5))
+
+
+def test_pre_ampere_eager_decoder_keeps_an_sdpa_vision_tower(t4):
+    config = _vlm_config()
+    _utils.resolve_attention_implementation(
+        Gemma3ForConditionalGeneration, config, supports_sdpa = False
+    )
+    assert config.text_config._attn_implementation == "eager"
+    assert config.vision_config._attn_implementation == "sdpa"
+
+
+def test_pre_ampere_kill_switch_keeps_every_tower_eager(t4, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_VISION_TOWER_SDPA", "0")
+    config = _vlm_config()
+    assert (
+        _utils.resolve_attention_implementation(
+            Gemma3ForConditionalGeneration, config, supports_sdpa = False
+        )
+        == "eager"
+    )
+    assert config.vision_config._attn_implementation == "eager"
+
+
+def test_pre_ampere_text_only_gemma3_stays_eager(t4):
+    config = Gemma3TextConfig(
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 256,
+        vocab_size = 512,
+    )
+    assert (
+        _utils.resolve_attention_implementation(Gemma3ForCausalLM, config, supports_sdpa = False)
+        == "eager"
+    )
+
+
+def _t4_model():
+    config = _vlm_config()
+    _utils.resolve_attention_implementation(
+        Gemma3ForConditionalGeneration, config, supports_sdpa = False
+    )
+    return SimpleNamespace(config = config)
+
+
+def test_pre_ampere_frozen_tower_goes_back_to_eager(t4):
+    model = _t4_model()
+    assert _utils._pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers = False)
+    assert model.config.vision_config._attn_implementation == "eager"
+    assert model.config.text_config._attn_implementation == "eager"
+
+
+def test_pre_ampere_trained_tower_keeps_sdpa(t4):
+    model = _t4_model()
+    assert not _utils._pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers = True)
+    assert model.config.vision_config._attn_implementation == "sdpa"
+
+
+def test_pre_ampere_frozen_tower_sdpa_on_request(t4, monkeypatch):
+    model = _t4_model()
+    monkeypatch.setenv("UNSLOTH_VISION_TOWER_SDPA", "1")
+    assert not _utils._pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers = False)
+    assert model.config.vision_config._attn_implementation == "sdpa"
+
+
+def test_ampere_frozen_tower_keeps_sdpa(a100):
+    config = _vlm_config()
+    _utils.resolve_attention_implementation(
+        Gemma3ForConditionalGeneration, config, supports_sdpa = False
+    )
+    model = SimpleNamespace(config = config)
+    assert not _utils._pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers = False)
+    assert config.vision_config._attn_implementation == "sdpa"

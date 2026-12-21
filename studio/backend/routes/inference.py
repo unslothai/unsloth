@@ -44,6 +44,7 @@ from typing import (
     NamedTuple,
     Iterator,
     Optional,
+    Sequence,
     TYPE_CHECKING,
     Union,
 )
@@ -175,6 +176,7 @@ from core.inference.orchestrator import (
     routed_slot,
 )
 from core.inference.inference_gate import gated_async_client, holds_inference
+from core.inference import llama_server_preempt as _llama_server_preempt
 from core.inference.llama_admission import (
     LlamaAdmissionCancelled,
     LlamaAdmissionConfig,
@@ -487,8 +489,10 @@ def _friendly_gen_stream_error(value) -> str:
     return safe_error_detail(RuntimeError(text), fallback = "An internal error occurred.")
 
 
-def _refused_parameter(value) -> Optional[str]:
+def _refused_parameter(value, payload = None) -> Optional[str]:
     param = getattr(value, "openai_param", None)
+    if param == "response_format" and payload is not None:
+        param = _guided_decoding_param(payload)
     return param if getattr(value, "public", False) and param else None
 
 
@@ -608,11 +612,15 @@ def _recover_cut_thought(payload) -> Optional[tuple[str, bool, bool]]:
     from core.inference import compaction_transcript
 
     transcript = compaction_transcript.write(
-        thread_id, [message.model_dump(exclude_none = True) for message in messages]
+        thread_id,
+        [message.model_dump(exclude_none = True) for message in messages],
+        locate_cut = True,
     )
     note = cut_thought.note(searchable, transcript)
     if resuming:
-        # The first user turn after the reset: the turns before it are compacted away.
+        task = next((m.content for m in reversed(messages) if m.role == "user"), None)
+        if isinstance(task, str) and 0 < len(task) <= 512:
+            note += f"\nOriginal request: {task}"
         messages.append(ChatMessage(role = "user", content = note))
     payload.messages = messages
     return note, searchable, resuming
@@ -670,7 +678,7 @@ def _reject_unresumable_thought(payload, llama_backend, reject) -> None:
         raise reject(
             400,
             "This llama.cpp build cannot resume a response that stopped mid-thought. "
-            "Update Unsloth Studio for a newer llama.cpp, or use Retry.",
+            "Update Unsloth Studio for a newer Unsloth optimized llama.cpp, or use Retry.",
         )
 
 
@@ -1137,6 +1145,11 @@ def _request_context_policy(payload) -> Optional[str]:
 def _request_compaction_headroom_ratio(payload) -> Optional[float]:
     from core.inference.context_window import clamp_compaction_headroom_ratio
     return clamp_compaction_headroom_ratio(getattr(payload, "compaction_headroom_ratio", None))
+
+
+def _request_compaction_percent(payload) -> Optional[int]:
+    percent = getattr(payload, "compaction_percent", None)
+    return percent if isinstance(percent, int) and 10 <= percent <= 100 else None
 
 
 def _overflow_truncation_requested(payload) -> bool:
@@ -1720,16 +1733,27 @@ def _openai_stream_usage_chunk(
     return f"data: {usage_chunk.model_dump_json(exclude_none = True)}\n\n"
 
 
-def _chat_chunk_sse(completion_id, created, model_name, *, delta, finish_reason) -> str:
+def _chat_chunk_sse(
+    completion_id,
+    created,
+    model_name,
+    *,
+    delta,
+    finish_reason,
+    extra = None,
+) -> str:
     """One ``ChatCompletionChunk`` as an SSE ``data:`` line. The role / content /
-    final chunks every in-process streamer emits differ only in their ``delta``
-    and ``finish_reason``."""
+    final chunks every in-process streamer emits differ only in their ``delta``,
+    ``finish_reason`` and any top-level ``extra`` fields."""
     chunk = ChatCompletionChunk(
         id = completion_id,
         created = created,
         model = model_name,
         choices = [ChunkChoice(delta = delta, finish_reason = finish_reason)],
     )
+    if extra:
+        fields = {**chunk.model_dump(mode = "json", exclude_none = True), **extra}
+        return f"data: {json.dumps(fields)}\n\n"
     return f"data: {chunk.model_dump_json(exclude_none = True)}\n\n"
 
 
@@ -1771,7 +1795,13 @@ def _chat_reasoning_chunk(completion_id, created, model_name, text) -> str:
     )
 
 
-def _chat_final_chunk(completion_id, created, model_name, finish_reason) -> str:
+def _chat_final_chunk(
+    completion_id,
+    created,
+    model_name,
+    finish_reason,
+    extra = None,
+) -> str:
     """Terminal stop chunk (empty delta) carrying the finish reason."""
     return _chat_chunk_sse(
         completion_id,
@@ -1779,7 +1809,17 @@ def _chat_final_chunk(completion_id, created, model_name, finish_reason) -> str:
         model_name,
         delta = ChoiceDelta(),
         finish_reason = finish_reason,
+        extra = extra,
     )
+
+
+def _stopping_word_fields(reports: bool, stats, finish_reason) -> Optional[dict]:
+    """llama-server's ``__verbose.stopping_word`` for a reply a stop sequence ended, only for
+    in-process callers that ask for it (``report_stopping_word``): chat replies are unchanged."""
+    word = stats.get("stop_sequence") if reports and isinstance(stats, dict) else None
+    if word and finish_reason == "stop":
+        return {"__verbose": {"stopping_word": word}}
+    return None
 
 
 def _stats_finish_reason(
@@ -2174,7 +2214,26 @@ def _openai_llama_admission_budget(llama_backend) -> Optional[int]:
 
 def _openai_llama_admission_can_yield(llama_backend) -> bool:
     """Yield only where llama-server clears idle slot KV; under kv-unified without cache-idle-slots cells stay, so yielding would double-promise capacity."""
+    if _openai_llama_admission_server_parks(llama_backend):
+        # The server parks and resumes itself; Studio reparking too would arbitrate the pool twice.
+        return False
     return bool(getattr(llama_backend, "idle_slot_clearing_active", False))
+
+
+def _openai_llama_admission_server_parks(llama_backend) -> bool:
+    """This backend's running llama-server confirmed parking in /props.preempt (per process, env switch, model gate)."""
+    try:
+        return _llama_server_preempt.server_confirms_parking(llama_backend)
+    except Exception:
+        return False
+
+
+def _llama_admission_config_for(llama_backend) -> LlamaAdmissionConfig:
+    """Env config; a parking server admits by slots, since every slot may use the whole context."""
+    config = llama_admission_config_from_env()
+    if config.kv_budget and _openai_llama_admission_server_parks(llama_backend):
+        return replace(config, kv_budget = False)
+    return config
 
 
 def _openai_llama_admission_extra_prompt_tokens(payload) -> int:
@@ -2505,9 +2564,11 @@ def _openai_llama_admission_tokens(
     counted_prompt_tokens: Optional[int] = None,
     vision: bool = True,
     messages_override = None,
+    server_parks: bool = False,
 ) -> Optional[int]:
-    """Dense estimator (plain one undercounts CJK ~2x); equal cache share when there are no messages."""
-    if not budget:
+    """Dense estimator (plain one undercounts CJK ~2x); equal cache share when there are no messages.
+    None (a slot only, no C/N share) where llama-server parks."""
+    if not budget or server_parks:
         return None
     # Use translated messages: raw Anthropic blocks bypass envelope handling and misprice.
     messages = (
@@ -2582,6 +2643,7 @@ def _openai_llama_admission_estimate(
         context_window = _openai_llama_admission_context_window(llama_backend),
         vision = bool(getattr(llama_backend, "is_vision", False)),
         messages_override = messages_override,
+        server_parks = _openai_llama_admission_server_parks(llama_backend),
     )
 
 
@@ -2599,7 +2661,7 @@ def _openai_llama_admission_reserve(
     messages_override = None,
     tokens = _TOKENS_UNSET,
 ) -> tuple[LlamaAdmissionReservation, LlamaAdmissionConfig]:
-    config = llama_admission_config_from_env()
+    config = _llama_admission_config_for(llama_backend)
     capacity = _openai_llama_admission_capacity(request, llama_backend)
     key = str(getattr(llama_backend, "base_url", "llama-server"))
     budget = _openai_llama_admission_budget(llama_backend)
@@ -2611,6 +2673,8 @@ def _openai_llama_admission_reserve(
             capacity = capacity,
             tool_loop = tool_loop,
             context_window = _openai_llama_admission_context_window(llama_backend),
+            server_parks = not config.kv_budget
+            and _openai_llama_admission_server_parks(llama_backend),
         )
     elif tokens is _TOKENS_UNSET:
         tokens = (
@@ -2625,12 +2689,12 @@ def _openai_llama_admission_reserve(
             if payload is not None
             else None
         )
-    # reserve() binds a waiter to the running loop, so it must stay on the loop.
     reservation = get_llama_admission_queue(key).reserve(
         capacity = capacity,
         config = config,
         budget = budget,
         tokens = tokens,
+        background = getattr(payload, "unsloth_background", False) is True,
     )
     return reservation, config
 
@@ -2759,7 +2823,7 @@ async def _reserve_counted_gguf_chat(
     prepared_body = None,
     resize_passthrough: bool = False,
 ):
-    config = llama_admission_config_from_env()
+    config = _llama_admission_config_for(llama_backend)
     if not (config.enabled and config.kv_budget):
         if resize_passthrough:
             await _resize_thought_budget(prepared_body, llama_backend, payload)
@@ -2884,7 +2948,7 @@ def _openai_llama_admission_recost(
     """Re-cost each round; growth that does not fit waits; yield gated on _openai_llama_admission_can_yield."""
     if reservation is None or (cancel_event is not None and cancel_event.is_set()):
         return
-    config = llama_admission_config_from_env()
+    config = _llama_admission_config_for(llama_backend)
     if not (config.enabled and config.kv_budget):
         return
     try:
@@ -3661,8 +3725,12 @@ async def _aiter_llama_stream_items(
         Union[float, Callable[[], Optional[float]]]
     ] = _DEFAULT_STREAM_STALL_TIMEOUT_S,
     keepalive_interval_s: Optional[float] = None,
+    sse_lines: Optional[bool] = None,
+    llama_backend = None,
 ):
-    """Keepalives use asyncio.wait, never cancel the read: httpcore closes the body on any stream error."""
+    """Keepalives use asyncio.wait, never cancel the read: httpcore closes the body on any stream error.
+    ``sse_lines``: items are logical lines from aiter_sse_lines (None: str items without a line end are);
+    ``llama_backend`` counts the stream for the recurrent-row wait grace (llama_server_preempt.row_wait_grace)."""
     if first_token_deadline is None:
         first_token_deadline = start_first_token_wait(_first_token_timeout_s())
     last_item_at: Optional[float] = None
@@ -3671,11 +3739,32 @@ async def _aiter_llama_stream_items(
     item_task: Optional[asyncio.Future] = None
     if track_prefill_progress:
         from core.inference.llama_cpp import LlamaCppBackend
+    # Parked by llama-server: both timers stop (each park up to 1800 s); notices never count as output.
+    ticket = _llama_server_preempt.stream_started(llama_backend)
+    park = _llama_server_preempt.ParkGrace(row_wait = ticket.row_wait)
+    paused_at_item = 0.0
+    # Parked time before the latest first-token renewal is already behind the renewed deadline.
+    paused_at_first = 0.0
+
+    def _observe(item) -> bool:
+        if isinstance(item, str) and (
+            sse_lines or (sse_lines is None and "\n" not in item and "\r" not in item)
+        ):
+            return park.observe_line(item)
+        return park.observe(item)
 
     def _post_first_timeout_s() -> Optional[float]:
         if callable(post_first_item_read_timeout_s):
             return post_first_item_read_timeout_s()
         return post_first_item_read_timeout_s
+
+    def _hard_deadline(waiting_first: bool) -> Optional[float]:
+        if waiting_first:
+            return first_token_deadline + park.paused_s() - paused_at_first
+        stall_s = _post_first_timeout_s()
+        if stall_s is None:
+            return None
+        return last_item_at + stall_s + (park.paused_s() - paused_at_item)
 
     try:
         while True:
@@ -3693,7 +3782,10 @@ async def _aiter_llama_stream_items(
                         # progress renews the prefill deadline beyond the initially latched socket ceiling.
                         ceiling = (
                             None
-                            if track_prefill_progress or callable(post_first_item_read_timeout_s)
+                            if track_prefill_progress
+                            or callable(post_first_item_read_timeout_s)
+                            # A recurrent-row wait is silent: only the logical deadline may end it.
+                            or park.row_waiting
                             else _ceiling_for_first_read(
                                 first_token_deadline, post_first_item_read_timeout_s
                             )
@@ -3703,11 +3795,7 @@ async def _aiter_llama_stream_items(
                     _set_stream_response_read_timeout(response, ceiling)
                 item_task = asyncio.ensure_future(async_iter.__anext__())
 
-            if waiting_first_item:
-                hard_deadline = first_token_deadline
-            else:
-                stall_timeout_s = _post_first_timeout_s()
-                hard_deadline = None if stall_timeout_s is None else last_item_at + stall_timeout_s
+            hard_deadline = _hard_deadline(waiting_first_item)
             timed_out_message = (
                 "The model did not produce a first token in time."
                 if waiting_first_item
@@ -3735,6 +3823,7 @@ async def _aiter_llama_stream_items(
                 done, _pending = await asyncio.wait({item_task}, timeout = wait_s)
                 if not done:
                     # Only on an EMPTY `done`: a read that landed while suspended outranks an expired clock.
+                    hard_deadline = _hard_deadline(waiting_first_item)
                     if hard_deadline is not None and time.monotonic() >= hard_deadline:
                         raise httpx.ReadTimeout(timed_out_message)
                     # Must not advance last_item_at, or the stall guard never fires.
@@ -3749,6 +3838,13 @@ async def _aiter_llama_stream_items(
                 raise httpx.ReadTimeout(timed_out_message) from exc
             finally:
                 item_task = None
+            if _observe(item):
+                # Keepalives every 2 s keep the read alive, so the capped clocks are checked here.
+                hard_deadline = _hard_deadline(waiting_first_item)
+                if hard_deadline is not None and time.monotonic() >= hard_deadline:
+                    raise httpx.ReadTimeout(timed_out_message)
+                yield item
+                continue
             if track_prefill_progress and last_item_at is None:
                 if isinstance(item, bytes):
                     prefill_buffer += item
@@ -3775,8 +3871,9 @@ async def _aiter_llama_stream_items(
                     ):
                         last_prefill_progress = processed
                         first_token_deadline = start_first_token_wait(_first_token_timeout_s())
+                        paused_at_first = park.paused_s()
                 if not starts_output:
-                    if time.monotonic() >= first_token_deadline:
+                    if time.monotonic() >= first_token_deadline + park.paused_s() - paused_at_first:
                         raise httpx.ReadTimeout("The model did not produce a first token in time.")
                     yield item
                     continue
@@ -3786,8 +3883,10 @@ async def _aiter_llama_stream_items(
                 _set_stream_response_read_timeout(response, _post_first_timeout_s())
             finish_first_token_wait()
             last_item_at = time.monotonic()
+            paused_at_item = park.paused_s(last_item_at)
             yield item
     finally:
+        ticket.close()
         if item_task is not None:
             # Bounded, then abandoned; the callback drains it. Cf _aclose_send_task. #7617
             if not item_task.done():
@@ -3991,6 +4090,14 @@ def _request_has_api_key(request: Any) -> bool:
     return admitted_without_session(request)
 
 
+def _thread_is_saved(thread_id: str) -> bool:
+    try:
+        from storage.studio_db import chat_thread_has_messages
+        return chat_thread_has_messages(thread_id)
+    except Exception:
+        return False
+
+
 def _request_is_internal_workflow(request: Any) -> bool:
     """Matched against stored internal-key hashes, never a prefix, and fails closed on a storage error."""
     token = _request_api_key_token(request)
@@ -4138,13 +4245,16 @@ from core.inference.passthrough_healing import (
     nudge_enabled,
     nudge_messages,
     nudge_should_retry,
+    discourage_tool_loop,
     response_has_promotable_calls,
 )
 from core.inference.engine_specs import is_managed_engine
 from core.inference.providers import (
+    CLAUDE_AGENT_OFF,
     provider_heals_text_tool_calls,
     HOSTED_TOOL_NAMES,
     answers_decisions_only,
+    claude_agent_enabled,
     get_base_url,
     get_provider_info,
     hosted_only_tools,
@@ -4196,6 +4306,7 @@ import base64
 import zlib
 
 from utils.current_date_prompt_settings import (
+    CURRENT_DATE_PROMPT_LINE_RE,
     CURRENT_DATE_PROMPT_PREFIX,
     PROBE_RENDER_KEYS,
     PROBE_TOOLS,
@@ -5163,6 +5274,8 @@ def _selects_only_provider_hosted_tools(
     if getattr(payload, "deep_research_armed", False):
         return False
     enabled = getattr(payload, "enabled_tools", None)
+    if isinstance(enabled, list):
+        enabled = [name for name in enabled if name != "ask_user"]
     # None means every local tool; an empty list selects none. Neither is a hosted-tool request.
     if not enabled or not isinstance(enabled, list):
         return False
@@ -6392,6 +6505,11 @@ _TOOL_RESEARCH_TIP = (
     "vague to research well, ask one short clarifying question first."
 )
 
+_TOOL_ASK_USER_TIP = (
+    "Use ask_user only for a decision that blocks progress. Proceed when the user "
+    "has answered, delegated the choice, or provided enough detail."
+)
+
 _TOOL_ARTIFACT_TIP = (
     "For HTML, CSS, or JavaScript canvas requests, call render_html once when "
     "it is available with one complete self-contained HTML document in the code "
@@ -6501,8 +6619,18 @@ def _build_tool_action_nudge(
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
+    ask_tip = _TOOL_ASK_USER_TIP if "ask_user" in tool_names else ""
+    if memory_tip and any(
+        "lookup" in (tool["function"].get("parameters") or {}).get("properties", {})
+        for tool in tools
+        if isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "update_memory"
+    ):
+        memory_tip = (
+            "Some saved facts did not fit. Use update_memory with scope and lookup to read a "
+            "missing fact if needed. Only change durable facts the user states, corrects or forgets."
+        )
     if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return memory_tip
+        return " ".join(tip for tip in (memory_tip, ask_tip) if tip)
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
     compact = model_size_b is not None and model_size_b < 9
@@ -6529,6 +6657,7 @@ def _build_tool_action_nudge(
             tips.append(_TOOL_RESEARCH_TIP)
         if has_skills:
             tips.append(skill_tip)
+        tips.append(ask_tip)
         return " ".join(tip for tip in tips if tip)
 
     compact_web_tip = compact
@@ -6549,6 +6678,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(_TOOL_RESEARCH_TIP)
     if has_skills:
         tool_tip_parts.append(skill_tip)
+    if ask_tip:
+        tool_tip_parts.append(ask_tip)
     if memory_tip:
         tool_tip_parts.append(memory_tip)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
@@ -6864,6 +6995,38 @@ def _computer_use_tool(
     return computer_tool(mode)
 
 
+_ASK_USER_STREAK_LIMIT = 2
+
+
+def _message_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    return "".join(str(getattr(part, "text", None) or "") for part in content or []).strip()
+
+
+def _ask_user_streak(messages) -> int:
+    streak = 0
+    asked = seen_reply = answered = False
+    for message in reversed(messages or []):
+        role = getattr(message, "role", None)
+        if role == "user":
+            if seen_reply:
+                if not asked:
+                    return streak
+                streak += 1
+                asked = seen_reply = answered = False
+            continue
+        if role not in ("assistant", "tool"):
+            continue
+        seen_reply = True
+        text = _message_text(getattr(message, "content", None))
+        if role == "tool":
+            asked = asked or (not answered and text.startswith("Asked the user:"))
+        elif text and not asked:
+            answered = True
+    return streak + (1 if seen_reply and asked else 0)
+
+
 def _with_create_image_note(tools: list[dict], server_id: str) -> list[dict]:
     """Appends the Create image hint to that server's generate_image, copying the cached dicts."""
     from core.inference.generate_image_tool import _CREATE_IMAGE_NOTE
@@ -7040,6 +7203,18 @@ async def _select_request_tools(
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [DEEP_RESEARCH_TOOL]
+    if (
+        tools
+        and ui_events
+        and payload.enabled_tools is not None
+        and "ask_user" in payload.enabled_tools
+        and (tools_on or getattr(payload, "deep_research_armed", None))
+        and _ask_user_streak(payload.messages) < _ASK_USER_STREAK_LIMIT
+    ):
+        from core.inference.tools import ASK_USER_TOOL
+        from state.tool_policy import get_tool_policy
+        if get_tool_policy() is not False:
+            tools = tools + [ASK_USER_TOOL]
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]
@@ -7465,6 +7640,7 @@ from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SR
 # the old literal search. Kept out of the helper source the XML strip tests extract.
 from core.inference.tool_call_parser import _STREAM_SCAN_FAST
 from core.inference.tool_call_parser import _STREAM_TAG_MENTIONS, _StreamTagMentions
+from core.inference import stream_call_filter as _stream_call_filter
 from core.inference.tool_call_parser import (
     _DEEPSEEK_TOOL_PREFIX,
     _STREAM_NAMED_CALL,
@@ -7475,6 +7651,13 @@ from core.inference.tool_call_parser import (
     _stream_args_until,
     _stream_function_pos,
     _stream_plain_args_until,
+)
+
+# Only the exact </function> edits display text, so </functions> or </function_results> in a long answer
+# no longer marks the turn for a full strip per token. UNSLOTH_STUDIO_STREAM_FUNCTION_CLOSE=0 restores it.
+_STREAM_FUNCTION_CLOSE = (
+    _STREAM_XML_PREFIX
+    and os.environ.get("UNSLOTH_STUDIO_STREAM_FUNCTION_CLOSE", "1").strip() != "0"
 )
 
 _TOOL_XML_RE = _re.compile(
@@ -7858,6 +8041,7 @@ class _StreamingDisplayStrip:
         "_marked",
         "_mentions",
         "_args_checked",
+        "_pipe_checked",
         "_param_skips",
         "_fast_logged",
         "_hold_out",
@@ -7883,7 +8067,16 @@ class _StreamingDisplayStrip:
         self._gemma_from = 0
         self._marked = False
         self._mentions = _StreamTagMentions() if _STREAM_TAG_MENTIONS else None
+        if self._mentions is not None:
+            self._mentions.names = self._names
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
+        self._pipe_checked = (
+            0
+            if _STREAM_NONCALL_MARKERS
+            and _STREAM_SCAN_FAST
+            and _stream_call_filter.STREAM_PIPE_CALLS
+            else -1
+        )
         self._param_skips = None
         self._fast_logged = False
         self._hold_out = None
@@ -7927,6 +8120,11 @@ class _StreamingDisplayStrip:
             elif sentinel == "</tool_call" and _STREAM_XML_PREFIX:
                 if text.find("</tool_call>", start) >= 0:
                     return True
+            elif sentinel == "</function" and _STREAM_FUNCTION_CLOSE:
+                # Both orphan arms require the exact tag. The overlap covers a split final
+                # '>', so </functions> and </function_results> need no full display strip.
+                if text.find("</function>", start) >= 0:
+                    return True
             elif sentinel == "<｜" and _STREAM_NONCALL_MARKERS:
                 if text.find(_DEEPSEEK_TOOL_PREFIX, start) >= 0:
                     return True
@@ -7934,14 +8132,25 @@ class _StreamingDisplayStrip:
                 return True
         if self._param_skips is None and text.find("</param", start) >= 0:
             self._param_skips = 0
-        pending = _DISPLAY_GEMMA_STREAM_RE.search(text, gemma_from)
-        if pending is not None:
-            if pending.end() < len(text):
+        # Name gate on the named regex; UNSLOTH_STUDIO_STREAM_NAMED_CALL=0 keeps the legacy one.
+        if (
+            _stream_call_filter.STREAM_CALL_NAME
+            and _DISPLAY_GEMMA_STREAM_RE is _DISPLAY_GEMMA_NAMED_RE
+        ):
+            hit, self._gemma_from = _stream_call_filter.display_gemma_call_hit(
+                text, gemma_from, self._names
+            )
+            if hit:
                 return True
-            self._gemma_from = pending.start()
         else:
-            tail = _DISPLAY_GEMMA_TAIL_RE.search(text, max(gemma_from, len(text.rstrip()) - 4))
-            self._gemma_from = tail.start() if tail is not None else len(text)
+            pending = _DISPLAY_GEMMA_STREAM_RE.search(text, gemma_from)
+            if pending is not None:
+                if pending.end() < len(text):
+                    return True
+                self._gemma_from = pending.start()
+            else:
+                tail = _DISPLAY_GEMMA_TAIL_RE.search(text, max(gemma_from, len(text.rstrip()) - 4))
+                self._gemma_from = tail.start() if tail is not None else len(text)
         if not self._fast_logged and (
             self._param_skips is not None
             or text.find("<function", start) >= 0
@@ -8045,6 +8254,10 @@ class _StreamingDisplayStrip:
                 return text
         if self._mentions is not None and self._marked and self._mentions.unchanged(text):
             return text
+        if self._marked and self._pipe_checked >= 0:
+            self._pipe_checked = _stream_call_filter.pipe_text_until(self._pipe_checked, text)
+            if self._pipe_checked == len(text):
+                return text
         if self._hold_out is not None:
             if self._hold_clean(text):
                 return self._hold_out
@@ -8257,9 +8470,11 @@ def _monitor_usage(
                 )
     # isinstance, not truthiness: a non-dict usage would raise into the stream.
     if isinstance(usage, dict) and usage:
+        details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
         api_monitor.set_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
+            included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
@@ -10232,7 +10447,7 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     if getattr(request, "engine", None) == "strata":
         from core.inference.engine_strata import QWEN4_REPO, is_qwen4_catalog_selection
 
-        # Strata refuses a local copy of its catalog builds; the launch links any cached copy.
+        # Strata needs the catalog build's name with a local copy; the launch gives it both.
         if is_qwen4_catalog_selection(identifier, request.gguf_variant):
             return request
         # The picker sends other Qwen4 quants by repo id too; Strata's import check needs the path.
@@ -10640,8 +10855,13 @@ _COLD_INDEX_WAIT_S = 10.0
 
 
 def _switch_model_for_payload(payload) -> str:
+    from utils.claude_desktop import MODEL_NAME as desktop_model
+
     # Pydantic fills omitted model with 'default'; only an explicitly set model may switch.
-    return payload.model if "model" in payload.model_fields_set else _RELOAD_ONLY_MODEL
+    # Claude Desktop's picker needs a fixed name; it means the main model, like an omitted one.
+    if "model" not in payload.model_fields_set or payload.model == desktop_model:
+        return _RELOAD_ONLY_MODEL
+    return payload.model
 
 
 def _target_is_vision(
@@ -11269,7 +11489,7 @@ def _names_a_non_mcp_tool(message) -> bool:
 
 
 # Mirrors NON_VISION_PROVIDER_TYPES in frontend external-providers.ts: the registry marks these vision-capable, but their chat endpoint is text-only.
-_TEXT_ONLY_PROVIDER_TYPES = frozenset({"cohere", "deepseek", "mistral"})
+_TEXT_ONLY_PROVIDER_TYPES = frozenset({"cohere", "mistral"})
 
 
 # Mixed catalogs require model-level vision capability; family flags do not
@@ -11341,6 +11561,14 @@ def _external_takes_mcp_images(
         # something that may not take one, and the failure lands mid-run.
         return False
     return True
+
+
+def _external_reads_caller_images(supports_vision: bool, model, info) -> bool:
+    """The provider flag, unless the registry names this model text-only (deepseek-v4-pro)."""
+    capability = ((info or {}).get("model_capabilities") or {}).get(model) if model else None
+    return supports_vision and not (
+        isinstance(capability, dict) and capability.get("vision") is False
+    )
 
 
 def _messages_mention_mcp_images(messages) -> bool:
@@ -12208,7 +12436,7 @@ def _loaded_satisfies(requested: str) -> bool:
         # a fine-tuning job's "<run>/checkpoint-N" name for the folder loaded by path
         trained = _trained_run_dir(requested)
         matches = trained is not None and _norm_path(trained) == _norm_path(active)
-    if not matches:
+    if not matches or _audio_cpp_other_variant(requested, backend):
         return False
     if looks_like_quant(variant):
         served = _managed_engine_gguf_variant(backend)
@@ -12943,6 +13171,34 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
         from core.inference.audio_cpp_failures import problem_http_exception
         raise problem_http_exception(problem, model)
     return (model.id, model.variant.key, model.id, False)
+
+
+def _audio_cpp_other_variant(requested: str, backend) -> bool:
+    """Whether ``requested`` names an audio.cpp file or :variant other than the one ``backend`` serves.
+    A bare folder id keeps whichever file is loaded."""
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
+    from core.inference.model_identity import same_variant
+
+    active = getattr(backend, "active_model_name", None)
+    if not active or not looks_like_audio_cpp(active) or not looks_like_audio_cpp(requested):
+        return False
+    base, named = split_variant_ref(requested)
+    ref = parse_identifier(base)
+    if ref is None or not (named or ref.variant_hint):
+        return False
+    try:
+        model = resolve(requested, network = False)
+    except Exception:  # noqa: BLE001 - unresolvable: the switch path decides
+        return False
+    if model is None:
+        return False
+    loaded = (getattr(backend, "models", {}).get(active) or {}).get("gguf_variant")
+    return not same_variant(model.variant.key, loaded)
 
 
 async def _refuse_unservable_npu_switch(
@@ -13722,7 +13978,7 @@ async def _maybe_auto_switch_model(
             # Match the load path and advertised repo id, so either load style counts as already serving.
             if not target_is_gguf:
                 active = getattr(target_backend, "active_model_name", None)
-                if not active:
+                if not active or _audio_cpp_other_variant(requested_model, target_backend):
                     return False
                 # _matches_any, not lowercased: case-differing roots are different weights.
                 loaded_keys = [active, getattr(target_backend, "_openai_advertised_id", None)]
@@ -13958,6 +14214,14 @@ async def _maybe_auto_switch_model(
         speech_cache_environment = None
         speech_codec_path = None
         if speech_type is not None:
+            from core.inference.load_policy import LoadPolicy, current_load_policy
+
+            # The codec preflight downloads; refuse an inference-only key before it, as ensure_load would after.
+            if current_load_policy() is LoadPolicy.NEVER:
+                from core.inference.ensure_model import needs_user_load
+                raise needs_user_load(switch_kind, named_model or target_id).http_exception(
+                    getattr(getattr(fastapi_request, "url", None), "path", None)
+                )
             try:
                 speech_preflight_result = await asyncio.to_thread(
                     _preflight_speech_codec_for_switch,
@@ -15621,6 +15885,7 @@ def _gguf_runtime_bytes(
                     flash_attn = flash_attn,
                     n_parallel = slots,
                     swa_full = swa_full,
+                    kv_unified = kv_unified,
                 )
             )
         if compute <= 0:
@@ -19918,12 +20183,16 @@ def _model_json_response(model, status_code: int = 200) -> Response:
 
 
 def _model_json_response_with_context_truncation(
-    model, context_truncation: Optional[dict]
+    model,
+    context_truncation: Optional[dict],
+    extra: Optional[dict] = None,
 ) -> Response:
-    if context_truncation is None:
+    if context_truncation is None and not extra:
         return _model_json_response(model)
     content = model.model_dump()
-    content["context_truncated"] = context_truncation
+    if context_truncation is not None:
+        content["context_truncated"] = context_truncation
+    content.update(extra or {})
     return JSONResponse(content = content)
 
 
@@ -22836,6 +23105,8 @@ async def _load_model_impl(
                     has_audio_input = _model_info.get("has_audio_input", False),
                     has_video_input = _model_info.get("has_video_input", False),
                     speaks = bool(_model_info.get("speaks", False)),
+                    audio_workflows = _model_info.get("audio_workflows"),
+                    audio_options = _model_info.get("audio_options"),
                     is_mlx = bool(_model_info.get("is_mlx", False)),
                     mlx_kv_quant = _model_info.get("mlx_kv_quant"),
                     mlx_kv_quant_requested = _model_info.get("mlx_kv_quant_requested"),
@@ -23372,6 +23643,7 @@ async def _load_model_impl(
                     extra_args = extra_llama_args,
                     label = config.identifier,
                     cancelled = lambda: _gguf_load_cancelled(llama_backend, load_cancel_event),
+                    on_fallback = getattr(llama_backend, "note_tensor_split_fallback", None),
                 )
             except Exception:
                 # A GGUF load can raise before killing the old server; restore the preview marker.
@@ -26514,6 +26786,47 @@ def _status_is_embedding(llama_backend) -> bool:
     return value
 
 
+def _gguf_context_status(backend):
+    if getattr(backend, "is_diffusion", False):
+        return {}
+    total = _positive_int_or_none(getattr(backend, "_kv_cache_context_total", None))
+    unified = getattr(backend, "_kv_cache_unified", None)
+    fit = _positive_int_or_none(getattr(backend, "vram_fit_context_length", None))
+    slots = _positive_int_or_none(getattr(backend, "effective_parallel_slots", None))
+    native = _positive_int_or_none(getattr(backend, "native_context_length", None))
+    requested = getattr(backend, "requested_n_ctx", None)
+    served = _positive_int_or_none(getattr(backend, "context_length", None))
+    if requested:
+        reason = f"Explicit request for {requested:,} tokens."
+    elif requested is None:
+        reason = "The original context request is unknown."
+    elif total and total == native:
+        reason = "Auto selected the native context."
+    elif fit and total == fit:
+        reason = "Auto selected the estimated GPU memory fit."
+    elif fit and native and fit < native:
+        reason = f"Auto sizing estimated {fit:,} tokens would fit in GPU memory."
+    else:
+        reason = "Auto used the local backend's context allocation."
+    if getattr(backend, "_gpu_offload_active", None) is False:
+        reason += " The model is running on CPU."
+    elif getattr(backend, "offloaded_layers", None) and getattr(
+        backend, "offload_total_layers", None
+    ):
+        reason += f" GPU offload covers {backend.offloaded_layers} of {backend.offload_total_layers} layers."
+    if slots and slots > 1 and unified is not None:
+        layout = "shared" if unified else "split"
+        reason += f" KV cache is {layout} across {slots} slots."
+    if served:
+        reason += f" Each request can use up to {served:,} tokens including output."
+    return dict(
+        kv_cache_context_total = total,
+        kv_cache_unified = unified,
+        vram_fit_context_length = fit,
+        context_sizing_reason = reason,
+    )
+
+
 async def _slot_status(current_subject: str):
     """Reports whichever backend (Unsloth or llama-server) is active."""
     on_primary = routed_slot.get() is None
@@ -26641,6 +26954,7 @@ async def _slot_status(current_subject: str):
                 inference = _inference_cfg,
                 **_runtime_fields,
                 requested_context_length = llama_backend.requested_n_ctx,
+                **_gguf_context_status(llama_backend),
                 llama_cpp_supports_mtp = _supports_mtp,
                 spec_fallback_binary_changed = _spec_fallback_binary_changed(llama_backend),
                 spec_probe_retry_pending = _spec_probe_retry_pending(llama_backend),
@@ -27042,6 +27356,15 @@ def _apply_builtin_voice(payload, voice: Optional[str], options) -> None:
         payload.audio_options = {**(payload.audio_options or {}), "voice": voice}
 
 
+def _chat_model_reads_aloud(info: dict) -> bool:
+    # MLX spoken replies alone do not guarantee a standalone TTS decoder.
+    return (
+        info.get("audio_type") == "audio_vlm"
+        and bool(info.get("speaks"))
+        and (not info.get("is_mlx") or "speak" in (info.get("audio_workflows") or ()))
+    )
+
+
 async def _generate_tts_wav(
     text: str,
     payload: ChatCompletionRequest,
@@ -27136,12 +27459,7 @@ async def _generate_tts_wav(
                 headers = problem_headers("not_loaded", kind = "audio"),
             )
         model_info = backend.models.get(backend.active_model_name, {})
-        # A chat model that speaks (LFM3) reads aloud too; the MLX backend has no TTS mode for it.
-        chat_speaks = (
-            model_info.get("audio_type") == "audio_vlm"
-            and bool(model_info.get("speaks"))
-            and not model_info.get("is_mlx")
-        )
+        chat_speaks = _chat_model_reads_aloud(model_info)
         if not model_info.get("is_audio") and not chat_speaks:
             raise HTTPException(status_code = 400, detail = "Active model is not an audio model.")
         model_name = _orchestrator_public_model_id(backend)
@@ -27874,6 +28192,8 @@ def _resident_audio_workflows() -> list[str]:
     backend = _peek_inference_backend()
     active = getattr(backend, "active_model_name", None)
     info = (backend.models.get(active) or {}) if active else {}
+    if _chat_model_reads_aloud(info):
+        return ["speak"]
     workflows = (
         list(info.get("audio_workflows") or status_audio_workflows(True, info.get("audio_type")))
         if info.get("is_audio")
@@ -28741,6 +29061,15 @@ def _refuse_decision_connection(provider_type: Optional[str], api_type: Optional
         )
 
 
+def _refuse_media_connection(provider_type: Optional[str], api_type: Optional[str]) -> None:
+    _refuse_decision_connection(provider_type, api_type)
+    if provider_type == "claude_agent":
+        raise HTTPException(
+            status_code = 400,
+            detail = "A Claude Agent connection answers chat only. Choose another connection here.",
+        )
+
+
 async def _external_tts_speech(body: AudioSpeechRequest, request: Request) -> Response:
     """Proxy CreateSpeech to a saved connection, so read-aloud skips the local model slot."""
     provider_id = (body.provider_id or "").strip()
@@ -28761,7 +29090,7 @@ async def _external_tts_speech(body: AudioSpeechRequest, request: Request) -> Re
     if config is None:
         raise HTTPException(status_code = 404, detail = f"Provider config not found: {provider_id}")
     account_access.require_connection_model_allowed(config, external_model)
-    _refuse_decision_connection(config["provider_type"], config.get("api_type"))
+    _refuse_media_connection(config["provider_type"], config.get("api_type"))
     if not config["is_enabled"]:
         raise HTTPException(
             status_code = 400, detail = f"Provider '{config['display_name']}' is disabled."
@@ -28936,7 +29265,18 @@ async def openai_audio_speech(
         _raise_unsupported_openai_parameter(
             "stream_format", "stream_format 'sse' is not supported. Use 'audio'."
         )
+    # Keyless inference access and inference-only keys share one allowlist: resident model only, no connection, saved audio or history.
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+
+    held_back = current_load_policy() is LoadPolicy.NEVER or await _keyless_caller_held_back(
+        request
+    )
     if body.provider_id:
+        if held_back:
+            raise HTTPException(
+                status_code = 403,
+                detail = "Saved TTS connections need the Unsloth UI or a full access API key.",
+            )
         if fmt != "wav":
             raise HTTPException(
                 status_code = 400,
@@ -28978,6 +29318,11 @@ async def openai_audio_speech(
     if voice_id and body.reference is not None:
         _raise_unsupported_openai_parameter(
             "reference", "Send a saved voice or a reference, not both."
+        )
+    if held_back and (voice_id or body.reference is not None):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Saved voices and reference clips need the Unsloth UI or a full access API key; inference only access uses the model's built-in voices.",
         )
     run = None
     if voice_id or body.reference is not None:
@@ -29038,9 +29383,10 @@ async def openai_audio_speech(
                 voice = voice if isinstance(voice, str) else None,
                 **tts_kwargs,
             )
-            await asyncio.to_thread(
-                _persist_tts_clip, wav_bytes, sample_rate, body.input, model_name, audio_type
-            )
+            if not held_back:
+                await asyncio.to_thread(
+                    _persist_tts_clip, wav_bytes, sample_rate, body.input, model_name, audio_type
+                )
         api_monitor.relabel(monitor_id, model_name)
     if fmt == "wav":
         return Response(content = wav_bytes, media_type = "audio/wav")
@@ -29080,7 +29426,7 @@ async def _external_stt_transcription(
     if config is None:
         raise HTTPException(status_code = 404, detail = f"Provider config not found: {provider_id}")
     account_access.require_connection_model_allowed(config, external_model)
-    _refuse_decision_connection(config["provider_type"], config.get("api_type"))
+    _refuse_media_connection(config["provider_type"], config.get("api_type"))
     if not config["is_enabled"]:
         raise HTTPException(
             status_code = 400,
@@ -33028,18 +33374,20 @@ def _compaction_share(payload) -> float:
     return percent / 100 if percent else 1 - _EXTERNAL_COMPACTION_HEADROOM
 
 
+# Ollama loads its own num_ctx, and a remote Studio its own context length (#24295): both are
+# usually far below the catalogued or native window the client sized its threshold from.
+_LOADS_OWN_WINDOW_PROVIDERS = frozenset({"ollama", REMOTE_UNSLOTH_PROVIDER_TYPE})
+
+
 async def served_memory_window(
     provider_type, context_window, compaction_threshold, compaction_share, read_served
 ):
     loaded = None
-    if provider_type == "ollama" or not context_window:
+    loads_own = provider_type in _LOADS_OWN_WINDOW_PROVIDERS
+    if loads_own or not context_window:
         loaded = await read_served()
     window = min(filter(None, (context_window, loaded)), default = None)
-    if (
-        window
-        and compaction_share
-        and (not compaction_threshold or (provider_type == "ollama" and loaded))
-    ):
+    if window and compaction_share and (not compaction_threshold or (loads_own and loaded)):
         window = min(_EXTERNAL_COMPACTION_THRESHOLD_MAX, int(window * compaction_share))
     return window
 
@@ -33177,7 +33525,11 @@ def _extend_checkpoint_fit(state: dict, messages: list[dict]) -> Optional[list[d
     return fitted[:-1] + [last] + messages[n:]
 
 
-def _external_token_counter(payload, tools: Optional[list[dict]]):
+def _external_token_counter(
+    payload,
+    tools: Optional[list[dict]],
+    anchor = None,
+):
     from core.inference.context_window import (
         estimate_messages_tokens_conservative,
         messages_without_unpriced_media,
@@ -33200,6 +33552,8 @@ def _external_token_counter(payload, tools: Optional[list[dict]]):
             + tool_tokens
         )
 
+    if anchor is not None:
+        return lambda fitted: anchor.estimate(fitted, tools, _count)
     return _count
 
 
@@ -33233,9 +33587,43 @@ def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int
     return context_length, max_tokens
 
 
-def _overflow_retry_thresholds(refused_tokens: int, max_tokens: Optional[int]) -> list[int]:
+def _with_served_compaction_window(payload, window):
+    threshold = min(_EXTERNAL_COMPACTION_THRESHOLD_MAX, int(window * _compaction_share(payload)))
+    explicit = (
+        payload.compaction_uncapped
+        and not payload.compaction_percent
+        and payload.compaction_threshold
+        and payload.compaction_threshold <= window
+    )
+    return payload.model_copy(
+        update = {
+            "context_window": window,
+            "compaction_threshold": payload.compaction_threshold
+            if explicit
+            else min(payload.compaction_threshold or threshold, threshold),
+        }
+    )
+
+
+def _fit_length_for_trigger(payload) -> int:
+    from core.inference.context_window import context_length_for_prompt_budget, prompt_trigger
+
+    trigger = min(payload.compaction_threshold, _EXTERNAL_COMPACTION_THRESHOLD_MAX)
+    if payload.context_window:
+        trigger = min(trigger, prompt_trigger(payload.context_window, 100))
+    return context_length_for_prompt_budget(trigger, _effective_max_tokens(payload))
+
+
+def _overflow_retry_thresholds(
+    refused_tokens: int,
+    max_tokens: Optional[int],
+    stated: Optional[tuple[int, int]] = None,
+) -> list[int]:
     """Half the refused prompt, then looser, then the trigger whose prompt budget is one token
-    under the refused prompt: a dominant latest turn still gets the older turns dropped."""
+    under the refused prompt: a dominant latest turn still gets the older turns dropped.
+
+    ``stated`` (prompt tokens, window) from the refusal caps the probes first at that window's
+    trigger, since half a prompt over twice the window still overflows (#24295)."""
     from core.inference.context_window import prompt_budget
 
     low, high = 1, max(2, 2 * refused_tokens + (max_tokens or 0))
@@ -33245,7 +33633,21 @@ def _overflow_retry_thresholds(refused_tokens: int, max_tokens: Optional[int]) -
             high = mid
         else:
             low = mid + 1
-    return [max(1, refused_tokens * eighths // 8) for eighths in (4, 5, 6, 7)] + [low]
+    probes = [max(1, refused_tokens * eighths // 8) for eighths in (4, 5, 6, 7)] + [low]
+    if not stated:
+        return probes
+    stated_prompt, stated_window = stated
+    # The provider counts its own tokens; scale its window by how our count of the same prompt compares.
+    cap = max(
+        1,
+        int(
+            stated_window
+            * (1 - _EXTERNAL_COMPACTION_HEADROOM)
+            * refused_tokens
+            / max(1, stated_prompt)
+        ),
+    )
+    return list(dict.fromkeys([min(probe, cap) for probe in probes] + probes))
 
 
 _CLIPPED_RESULT_MIN_CHARS = 400
@@ -33316,10 +33718,22 @@ def _clip_turn_tool_results(
     return True
 
 
-def _sent_recall_tokens(conversation: list[dict], thread_id: Optional[str], count) -> int:
-    from core.inference.llama_cpp import _with_sent_recall
-    resent = _with_sent_recall(conversation, thread_id)
-    return count(resent) if resent is not conversation else 0
+def _sent_recall(
+    conversation: list[dict], thread_id: Optional[str], count
+) -> tuple[int, bool, int]:
+    from core.inference.llama_cpp import _sent_recall_blocks
+    from core.inference.tools import _last_user_text
+
+    resent, kept_cost = _sent_recall_blocks(conversation, thread_id)
+    if resent is conversation:
+        return 0, False, 0
+    newest = next(
+        (i for i in range(len(conversation) - 1, -1, -1) if conversation[i].get("role") == "user"),
+        None,
+    )
+    if newest is None or not _last_user_text(conversation):
+        return count(resent), True, kept_cost
+    return count(resent), resent[newest] is not conversation[newest], kept_cost
 
 
 def _fresh_recall_floor() -> int:
@@ -33329,11 +33743,11 @@ def _fresh_recall_floor() -> int:
     )
 
 
-def _recall_needs_compaction(sent: int, plain: int, target: int, offered: bool) -> bool:
+def _recall_needs_compaction(sent: int, kept_cost: int, target: int, looks_up: bool) -> bool:
     from core.inference.llama_cpp import _kept_recall_cap
-    if not sent or offered:
+    if not sent or not looks_up:
         return sent > target
-    return min(target - sent, _kept_recall_cap() - (sent - plain)) < _fresh_recall_floor()
+    return min(target - sent, _kept_recall_cap() - kept_cost) < _fresh_recall_floor()
 
 
 def _recall_budgets(
@@ -33386,12 +33800,14 @@ def _fit_external_context(
     count_tokens: Optional[Callable[[list[dict]], int]] = None,
     unsummarised: Optional[list[dict]] = None,
     summary_covered: int = 0,
+    refits: Optional[dict] = None,
 ) -> tuple[list[dict], Optional[dict], Optional[int]]:
     """``branch`` is the client's request when ``messages`` is a tool loop's conversation: recall
     queries the user's turn, not a controller re-prompt, and still filters on the loop's turns.
     ``can_reset`` lets the fit start a checkpoint epoch, which /compact needs; ``replays_manual``
     replays a /compact epoch on a request that may not start one. ``unsummarised`` is ``messages``
-    before a summary replaced its oldest turns, so those are archived and recalled too."""
+    before a summary replaced its oldest turns.
+    ``refits``: one request's recall-refit memory; later tool passes keep its cut, so dropped turns stay dropped."""
     from core.inference import cloud_compaction
     from core.inference.context_window import (
         _ATTACHMENT_FIT_MARGIN,
@@ -33424,6 +33840,7 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
+    recap = {}
     has_summary_branch = bool(summary_covered and unsummarised is not None)
     sticky_branch = unsummarised if has_summary_branch else messages
     if (can_reset or replays_manual) and first_pass:
@@ -33435,6 +33852,7 @@ def _fit_external_context(
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
             allow_summary_boundary = has_summary_branch,
+            recap = recap,
         )
         if has_summary_branch and sticky:
             sticky = max(0, sticky - summary_covered)
@@ -33453,6 +33871,7 @@ def _fit_external_context(
             can_reset = False,
             compaction_headroom_ratio = ratio,
             allow_summary_boundary = has_summary_branch,
+            recap = recap,
         )
         if has_summary_branch and sticky:
             sticky = max(0, sticky - summary_covered)
@@ -33490,6 +33909,7 @@ def _fit_external_context(
             sticky_dropped = sticky_dropped,
             sticky_is_checkpoint = sticky_is_checkpoint,
             sticky_manual = sticky_manual,
+            **recap,
             checkpoint_source = branch,
             force_reset = force_reset,
             can_reset = can_reset,
@@ -33497,28 +33917,58 @@ def _fit_external_context(
             **_compaction_fit_kwargs(policy, ratio),
         )
 
-    def resent_tokens(fitted: list[dict], truncation: Optional[dict]) -> int:
+    def resent(fitted: list[dict], truncation: Optional[dict]) -> tuple[int, bool, int]:
         if not (truncation and truncation.get("fits")):
-            return 0
-        return _sent_recall_tokens(fitted, str(thread_id) if thread_id else None, _count)
+            return 0, False, 0
+        return _sent_recall(fitted, str(thread_id) if thread_id else None, _count)
 
     # Keep sent blocks while they fit: dropping one makes the provider re-read everything after it.
     target = prompt_budget(context_length, max_tokens)
-    fitted, truncation = fit(sticky)
-    sent_tokens = resent_tokens(fitted, truncation)
+    remembered = bool(
+        refits
+        and sticky
+        and refits.get("sticky") == sticky
+        and not force_reset
+        and not sticky_manual
+    )
+    boundary = refits["cut"] if remembered else sticky
+    fitted, truncation = fit(boundary)
+    sent_tokens, skips_lookup, kept_cost = resent(fitted, truncation)
+
+    def looks_up(truncation) -> bool:
+        # Looks up without search_conversation, on an epoch's first turn, or on rolling fits (no epoch start).
+        return not recall_offered or bool((truncation or {}).get("checkpoint_started", True))
+
     if (
-        sticky
+        boundary
         and not sticky_manual
         and _recall_needs_compaction(
-            sent_tokens, (truncation or {}).get("prompt_tokens_after") or 0, target, recall_offered
+            sent_tokens,
+            kept_cost,
+            target,
+            looks_up(truncation) and not skips_lookup,
         )
     ):
         fitted, truncation = fit(0)
-        sent_tokens = resent_tokens(fitted, truncation)
-        if sent_tokens and not sticky_is_checkpoint:
-            # A fresh rolling fit can pick the very same cut when the plain turns are small.
-            fitted, truncation = fit(sticky + 1)
-            sent_tokens = resent_tokens(fitted, truncation)
+        reset = (truncation or {}).get("checkpoint") is True
+        dropped = int((truncation or {}).get("dropped_messages") or 0)
+        sent_tokens, _, _ = resent(fitted, truncation)
+        if sent_tokens and not reset and not sticky_is_checkpoint and dropped <= boundary:
+            fitted, truncation = fit(boundary + 1)
+            sent_tokens, _, _ = resent(fitted, truncation)
+        # A reset epoch is replayed from its own record; a rolling cut is saved with its turn.
+        if (
+            refits is not None
+            and sticky
+            and not reset
+            and not sticky_is_checkpoint
+            and truncation
+            and truncation.get("fits")
+        ):
+            refits.update(sticky = sticky, cut = int(truncation.get("dropped_messages") or 0))
+    elif remembered and truncation and truncation.get("fits"):
+        # A pass that overflowed on its own cut deeper: later passes must not come back above it.
+        refits["cut"] = max(boundary, int(truncation.get("dropped_messages") or 0))
     keep_sent = sent_tokens <= target
     if truncation and _records_boundary(truncation):
         # From the fit, not the recalled list: inline recall swaps the latest user dict and the
@@ -33547,7 +33997,7 @@ def _fit_external_context(
             query_messages = branch,
             thread_id = str(thread_id) if thread_id else None,
             style = "inline",
-            force_recall = not recall_offered or bool(truncation.get("checkpoint_started", True)),
+            force_recall = looks_up(truncation),
             recall_done = not truncation.get("fits", True),
             **_recall_budgets(
                 context_length,
@@ -33570,11 +34020,29 @@ def _fit_external_context(
     return fitted, truncation, max_tokens
 
 
+def _fit_external_tool_turn(state, messages, payload, **kwargs):
+    candidate = _extend_checkpoint_fit(state, messages)
+    if candidate is not None:
+        fitted, truncation, limit = _fit_external_context(
+            candidate, payload, first_pass = False, **kwargs
+        )
+        if not truncation or (not truncation.get("dropped_messages") and truncation.get("fits")):
+            state.update(input = list(messages), fitted = fitted)
+            return fitted, truncation, limit
+        # A new boundary must count from the full branch, without repeating /compact.
+        payload = payload.model_copy(update = {"compact_context": None})
+    fitted, truncation, limit = _fit_external_context(messages, payload, **kwargs)
+    if truncation and truncation.get("checkpoint") is True:
+        state.update(input = list(messages), fitted = fitted)
+    return fitted, truncation, limit
+
+
 class _ExternalCompactionPlan:
     """What a cloud request's fit found before any summary call: ``to_summarise`` is non-empty
     when the same connection has to be asked for a summary first."""
 
     __slots__ = (
+        "count",
         "messages",
         "body",
         "current",
@@ -33606,6 +34074,7 @@ def _plan_external_compaction(
     summarise: bool = True,
     branch: Optional[list[dict]] = None,
     written: tuple[dict, ...] = (),
+    anchor = None,
 ) -> _ExternalCompactionPlan:
     """``auto`` fits to the request's compaction_threshold; without it only a saved summary is
     replayed. ``force`` summarises everything before the newest user turn whether or not the
@@ -33626,7 +34095,7 @@ def _plan_external_compaction(
     plan.record = None
     plan.to_summarise = []
     plan.body = cloud_compaction.body_messages(messages)
-    count = _external_token_counter(payload, tools)
+    plan.count = count = _external_token_counter(payload, tools, anchor)
     plan.prompt_tokens = count(messages)
     if plan.auto:
         plan.context_length, plan.max_tokens = _external_fit_limits(payload, plan.prompt_tokens)
@@ -33653,10 +34122,13 @@ def _plan_external_compaction(
     # Sent recall blocks go out again, so they count toward the next summary.
     over = False
     if plan.budget is not None:
-        sent_tokens = _sent_recall_tokens(plan.current, thread_id, count)
+        sent_tokens, skips_lookup, kept_cost = _sent_recall(plan.current, thread_id, count)
         plain = count(plan.current)
         over = plain > plan.budget or _recall_needs_compaction(
-            sent_tokens, plain, plan.budget, "search_conversation" in _catalog_names(tools)
+            sent_tokens,
+            kept_cost,
+            plan.budget,
+            "search_conversation" not in _catalog_names(tools) and not skips_lookup,
         )
     cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
@@ -33706,7 +34178,7 @@ async def _finish_external_compaction(
     from core.inference.llama_cpp import _archive_and_recall
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
-    count = _external_token_counter(payload, tools)
+    count = plan.count
     current = plan.current
     summary_failed = plan.summary_failed
     summarised_now = False
@@ -33738,7 +34210,11 @@ async def _finish_external_compaction(
                         getattr(client, "provider_type", None),
                         getattr(client, "api_type", None),
                     ),
-                    thread_id = payload.thread_id,
+                    thread_id = (
+                        None
+                        if getattr(client, "provider_type", None) == "claude_agent"
+                        else payload.thread_id
+                    ),
                     # Past collect_summary's own timers, so a stall reads as timed out.
                     read_timeout = first_line_timeout + cloud_compaction.SUMMARY_IDLE_TIMEOUT_S,
                 ),
@@ -33822,6 +34298,7 @@ async def _finish_external_compaction(
             branch = branch,
             tool_loop = tool_loop,
             keep_ids = cloud_compaction.summary_turn_ids(current) | turn_ids,
+            count_tokens = count,
             unsummarised = plan.messages,
             summary_covered = summary_covered,
         )
@@ -33861,7 +34338,7 @@ async def _finish_external_compaction(
         # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
-        sent_tokens = _sent_recall_tokens(current, thread_id, count)
+        sent_tokens, _, _ = await asyncio.to_thread(_sent_recall, current, thread_id, count)
         keep_sent = bool(room_for) and sent_tokens <= prompt_budget(room_for, max_tokens)
         recalled = await asyncio.to_thread(
             _archive_and_recall,
@@ -33979,6 +34456,26 @@ async def _heal_upstream_sse(lines, make_healer):
                 await close()
             except RuntimeError:
                 pass
+
+
+async def _apply_served_memory(payload, provider_type, client, model) -> None:
+    from core.chat_memory import apply_to_request
+    memory_window = await served_memory_window(
+        provider_type,
+        payload.context_window,
+        payload.compaction_threshold,
+        _compaction_share(payload) if payload.context_overflow == "truncate_oldest" else None,
+        lambda: client.served_context_window(model),
+    )
+    apply_to_request(payload, memory_window)
+
+
+def _first_token_override(saved: Optional[dict], provider_type: str) -> dict:
+    # Relayed Remote Unsloth chats run under the peer's own limit, so none of its chats take one.
+    if provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE:
+        return {}
+    minutes = (saved or {}).get("first_token_timeout_minutes")
+    return {} if minutes is None else {"first_token_timeout_minutes": minutes}
 
 
 async def _proxy_to_external_provider(
@@ -34129,16 +34626,28 @@ async def _proxy_to_external_provider(
             status_code = 400,
             detail = f"Unknown provider type: {provider_type}",
         )
+    if provider_type == "claude_agent":
+        if not claude_agent_enabled():
+            raise HTTPException(status_code = 403, detail = CLAUDE_AGENT_OFF)
+        if account_access.managed_account() or (
+            _request_has_api_key(request) and not _request_is_saved_credential_workflow(request)
+        ):
+            raise HTTPException(
+                status_code = 403,
+                detail = "Claude Agent is available only to the installation owner in the Studio UI.",
+            )
+        if payload.stream is not True:
+            raise HTTPException(status_code = 400, detail = "Claude Agent chat requires stream=true.")
     if not base_url:
         base_url = get_base_url(provider_type)
-    if not base_url:
+    if not base_url and provider_type != "claude_agent":
         raise HTTPException(
             status_code = 400,
             detail = f"Base URL is required for provider type: {provider_type}",
         )
     # Validate the proxy destination before the API key is decrypted, so a
     # refused target never sees a credential. A managed upstream is Unsloth's own loopback.
-    if managed is None:
+    if managed is None and provider_type != "claude_agent":
         try:
             base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
             if saved_provider_snapshot is None and await asyncio.to_thread(
@@ -34279,6 +34788,17 @@ async def _proxy_to_external_provider(
             mark_subscription_catalog_stale(payload.provider_id)
             if model not in _allowed_codex_models():
                 raise HTTPException(status_code = 400, detail = "Choose a curated Codex model.")
+        _codex_window = (listed_model or {}).get("context_length")
+        if not isinstance(_codex_window, int) or _codex_window <= 0:
+            _codex_window = None
+        _codex_window = min(filter(None, (payload.context_window, _codex_window)), default = None)
+        _codex_auto = payload.context_overflow == "truncate_oldest"
+        if _codex_auto and _codex_window:
+            payload = _with_served_compaction_window(payload, _codex_window)
+        if _codex_auto and payload.compaction_threshold:
+            payload = payload.model_copy(
+                update = {"compaction_threshold": _fit_length_for_trigger(payload)}
+            )
         _codex_promoted_parts: list = []
         chat_messages = await _build_external_messages_async(
             payload.messages,
@@ -34316,6 +34836,10 @@ async def _proxy_to_external_provider(
                 user_folder = await _tools_run_in_user_folder(payload, studio_tool_payloads),
                 full_access_only = True,
             )
+            if payload.tool_choice != "none":
+                _codex_nudge = _apply_compaction_nudge(
+                    _codex_nudge, studio_tool_payloads, payload = payload
+                )
             chat_messages = _append_to_codex_instructions(chat_messages, _codex_nudge)
         _refuse_unused_mcp_image(_mcp_image, _catalog_names(studio_tool_payloads))
         chat_messages = _prepend_current_date_to_messages(
@@ -34354,8 +34878,136 @@ async def _proxy_to_external_provider(
             from core.inference.openai_codex_tool_loop import (
                 CodexRunContext,
                 CodexToolPolicy,
+                CodexTransport,
                 stream_codex_with_studio_tools,
             )
+
+            from core.inference import cloud_compaction
+
+            class _SummaryClient:
+                def stream_chat_completion(self, *, messages, max_tokens, **kwargs):
+                    return client.stream(
+                        provider_id = payload.provider_id,
+                        thread_id = payload.thread_id,
+                        messages = messages,
+                        model = model,
+                        max_tokens = max_tokens,
+                        reasoning_effort = None,
+                        tools = None,
+                        tool_choice = "none",
+                        cancel_event = cancel_event,
+                    )
+
+            manual = bool(payload.compact_context and payload.thread_id)
+            checkpoint = payload.compaction_mode == "checkpoint"
+            replay = False
+            if payload.thread_id and not (manual or _codex_auto):
+                if checkpoint:
+                    from storage import studio_db
+                    replay = await asyncio.to_thread(
+                        studio_db.chat_thread_has_context_truncation, str(payload.thread_id)
+                    )
+                elif payload.compaction_mode != "rolling":
+                    replay = await asyncio.to_thread(
+                        cloud_compaction.thread_has_summaries, str(payload.thread_id)
+                    )
+            written = []
+            refits = {}
+            checkpoint_pass = {}
+            codex_usage = None
+            if studio_tool_payloads and _codex_window:
+                from core.inference.prompt_usage import PromptUsage
+                codex_usage = PromptUsage(_codex_window)
+
+            async def fit_turn(messages, tools, refused):
+                nonlocal manual
+                if refused is not None:
+                    if not _codex_auto:
+                        yield None
+                        return
+                    count = _external_token_counter(payload, tools)
+                    before = count(refused)
+                if payload.compaction_mode in ("rolling", "checkpoint"):
+                    if (
+                        refused is None
+                        and not (_codex_auto and payload.compaction_threshold)
+                        and not (checkpoint and payload.thread_id)
+                    ):
+                        yield messages, _effective_max_tokens(payload)
+                        return
+                    thresholds = (
+                        _overflow_retry_thresholds(before, _effective_max_tokens(payload))
+                        if refused is not None
+                        else [payload.compaction_threshold if _codex_auto else None]
+                    )
+                    for threshold in thresholds:
+                        if refused is not None:
+                            checkpoint_pass.clear()
+                        fit_payload = payload.model_copy(
+                            update = {
+                                "context_policy": payload.compaction_mode,
+                                "compact_context": manual,
+                                "compaction_threshold": threshold
+                                or _codex_window
+                                or _EXTERNAL_COMPACTION_THRESHOLD_MAX,
+                            }
+                        )
+                        fitted, truncation, limit = await asyncio.to_thread(
+                            _fit_external_tool_turn,
+                            checkpoint_pass,
+                            copy.deepcopy(messages) if refused is not None else messages,
+                            fit_payload,
+                            tools = tools,
+                            branch = chat_messages,
+                            tool_loop = bool(policy),
+                            can_reset = checkpoint and payload.tool_choice != "none",
+                            replays_manual = checkpoint,
+                            refits = refits,
+                            count_tokens = _external_token_counter(fit_payload, tools, codex_usage),
+                        )
+                        if refused is None or (
+                            truncation
+                            and truncation.get("fits")
+                            and truncation.get("dropped_messages")
+                        ):
+                            break
+                else:
+                    plan = await asyncio.to_thread(
+                        _plan_external_compaction,
+                        messages,
+                        payload,
+                        tools = tools,
+                        auto = _codex_auto,
+                        force = "overflow" if refused is not None else "manual" if manual else None,
+                        branch = chat_messages,
+                        written = tuple(written),
+                        anchor = codex_usage,
+                    )
+                    if plan.to_summarise:
+                        yield cloud_compaction.COMPACTING_SSE_LINE
+                    fitted, truncation, limit = await _finish_external_compaction(
+                        plan,
+                        payload,
+                        client = _SummaryClient(),
+                        model = model,
+                        tools = tools,
+                        branch = chat_messages,
+                        tool_loop = bool(policy),
+                    )
+                    if plan.record:
+                        written.append(plan.record)
+                    if manual and plan.summary_error:
+                        yield cloud_compaction.compaction_failed_sse_line(plan.summary_error)
+                manual = False
+                fitted = _date_a_fitted_system_turn(fitted, request, bool(policy))
+                if refused is not None and count(fitted) >= before:
+                    yield None
+                    return
+                if truncation and truncation.get("dropped_messages"):
+                    yield _context_truncated_sse_chunk(
+                        f"chatcmpl-{uuid.uuid4().hex}", model, truncation
+                    ).rstrip("\n")
+                yield fitted, limit
 
             run = CodexRunContext(
                 provider_id = payload.provider_id,
@@ -34370,6 +35022,9 @@ async def _proxy_to_external_provider(
                 supports_vision = model_supports_vision,
                 promoted_image_parts = tuple(_codex_promoted_parts),
                 max_tokens = _effective_max_tokens(payload),
+                context_window = _codex_window,
+                prompt_usage = codex_usage,
+                message_fitter = fit_turn if _codex_auto or manual or replay else None,
             )
             policy = (
                 CodexToolPolicy(
@@ -34423,7 +35078,9 @@ async def _proxy_to_external_provider(
                 refresh_access = _refresh_codex_access,
             )
             try:
-                # Closing upstream from the watcher makes cancel immediate even while no SSE line arrives.
+                if _ui_events and _codex_auto:
+                    frame = {"type": "context_usage", "context_window": _codex_window}
+                    yield f"data: {json.dumps(frame)}\n\n"
                 generator = (
                     stream_codex_with_studio_tools(
                         client,
@@ -34433,18 +35090,11 @@ async def _proxy_to_external_provider(
                         mcp_image = _mcp_image,
                     )
                     if policy
-                    else client.stream(
-                        provider_id = run.provider_id,
-                        thread_id = run.thread_id,
+                    else CodexTransport(client, run).stream(
                         messages = run.messages,
-                        model = run.model,
-                        max_tokens = _effective_max_tokens(payload),
-                        reasoning_effort = run.reasoning_effort,
-                        response_format = run.response_format,
                         tools = tool_payloads,
                         tool_choice = payload.tool_choice,
                         cancel_event = cancel_event,
-                        continue_final_message = run.continue_final_message,
                     )
                 )
                 async for line in generator:
@@ -34659,6 +35309,8 @@ async def _proxy_to_external_provider(
             relay_client.set_header_context(payload.thread_id, model)
         relay_headers = relay_client._chat_headers(payload.thread_id)
         if await remote_unsloth.remote_runs_tools(_external_http_client(), base_url, relay_headers):
+            if size_memory:
+                await _apply_served_memory(payload, provider_type, relay_client, model)
             return _relay_to_remote_unsloth(
                 payload,
                 request,
@@ -34677,6 +35329,10 @@ async def _proxy_to_external_provider(
     _supports_vision = (
         managed.supports_vision if managed is not None else _pinfo.get("supports_vision", False)
     )
+    timeout_source = saved_provider_snapshot
+    if timeout_source is None and managed is None and payload.provider_id:
+        # A browser-held key skips the saved row above, but its own limit still applies.
+        timeout_source = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
     client = await asyncio.to_thread(
         ExternalProviderClient,
         provider_type = provider_type,
@@ -34687,6 +35343,7 @@ async def _proxy_to_external_provider(
         **({"request_usage": True} if request_usage else {}),
         **({"extra_headers": extra_headers} if extra_headers else {}),
         **({"managed_loopback": True} if managed is not None else {}),
+        **_first_token_override(timeout_source, provider_type),
     )
     from core.inference.tools import set_local_tokenizer_applies
 
@@ -34695,14 +35352,7 @@ async def _proxy_to_external_provider(
     if extra_headers:
         client.set_header_context(payload.thread_id, model)
     if size_memory:
-        memory_window = await served_memory_window(
-            provider_type,
-            payload.context_window,
-            payload.compaction_threshold,
-            _compaction_share(payload) if payload.context_overflow == "truncate_oldest" else None,
-            lambda: client.served_context_window(model),
-        )
-        apply_to_request(payload, memory_window)
+        await _apply_served_memory(payload, provider_type, client, model)
     _live_inputs = None
     if (
         provider_type == "openrouter"
@@ -34723,8 +35373,8 @@ async def _proxy_to_external_provider(
     _external_promoted_parts: list = []
     chat_messages = await _build_external_messages_async(
         payload.messages,
-        # Provider-wide flag for caller images; model-level answer gates MCP promotion only.
-        _supports_vision,
+        # Model-level answer gates MCP promotion; caller images drop only for a registry text-only model.
+        _external_reads_caller_images(_supports_vision, model, _pinfo),
         provider_type = provider_type,
         base_url = base_url,
         api_type = api_type,
@@ -34847,31 +35497,20 @@ async def _proxy_to_external_provider(
     )
     if _external_nudge:
         chat_messages = _append_to_system_message(chat_messages, _external_nudge)
+    _loads_own_window = provider_type in _LOADS_OWN_WINDOW_PROVIDERS
     # UNSLOTH_CONTEXT_OVERFLOW must not bypass Studio's auto-compact switch.
     if (
         managed is None
         and payload.context_overflow == "truncate_oldest"
-        and (provider_type == "ollama" or not payload.compaction_threshold)
+        and (_loads_own_window or not payload.compaction_threshold)
     ):
         # a self-hosted server reports its startup window when the catalog has none.
         _loaded_window = None
-        if provider_type == "ollama" or not payload.context_window:
-            # Ollama loads its own num_ctx, usually far below the catalogued window.
+        if _loads_own_window or not payload.context_window:
             _loaded_window = await client.served_context_window(model)
         _served_window = min(filter(None, (payload.context_window, _loaded_window)), default = None)
         if _served_window and (_loaded_window or not payload.compaction_threshold):
-            _threshold = min(
-                _EXTERNAL_COMPACTION_THRESHOLD_MAX,
-                int(_served_window * _compaction_share(payload)),
-            )
-            payload = payload.model_copy(
-                update = {
-                    "context_window": _served_window,
-                    "compaction_threshold": min(
-                        payload.compaction_threshold or _threshold, _threshold
-                    ),
-                }
-            )
+            payload = _with_served_compaction_window(payload, _served_window)
 
     _meter_window, _meter_display_only = None, False
     _meter_frame = (
@@ -34892,6 +35531,10 @@ async def _proxy_to_external_provider(
         served = await client.served_context_window(model)
         return min(served, payload.context_window or served) if served else None
 
+    _usage_anchor = None
+    if run_studio_tool_loop and managed is None and payload.context_window:
+        from core.inference.prompt_usage import PromptUsage
+        _usage_anchor = PromptUsage(payload.context_window)
     _reply_room = None
     if (
         managed is None
@@ -34924,7 +35567,7 @@ async def _proxy_to_external_provider(
                 # Fitted prompts are counted as sent: an irreducible turn can stay above the threshold.
                 return _window_room_max_tokens(
                     _reply_window,
-                    _external_token_counter(_room_payload, tools)(messages),
+                    _external_token_counter(_room_payload, tools, _usage_anchor)(messages),
                     threshold,
                 )
 
@@ -34944,6 +35587,11 @@ async def _proxy_to_external_provider(
             update = {
                 "compaction_threshold": min(payload.compaction_threshold, payload.context_window)
             }
+        )
+    if payload.context_overflow == "truncate_oldest" and payload.compaction_threshold:
+        # The setting names where the PROMPT compacts; the fit reserves the reply on top (#24626).
+        payload = payload.model_copy(
+            update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
     _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
@@ -35003,6 +35651,7 @@ async def _proxy_to_external_provider(
 
     # Managed local engines keep the evicting fit, with its /compact checkpoint epochs.
     _checkpoint_pass: dict = {}
+    _recall_refits: dict = {}
     # Set when the server refused the recall tool: its turns are refit with inline recall.
     _recall_withdrawn = False
     _first_payload = _evicting_payload
@@ -35018,49 +35667,22 @@ async def _proxy_to_external_provider(
 
     async def _managed_context_fitter(messages, tools):
         nonlocal _first_payload
-        # After a checkpoint fit, later passes extend its result, as the GGUF loop does.
-        candidate = _extend_checkpoint_fit(_checkpoint_pass, messages)
-        later = candidate is not None
-
-        def fit(conversation, fit_payload, first_pass):
-            return _fit_external_context(
-                conversation,
-                fit_payload,
-                tools = tools,
-                branch = _request_branch,
-                tool_loop = run_studio_tool_loop and not _calls_disabled and not _recall_withdrawn,
-                # The NPU has no compaction of its own, so /compact resets here as on GGUF.
-                can_reset = (not _rolling_only and not _calls_disabled and _model_can_reset),
-                first_pass = first_pass,
-                replays_manual = not _rolling_only,
-            )
-
-        refit = not later
-        if later:
-            fitted, truncation, fallback_max_tokens = await asyncio.to_thread(
-                fit, candidate, _evicting_payload, False
-            )
-            refit = bool(
-                truncation and (truncation.get("dropped_messages") or not truncation.get("fits"))
-            )
-            if refit:
-                # Boundaries must count the full branch, so an overflow refits it without /compact.
-                fitted, truncation, fallback_max_tokens = await asyncio.to_thread(
-                    fit,
-                    messages,
-                    _evicting_payload.model_copy(update = {"compact_context": None}),
-                    True,
-                )
-        else:
-            # /compact applies to the loop's first fit only, whether or not it evicted anything.
-            fitted, truncation, fallback_max_tokens = await asyncio.to_thread(
-                fit, messages, _first_payload, True
-            )
+        result = await asyncio.to_thread(
+            _fit_external_tool_turn,
+            _checkpoint_pass,
+            messages,
+            _first_payload,
+            tools = tools,
+            branch = _request_branch,
+            tool_loop = run_studio_tool_loop and not _calls_disabled and not _recall_withdrawn,
+            can_reset = not _rolling_only and not _calls_disabled and _model_can_reset,
+            replays_manual = not _rolling_only,
+            refits = _recall_refits,
+            count_tokens = _external_token_counter(_first_payload, tools, _usage_anchor),
+        )
+        if _first_payload.compact_context:
             _first_payload = _evicting_payload.model_copy(update = {"compact_context": None})
-        # A refit moves the boundary, so the next pass extends this result, not the stale one.
-        if (later and not refit) or (refit and truncation and truncation.get("checkpoint") is True):
-            _checkpoint_pass.update(input = list(messages), fitted = fitted)
-        return fitted, truncation, fallback_max_tokens
+        return result
 
     # The loop passes this turn's catalogue: a withdrawn one (tool_choice "none", spent budget) costs nothing.
     async def _external_fit_steps(
@@ -35091,7 +35713,9 @@ async def _proxy_to_external_provider(
             # The tightest probe that fit by shortening alone, used when no probe can drop a turn.
             clipped = None
             for threshold in _overflow_retry_thresholds(
-                refused_tokens, _effective_max_tokens(unbounded)
+                refused_tokens,
+                _effective_max_tokens(unbounded),
+                cloud_compaction.refused_overflow_counts(),
             ):
                 bound = {"compaction_threshold": threshold}
                 _evicting_payload = unbounded.model_copy(update = bound)
@@ -35122,6 +35746,7 @@ async def _proxy_to_external_provider(
                     force = force,
                     branch = _request_branch,
                     written = tuple(_written_summaries),
+                    anchor = _usage_anchor,
                 )
             if plan.to_summarise and not _non_stream_custom_responses:
                 yield cloud_compaction.COMPACTING_SSE_LINE
@@ -35241,6 +35866,14 @@ async def _proxy_to_external_provider(
 
     cancel_event = _external_cancel_event(request)
     cancel_keys = tuple(key for key in (payload.cancel_id, payload.session_id) if key)
+    _claude_thread = (
+        payload.thread_id
+        if provider_type == "claude_agent"
+        and payload.thread_id
+        and not _request_has_api_key(request)
+        and await asyncio.to_thread(_thread_is_saved, payload.thread_id)
+        else None
+    )
 
     async def _watch_disconnect() -> None:
         # tool execution may emit no SSE lines for minutes, so poll for disconnects.
@@ -35275,7 +35908,7 @@ async def _proxy_to_external_provider(
             prompt_cache_ttl = payload.prompt_cache_ttl,
             fast_mode = payload.fast_mode,
             response_format = _extract_response_format(payload),
-            thread_id = payload.thread_id,
+            thread_id = _claude_thread if provider_type == "claude_agent" else payload.thread_id,
             prompt_progress = bool(payload.stream),
         )
         # A managed runtime that drops a reply still closes with [DONE]; it is cut short, not done.
@@ -35312,12 +35945,23 @@ async def _proxy_to_external_provider(
                 loaded_mcp_tools = mcp_restored_names(
                     chat_messages, external_studio_tools, _mcp_listing_window
                 )
-            gen = stream_with_studio_tools(
-                OAICompatTransport(
+            if provider_type == "claude_agent":
+                from core.inference.claude_agent_transport import ClaudeAgentTransport
+                _loop_transport = ClaudeAgentTransport(
+                    model = model,
+                    max_tokens = _external_max_tokens,
+                    reasoning_effort = payload.reasoning_effort,
+                    enable_thinking = payload.enable_thinking,
+                    message_fitter = _external_context_fitter if _fit_active else None,
+                    thread_id = _claude_thread,
+                )
+            else:
+                _loop_transport = OAICompatTransport(
                     client,
                     model = model,
                     continue_final_message = _continue_final_message(payload),
                     message_fitter = _external_fit_steps if _fit_active else None,
+                    prompt_usage = _usage_anchor,
                     overflow_refitter = _external_overflow_refit if _overflow_recovery else None,
                     tools_refused_refitter = _recall_refused_refit if _recall_only_loop else None,
                     reply_limit = _reply_room,
@@ -35326,7 +35970,9 @@ async def _proxy_to_external_provider(
                     native_tool_format = native,
                     thought_closers_for = thought_closers_for,
                     **_provider_kwargs,
-                ),
+                )
+            gen = stream_with_studio_tools(
+                _loop_transport,
                 run = ToolLoopRun(
                     messages = chat_messages,
                     session_id = payload.session_id,
@@ -35366,6 +36012,9 @@ async def _proxy_to_external_provider(
                 cancel_event = cancel_event,
                 mcp_image = _mcp_image,
             )
+            if provider_type == "claude_agent":
+                from core.inference.claude_agent_transport import close_after
+                gen = close_after(gen, _loop_transport)
         else:
             _sent_messages = chat_messages
             _heal_names = (
@@ -37117,6 +37766,30 @@ async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
         yield
 
 
+class CompactChatRequest(BaseModel):
+    messages: list[ChatMessage]
+    context_length: int
+    max_tokens: int
+    preserve_indices: list[int] = []
+
+
+@router.post("/chat/compact")
+def compact_chat(payload: CompactChatRequest, current_subject: str = Depends(get_current_subject)):
+    """Fit a copy of a client-owned transcript. Keep the originals for retrieval by zero-based index."""
+    from core.inference.checkpoint import compact_client_history
+
+    window = min(payload.context_length, _monitor_context_length() or payload.context_length)
+    if not payload.messages or not 0 < payload.max_tokens < window:
+        raise HTTPException(422, "Supply messages and a positive reply budget below the window.")
+    messages = [message.model_dump(exclude_unset = True) for message in payload.messages]
+    try:
+        return compact_client_history(
+            messages, window, payload.max_tokens, payload.preserve_indices
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.post("/chat/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 @account_access.gpu_busy_route
 async def openai_chat_completions(
@@ -37332,9 +38005,11 @@ async def produce_openai_chat_completions(
         if payload.context_window and not memory_provider_type and payload.provider_id:
             row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
             memory_provider_type = row["provider_type"] if row else None
-        # Ollama's loaded num_ctx, read in the proxy, can be far below the catalogued window.
+        # The proxy reads a loaded window, often far below the catalogued one.
         memory_window = (
-            payload.context_window if memory_provider_type != "ollama" else None
+            payload.context_window
+            if memory_provider_type not in _LOADS_OWN_WINDOW_PROVIDERS
+            else None
         ) or await asyncio.to_thread(
             connection_memory_window,
             payload.provider_type,
@@ -37687,26 +38362,31 @@ async def produce_openai_chat_completions(
         if payload.stream and _wants_multiple_choices(payload):
             _raise_unsupported_n("streaming chat completions")
         model_info = backend.models.get(backend.active_model_name, {})
-        if _raw_param := _raw_grammar_param(payload):
+        _raw_param = _raw_grammar_param(payload)
+        if _raw_param and (
+            not model_info.get("is_mlx") or is_managed_engine(model_info.get("engine"))
+        ):
             _raise_unsupported_openai_parameter(
                 _raw_param,
-                f"{_raw_param} is a llama-server field and is applied only when a GGUF model "
-                "is loaded.",
+                f"{_raw_param} is a llama-server field and is applied only to GGUF models and "
+                "to MLX models run without a separate inference engine.",
             )
-        if _response_format_constrains_decoding(payload):
+        _guided_param = _guided_decoding_param(payload)
+        _guided = bool(_raw_param) or _response_format_constrains_decoding(payload)
+        if _guided:
             _audio_reply = model_info.get("is_audio") and model_info.get("audio_type") != "whisper"
             _transcribes = model_info.get("audio_type") == "whisper"
             _listens = payload.audio_base64 and model_info.get("has_audio_input")
             if _audio_reply or _transcribes or _listens:
                 _raise_unsupported_openai_parameter(
-                    "response_format",
-                    "response_format is not supported when the reply comes from an audio "
+                    _guided_param,
+                    f"{_guided_param} is not supported when the reply comes from an audio "
                     "route: a waveform admits no grammar, and transcription and audio-input "
                     "answers are decoded without one. Send the request to a text model.",
                 )
         # Callable client tools set the format aside (_response_format_beside_tools), so nothing
         # below applies, unless the request asks for Unsloth's own loop, which keeps the format.
-        if _response_format_constrains_decoding(payload) and (
+        if _guided and (
             _explicit_studio_tool_loop_requested(payload)
             or not _tools_outrank_response_format(payload, payload.tools)
         ):
@@ -37720,16 +38400,22 @@ async def produce_openai_chat_completions(
             if payload.tool_choice not in (None, "auto", "none"):
                 _raise_unsupported_openai_parameter(
                     "tool_choice",
-                    "response_format cannot be combined with a tool_choice that requires a "
+                    f"{_guided_param} cannot be combined with a tool_choice that requires a "
                     "call: guided decoding admits only the document, so no tool would be "
                     "called. Use tool_choice 'auto' or 'none'.",
                 )
-            if _continue_final_message(payload, thought = True):
+            if _continue_final_message(payload, thought = True) and (
+                _engine_grammar or not _continue_final_message(payload)
+            ):
                 _raise_unsupported_openai_parameter(
-                    "response_format",
-                    "response_format cannot resume a partial assistant message: guided "
-                    "decoding starts a new document rather than continuing the text before "
-                    "it. Send the turn without continue_final_message.",
+                    _guided_param,
+                    f"{_guided_param} cannot resume a partial assistant message: guided "
+                    + (
+                        "decoding starts a new document rather than continuing the text before it."
+                        if _engine_grammar
+                        else "decoding would write the document inside the resumed reasoning."
+                    )
+                    + " Send the turn without continue_final_message.",
                 )
             if not _engine_grammar:
                 await asyncio.get_running_loop().run_in_executor(
@@ -38519,6 +39205,11 @@ async def produce_openai_chat_completions(
     if _cut_recovery is not None:
         # The recovery rewrote the messages an auto-switch may already have parsed.
         _pre_parsed = None
+    _resume_note = (
+        _cut_recovery[0].partition("\nOriginal request:")[0]
+        if _cut_recovery and _cut_recovery[2]
+        else False
+    )
 
     # ── Parse messages (handles multimodal content parts) ─────
     # Reuse the pre-hook parse when an auto-switch already did it; otherwise parse the messages here.
@@ -38528,12 +39219,22 @@ async def produce_openai_chat_completions(
         system_prompt, chat_messages, extracted_image_b64 = _extract_content_parts(
             payload.messages, keep_tool_images = True
         )
+    _hoisted_system_prompt = system_prompt
+    _keep_late_system = (
+        await _late_system_lead_async(payload.messages, llama_backend) if using_gguf else None
+    )
+    if _keep_late_system is not None:
+        system_prompt = _leading_system_prompt(payload.messages)
     if using_gguf and not _has_system_turn(payload.messages):
         # Ollama applies a Modelfile SYSTEM only when the request has no system turn of its own.
         system_prompt = await asyncio.to_thread(_resident_ollama_system_prompt, llama_backend)
+        _hoisted_system_prompt = system_prompt
     if _cut_recovery is not None and not _cut_recovery[2]:
         # This request only: the next one rebuilds its system prompt without it.
         system_prompt = f"{(system_prompt or '').rstrip()}\n\n{_cut_recovery[0]}".strip()
+        _hoisted_system_prompt = (
+            f"{(_hoisted_system_prompt or '').rstrip()}\n\n{_cut_recovery[0]}".strip()
+        )
     # applied once so both backends inherit it, with or without tools, and never state it twice.
     _user_system_prompt = system_prompt
     # What renders through the processor template; the MCP scan runs off-loop (12 MB envelope).
@@ -38619,12 +39320,12 @@ async def produce_openai_chat_completions(
         # The loop's image cap counts the whole conversation, so seed it with replayed parts.
         _gguf_replayed_image_parts: list = []
         _reject_unresumable_thought(payload, llama_backend, _reject)
-        gguf_messages, _ = await _openai_messages_for_gguf_chat_async(
+        gguf_messages, _gguf_has_image = await _openai_messages_for_gguf_chat_async(
             payload,
             llama_backend.is_vision,
             _gguf_replayed_image_parts,
         )
-        gguf_messages = _set_or_prepend_system_message(gguf_messages, system_prompt)
+        gguf_messages = _place_system_prompt(gguf_messages, system_prompt, _keep_late_system)
         gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
         image_b64 = None
         for audio_b64, audio_format in prepared_audio:
@@ -38801,16 +39502,18 @@ async def produce_openai_chat_completions(
             _effective_confirm = _effective_confirm or _off_mode_sandbox_gate(payload, _ui_events)
             if _wants_multiple_choices(payload):
                 raise _reject_unsupported_n("GGUF tool chat completions")
+            # The loop reads the last turn as the user's, so late system turns stay hoisted here.
+            _keep_late_system = None
             # main's tool turn: the date and the caller's prompt, not the template's chat default.
             system_prompt = _apply_current_date_prompt(
-                _user_system_prompt,
+                _hoisted_system_prompt,
                 request,
                 include_api_key = True,
                 template_default = False,
                 tools = True,
                 controls = _date_controls,
             )
-            gguf_messages = _set_or_prepend_system_message(gguf_messages, system_prompt)
+            gguf_messages = _place_system_prompt(gguf_messages, system_prompt, _keep_late_system)
             # ── Tool-use system prompt nudge ──────────────────────
             _nudge = _build_tool_action_nudge(
                 tools = tools_to_use,
@@ -38835,7 +39538,9 @@ async def produce_openai_chat_completions(
                     system_prompt = system_prompt.rstrip() + "\n\n" + _nudge
                 else:
                     system_prompt = _nudge
-                gguf_messages = _set_or_prepend_system_message(gguf_messages, system_prompt)
+                gguf_messages = _place_system_prompt(
+                    gguf_messages, system_prompt, _keep_late_system
+                )
 
             from core.inference.tools import mcp_match_exchange
 
@@ -38984,8 +39689,10 @@ async def produce_openai_chat_completions(
                     context_overflow = _rolling_context_policy(payload),
                     context_policy = _request_context_policy(payload),
                     compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
+                    compaction_percent = _request_compaction_percent(payload),
                     compact_context = getattr(payload, "compact_context", None) is True,
-                    record_cut_thought = _cut_recovery is None and _cut_thought_recoverable(payload),
+                    record_cut_thought = _cut_thought_recoverable(payload),
+                    recovering_thought = _resume_note,
                 )
 
             _tool_admission_mode = "chat_tool_stream" if payload.stream else "chat_tool_nonstream"
@@ -39137,6 +39844,7 @@ async def produce_openai_chat_completions(
                     _stream_usage = None
                     _stream_timings = None
                     _stream_finish = None
+                    checkpoint = None
                     approval_flush_pending = False
 
                     def _release_held_mention():
@@ -39306,6 +40014,7 @@ async def produce_openai_chat_completions(
                             _stream_usage = event.get("usage")
                             _stream_timings = event.get("timings")
                             _stream_finish = event.get("finish_reason")
+                            checkpoint = event.get("reasoning_checkpoint")
                             continue
 
                         if event["type"] == "client_tool_calls":
@@ -39382,19 +40091,15 @@ async def produce_openai_chat_completions(
                     for chunk in _release_held_mention() + _flush_reasoning_extractor():
                         yield chunk
 
-                    final_chunk = ChatCompletionChunk(
-                        id = completion_id,
-                        created = created,
-                        model = model_name,
-                        choices = [
-                            ChunkChoice(
-                                delta = ChoiceDelta(),
-                                finish_reason = _clamp_finish_reason(_stream_finish),
-                            )
-                        ],
+                    yield _chat_final_chunk(
+                        completion_id,
+                        created,
+                        model_name,
+                        _clamp_finish_reason(_stream_finish),
+                        {"reasoning_checkpoint": checkpoint}
+                        if _ui_events and checkpoint is not None
+                        else None,
                     )
-                    # finish_reason chunk must precede the usage chunk and [DONE] for OpenAI clients.
-                    yield f"data: {final_chunk.model_dump_json(exclude_none = True)}\n\n"
                     usage_line = _openai_stream_usage_chunk(
                         payload,
                         completion_id,
@@ -39788,6 +40493,7 @@ async def produce_openai_chat_completions(
                     monitor_id,
                     {
                         "prompt_tokens": _prompt_tokens,
+                        "prompt_tokens_details": _usage.get("prompt_tokens_details"),
                         "completion_tokens": _completion_tokens,
                         "total_tokens": _prompt_tokens + _completion_tokens,
                     },
@@ -39872,6 +40578,36 @@ async def produce_openai_chat_completions(
 
         # ── Standard GGUF path (no tools) ─────────────────────
 
+        # Qwen4 can emit a second thinking block as answer text after a date-only system turn.
+        # Patch before admission counts the prompt; never strip literal tags from model output.
+        _image_prefix = None
+        if (
+            _gguf_has_image
+            and not _user_system_prompt
+            and system_prompt
+            and CURRENT_DATE_PROMPT_LINE_RE.fullmatch(system_prompt)
+            and ("enable_thinking", False) in _date_controls
+            and ("reasoning_effort", "off") in _date_controls
+            and gguf_messages[-1]["role"] == "user"
+            and getattr(llama_backend, "_architecture", None)
+            and not llama_backend.chat_template_override
+            and llama_backend._is_qwen4_model(llama_backend.gguf_path)
+        ):
+            from core.inference.qwen4_vision import apply_image_instruction, remember_image_answer
+
+            # Fixed seeds disable llama-server's prompt cache. Keep those requests stateless.
+            _scope = None
+            _pid = getattr(getattr(llama_backend, "_process", None), "pid", None)
+            if _pid and (payload.seed is None or (payload.seed & 0xFFFFFFFF) == 0xFFFFFFFF):
+                _scope = (current_account_id(), payload.thread_id, _pid, llama_backend.gguf_path)
+            _image_prefix = await asyncio.to_thread(
+                apply_image_instruction,
+                gguf_messages,
+                _local_chat_template(image = True),
+                _date_controls,
+                _scope,
+            )
+
         def gguf_generate(choice_index: int = 0):
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
@@ -39898,13 +40634,14 @@ async def produce_openai_chat_completions(
                 context_overflow = _rolling_context_policy(payload),
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
+                compaction_percent = _request_compaction_percent(payload),
                 compact_context = getattr(payload, "compact_context", None) is True,
                 thread_id = payload.thread_id,
                 # Tell the epoch gate tools are withheld; it cannot see that from process policy.
                 tools_withheld = _tool_loop_unusable,
                 chat_template_kwargs = _extra_chat_template_kwargs(payload),
-                # Once per thread: a recovery whose own thought is cut ends as before.
-                record_cut_thought = _cut_recovery is None,
+                record_cut_thought = _cut_thought_recoverable(payload),
+                recovering_thought = _resume_note,
                 stream_answer = bool(payload.stream),
             )
 
@@ -39962,6 +40699,7 @@ async def produce_openai_chat_completions(
                     _stream_usage = None
                     _stream_timings = None
                     _stream_finish = None
+                    checkpoint = None
                     while True:
                         if cancel_event.is_set():
                             mark_current_response_failed()
@@ -39995,6 +40733,7 @@ async def produce_openai_chat_completions(
                                 _stream_usage = cumulative.get("usage")
                                 _stream_timings = cumulative.get("timings")
                                 _stream_finish = cumulative.get("finish_reason")
+                                checkpoint = cumulative.get("reasoning_checkpoint")
                             elif cumulative.get("type") == "quote_cut":
                                 if _ui_events:
                                     yield _quote_cut_sse_chunk(completion_id, model_name)
@@ -40045,20 +40784,18 @@ async def produce_openai_chat_completions(
                         api_monitor.append_reply(monitor_id, final_visible)
                         yield _gguf_chat_delta_line(ChoiceDelta(content = final_visible))
 
-                    # Final chunk
-                    final_chunk = ChatCompletionChunk(
-                        id = completion_id,
-                        created = created,
-                        model = model_name,
-                        choices = [
-                            ChunkChoice(
-                                delta = ChoiceDelta(),
-                                finish_reason = _clamp_finish_reason(_stream_finish),
-                            )
-                        ],
+                    if _image_prefix and _stream_finish == "stop" and not cancel_event.is_set():
+                        remember_image_answer(_image_prefix, prev_text)
+
+                    yield _chat_final_chunk(
+                        completion_id,
+                        created,
+                        model_name,
+                        _clamp_finish_reason(_stream_finish),
+                        {"reasoning_checkpoint": checkpoint}
+                        if _ui_events and checkpoint is not None
+                        else None,
                     )
-                    # finish_reason chunk must precede the usage chunk and [DONE].
-                    yield f"data: {final_chunk.model_dump_json(exclude_none = True)}\n\n"
                     usage_line = _openai_stream_usage_chunk(
                         payload,
                         completion_id,
@@ -40419,6 +41156,12 @@ async def produce_openai_chat_completions(
                             parse_think_markers = _gguf_parse_think,
                             think_provenance = {**_gguf_think_prov, **_choice_mark},
                         )
+                        if (
+                            _image_prefix
+                            and completion_finish == "stop"
+                            and not cancel_event.is_set()
+                        ):
+                            remember_image_answer(_image_prefix, visible_text)
                         message_kwargs = {"content": visible_text}
                         if reasoning_text:
                             message_kwargs["reasoning_content"] = reasoning_text
@@ -40503,6 +41246,7 @@ async def produce_openai_chat_completions(
                     monitor_id,
                     {
                         "prompt_tokens": _prompt_tokens,
+                        "prompt_tokens_details": _prompt_details,
                         "completion_tokens": _sum_completion,
                         "total_tokens": _prompt_tokens + _sum_completion,
                     },
@@ -40886,7 +41630,9 @@ async def produce_openai_chat_completions(
         _sf_reply["ends"] += 1
         _sf_reply["turns"] += 1
 
-    def _sf_mark_cut_thought(reasoning: str, visible: str, stats, cancelled: bool) -> None:
+    def _sf_mark_cut_thought(
+        reasoning: str, visible: str, stats, cancelled: bool
+    ) -> Optional[bool]:
         """Hold an MLX thought the window cut, with no answer, whole (the parent has no MLX tokenizer)."""
         usage = (stats or {}).get("usage") or {}
         spent = (stats or {}).get("turn_completion_tokens") or usage.get("completion_tokens") or 0
@@ -40894,8 +41640,6 @@ async def produce_openai_chat_completions(
         thought = (_sf_resumed_reasoning if _sf_reply["first"] else "") + reasoning
         if (
             not _sf_model_info.get("is_mlx")
-            # Once per thread: a recovery whose own thought is cut ends as before.
-            or _cut_recovery is not None
             or _wants_multiple_choices(payload)
             # The text must be the last turn's: exactly one turn end after it, none before any turn.
             or _sf_reply["ends"] != (1 if _sf_reply["turns"] else 0)
@@ -40915,18 +41659,20 @@ async def produce_openai_chat_completions(
             return
         from core.inference import cut_thought
 
-        if cut_thought.mark(payload.thread_id, thought):
-            logger.info("MLX thought cut by the context window; the thread's next request compacts")
+        continuing = bool(_cut_recovery and _cut_recovery[2])
+        saved = cut_thought.mark(payload.thread_id, thought, continuing = continuing)
+        return saved if saved or continuing else None
 
     def _new_sf_reasoning_extractor(think_provenance = None):
-        prefilled = _sf_reasoning_prefilled
+        prefilled, parse = _sf_reasoning_prefilled, _sf_parse_think
         if _sf_continued_turn[0]:
             _sf_continued_turn[0] = False
             prefilled = _sf_resumes_thought
+            parse = parse and not _sf_single_block
         return _TallyingReasoningExtractor(
             _sf_text_tally,
             reply = _sf_reply,
-            parse_think_markers = _sf_parse_think,
+            parse_think_markers = parse,
             reasoning_prefilled = prefilled,
             single_block = _sf_single_block,
             think_provenance = think_provenance,
@@ -40997,19 +41743,22 @@ async def produce_openai_chat_completions(
             _sf_use_tools = False
             _sf_none_survived = True
 
+    # Read now: a delegating caller restores request state before the stream body runs.
+    _sf_reports_stop = getattr(request.state, "report_stopping_word", False)
     if _sf_use_tools and _wants_multiple_choices(payload):
         _raise_unsupported_n("non-GGUF tool chat completions", monitor_id)
 
     if _sf_use_tools and _response_format_constrains_decoding(payload):
+        _guided_param = _guided_decoding_param(payload)
         raise _reject(
             400,
             openai_error_body(
-                "response_format is not supported with Unsloth tool execution; "
+                f"{_guided_param} is not supported with Unsloth tool execution; "
                 "send the request without enable_tools or mcp_enabled to use "
                 "guided decoding.",
                 status = 400,
                 code = "unsupported_parameter",
-                param = "response_format",
+                param = _guided_param,
             ),
         )
 
@@ -41201,7 +41950,9 @@ async def produce_openai_chat_completions(
                 context_overflow = _sf_fit_overflow,
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
+                compaction_percent = _request_compaction_percent(payload),
                 compact_context = getattr(payload, "compact_context", None) is True,
+                recovering_thought = _resume_note,
                 **_sf_website_policy_kwargs,
                 **_sf_tool_progress_kwargs,
                 **({"client_tool_names": _sf_client_tool_names} if _sf_client_tool_names else {}),
@@ -41431,13 +42182,24 @@ async def produce_openai_chat_completions(
                 _stats = _sf_stats_holder.get("stats")
                 # The last turn's budget decides: an earlier capped turn does not truncate this answer.
                 _sf_finish = "stop" if cancel_event.is_set() else _stats_finish_reason(_stats)
+                checkpoint = None
                 if _sf_client_calls and not cancel_event.is_set():
                     _sf_finish = "tool_calls"
                 else:
-                    _sf_mark_cut_thought(
+                    checkpoint = _sf_mark_cut_thought(
                         _sf_reply["reasoning"], _sf_reply["visible"], _stats, cancel_event.is_set()
                     )
-                yield _chat_final_chunk(completion_id, created, model_name, _sf_finish)
+                yield _chat_final_chunk(
+                    completion_id,
+                    created,
+                    model_name,
+                    _sf_finish,
+                    {"reasoning_checkpoint": checkpoint}
+                    if _ui_events and checkpoint is not None
+                    else _stopping_word_fields(
+                        _sf_reports_stop and not cancel_event.is_set(), _stats, _sf_finish
+                    ),
+                )
                 # Outside the stats block: a run with unknown token count reports no stats.
                 api_monitor.set_perf(monitor_id, stop_reason = _sf_finish)
                 if _stats:
@@ -41984,7 +42746,9 @@ async def produce_openai_chat_completions(
                 context_overflow = _sf_fit_overflow,
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
+                compaction_percent = _request_compaction_percent(payload),
                 force_reset = getattr(payload, "compact_context", None) is True,
+                recovering_thought = _resume_note,
                 max_tokens = effective_max_tokens,
                 thread_id = payload.thread_id,
                 cancel_event = cancel_event,
@@ -42097,9 +42861,9 @@ async def produce_openai_chat_completions(
                         continue
                     if isinstance(cumulative, GenStreamError):
                         backend.reset_generation_state(cancel_event)
-                        _msg = _friendly_gen_stream_error(cumulative)
+                        _refused = _refused_parameter(cumulative, payload)
+                        _msg = _named_refusal(_friendly_gen_stream_error(cumulative), _refused)
                         api_monitor.fail(monitor_id, _msg)
-                        _refused = _refused_parameter(cumulative)
                         yield _openai_stream_error_sse(
                             openai_error_body(
                                 _msg,
@@ -42207,7 +42971,13 @@ async def produce_openai_chat_completions(
                 _sf_mark_cut_thought(
                     _sf_reply["reasoning"], _sf_reply["visible"], _stats, _cancelled
                 )
-                yield _chat_final_chunk(completion_id, created, model_name, _finish)
+                yield _chat_final_chunk(
+                    completion_id,
+                    created,
+                    model_name,
+                    _finish,
+                    _stopping_word_fields(_sf_reports_stop and not _cancelled, _stats, _finish),
+                )
                 # Outside the stats block: a run with unknown token count reports no stats.
                 api_monitor.set_perf(monitor_id, stop_reason = _finish)
                 if _stats:
@@ -42241,9 +43011,9 @@ async def produce_openai_chat_completions(
             except GenStreamErrorRaised as exc:
                 # Honor the public flag so operational errors surface their real message (compare-mode adapters).
                 backend.reset_generation_state(cancel_event)
-                _msg = _friendly_gen_stream_error(exc)
+                _refused = _refused_parameter(exc, payload)
+                _msg = _named_refusal(_friendly_gen_stream_error(exc), _refused)
                 api_monitor.fail(monitor_id, _msg)
-                _refused = _refused_parameter(exc)
                 yield _openai_stream_error_sse(
                     openai_error_body(
                         _msg, status = 400, code = "unsupported_parameter", param = _refused
@@ -42391,9 +43161,9 @@ async def produce_openai_chat_completions(
                     )
                 if isinstance(full_text, GenStreamError):
                     backend.reset_generation_state(cancel_event)
-                    _msg = _friendly_gen_stream_error(full_text)
+                    _refused = _refused_parameter(full_text, payload)
+                    _msg = _named_refusal(_friendly_gen_stream_error(full_text), _refused)
                     api_monitor.fail(monitor_id, _msg)
-                    _refused = _refused_parameter(full_text)
                     if _refused:
                         raise _reject(
                             400,
@@ -42413,7 +43183,7 @@ async def produce_openai_chat_completions(
                 # Heal only visible text so tool markup inside reasoning is never promoted.
                 _reasoning_text, _visible_text = _extract_responses_reasoning(
                     full_text,
-                    parse_think_markers = _sf_parse_think,
+                    parse_think_markers = _sf_parse_think and not (_sf_continue and _sf_single_block),
                     reasoning_prefilled = (
                         _sf_resumes_thought if _sf_continue else _sf_reasoning_prefilled
                     ),
@@ -42636,7 +43406,13 @@ async def produce_openai_chat_completions(
                 )
             api_monitor.finish(monitor_id)
             return _model_json_response_with_context_truncation(
-                response, _sf_context_truncation_holder["value"]
+                response,
+                _sf_context_truncation_holder["value"],
+                _stopping_word_fields(
+                    _sf_reports_stop and len(_choices) == 1 and not cancel_event.is_set(),
+                    _last_stats,
+                    _finish,
+                ),
             )
 
         except asyncio.CancelledError:
@@ -42649,9 +43425,9 @@ async def produce_openai_chat_completions(
         except GenStreamErrorRaised as exc:
             # Compare-mode adapter failure: honor the public flag and the refused parameter so a contract refusal stays a client error
             backend.reset_generation_state(cancel_event)
-            _msg = _friendly_gen_stream_error(exc)
+            _refused = _refused_parameter(exc, payload)
+            _msg = _named_refusal(_friendly_gen_stream_error(exc), _refused)
             api_monitor.fail(monitor_id, _msg)
-            _refused = _refused_parameter(exc)
             if _refused:
                 raise _reject(
                     400,
@@ -43234,7 +44010,7 @@ async def serve_sandbox_file(
 _OWNED_BY = "unsloth-studio"
 
 
-def _openai_model_objects() -> list[dict]:
+def _openai_model_objects(*, include_slot: bool = False) -> list[dict]:
     def objects_and_quant():
         llama = get_llama_cpp_backend()
         loaded = getattr(llama, "is_loaded", False)
@@ -43246,6 +44022,8 @@ def _openai_model_objects() -> list[dict]:
         for entry in entries:
             if quant and any(m["id"] == entry["id"] and m.get("quant") != quant for m in models):
                 entry = {**entry, "id": f"{entry['id']}:{quant}", "quant": quant}
+            if include_slot:
+                entry = {**entry, "primary": slot is None}
             models.append(entry)
     return models
 
@@ -43366,7 +44144,10 @@ def _slot_model_objects() -> list[dict]:
             entry["context_length"] = _ctx
         audio_type = model_info.get("audio_type")
         is_sep = audio_type == AUDIO_CPP_SEP_AUDIO_TYPE
-        if (
+        if _chat_model_reads_aloud(model_info):
+            entry["audio_workflows"] = ["speak"]
+            _add_audio_voices(entry, model_info.get("audio_options"))
+        elif (
             not model_info.get("is_mlx")
             and model_info.get("is_audio")
             and (audio_type in _TRANSFORMERS_TTS_AUDIO_TYPES or is_sep)
@@ -44059,7 +44840,7 @@ async def loaded_inference_models(current_subject: str = Depends(get_current_sub
     also discovers unloaded and media models, which an attaching coding agent does
     not need and which can take longer than its HTTP deadline on slow scan folders.
     """
-    models = await asyncio.to_thread(_openai_model_objects)
+    models = await asyncio.to_thread(_openai_model_objects, include_slot = True)
     return {"object": "list", "data": [{**entry, "loaded": True} for entry in models]}
 
 
@@ -44343,8 +45124,9 @@ _MLX_COMPLETION_FIELDS_OFF = {
     "timings_per_token": lambda v, b: v is False,
     "return_tokens": lambda v, b: v is False,
     "return_progress": lambda v, b: v is False,
-    "verbose": lambda v, b: v is False,
-    "response_fields": lambda v, b: v == [],
+    "verbose": lambda v, b: v is False or (v is True and _mlx_serves_verbose(b)),
+    # llama-server reads response_fields only into __verbose.
+    "response_fields": lambda v, b: True,
     "lora": lambda v, b: v == [],
     # A raw reply decodes without special tokens, so none can be kept.
     "preserved_tokens": lambda v, b: v == [],
@@ -44463,6 +45245,51 @@ def _mlx_completion_grammar(body: dict) -> Optional[str]:
         return grammar_from_json_schema(schema or {"type": "object"})
     spec = constraint_spec_from_response_format(body.get("response_format"))
     return spec.grammar if spec is not None else None
+
+
+def _mlx_serves_verbose(body: dict) -> bool:
+    """Streamed chunks and a full ``__verbose`` carry slot state MLX has no equivalent for, so
+    ``verbose`` is served on a non-streaming completion that picks fields with ``response_fields``;
+    as llama-server does, a field it does not have is left out."""
+    picked = body.get("response_fields")
+    return (
+        body.get("stream") is not True
+        and isinstance(picked, list)
+        and bool(picked)
+        and all(isinstance(path, str) for path in picked)
+    )
+
+
+def _mlx_verbose(
+    body: dict, text: str, stats, usage: dict, reason: str, model_name: str, cancelled: bool
+):
+    """llama-server's ``__verbose`` for one completion, narrowed to ``response_fields``."""
+    stats = stats or {}
+    word = stats.get("stop_sequence") or ""
+    if cancelled:
+        stop_type = "none"
+    else:
+        stop_type = "word" if word else "limit" if reason == "length" else "eos"
+    full = {
+        "index": 0,
+        "content": text,
+        "stop": True,
+        "model": model_name,
+        "tokens_predicted": usage.get("completion_tokens", 0),
+        "tokens_evaluated": usage.get("prompt_tokens", 0),
+        "stop_type": stop_type,
+        "stopping_word": word,
+        **({"timings": stats["timings"]} if stats.get("timings") else {}),
+    }
+    picked = {}
+    for path in body["response_fields"]:
+        value, found = full, True
+        for key in path.split("/"):
+            found = found and isinstance(value, dict) and key in value
+            value = value[key] if found else None
+        if found:
+            picked[path] = value
+    return picked
 
 
 def _mlx_completions_refusal(body: dict) -> Optional[str]:
@@ -44619,7 +45446,9 @@ def _mlx_completion_error(failure, message: str, body: dict) -> tuple:
             param = "json_schema"
     if param is None:
         return 500, {"error": {"message": message, "type": "server_error"}}
-    return 400, openai_error_body(message, status = 400, code = code, param = param)
+    return 400, openai_error_body(
+        _named_refusal(message, param), status = 400, code = code, param = param
+    )
 
 
 def _text_completion_chunk(completion_id, created, model_name, text, finish_reason) -> dict:
@@ -44945,11 +45774,18 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         from core.inference.llama_keepwarm import mark_current_response_failed
         mark_current_response_failed()
     api_monitor.finish(monitor_id, "cancelled" if cancel_event.is_set() else "completed")
-    return {
+    response = {
         **_text_completion_chunk(completion_id, created, model_name, "", None),
         "choices": choices,
         "usage": usage,
     }
+    if body.get("verbose") is True:
+        text, first = produced[0]
+        reason, first_usage = choice_end(resolved[0]["ids"], first)
+        response["__verbose"] = _mlx_verbose(
+            body, text, first, first_usage, reason, model_name, cancel_event.is_set()
+        )
+    return response
 
 
 @router.post("/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
@@ -45140,6 +45976,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                     response = resp,
                     track_prefill_progress = True,
                     keepalive_interval_s = _keepalive_s,
+                    llama_backend = llama_backend,
                 )
                 progress_keepalive = _ProgressKeepalive(_keepalive_s)
                 async for chunk in items_iter:
@@ -48084,6 +48921,7 @@ class _InProcessChatStream:
         current_subject,
         cancel_event: Optional[threading.Event] = None,
         tool_names = None,
+        report_stopping_word: bool = False,
     ):
         """``tool_names``: the caller's server-tool selection, run with chat's tool-loop frames."""
         chat_req.stream = True
@@ -48097,6 +48935,7 @@ class _InProcessChatStream:
                 # Only a server-tool caller relays chat's control frames; elsewhere an approval
                 # prompt would be lost, so the client's opt-in is hidden.
                 ui_stream_events = tool_names is not None,
+                report_stopping_word = report_stopping_word,
             ),
             _delegated_tool_selection(tool_names),
         ):
@@ -48571,6 +49410,8 @@ async def _responses_stream(
                     first_token_deadline = first_token_deadline,
                     response = resp,
                     keepalive_interval_s = _openai_passthrough_stream_keepalive_interval(),
+                    sse_lines = True,
+                    llama_backend = llama_backend,
                 )
             async for raw_line in items_iter:
                 if raw_line is _LLAMA_STREAM_KEEPALIVE:
@@ -49609,9 +50450,7 @@ def _append_to_system_message(messages: list[dict], addition: str) -> list[dict]
     if not addition:
         return messages
     copied = [dict(msg) for msg in messages]
-    for msg in copied:
-        if msg.get("role") not in ("system", "developer"):
-            continue
+    for msg in copied[: _leading_system_count(copied)]:
         content = msg.get("content", "")
         if isinstance(content, str):
             msg["content"] = content.rstrip() + "\n\n" + addition
@@ -50127,12 +50966,24 @@ def _count_response(
     passthrough = False,
 ):
     content = {"input_tokens": int(total), "model": model}
+    reserve = getattr(payload, "reserve_output_tokens", None)
+    if reserve is not None:
+        window = _positive_int_or_none(context_length)
+        content.update(
+            context_length = window,
+            available_output_tokens = max(0, window - total) if window else None,
+            fits_context = total + reserve <= window if window else None,
+        )
     if parts is not None:
-        from core.inference.context_window import prompt_budget
+        from core.inference.context_window import local_fit_limits, prompt_budget
         content.update(
             breakdown = parts,
             context_length = context_length,
-            compaction_budget = prompt_budget(context_length, payload.max_tokens)
+            compaction_budget = prompt_budget(
+                *local_fit_limits(
+                    context_length, payload.max_tokens, _request_compaction_percent(payload)
+                )
+            )
             if context_length and not passthrough and _rolling_context_policy(payload) is not None
             else None,
             prompt = prompt,
@@ -50201,9 +51052,11 @@ def _count_chat_context_tokens(
             backend.supports_tools,
             tools_withheld = _memory_tool_withheld(thread_id, tools),
         )
+        recap = {}
         sticky, checkpoint, manual = _sticky_compaction_details(
             thread_id,
             messages,
+            recap = recap,
             context_policy = policy,
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
@@ -50217,6 +51070,7 @@ def _count_chat_context_tokens(
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
+                **recap,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
@@ -50224,6 +51078,7 @@ def _count_chat_context_tokens(
                     (tool.get("function") or {}).get("name") == "search_conversation"
                     for tool in tools or []
                 ),
+                retain_tool_receipts = bool(tools),
                 replay_only = True,
                 **_compaction_fit_kwargs(policy, ratio),
             )
@@ -50397,8 +51252,13 @@ async def chat_count_tokens(
     if not _takes_passthrough:
         openai_messages = _coalesce_consecutive_user_turns(openai_messages)
     _system_prompt, _, _ = await _extract_content_parts_async(payload.messages)
+    _hoisted_system_prompt = _system_prompt
+    _keep_late_system = await _late_system_lead_async(payload.messages, llama_backend)
+    if _keep_late_system is not None:
+        _system_prompt = _leading_system_prompt(payload.messages)
     if not _has_system_turn(payload.messages):
         _system_prompt = await asyncio.to_thread(_resident_ollama_system_prompt, llama_backend)
+        _hoisted_system_prompt = _system_prompt
     # the verbatim passthrough carries no date line, so counting one here would overcount it.
     _user_system_prompt = _system_prompt
     _date_controls = _template_controls(payload)
@@ -50406,14 +51266,11 @@ async def chat_count_tokens(
         _system_prompt = _apply_current_date_prompt(
             _system_prompt, request, controls = _date_controls
         )
-    openai_messages = _set_or_prepend_system_message(openai_messages, _system_prompt)
+    openai_messages = _place_system_prompt(openai_messages, _system_prompt, _keep_late_system)
 
     # A pending turn (unanswered user or tool result) lets the loop splice in RAG this cannot see.
-    if (
-        payload.rag_scope
-        and openai_messages
-        and openai_messages[-1].get("role") in ("user", "tool")
-    ):
+    _last_turn = next((m for m in reversed(openai_messages) if not _is_system_turn(m)), None)
+    if payload.rag_scope and _last_turn is not None and _last_turn.get("role") in ("user", "tool"):
         raise HTTPException(
             status_code = 503,
             detail = "Cannot count tokens for a pending turn that would retrieve documents.",
@@ -50504,10 +51361,11 @@ async def chat_count_tokens(
         _count_client_tools = _client_tools_beside_studio_tools(payload, tools_to_use)
         if tools_to_use or _count_client_tools:
             openai_tools = tools_to_use + _count_client_tools
+            # As generation: the tool loop keeps late system turns hoisted.
             openai_messages = _set_or_prepend_system_message(
                 openai_messages,
                 _apply_current_date_prompt(
-                    _user_system_prompt,
+                    _hoisted_system_prompt,
                     request,
                     include_api_key = True,
                     template_default = False,
@@ -51540,6 +52398,59 @@ def _set_or_prepend_system_message(
     return [system, *others]
 
 
+def _is_system_turn(message) -> bool:
+    role = message.get("role") if isinstance(message, dict) else getattr(message, "role", None)
+    return role in ("system", "developer")
+
+
+def _leading_system_count(messages) -> int:
+    count = 0
+    for message in messages or []:
+        if not _is_system_turn(message):
+            break
+        count += 1
+    return count
+
+
+def _has_late_system_turn(messages) -> bool:
+    messages = list(messages or [])
+    return any(_is_system_turn(m) for m in messages[_leading_system_count(messages) :])
+
+
+def _late_system_lead(messages, llama_backend) -> Optional[int]:
+    if not _has_late_system_turn(messages):
+        return None
+    probe = getattr(llama_backend, "renders_late_system_turns", None)
+    if not (callable(probe) and probe()):
+        return None
+    return _leading_system_count(messages)
+
+
+async def _late_system_lead_async(messages, llama_backend) -> Optional[int]:
+    if not _has_late_system_turn(messages):
+        return None
+    return await asyncio.to_thread(_late_system_lead, messages, llama_backend)
+
+
+def _leading_system_prompt(messages) -> str:
+    return _extract_content_parts(list(messages)[: _leading_system_count(messages)])[0]
+
+
+def _place_system_prompt(
+    messages: Optional[list[dict]], system_prompt: str, lead: Optional[int]
+) -> list[dict]:
+    """`lead` must be the client's count: dropping an empty assistant turn can make a late turn look leading."""
+    if lead is None:
+        return _set_or_prepend_system_message(messages, system_prompt)
+    messages = messages or []
+    lead = min(lead, _leading_system_count(messages))
+    late = [
+        {**m, "role": "system"} if m.get("role") == "developer" else dict(m)
+        for m in messages[lead:]
+    ]
+    return [*_set_or_prepend_system_message(messages[:lead], system_prompt), *late]
+
+
 def _anthropic_chat_sampling(payload) -> dict:
     """Client-set sampling fields; omitted ones stay omitted so chat applies the model's defaults."""
     return {
@@ -51607,6 +52518,7 @@ class _ChatToolLoopEvents:
         self._text = ""
         self._wrap = None
         self._finish_reason = None
+        self._stop_sequence = None
         self._usage = {}
 
     def _content(self) -> dict:
@@ -51626,6 +52538,7 @@ class _ChatToolLoopEvents:
             self._usage = chunk.get("usage") or self._usage
             return []
         events = []
+        self._stop_sequence = stopping_word_from_chunk(chunk)
         for choice in chunk["choices"]:
             delta = choice.get("delta") or {}
             reasoning = delta.get("reasoning_content")
@@ -51647,7 +52560,14 @@ class _ChatToolLoopEvents:
         return events
 
     def finish(self) -> list:
-        return [{"type": "metadata", "finish_reason": self._finish_reason, "usage": self._usage}]
+        return [
+            {
+                "type": "metadata",
+                "finish_reason": self._finish_reason,
+                "stop_sequence": self._stop_sequence,
+                "usage": self._usage,
+            }
+        ]
 
 
 def _anthropic_in_process_sse(
@@ -51776,6 +52696,7 @@ async def _anthropic_in_process_tool_message(
         current_subject,
         cancel_event = cancel_event,
         tool_names = chat_req.enabled_tools,
+        report_stopping_word = True,
     )
     cancelled = False
     chunks = source.chunks()
@@ -51882,6 +52803,7 @@ async def _anthropic_in_process_messages(
                 current_subject,
                 cancel_event = cancel_event,
                 tool_names = chat_req.enabled_tools if server_tools else None,
+                report_stopping_word = True,
             )
             response = _anthropic_in_process_sse(
                 source,
@@ -51909,7 +52831,10 @@ async def _anthropic_in_process_messages(
             sink_token = _monitor_perf_sink.set(perf if monitor_id else None)
             try:
                 with _delegated_request_state(
-                    request, skip_api_monitor = True, generation_cancel_event = cancel_event
+                    request,
+                    skip_api_monitor = True,
+                    generation_cancel_event = cancel_event,
+                    report_stopping_word = True,
                 ):
                     result = await openai_chat_completions(chat_req, request, current_subject)
             finally:
@@ -52468,6 +53393,7 @@ async def anthropic_messages(
                 tool_choice = openai_tool_choice,
                 response_format = response_format,
                 chat_template_kwargs = template_kwargs,
+                auto_heal_tool_calls = payload.auto_heal_tool_calls,
                 backend_ctx = llama_backend.context_length,
                 markup = getattr(llama_backend, "markup_profile", None),
             )
@@ -53742,6 +54668,7 @@ def _build_passthrough_payload(
     stream_options = None,
     markup = None,
     thinking_budget_tokens = None,
+    auto_heal_tool_calls = None,
 ):
     from core.inference.chat_template_helpers import (
         forced_tool_catalog,
@@ -53771,6 +54698,10 @@ def _build_passthrough_payload(
         body["tools"] = llama_grammar_tools(_llama_compatible_tools(safe_tools))
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
+        if tool_choice in (None, "auto"):
+            body["messages"] = discourage_tool_loop(
+                body["messages"], safe_tools, auto_heal_tool_calls, response_format
+            )
     _apply_seeded_llama_request(body, seed)
     if stream and stream_options is not None:
         body["stream_options"] = stream_options
@@ -53883,6 +54814,7 @@ async def _anthropic_passthrough_stream(
         top_k,
         max_tokens,
         True,
+        auto_heal_tool_calls = auto_heal_tool_calls,
         stop = stop,
         min_p = min_p,
         repetition_penalty = repetition_penalty,
@@ -54140,6 +55072,8 @@ async def _anthropic_passthrough_stream(
                 first_token_deadline = first_token_deadline,
                 response = resp,
                 keepalive_interval_s = _openai_passthrough_stream_keepalive_interval(),
+                sse_lines = True,
+                llama_backend = llama_backend,
             )
             async for raw_line in items_iter:
                 if raw_line is _LLAMA_STREAM_KEEPALIVE:
@@ -54371,6 +55305,7 @@ async def _anthropic_passthrough_non_streaming(
         top_k,
         max_tokens,
         False,
+        auto_heal_tool_calls = auto_heal_tool_calls,
         stop = stop,
         min_p = min_p,
         repetition_penalty = repetition_penalty,
@@ -54441,7 +55376,7 @@ async def _anthropic_passthrough_non_streaming(
         if (
             _allowed_tools
             and nudge_enabled(nudge_tool_calls, response_format = body.get("response_format"))
-            and nudge_should_retry(data, _allowed_tools, _healing_tools)
+            and nudge_should_retry(data, _allowed_tools, _healing_tools, messages = body["messages"])
         ):
             first_data = data
             retry_body = {
@@ -54957,13 +55892,40 @@ def _reject_unhonorable_raw_grammar(payload) -> None:
 
 def _reject_unhonorable_response_format(payload) -> None:
     from core.inference.grammar_constraint import (
+        GRAMMAR_FORMAT_TYPE,
         ResponseFormatError,
         constraint_spec_from_response_format,
     )
+
     try:
         constraint_spec_from_response_format(_extract_response_format(payload))
     except ResponseFormatError as exc:
         _raise_unsupported_openai_parameter("response_format", str(exc))
+    fields = _raw_grammar_fields(payload)
+    if not fields:
+        return
+    param = next(iter(fields))
+    if param == "grammar":
+        response_format = {"type": GRAMMAR_FORMAT_TYPE, "grammar": fields["grammar"]}
+    else:
+        # llama.cpp reads an empty schema as any object, llguidance as any value.
+        schema = fields["json_schema"] or {"type": "object"}
+        response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+    try:
+        constraint_spec_from_response_format(response_format, accepts_grammar = True)
+    except ResponseFormatError as exc:
+        _raise_unsupported_openai_parameter(param, str(exc))
+    payload.response_format = response_format
+
+
+def _guided_decoding_param(payload) -> str:
+    return _raw_grammar_param(payload) or "response_format"
+
+
+def _named_refusal(message: str, param: Optional[str]) -> str:
+    if param and message.removeprefix("Error: ").startswith("response_format"):
+        return message.replace("response_format", param, 1)
+    return message
 
 
 def _tools_outrank_response_format(payload, tools) -> bool:
@@ -54991,9 +55953,12 @@ def _build_openai_passthrough_body(
         payload, vision = bool(getattr(llama_backend, "is_vision", False))
     )
     system_prompt, _, _ = _extract_content_parts(payload.messages)
+    keep_late = _late_system_lead(payload.messages, llama_backend)
+    if keep_late is not None:
+        system_prompt = _leading_system_prompt(payload.messages)
     if llama_backend is not None and not _has_system_turn(payload.messages):
         system_prompt = _resident_ollama_system_prompt(llama_backend)
-    messages = _set_or_prepend_system_message(messages, system_prompt)
+    messages = _place_system_prompt(messages, system_prompt, keep_late)
     if llama_backend is not None:
         messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     # Markup is broken in _build_passthrough_payload, shared with both /v1/messages (#7066).
@@ -55022,6 +55987,7 @@ def _build_openai_passthrough_body(
         # Honor max_completion_tokens on the tools/response_format passthrough too.
         _effective_openai_max_tokens(payload),
         payload.stream,
+        auto_heal_tool_calls = getattr(payload, "auto_heal_tool_calls", None),
         stop = payload.stop,
         min_p = payload.min_p,
         repetition_penalty = payload.repetition_penalty,
@@ -55126,6 +56092,7 @@ async def _build_openai_passthrough_body_async(
     if (
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)
+        or _has_late_system_turn(payload.messages)
         or is_ollama_manifest_ref(getattr(llama_backend, "model_identifier", None) or "")
     ):
         return await asyncio.to_thread(
@@ -55660,6 +56627,8 @@ async def _openai_passthrough_stream_admitted(
                     track_prefill_progress = True,
                     post_first_item_read_timeout_s = _terminal_read_timeout_s,
                     keepalive_interval_s = _keepalive_s,
+                    sse_lines = True,
+                    llama_backend = llama_backend,
                 )
                 progress_keepalive = _ProgressKeepalive(_keepalive_s)
                 async for raw_line in items_iter:
@@ -56172,7 +57141,7 @@ async def _openai_passthrough_non_streaming_upstream(
     if (
         _allowed_tools
         and nudge_enabled(payload.nudge_tool_calls, response_format = body.get("response_format"))
-        and nudge_should_retry(data, _allowed_tools, body.get("tools"))
+        and nudge_should_retry(data, _allowed_tools, body.get("tools"), messages = body["messages"])
     ):
         first_data = data
         retry_body = {
@@ -57750,13 +58719,19 @@ def generation_in_flight() -> bool:
 
 
 _GENERATE_FAILURE_FALLBACK = "Image generation failed."
+_GENERATE_OOM_DETAIL = (
+    "The device ran out of memory. Try a smaller size, fewer steps, or a smaller batch."
+)
+# The last one is stable-diffusion.cpp's model manager: classified here only for a render that failed.
+_GENERATE_OOM_NEEDLES = (
+    "out of memory",
+    "outofmemory",
+    "oom",
+    "cannot make enough memory available",
+)
 # Failure classes worth naming in the UI, as FIXED text: the engine's own message can embed local paths and argv, so only the class is reported.
 _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (
-        # The last one is stable-diffusion.cpp's model manager: classified here only for a render that failed.
-        ("out of memory", "outofmemory", "oom", "cannot make enough memory available"),
-        "The device ran out of memory. Try a smaller size, fewer steps, or a smaller batch.",
-    ),
+    (_GENERATE_OOM_NEEDLES, _GENERATE_OOM_DETAIL),
     (
         ("decoded image contains nan",),
         "The model or VAE overflowed at this resolution and precision. Try a smaller resolution or another "
@@ -57770,7 +58745,44 @@ _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
-def _generate_failure_detail(message: str) -> str:
+async def _input_image_memory_remedies(
+    request: Any, backend: Any, status: Any, message: str
+) -> list[str]:
+    """What to try when a request with input images runs out of memory, or [] for the general text. Fewer steps are
+    never listed: they do not lower the memory the images take."""
+    from core.inference.diffusion_conditioning import DEFAULT_REFERENCE_RESOLUTION
+
+    text = str(message or "").lower()
+    if request.init_image is None or not any(
+        _failure_text_mentions(text, n) for n in _GENERATE_OOM_NEEDLES
+    ):
+        return []
+    if status is None:
+        try:
+            status = await asyncio.to_thread(backend.status)
+        except Exception as exc:  # noqa: BLE001 - the render's own failure is the one to report
+            logger.debug("images.generate: status read for the failure text failed: %s", exc)
+    remedies = ["fewer input images"] if request.reference_images else []
+    allowed = ((status or {}).get("conditioning") or {}).get("reference_resolutions") or []
+    # With no named workflow, a mask or an upscale redraws the source and takes no reference resolution.
+    redraw = request.workflow is None and (request.mask_image or (request.upscale or 0) > 1)
+    # effective_reference_resolution's default
+    default = (
+        DEFAULT_REFERENCE_RESOLUTION
+        if DEFAULT_REFERENCE_RESOLUTION in allowed
+        else min(allowed or [0])
+    )
+    used = request.reference_resolution or default
+    if allowed and not redraw and min(allowed) < used:
+        remedies.append("a lower reference detail (reference_resolution in the API)")
+    remedies.append("a smaller size")
+    # A prompt or seed list sets the image count, whatever batch_size says.
+    if (len(request.prompts or request.seeds or ()) or request.batch_size) > 1:
+        remedies.append("a smaller batch")
+    return remedies
+
+
+def _generate_failure_detail(message: str, memory_remedies: Sequence[str] = ()) -> str:
     """A user-facing reason for a failed generation, built only from fixed text.
 
     The bare literal left a real failure undiagnosable from the UI: on a Metal host the native
@@ -57780,6 +58792,10 @@ def _generate_failure_detail(message: str) -> str:
     text = str(message or "").lower()
     for needles, detail in _GENERATE_FAILURE_CLASSES:
         if any(_failure_text_mentions(text, n) for n in needles):
+            if memory_remedies and detail == _GENERATE_OOM_DETAIL:
+                *most, last = memory_remedies
+                listed = f"{', '.join(most)}{',' if len(most) > 1 else ''} or " if most else ""
+                detail = f"The device ran out of memory. Try {listed}{last}."
             return f"{_GENERATE_FAILURE_FALLBACK} {detail}"
     return _GENERATE_FAILURE_FALLBACK
 
@@ -57914,7 +58930,7 @@ async def _external_image_generation(
     if config is None:
         raise HTTPException(status_code = 404, detail = f"Provider config not found: {provider_id}")
     account_access.require_connection_model_allowed(config, external_model)
-    _refuse_decision_connection(config["provider_type"], config.get("api_type"))
+    _refuse_media_connection(config["provider_type"], config.get("api_type"))
     if not config["is_enabled"]:
         raise HTTPException(
             status_code = 400,
@@ -58325,6 +59341,32 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+# Direct Images-page runs waiting for another account's slot, outside any batch.
+_serial_image_stops: list[tuple[str, Any]] = []
+
+
+@contextmanager
+def _serial_image_ticket():
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.generation_ticket import (
+        GenerationTicket,
+        TicketStopEvent,
+        generation_ticket,
+    )
+
+    ticket = GenerationTicket()
+    stopped = TicketStopEvent(ticket)
+    entry = (current_account_id(), stopped)
+    _serial_image_stops.append(entry)
+    try:
+        with generation_ticket(ticket):
+            yield
+        if stopped.is_set():
+            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+    finally:
+        _serial_image_stops.remove(entry)
+
+
 async def _generate_diffusion_image_run(
     request: DiffusionGenerateRequest,
     captured: Optional[list] = None,
@@ -58546,7 +59588,16 @@ async def _generate_diffusion_image_run(
                         },
                     )
                 if result is None:
-                    result = await _image_generate_in_thread(backend.generate, **generate_kwargs)
+                    # Queue jobs, grids and chat have their own tickets. Only direct page runs set coalesce.
+                    track = (
+                        coalesce
+                        and os.environ.get("UNSLOTH_IMAGE_SERIAL_STOP", "1") != "0"
+                        and account_access.tracked_generation_account() is not None
+                    )
+                    with _serial_image_ticket() if track else nullcontext():
+                        result = await _image_generate_in_thread(
+                            backend.generate, **generate_kwargs
+                        )
             break
         except ImageActivationShortfallError as exc:
             # Tagged so the Images page can offer "Generate anyway".
@@ -58590,10 +59641,14 @@ async def _generate_diffusion_image_run(
                     headers = {IMAGE_REFUSAL_HEADER: refusal},
                 )
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg))
+            remedies = await _input_image_memory_remedies(request, backend, status, msg)
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg, remedies))
         except Exception as exc:
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(str(exc)))
+            remedies = await _input_image_memory_remedies(request, backend, status, str(exc))
+            raise HTTPException(
+                status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
+            )
 
     global _diffusion_persist_active
     if detailer is not None:
@@ -59885,6 +60940,11 @@ async def cancel_diffusion_generation(
     grids = _stop_batched_image_work() or grids
     if account_access.generation_is_foreign("diffusion"):
         if not account_access.generation_is_mine("diffusion"):
+            # Stop only this account's waiting page requests.
+            for owner, stopped in _serial_image_stops:
+                if owner == current_account_id():
+                    stopped.set()
+                    grids = True
             return {"cancelled": grids}
         # Another account renders beside this one (image card replicas): stop only this account's render.
         from core.inference.diffusion_engine_router import get_active_diffusion_engine
@@ -61221,6 +62281,7 @@ async def _coalesced_image_generate(
             # Left out of a fired batch: coalesce again behind the generation running now.
             on_rejoin = lambda: (arrived_behind.clear(), rejoined.append(True)),
             seed_is_random = seed_is_random,
+            stopped = stopped.is_set,
         )
         # A Stop recorded while the batch ran is final: never fall back to rendering alone or retry.
         if result is None and stopped.is_set():

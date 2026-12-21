@@ -83,3 +83,9 @@ test("editors that run code outside the sandbox say so before consent", () => {
   assert.match(enText("permissionMenu.descriptions.off"), /Never ask\. MCP runs outside the sandbox/);
   assert.match(SETUP, /aria-describedby=\{copy\.sandboxWarning \? `\$\{editorId\}-mcp-sandbox-warning` : undefined\}/);
 });
+
+test("configured editors and Blender can be toggled for this chat without a global edit", () => {
+  assert.match(COMPOSER, /managedChatToggle\("blender", blenderBusy\)/);
+  assert.match(COMPOSER, /managedChatToggle\(editorOpen, editorBusy\)/);
+  assert.match(COMPOSER, /managedChatToggle[\s\S]*s\.builtin_id === builtin && s\.is_enabled[\s\S]*selectServer\(server, !on\)/);
+});

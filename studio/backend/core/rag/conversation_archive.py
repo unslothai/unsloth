@@ -10,6 +10,7 @@ import contextvars
 import dataclasses
 import functools
 import hashlib
+import itertools
 import logging
 import json
 import os
@@ -1131,6 +1132,16 @@ def _archive_groups(
                 logger.debug("conversation_archive.no_write_lock", exc_info = True)
             copies = store.documents_by_hash(conn, scope, digest)
             stale = _stale_document(conn, scope, digest, identity, occurrences = budget)
+            if (
+                stale is not None
+                and stale is not _ARCHIVED
+                and len(group_vectors)
+                and store.vectors_refused(conn, len(group_vectors[0]), model, identity)
+            ):
+                # Its own text-only copies count as archived, or a repeat would replace one instead of adding.
+                stale = _stale_document(
+                    conn, scope, digest, rag_db.VECTORS_DROPPED + identity, occurrences = budget
+                )
             if stale is _ARCHIVED:
                 _restamp(conn, scope, digest, seats, copies = copies)
                 if _write_lock:
@@ -1174,7 +1185,7 @@ def _archive_groups(
                 commit = False,
             )
             try:
-                store.add_chunks(conn, scope, document_id, chunks, group_vectors)
+                store.add_chunks(conn, scope, document_id, chunks, group_vectors, model_name = model)
                 _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
             except Exception:
                 conn.rollback()
@@ -1204,6 +1215,7 @@ def _archive_groups(
                     vectors = group_vectors,
                     seats = seats,
                     legacy_hash = legacy_hash,
+                    model_name = model,
                 ):
                     break
                 _retire_surplus(conn, scope, digest, seats)
@@ -1994,6 +2006,7 @@ def _write_copy(
     vectors,
     seats: list[int],
     legacy_hash: str | None = None,
+    model_name: str | None = None,
 ) -> bool:
     """One more copy at the next unfilled seat; False when none is left. span is the transcript size, not len(group), since archiving strips retrieval parts."""
     copies = store.documents_by_hash(conn, scope, digest)
@@ -2013,7 +2026,7 @@ def _write_copy(
         commit = False,
     )
     try:
-        store.add_chunks(conn, scope, document_id, chunks, vectors)
+        store.add_chunks(conn, scope, document_id, chunks, vectors, model_name = model_name)
         _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
     except Exception:
         conn.rollback()
@@ -2785,6 +2798,116 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
                 "conversation_archive.dense_unavailable thread_id=%s", thread_id, exc_info = True
             )
     return hits
+
+
+def _transcript_records(messages):
+    from core.inference.context_window import group_turns
+    from core.inference.tool_loop_controller import redact_studio_credentials
+
+    visible = [m for m in messages if m.get("role") in ("user", "assistant", "tool")]
+    for turn, group in enumerate(group_turns(visible), 1):
+        record = 0
+        for message in _archivable(group):
+            role = message["role"]
+            text = _text_of(message.get("content"))
+            if text:
+                record += 1
+                yield (
+                    turn,
+                    record,
+                    role,
+                    message.get("tool_call_id"),
+                    redact_studio_credentials(text),
+                )
+            for call in message.get("tool_calls") or ():
+                function = call.get("function") or {}
+                text = f"{function.get('name', '')} {function.get('arguments', '')}"
+                record += 1
+                yield turn, record, role, call.get("id"), redact_studio_credentials(text)
+
+
+def transcript_page(thread_id, branch, arguments, *, top_k, fits):
+    if branch is None:
+        from storage import studio_db
+        branch = _as_wire(_active_chain(studio_db.list_chat_messages(thread_id)))
+        for message in branch:
+            if message.get("tool_calls") and isinstance(message.get("content"), list):
+                message["tool_calls"] = [
+                    {
+                        "id": part.get("toolCallId"),
+                        "function": {"name": part.get("toolName"), "arguments": part.get("args")},
+                    }
+                    for part in message["content"]
+                    if isinstance(part, dict) and part.get("type") == "tool-call"
+                ]
+    query = arguments["query"]
+    role = arguments.get("role")
+    first = arguments.get("turn", 1)
+    last = arguments.get("end_turn", arguments.get("turn", 1 << 60))
+    context = arguments.get("context", 96)
+    cursor = arguments.get("cursor", "1.1.0")
+    if (
+        role not in (None, "user", "assistant", "tool")
+        or any(type(n) is not int for n in (first, last, context))
+        or not (1 <= first <= last and 0 <= context <= 1024)
+        or not isinstance(cursor, str)
+        or not re.fullmatch(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}", cursor)
+    ):
+        return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
+    start_turn, start_record, offset = map(int, cursor.split("."))
+    limit = top_k or min(8, max(1, config.CONVERSATION_ARCHIVE_TOP_K))
+
+    width = 512
+
+    def matches():
+        for turn, record, author, call_id, text in _transcript_records(branch):
+            if turn > last:
+                break
+            if (
+                turn < first
+                or (role and author != role)
+                or (turn, record) < (start_turn, start_record)
+            ):
+                continue
+            pos = offset if (turn, record) == (start_turn, start_record) else 0
+            while pos < len(text):
+                at = text.find(query, pos)
+                if at < 0:
+                    break
+                yield f"{turn}.{record}.{at}", author, call_id, text, at
+                pos = at + (len(query) if query else width)
+
+    hits = list(itertools.islice(matches(), limit + 1))
+    if not hits:
+        return "No earlier turns of this conversation matched that query."
+    partial = None
+    while True:
+        rows = []
+        for ref, author, call_id, text, at in hits[:limit]:
+            label = f"{ref} {author}" + (f" {call_id}" if call_id else "")
+            left = max(0, at - context) if query else at
+            right = at + (len(query) + context if query else width)
+            excerpt = ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
+            rows.append(f"[{label}] {excerpt}")
+        while rows:
+            next_ref = partial or (hits[len(rows)][0] if len(rows) < len(hits) else None)
+            more = [f"cursor={next_ref}"] if next_ref else []
+            page = "\n".join(rows + more)
+            if fits(page):
+                return page
+            rows.pop()
+        limit = 1
+        if query and context:
+            context //= 2
+        elif not query and width > 1:
+            ref, _, _, text, at = hits[0]
+            width = min(width, len(text) - at) // 2
+            if not width:
+                break
+            partial = f"{ref.rsplit('.', 1)[0]}.{at + width}"
+        else:
+            break
+    return "There is no room left in this context to search earlier conversation."
 
 
 def recall(

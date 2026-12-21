@@ -77,6 +77,7 @@ export interface LoadModelRequest {
 
   force_reload?: boolean;
   alongside?: boolean;
+  use_saved_settings?: boolean;
   /** Set only after the user confirms: the load replaces the shared llama-server. */
   force_cancel_active?: boolean;
   nativePathLease?: string | null;
@@ -689,6 +690,7 @@ export interface OpenAIChatMessage {
 
 export interface OpenAIChatCompletionsRequest {
   model: string;
+  unsloth_background?: boolean;
   messages: OpenAIChatMessage[];
   stream: boolean;
   /** Reasoning-class OpenAI models reject these; caller may omit. */
@@ -816,6 +818,7 @@ export interface OpenAIChatChunk {
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;
+  reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
     prompt_tokens_before?: number;

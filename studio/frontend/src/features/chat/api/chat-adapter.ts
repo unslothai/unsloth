@@ -8,15 +8,18 @@ import {
   prepareCharacterRun,
   resolveCharacterTurn,
 } from "@/features/characters/chat-runtime";
-import { speakerModelRun } from "@/features/characters/speaker-model-run";
+import { restoreDisplacedChatModel, speakerModelRun } from "@/features/characters/speaker-model-run";
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
 import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
+import { ASK_USER_TOOL_NAME, askUserSkipped } from "../utils/ask-user";
+import { useChatPreferencesStore } from "../stores/chat-preferences-store";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
 import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
 import { readGenerationProgress } from "../lib/generation-progress";
+import { connectionModelLabel } from "../claude-agent";
 import { externalModelLabel } from "../lib/external-model-label";
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
 import { minPSamplingPayload } from "../lib/min-p-policy";
@@ -163,16 +166,23 @@ import {
   releasePreStreamRunReservation,
 } from "../utils/pre-stream-run-reservation";
 import { readThreadCreationClaim } from "../utils/chat-thread-creation-claim";
-import { withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
+import { boundedMcpServerIds, withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
 import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context-usage";
 import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
   apiCompactionRequestFields,
   autoCompactPercentForModel,
+  effectiveAutoCompactPercent,
   ggufCompactionRequestFields,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
-import { localCompactionFields, localSamplingFields } from "../utils/local-request-fields";
+import {
+  chatAutoCompactPercent,
+  localAutoCompactPercent,
+  localCompactionFields,
+  modelAutoCompactPercent,
+  localSamplingFields,
+} from "../utils/local-request-fields";
 import { resolveModelCatalogEntry } from "../model-catalog";
 import { prepareComparePaneRun } from "../compare-run-ownership";
 import {
@@ -213,6 +223,7 @@ import {
 import type { ChatModelAdapter } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   externalModelTakesVideo,
   isExternalModelId,
   isPromptCacheTtl,
@@ -419,6 +430,7 @@ import {
   getStoredChatThreadReadResult,
   getStoredChatProject,
   isThreadIncognito,
+  noteStoppedByUser,
   listStoredChatThreads,
   listStoredChatMessages,
   saveStoredChatMessage,
@@ -550,7 +562,8 @@ import {
   parseSourcesFromResult,
 } from "../utils/document-citation-source";
 import { mergeGoogleNativeParts } from "../utils/google-native-parts";
-import { cancelResearchRun, createResearchRun } from "./research-api";
+import { cancelResearchHandoff, cancelResearchRun, createResearchRun } from "./research-api";
+import type { CreateResearchRunInput } from "../types/research";
 import {
   cancelChatGenerationRun,
   ChatGenerationStalledError,
@@ -575,6 +588,16 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
+
+function askUserTool(messages: Parameters<typeof userTexts>[0], interactive = true): string[] {
+  if (!interactive || !useChatPreferencesStore.getState().followUpQuestions) return [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role !== "user") continue;
+    if (askUserSkipped(messageText(messages[i].content), translate("askUser.skipMessage"))) return [];
+    break;
+  }
+  return [ASK_USER_TOOL_NAME];
+}
 
 /** A dropped connection no longer ends the server's reply, so Stop ends it by stream id. */
 function resumableLegacyStream(): { id: string; stop: () => void } {
@@ -2561,6 +2584,7 @@ export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
   rolling = false,
+  rawMessages = messages,
 ): Promise<Record<string, unknown>> {
   const state = useChatRuntimeStore.getState();
   const {
@@ -2587,7 +2611,7 @@ export async function buildLocalTokenCountExtras(
   const threadField = {
     ...(threadId ? { thread_id: threadId } : {}),
     max_tokens: state.params.maxTokens,
-    ...localCompactionFields(state, rolling),
+    ...localCompactionFields(state, rolling, threadId),
   };
   if (!supportsTools) {
     return {
@@ -2660,9 +2684,10 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ...askUserTool(rawMessages),
     ],
     mcp_enabled: mcpEnabledForChat,
-    ...mcpServerScope(threadId),
+    ...mcpServerScope(threadId, state.mcpChatServerIds),
     ...(sessionId ? { session_id: sessionId } : {}),
     // Top level, not in rag_scope: archived threads add search_conversation regardless of RAG.
     ...threadField,
@@ -2789,10 +2814,17 @@ export async function resolveChatInstructions(
   return withProjectInstructions(threadId, safeSystemPrompt, readThreadRecord, { ...opts, clock });
 }
 
-/** A character prompt behind the blocks a send puts ahead of it: AGENTS.md, project instructions, global system prompt. */
-function mcpServerScope(threadId: string | null | undefined): { mcp_server_ids?: string[] } {
-  const ids = assistantMcpServerIds(threadId);
-  return ids ? { mcp_server_ids: ids } : {};
+export function mcpServerScope(
+  threadId: string | null | undefined,
+  selected?: string[],
+  imageServer?: string | null,
+  mcpPillOn = true,
+): { mcp_server_ids?: string[] } {
+  const assistant = assistantMcpServerIds(threadId);
+  const scoped = mcpPillOn ? selected : [];
+  const requested = scoped && imageServer ? [...scoped, imageServer] : scoped;
+  const ids = assistant && requested ? requested.filter((id) => assistant.includes(id)) : requested ?? assistant;
+  return ids ? { mcp_server_ids: boundedMcpServerIds(ids, imageServer) } : {};
 }
 
 function displayModelName(id: string | null | undefined): string | undefined {
@@ -5022,6 +5054,132 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
   }
 }
 
+async function deepResearchRunSettings(
+  runtime: ChatRuntimeState,
+  threadId: string,
+  readThreadRecord?: ThreadRecordReader,
+): Promise<
+  Omit<
+    CreateResearchRunInput,
+    "threadId" | "userMessageId" | "assistantMessageId" | "question" | "recoveredGenerationId"
+  >
+> {
+  const { params } = runtime;
+  const selectedCheckpoint = params.checkpoint.trim();
+  const researchExternalSelection =
+    parseExternalModelId(selectedCheckpoint);
+  const researchExternalProvider = researchExternalSelection
+    ? loadExternalProviders().find(
+        (provider) =>
+          provider.id === researchExternalSelection.providerId,
+      )
+    : null;
+  if (
+    !selectedCheckpoint ||
+    (researchExternalSelection &&
+      providerModelSupportsStudioTools(
+        researchExternalProvider?.providerType,
+        researchExternalSelection.modelId,
+      ) !== true)
+  ) {
+    throw new Error(
+      "Deep research requires a selected local model or a connection whose provider supports Unsloth tools.",
+    );
+  }
+  const reasoningRequested =
+    runtime.reasoningAlwaysOn ||
+    (runtime.reasoningEnabled && runtime.reasoningEffort !== "none");
+  const inferenceRequest = buildResearchInferenceRequest({
+    checkpoint: pinnedCheckpoint(
+      servedCheckpoint(
+        runtime.loadedModels,
+        selectedCheckpoint,
+        runtime.activeGgufVariant,
+      ),
+      runtime.activeGgufVariant,
+    ),
+    external:
+      researchExternalSelection && researchExternalProvider
+        ? {
+            providerId: researchExternalProvider.id,
+            providerType: researchExternalProvider.providerType,
+            modelId: researchExternalSelection.modelId,
+            maxOutputTokens: getGroundedExternalMaxOutputTokens(
+              researchExternalProvider.providerType,
+              researchExternalSelection.modelId,
+              researchExternalProvider.maxOutputTokens,
+            ),
+            maxOutputTokensFromSavedCap: externalMaxOutputTokensNeedsConnectionCap(
+              researchExternalProvider.providerType,
+              researchExternalSelection.modelId,
+            ),
+            maxOutputTokensPublished: getPublishedExternalMaxOutputTokens(
+              researchExternalProvider.providerType,
+              researchExternalSelection.modelId,
+            ),
+            supportsReasoning: runtime.supportsReasoning,
+            supportsReasoningOff: runtime.supportsReasoningOff,
+          }
+        : undefined,
+    temperature: params.temperature,
+    topP: params.topP,
+    maxTokens: params.maxTokens,
+    reasoningRequested,
+    reasoningStyle: runtime.reasoningStyle,
+    reasoningEffort: runtime.reasoningEffort,
+    reasoningEffortLevels: runtime.reasoningEffortLevels,
+    clampReasoningEffort: (effort, levels) =>
+      clampReasoningEffortToLevels(effort, levels, runtime.reasoningEffortDefault),
+  });
+  const researchProjectId = await resolveProjectId(
+    threadId,
+    readThreadRecord,
+  );
+  const projectRagEnabled = researchProjectId
+    ? await projectHasSources(researchProjectId)
+    : false;
+  const researchInstructions = await resolveChatInstructions(
+    threadId,
+    params.systemPrompt,
+    params.systemVariables,
+    readThreadRecord,
+    { agentsMd: true },
+  );
+  const ragScope =
+    runtime.ragEnabled || projectRagEnabled
+      ? {
+          ...(runtime.ragEnabled && runtime.ragSource.type === "kb"
+            ? { kb_id: runtime.ragSource.kbId }
+            : runtime.ragEnabled
+              ? { thread_id: threadId }
+              : {}),
+          ...(projectRagEnabled && researchProjectId
+            ? { project_id: researchProjectId }
+            : {}),
+          default_top_k: runtime.ragTopK,
+          mode: runtime.ragMode,
+          autoinject: runtime.ragAutoInject,
+          autoinject_min_score: runtime.ragAutoInjectMinScore,
+        }
+      : undefined;
+  return {
+    inferenceRequest,
+    ...(researchInstructions ? { instructions: researchInstructions } : {}),
+    ...(ragScope ? { ragScope } : {}),
+    ...(runtime.researchMcpSources.length
+      ? { mcpSources: runtime.researchMcpSources }
+      : {}),
+    budgets: {
+      modelTimeoutSeconds: runtime.researchModelTimeoutSeconds,
+    },
+    websitePolicy: {
+      allowedDomains: [...runtime.researchWebsitePolicy.allowedDomains],
+      blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
+    },
+    ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
+  };
+}
+
 export function createOpenAIStreamAdapter(
   options: OpenAIStreamAdapterOptions = {},
 ): ChatModelAdapter {
@@ -5251,6 +5409,7 @@ export function createOpenAIStreamAdapter(
                 },
               })
           : withResolvedModel(sendTimeRuntime);
+        const { params } = runtime;
         if (!resolvedThreadId) throw new Error("Research requires a saved chat.");
         if (!unstable_assistantMessageId) {
           throw new Error(
@@ -5264,114 +5423,22 @@ export function createOpenAIStreamAdapter(
         const userMessageIndex = rawMessages.indexOf(userMessage);
         const userMessageParentId =
           userMessageIndex > 0 ? rawMessages[userMessageIndex - 1]!.id : null;
-        const { params } = runtime;
-        const selectedCheckpoint = params.checkpoint.trim();
-        const researchExternalSelection =
-          parseExternalModelId(selectedCheckpoint);
-        const researchExternalProvider = researchExternalSelection
-          ? loadExternalProviders().find(
-              (provider) =>
-                provider.id === researchExternalSelection.providerId,
-            )
-          : null;
-        if (
-          !selectedCheckpoint ||
-          (researchExternalSelection &&
-            providerModelSupportsStudioTools(
-              researchExternalProvider?.providerType,
-              researchExternalSelection.modelId,
-            ) !== true)
-        ) {
-          throw new Error(
-            "Deep research requires a selected local model or a connection whose provider supports Unsloth tools.",
-          );
-        }
-        const reasoningRequested =
-          runtime.reasoningAlwaysOn ||
-          (runtime.reasoningEnabled && runtime.reasoningEffort !== "none");
-        const inferenceRequest = buildResearchInferenceRequest({
-          checkpoint: pinnedCheckpoint(
-            servedCheckpoint(
-              runtime.loadedModels,
-              selectedCheckpoint,
-              runtime.activeGgufVariant,
-            ),
-            runtime.activeGgufVariant,
-          ),
-          external:
-            researchExternalSelection && researchExternalProvider
-              ? {
-                  providerId: researchExternalProvider.id,
-                  providerType: researchExternalProvider.providerType,
-                  modelId: researchExternalSelection.modelId,
-                  maxOutputTokens: getGroundedExternalMaxOutputTokens(
-                    researchExternalProvider.providerType,
-                    researchExternalSelection.modelId,
-                    researchExternalProvider.maxOutputTokens,
-                  ),
-                  maxOutputTokensFromSavedCap: externalMaxOutputTokensNeedsConnectionCap(
-                    researchExternalProvider.providerType,
-                    researchExternalSelection.modelId,
-                  ),
-                  maxOutputTokensPublished: getPublishedExternalMaxOutputTokens(
-                    researchExternalProvider.providerType,
-                    researchExternalSelection.modelId,
-                  ),
-                  supportsReasoning: runtime.supportsReasoning,
-                  supportsReasoningOff: runtime.supportsReasoningOff,
-                }
-              : undefined,
-          temperature: params.temperature,
-          topP: params.topP,
-          maxTokens: params.maxTokens,
-          reasoningRequested,
-          reasoningStyle: runtime.reasoningStyle,
-          reasoningEffort: runtime.reasoningEffort,
-          reasoningEffortLevels: runtime.reasoningEffortLevels,
-          clampReasoningEffort: (effort, levels) =>
-            clampReasoningEffortToLevels(effort, levels, runtime.reasoningEffortDefault),
-        });
-        const researchProjectId = await resolveProjectId(
+        const researchSettings = await deepResearchRunSettings(
+          runtime,
           resolvedThreadId,
           readThreadRecord,
-        );
-        const projectRagEnabled = researchProjectId
-          ? await projectHasSources(researchProjectId)
-          : false;
-        const researchInstructions = await resolveChatInstructions(
-          resolvedThreadId,
-          params.systemPrompt,
-          params.systemVariables,
-          readThreadRecord,
-          { agentsMd: true },
         );
         if (transitionSignal.aborted) return;
-        const ragScope =
-          runtime.ragEnabled || projectRagEnabled
-            ? {
-                ...(runtime.ragEnabled && runtime.ragSource.type === "kb"
-                  ? { kb_id: runtime.ragSource.kbId }
-                  : runtime.ragEnabled
-                    ? { thread_id: resolvedThreadId }
-                    : {}),
-                ...(projectRagEnabled && researchProjectId
-                  ? { project_id: researchProjectId }
-                  : {}),
-                default_top_k: runtime.ragTopK,
-                mode: runtime.ragMode,
-                autoinject: runtime.ragAutoInject,
-                autoinject_min_score: runtime.ragAutoInjectMinScore,
-              }
-            : undefined;
 
         const threadKey = resolvedThreadId;
         // Background stop/archive/delete reach the run only via this map; register before create.
         let researchRunId: string | null = null;
+        let researchAttempt = 0;
         let researchStopRequested = false;
         const researchServerCancel = () => {
           researchStopRequested = true;
           if (researchRunId) {
-            void cancelResearchRun(researchRunId).catch(() => {});
+            void cancelResearchRun(researchRunId, researchAttempt).catch(() => {});
           }
         };
         runtime.registerThreadServerCancel(threadKey, researchServerCancel);
@@ -5416,27 +5483,15 @@ export function createOpenAIStreamAdapter(
             threadId: resolvedThreadId,
             userMessageId: userMessage.id,
             assistantMessageId: unstable_assistantMessageId,
-            inferenceRequest,
             // omit empty fields: old backends reject unknown fields with 422.
             ...(researchQuestion ? { question: researchQuestion } : {}),
-            ...(researchInstructions ? { instructions: researchInstructions } : {}),
-            ...(ragScope ? { ragScope } : {}),
-            ...(runtime.researchMcpSources.length
-              ? { mcpSources: runtime.researchMcpSources }
-              : {}),
-            budgets: {
-              modelTimeoutSeconds: runtime.researchModelTimeoutSeconds,
-            },
-            websitePolicy: {
-              allowedDomains: [...runtime.researchWebsitePolicy.allowedDomains],
-              blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
-            },
-            ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
+            ...researchSettings,
           });
           researchRunId = createdRun.id;
+          researchAttempt = createdRun.retryCount ?? 0;
           if (researchStopRequested) {
             // replay stop once creation supplies the missing run id.
-            void cancelResearchRun(createdRun.id).catch(() => {});
+            void cancelResearchHandoff(createdRun.id, researchAttempt).catch(() => {});
             return;
           }
           releaseResearchFollow = beginExternalResearchFollow(
@@ -5450,7 +5505,7 @@ export function createOpenAIStreamAdapter(
             );
             if (!detached) {
               try {
-                ingestResearchUpdate(await cancelResearchRun(createdRun.id));
+                ingestResearchUpdate(await cancelResearchHandoff(createdRun.id, researchAttempt));
               } catch {
                 // The durable run remains visible and can be stopped again after recovery.
               }
@@ -5691,6 +5746,12 @@ export function createOpenAIStreamAdapter(
         speakerModelMeta = speaking.meta;
         speakerChatModel = speaking.chatModel;
         speakerServedModel = speaking.served;
+      } else if (!options.pairId) {
+        await restoreDisplacedChatModel(
+          runtime.params.checkpoint,
+          isExternalModelId(runtime.params.checkpoint) ? null : (runtime.activeGgufVariant ?? null),
+          abortSignal,
+        );
       }
       const { params } = runtime;
       if (
@@ -6435,6 +6496,7 @@ export function createOpenAIStreamAdapter(
                 generationRun?.lastEventSeq ?? Number.POSITIVE_INFINITY,
               ),
               generationLocallyInterrupted: generationStalled,
+              ...(generationRun?.finishReason === "interrupted" ? { generationInterrupted: true } : {}),
               serverManaged: true,
               parseThinkTags: parseThink,
             }
@@ -6674,6 +6736,7 @@ export function createOpenAIStreamAdapter(
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
+      let reasoningCheckpoint: boolean | undefined;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
@@ -7312,6 +7375,7 @@ export function createOpenAIStreamAdapter(
         generationStopRequested = true;
         // Override the provisional reason so a deliberate Stop persists as cancelled.
         incompleteReason = "cancelled";
+        noteStoppedByUser(unstable_assistantMessageId);
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,
@@ -7381,7 +7445,7 @@ export function createOpenAIStreamAdapter(
           modelId: params.checkpoint,
           modelLabel:
             (isExternalRequest || responseModelId !== params.checkpoint
-              ? responseModelId
+              ? connectionModelLabel(externalProvider?.providerType, responseModelId)
               : selectedModelSummary?.name || responseModelId) ||
             params.checkpoint ||
             "Unknown model",
@@ -7584,9 +7648,14 @@ export function createOpenAIStreamAdapter(
               ...(externalCapabilities?.topP !== false && params.topP < 1
                 ? { top_p: params.topP }
                 : {}),
-              ...(externalMaxTokens == null
-                ? {}
-                : { max_tokens: externalMaxTokens }),
+              // Claude Code is a hard cap shared with thinking, so only a limit saved on the connection applies.
+              ...(externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE
+                ? externalProvider.maxOutputTokens
+                  ? { max_tokens: externalProvider.maxOutputTokens }
+                  : {}
+                : externalMaxTokens == null
+                  ? {}
+                  : { max_tokens: externalMaxTokens }),
 
               ...(externalCapabilities?.topK ? { top_k: params.topK } : {}),
               ...(externalCapabilities?.minP
@@ -7632,9 +7701,10 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
+                      ...askUserTool(messages, !options.pairId && !queuedRunSettings),
                     ],
                     mcp_enabled: mcpEnabledForChat,
-                    ...mcpServerScope(resolvedThreadId),
+                    ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
                     permission_mode: permissionMode,
                     sandbox_level: runtime.sandboxLevel,
                     ...(permissionMode === "auto" || permissionMode === "off"
@@ -7732,9 +7802,11 @@ export function createOpenAIStreamAdapter(
                 )?.contextLength,
                 compactionMode: externalProvider.compactionMode,
                 autoCompactTokens: externalProvider.autoCompactTokens,
-                autoCompactPercent: autoCompactPercentForModel(
-                  externalProvider,
-                  externalModelId,
+                autoCompactPercent: effectiveAutoCompactPercent(
+                  chatAutoCompactPercent(runtime, resolvedThreadId),
+                  modelAutoCompactPercent(runtime, runtime.params.checkpoint),
+                  autoCompactPercentForModel(externalProvider, externalModelId),
+                  runtime.autoCompactPercent,
                 ),
                 compactNow,
               }),
@@ -7806,6 +7878,7 @@ export function createOpenAIStreamAdapter(
               autoCompactEnabled: runtime.autoCompactEnabled,
               rolling: characterRun != null,
               compactNow,
+              percent: localAutoCompactPercent(runtime, resolvedThreadId),
             }),
             ...localSamplingFields(params),
             max_tokens: params.maxTokens,
@@ -7872,9 +7945,10 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ...askUserTool(messages, !options.pairId && !queuedRunSettings),
                   ],
                   mcp_enabled: mcpEnabledForChat,
-                  ...mcpServerScope(resolvedThreadId),
+                  ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
                   ...(ragEnabled || projectRagEnabled
                     ? {
                         rag_scope: {
@@ -7983,6 +8057,11 @@ export function createOpenAIStreamAdapter(
                         userMessageId: generationUserMessage!.id,
                         assistantMessageId: unstable_assistantMessageId!,
                         requestPayload,
+                        ...(deepResearchArmed
+                          ? { researchSettings: await deepResearchRunSettings(
+                              runtime, resolvedThreadId!, readThreadRecord,
+                            ) }
+                          : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
                         ...tabCloseRunFields(
                           runtime.keepRunningWhenTabClosed,
@@ -8036,6 +8115,7 @@ export function createOpenAIStreamAdapter(
               const lengthCheck = createReasoningOnlyLengthCheck({
                 cap: requestPayload.max_tokens ?? null,
                 contextLength: servedContextLength,
+                local: !isExternalRequest,
                 kvCacheHint,
               });
               try {
@@ -8107,8 +8187,22 @@ export function createOpenAIStreamAdapter(
             const canPublish = createStreamPublishGate();
             deferLiveArgsParse = () => canPublish.hold();
             const stream = withTrailingPublish(sourceStream, canPublish);
+            // Each Claude Agent reply starts a `claude` process, which takes a few seconds.
+            let claudeStarting =
+              externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE;
+            if (claudeStarting) {
+              runtime.setLiveStarting(liveThreadKey(serverCancel), true);
+            }
 
             for await (const chunk of stream) {
+              if (
+                claudeStarting &&
+                chunk !== TRAILING_PUBLISH &&
+                Array.isArray((chunk as { choices?: unknown }).choices)
+              ) {
+                claudeStarting = false;
+                runtime.setLiveStarting(liveThreadKey(serverCancel), false);
+              }
               if (chunk === TRAILING_PUBLISH) {
                 if (canPublish(streamedChars)) {
                   yield {
@@ -8906,6 +9000,7 @@ export function createOpenAIStreamAdapter(
               // Latched, not read off the last chunk: a provider can send the terminal reason ahead of its usage chunk.
               if (chunk.choices?.[0]?.finish_reason === "length") {
                 incompleteReason = "length";
+                if (!isExternalRequest) reasoningCheckpoint = chunk.reasoning_checkpoint;
               } else if (chunk.choices?.[0]?.finish_reason) {
                 incompleteReason = null;
               }
@@ -9702,7 +9797,7 @@ export function createOpenAIStreamAdapter(
         ) {
           incompleteReason = "length";
         }
-        if (incompleteReason === "length") {
+        if (incompleteReason === "length" && !reasoningCheckpoint) {
           incompleteReason = lengthIncompleteReason(
             lengthStopCause({
               cap: requestedMaxTokens ?? null,
@@ -9863,6 +9958,7 @@ export function createOpenAIStreamAdapter(
 
               openaiCodexReasoning: codexReasoningLedger,
               openaiResponsesReasoning: openAIResponsesReasoningLedger,
+              reasoningCheckpoint,
               contextTruncation,
               compactionMarkers,
               providerCompaction,

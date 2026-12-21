@@ -186,11 +186,13 @@ export function currentContextUsageSettingsKey(
     state.params.maxTokens,
     state.loadedChatTemplateOverride,
     state.autoCompactEnabled,
+    state.autoCompactPercent,
     state.supportsTools,
     state.toolsEnabled,
     state.codeToolsEnabled,
     state.codeToolsDeclinedUnderFullAccess,
     state.mcpEnabledForChat,
+    state.mcpChatServerIds,
     state.ragEnabled,
     state.ragSource,
     state.ragMode,
@@ -361,6 +363,7 @@ export async function refreshContextUsage(
       payloadThreadId,
       countHistory.messages,
       rolling,
+      runMessages,
     );
     if (!canPublish()) return;
 

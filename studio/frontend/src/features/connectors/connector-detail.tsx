@@ -15,9 +15,9 @@ import { useState } from "react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
 import { SignInWaiting } from "./connector-connect";
 import {
-  ConnectorAddress, ConnectorError, ConnectorLogo, ConnectorSearch, FieldRow, SubpageHeader,
+  ConnectorAddress, ConnectorError, ConnectorLogo, ConnectorSearch, FieldRow, SubpageHeader, serverLogoId,
 } from "./connector-layout";
-import { type ConnectorProbe, type ConnectorStatus, discordInstallUrl, filterTools, maskAccount, setToolsEnabled, toolsSummary } from "./connector-model";
+import { type ConnectorProbe, type ConnectorStatus, discordInstallUrl, filterTools, maskAccount, toolsSummary } from "./connector-model";
 import type { SignInState } from "./use-connector-sign-in";
 
 function ToolRow({ tool, enabled, disabled, onChange }: {
@@ -77,13 +77,14 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
 }
 
 export function ConnectorDetail({
-  server, entry, discordApp, status, authState, account, tools, toolsLoading, busy, checking, signIn,
+  server, entry, discordApp, telegramWebhook, status, authState, account, tools, toolsLoading, busy, checking, signIn,
   onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
   onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
   server: McpServerConfig;
   entry: ConnectorEntry | undefined;
   discordApp?: ConnectorProbe["discordApp"];
+  telegramWebhook?: boolean;
   status: ConnectorStatus;
   authState: ConnectorAuthState | undefined;
   account?: string;
@@ -100,7 +101,7 @@ export function ConnectorDetail({
   onCheck: () => void;
   onEdit: () => void;
   onDelete: () => void;
-  onToolsChange: (disabled: string[]) => void;
+  onToolsChange: (tools: McpServerToolInfo[], enabled: boolean) => void;
   onReopen: () => void;
   onCancelSignIn: () => void;
 }) {
@@ -126,7 +127,7 @@ export function ConnectorDetail({
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex flex-wrap items-center gap-3.5">
           <span className="flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-border/60 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
-            <ConnectorLogo connectorId={entry?.id ?? null} name={server.display_name} className="size-6" />
+            <ConnectorLogo connectorId={serverLogoId(server.url, entry?.id)} name={server.display_name} serverId={server.id} className="size-6" />
           </span>
           <div className="flex min-w-0 flex-1 basis-44 flex-col gap-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -146,7 +147,7 @@ export function ConnectorDetail({
             )}
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
               {t("settings.connectors.use")}
-              <Switch checked={server.is_enabled} disabled={busy} onCheckedChange={onEnabledChange} />
+              <Switch checked={server.is_enabled} disabled={accountBusy} onCheckedChange={onEnabledChange} />
             </label>
             {canCheck && (
               <Button type="button" size="sm" variant="outline" disabled={busy || checking} onClick={onCheck}>
@@ -164,6 +165,12 @@ export function ConnectorDetail({
         ) : null}
 
         {status.tone === "error" && status.full && <ConnectorError>{status.full}</ConnectorError>}
+        {telegramWebhook && (
+          <p role="status" className="text-sm text-muted-foreground">
+            This bot delivers messages to a webhook. Only sending is available here.
+            To read messages, use a bot without a webhook and check the connection again.
+          </p>
+        )}
         {installUrl && discordApp && (
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" size="sm" onClick={() => openExternalLink(installUrl)}>
@@ -186,7 +193,7 @@ export function ConnectorDetail({
               <FieldRow
                 label={t("settings.tabs.profile")}
                 description={
-                  signedIn
+                  !authState ? t("settings.resources.environment.unknown") : signedIn
                     ? account ? (
                       <>
                         {t("settings.connectors.signedIn")} ·{" "}
@@ -210,7 +217,11 @@ export function ConnectorDetail({
                 }
               >
                 <div className="flex flex-wrap justify-end gap-2 @max-[480px]:justify-start">
-                  {signedIn ? (
+                  {!authState ? (
+                    <Button type="button" size="sm" variant="outline" onClick={onCheck}>
+                      {t("desktopStartup.retry")}
+                    </Button>
+                  ) : signedIn ? (
                     <>
                       <Button type="button" size="sm" variant="ghost" disabled={accountBusy} onClick={() => onSignIn(true)}>
                         {t("settings.connectors.switchAccount")}
@@ -266,7 +277,7 @@ export function ConnectorDetail({
                   type="button" variant="ghost" size="sm"
                   className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                   disabled={busy || toolsLoading || checking}
-                  onClick={() => onToolsChange(setToolsEnabled(disabled, visible, allOff))}
+                  onClick={() => onToolsChange(visible, allOff)}
                 >
                   {allOff ? t("settings.mcp.tools.selectAll") : t("settings.mcp.tools.selectNone")}
                   {filter && ` (${visible.length})`}
@@ -297,7 +308,7 @@ export function ConnectorDetail({
                     tool={tool}
                     enabled={!disabled.has(tool.name)}
                     disabled={busy || toolsLoading || checking}
-                    onChange={(on) => onToolsChange(setToolsEnabled(disabled, [tool], on))}
+                    onChange={(on) => onToolsChange([tool], on)}
                   />
                 ))}
               </div>

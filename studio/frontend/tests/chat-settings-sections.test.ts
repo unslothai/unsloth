@@ -46,7 +46,7 @@ test("Chat defaults holds the minor composer rows, Share drafts and Plain text c
   assert.doesNotMatch(defaults, /isOwner/, "the owner limits sit in Replies");
 });
 
-test("Composer keeps behavior and formatting; Appearance holds layout and the picker's icon style", () => {
+test("Composer keeps behavior and formatting; Appearance holds layout, then the model picker's size and icon style", () => {
   const settings = section("composerSettings.title");
   assert.match(settings, /<ComposerSettings embedded=\{true\} \/>/);
   assert.deepEqual(labels(settings), ["settings.chat.autoScroll"]);
@@ -58,8 +58,11 @@ test("Composer keeps behavior and formatting; Appearance holds layout and the pi
   assert.deepEqual(labels(appearance.slice(composerStart, appearance.indexOf("</SettingsSection>", composerStart))), [
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
-    "settings.chat.modelSelection.pickerMonochromeIcons",
   ]);
+  assert.match(
+    appearance.slice(composerStart),
+    /^<SettingsSection[^]*?<\/SettingsSection>\s*<ModelPickerSizeSection \/>\s*<SettingsSection title=\{t\("settings\.appearance\.code\.title"\)\}>/,
+  );
   assert.deepEqual(composerLabels(composerBody("ComposerSettings")), [
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
@@ -100,6 +103,7 @@ test("Conversations keeps per-chat setup and compaction", () => {
       "settings.chat.projectAttachments",
       "settings.general.autoTitleNewChats",
       "settings.chat.autoCompact",
+      "settings.chat.autoCompactAt",
     ],
   );
 });
@@ -123,6 +127,7 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
       "settings.chat.thinking.visibility",
       "settings.chat.tools.visibility",
       "settings.chat.tools.foldIntoThinking",
+      "settings.chat.tools.followUpQuestions",
       "settings.chat.webSearch.images",
     ],
   );

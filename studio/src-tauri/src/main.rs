@@ -25,6 +25,7 @@ mod desktop_port_setting;
 mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
+mod elevated_file_picker;
 mod gpu_rendering;
 mod install;
 #[cfg(target_os = "linux")]
@@ -201,6 +202,10 @@ fn argv_has_hidden_flag() -> bool {
     std::env::args_os().any(|arg| arg == *OsStr::new("--hidden"))
 }
 
+fn should_start_hidden(hidden: bool, relaunched: bool, tray_available: bool) -> bool {
+    hidden && !relaunched && tray_available
+}
+
 fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
     // Consume unconditionally, so a stale marker cannot outlive its relaunch.
     let relaunched = in_app_relaunch_config_dir(app)
@@ -211,16 +216,16 @@ fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
     let relaunched =
         relaunched || std::env::args_os().any(|arg| arg == OsStr::new("--show-after-update"));
     let hidden = argv_has_hidden_flag();
+    let start_hidden = should_start_hidden(hidden, relaunched, appimage_webkit::tray_available());
     // The marker is gone now, so a GPU crash before the window reports in must not relaunch
     // hidden.
     #[cfg(target_os = "linux")]
-    if hidden && relaunched {
+    if hidden && !start_hidden {
         linux_gpu_supervisor::note_window_will_show();
     }
-    hidden && !relaunched
+    start_hidden
 }
 
-/// True for a login autostart; false for an in-app relaunch that inherits `--hidden`.
 #[tauri::command]
 fn was_launched_hidden(app: tauri::AppHandle) -> bool {
     *LAUNCHED_HIDDEN.get_or_init(|| resolve_launched_hidden(&app))
@@ -393,7 +398,14 @@ fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
         .and_then(|dir| read_launch_at_login_preference(&dir))
 }
 
+fn close_to_tray_available() -> bool {
+    cfg!(any(target_os = "windows", target_os = "linux")) && appimage_webkit::tray_available()
+}
+
 fn initialize_close_to_tray(app: &tauri::AppHandle) {
+    if !close_to_tray_available() {
+        return;
+    }
     let enabled = app
         .path()
         .app_config_dir()
@@ -409,7 +421,7 @@ fn initialize_close_to_tray(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn get_close_to_tray(state: tauri::State<'_, CloseToTrayState>) -> Option<bool> {
-    cfg!(any(target_os = "windows", target_os = "linux")).then(|| state.0.load(Ordering::SeqCst))
+    close_to_tray_available().then(|| state.0.load(Ordering::SeqCst))
 }
 
 #[tauri::command]
@@ -418,8 +430,8 @@ fn set_close_to_tray(
     state: tauri::State<'_, CloseToTrayState>,
     enabled: bool,
 ) -> Result<bool, String> {
-    if !cfg!(any(target_os = "windows", target_os = "linux")) {
-        return Err("Close to system tray is only configurable on Windows and Linux".to_string());
+    if !close_to_tray_available() {
+        return Err("Close to system tray is unavailable on this system".to_string());
     }
     let config_dir = app
         .path()
@@ -2605,6 +2617,7 @@ fn main() {
         .manage(gpu_launch)
         .manage(spellcheck_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
+        .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
         .manage(browser_webview::new_browser_views())
@@ -2719,6 +2732,9 @@ fn main() {
             native_file_dialogs::open_native_chat_import_batch_file,
             native_file_dialogs::release_native_chat_import_batch,
             native_file_dialogs::pick_native_training_config,
+            elevated_file_picker::desktop_file_picker_elevated,
+            elevated_file_picker::pick_elevated_files,
+            elevated_file_picker::read_elevated_file,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,
@@ -2829,7 +2845,15 @@ fn main() {
                 setup_quit_menu(app)?;
                 setup_terminate_interception(app);
             }
-            setup_tray(app)?;
+            if appimage_webkit::tray_available() {
+                setup_tray(app)?;
+            } else {
+                warn!(
+                    "System tray unavailable. Install libayatana-appindicator \
+                     (libayatana-appindicator3-1 on Debian/Ubuntu) to enable it. \
+                     Closing the window will quit Unsloth."
+                );
+            }
             #[cfg(unix)]
             setup_unix_termination_signals(app)?;
             Ok(())
@@ -3121,6 +3145,14 @@ media-src 'self' https:"
             "stale-and-oversized"
         );
         assert_eq!(fs::read_to_string(&log_path).unwrap(), "fresh");
+    }
+
+    #[test]
+    fn hidden_login_requires_a_tray() {
+        assert!(!should_start_hidden(true, false, false));
+        assert!(should_start_hidden(true, false, true));
+        assert!(!should_start_hidden(true, true, true));
+        assert!(!should_start_hidden(false, false, true));
     }
 
     #[test]

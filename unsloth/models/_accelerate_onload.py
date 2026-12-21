@@ -3,9 +3,12 @@
 
 """Onload accelerate-offloaded weights for fast paths; their hooks are disarmed while onloaded."""
 
+import contextlib
+
 import torch
 
 __all__ = [
+    "adapters_on_execution_device",
     "install_accelerate_onload",
     "onloaded_call",
     "onload_offloaded",
@@ -43,6 +46,56 @@ def _offloaded_modules(root, skip = ()):
             found.append(module)
         stack.extend(reversed(list(module.children())))
     return tuple(found)
+
+
+def _has_offloaded(model):
+    return any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m))
+
+
+@contextlib.contextmanager
+def adapters_on_execution_device(model):
+    """Onload offloaded targets while PEFT wraps them, so new adapters are created on the execution device, not meta."""
+    if model is None or not _has_offloaded(model):
+        yield
+        return
+    from peft.tuners.lora.model import LoraModel
+
+    original = LoraModel.__dict__.get("_create_and_replace")
+    if original is None:
+        yield
+        return
+
+    def _create_and_replace(self, lora_config, adapter_name, target, *args, **kwargs):
+        base = target.get_base_layer() if hasattr(target, "get_base_layer") else target
+        held = _onload(_offloaded_modules(base))
+        if not held:
+            return original(self, lora_config, adapter_name, target, *args, **kwargs)
+        # Keyed by (module, name), not dotted path: wrappers (Gemma4 ClippableLinear) rename paths in place.
+        before = [
+            (m, n, p.data_ptr())
+            for m in base.modules()
+            for n, p in m.named_parameters(recurse = False)
+        ]
+        try:
+            original(self, lora_config, adapter_name, target, *args, **kwargs)
+            rewritten = any(
+                getattr(getattr(m, n, None), "data_ptr", lambda: None)() != ptr
+                for m, n, ptr in before
+            )
+        finally:
+            release_offloaded(held)
+        if rewritten:
+            raise ValueError(
+                f"Unsloth: init_lora_weights = {lora_config.init_lora_weights!r} rewrites the base weights of its "
+                "target layers, but this layer is offloaded by the device_map (cpu / disk), so the rewrite would be "
+                "lost. Load those layers on the GPU or use the default init_lora_weights."
+            )
+
+    LoraModel._create_and_replace = _create_and_replace
+    try:
+        yield
+    finally:
+        LoraModel._create_and_replace = original
 
 
 def _onload(modules):
@@ -149,7 +202,7 @@ def _decoder_layers(model):
 
 
 def install_accelerate_onload(model):
-    if model is None or not any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m)):
+    if model is None or not _has_offloaded(model):
         return 0
     layers = _decoder_layers(model)
     hooked = 0

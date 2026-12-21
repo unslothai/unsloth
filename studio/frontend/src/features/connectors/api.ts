@@ -64,10 +64,11 @@ export function startConnectorSignIn(
   serverId: string,
   callbackUrl: string,
   fresh = false,
+  edits?: Record<string, unknown>,
 ): Promise<SignInFlow> {
   return mcpRequest(`/${serverId}/oauth/start`, {
     method: "POST",
-    body: { callback_url: callbackUrl, fresh },
+    body: { callback_url: callbackUrl, fresh, edits },
   });
 }
 
@@ -91,6 +92,15 @@ export function signOutConnector(serverId: string): Promise<McpServerConfig> {
 }
 
 export interface LocalServer {
+  revision: string;
+  replacement?: string;
+  disabled?: boolean;
+  provider_name?: string;
+  project?: string;
+  connector_id?: string;
+  client_id?: string;
+  needs_client?: boolean;
+  needs_secret?: boolean;
   source: string;
   app: string;
   name: string;
@@ -99,15 +109,23 @@ export interface LocalServer {
   auth: "oauth" | "token";
 }
 
-export function listLocalServers(): Promise<LocalServer[]> {
-  return mcpRequest("/import/local");
+export function listLocalServers(): Promise<{ servers: LocalServer[]; warnings: string[] }> {
+  return mcpRequest("/import/local/scan");
 }
 
-export async function importLocalServer(item: LocalServer): Promise<McpServerConfig> {
+export async function importLocalServer(item: LocalServer, clientId?: string, secret?: string): Promise<McpServerConfig> {
+  if (item.replacement) {
+    return trackMcpServerMutation(
+      mcpRequest<McpServerConfig>("/import/local", {
+        method: "PUT",
+        body: { source: item.source, names: [item.name], revision: item.revision, replacement: item.replacement },
+      }),
+    );
+  }
   const result = await trackMcpServerMutation(
     mcpRequest<{ created: McpServerConfig[]; skipped: string[]; errors: string[] }>("/import/local", {
       method: "POST",
-      body: { source: item.source, names: [item.name] },
+      body: { source: item.source, names: [item.name], revision: item.revision, client_id: clientId, client_secret: secret },
     }),
   );
   const created = result.created[0];

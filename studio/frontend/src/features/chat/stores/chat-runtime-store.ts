@@ -138,10 +138,15 @@ import {
   migrateLegacyQwenDefaults,
   type QwenDefaultsMigration,
 } from "../utils/qwen-defaults-migration";
-import { DEFAULT_AUTO_COMPACT_ENABLED } from "../utils/auto-compaction";
+import {
+  DEFAULT_AUTO_COMPACT_ENABLED,
+  normalizeAutoCompactPercent,
+} from "../utils/auto-compaction";
 import { DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED } from "../utils/keep-running-when-tab-closed";
 import { preserveThinkingDefaultFromLoad } from "../lib/resolve-preserve-thinking-default";
 import {
+  MAX_CHAT_MCP_SERVERS,
+  boundedMcpServerIds,
   THREAD_SAMPLING_EDIT_MARKERS,
   THREAD_SCOPED_PARAM_KEYS,
   THREAD_SCOPED_SETTING_KEYS,
@@ -506,6 +511,8 @@ export type LiveGenerationProgress = {
   decode: LiveDecodeProgress | null;
   /** The context fit is evicting turns; ends with this pass's context_truncated or its first prefill sample. */
   compacting?: boolean;
+  /** A Claude Agent reply is starting its `claude` process; ends with the first streamed chunk. */
+  starting?: boolean;
   /** This pass's own context_usage has landed: it counts the reply exactly, so live figures step aside. */
   settled?: boolean;
 };
@@ -1076,10 +1083,37 @@ function readThreadScopedSettings(
   return sanitizeThreadScopedSettings(source);
 }
 
+function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
+  return state.mcpChatServerIds !== undefined &&
+    (key === "mcpEnabledForChat" || (key === "deepResearchEnabled" && state.mcpEnabledForChat));
+}
+
+function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
+  const cleared: Partial<ChatRuntimeStore> = {
+    codexFastMode: false,
+    mcpChatServerIds: undefined,
+    mcpChatEpoch: state.mcpChatEpoch + 1,
+  };
+  if (threadScopedSettingsThreadId === null && state.mcpChatServerIds) {
+    const checkpoint = state.params.checkpoint;
+    const remembered = loadModelPills()[checkpoint];
+    cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");
+    cleared.deepResearchEnabled = !cleared.mcpEnabledForChat && state.permissionMode !== "full" &&
+      !isPillClampedOff(state, "deepResearchEnabled") &&
+      (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
+  }
+  return cleared;
+}
+
 /** The defaults new chats fall back to: an NPU model's forced-off pills are not the installation's. */
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
   settings.codexFastMode = false;
+  if (state.mcpChatServerIds) {
+    settings.mcpEnabledForChat = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+    settings.deepResearchEnabled = loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+    delete settings.mcpChatServerIds;
+  }
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
   const out: Record<string, unknown> = { ...settings };
   for (const key of ["toolsEnabled", "codeToolsEnabled"] as const) {
@@ -1935,6 +1969,40 @@ function forgetReplayedThreadSettings(
   }
 }
 
+const unsavedChatAutoCompact = new Map<string, number | null>();
+const chatAutoCompactWrites = new Map<string, Promise<void>>();
+// Accepted but not yet read back: a GET sent before the PATCH can still return the older value.
+const settledChatAutoCompact = new Set<string>();
+
+function saveChatAutoCompactPercent(threadId: string, percent: number | null): void {
+  unsavedChatAutoCompact.set(threadId, percent);
+  settledChatAutoCompact.delete(threadId);
+  threadSettingsEditVersion += 1;
+  const next = (chatAutoCompactWrites.get(threadId) ?? Promise.resolve()).then(async () => {
+    if (!unsavedChatAutoCompact.has(threadId)) return;
+    const latest = unsavedChatAutoCompact.get(threadId) ?? null;
+    try {
+      const response = await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settingsPatch: { autoCompactPercent: latest } }),
+      });
+      if (response.ok && unsavedChatAutoCompact.get(threadId) === latest) {
+        settledChatAutoCompact.add(threadId);
+      }
+      if (response.ok && canUseStorage()) {
+        localStorage.setItem(THREAD_SETTINGS_REVISION_KEY, `${Date.now()}-${Math.random()}`);
+      }
+    } catch {
+      // Kept as unsaved; the next pick or pairing sends it again.
+    }
+  });
+  chatAutoCompactWrites.set(threadId, next);
+  void next.finally(() => {
+    if (chatAutoCompactWrites.get(threadId) === next) chatAutoCompactWrites.delete(threadId);
+  });
+}
+
 function sendThreadScopedSettingsBeacon(
   threadId: string,
   snapshot: ThreadScopedSettings | null,
@@ -2067,6 +2135,7 @@ export async function awaitThreadScopedSettingsWrite(
   if (threadSettingsWriteThreadId === threadId) {
     flushThreadScopedSettingsWrite();
   }
+  await chatAutoCompactWrites.get(threadId);
   const chain = threadSettingsWriteChains.get(threadId);
   if (chain === undefined) return true;
   const landed = await chain.catch(() => false);
@@ -2331,8 +2400,10 @@ function heldThreadScopedChanges(
     edited[edit.field] =
       edit.value !== undefined &&
       (edit.field === "reasoningEffort" ||
-        // Chat switches already cleared the live speed; read the held value.
         edit.field === "codexFastMode" ||
+        edit.field === "mcpChatServerIds" ||
+        edit.field === "mcpEnabledForChat" ||
+        edit.field === "deepResearchEnabled" ||
         isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
@@ -3107,7 +3178,7 @@ type ChatRuntimeStore = {
   reasoningAlwaysOn: boolean;
   codexFastMode: boolean;
   setCodexFastMode: (enabled: boolean) => void;
-  resetDraftCodexFastMode: () => void;
+  resetDraftChatSettings: () => void;
   reasoningEnabled: boolean;
   lastOpenRouterChosenModel: string | null;
   reasoningStyle: ReasoningStyle;
@@ -3144,6 +3215,10 @@ type ChatRuntimeStore = {
   // backend reads per call: web_search returns images for inline model output.
   searchImages: boolean;
   mcpEnabledForChat: boolean;
+  mcpChatServerIds?: string[];
+  mcpChatEpoch: number;
+  selectMcpServers: (ids: string[]) => void;
+  includeMcpServer: (id: string) => boolean;
   ragEnabled: boolean;
   /** The files panel's X: hides the panel while retrieval stays on; turning RAG on or picking a source shows it again. */
   ragPanelHidden: boolean;
@@ -3207,6 +3282,10 @@ type ChatRuntimeStore = {
   nudgeToolCalls: boolean;
   deduplicateToolCalls: boolean;
   autoCompactEnabled: boolean;
+  autoCompactPercent: number;
+  autoCompactPercentByModel: Record<string, number>;
+  chatAutoCompactPercent: number | null;
+  chatAutoCompactThreadId: string | null;
   keepRunningWhenTabClosed: boolean;
   maxToolCallsPerMessage: number;
   toolCallTimeout: number;
@@ -3401,7 +3480,10 @@ type ChatRuntimeStore = {
       maxTokensCap?: number;
     },
   ) => void;
-  setActiveThreadId: (threadId: string | null, options?: { draftMaterialized?: boolean }) => void;
+  setActiveThreadId: (
+    threadId: string | null,
+    options?: { draftMaterialized?: boolean; fromDraft?: boolean },
+  ) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
@@ -3510,12 +3592,19 @@ type ChatRuntimeStore = {
   setLivePrefill: (threadId: string | null, prefill: LivePrefillProgress) => void;
   setLiveDecode: (threadId: string | null, decode: LiveDecodeProgress) => void;
   setLiveCompacting: (threadId: string | null, compacting: boolean) => void;
+  setLiveStarting: (threadId: string | null, starting: boolean) => void;
   clearLiveGenerationForThread: (threadId: string | null) => void;
   settleLiveGeneration: (threadId: string | null) => void;
   setAutoHealToolCalls: (enabled: boolean) => void;
   setNudgeToolCalls: (enabled: boolean) => void;
   setDeduplicateToolCalls: (enabled: boolean) => void;
   setAutoCompactEnabled: (enabled: boolean) => void;
+  setAutoCompactPercent: (percent: number) => void;
+  setModelAutoCompactPercent: (model: string, percent: number) => void;
+  setChatAutoCompactPercent: (
+    percent: number | null,
+    options?: { persist?: boolean },
+  ) => void;
   setKeepRunningWhenTabClosed: (enabled: boolean) => void;
   setMaxToolCallsPerMessage: (value: number) => void;
   setToolCallTimeout: (value: number) => void;
@@ -3565,6 +3654,8 @@ type ScalarSettingKey =
   | "nudgeToolCalls"
   | "deduplicateToolCalls"
   | "autoCompactEnabled"
+  | "autoCompactPercent"
+  | "autoCompactPercentByModel"
   | "keepRunningWhenTabClosed"
   | "maxToolCallsPerMessage"
   | "toolCallTimeout"
@@ -3617,6 +3708,8 @@ const SCALAR_SETTING_KEYS = [
   "nudgeToolCalls",
   "deduplicateToolCalls",
   "autoCompactEnabled",
+  "autoCompactPercent",
+  "autoCompactPercentByModel",
   "keepRunningWhenTabClosed",
   "maxToolCallsPerMessage",
   "toolCallTimeout",
@@ -4557,6 +4650,7 @@ function getHydratedSettingsState(
       }
       continue;
     }
+    if (appSelectionOwnsPill(state, key)) continue;
     if (
       value !== undefined &&
       scalarSettingMutationVersions[key] === versions.scalarSettings[key]
@@ -5309,10 +5403,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     captureThreadScopedEdit("codexFastMode", null, codexFastMode);
     set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
   },
-  resetDraftCodexFastMode: () => {
+  resetDraftChatSettings: () => {
     // Flush first: the pending write reads the live value this clears.
     flushThreadScopedSettingsWrite();
-    set({ codexFastMode: false });
+    set(clearDraftChatSettings);
   },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
   // mirrors permissionMode so both controls agree on load.
@@ -5356,6 +5450,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   nudgeToolCalls: true,
   deduplicateToolCalls: true,
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
+  autoCompactPercent: 0,
+  autoCompactPercentByModel: {},
+  chatAutoCompactPercent: null,
+  chatAutoCompactThreadId: null,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
   maxToolCallsPerMessage: DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
   toolCallTimeout: 10,
@@ -5455,6 +5553,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadedChatTemplateOverride: null,
   activeThreadId: null,
   activeThreadEpoch: 0,
+  mcpChatEpoch: 0,
   queuedSettingsEpoch: 0,
   activeProjectId: null,
   incognito: false,
@@ -6222,6 +6321,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   // Re-apply the incoming thread's usage: background runs never wrote the visible value.
   setActiveThreadId: (activeThreadId, options) =>
     set((state) => {
+      const carryAutoCompact =
+        options?.fromDraft &&
+        activeThreadId !== null &&
+        state.chatAutoCompactThreadId === state.activeThreadId &&
+        state.chatAutoCompactPercent !== null;
+      if (carryAutoCompact) {
+        unsavedChatAutoCompact.set(activeThreadId, state.chatAutoCompactPercent);
+      }
       if (activeThreadId !== state.activeThreadId && threadSettingsWriteThreadId !== null) {
         flushThreadScopedSettingsWrite();
       }
@@ -6232,9 +6339,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
-        // A draft's first send keeps its speed.
+        ...(carryAutoCompact ? { chatAutoCompactThreadId: activeThreadId } : {}),
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
-          ? { codexFastMode: false }
+          ? clearDraftChatSettings(state)
           : {}),
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,
@@ -6244,6 +6351,43 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   applyThreadScopedSettings: (threadId, settings, options) => {
     const savedFullAccess = (settings as { fullAccess?: unknown } | null | undefined)?.fullAccess;
+    {
+      const saved =
+        normalizeAutoCompactPercent(settings?.autoCompactPercent) ?? null;
+      const current = get();
+      const owner = current.chatAutoCompactThreadId;
+      if (threadId === null && owner === current.activeThreadId) {
+        // A null apply (pairing reset) leaves the active chat's own pick in place.
+      } else {
+        if (
+          threadId !== null &&
+          settledChatAutoCompact.has(threadId) &&
+          (options?.fromRemote || saved === (unsavedChatAutoCompact.get(threadId) ?? null))
+        ) {
+          settledChatAutoCompact.delete(threadId);
+          unsavedChatAutoCompact.delete(threadId);
+        }
+        const pending = threadId !== null && unsavedChatAutoCompact.has(threadId);
+        const draft =
+          threadId !== null &&
+          !pending &&
+          saved === null &&
+          owner === null &&
+          threadId === current.activeThreadId
+            ? current.chatAutoCompactPercent
+            : null;
+        const value = pending
+          ? (unsavedChatAutoCompact.get(threadId) ?? null)
+          : (saved ?? draft);
+        set({
+          chatAutoCompactPercent: value,
+          chatAutoCompactThreadId: threadId,
+        });
+        if (threadId !== null && ((pending && !settledChatAutoCompact.has(threadId)) || draft !== null)) {
+          saveChatAutoCompactPercent(threadId, value);
+        }
+      }
+    }
     set((state) => {
       settings = normalizeSavedThreadScopedSettings(settings);
       if (threadId !== null) retireFailedThreadFields(threadId);
@@ -6253,6 +6397,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (threadId !== null && threadScopedSettingsThreadId === null &&
           threadId === state.activeThreadId && state.codexFastMode && !settings?.codexFastMode) {
         heldFields.add("codexFastMode");
+      }
+      if (threadId !== null && threadScopedSettingsThreadId === null &&
+          threadId === state.activeThreadId && state.mcpChatServerIds && !settings?.mcpChatServerIds) {
+        heldFields.add("mcpChatServerIds");
+        heldFields.add("mcpEnabledForChat");
       }
       const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
@@ -6304,7 +6453,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             captured[field] = hydratedDefaultsByHeldField.get(field);
           } else if (beforeWindow && field in beforeWindow) {
             captured[field] = beforeWindow[field];
-          } else {
+          } else if (field !== "mcpEnabledForChat" || !state.mcpChatServerIds) {
             delete captured[field];
           }
           hydratedDefaultsByHeldField.delete(field);
@@ -6372,6 +6521,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           } else {
             applied[key] = readThreadScopedValue(state, key);
           }
+          continue;
+        }
+        if (key === "mcpChatServerIds") {
+          nextState.mcpChatServerIds = stored?.mcpChatServerIds;
+          if (stored?.mcpChatServerIds) applied[key] = stored.mcpChatServerIds;
           continue;
         }
         // Full access was accepted via a dialog, so a switch must not drop it.
@@ -6943,6 +7097,34 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveBool(CHAT_SEARCH_IMAGES_KEY, searchImages);
       return { searchImages };
     }),
+  includeMcpServer: (id) => {
+    const state = get();
+    if (state.mcpEnabledForChat && !state.mcpChatServerIds) return true;
+    const ids = state.mcpEnabledForChat ? state.mcpChatServerIds ?? [] : [];
+    if (ids.includes(id)) return true;
+    if (ids.length >= MAX_CHAT_MCP_SERVERS) {
+      toast.warning(`Uncheck an app first. A chat can select up to ${MAX_CHAT_MCP_SERVERS} apps.`);
+      return false;
+    }
+    state.selectMcpServers([...ids, id]);
+    return true;
+  },
+  selectMcpServers: (requested) => {
+    const ids = boundedMcpServerIds(requested);
+    if (requested.length > ids.length && ids.length === MAX_CHAT_MCP_SERVERS) {
+      toast.warning(`Only the first ${MAX_CHAT_MCP_SERVERS} apps are selected. Uncheck an app to add another.`);
+    }
+    const enabled = ids.length > 0;
+    if (enabled && !get().mcpEnabledForChat) saveCapPickedWithMcp(false);
+    captureThreadScopedEdit("mcpChatServerIds", null, ids);
+    captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
+    if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
+    set((state) => ({
+      ...changedPills("mcpEnabledForChat", enabled),
+      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      mcpChatServerIds: ids,
+    }));
+  },
   setMcpEnabledForChat: (mcpEnabledForChat) =>
     set((state) => {
       saveBool(CHAT_MCP_ENABLED_KEY, mcpEnabledForChat);
@@ -7462,6 +7644,23 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         liveGenerationByThreadId: { ...state.liveGenerationByThreadId, [key]: next },
       };
     }),
+  setLiveStarting: (threadId, starting) =>
+    set((state) => {
+      const key = threadId || "__default";
+      const current = state.liveGenerationByThreadId[key];
+      if (!starting && !current?.starting) return state;
+      const next: LiveGenerationProgress = {
+        prefill: current?.prefill ?? null,
+        prefillShown: current?.prefillShown ?? false,
+        decode: current?.decode ?? null,
+        ...(current?.compacting ? { compacting: true } : {}),
+        ...(current?.settled ? { settled: true } : {}),
+        starting,
+      };
+      return {
+        liveGenerationByThreadId: { ...state.liveGenerationByThreadId, [key]: next },
+      };
+    }),
   settleLiveGeneration: (threadId) =>
     set((state) => {
       const key = threadId || "__default";
@@ -7528,6 +7727,39 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
+  setAutoCompactPercent: (autoCompactPercent) =>
+    set((state) => {
+      setScalarSettingVersion(
+        "autoCompactPercent",
+        autoCompactPercent,
+        state.autoCompactPercent,
+      );
+      return {
+        autoCompactPercent,
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      };
+    }),
+  setModelAutoCompactPercent: (model, percent) =>
+    set((state) => {
+      const autoCompactPercentByModel = {
+        ...state.autoCompactPercentByModel,
+        [model]: percent,
+      };
+      setScalarSettingVersion(
+        "autoCompactPercentByModel",
+        autoCompactPercentByModel,
+        state.autoCompactPercentByModel,
+      );
+      return { autoCompactPercentByModel };
+    }),
+  setChatAutoCompactPercent: (percent, options) => {
+    const threadId = get().activeThreadId;
+    // No queuedSettingsEpoch bump: it keys the popover's context card, which would remount and recount per tick.
+    set({ chatAutoCompactPercent: percent, chatAutoCompactThreadId: threadId });
+    if (threadId && options?.persist !== false) {
+      saveChatAutoCompactPercent(threadId, percent);
+    }
+  },
   setKeepRunningWhenTabClosed: (keepRunningWhenTabClosed) =>
     set((state) => {
       setScalarSettingVersion(
@@ -7695,6 +7927,7 @@ function pillChange(
     const permissionMode = threadScopedOverride("permissionMode") ?? loadPermissionMode();
     return {
       ...changedPills(field, enabled),
+      mcpChatEpoch: state.mcpChatEpoch + 1,
       codeToolsDeclinedUnderFullAccess: false,
       bypassPermissions: false,
       permissionMode,
@@ -7709,6 +7942,9 @@ function pillChange(
   }
   return {
     ...changedPills(field, enabled),
+    ...(field === "mcpEnabledForChat" || field === "deepResearchEnabled"
+      ? { mcpChatEpoch: state.mcpChatEpoch + 1 }
+      : {}),
     ...(field === "codeToolsEnabled"
       ? { codeToolsDeclinedUnderFullAccess: !enabled && state.permissionMode === "full" }
       : {}),
@@ -7824,7 +8060,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       if (globalThreadScopedDefaults) {
         globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
       }
-      if (openChatHolds(field)) return;
+      if (appSelectionOwnsPill(state, field) || openChatHolds(field)) return;
       // Different models share installation defaults, but a remembered
       // choice wins on New chat, including a tool this mode would disable.
       const current = state.params.checkpoint;
@@ -7875,6 +8111,7 @@ function openChatHolds(key: ThreadScopedSettingKey): boolean {
 }
 
 function hasPinnedResearchConflict(): boolean {
+  if (appSelectionOwnsPill(useChatRuntimeStore.getState(), "deepResearchEnabled")) return true;
   return MODEL_PILL_KEYS.some(
     (key) =>
       key !== "deepResearchEnabled" &&
@@ -8107,6 +8344,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    if (appSelectionOwnsPill(state, key)) continue;
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
       remembered?.[key] ??

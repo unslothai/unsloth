@@ -1670,6 +1670,46 @@ def test_dsv41_fixed_context_auto_spec(
         assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
 
 
+@pytest.mark.parametrize(
+    "switch, extras, spec, drop",
+    [
+        (None, ["--seed", "42"], "auto", True),
+        ("1", ["--seed", "42"], "auto", True),
+        ("1", ["-t", "8", "-tb", "16", "--temp=0.7", "--top-k", "20"], "auto", True),
+        ("1", ["--seed", "42", "--cache-type-k", "f16"], "auto", False),
+        ("1", ["--seed", "42"], "dspark", False),
+        ("0", ["--seed", "42"], "auto", False),
+    ],
+)
+def test_dspark_spill_preserves_extra_args(tmp_path, monkeypatch, switch, extras, spec, drop):
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_DSPARK_SPILL_EXTRAS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_DSPARK_SPILL_EXTRAS", switch)
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    cmd = _launch_auto_8k(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        extra_args = extras,
+        speculative_type = spec,
+    )["cmd"]
+    assert ("--model-draft" not in cmd) is drop
+    assert backend.spec_fallback_reason == ("drafter_moe_spill" if drop else None)
+    start = cmd.index(extras[0])
+    assert cmd[start : start + len(extras)] == extras
+
+
+def test_dsv41_seed_keeps_expert_first(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
+    monkeypatch.delenv("UNSLOTH_DSPARK_SPILL_EXTRAS", raising = False)
+    cmd = _launch_dsv41(backend, gguf, sidecar, extra_args = ["--seed", "42"])
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+    assert cmd[cmd.index("--seed") + 1] == "42"
+
+
 def test_a_target_that_fits_keeps_its_sidecar(tmp_path):
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 24 * 1024)
 
@@ -3569,11 +3609,12 @@ def test_the_paging_headroom_never_starves_the_carve_out(
 
     assert _modes(cmd, "--load-mode") == ["mmap"], cmd
     assert any("Overriding the unmapped load mode" in line for line in logged), logged
+    # The spawn passes only the last --fit-target, the one llama.cpp uses (#24472).
     margins = [float(v) for v in _modes(cmd, "--fit-target")]
+    assert len(margins) == 1, cmd
     if not headroom:
-        assert len(margins) == 1, cmd
         return
-    assert len(margins) == 2 and margins[-1] == margins[0] + headroom, cmd
+    assert margins[-1] >= headroom + llama_cpp_module._VRAM_FLOOR_RESERVE_MIB, cmd
     if carve_out_mib == 16 * 1024 and used_mib is not None:
         # llama.cpp fits into its raw free reading minus the last margin: the free carve-out.
         fits = row_free_mib + 1024 - margins[-1]
@@ -8227,7 +8268,7 @@ def test_the_context_ceiling_holds_a_dgpu_tier_to_each_cards_reserve(tmp_path, m
     monkeypatch.setattr(
         LlamaCppBackend,
         "_cap_ctx_to_per_device_reserve",
-        staticmethod(lambda ctx, usable, fn, min_ctx = 8192: min(ctx, 12_288)),
+        staticmethod(lambda ctx, usable, fn, min_ctx = 8192, **_kw: min(ctx, 12_288)),
     )
     result = _launch(backend, gguf, n_ctx = 0)
     assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0,2"

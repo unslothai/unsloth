@@ -430,7 +430,7 @@ test("+ menu search also matches each row's label in the UI language, in both co
   for (const key of keys) {
     assert.equal(typeof (en.settings.chat.menu as Record<string, unknown>)[key], "string", key);
   }
-  assert.equal((zhCN.settings.chat.menu as Record<string, string>).webSearch !== undefined, true);
+  assert.equal((zhCN.settings.chat.menu as Record<string, unknown>).webSearch !== undefined, true);
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     assert.match(readSrc(file), /matchesPlusQuery\(key, query, searchLabel\(key\)\)/, file);
   }
@@ -499,12 +499,29 @@ test("Connected apps and the skill list are menu entries: ordered and pinned lik
 
 test("the Chat menu list has roomy padding, and a heading being renamed is a full pill", () => {
   const src = readSrc("features/settings/components/chat-menu-order-list.tsx");
-  assert.match(src, /className="flex flex-col rounded-lg border border-border\/70 p-2\.5"/);
-  assert.match(src, /className="min-w-0 flex-1 rounded-full bg-transparent px-3 py-1\.5 font-medium/);
+  assert.match(src, /className="flex flex-col rounded-\[22px\] border border-border\/70 p-2\.5"/);
+  assert.match(src, /className="-ml-1 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1\.5 font-medium/);
+  assert.match(src, /className="ml-2 flex size-4 items-center justify-center/);
 });
 
 test("the + menu's scrollbar thumb is 8px wide and sits 10px in from the edge", () => {
   const css = readSrc("index.css");
   assert.match(css, /\[data-slot="dropdown-menu-viewport"\]::-webkit-scrollbar \{\s*width: 19px;/);
   assert.match(css, /border-width: 0 10px 0 1px;\s*\/\*[^*]*\*\/\s*border-radius: 5px 14px 14px 5px \/ 4px;/);
+});
+
+test("the normal chat + menu flushes assistant-ui tap state synchronously on draft restore and skill/prompt inserts", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const menuStart = thread.indexOf("const [plusOpen, setPlusOpen] = useState(false);");
+  assert.ok(menuStart > 0);
+  const menuEnd = thread.indexOf("<PromptStorageDialog", menuStart);
+  assert.ok(menuEnd > menuStart);
+  const menu = thread.slice(menuStart, menuEnd);
+  assert.match(
+    menu,
+    /const\s+setPlusText\s*=\s*\(next:\s*string\)\s*=>\s*flushResourcesSync\(\(\)\s*=>\s*aui\.composer\(\)\.setText\(next\)\)/,
+  );
+  assert.match(menu, /usePlusMenuSearch\(\s*plusOpen,\s*plusText,\s*setPlusText,/);
+  assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s*\/>/);
+  assert.match(menu, /insertSavedPrompt\(inputRef\.current,\s*p\.text,\s*setPlusText\)/);
 });

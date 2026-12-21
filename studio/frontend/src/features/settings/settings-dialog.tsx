@@ -23,6 +23,7 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
   Download01Icon,
+  Refresh01Icon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -263,6 +264,7 @@ class SettingsPanelBoundary extends Component<
             window.location.reload();
           }}
         >
+          <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
           {this.props.reloadLabel}
         </Button>
       </div>
@@ -866,6 +868,10 @@ export function SettingsDialog() {
           onEscapeKeyDown={(event) => {
             const input = event.target;
             if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
+              event.preventDefault();
+            }
+            // Escape closes the suggestion popup, not the dialog.
+            if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox" && input.getAttribute("aria-expanded") === "true") {
               event.preventDefault();
             }
           }}

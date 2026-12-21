@@ -93,10 +93,16 @@ AUTO_CUDA_ONLY = frozenset(
 # Qwen-Image-2.1-Turbo 3.8 to 4.9% faster; FLUX.3 Klein 1.8 to 3.1% (raced 1.9%), Z-Image-Turbo 1.6% (raced) and
 # Wan2.2-TI2V-5B 1.5% stay off. gfx1201 Linux (R9700), against AOTriton flash: Qwen-Image-2.1-Turbo 1024^2 attention
 # 2.77 vs 5.81 ms per call; Wan2.2-TI2V-5B's 6.9% gain is inside its 9.6% A/A noise, so it stays off. gfx1200 /
-# gfx1100 Linux: only Qwen-Image-2.1 was measured (about 3x faster than AOTriton flash per call).
+# gfx1100 Linux: Qwen-Image-2.1 about 3x faster than AOTriton flash per call; FLUX.3 Klein on the RX 9060 XT (gfx1200)
+# 15% faster per warm image (15.6 -> 13.2 s, LPIPS 0.002 against flash), first image no slower. Z-Image-Turbo stays off
+# there (11% faster but LPIPS 0.025 mean, 0.057 max). UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN=0 keeps Klein
+# on flash on these two cards.
+_ROCM_CONSUMER_ARCHS = frozenset({"gfx1100", "gfx1200"})
+_ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
+ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
 ROCM_AUTO_DITS: dict = {
-    ("gfx1100", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
-    ("gfx1200", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
+    ("gfx1100", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
+    ("gfx1200", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
     ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
     ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
     ("gfx1201", "linux"): frozenset(
@@ -782,11 +788,21 @@ def _card_floor(
     return found, max(minimum, MIN_TOKENS)
 
 
+def rocm_consumer_klein_enabled() -> bool:
+    """``ROCM_CONSUMER_KLEIN_ENV`` unset or truthy: Auto races FLUX.3 Klein on the RX 9060 XT / RX 7900 XTX."""
+    raw = (os.environ.get(ROCM_CONSUMER_KLEIN_ENV) or "1").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
 def rocm_auto_dits(index: int) -> frozenset:
     """The DiTs the unset switch races on this ROCm card: ``ROCM_AUTO_DITS`` of its gfx arch and this OS, or none."""
     from . import diffusion_int8_attention as I8
     try:
-        return ROCM_AUTO_DITS.get((I8._gfx_arch(index), sys.platform), frozenset())
+        arch = I8._gfx_arch(index)
+        dits = ROCM_AUTO_DITS.get((arch, sys.platform), frozenset())
+        if arch in _ROCM_CONSUMER_ARCHS and not rocm_consumer_klein_enabled():
+            return dits - {_ROCM_CONSUMER_KLEIN}
+        return dits
     except Exception:  # noqa: BLE001 -- an unreadable arch keeps the incumbent
         return frozenset()
 

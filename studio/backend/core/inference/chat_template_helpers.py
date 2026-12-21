@@ -3351,12 +3351,13 @@ def fit_reasoning_kwargs(tokenizer, kwargs: dict) -> dict:
             }
     if "reasoning_effort" in kwargs:
         from core.inference.llama_cpp import _fit_reasoning_effort_to_template
-        kwargs = {
-            **kwargs,
-            "reasoning_effort": _fit_reasoning_effort_to_template(
-                template, kwargs["reasoning_effort"]
-            ),
-        }
+
+        requested = kwargs["reasoning_effort"]
+        fitted = _fit_reasoning_effort_to_template(template, requested)
+        kwargs = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
+        # None means the template's validator would likely reject the level, so leave it unset.
+        if fitted is not None or requested is None:
+            kwargs["reasoning_effort"] = fitted
     return kwargs
 
 

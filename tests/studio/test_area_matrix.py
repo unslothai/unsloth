@@ -494,7 +494,7 @@ def test_an_appearance_failure_that_appears_after_a_recheck_is_measured_again(mo
 def test_every_area_opened_by_a_shortcut_or_toggle_proves_it_happened():
     # A key press always "succeeds"; only a visible change shows the app acted on it.
     for name, spec in am.AREAS.items():
-        if spec["open"][0] == "key":
+        if spec["open"] and spec["open"][0] == "key":
             assert (
                 spec["ready"][0] != "settle"
             ), f"{name}: shortcut area must wait for what it opens"
@@ -868,7 +868,10 @@ def test_stream_is_judged_on_cpu_growth_with_the_chat(short, long_, fails):
 
 
 def test_stream_area_is_last_sends_a_fixed_reply_and_waits_for_its_end():
-    assert list(am.AREAS)[-1] == "stream", "it adds a turn, so it runs after every other area"
+    assert list(am.AREAS)[-2:] == [
+        "stream",
+        "wait",
+    ], "each adds a turn, so they run after every other area"
     spec = am.AREAS["stream"]
     assert spec["setup"] == ("compose", am.STREAM_PROMPT)
     assert spec["open"] == ("key", "Enter") and spec["ready"] == ("streamed", am.STREAM_END)
@@ -978,3 +981,57 @@ def test_length_growth_that_survives_rechecks_fails(monkeypatch, length_blocking
 def test_an_area_under_the_limit_costs_no_recheck(monkeypatch, length_blocking):
     calls, failures = _length_run(monkeypatch, first_long_main = 250, again_long_main = 250)
     assert calls == [] and failures == []
+
+
+@pytest.mark.parametrize(
+    "ambient, fails",
+    [
+        ([], False),
+        ([{"name": "spin", "easing": "linear", "where": "svg.animate-spin"}], True),
+    ],
+)
+def test_ambient_animation_check(ambient, fails, monkeypatch):
+    monkeypatch.setattr(am, "AMBIENT_ALLOWED", {})
+    pages = {
+        (am.SHORT, "default"): _page({"a": {"elements": 10, "cpu_ms": 10, "ambient": ambient}})
+    }
+    rows = [v for v in am.judge(_result(pages), known = "") if v["kind"] == "ambient"]
+    assert [v["fail"] for v in rows] == ([True] if fails else [])
+    if fails:
+        monkeypatch.setattr(am, "AMBIENT_ALLOWED", {"spin": "measured, harmless"})
+        assert not [v for v in am.judge(_result(pages), known = "") if v["kind"] == "ambient"]
+
+
+def test_the_desktop_frame_is_measured_against_plain_glass():
+    frame = [m for m in am.app_modes() if m["set"].get("frame")]
+    assert [(m["name"], m["base"]) for m in frame] == [(f"{am.GLASS}+desktop-frame", am.GLASS)]
+    assert "idle" in am.VARIANT_AREAS and "wait" in am.VARIANT_AREAS
+
+
+def test_every_allowed_ambient_animation_still_exists():
+    css = (Path(__file__).resolve().parents[2] / "studio/frontend/src/index.css").read_text(
+        encoding = "utf-8"
+    )
+    for name, why in am.AMBIENT_ALLOWED.items():
+        assert why and f"@keyframes {name} " in css, name
+
+
+# Staging reading at head 894c6c3 on main fd27497: idle read 35 ms in the default look (123 ms the run before), the
+# holiday palettes 257-288 ms (their snow and embers run by design), solid+dark 214 ms.
+@pytest.mark.parametrize(
+    "mode_ms, fails", [(214, False), (288, False), (35 + 150, False), (450, True), (900, True)]
+)
+def test_idle_ratio_starts_at_its_base_floor(mode_ms, fails, monkeypatch):
+    monkeypatch.setattr(am, "MAX_RATIO", 4.0)
+    monkeypatch.setattr(am, "CPU_FLOOR_MS", 150.0)
+    pages = {
+        (am.SHORT, "default"): _page({"idle": {"elements": 10, "cpu_ms": 35}}),
+        (am.SHORT, "frosted"): _page({"idle": {"elements": 10, "cpu_ms": mode_ms}}),
+    }
+    result = {**_result(pages), "areas": ["idle"]}
+    [row] = [
+        v
+        for v in am.judge(result, known = "")
+        if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
+    ]
+    assert row["fail"] is fails

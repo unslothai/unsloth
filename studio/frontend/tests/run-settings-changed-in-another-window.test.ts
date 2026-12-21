@@ -1418,3 +1418,19 @@ test("received preset limits survive an unrelated edit and an external Max switc
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
   useExternalProvidersStore.setState({ providers: [] });
 });
+
+test("another tab changes the MCP default without switching off draft apps", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  const checkpoint = "draft-with-telegram";
+  useChatRuntimeStore.setState({ params: { ...state().params, checkpoint } });
+  state().selectMcpServers(["telegram"]);
+  localStorageFake.set(CHAT_MCP_ENABLED_KEY, "false");
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false", checkpoint, revision: 1, nonce: 1 }));
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
+  state().resetDraftChatSettings();
+  assert.equal(state().mcpEnabledForChat, false);
+});

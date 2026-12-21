@@ -7056,6 +7056,29 @@ def test_chat_count_tokens_forwards_enabled_tools(monkeypatch):
     )
 
 
+def test_chat_count_tokens_hoists_late_system_turns_on_the_studio_tool_loop(monkeypatch):
+    _switched, counted = _count_tokens_backend(monkeypatch, count = 99, supports_tools = True)
+    inference_route.get_llama_cpp_backend().renders_late_system_turns = lambda: True
+
+    async def _select(payload, **_kwargs):
+        return [{"type": "function", "function": {"name": "web_search"}}]
+
+    monkeypatch.setattr(inference_route, "_select_request_tools", _select)
+    payload = _count_request(
+        [
+            {"role": "system", "content": "Runtime rules."},
+            {"role": "user", "content": "hello"},
+            {"role": "system", "content": "Summarize now."},
+        ],
+        enable_tools = True,
+        enabled_tools = ["web_search"],
+    )
+    _counted_body(payload)
+    messages = counted.get("messages") or []
+    assert [m.get("role") for m in messages] == ["system", "user"]
+    assert "Runtime rules." in messages[0]["content"] and "Summarize now." in messages[0]["content"]
+
+
 _LEAKED_TOOL_HISTORY = [
     {"role": "user", "content": "weather?"},
     {
@@ -8013,6 +8036,47 @@ def test_chat_count_tokens_collapses_system_turns(monkeypatch):
     assert len(systems) == 1, messages
     assert "Runtime rules." in systems[0].get("content", "")
     assert "Unsloth prompt." in systems[0].get("content", "")
+
+
+@pytest.mark.parametrize("renders_late", [True, False])
+def test_chat_count_tokens_places_a_late_system_turn_like_generation(monkeypatch, renders_late):
+    _switched, counted = _count_tokens_backend(monkeypatch, count = 13)
+    counted_backend = inference_route.get_llama_cpp_backend()
+    counted_backend.renders_late_system_turns = lambda: renders_late
+    payload = _count_request(
+        [
+            {"role": "system", "content": "Runtime rules."},
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "system", "content": "Summarize now."},
+        ]
+    )
+    asyncio.run(inference_route.chat_count_tokens(payload, "tester"))
+    roles = [m.get("role") for m in counted.get("messages") or []]
+    contents = [m.get("content") for m in counted.get("messages") or []]
+    if renders_late:
+        assert roles == ["system", "user", "assistant", "system"]
+        assert "Summarize now." not in contents[0] and contents[-1] == "Summarize now."
+    else:
+        assert roles == ["system", "user", "assistant"]
+        assert "Runtime rules." in contents[0] and "Summarize now." in contents[0]
+
+
+def test_chat_count_tokens_refuses_a_pending_rag_turn_behind_a_late_system_turn(monkeypatch):
+    _count_tokens_backend(monkeypatch, count = 13)
+    inference_route.get_llama_cpp_backend().renders_late_system_turns = lambda: True
+    payload = _count_request(
+        [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "what do my files say?"},
+            {"role": "system", "content": "Answer briefly."},
+        ],
+        rag_scope = {"thread_id": "t1"},
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inference_route.chat_count_tokens(payload, "tester"))
+    assert exc.value.status_code == 503
 
 
 @pytest.mark.parametrize(
@@ -14062,6 +14126,28 @@ def test_speech_switch_preserves_staged_assets_and_identity(monkeypatch, audio_t
     assert recorder.calls[0].hf_token == token
 
 
+@pytest.mark.parametrize("audio_type", ["snac", "bicodec", "dac", "higgs_tts2"])
+def test_an_inference_only_key_is_refused_before_the_codec_download(monkeypatch, audio_type):
+    from core.inference import load_policy
+    from starlette.requests import Request
+
+    _, recorder = _speech_case(monkeypatch, audio_type, audio_type != "higgs_tts2")
+    seen = []
+    monkeypatch.setattr(
+        inference_route, "_preflight_speech_codec_for_switch", lambda *a: seen.append(a)
+    )
+    monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
+    request = Request({"type": "http", "path": "/v1/audio/speech", "headers": []})
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            inference_route._maybe_auto_switch_model(
+                "org/B-GGUF", request, "tester", require_speech = True
+            )
+        )
+    assert error.value.status_code == 403
+    assert seen == [] and recorder.calls == []
+
+
 @pytest.mark.parametrize("condition", ["complete", "missing", "unsafe"])
 @pytest.mark.parametrize("token", [None, "caller-token"])
 def test_higgs_companion_preflight_before_eviction(tmp_path, monkeypatch, condition, token):
@@ -15388,3 +15474,22 @@ def test_saved_settings_fill_an_engram_table_only_for_llama_cpp(monkeypatch, sav
     )
     filled = asyncio.run(inference_route._with_saved_settings(request))
     assert filled.engram_precision == engram
+
+
+def test_a_new_cache_revision_still_reads_the_quants_saved_context(monkeypatch):
+    store = _mock_override_store(monkeypatch)
+    old = "/hf/hub/models--unsloth--Qwen4-8B-GGUF/snapshots/aaa111:Q4_K_M"
+    store[settings.MODEL_OVERRIDES_SETTING_KEY] = {old: {"max_seq_length": 32768}}
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
+    new = "/hf/hub/models--unsloth--Qwen4-8B-GGUF/snapshots/bbb222"
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (
+        old,
+        {"max_seq_length": 32768},
+    )
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q8_0") == (None, {})
+    store[settings.MODEL_OVERRIDES_SETTING_KEY][old.replace("aaa111", "ccc333")] = {
+        "max_seq_length": 8192
+    }
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
+    # Two old revisions disagree: guessing would apply the wrong one.
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (None, {})

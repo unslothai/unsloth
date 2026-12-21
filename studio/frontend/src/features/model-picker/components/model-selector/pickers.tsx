@@ -205,6 +205,7 @@ import {
   localAudioRowIsUndecodableGguf,
   macMlxSttRowIsRunnable,
   macTtsHubRowIsRunnable,
+  mlxSpeechRow,
   nativeAudioCheckpointIsLoadable,
   shouldDiscoverCommunityModels,
   shouldRecommendCommunityModels,
@@ -720,8 +721,7 @@ const CapabilityScope = createContext<readonly (keyof ModelCapabilities)[] | nul
   null,
 );
 
-/** `GpuInfo.unifiedLoadBudgetGb` of the inventory GGUF chat loads into: non-null only on an Apple
- *  MLX host, where `marginal` means past the loader's unified budget rather than the VRAM Budget. */
+/** Unified budget: non-null only on host-shared pools (Apple, APU, iGPU), where `marginal` means past it, not the VRAM Budget. */
 const UnifiedLoadBudget = createContext<number | null>(null);
 
 /** `audioCppCardGb` of the picker's load, which audio.cpp variants are judged on; 0 judges none. */
@@ -3606,9 +3606,15 @@ function passesTaskGate(
   filter: HfTaskFilter,
   catalog?: CatalogGroup[],
   activeCatalogArtifactIds?: ReadonlySet<string>,
-  localModel?: { opaque?: boolean },
+  localModel?: CachedModelRepo | LocalModelInfo,
+  servesMlx = false,
 ): boolean {
   if (filter) {
+    if (
+      localModel &&
+      taskMatchesFilter("text-to-speech", filter) &&
+      mlxSpeechRow(localModel, servesMlx)
+    ) return true;
     const exactArtifact =
       repoId && catalog ? artifactForRepoId(repoId, catalog) : null;
     return (
@@ -5355,10 +5361,12 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               c,
+              servesMlx,
             ) &&
             // Gate on a curated artifact, not a group-key match (base siblings fail the trust gate); unsloth
             // repos must be full pipelines, since from_pretrained fails on single-file repos.
             (!task ||
+              mlxSpeechRow(c, servesMlx) ||
               (isUnslothRepoId(c.repo_id) && !c.single_file) ||
               ((c.task === "automatic-speech-recognition" ||
                 c.task === "text-to-speech") &&
@@ -5406,6 +5414,7 @@ export function HubModelPicker({
         loadTimes,
       ),
     [
+      servesMlx,
       cachedModels,
       downloadedSort,
       loadTimes,
@@ -5465,6 +5474,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
@@ -5482,6 +5492,7 @@ export function HubModelPicker({
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      servesMlx,
       lmStudioModels,
       downloadedSort,
       formatFilter,
@@ -5517,6 +5528,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             (!chatOnly ||
               Boolean(task) ||
@@ -5573,6 +5585,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
@@ -5589,6 +5602,7 @@ export function HubModelPicker({
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      servesMlx,
       customFolderModels,
       customSort,
       formatFilter,
@@ -8162,6 +8176,7 @@ export function HubModelPicker({
                             icon={
                               <ApiProviderLogo
                                 providerType={group.providerType}
+                                providerId={group.providerId}
                                 className="size-3.5"
                                 title={group.providerName}
                               />

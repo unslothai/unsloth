@@ -348,6 +348,12 @@ def test_tts_route_serves_a_speaking_chat_model_and_refuses_a_silent_one(monkeyp
     asyncio.run(route._generate_tts_wav("hello", payload, None, "t", voice = "male"))
     assert seen[-1]["audio_options"] == {"voice": "male"}
 
+    mlx = backend_for(True, is_mlx = True)
+    mlx.models[mlx.active_model_name]["audio_workflows"] = ["speak"]
+    monkeypatch.setattr(route, "get_inference_backend", lambda: mlx)
+    wav, rate, _, audio_type = asyncio.run(route._generate_tts_wav("hello", payload, None, "t"))
+    assert (wav, rate, audio_type) == (b"RIFFwav", 24000, "audio_vlm")
+
     for silent in (backend_for(False), backend_for(True, is_mlx = True)):
         monkeypatch.setattr(route, "get_inference_backend", lambda silent = silent: silent)
         with pytest.raises(HTTPException) as exc:

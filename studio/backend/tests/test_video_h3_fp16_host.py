@@ -36,6 +36,8 @@ def host(monkeypatch):
         monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *a, **k: _target(dtype))
         monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: int(host_gb * GB))
         monkeypatch.setattr(v, "effective_te_quant", lambda *a, **k: None)
+        # The resolution-free host-RAM gate reads the real host; these tests size only the float32 fallback.
+        monkeypatch.setenv("UNSLOTH_H3_PRELOAD_HOST_RAM_CHECK", "0")
 
     return _set
 

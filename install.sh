@@ -285,6 +285,7 @@ _run_install_cmd_once() {
     shift
     [ -z "${_ric_log:-}" ] || rm -f "$_ric_log"
     _ric_log=""
+    _ric_entry_point=false
     if [ -n "${_ric_torch_mirror:-}" ]; then
         _ric_n=$#
         for _ric_arg in "$@"; do
@@ -313,6 +314,7 @@ _run_install_cmd_once() {
             return 0
         fi
         _ric_damaged=$(_uv_damaged_wheels "$_log")
+        if _uv_entry_point_rejected "$_log"; then _ric_entry_point=true; fi
         if [ -n "${_UNSLOTH_MIRROR_SPARE:-}" ]; then _ric_log=$_log; else rm -f "$_log"; fi
         tauri_stream_log stdout "ERROR_OUTPUT" "$_label failed (exit code $_rc)"
         step "error" "$_label failed (exit code $_rc)" "$C_ERR" >&2
@@ -341,6 +343,7 @@ _run_install_cmd_once() {
     _redact_install_output "$_log" >&2
     tauri_stream_log stderr "ERROR_OUTPUT" "$_label failed (exit code $_rc)"
     _ric_damaged=$(_uv_damaged_wheels "$_log")
+    if _uv_entry_point_rejected "$_log"; then _ric_entry_point=true; fi
     if [ -n "${_UNSLOTH_MIRROR_SPARE:-}" ]; then _ric_log=$_log; else rm -f "$_log"; fi
     return $_rc
 }
@@ -351,6 +354,9 @@ _run_install_cmd_once() {
 _uv_damaged_wheels() {
     [ -f "$1" ] || return 0
     awk '
+        # uv 0.14+ rejects a console-script name it considers invalid (AMD ships "amdclang++"): a
+        # permanent wheel rejection, so no cache clean can fix it (#24546).
+        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid: Invalid entry point name/ { p = ""; next }
         p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p); p = "" }
         p != "" && /^[ \t]*(cause|Caused by): [Ff]ailed to (open file.*archive-v0|read directory.*archive-v0)/ { print tolower(p); p = "" }
         /^[ \t]*(cause|Caused by):/ { next }
@@ -359,6 +365,13 @@ _uv_damaged_wheels() {
             p = $0; sub(/.*Failed to install: [^ ]+ \(/, "", p); sub(/(==| @ ).*/, "", p)
             if (p !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/) p = ""
         }' "$1"
+}
+
+# uv 0.14+ validates console-script names and rejects the AMD ROCm wheels ("amdclang++"). That is a
+# permanent wheel rejection, so the caller stops with the uv downgrade hint instead of retrying (#24546).
+_uv_entry_point_rejected() {
+    [ -f "$1" ] || return 1
+    grep -q 'Invalid entry point name' "$1" 2>/dev/null
 }
 
 _repair_uv_damaged_wheels() {
@@ -398,6 +411,11 @@ run_install_cmd_retry() {
         # AND-OR (not `if`) preserves the real failure code for the rollback path.
         _run_install_cmd_once "$@" && return 0
         _ricr_rc=$?
+        # A wheel uv rejects outright is not transient: retrying and cleaning its cache cannot help.
+        if [ "$_ric_entry_point" = true ]; then
+            substep "uv rejected a wheel's console script (Invalid entry point name): uv ${UV_CAP_VERSION:-0.14.0} and newer refuse AMD's ROCm wheels. Re-run with network access so Studio can fetch its own pinned uv, or put a uv 0.13.x first on PATH." "$C_WARN"
+            return "$_ricr_rc"
+        fi
         # Not an attempt: uv names one damaged package per run.
         _repair_uv_damaged_wheels && continue
         if [ "$_ricr_attempt" -ge "$_ricr_max" ]; then
@@ -3710,9 +3728,22 @@ _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
     return 0
 }
 
+_uv_below_cap() {  # uv command; nonzero for a uv at or above UV_CAP_VERSION (a prerelease of it included)
+    _ubc_raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 0
+    _ubc_ver=${_ubc_raw%%[-+]*}
+    case "$_ubc_ver" in
+        ''|*[!0-9.]*) return 0 ;;
+    esac
+    ! version_ge "$_ubc_ver" "$UV_CAP_VERSION"
+}
+
 # ── uv from a pinned release ──
 # Mirrors Install-UvFromRelease in install.ps1; bumping the version means bumping every hash (<asset>.sha256) and every _uv_pinned_wheel entry.
 UV_PINNED_VERSION="0.13.5"
+# First uv that refuses console-script names outside [A-Za-z0-9._-] (astral-sh/uv#23558, no opt-out).
+# AMD's rocm-sdk-core ships "amdclang++", so a newer uv cannot install ROCm torch (#24546). A uv
+# at or above this is left alone and Studio runs the pinned release from its own directory instead.
+UV_CAP_VERSION="0.14.0"
 # sha256 of astral's versioned install.sh for UV_PINNED_VERSION (the release's uv-installer.sh asset), checked before the
 # unpinned-host fallback runs it.
 UV_INSTALLER_SH_SHA256="1c6e7f025499664633ac2dce43a210800510e9ef0625c52e034a8afdf8bf177a"
@@ -3999,15 +4030,28 @@ _UV_PATH_FOREIGN=""
 if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
     _UV_PATH_FOREIGN=$(command -v uv)
 fi
-if { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
-   && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
+# An astral uv at or above UV_CAP_VERSION (#24546) stays the user's too: never replaced or downgraded,
+# the pinned uv goes to Studio's own dir, ahead of it for this run and at runtime only. Offline it is kept.
+_UV_PATH_TOO_NEW=""
+if [ -z "$_UV_PATH_FOREIGN" ] && command -v uv >/dev/null 2>&1 && _uv_version_ok uv && ! _uv_below_cap uv; then
+    _UV_PATH_TOO_NEW=$(command -v uv)
+fi
+if [ -n "$_UV_PATH_TOO_NEW" ] \
+   || { { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
+        && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; }; then
     _STUDIO_UV_DIR="$STUDIO_HOME/uv"
     if [ -x "$_STUDIO_UV_DIR/uv" ]; then
         # Studio puts this one first at runtime, so a stale copy is replaced even when PATH has a good uv.
-        if _uv_version_ok "$_STUDIO_UV_DIR/uv"; then export PATH="$_STUDIO_UV_DIR:$PATH"; else _STUDIO_UV_STALE=true; fi
+        if _uv_version_ok "$_STUDIO_UV_DIR/uv" && _uv_below_cap "$_STUDIO_UV_DIR/uv"; then
+            export PATH="$_STUDIO_UV_DIR:$PATH"
+        else
+            _STUDIO_UV_STALE=true
+        fi
     fi
 fi
-if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STALE" = true ]; then
+if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STALE" = true ] || ! _uv_below_cap uv; then
+    [ -z "$_UV_PATH_TOO_NEW" ] || [ "$(command -v uv)" != "$_UV_PATH_TOO_NEW" ] \
+        || substep "uv $("$_UV_PATH_TOO_NEW" --version 2>/dev/null | awk '{print $2}') rejects AMD ROCm wheels (#24546); Studio uses its own uv $UV_PINNED_VERSION and leaves $_UV_PATH_TOO_NEW alone"
     # Raising the floor pulled every 0.8.16-0.13.3 host into this block, and those installs used to succeed without touching the network, so a download failure must not be fatal for them. An unreadable version counts as present: that is a minimal image without awk, not an old uv.
     _uv_present_before=false
     if command -v uv >/dev/null 2>&1; then
@@ -7952,8 +7996,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.10}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.8"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.13}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.10"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.

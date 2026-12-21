@@ -6,17 +6,35 @@ Open **Settings → Connectors** to add a catalog service such as Notion or GitH
 **Custom connector** for any remote MCP endpoint. Use **Manage MCP servers** in chat for
 local commands, multiple HTTP headers and JSON import.
 
-A connected service is on in every chat with MCP enabled; a project's explicit server
-selection still applies. Turning a service off, with its switch in Connectors or in the
-composer's **MCP** menu, blocks the whole server, including tools it adds later, in every
-chat that uses it. Connectors that need a sign-in or failed their last check are listed first.
+The switch in **Settings → Connectors** controls whether the service is available
+across chats. Use the composer's **MCP** menu to choose apps for the current chat.
+Choosing one app while MCP is off starts with that app alone. The project and
+assistant can further restrict the selection. Apps excluded by those settings appear
+as **Outside this chat**. Type an app name to search the full connector catalog.
 
 **From your other apps** lists remote servers already set up in Claude Code, Claude, Cursor
-or Codex on the computer running Studio. **Connect** copies one over; its address and any
-token are read on the backend and never shown. The list appears only to the owner in a
-local Studio session, with Remote and LAN access off. A pasted config may use `${NAME}`,
-`${NAME:-default}` or `${env:NAME}` under the same conditions; the values come from the
-environment Studio was started in.
+or Codex on the computer running Studio. The list appears only to the owner in a local
+Studio session with Remote and LAN access off. Studio respects the Codex profile in
+`CODEX_HOME` and the Claude Code profile in `CLAUDE_CONFIG_DIR` when configured.
+Claude Code entries show their source project and start disabled when scoped to one.
+Enabling one in Settings makes it available across chats. Studio does not link an
+external project to a Studio project automatically.
+
+**Connect** checks that the entry still matches the card and tests token-based connections
+before saving. If the source changed, review the refreshed card and connect again. A
+warning about one entry can appear alongside other usable entries. A pasted config may
+use `${NAME}`, `${NAME:-default}` or `${env:NAME}` under the same local conditions.
+The values come from the environment Studio was started in.
+
+Local API clients must pass the card's `revision` from `GET /api/mcp/servers/import/local/scan`
+with `source` and `names` to `POST /api/mcp/servers/import/local`. For a batch, send
+`revisions` instead, mapping each selected name to its revision from the same source.
+A missing or stale revision returns HTTP 409. Scan again before retrying.
+
+For detected OAuth services, review **OAuth client settings** to register the callback
+and supply a client secret if needed. Studio can use a detected client ID and leaves
+the source application's secret in place. **Back** cancels a pending sign-in from
+a detected app. You can close the provider window if it remains open.
 
 Studio re-reads a remote server's tool list in the background once it is ten minutes old,
 so a tool added on the provider's side shows up on the following message. A chat keeps one
@@ -29,7 +47,8 @@ button at that call.
 Open a connector to choose its tools. A disabled tool is unavailable to the model and to
 embedded MCP apps. **Select none** and **Select all** cover the current list, including
 app-only tools and, when available, the resource reader. Restrictions on temporarily
-missing tools are kept.
+missing tools are kept. Codex imports preserve disabled tools and any explicit tool
+allowlist. Newly discovered tools outside that allowlist remain unavailable.
 
 For a custom connector with one saved header, choosing **None** removes the header on
 save. To keep a routing header while changing authentication, use **Manage MCP servers**.
@@ -166,7 +185,8 @@ variables. Each Studio user still authorizes their own account.
 
 Dropbox supports UTF-8 text (including CSV), text-based
 PDF, DOCX and XLSX previews up to 8 MiB per file. XLSX previews read stored cell
-values without running formulas or macros. Results are paged by character offset.
+values without running formulas or macros. A formula without a cached value appears
+with its expression and a warning. Results are paged by character offset.
 Large documents may be truncated.
 
 #### Discord
@@ -197,7 +217,8 @@ Try “What did people send my Telegram bot today?” or “Reply to Ada on Tele
 on it.” The tools list chats, read recent messages and send a message as the bot. Telegram
 keeps a bot's incoming messages for 24 hours and has no older history. In a group the bot
 sees only commands and replies to it unless you turn privacy mode off in BotFather or make
-it an admin. A bot that delivers to a webhook cannot be read here. Turn **Send Message**
+it an admin. A bot that delivers to a webhook offers only **Send Message**. After
+removing a webhook, use **Check connection** to restore the read tools. Turn **Send Message**
 off under the connector's tools for a read-only setup. Your personal chats are never
 reachable: this is a bot, not your account.
 

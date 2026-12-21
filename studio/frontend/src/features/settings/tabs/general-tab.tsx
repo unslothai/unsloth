@@ -109,6 +109,7 @@ import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-sto
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
 import { SETTINGS_PANEL_PREFS_STORAGE_KEY } from "../stores/settings-panel-prefs-store";
 import { CHAT_PROJECT_ATTACHMENT_TARGET_KEY } from "@/features/chat/utils/project-attachment-target";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
@@ -122,7 +123,7 @@ const UPDATE_REMINDER_CHANNELS: {
   { channel: "unsloth", name: "Unsloth" },
   {
     channel: "llama",
-    name: "llama.cpp",
+    name: UNSLOTH_LLAMA_CPP_NAME,
     hintKey: "settings.general.notifications.llamaHint",
   },
   {
@@ -196,6 +197,8 @@ const PREFS_KEYS: string[] = [
   "unsloth_models_fit_on_device_only",
   "unsloth_composer_picker_expand_loaded",
   "unsloth_composer_picker_monochrome_icons",
+  "unsloth_model_picker_size",
+  "unsloth_provider_custom_icons",
   "unsloth_chat_custom_presets",
   "unsloth_chat_active_preset",
   "unsloth_chat_system_prompts",

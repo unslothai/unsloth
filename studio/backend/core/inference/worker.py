@@ -1197,7 +1197,7 @@ def _abandon_one(cmd: dict, resp_queue: Any) -> None:
     _send_response(
         resp_queue,
         {
-            "type": "gen_done",
+            "type": "audio_error" if cmd.get("type") == "generate_audio" else "gen_done",
             "request_id": cmd.get("request_id", ""),
             "cancelled": True,
             "stats": None,
@@ -1649,31 +1649,33 @@ def _held_head_leaves_the_hold(batch: "_ResidentBatch", held: list) -> bool:
 
 
 class _MLXIdleWarmth:
+    _PERIOD = 0.5
+
     def __init__(self):
         self.enabled = os.environ.get("UNSLOTH_MLX_GPU_KEEP_WARM", "1").lower() in (
             "1",
             "true",
             "yes",
         )
-        self.deadline = 0.0
+        self.active()
 
     def active(self):
-        self.deadline = time.monotonic() + 60.0
-
-    def clear(self):
-        self.deadline = 0.0
+        self._next_tick = time.monotonic() + self._PERIOD
 
     def timeout(self, loaded):
-        return 0.5 if self.enabled and loaded and time.monotonic() < self.deadline else 1.0
+        if self.enabled and loaded:
+            return min(1.0, max(0.0, self._next_tick - time.monotonic()))
+        return 1.0
 
     def tick(self, loaded):
-        if self.timeout(loaded) != 0.5:
+        if not self.enabled or not loaded or time.monotonic() < self._next_tick:
             return
         try:
             import mlx.core as mx
 
-            # Avoid the first-command stall after the GPU enters its idle power state.
+            # Keep the loaded model resident between GPU submissions.
             mx.eval(mx.zeros((1,), dtype = mx.float32) + 1)
+            self.active()
         except Exception as exc:
             self.enabled = False
             logger.warning("MLX GPU keep-warm disabled after an idle tick failed: %s", exc)
@@ -2446,7 +2448,6 @@ def run_inference_process(
         logger.info("MLX inference subprocess ready, entering command loop")
         batch = _ResidentBatch(backend, resp_queue)
         warmth = _MLXIdleWarmth()
-        warmth.active()
         deferred: list[dict] = []
         stops = _Stops(stop_ledger, resp_queue, batch, deferred)
         waiting = lambda: stops.unread() or not cmd_queue.empty()
@@ -2459,6 +2460,15 @@ def run_inference_process(
                 if batch.rows_in_flight:
                     warmth.active()
                 batch.step(waiting)
+            idle_model = None
+            if (
+                not batch.rows_in_flight
+                and not deferred
+                and not (pending_teardowns is not None and pending_teardowns.any_in_flight())
+                and not (drain_event is not None and drain_event.is_set())
+            ):
+                idle_model = getattr(backend, "active_model_name", None)
+                warmth.tick(idle_model)
             from_deferred = False
             if _held_head_leaves_the_hold(batch, deferred):
                 cmd = deferred.pop(0)
@@ -2468,18 +2478,9 @@ def run_inference_process(
                     cmd = cmd_queue.get(
                         timeout = 0.0
                         if (batch.rows_in_flight or deferred) and not tearing_down
-                        else warmth.timeout(getattr(backend, "active_model_name", None))
+                        else warmth.timeout(idle_model)
                     )
                 except _queue.Empty:
-                    if (
-                        not batch.rows_in_flight
-                        and not deferred
-                        and not (
-                            pending_teardowns is not None and pending_teardowns.any_in_flight()
-                        )
-                        and not (drain_event is not None and drain_event.is_set())
-                    ):
-                        warmth.tick(getattr(backend, "active_model_name", None))
                     continue
                 except (EOFError, OSError):
                     batch.close()
@@ -2487,8 +2488,6 @@ def run_inference_process(
             if cmd is None:
                 continue
             cmd_type = cmd.get("type", "")
-            if cmd_type in ("load", "unload", "reset", "cancel", "shutdown"):
-                warmth.clear()
             if pending_teardowns is not None and cmd_type in _TEARDOWN_COMMANDS:
                 pending_teardowns.taken()
             try:
@@ -2554,13 +2553,27 @@ def run_inference_process(
                         _StopWhileItRuns(cancel_event, stops, cmd.get("request_id", "")),
                     )
                 elif cmd_type == "generate_audio":
-                    # Codec checkpoints still reach this loop; answer or the parent waits 120s.
+                    active = getattr(backend, "active_model_name", None)
+                    entry = backend.models.get(active, {}) if active else {}
+                    if "speak" in (entry.get("audio_workflows") or ()):
+                        if _teardown_skip(cmd, resp_queue, pending_teardowns):
+                            continue
+                        if _drain_skip_generate(cmd, resp_queue, drain_event, audio = True):
+                            continue
+                        if batch.rows_in_flight or (deferred and not from_deferred):
+                            deferred.append(cmd)
+                            continue
+                        batch.close()
+                        if _prepare_generate_audio(cmd, resp_queue, cancel_event, drain_event):
+                            _handle_generate_audio(backend, cmd, resp_queue, cancel_event)
+                        continue
+                    # Other codec checkpoints still reach this loop; answer or the parent waits 120s.
                     _send_response(
                         resp_queue,
                         {
                             "type": "audio_error",
                             "request_id": cmd.get("request_id"),
-                            "error": "Text-to-speech is not supported on the MLX backend yet.",
+                            "error": "Text-to-speech is not supported for this model on the MLX backend.",
                             # Lets the parent raise a typed error, not a generic 500.
                             "code": AUDIO_UNSUPPORTED_CODE,
                             # Only some TTS families ship GGUF, so the non-MLX host is the general fix; GGUF is conditional.
@@ -2667,7 +2680,7 @@ def run_inference_process(
                     _payload["type"] = "error"
                 _send_response(resp_queue, _payload)
             finally:
-                if cmd_type in ("generate", "generate_audio_input"):
+                if cmd_type in ("generate", "generate_audio_input", "generate_audio"):
                     warmth.active()
         return
 
