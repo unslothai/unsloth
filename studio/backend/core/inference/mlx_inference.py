@@ -6614,6 +6614,16 @@ class _VisionBatchSession:
             self._held.close()
 
 
+def _audio_history(messages):
+    # LFM3-Audio reads prior reasoning from thinking.
+    return [
+        {**m, "thinking": m["reasoning_content"]}
+        if isinstance(m, dict) and m.get("reasoning_content") and "thinking" not in m
+        else m
+        for m in messages
+    ]
+
+
 def _from_first_user_turn(messages):
     # Strict templates (Gemma 3n) refuse an assistant first; the audio-input path dropped it too.
     first = next((i for i, m in enumerate(messages) if m.get("role") == "user"), 0)
@@ -7233,9 +7243,10 @@ class MLXInferenceBackend:
         return self._is_vlm and bool(entry.get("chat_audio"))
 
     def _renders_chat_audio(self):
-        # mlx-vlm's audio probe renders with its own renderer; chat renders with the model's template.
         try:
-            return bool(self._render_vlm_prompt(_CHAT_AUDIO_PROBE, None, audios = [None])[0])
+            plain = [{"role": "user", "content": [{"type": "text", "text": "audio"}]}]
+            clip = self._render_vlm_prompt(_CHAT_AUDIO_PROBE, None, audios = [None])[0]
+            return bool(clip and clip != self._render_vlm_prompt(plain, None)[0])
         except Exception:
             return False
 
@@ -9667,6 +9678,8 @@ class MLXInferenceBackend:
                 f"item(s) for {attached_videos} attached video(s)."
             )
         attached_audios = len(audios or ())
+        if attached_audios:
+            messages = _audio_history(messages)
         structured_audios = sum(
             _count_vlm_audios(message.get("content"))
             for message in messages
@@ -10978,13 +10991,7 @@ class MLXInferenceBackend:
 
         # No transcription default: the reply answers with the caller's prompt, as GGUF's does.
         turns = alternating_turns(messages, keep_reasoning = True) if tools is None else messages
-        # LFM3-Audio's template replays a past thought only from `thinking`.
-        turns = [
-            {**m, "thinking": m["reasoning_content"]}
-            if isinstance(m, dict) and m.get("reasoning_content") and "thinking" not in m
-            else m
-            for m in turns
-        ]
+        turns = _audio_history(turns)
         audio_messages = messages_with_attached_image(
             turns,
             system_prompt = system_prompt,

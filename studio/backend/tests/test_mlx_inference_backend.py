@@ -13852,6 +13852,40 @@ _PART_LIST_TEMPLATE = (
 )
 
 
+def test_audio_probe_requires_a_rendered_clip():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend = MLXInferenceBackend()
+    backend._processor = _JinjaImageProcessor(_PART_LIST_TEMPLATE)
+    assert not backend._renders_chat_audio()
+    backend._processor = _JinjaImageProcessor(
+        _PART_LIST_TEMPLATE.replace("== 'image'", "== 'audio'").replace("<image>", "<clip>")
+    )
+    assert backend._renders_chat_audio()
+
+
+def test_chat_audio_replays_thinking_without_mutating_history():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend = MLXInferenceBackend()
+    backend._processor = _JinjaImageProcessor(
+        _PART_LIST_TEMPLATE.replace("== 'image'", "== 'audio'").replace(
+            "{{ m['content'] }}", "{{ m.thinking }}{{ m['content'] }}"
+        )
+    )
+    reply = {"role": "assistant", "content": "answer", "reasoning_content": "past"}
+    turns = [
+        {"role": "user", "content": "first"},
+        reply,
+        {"role": "user", "content": [{"type": "audio"}]},
+    ]
+    prompt, _, _ = backend._render_vlm_prompt(
+        turns, None, audios = [object()], preserve_thinking = True
+    )
+    assert "pastanswer" in prompt
+    assert "thinking" not in reply
+
+
 def test_a_string_only_template_renders_image_turns_with_the_image_token():
     from core.inference.mlx_inference import MLXInferenceBackend
 
