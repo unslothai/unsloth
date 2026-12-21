@@ -355,7 +355,7 @@ def validate_model(
         or metadata.get("text_config", {}).get("quantization_config")
         or {}
     )
-    if quant.get("quant_method") == "exl3":
+    if str(quant.get("quant_method") or "").lower() == "exl3":
         raise ValueError(
             f"{ENGINE_NAMES[engine]} cannot load EXL3 checkpoints. Choose ExLlamaV3 for this model."
         )

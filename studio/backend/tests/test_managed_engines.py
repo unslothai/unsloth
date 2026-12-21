@@ -1139,14 +1139,15 @@ def test_model_metadata_allows_native_vision_and_quantization(tmp_path, engine):
         validate_model(config, gpu_ids = [0, 1], engine = engine)
 
 
+@pytest.mark.parametrize("method", ["exl3", "EXL3"])
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
-def test_vllm_and_sglang_refuse_an_exl3_checkpoint_before_unloading(tmp_path, engine):
+def test_vllm_and_sglang_refuse_an_exl3_checkpoint_before_unloading(tmp_path, engine, method):
     from types import SimpleNamespace
     from core.inference.managed_engine import validate_model
 
     (tmp_path / "config.json").write_text(
         json.dumps(
-            {"model_type": "llama", "quantization_config": {"quant_method": "exl3", "bits": 4.0}}
+            {"model_type": "llama", "quantization_config": {"quant_method": method, "bits": 4.0}}
         )
     )
     config = SimpleNamespace(is_local = True, path = str(tmp_path), identifier = "org/model-exl3")
