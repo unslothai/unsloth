@@ -252,10 +252,7 @@ def _trainer_ok(trainer):
     return True
 
 
-# Instance-level method wrappers known to run outside every training step, so the window cannot reorder them, as
-# Unsloth's SFT trainer installs them: train (prepare_for_training_mode), _prepare_dataset (the one-shot packing
-# guard), _load/_save_optimizer_and_scheduler (portable resume) and get_train_dataloader (once per epoch).
-# Any other instance-level override keeps the step standard.
+# These wrappers run outside training steps, so a layer-major window cannot reorder them.
 _INSTANCE_OK = (
     "train",
     "_prepare_dataset",
