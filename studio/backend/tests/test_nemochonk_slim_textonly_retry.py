@@ -43,7 +43,7 @@ def _capture(root: Path, mode: str) -> None:
     ]
     (root / "w").mkdir()
     rows = h.run_group("cuda-linux", cells, str(models), str(root / "w"), jobs = 1)
-    (root / "plans.json").write_text(json.dumps(rows))
+    (root / "plans.json").write_text(json.dumps(rows), encoding = "utf-8")
 
 
 if __name__ == "__main__":
@@ -53,7 +53,7 @@ if __name__ == "__main__":
 def _rows(tmp_path_factory, mode: str, key: str):
     root = tmp_path_factory.mktemp(f"nemo_slim_retry_{mode}")
     subprocess.run([sys.executable, __file__, str(root), mode], check = True, timeout = 300)
-    rows = json.loads((root / "plans.json").read_text())
+    rows = json.loads((root / "plans.json").read_text(encoding = "utf-8"))
     assert all(not r["error"] and r.get(key) for r in rows.values()), rows
     return rows
 

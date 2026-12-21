@@ -1683,8 +1683,12 @@ class TestArchCrashRetryOntoAnApu:
 class TestUnifiedMemoryOptOut:
     """Opting out must remove GGML_CUDA_ENABLE_UNIFIED_MEMORY; ggml checks presence, so "0" is still on."""
 
-    def _strix_halo(self, monkeypatch):
-        _apply_os(monkeypatch, "linux", is_rocm = True)
+    def _strix_halo(
+        self,
+        monkeypatch,
+        os_key = "linux",
+    ):
+        _apply_os(monkeypatch, os_key, is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
         )
@@ -1709,6 +1713,7 @@ class TestUnifiedMemoryOptOut:
         intent_extra = None,
         mmproj_bytes = 0,
         server_caps = None,
+        os_key = "linux",
     ):
         backend = backend or LlamaCppBackend()
         backend._n_layers = 8
@@ -1719,7 +1724,7 @@ class TestUnifiedMemoryOptOut:
         return _run_auto_load(
             monkeypatch,
             tmp_path,
-            self._strix_halo(monkeypatch),
+            self._strix_halo(monkeypatch, os_key),
             None,
             returncode = returncode,
             output = output,
@@ -1921,6 +1926,8 @@ class TestUnifiedMemoryOptOut:
         tmp_path,
         monkeypatch,
         server_caps = None,
+        env_extra = None,
+        os_key = "linux",
     ):
         """30 GiB base + 4 GiB projector outgrow the 32 GiB carve-out; the base does not."""
         launches = self._load(
@@ -1930,6 +1937,8 @@ class TestUnifiedMemoryOptOut:
             mmproj_bytes = 4 * GIB,
             intent_extra = {"is_vision": True, "mmproj_path": str(tmp_path / "mmproj.gguf")},
             server_caps = server_caps,
+            os_key = os_key,
+            env_extra = env_extra,
             returncode = 1,
             output = self._PROJECTOR_OOM,
         )
@@ -1948,13 +1957,18 @@ class TestUnifiedMemoryOptOut:
         assert cpu_pinned, [c for c, _e in launches]
         assert all("GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in e for e in cpu_pinned)
 
+    @pytest.mark.parametrize("os_key", ["linux", "windows"])
+    @pytest.mark.parametrize("inherited", [False, True])
     def test_the_text_only_retry_reprices_without_the_projector(
-        self, tmp_path, monkeypatch, probe_env
+        self, tmp_path, monkeypatch, probe_env, os_key, inherited
     ):
-        launches = self._vision_launches(tmp_path, monkeypatch)
+        flag = "GGML_CUDA_ENABLE_UNIFIED_MEMORY"
+        launches = self._vision_launches(
+            tmp_path, monkeypatch, os_key = os_key, env_extra = {flag: "1"} if inherited else {}
+        )
         text_only = [e for c, e in launches if "--mmproj" not in c]
         assert text_only, [c for c, _e in launches]
-        assert all("GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in e for e in text_only)
+        assert all(e.get(flag) == ("1" if inherited else None) for e in text_only)
 
     def test_an_inherited_projector_outlives_the_text_only_retry(
         self, tmp_path, monkeypatch, probe_env
