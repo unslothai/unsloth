@@ -19,17 +19,25 @@ import routes.models as models_route
 from core.inference.media_model_index import IMAGE_TASK
 
 
+ARCHS = {"QwenImage": b"qwen_image", "Qwen2.5": b"qwen2", "t5xxl": b"t5encoder"}
+
+
 def _write(path):
     path.parent.mkdir(parents = True, exist_ok = True)
     if path.suffix == ".gguf":
-        key, arch = b"general.architecture", b"qwen_image" if "Qwen" in path.name else b"flux"
-        head = b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(key)) + key
-        path.write_bytes(head + struct.pack("<IQ", 8, len(arch)) + arch + b"\0" * 64)
+        key = b"general.architecture"
+        arch = next((a for n, a in ARCHS.items() if n in path.name), b"flux")
+        head = b"GGUF" + struct.pack("<IQQ", 3, 1, 1) + struct.pack("<Q", len(key)) + key
+        head += struct.pack("<IQ", 8, len(arch)) + arch
+        # One F32 tensor named "x", of two values.
+        head += struct.pack("<Q", 1) + b"x" + struct.pack("<IQIQ", 1, 2, 0, 0)
+        path.write_bytes(head + b"\0" * 64)
     elif path.suffix == ".safetensors":
         header = json.dumps({"x": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
         path.write_bytes(struct.pack("<Q", len(header)) + header + b"\0" * 8)
     else:
-        path.write_text(json.dumps({"_class_name": "StableDiffusionXLPipeline"}))
+        unet = ["diffusers", "UNet2DConditionModel"]
+        path.write_text(json.dumps({"_class_name": "StableDiffusionXLPipeline", "unet": unet}))
 
 
 @pytest.fixture
@@ -81,7 +89,12 @@ def test_every_listed_model_resolves_to_itself(tmp_path, library):
     library("b/sdxl-Merge.safetensors")
     library("quants", "flux1-merge-Q4_K_M.gguf", "flux1-merge-Q8_0.gguf")
     library("lone", "sdxl-only.safetensors")
-    library("pipe", "model_index.json")
+    library(
+        "pipe",
+        "model_index.json",
+        "unet/config.json",
+        "unet/diffusion_pytorch_model.safetensors",
+    )
     models = chat_models.chat_image_models()
     assert len(models) == 7
     for model in models:
@@ -97,16 +110,41 @@ def test_models_that_only_edit_are_left_out_file_by_file(tmp_path, library):
 
 
 def test_a_base_repo_cached_for_its_configs_is_not_listed(library):
-    manifest = json.dumps({"_class_name": "StableDiffusionXLPipeline", "unet": ["diffusers", "x"]})
-    base = library("base", "model_index.json", repo_id = "org/sdxl-base")
-    (base / "model_index.json").write_text(manifest)
-    (base / "unet").mkdir()
-    (base / "unet/config.json").write_text("{}")
-    index.invalidate_index()
+    base = library("base", "model_index.json", "unet/config.json", repo_id = "org/sdxl-base")
     assert _files() == []
     _write(base / "unet/diffusion_pytorch_model.safetensors")
     index.invalidate_index()
     assert _files() == [(str(base), "")]
+
+
+@pytest.mark.parametrize("repo_id", [None, "org/flux1-bundle-GGUF"])
+def test_a_text_model_packed_beside_an_image_model_is_not_listed(library, monkeypatch, repo_id):
+    files = ("flux1-merge-Q4_K_M.gguf", "Qwen2.5-7B-Instruct-Q8_0.gguf", "t5xxl-Q8_0.gguf")
+    folder = library("flux1-bundle", *files, repo_id = repo_id)
+    monkeypatch.setattr(
+        chat_models,
+        "_cached_repo_file",
+        lambda path, name: folder / name if path == repo_id else None,
+    )
+    if repo_id:
+        monkeypatch.setattr(index, "_gguf_load_path", lambda *a: repo_id)
+        monkeypatch.setattr(index, "_loader_can_open", lambda *a: True)
+    assert _files() == [(repo_id or str(folder), "flux1-merge-Q4_K_M.gguf")]
+
+
+def test_folders_that_differ_by_case_are_two_models_when_one_is_loaded(library):
+    folders = [library(f"{name}/sdxl-merge.safetensors").parent for name in ("Set", "set")]
+    if folders[0].samefile(folders[1]):
+        pytest.skip("this filesystem ignores case")
+    status = {
+        "loaded": True,
+        "repo_id": str(folders[1]),
+        "gguf_filename": "sdxl-merge.safetensors",
+        "model_kind": "single_file",
+    }
+    picks = [m.pick for m in chat_models.chat_image_models()]
+    loaded = [p.model_path for p in picks if index.resident_is_pick(status, p.model_id, p)]
+    assert loaded == [str(folders[1])]
 
 
 def test_a_name_that_is_not_listed_resolves_to_nothing(tmp_path, library, monkeypatch):

@@ -627,15 +627,8 @@ def resident_is_pick(status: dict[str, Any], name: str, pick: MediaModelPick) ->
     """A modular MiniMax-H3 build is its own partition: a resident ref2va does not answer for it."""
     if not status.get("loaded"):
         return False
-    resident = str(status.get("repo_id") or "").strip().lower()
-    if not resident:
-        return False
-    aliases = {name.strip().lower(), pick.model_id.strip().lower()}
-    # not case-folded: /models/Foo and /models/foo are different models where the filesystem says so
-    same_path = os.path.normcase(str(status.get("repo_id") or "").strip()) == os.path.normcase(
-        pick.model_path.strip()
-    )
-    if resident not in aliases and not same_path:
+    resident = str(status.get("repo_id") or "")
+    if not any(same_identity(resident, alias) for alias in (name, pick.model_id, pick.model_path)):
         return False
     if not partition_matches(status, pick):
         return False
