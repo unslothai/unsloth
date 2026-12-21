@@ -172,6 +172,7 @@ import {
   newRecordProbeBaseline,
   nextSelectedId,
   pinnedOrder,
+  recoveredGalleryItems,
   removeGalleryItem,
   restorePinOrder,
   serializeById,
@@ -6210,7 +6211,8 @@ export function ImagesPage({
           })
         )
           break;
-        // Frozen BEFORE the POST so both halves of the probe describe the same moment.
+        // Include pages loaded during earlier runs before freezing this POST's baseline.
+        galleryCache.images.forEach((image) => knownIds.add(image.id));
         const probeBaseline = newRecordProbeBaseline(
           galleryCache.images,
           galleryCache.hasMore,
@@ -6235,11 +6237,9 @@ export function ImagesPage({
           if (!isMounted.current) break;
           await loadGallery();
           // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
-          const gained = [...galleryCache.images, ...pending.archived()].filter((image) => !knownIds.has(image.id));
+          const gained = recoveredGalleryItems(probeBaseline, [...galleryCache.images, ...pending.archived()]);
           compare?.onImages(i, gained);
-          // loadGallery refreshes the module cache synchronously, so this run's records are folded in
-          // before the next run.
-          galleryCache.images.forEach((image) => knownIds.add(image.id));
+          gained.forEach((image) => knownIds.add(image.id));
           // No records came back: Reuse last seed takes the sent seed, unless a later queued run already set one.
           const gainedAt = Math.max(0, ...gained.map((image) => image.created_at));
           if (!external && gainedAt >= sessionSeedAt.current) {

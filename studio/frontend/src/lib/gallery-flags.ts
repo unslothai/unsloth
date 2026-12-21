@@ -164,6 +164,7 @@ export interface NewRecordProbeBaseline {
   knownIds: ReadonlySet<string>;
   /** An all-pinned window with pages behind cannot judge: every unpinned row is unfamiliar. */
   canJudgeUnpinned: boolean;
+  newestUnpinnedOrder?: number;
 }
 
 export function newRecordProbeBaseline<T extends FlaggableItem>(
@@ -171,7 +172,28 @@ export function newRecordProbeBaseline<T extends FlaggableItem>(
   hasMore: boolean,
   knownIds: ReadonlySet<string>,
 ): NewRecordProbeBaseline {
-  return { knownIds, canJudgeUnpinned: loaded.some((i) => !i.pinned) || !hasMore };
+  const first = loaded.find((item) => !item.pinned);
+  return {
+    knownIds,
+    canJudgeUnpinned: Boolean(first) || !hasMore,
+    newestUnpinnedOrder: hasMore && first ? orderKey(first) : undefined,
+  };
+}
+
+// Paging during a pending POST can reveal older records with the same seed as
+// the current compare cell. Only new arrivals sort ahead of the original window.
+export function recoveredGalleryItems<T extends FlaggableItem>(
+  baseline: NewRecordProbeBaseline,
+  items: T[],
+): T[] {
+  if (!baseline.canJudgeUnpinned) return [];
+  const seen = new Set(baseline.knownIds);
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    if (baseline.newestUnpinnedOrder !== undefined && orderKey(item) <= baseline.newestUnpinnedOrder) return false;
+    seen.add(item.id);
+    return true;
+  });
 }
 
 export async function hasUnknownRecord<T extends FlaggableItem>(

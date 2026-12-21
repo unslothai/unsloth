@@ -20,6 +20,7 @@ import { createCompareRun, gridParameters, gridRecipeFields, gridTitles, sliceCe
 import { joinAxisList, parseAxisValues, splitAxisList } from "../src/features/images/compare/compare-values.ts";
 import { drawCellsInTurn, gridInfotext, gridLayout, MAX_CANVAS_PIXELS, MAX_CANVAS_SIDE, withPngText, wrapText } from "../src/features/images/compare/compose-grid.ts";
 import { parseA1111Parameters, pngTextChunks } from "../src/features/images/lib/image-metadata.ts";
+import { newRecordProbeBaseline, recoveredGalleryItems } from "../src/lib/gallery-flags.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const values = (text: string, type: "int" | "float" | "str") => {
@@ -446,7 +447,7 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   // The lost-response branch also reports the cell, from the records the gallery gained.
   assert.match(
     page,
-    /const gained = \[\.\.\.galleryCache\.images, \.\.\.pending\.archived\(\)\]\.filter\(\(image\) => !knownIds\.has\(image\.id\)\);\s+compare\?\.onImages\(i, gained\)/,
+    /const gained = recoveredGalleryItems\(probeBaseline, \[\.\.\.galleryCache\.images, \.\.\.pending\.archived\(\)\]\);\s+compare\?\.onImages\(i, gained\)/,
   );
   assert.match(page, /workflow === "create"/);
 });
@@ -527,6 +528,21 @@ test("LoRA weight cells: every weighted cell runs before any adapter-free one, a
     if (!lora && !attached) compiled = true;
     attached = lora;
   }
+});
+
+test("older paged archives cannot claim a lost compare cell with the same seed", () => {
+  const p = plan([{ axisId: "seed", text: "11, 12" }]);
+  const run = createCompareRun(p, sdxl(), { keepRandomSeeds: false, seedFieldEmpty: false });
+  run.request(1, base(), 5);
+  const initial = [{ id: "known", created_at: 10 }];
+  const baseline = newRecordProbeBaseline(initial, true, new Set(["known"]));
+  const old = { id: "old", seed: 12, created_at: 5 };
+  const fresh = { id: "fresh", seed: 12, created_at: 15 };
+  const gained = recoveredGalleryItems(baseline, [old, fresh, fresh]);
+  assert.deepEqual(gained, [fresh]);
+  run.onImages(1, gained as never);
+  assert.equal(run.results[1]?.id, "fresh");
+  assert.deepEqual(recoveredGalleryItems(baseline, [old]), []);
 });
 
 test("a lost-response recovery hands the cell its own record, matched by seed", () => {
