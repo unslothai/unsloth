@@ -444,6 +444,11 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   assert.match(page, /return compareRequest\(compare, i, baseSeed, \{/);
   assert.match(page, /generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\)/);
   assert.match(page, /compare\?\.onImages\(i, pending\.available\(res\.images\)\)/);
+  // An archive can finish during settlement, before the recovered cell is delivered.
+  const attached = page.indexOf("pendingGallery.current = pending");
+  const recovered = page.indexOf("compare?.onImages(i, gained)", attached);
+  const detached = page.indexOf("pendingGallery.current = null", attached);
+  assert.ok(attached >= 0 && recovered > attached && detached > recovered);
   // The lost-response branch also reports the cell, from the records the gallery gained.
   assert.match(
     page,

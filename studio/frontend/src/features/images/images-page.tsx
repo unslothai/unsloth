@@ -6223,13 +6223,9 @@ export function ImagesPage({
         const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
         let res: DiffusionGenerateResponse;
         const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
+        pendingGallery.current = pending;
         try {
-          pendingGallery.current = pending;
-          try {
-            res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
-          } finally {
-            pendingGallery.current = null;
-          }
+          res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;
@@ -6248,6 +6244,9 @@ export function ImagesPage({
           }
           setGenDone(i + 1);
           continue;
+        } finally {
+          // Archive and delete requests can finish while a lost response is settling.
+          pendingGallery.current = null;
         }
         if (!isMounted.current) break;
         // Sorted, not prepended: new images are unpinned and go after the pinned group.
