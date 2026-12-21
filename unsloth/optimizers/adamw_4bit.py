@@ -1437,8 +1437,12 @@ class AdamW4bit(torch.optim.Optimizer):
             return st
         if bits == 32:
             return {
-                "exp_avg": m.reshape(local.shape).to(torch.float32, copy = True),
-                "exp_avg_sq": v.reshape(local.shape).to(torch.float32, copy = True),
+                "exp_avg": m.reshape(local.shape).to(
+                    torch.float32, copy = True, memory_format = torch.contiguous_format
+                ),
+                "exp_avg_sq": v.reshape(local.shape).to(
+                    torch.float32, copy = True, memory_format = torch.contiguous_format
+                ),
             }
         st = {}
         self._init_state(local, st, group, p.numel(), outer = p)
