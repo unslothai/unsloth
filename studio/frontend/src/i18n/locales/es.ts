@@ -3734,6 +3734,10 @@ export const es = {
       configurationFlagsSuffix: "para ver los flags.",
       modelNote:
         "Claude Code y Codex requieren un modelo GGUF servido por llama-server o un modelo MLX. Otros agentes también pueden usar modelos basados en transformers; quita --model para usar el modelo ya cargado en Unsloth.",
+      health: {
+        notDetected: "No detectado",
+        terminal: "Comprueba la configuración de {agent} en la terminal.",
+      },
       subagent: {
         title: "Usar un modelo local como subagente",
         description:
@@ -3742,7 +3746,7 @@ export const es = {
         copySetupCommand: "Copiar el comando de configuración del subagente",
         usagePrompt: "Luego, en {agent}, escribe:",
         copyUsagePrompt: "Copiar el prompt de uso del subagente",
-        defaultPrompt: "Crea un agente local para implementar esta función.",
+        defaultPrompt: "Pide a un agente local que explique cómo funciona esta función.",
         opencodePrompt: "@unsloth encuentra la causa de este fallo en las pruebas",
       },
       quickstart: {
@@ -3783,7 +3787,7 @@ export const es = {
         persist:
           "Conserva entre ejecuciones el almacenamiento de agentes que gestiona Unsloth.",
         asSubagent:
-          "Mantén el agente principal en su modelo actual y registra Unsloth como subagente local (Claude Code, Codex, OpenCode y Pi).",
+          "Mantén el agente principal en su modelo actual y registra Unsloth como subagente local (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode y Pi).",
         apiKey: "Indica tu clave de API de Unsloth (o define UNSLOTH_API_KEY).",
         reasoning:
           "Usar razonamiento en el chat: on, off o auto. Auto sigue la plantilla de chat del modelo, lo que suele significar on.",

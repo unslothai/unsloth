@@ -3929,6 +3929,10 @@ export const tr = {
       configurationFlagsSuffix: "göz atın.",
       modelNote:
         "Claude Code ve Codex, llama-server tarafından sunulan bir GGUF modeli veya bir MLX modeli gerektirir. Diğer ajanlar transformer tabanlı modelleri de kullanabilir; Unsloth'ta zaten yüklü olan modeli kullanmak için --model seçeneğini kaldırın.",
+      health: {
+        notDetected: "Algılanmadı",
+        terminal: "Terminalde {agent} kurulumunu kontrol edin.",
+      },
       subagent: {
         title: "Yerel bir modeli alt ajan olarak kullanın",
         description:
@@ -3937,7 +3941,7 @@ export const tr = {
         copySetupCommand: "Alt ajan kurulum komutunu kopyala",
         usagePrompt: "Ardından {agent} içinde şunu yazın:",
         copyUsagePrompt: "Alt ajan kullanım istemini kopyala",
-        defaultPrompt: "Bu fonksiyonu uygulamak için yerel bir ajan başlat.",
+        defaultPrompt: "Yerel bir ajandan bu fonksiyonun nasıl çalıştığını açıklamasını iste.",
         opencodePrompt: "@unsloth bu test hatasının nedenini bul",
       },
       quickstart: {
@@ -3977,7 +3981,7 @@ export const tr = {
         persist:
           "Unsloth tarafından yönetilen ajan depolamasını çalıştırmalar arasında koruyun.",
         asSubagent:
-          "Üst ajanı mevcut modelinde tutun ve Unsloth'u yerel bir alt ajan olarak kaydedin (Claude Code, Codex, OpenCode ve Pi).",
+          "Üst ajanı mevcut modelinde tutun ve Unsloth'u yerel bir alt ajan olarak kaydedin (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode ve Pi).",
         apiKey:
           "Unsloth API anahtarınızı girin (veya UNSLOTH_API_KEY değişkenini ayarlayın).",
         reasoning:

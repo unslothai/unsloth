@@ -3708,6 +3708,10 @@ export const hi = {
       configurationFlagsSuffix: "देखें।",
       modelNote:
         "Claude Code और Codex को llama-server द्वारा सर्व किया गया GGUF मॉडल या MLX मॉडल चाहिए। दूसरे एजेंट Transformers-आधारित मॉडल भी उपयोग कर सकते हैं; Unsloth में पहले से लोड किए गए मॉडल का उपयोग करने के लिए --model हटा दें।",
+      health: {
+        notDetected: "नहीं मिला",
+        terminal: "टर्मिनल में {agent} का सेटअप जाँचें।",
+      },
       subagent: {
         title: "लोकल मॉडल को सबएजेंट के रूप में उपयोग करें",
         description:
@@ -3716,7 +3720,7 @@ export const hi = {
         copySetupCommand: "सबएजेंट सेटअप कमांड कॉपी करें",
         usagePrompt: "फिर {agent} में यह टाइप करें:",
         copyUsagePrompt: "सबएजेंट उपयोग प्रॉम्प्ट कॉपी करें",
-        defaultPrompt: "इस फ़ंक्शन को लागू करने के लिए एक लोकल एजेंट चलाओ।",
+        defaultPrompt: "किसी स्थानीय एजेंट से इस फ़ंक्शन का काम समझाने के लिए कहें।",
         opencodePrompt: "@unsloth इस टेस्ट के फेल होने की वजह ढूंढो",
       },
       quickstart: {
@@ -3755,7 +3759,7 @@ export const hi = {
         persist:
           "Unsloth द्वारा प्रबंधित एजेंट स्टोरेज को रनों के बीच बनाए रखता है।",
         asSubagent:
-          "मूल एजेंट को उसके मौजूदा मॉडल पर रखता है और Unsloth को लोकल सबएजेंट के रूप में दर्ज करता है (Claude Code, Codex, OpenCode और Pi)।",
+          "मूल एजेंट को उसके मौजूदा मॉडल पर रखता है और Unsloth को लोकल सबएजेंट के रूप में दर्ज करता है (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode और Pi)।",
         apiKey:
           "आपकी Unsloth API key लेता है (या UNSLOTH_API_KEY सेट करें)।",
         reasoning:

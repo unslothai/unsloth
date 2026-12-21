@@ -3714,6 +3714,10 @@ export const ru = {
       configurationFlagsSuffix: "о флагах.",
       modelNote:
         "Claude Code и Codex требуют модель GGUF, обслуживаемую llama-server, или модель MLX. Другие агенты могут работать и с моделями на основе transformers; уберите --model, чтобы использовать модель, уже загруженную в Unsloth.",
+      health: {
+        notDetected: "Не обнаружено",
+        terminal: "Проверьте настройки {agent} в терминале.",
+      },
       subagent: {
         title: "Использовать локальную модель в качестве субагента",
         description:
@@ -3723,7 +3727,7 @@ export const ru = {
         usagePrompt: "Затем в {agent} введите:",
         copyUsagePrompt: "Копировать промпт для вызова субагента",
         defaultPrompt:
-          "Запусти локального агента, чтобы реализовать эту функцию.",
+          "Попроси локального агента объяснить, как работает эта функция.",
         opencodePrompt: "@unsloth найди причину этого падения теста",
       },
       quickstart: {
@@ -3764,7 +3768,7 @@ export const ru = {
         persist:
           "Сохраняет между запусками хранилище агента, управляемое Unsloth.",
         asSubagent:
-          "Оставляет родительского агента на текущей модели и регистрирует Unsloth как локального субагента (Claude Code, Codex, OpenCode и Pi).",
+          "Оставляет родительского агента на текущей модели и регистрирует Unsloth как локального субагента (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode и Pi).",
         apiKey:
           "Передаёт ваш ключ API Unsloth (альтернатива: переменная UNSLOTH_API_KEY).",
         reasoning:

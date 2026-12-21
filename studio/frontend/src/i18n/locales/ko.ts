@@ -3682,6 +3682,10 @@ export const ko = {
       configurationFlagsSuffix: "참고하세요.",
       modelNote:
         "Claude Code와 Codex에는 llama-server가 제공하는 GGUF 모델 또는 MLX 모델이 필요합니다. 다른 에이전트는 transformers 기반 모델도 사용할 수 있습니다. Unsloth에 이미 로드된 모델을 사용하려면 --model을 제거하세요.",
+      health: {
+        notDetected: "감지되지 않음",
+        terminal: "터미널에서 {agent} 설정을 확인하세요.",
+      },
       subagent: {
         title: "로컬 모델을 서브에이전트로 사용",
         description:
@@ -3690,7 +3694,7 @@ export const ko = {
         copySetupCommand: "서브에이전트 설정 명령 복사",
         usagePrompt: "그런 다음 {agent}에서 다음과 같이 입력하세요:",
         copyUsagePrompt: "서브에이전트 사용 프롬프트 복사",
-        defaultPrompt: "로컬 에이전트를 실행해 이 함수를 구현해 줘.",
+        defaultPrompt: "로컬 에이전트에게 이 함수가 어떻게 작동하는지 설명해 달라고 해 줘.",
         opencodePrompt: "@unsloth 이 테스트 실패의 원인을 찾아줘",
       },
       quickstart: {
@@ -3728,7 +3732,7 @@ export const ko = {
         persist:
           "Unsloth가 관리하는 에이전트 저장소를 실행 사이에 유지합니다.",
         asSubagent:
-          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenCode, Pi).",
+          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, Pi).",
         apiKey:
           "Unsloth API 키를 지정합니다(또는 UNSLOTH_API_KEY 환경 변수를 설정합니다).",
         reasoning:

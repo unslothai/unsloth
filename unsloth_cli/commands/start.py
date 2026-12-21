@@ -605,6 +605,12 @@ _LEAN_OPTION = typer.Option(
         "Codex uses shorter instructions and fewer optional tools."
     ),
 )
+_OPENCLAW_SUBAGENT_POLICY = typer.Option(
+    None,
+    "--subagent-policy",
+    rich_help_panel = _PANEL_SESSION,
+    help = "Limit OpenClaw worker actions to read and ls, or deny all actions. The parent can still send file contents in messages.",
+)
 _AS_SUBAGENT_OPTION = typer.Option(
     False,
     "--as-subagent",
@@ -7523,6 +7529,73 @@ def _with_hermes_docker_pastes(config: dict, home: Path) -> None:
     terminal["docker_volumes"] = [*volumes, ours]
 
 
+def _hermes_parent():
+    source = _hermes_user_home(os.environ.get("HERMES_HOME", "")) / "config.yaml"
+    config = _parse_app_config(source, _read_app_file(source)) or {}
+    model = config.get("model")
+    if not isinstance(model, dict) or not model.get("default") or not model.get("provider"):
+        _fail(f"Configure the parent model.default and model.provider in {source} first.")
+    name = model["provider"].removeprefix("custom:")
+    if name.lower().replace("_", "-") == "unsloth-local":
+        _fail("Choose a parent provider other than unsloth-local.")
+    providers = config.get("providers") or {}
+    parent = {name: providers[name]} if name in providers else {}
+    if model["provider"].startswith("custom:") and not parent:
+        _fail(f"Configure providers.{name} in {source} before using Hermes --as-subagent.")
+    provider = parent.get(name) or {}
+    key_env = str(provider.get("key_env") or "").strip()
+    if (
+        key_env
+        and not provider.get("api_key")
+        and not provider.get("key_cmd")
+        and not os.getenv(key_env, "").strip()
+    ):
+        _fail(
+            f"Export {key_env} for the Hermes parent before using --as-subagent. "
+            "The isolated Hermes home does not load the parent's .env file."
+        )
+    # Pinned Hermes applies the global context to every child.
+    if window := model.pop("context_length", None):
+        if not parent:
+            _fail(
+                "Move the parent context_length to its named provider before using Hermes --as-subagent."
+            )
+        _subdict(_subdict(parent[name], "models"), model["default"])["context_length"] = window
+    return {
+        "model": model,
+        "providers": parent,
+        **{
+            k: config[k]
+            for k in ("approvals", "terminal", "toolsets", "platform_toolsets", "disabled_toolsets")
+            if k in config
+        },
+    }
+
+
+def _write_hermes_subagent(home, config, base, entry, body):
+    import yaml
+
+    window = int(_model_window(entry) or 0)
+    if window < 64000:
+        _shutdown_auto_served()
+        _fail("Hermes requires a local worker with at least 64,000 tokens of context.")
+    name = entry["id"]
+    config["providers"]["unsloth-local"] = {
+        "base_url": f"{base}/v1",
+        "key_env": "UNSLOTH_SUBAGENT_KEY",
+        "api_mode": "openai",
+        "models": {name: {"context_length": window}},
+        "max_output_tokens": opencode_output_limit(window),
+        "extra_body": body,
+    }
+    config["delegation"] = {
+        "provider": "custom:unsloth-local",
+        "model": name,
+        "inherit_mcp_toolsets": False,
+    }
+    _write_private_text(home / "config.yaml", yaml.safe_dump(config))
+
+
 def write_hermes_config(
     base: str,
     model: dict,
@@ -9941,21 +10014,33 @@ def openclaw(
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
+    subagent_policy: Optional[Literal["research-only", "no-files"]] = _OPENCLAW_SUBAGENT_POLICY,
 ):
     """Point OpenClaw at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _reject_auto_route("openclaw", ctx.args)
     _check_app_flags(app, ctx.args, as_subagent)
+    if subagent_policy and not as_subagent:
+        _fail("--subagent-policy requires --as-subagent.")
     if as_subagent:
         if yolo:
             _fail("OpenClaw subagents follow the parent's permissions. Omit --yolo.")
-        if ctx.args and (ctx.args[0] not in ("agent", "tui") or "--local" not in ctx.args):
+        if (
+            ctx.args
+            and ctx.args[:2] != ["gateway", "run"]
+            and (ctx.args[0] not in ("agent", "tui") or "--local" not in ctx.args)
+        ):
             _fail(
-                "Use OpenClaw --as-subagent with tui --local or agent --local. A running Gateway uses its own config."
+                "Use OpenClaw --as-subagent with tui --local, agent --local or gateway run. A running Gateway uses its own config."
             )
         parent = _openclaw_app_target().path
         if not parent.is_file():
             _fail(f"Configure your OpenClaw parent model in {parent} before using --as-subagent.")
+        if subagent_policy == "research-only":
+            existing = _parse_app_config(parent, _read_app_file(parent), allow_json5 = True)
+            tools = (existing.get("tools") or {}).get("subagents") or {}
+            if tools.get("tools") or "$include" in json.dumps(existing):
+                _fail("Set tools.subagents.tools.allow in the existing OpenClaw policy or include.")
     install_hint = (
         "iwr -useb https://openclaw.ai/install.ps1 | iex"
         if os.name == "nt"
@@ -9996,14 +10081,19 @@ def openclaw(
         )
         with _session_config("openclaw-subagent", launch, persist = persist) as cfg:
             config_path = cfg / "openclaw.json"
-            _write_private_json(
-                config_path,
-                {
-                    "$include": _agent_config_path(parent, command),
-                    "models": {"providers": {"unsloth-local": provider}},
-                    "agents": {"defaults": {"subagents": {"model": ref}}},
-                },
-            )
+            overlay = {
+                "$include": _agent_config_path(parent, command),
+                "models": {"providers": {"unsloth-local": provider}},
+                "agents": {"defaults": {"subagents": {"model": ref}}},
+            }
+            if subagent_policy:
+                policy = (
+                    {"allow": ["read", "ls"]}
+                    if subagent_policy == "research-only"
+                    else {"deny": ["*"]}
+                )
+                overlay["tools"] = {"subagents": {"tools": policy}}
+            _write_private_json(config_path, overlay)
             roots = [str(parent.parent)]
             if current := os.getenv("OPENCLAW_INCLUDE_ROOTS"):
                 roots.append(current)
@@ -10312,11 +10402,16 @@ def hermes(
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
 ):
     """Point Hermes (Nous Research) at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("hermes", ctx.args)
-    _check_app_flags(app, ctx.args)
+    _reject_auto_route("hermes", ctx.args)
+    _check_app_flags(app, ctx.args, as_subagent)
+    if as_subagent:
+        if any(arg.split("=")[0] in ("--profile", "-p") for arg in ctx.args):
+            _fail("Select the Hermes parent profile with HERMES_HOME instead of --profile.")
+        parent = _hermes_parent()
     native_args = [*_yolo_command_flags("hermes", yolo), *ctx.args]
     command = ["hermes", *_hermes_resume_oneshot_args(native_args)]
     install_hint = _hermes_install_hint()
@@ -10330,6 +10425,12 @@ def hermes(
         launch = launch,
         server_options = server_options,
     )
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+        with _session_config("hermes-subagent", launch, persist = persist) as home:
+            _write_hermes_subagent(home, parent, base, entry, server_options.request_body())
+            env = {"UNSLOTH_SUBAGENT_KEY": key, "HERMES_HOME": str(home)}
+            return _run(base, entry, env, command, launch = launch, install_hint = install_hint)
     if app:
         target = _hermes_app_target(server_options.request_body())
         _add_app_provider(target, base, api_key, entry)

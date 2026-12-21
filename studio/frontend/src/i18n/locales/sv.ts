@@ -3851,6 +3851,10 @@ export const sv = {
       configurationFlagsSuffix: "för flaggor.",
       modelNote:
         "Claude Code och Codex kräver en GGUF-modell som körs av llama-server, eller en MLX-modell. Andra agenter kan även använda transformerbaserade modeller; ta bort --model för att använda modellen som redan är inläst i Unsloth.",
+      health: {
+        notDetected: "Hittades inte",
+        terminal: "Kontrollera inställningarna för {agent} i terminalen.",
+      },
       subagent: {
         title: "Använd en lokal modell som underagent",
         description:
@@ -3860,7 +3864,7 @@ export const sv = {
         usagePrompt: "Skriv sedan i {agent}:",
         copyUsagePrompt: "Kopiera uppmaning för underagent",
         defaultPrompt:
-          "Starta en lokal agent för att implementera denna funktion.",
+          "Be en lokal agent förklara hur funktionen fungerar.",
         opencodePrompt: "@unsloth hitta orsaken till det här testfelet",
       },
       quickstart: {
@@ -3898,7 +3902,7 @@ export const sv = {
         launch: "Starta agenten eller skriv bara ut kommandot och miljön.",
         persist: "Behåll Unsloth-hanterad agentlagring mellan körningar.",
         asSubagent:
-          "Låt föräldraagenten behålla sin nuvarande modell och registrera Unsloth som en lokal underagent (Claude Code, Codex, OpenCode och Pi).",
+          "Låt föräldraagenten behålla sin nuvarande modell och registrera Unsloth som en lokal underagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode och Pi).",
         apiKey: "Ange din Unsloth-API-nyckel (eller ställ in UNSLOTH_API_KEY).",
         reasoning:
           "Använd resonemang i chatten: på, av eller automatiskt. Automatiskt följer modellens chattmall, vilket vanligtvis innebär på.",

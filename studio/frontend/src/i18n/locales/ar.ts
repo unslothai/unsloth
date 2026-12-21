@@ -3703,6 +3703,10 @@ export const ar = {
       configurationFlagsSuffix: "لمعرفة الخيارات (flags).",
       modelNote:
         "يتطلب Claude Code وCodex نموذج GGUF يقدّمه llama-server أو نموذج MLX. أما الوكلاء الآخرون فيمكنهم استخدام النماذج المبنية على transformers أيضًا؛ احذف ‎--model لاستخدام النموذج المُحمَّل بالفعل في Unsloth.",
+      health: {
+        notDetected: "لم يُكتشف",
+        terminal: "تحقّق من إعداد {agent} في الطرفية.",
+      },
       subagent: {
         title: "استخدام نموذج محلي كوكيل فرعي",
         description:
@@ -3711,7 +3715,7 @@ export const ar = {
         copySetupCommand: "نسخ أمر إعداد الوكيل الفرعي",
         usagePrompt: "ثم اكتب في {agent}:",
         copyUsagePrompt: "نسخ موجّه استخدام الوكيل الفرعي",
-        defaultPrompt: "شغّل وكيلًا محليًا لتنفيذ هذه الدالة.",
+        defaultPrompt: "اطلب من وكيل محلي شرح كيفية عمل هذه الدالة.",
         opencodePrompt: "@unsloth ابحث عن سبب فشل هذا الاختبار",
       },
       quickstart: {
@@ -3749,7 +3753,7 @@ export const ar = {
         launch: "يشغّل الوكيل، أو يكتفي بطباعة الأمر والبيئة.",
         persist: "يحتفظ بمساحة تخزين الوكيل التي يديرها Unsloth بين عمليات التشغيل.",
         asSubagent:
-          "يبقي الوكيل الأصلي على نموذجه الحالي ويسجّل Unsloth كوكيل فرعي محلي (Claude Code وCodex وOpenCode وPi).",
+          "يبقي الوكيل الأصلي على نموذجه الحالي ويسجّل Unsloth كوكيل فرعي محلي (Claude Code وCodex وOpenClaw، Hermes، DeepSeek Harness، Mistral Vibe، OpenCode وPi).",
         apiKey: "يمرّر مفتاح API الخاص بـ Unsloth (أو اضبط UNSLOTH_API_KEY).",
         reasoning:
           "استخدام الاستدلال في المحادثة: on أو off أو auto. ويتبع auto قالب المحادثة الخاص بالنموذج، وهو غالبًا on.",

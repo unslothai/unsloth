@@ -3764,6 +3764,10 @@ export const he = {
       configurationFlagsSuffix: "עבור דגלים.",
       modelNote:
         "Claude Code ו-Codex דורשים מודל GGUF המוגש על ידי llama-server, או מודל MLX. סוכנים אחרים יכולים להשתמש גם במודלים מבוססי Transformers; הסר את --model כדי להשתמש במודל שכבר טעון ב-Unsloth.",
+      health: {
+        notDetected: "לא זוהה",
+        terminal: "בדקו את הגדרות {agent} במסוף.",
+      },
       subagent: {
         title: "השתמש במודל מקומי כתת-סוכן",
         description:
@@ -3772,7 +3776,7 @@ export const he = {
         copySetupCommand: "העתק פקודת הגדרת תת-סוכן",
         usagePrompt: "לאחר מכן ב-{agent}, הקלד:",
         copyUsagePrompt: "העתק פרומפט שימוש בתת-סוכן",
-        defaultPrompt: "הפעל סוכן מקומי כדי לממש את הפונקציה הזו.",
+        defaultPrompt: "בקש מסוכן מקומי להסביר כיצד הפונקציה הזו עובדת.",
         opencodePrompt: "@unsloth מצא את הסיבה לכישלון הבדיקה הזו",
       },
       quickstart: {
@@ -3811,7 +3815,7 @@ export const he = {
         launch: "הפעל את הסוכן, או הדפס רק את הפקודה ומשתני הסביבה.",
         persist: "שמור את אחסון הסוכן המנוהל על ידי Unsloth בין הרצות.",
         asSubagent:
-          "השאר את סוכן האב במודל הנוכחי שלו ורשום את Unsloth כתת-סוכן מקומי (Claude Code, Codex, OpenCode ו-Pi).",
+          "השאר את סוכן האב במודל הנוכחי שלו ורשום את Unsloth כתת-סוכן מקומי (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode ו-Pi).",
         apiKey: "ספק את מפתח ה-API של Unsloth (או הגדר את UNSLOTH_API_KEY).",
         reasoning:
           "השתמש בחשיבה (Reasoning) בצ'אט: on, off, או auto. המצב auto פועל לפי תבנית הצ'אט של המודל, שלרוב מפעילה חשיבה.",

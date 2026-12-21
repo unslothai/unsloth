@@ -3650,6 +3650,10 @@ export const zhCN = {
       configurationFlagsSuffix: "了解标志。",
       modelNote:
         "Claude Code 和 Codex 需要通过 llama-server 提供服务的 GGUF 模型，或 MLX 模型。其他智能体也可以使用基于 transformers 的模型；去掉 --model 即可使用 Unsloth 中已加载的模型。",
+      health: {
+        notDetected: "未检测到",
+        terminal: "在终端中检查 {agent} 配置。",
+      },
       subagent: {
         title: "将本地模型用作子智能体",
         description:
@@ -3658,7 +3662,7 @@ export const zhCN = {
         copySetupCommand: "复制子智能体配置命令",
         usagePrompt: "然后在 {agent} 中输入：",
         copyUsagePrompt: "复制子智能体调用提示词",
-        defaultPrompt: "启动一个本地智能体来实现这个函数。",
+        defaultPrompt: "请让本地智能体解释这个函数的工作原理。",
         opencodePrompt: "@unsloth 找出这个测试失败的原因",
       },
       quickstart: {
@@ -3694,7 +3698,7 @@ export const zhCN = {
         launch: "启动智能体，或仅打印命令和环境变量。",
         persist: "在多次运行之间保留由 Unsloth 管理的智能体存储。",
         asSubagent:
-          "让父智能体保持当前模型，并将 Unsloth 注册为本地子智能体（Claude Code、Codex、OpenCode 和 Pi）。",
+          "让父智能体保持当前模型，并将 Unsloth 注册为本地子智能体（Claude Code、Codex、OpenClaw、Hermes、DeepSeek Harness、Mistral Vibe、OpenCode 和 Pi）。",
         apiKey: "提供你的 Unsloth API 密钥（或设置 UNSLOTH_API_KEY）。",
         reasoning:
           "是否在对话中使用推理：on、off 或 auto。auto 会遵循模型的对话模板，通常为开启。",

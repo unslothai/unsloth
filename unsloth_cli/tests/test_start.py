@@ -1507,11 +1507,53 @@ def test_subagent_model_id_warns_when_status_unavailable(monkeypatch, capsys):
     assert "could not verify the loaded GGUF variant" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("flag", ["--as-subagent", "--as-subagent=true", "--as-subagent=false"])
-def test_hermes_rejects_as_subagent(flag):
-    result = CliRunner().invoke(start.start_app, ["hermes", flag])
-    assert result.exit_code == 1
-    assert "--as-subagent is not supported for hermes." in result.output
+@pytest.mark.parametrize("dotenv", [False, True])
+def test_hermes_subagent_requires_exported_parent_key(fake_studio, tmp_path, monkeypatch, dotenv):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("MY_CLOUD_KEY", raising = False)
+    (tmp_path / "config.yaml").write_text(
+        "model: {provider: 'custom:cloud', default: main}\n"
+        "providers: {cloud: {base_url: 'https://example.org/v1', key_env: MY_CLOUD_KEY}}\n"
+    )
+    if dotenv:
+        (tmp_path / ".env").write_text("MY_CLOUD_KEY=parent-only")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 1, result.output
+    assert "MY_CLOUD_KEY" in result.output and "parent-only" not in result.output
+    assert not fake_studio
+
+
+def test_hermes_subagent_separates_parent_window_and_worker_route(
+    fake_studio, tmp_path, monkeypatch
+):
+    yaml = pytest.importorskip("yaml")
+    source = tmp_path / "parent"
+    source.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(source))
+    monkeypatch.setenv("MY_CLOUD_KEY", "exported-parent-key")
+    config = source / "config.yaml"
+    original = """model: {provider: 'custom:cloud', default: main, context_length: 262144}
+providers:
+  cloud: {base_url: 'https://example.org/v1', key_env: MY_CLOUD_KEY}
+  unused: {api_key: unrelated}
+"""
+    config.write_text(original)
+    (source / ".env").write_text("UNRELATED=unrelated")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    home = tmp_path / "agents" / "hermes-subagent"
+    raw = (home / "config.yaml").read_text()
+    assert "exported-parent-key" not in raw + result.output
+    assert "unrelated" not in raw and not (home / ".env").exists()
+    assert config.read_text() == original
+    data = yaml.safe_load(raw)
+    assert data["model"] == {"provider": "custom:cloud", "default": "main"}
+    assert data["providers"]["cloud"]["models"]["main"]["context_length"] == 262144
+    delegation = data["delegation"]
+    provider = data["providers"][delegation["provider"].split(":")[1]]
+    assert provider["base_url"] == BASE + "/v1"
+    assert provider["key_env"] == "UNSLOTH_SUBAGENT_KEY"
+    assert provider["models"][delegation["model"]]["context_length"] == MODEL["context_length"]
 
 
 @pytest.mark.parametrize("agent", ["openclaw", "hermes", "dsh", "vibe"])
@@ -7212,16 +7254,19 @@ def test_connect_explicit_api_key_skips_mint(fake_studio):
     assert not any(c[1].endswith("/api/auth/api-keys") for c in fake_studio)
 
 
-def test_openclaw_subagent_overlays_parent_without_switching_it(fake_studio, tmp_path, monkeypatch):
+@pytest.mark.parametrize("args", [[], ["gateway", "run"]])
+def test_openclaw_subagent_overlays_parent_without_switching_it(
+    fake_studio, tmp_path, monkeypatch, args
+):
     parent = tmp_path / "cloud.json"
     original = '{"agents":{"defaults":{"model":{"primary":"cloud/main"}}}}'
     parent.write_text(original)
     monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(parent))
     monkeypatch.setenv("OPENAI_API_KEY", "parent-only")
     monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/openclaw")
-    captured = _capture_launch(monkeypatch, ["openclaw", "--as-subagent", "--persist"])
+    captured = _capture_launch(monkeypatch, ["openclaw", "--as-subagent", "--persist", *args])
     env = captured["env"]
-    assert captured["command"][-2:] == ["tui", "--local"]
+    assert captured["command"][-2:] == (args or ["tui", "--local"])
     assert env["OPENAI_API_KEY"] == "parent-only" and parent.read_text() == original
     overlay = json.loads(Path(env["OPENCLAW_CONFIG_PATH"]).read_text())
     assert overlay["$include"] == str(parent)
@@ -7232,6 +7277,22 @@ def test_openclaw_subagent_overlays_parent_without_switching_it(fake_studio, tmp
     defaults = overlay["agents"]["defaults"]
     assert "model" not in defaults
     assert defaults["subagents"]["model"] == "unsloth-local/" + provider["models"][0]["id"]
+
+
+@pytest.mark.parametrize(
+    "policy, tools", [("research-only", {"allow": ["read", "ls"]}), ("no-files", {"deny": ["*"]})]
+)
+def test_openclaw_worker_policy(fake_studio, tmp_path, monkeypatch, policy, tools):
+    parent = tmp_path / "parent.json"
+    parent.write_text("{}")
+    monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(parent))
+    result = CliRunner().invoke(
+        start.start_app,
+        ["openclaw", "--as-subagent", "--no-launch", "--subagent-policy", policy, "gateway", "run"],
+    )
+    assert result.exit_code == 0, result.output
+    path = tmp_path / "agents" / "openclaw-subagent" / "openclaw.json"
+    assert json.loads(path.read_text())["tools"] == {"subagents": {"tools": tools}}
 
 
 def test_write_openclaw_config_fresh(tmp_path):

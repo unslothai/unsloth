@@ -3930,6 +3930,10 @@ export const vi = {
       configurationFlagsSuffix: "để biết các cờ.",
       modelNote:
         "Claude Code và Codex yêu cầu mô hình GGUF do llama-server phục vụ, hoặc mô hình MLX. Các tác tử khác cũng có thể dùng mô hình chạy bằng transformers; bỏ --model để dùng mô hình đã nạp sẵn trong Unsloth.",
+      health: {
+        notDetected: "Không phát hiện",
+        terminal: "Kiểm tra cấu hình {agent} trong terminal.",
+      },
       subagent: {
         title: "Dùng mô hình cục bộ làm tác tử phụ",
         description:
@@ -3938,7 +3942,7 @@ export const vi = {
         copySetupCommand: "Sao chép lệnh thiết lập tác tử phụ",
         usagePrompt: "Sau đó trong {agent}, nhập:",
         copyUsagePrompt: "Sao chép lời nhắc sử dụng tác tử phụ",
-        defaultPrompt: "Tạo một tác tử cục bộ để triển khai hàm này.",
+        defaultPrompt: "Yêu cầu một tác tử cục bộ giải thích cách hoạt động của hàm này.",
         opencodePrompt:
           "@unsloth tìm nguyên nhân khiến bài kiểm thử này thất bại",
       },
@@ -3977,7 +3981,7 @@ export const vi = {
         launch: "Khởi chạy tác tử, hoặc chỉ in ra lệnh và biến môi trường.",
         persist: "Giữ dữ liệu tác tử do Unsloth quản lý giữa các lần chạy.",
         asSubagent:
-          "Giữ tác tử chính ở mô hình hiện tại và đăng ký Unsloth làm tác tử phụ cục bộ (Claude Code, Codex, OpenCode và Pi).",
+          "Giữ tác tử chính ở mô hình hiện tại và đăng ký Unsloth làm tác tử phụ cục bộ (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode và Pi).",
         apiKey: "Cung cấp khóa API Unsloth của bạn (hoặc đặt UNSLOTH_API_KEY).",
         reasoning:
           "Dùng suy luận trong cuộc trò chuyện: on, off hoặc auto. Auto theo mẫu trò chuyện của mô hình, thường có nghĩa là bật.",
