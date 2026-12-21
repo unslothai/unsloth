@@ -6627,8 +6627,17 @@ def count_chat_messages_for_threads(thread_ids: list[str]) -> dict[str, int]:
         path = rows
         if any(parent for _, parent, _, _ in rows):
             by_id = {row[0]: row for row in rows}
-            # First newest message, matching the frontend.
-            at = max(rows, key = lambda row: row[3]) if rows else None
+            # Newest leaf, not the first timestamp tie: a parent and reply can share created_at.
+            parents = {parent for _, parent, _, _ in rows if parent}
+            tips = [row for row in rows if row[0] not in parents] or rows
+            at = max(
+                tips,
+                key = lambda row: (
+                    row[3],
+                    _CHAT_MESSAGE_ROLE_ORDER.get(row[2] or "", 99),
+                    row[0],
+                ),
+            )
             path, seen = [], set()
             while at is not None and at[0] not in seen:
                 seen.add(at[0])
