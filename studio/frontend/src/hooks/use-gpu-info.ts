@@ -326,19 +326,15 @@ function toGpuDevices(
     return (inference.devices ?? [])
       .filter((d) => typeof d.index === "number")
       .map((d) => ({
-        // A Vulkan ordinal can repeat a CUDA id: its card counts as memory but matches no pick.
-        index:
-          d.index_kind === "physical"
-            ? (d.index as number)
-            : -1 - (d.index as number),
-        indexKind: d.index_kind === "physical" ? ("physical" as const) : null,
+        index: d.index as number,
+        indexKind: "physical" as const,
         name: d.name ?? `GPU ${d.index}`,
         memoryTotalGb: d.memory_total_gb ?? 0,
         ...deviceFreeMemory(d),
         sharedMemory: d.shared_memory === true,
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
         unifiedMemory: d.unified_memory === true,
-        pinnable: d.index_kind === "physical",
+        pinnable: true,
         diffusionPinnable: false,
       }));
   }

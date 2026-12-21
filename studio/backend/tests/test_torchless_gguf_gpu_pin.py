@@ -262,27 +262,19 @@ def test_mig_host_offers_no_torchless_picks(monkeypatch):
     assert not (inference_gpu.get("gguf_gpu_ids_supported") and inference_gpu["devices"])
 
 
-def _mig_listing(
-    monkeypatch,
-    instances,
-    mode,
-    *,
-    old_driver = False,
-):
-    import utils.hardware.mig as mig
+def _mig_listing(monkeypatch, instances, mode):
     import utils.hardware.nvidia as nvidia
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(nvidia, "get_mig_gpu_indices_or_none", lambda: instances)
     monkeypatch.setattr(nvidia, "get_mig_mode_gpu_indices_or_none", lambda: mode)
-    monkeypatch.setattr(mig, "_predates_r570", lambda: old_driver, raising = False)
 
 
 @pytest.mark.parametrize("driver_file", [True, False])
 @pytest.mark.parametrize(
     "instances, mode",
-    [({0}, {0}), (None, set()), (set(), None), (set(), {0})],
-    ids = ["instances", "no-listing", "no-mode", "mode-without-instances"],
+    [({0}, {0}), ({0, 1}, {0, 1}), (None, set()), (set(), None), (set(), {0})],
+    ids = ["instances", "two-mig-cards", "no-listing", "no-mode", "mode-without-instances"],
 )
 def test_unconfirmed_mig_host_offers_no_torchless_picks(monkeypatch, instances, mode, driver_file):
     import utils.hardware.hardware as hw
@@ -308,73 +300,30 @@ def test_a_failed_listing_keeps_the_last_torchless_answer(monkeypatch):
     assert hw.torchless_cuda_gpu_ids() is None
 
 
-def test_a_failed_listing_cannot_size_a_pre_r570_mig_card(monkeypatch):
+def test_a_mig_answer_is_not_kept_as_no_mig(monkeypatch):
     import utils.hardware.mig as mig
 
     _torchless_host(monkeypatch, _TWO_CARDS)
-    _mig_listing(monkeypatch, {0}, {0}, old_driver = True)
-    assert mig.smi_ids_name_cuda_cards() is True
-    _mig_listing(monkeypatch, None, {0}, old_driver = True)
+    _mig_listing(monkeypatch, {0}, {0})
+    assert mig.smi_ids_name_cuda_cards() is False
+    _mig_listing(monkeypatch, None, {0})
     assert mig.smi_ids_name_cuda_cards() is False
 
 
-def test_pre_r570_mig_cards_stay_pickable_at_their_slice_size(monkeypatch):
-    import utils.hardware.hardware as hw
+def test_unusable_rocm_torch_offers_no_torchless_picks(monkeypatch):
+    import torch
     from core.inference.llama_cpp import LlamaCppBackend
 
     _torchless_host(monkeypatch, _TWO_CARDS)
-    _mig_listing(monkeypatch, {0}, {0}, old_driver = True)
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_get_gpu_memory_nvml",
-        staticmethod(lambda: [(0, 7168, 8192), (1, 15000, 16384)]),
-    )
+    monkeypatch.setattr(torch.version, "hip", "6.4.43484", raising = False)
+    env = {}
+    LlamaCppBackend._emit_child_gpu_visibility(env, "1", prefer_rocr = True)
+    if sys.platform != "win32":
+        assert env["CUDA_VISIBLE_DEVICES"] == "0"  # the CUDA build would open card 0
 
-    assert hw.torchless_cuda_gpu_ids() == [0, 1]
-    _, inference_gpu = _system()
-    assert [(d["memory_total_gb"], d["vram_free_gb"]) for d in inference_gpu["devices"]] == [
-        (8.0, 7.0),
-        (16.0, 15.0),
-    ]
-
-
-def test_a_mig_card_without_a_slice_reading_is_not_pickable(monkeypatch):
-    import utils.hardware.hardware as hw
-    from core.inference.llama_cpp import LlamaCppBackend
-
-    _torchless_host(monkeypatch, _TWO_CARDS)
-    _mig_listing(monkeypatch, {0}, {0}, old_driver = True)
-    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory_nvml", staticmethod(lambda: []))
-
-    assert hw.torchless_cuda_gpu_ids() == [1]
-    _, inference_gpu = _system()
-    assert [(d["index_kind"], d["vram_free_gb"]) for d in inference_gpu["devices"]] == [
-        ("unresolved", None),
-        ("physical", 15.0),
-    ]
-
-
-@pytest.mark.parametrize(
-    "line, old",
-    [
-        (
-            "NVRM version: NVIDIA UNIX x86_64 Kernel Module  535.183.01  Sun May 12 19:39:15 UTC",
-            True,
-        ),
-        (
-            "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  570.86.15  Release Build",
-            False,
-        ),
-        ("", False),
-    ],
-)
-def test_driver_release_is_read_from_the_kernel_module(tmp_path, line, old):
-    import utils.hardware.mig as mig
-
-    version = tmp_path / "version"
-    version.write_text(line, encoding = "utf-8")
-    assert mig._predates_r570(str(version)) is old
-    assert mig._predates_r570(str(tmp_path / "missing")) is False
+    gpu, inference_gpu = _system()
+    assert inference_gpu is gpu
+    _assert_pin_rejected(monkeypatch, 1)
 
 
 @pytest.mark.parametrize(

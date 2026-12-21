@@ -31,36 +31,26 @@ def possible() -> bool:
     return sys.platform == "linux" and os.path.isfile("/proc/driver/nvidia/version")
 
 
-def _predates_r570(path = "/proc/driver/nvidia/version") -> bool:
-    """A driver whose GPU ids still name cards under MIG; False when its version is unknown."""
-    try:
-        with open(path, encoding = "utf-8", errors = "replace") as handle:
-            match = re.search(r"\s(\d+)\.\d+", handle.readline())
-    except OSError:
-        return False
-    return match is not None and int(match[1]) < 570
-
-
 # (static generation, whether the last answered listing showed no MIG).
 _smi_ids_answer = None
 
 
 def smi_ids_name_cuda_cards() -> bool:
-    """Whether pinning an nvidia-smi id gives CUDA that card. Not under R570+ MIG, nor beside a
-    MIG-mode card with no instance (CUDA has no such device). A failed listing keeps a no-MIG answer."""
+    """Whether every nvidia-smi id is one whole CUDA device. Not under MIG: R570+ numbers the slices,
+    and an older CUDA opens one slice however many are pinned. A failed listing keeps a no-MIG answer."""
     global _smi_ids_answer
     if sys.platform != "linux":
         return True  # no MIG
     gen = gpu_query._static_gen
     if visible_devices() is not None:
-        answer, instances = False, None
+        answer = False
     else:
         instances = nvidia.get_mig_gpu_indices_or_none()
         mode = nvidia.get_mig_mode_gpu_indices_or_none()
         if instances is None or mode is None:
             return _smi_ids_answer == (gen, True)
-        answer = mode <= instances and (not instances or _predates_r570())
-    _smi_ids_answer = (gen, answer and not instances)
+        answer = not instances and not mode
+    _smi_ids_answer = (gen, answer)
     return answer
 
 

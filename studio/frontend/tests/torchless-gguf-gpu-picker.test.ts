@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type * as GpuHooks from "../src/hooks/use-gpu-info.ts";
 import { pinnableGpuContext } from "../src/hooks/gpu-selection.ts";
-import { resolveFreeGpuCapacityGb } from "../src/hooks/gpu-vram.ts";
 import { normalizeDenseQuantSchemes } from "../src/lib/dense-quant-schemes.ts";
 import { normalizeReportedOffloadFitTiers } from "../src/lib/offload-fit-tiers.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -99,48 +98,6 @@ test("rows the backend does not mark pinnable stay hidden from the picker", () =
     assert.deepEqual(hooks.useGpuDevices(), []);
     assert.deepEqual(hooks.cachedPinnableGpuIndices(), []);
   }
-});
-
-test("a Vulkan-only card never shares an id with a torchless CUDA card", () => {
-  torchlessHost(true);
-  const state = snapshot as { inference_gpu: Record<string, unknown> };
-  state.inference_gpu = {
-    ...state.inference_gpu,
-    backend: "cuda+vulkan",
-    index_kind: "mixed",
-    devices: [
-      ...smiRows,
-      {
-        index: 1,
-        index_kind: "vulkan",
-        visible_ordinal: 1,
-        name: "AMD Radeon RX 7900 XTX",
-        memory_total_gb: 24,
-        vram_free_gb: 23,
-      },
-    ],
-  };
-  const devices = hooks.useGpuDevices();
-  assert.deepEqual(pinnableGpuContext(devices, false, true).ids, [0, 1]);
-  assert.deepEqual(
-    devices.filter((d) => d.index === 1).map((d) => d.name),
-    ["NVIDIA GeForce RTX 4070 Ti SUPER"],
-  );
-  const freeGb = (pinnedGpuIds: number[] | null) =>
-    resolveFreeGpuCapacityGb({
-      devices,
-      pinnedGpuIds,
-      budgetFraction: 1,
-      unifiedMemory: false,
-      unifiedPoolReportedAsGpuMemory: false,
-      usableSystemRamGb: 46,
-      systemRamReserveDeficitGb: 0,
-      systemRamAvailableKnown: true,
-    });
-  // Unpinned, llama.cpp also fills the Vulkan card; a pick of id 1 never counts it.
-  assert.equal(freeGb(null).known, true);
-  assert.ok(freeGb(null).gb > freeGb([0, 1]).gb + 20);
-  assert.ok(freeGb([1]).gb <= 14);
 });
 
 test("a torch GPU inventory still wins over the inference rows", () => {
