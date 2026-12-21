@@ -66,7 +66,7 @@ def test_q8_modes():
 
 def _kind(**kw):
     base = dict(
-        auto_drafter = True,
+        studio_drafter = True,
         effective = None,
         draft_file = False,
         embedded_mtp = False,
@@ -85,8 +85,8 @@ def test_drafter_kind():
     assert _kind(embedded_mtp = True) == "embedded MTP head"
     assert _kind(embedded_mtp = True, mla = True, fast_mla = True) == "embedded MLA MTP head"
     assert _kind(embedded_mtp = True, mla = True) is None
-    # No Auto drafter (forced spec type, CPU drafter, none at all): the projector never moves.
-    assert _kind(auto_drafter = False, effective = "dflash") is None
+    # No drafter of Studio's (forced spec type, CPU drafter, none at all): the projector never moves.
+    assert _kind(studio_drafter = False, effective = "dflash") is None
     assert _kind() is None
 
 
@@ -184,6 +184,23 @@ def test_default_is_smaller_projector_with_dflash_on_24gb_linux(muse_plans):
     assert "spec=dflash" in summ and reason is None
     assert "--no-mmproj-offload" not in argv
     assert argv == _plan(muse_plans, "cuda-linux", 24, "mmfloor_q8")[0]
+
+
+def _ctx(argv):
+    return int(argv[argv.index("-c") + 1])
+
+
+def test_a_picked_dflash_launches_like_auto(muse_plans):
+    picked = _plan(muse_plans, "cuda-linux", 24, "dflash")[0]
+    assert picked == _plan(muse_plans, "cuda-linux", 24, "auto")[0]
+    assert _ctx(picked) > 2 * _ctx(_plan(muse_plans, "cuda-linux", 24, "dflash_mmoff")[0])
+
+
+def test_a_picked_dflash_keeps_the_projector_that_already_fits(muse_plans):
+    assert (
+        _plan(muse_plans, "cuda-linux", 32, "dflash")[0]
+        == _plan(muse_plans, "cuda-linux", 32, "dflash_mmoff")[0]
+    )
 
 
 def test_kill_switch_is_stock(muse_plans):
