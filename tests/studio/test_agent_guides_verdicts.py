@@ -122,6 +122,7 @@ def test_opencode_v2_guide_moves_standalone_after_run() -> None:
         ("file-edit", "execute", True),
         ("resume", "noise", False),
         ("resume", "recall", True),
+        ("resume", "pi", True),
         ("attribution-ab", "graphs", False),
         ("attribution-ab", "cli-error", False),
         ("attribution-ab", "miss", False),
@@ -137,12 +138,23 @@ def test_agent_evidence(tmp_path, mode, scenario, success):
     binary = tmp_path / "unsloth"
     binary.write_text(
         r"""#!/bin/bash
+if [[ "$SCENARIO" = pi ]]; then
+    store="$HOME/pi-agent"
+    if [[ "$*" == *--no-launch* ]]; then
+        echo "export PI_CODING_AGENT_DIR=$store"
+        echo pi
+        exit 0
+    fi
+    [[ "$*" == *--persist* ]] || exit 0
+else
+    store="$HOME/.claude"
+fi
 if [[ "$*" != *--no-launch* ]]; then
-    mkdir -p "$HOME/.claude"
+    mkdir -p "$store"
     if [[ "$*" == *--continue* ]]; then
-        if [[ "$SCENARIO" = recall ]]; then cat "$HOME/.claude/session"; else echo "forgot"; fi
+        if [[ "$SCENARIO" = noise ]]; then echo "forgot"; else cat "$store/session"; fi
     else
-        echo "$*" | grep -oE 'PLATYPUS[0-9]+' > "$HOME/.claude/session"
+        echo "$*" | grep -oE 'PLATYPUS[0-9]+' > "$store/session"
         echo OK
     fi
     exit 0
@@ -182,7 +194,7 @@ esac
     )
     client.chmod(0o755)
     result = subprocess.run(
-        ["bash", scripts / SCRIPT.name, mode, "claude"],
+        ["bash", scripts / SCRIPT.name, mode, "pi" if scenario == "pi" else "claude"],
         cwd = tmp_path,
         env = dict(
             PATH = str(tmp_path) + os.pathsep + os.environ["PATH"],

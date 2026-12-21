@@ -222,12 +222,10 @@ crosscheck_contract() {
       [ -n "$cfg" ] && [ -f "$cfg" ] && cp "$cfg" "$REDACTED_DIR/opencode.json"
       ;;
     pi)
-      cfg="$(raw_env HOME)/.pi/agent/models.json"
-      if [ -f "$cfg" ]; then
-        grep -q '"openai-completions"' "$cfg" \
-          || echo "::warning::Pi provider api is no longer 'openai-completions' (write_pi_config)"
-        cp "$cfg" "$REDACTED_DIR/pi-models.json"
-      fi
+      home="$(raw_env PI_CODING_AGENT_DIR)"
+      [ -n "$home" ] && jq -e '.providers.unsloth | select(.api == "openai-completions") |
+        {api, models: [.models[] | {id, contextWindow, maxTokens}]}' \
+        "$home/models.json" > "$REDACTED_DIR/pi-models.json" || guide_fail "Missing Pi provider config"
       ;;
     dsh)
       grep -q 'UNSLOTH_API_KEY' "$raw" \
@@ -564,7 +562,7 @@ PY
     parse_connect
     case "$AGENT" in
       codex)    STABLE_HOME="$(raw_env CODEX_HOME)" ;;
-      pi)       STABLE_HOME="$(raw_env HOME)" ;;
+      pi)       STABLE_HOME="$(raw_env PI_CODING_AGENT_DIR)" ;;
       *)        STABLE_HOME="" ;;
     esac
 
