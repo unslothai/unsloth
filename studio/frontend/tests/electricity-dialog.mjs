@@ -31,7 +31,7 @@ import "./src/index.css";
 if(location.search.includes("sampler")) {
   const view=createRoot(document.querySelector("#root"));
   usePower.subscribe(s=>{
-    if (s.error || (s.tracking && s.sample)) {
+    if (s.error || (s.tracking && s.sample?.gpu === 75)) {
       document.title=s.error?"failed":"sampling";
       navigator.sendBeacon("/settled");
     }
@@ -46,7 +46,17 @@ createRoot(document.querySelector("#root")).render(<RouterProvider router={route
 }
 `;
 const page = `<!doctype html><html class="dark"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">CSS<style>*{animation:none!important;transition:none!important}</style><body><div id="root"></div><script>
-window.fetch=async()=>new Response("{}",{status:503});
+// Include a real lock and a usable first sensor value. An absent sensor
+// intentionally stays in warmup longer than the fixture timeout.
+window.fetch=async input=>{
+ const path=new URL(input.url??input,location.href).pathname;
+ if(location.search.includes("sampler")){
+   if(path==="/api/system")return Response.json({gpu:{available:true,devices:[{power_draw_w:75}]}});
+   if(path==="/api/inference/monitor/energy")return Response.json({
+     server_time:Date.now()/1000, logging_enabled:true, entries:[],cursor:"test.0"});
+ }
+ return new Response("{}",{status:503});
+};
 window.onerror=(msg)=>parent.postMessage({error:String(msg)},location.origin);
 let n=0;
 const poll=location.search.includes("sampler")?null:setInterval(()=>{

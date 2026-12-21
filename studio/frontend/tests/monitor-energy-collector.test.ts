@@ -246,4 +246,85 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     await advance();
     assert.equal(state().history.days[day(now)].sum.seconds,6);
   });
+  await t.test("slow system replies do not stretch a one-second completion",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    entries=[{...reply,id:"slow",started_at:now/1000+1,finished_at:now/1000+2,completion_tokens:10}];
+    systemLatency=2000;
+    try { await advance(); } finally {systemLatency=0;}
+    const s=state().history.days[day(now)].sum;
+    assert.equal(s.genSeconds,1);
+    assert.ok(Math.abs(s.genCost-100/3600000*10)<1e-12);
+  });
+  await t.test("saving an unchanged plan cannot skip a poll or acknowledge an unbooked cursor",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    await plan(true);
+    entries=[{...reply,id:"save",started_at:now/1000+1,finished_at:now/1000+2,completion_tokens:47}];
+    await advance();
+    entries=[];
+    await advance();
+    const s=state().history.days[day(now)].sum;
+    assert.equal(s.seconds,9);
+    assert.equal(s.tokens,47);
+  });
+  await t.test("a rate edit divides the interval without losing an active generation",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    now+=1000;
+    await changePlan({...initial,rates:["20"],enabled:true},state().revision);
+    entries=[{...reply,id:"edit",started_at:now/1000-0.5,finished_at:now/1000+1,completion_tokens:50}];
+    await advance();
+    const s=state().history.days[day(now)].sum;
+    assert.equal(s.seconds,7);
+    assert.equal(s.tokens,50);
+    assert.ok(Math.abs(s.cost-100*(4*10+3*20)/3600000)<1e-12);
+    assert.ok(Math.abs(s.genCost-100*(0.5*10+1*20)/3600000)<1e-12);
+  });
+  await t.test("a short freeze is missing coverage even below the long gap threshold",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    document.dispatchEvent(new Event("freeze"));
+    now+=9000;
+    document.dispatchEvent(new Event("resume"));
+    await wait();
+    await advance();
+    const s=state().history.days[day(now)].sum;
+    assert.equal(s.missing,9);
+    assert.equal(s.seconds,6);
+  });
+  await t.test("two tariff changes between polls keep both boundaries",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    for(const rate of ["20","30"]){
+      now+=1000;
+      await changePlan({...initial,rates:[rate],enabled:true},state().revision);
+    }
+    await advance();
+    const s=state().history.days[day(now)].sum;
+    assert.equal(s.seconds,8);
+    assert.ok(Math.abs(s.cost-100*(4*10+20+3*30)/3600000)<1e-12);
+  });
+  await t.test("a duplicate sensor delays both cursors and preserves the intermediate GPU reading",async()=>{
+    await reset(now,"both");
+    stamp=now+3000;
+    await advance();
+    const request={...reply,id:"hold",started_at:now/1000+1,finished_at:now/1000+2,completion_tokens:10};
+    entries=[request];
+    gpuCache={at:now,watts:100,reading:300};
+    try {
+      await advance();
+      assert.equal(state().history.days[day(now)].sum.tokens,0);
+      stamp=now+3000;
+      gpuCache.reading=100;
+      await advance();
+      const s=state().history.days[day(now)].sum;
+      assert.equal(s.missing,0);
+      assert.equal(s.tokens,10);
+      assert.equal(s.pricedTokens,10);
+      // Each simulated fresh GPU query includes 100 ms of hardware time.
+      assert.equal(s.seconds,9.2);
+      assert.ok(Math.abs(s.gpu-(3*100+2*3.1*200)/3600000)<1e-12);
+    } finally {gpuCache=undefined;}
+  });
 });

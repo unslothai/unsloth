@@ -541,3 +541,114 @@ test("keyboard short times normalize on blur just like pasted times", async () =
     assert.equal(maskTime(v,v.length,true).value,expected);
   }
 });
+
+test("a group spanning midnight can be persisted with tokens on their actual dates", () => {
+  const {storage}=fixture(), db=energyStore(storage);
+  const mid=new Date(2026,1,1).getTime(), start=mid-1500, end=mid+1500;
+  const d=db.checkpoint({...db.read(),plan:p});
+  record(d.history,p,sample(start),sample(end),"s",[
+    {id:"a",start:start+10,end:mid-200,tokens:20,done:true},
+    {id:"b",start:start+600,end:mid+1300,tokens:30,done:true},
+  ]);
+  db.append(d,start);
+  const h=energyStore(storage).read().history;
+  assert.equal(h.days[day(start)].sum.tokens,20);
+  assert.equal(h.days[day(end)].sum.tokens,30);
+  assert.equal(h.days[day(end)].sum.pricedTokens,50);
+  assert.equal(total(h,"All time","s",end).tokens,50);
+  assert.equal(perThousand(total(h,"All time","s",end)),perThousand(h.generation));
+});
+
+test("an instant inside a measured request invalidates just its group",()=>{
+  const h=book();
+  record(h,p,sample(t),sample(t+3000),"s",[
+    {id:"a",start:t+100,end:t+2000,tokens:12,done:true},
+    {id:"b",start:t+1100,end:t+1100,tokens:100,done:true,partial:true}
+  ]);
+  assert.equal(perThousand(h.generation),null);
+  const sum=total(h,"Today","s",t);
+  assert.equal(sum.tokens,112);
+  assert.equal(perThousand(sum),null);
+});
+
+test("a single split zone still round trips as a full day",async()=>{
+  const {parseRanges,formatRanges}=await import("../src/features/monitor/electricity.ts");
+  const lines=formatRanges(splitSlot(initial,0,0),1);
+  assert.deepEqual(lines,["00:00–24:00"]);
+  assert.deepEqual(parseRanges(lines).slots,initial.slots);
+});
+
+test("the open day never rereads the full archive and observes another writer's reset",()=>{
+  const {storage}=fixture(), get=storage.getItem;
+  let reads=0;
+  storage.getItem=k=>{if(k===key)reads++;return get(k)};
+  const db=energyStore(storage), other=energyStore(storage);
+  const d=db.checkpoint({...db.read(),plan:p});
+  record(d.history,p,sample(t),sample(t+3000),"s",[]);
+  db.append(d,t);
+  reads=0;
+  const next=db.read(false,day(t));
+  record(next.history,p,sample(t+3000),sample(t+6000),"s",[]);
+  db.append(next,t+3000);
+  assert.equal(reads,0);
+  const reset=other.read();
+  erase(reset.history,day(t),day(t));
+  other.checkpoint(reset);
+  assert.throws(()=>db.append(next,t),/revision/);
+  assert.equal(db.read(false,day(t)).history.last,0);
+});
+
+test("sensor cadence, including a duplicate, controls CPU energy independently of GPU cadence",()=>{
+  for(const mode of ["both","cpu"] as const) {
+    for(const stamps of [[0,0,6000],[0,2000,6000]]) {
+      const h=book();
+      const a=stamps.map((v,i)=>({...sample(t+3000*i),cpuStamp:t+v,cpu:stamps[1]?50+100*i:100}));
+      const held=record(h,{...p,mode},a[0],a[1],"s",[])===false;
+      assert.equal(held,stamps[1]===0);
+      record(h,{...p,mode},held?a[0]:a[1],a[2],"s",[],false,undefined,held?a[1]:undefined);
+      const s=total(h,"Today","s",t);
+      const cpu=(stamps[1]?100*2+200*4:100*6)/3600000;
+      assert.ok(Math.abs(s.cpu-cpu)<1e-12);
+      assert.ok(Math.abs(s.kwh-cpu-(mode==="both"?200*6/3600000:0))<1e-12);
+      assert.equal(s.missing,0);
+    }
+  }
+});
+
+test("a missing marker after a failed checkpoint reloads v1 data and blocks stale append",()=>{
+  const {storage,m}=fixture();
+  const a=energyStore(storage), b=energyStore(storage);
+  const old=a.checkpoint({...a.read(),plan:p});
+  const next=b.read();
+  const write=storage.setItem;
+  storage.setItem=(k,v)=>{if(k!==key&&k!==liveKey)throw Error("quota");write(k,v)};
+  b.checkpoint({...next,plan:initial});
+  assert.equal(m.size,1);
+  assert.throws(()=>a.append(old,t),/revision/);
+  assert.deepEqual(a.read(false,day(t)).plan,initial);
+  storage.setItem=write;
+  const d=a.read();
+  record(d.history,initial,sample(t),sample(t+3000),"s",[]);
+  a.append(d,t);
+  assert.equal(energyStore(storage).read().history.last,t+3000);
+});
+
+test("a pending group survives a day checkpoint, a reload and deletion of the opening day",()=>{
+  const {storage}=fixture(),db=energyStore(storage);
+  const mid=new Date(2026,1,1).getTime(), start=mid-3000;
+  const d=db.checkpoint({...db.read(),plan:p});
+  const running={id:"b",start:start+600,end:mid,tokens:0,done:false};
+  record(d.history,p,sample(start),sample(mid),"s",[
+    {id:"a",start:start+10,end:mid-200,tokens:20,done:true},running]);
+  db.append(d,start);
+  const restored=energyStore(storage);
+  const next=restored.read(false,day(mid));
+  record(next.history,p,sample(mid),sample(mid+3000),"s",[
+    {...running,end:mid+1300,tokens:30,done:true}]);
+  restored.append(next,mid);
+  const archived=restored.read();
+  assert.equal(total(archived.history,"All time","s",mid).pricedTokens,50);
+  erase(archived.history,day(start),day(start));
+  restored.checkpoint(archived);
+  assert.equal(energyStore(storage).read().history.days[day(mid)].sum.tokens,30);
+});

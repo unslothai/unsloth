@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { clippedWh } from "./sensor-energy.ts";
+
 export type Mode = "both" | "gpu" | "cpu";
 export type Slot = { start: string; zone: number };
 export type Plan = {
@@ -77,6 +79,9 @@ export function parseRanges(zones: string[]): ScheduleResult {
 }
 
 export function formatRanges(slots: Slot[], count: number) {
+  if (count === 1 && slots.length && slots.every(s => s.zone === 0) &&
+      slots[0].start === "00:00" && slots.every((s,i) => hhmm.test(s.start) &&
+        (i === 0 || s.start > slots[i - 1].start))) return ["00:00–24:00"];
   const lines = Array.from({length:count}, () => [] as string[]);
   for (const [i,slot] of slots.entries())
     lines[slot.zone]?.push(slot.start + "–" + (slots[i+1]?.start ?? "24:00"));
@@ -164,7 +169,7 @@ export function price(p: Plan, t: number) {
   const r = p.rates[z];
   return r === "" ? null : Number(r.replace(",", "."));
 }
-export type Sample = { t: number; cpuStamp?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
+export type Sample = { t: number; cpuStamp?: number; cpuAge?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
 export type RequestWindow = {
   start: number;
   end: number;
@@ -183,6 +188,8 @@ export type Sum = {
   cost: number;
   tokens: number;
   pricedTokens?: number;
+  // Tokens completed on an earlier date but priced when this group closed.
+  carriedTokens?: number;
   genCost: number;
   genSeconds: number;
   incomplete: boolean;
@@ -215,6 +222,10 @@ export type Book = {
   paused?: boolean;
   session?: string;
   legacy?: boolean;
+  cpuFloor?: number;
+  cpuOffset?: number;
+  groupDay?: string;
+  groupDayTokens?: number;
 };
 export function book(): Book {
   return { days: {}, generation: empty(), end: 0, start: 0, last: 0 };
@@ -338,14 +349,26 @@ export function record(
   session: string,
   requests: RequestWindow[],
   uncertain = false,
+  edits: readonly { at: number; before: Plan }[] = [],
+  held?: Sample,
 ) {
   const dt = z.t - a.t;
   const elapsed = a.mono != null && z.mono != null ? z.mono - a.mono : dt;
   if (a.t < b.last || elapsed <= 0) return;
+  const sameEpoch = dt > 0 && Math.abs(dt - elapsed) <= 1000 && a.zone === z.zone;
+  const freshCpu = z.cpuStamp == null || a.cpuStamp == null || z.cpuStamp > a.cpuStamp;
+  // Hold one duplicate without advancing either cursor. A second stale poll
+  // is a real outage, not permission to extend the last known wattage.
+  if (!freshCpu && !held && sameEpoch && elapsed <= 4000 && p.mode !== "gpu" &&
+      a.cpu != null && z.cpu != null) return false;
+  const resetCpu = b.session !== session || b.paused || b.last !== a.t;
+  if (resetCpu || b.cpuFloor == null) b.cpuFloor = a.t;
   b.session = session;
   b.paused = false;
   // Do not assign power to a skipped or repeated wall-clock interval.
-  if (dt <= 0 || Math.abs(dt - elapsed) > 1000 || a.zone !== z.zone) {
+  if (!sameEpoch) {
+    b.cpuFloor = z.t;
+    b.cpuOffset = undefined;
     if (b.pending) b.generation.incomplete = true;
     b.pending = false;
     b.running = [];
@@ -359,6 +382,7 @@ export function record(
     return;
   }
   if (elapsed > 15000 || dt > 15000) {
+    b.cpuFloor = z.t;
     // Only observed baselines can establish a gap. The collector seeds its first one.
     if (!b.last && !b.pending) return;
     if (b.pending) b.generation.incomplete = true;
@@ -389,11 +413,17 @@ export function record(
   b.running = requests.filter((q) => !q.done && q.id).map((q) => q.id!);
   b.pending = false;
   b.last = z.t;
-  // An unchanged or regressing package timestamp is not a new CPU observation.
-  const freshCpu = z.cpuStamp == null || a.cpuStamp == null || z.cpuStamp > a.cpuStamp;
-  const wa = watts(p, a),
-    wz = freshCpu || p.mode === "gpu" ? watts(p, z) : null;
-  const signature = meterKey(p);
+  const stamped = a.cpuStamp != null && z.cpuStamp != null;
+  if (!stamped) b.cpuOffset = undefined;
+  else if (resetCpu || b.cpuOffset == null || Math.abs(a.cpuStamp! + b.cpuOffset - a.t) > 15000)
+    b.cpuOffset = a.t - (a.cpuAge ?? 0) - a.cpuStamp!;
+  const cpuFrom = stamped ? a.cpuStamp! + b.cpuOffset! : a.t;
+  const cpuTo = stamped ? cpuFrom + (z.cpuStamp! - a.cpuStamp!) : a.t + elapsed;
+  const floor = Math.max(cpuFrom, b.cpuFloor);
+  const ceiling = stamped ? Math.min(cpuTo, z.t) : cpuTo;
+  const cpuOk = freshCpu && ceiling > floor && cpuTo - cpuFrom <= 15000 &&
+    a.cpu != null && z.cpu != null;
+  if (!cpuOk) b.cpuFloor = z.t;
   function dayRow(at: number) {
     const row = b.days[day(at)] ??= { sum: empty(), run: empty(), session };
     if (row.session !== session) {
@@ -408,6 +438,9 @@ export function record(
     target.tokens += tokens;
   }
   const cuts = new Set([a.t, z.t]);
+  for (const edit of edits) if (edit.at > a.t && edit.at < z.t) cuts.add(edit.at);
+  if (held && held.t > a.t && held.t < z.t) cuts.add(held.t);
+  const instants = new Map<number, number>();
   for (let m = Math.floor(a.t / 60000) * 60000 + 60000; m < z.t; m += 60000)
     cuts.add(m);
   // Coarse clocks may collapse a completion to a single instant. Its tokens
@@ -429,6 +462,8 @@ export function record(
         credit(target, Math.max(0, q.tokens));
         target.partialTokens = true;
       }
+      cuts.add(q.end);
+      instants.set(q.end, (instants.get(q.end) ?? 0) + Math.max(0, q.tokens));
       if (!instant || q.end > instant.end) instant = q;
       continue;
     }
@@ -445,13 +480,24 @@ export function record(
   for (let i = 1; i < times.length; i++) {
     const l = times[i - 1],
       r = times[i],
-      secs = ((r - l) / dt) * (elapsed / 1000),
-      frac = (l - a.t + (r - a.t)) / (2 * dt);
+      secs = ((r - l) / dt) * (elapsed / 1000);
     const row = dayRow(l);
-    const rate = price(p, l);
-    const energy = (x: number, y: number) =>
-      ((x + (y - x) * frac) * secs) / 3600000;
-    const kwh = wa == null || wz == null ? null : energy(wa, wz);
+    const plan = edits.find(edit => l < edit.at)?.before ?? p;
+    const signature = meterKey(plan);
+    const rate = price(plan, l);
+    // Allocate each independent sensor integral at tariff/request cuts.
+    const cpuAt = (at: number) => floor + (ceiling - floor) * ((at - a.t) / dt);
+    const cpuWh = cpuOk
+      ? clippedWh(cpuFrom, cpuTo, a.cpu, z.cpu, cpuAt(l), cpuAt(r)) : null;
+    const left = held && held.t <= l ? held : a;
+    const right = held && held.t >= r ? held : z;
+    const gpuWh = clippedWh(left.t,right.t,left.gpu,right.gpu,l,r);
+    const gpuKwh = gpuWh == null ? null : gpuWh * (elapsed / dt) / 1000;
+    const cpuKwh = cpuWh == null ? null : cpuWh / 1000;
+    const kwh = (plan.mode !== "gpu" && cpuKwh == null) ||
+        (plan.mode !== "cpu" && gpuKwh == null) ? null :
+      ((plan.mode === "gpu" ? 0 : cpuKwh!) + (plan.mode === "cpu" ? 0 : gpuKwh!) +
+        plan.extra * secs / 3600000) * 100 / plan.efficiency;
     const opening = !active && !(l === a.t && continuing);
     for (const q of starts.get(l) ?? []) {
       active++;
@@ -463,6 +509,11 @@ export function record(
       if (opening) {
         b.generation = empty();
         b.start = l;
+        b.groupDayTokens = 0;
+      }
+      if (instants.has(l)) {
+        b.generation.tokens += instants.get(l)!;
+        b.generation.incomplete = true;
       }
       if (partial || lost) b.generation.incomplete = true;
       b.end = r;
@@ -472,8 +523,8 @@ export function record(
       s.meter = s.meter && s.meter !== signature ? "*" : signature;
       if (uncertain || lost || partial) s.partialTokens = true;
       if (uncertain && s === b.generation) s.incomplete = true;
-      if (freshCpu && a.cpu != null && z.cpu != null) s.cpu += energy(a.cpu, z.cpu);
-      if (a.gpu != null && z.gpu != null) s.gpu += energy(a.gpu, z.gpu);
+      s.cpu += cpuKwh ?? 0;
+      s.gpu += gpuKwh ?? 0;
       if (kwh == null) s.missing += secs;
       else {
         s.seconds += secs;
@@ -490,8 +541,13 @@ export function record(
             if (q.tokens > 0) {
               s.tokens += q.tokens;
               if (q.start >= a.t || (q.id && prior.has(q.id))) {
-                credit(row.sum, q.tokens);
-                credit(row.run, q.tokens);
+                const completed = dayRow(r);
+                credit(completed.sum, q.tokens);
+                credit(completed.run, q.tokens);
+                const date = day(r);
+                if (b.groupDay !== date) b.groupDayTokens = 0;
+                b.groupDay = date;
+                b.groupDayTokens = (b.groupDayTokens ?? 0) + q.tokens;
               }
             } else s.incomplete = true;
           }
@@ -509,8 +565,11 @@ export function record(
       b.pending = active > 0 || running;
       const g = b.generation;
       if (!b.pending && g.tokens > 0 && !g.incomplete) {
-        for (const target of [row.sum, row.run]) {
-          target.pricedTokens ??= 0;
+        const closed = dayRow(r);
+        const carried = g.tokens - (b.groupDay === day(r) ? b.groupDayTokens ?? 0 : 0);
+        for (const target of [closed.sum, closed.run]) {
+          target.pricedTokens ??= target.tokens - (g.tokens - carried);
+          if (carried > 0) target.carriedTokens = (target.carriedTokens ?? 0) + carried;
           target.genSeconds += g.genSeconds;
           target.genCost += g.genCost;
           target.pricedTokens += g.tokens;
@@ -569,7 +628,7 @@ export function removeZone(p: Plan, index: number): Plan {
   };
 }
 
-export type Disk = { plan: Plan; history: Book; revision: number };
+export type Disk = { plan: Plan; history: Book; revision: number; changedAt?: number };
 export const key = "studio.electricity.v1";
 export const liveKey = key + ".current";
 function checkHistory(h: Book) {
@@ -580,7 +639,10 @@ function checkHistory(h: Book) {
     (s.pricedTokens === undefined ||
       (Number.isSafeInteger(s.pricedTokens) &&
         s.pricedTokens >= 0 &&
-        s.pricedTokens <= s.tokens)) &&
+        Number.isSafeInteger(s.carriedTokens ?? 0) &&
+        (s.carriedTokens ?? 0) >= 0 &&
+        (s.carriedTokens ?? 0) <= s.pricedTokens &&
+        s.pricedTokens <= s.tokens + (s.carriedTokens ?? 0))) &&
     Object.keys(empty()).every((k) => {
       const n = s[k as keyof Sum];
       return k === "incomplete"
@@ -618,9 +680,30 @@ export function energyStore(
 ) {
   let cached: Disk | undefined,
     baseline: string | null = null;
+  // Invalidate before changing the archive. A crash or quota error leaves a
+  // missing marker, which always falls back to checking the full v1 record.
+  const markerKey = key + ".revision";
+  let marker: string | null = null;
+  function current() {
+    const stored = storage.getItem(markerKey);
+    return marker != null && stored === marker
+      ? true
+      : storage.getItem(key) === baseline;
+  }
+  function mark() {
+    const token = crypto.randomUUID();
+    try {
+      storage.setItem(markerKey, token);
+      marker = token;
+    } catch {
+      // The committed checkpoint remains authoritative without this cache hint.
+      marker = null;
+    }
+  }
   function read(refresh = true, openDate?: string): Disk {
-    const raw = storage.getItem(key);
-    if (refresh || !cached || raw !== baseline) {
+    const stored = storage.getItem(markerKey);
+    if (refresh || !cached || !stored || stored !== marker) {
+      const raw = storage.getItem(key);
       const d: Disk =
         raw === null
           ? { plan: initial, history: book(), revision: 0 }
@@ -630,6 +713,7 @@ export function energyStore(
       checkHistory(d.history);
       cached = d;
       baseline = raw;
+      marker = stored;
     }
     const base = cached!;
     const delta = storage.getItem(liveKey);
@@ -669,9 +753,13 @@ export function energyStore(
     const next = { ...d, revision: d.revision + 1 };
     checkHistory(next.history);
     const raw = JSON.stringify(next);
+    if (cached && (cached.revision !== d.revision || !current())) throw Error("revision");
+    storage.removeItem(markerKey);
+    marker = null;
     storage.setItem(key, raw);
     cached = next;
     baseline = raw;
+    mark();
     storage.removeItem(liveKey);
     return next;
   }
@@ -681,7 +769,7 @@ export function energyStore(
     if (
       !cached ||
       cached.revision !== d.revision ||
-      storage.getItem(key) !== baseline
+      !current()
     )
       throw Error("revision");
     const old = storage.getItem(liveKey);
@@ -695,6 +783,7 @@ export function energyStore(
     const history = { ...h, days: { [date]: h.days[date] } };
     checkHistory(history);
     storage.setItem(liveKey, JSON.stringify({ revision: d.revision, history }));
+    if (!marker) mark();
     return d;
   }
   return { read, checkpoint, append };

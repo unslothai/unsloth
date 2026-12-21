@@ -53,8 +53,18 @@ const failed = () =>
   usePower.setState({
     error: "Local statistics unavailable. Check storage access and free space.",
   });
+// Keep only the active writer's in-flight plan boundaries. Durable history
+// contains charges, never a second archive of historical tariff schedules.
+const changes: { revision: number; at: number; before: Plan }[] = [];
 function publish(d: Disk) {
   const s = usePower.getState();
+  if (s.revision !== d.revision) {
+    if (!s.tracking || d.history.paused || s.revision + 1 !== d.revision) changes.length = 0;
+    else if (d.changedAt != null) {
+      changes.push({ revision: d.revision, at:d.changedAt, before:s.plan });
+      if (changes.length > 16) changes.shift();
+    }
+  }
   const session = s.tracking ? s.session : d.history.session ?? d.history.days[day(d.history.last)]?.session ?? "";
   usePower.setState({ ...d, session, error: "" });
 }
@@ -64,6 +74,7 @@ export async function changePlan(plan: Plan, expected: number) {
     if (d.revision !== expected) throw Error("revision");
     if (!valid(plan))
       throw Error("Check rates, efficiency and the order of your intervals.");
+    if (JSON.stringify(plan) === JSON.stringify(d.plan)) return;
     if (
       plan.currency !== d.plan.currency &&
       Object.values(d.history.days).some((row) => row.sum.cost > 0)
@@ -75,7 +86,7 @@ export async function changePlan(plan: Plan, expected: number) {
       d.history.pending = false;
       d.history.running = [];
     }
-    publish(db().checkpoint({ ...d, plan }));
+    publish(db().checkpoint({ ...d, plan, changedAt: Date.now() }));
     usePower.setState({ sample: null, busy: false });
   });
 }
@@ -132,6 +143,9 @@ function collect() {
       usePower.setState({ session, tracking: true });
       let starting = true;
       let lastServer = 0;
+      let serverOffset: number | undefined;
+      let held: Sample | undefined;
+      let tail: RequestWindow[] = [];
       let cursor: string | undefined;
       let legacy = false;
       let previous: Sample | null = null,
@@ -142,20 +156,16 @@ function collect() {
         try {
           const d = usePower.getState();
           if (!d.plan.enabled) return;
-          // Bound the optional API read independently. A slow monitor cannot stall
-          // sampling, and its completion time never becomes the sensor timestamp.
-          const monitor = getEnergyMonitor(cursor).catch(() => null);
-          // The server ages a GPU probe from completion. Using the full poll
-          // period here can reuse the previous reading on every other tick.
           const system = await fetchSystemInfo({ force: true, gpuMaxAgeMs: 1000 });
           const measured = Date.now(), mono = performance.now();
           if (cancelled) return;
+          // Read the cursor after the sensor boundary so a slow sensor cannot
+          // hide a completion between polls. Keep the hardware timestamp fixed.
           let deadline: number | undefined;
           const api = await Promise.race([
-            monitor,
+            getEnergyMonitor(cursor).catch(() => null),
             new Promise<null>(resolve => {
-              deadline = window.setTimeout(() => resolve(null),
-                Math.max(0, 2500 - (performance.now() - started)));
+              deadline = window.setTimeout(() => resolve(null), 2500);
             }),
           ]).finally(() => window.clearTimeout(deadline));
           if (cancelled) return;
@@ -172,7 +182,7 @@ function collect() {
           const age = cpu?.sample_age_ms ?? 0;
           const sample: Sample = {
             t: measured, mono, zone: new Date(measured).getTimezoneOffset(),
-            cpuStamp: cpu?.sampled_at_ms,
+            cpuStamp: cpu?.sampled_at_ms, cpuAge: age,
             cpu: age >= 0 && age <= 8000 ? sensor(cpu?.power_draw_w) : null,
             gpu:
               draws.length && draws.every((x) => x != null)
@@ -185,27 +195,35 @@ function collect() {
           if (d.plan.mode !== "gpu" && sample.cpu != null && sample.cpuStamp != null)
             earliestCpuPoll = mono + 2500;
           const requests: RequestWindow[] = [];
-          // Map both polling boundaries onto the same server clock. A completed
-          // request belongs to exactly one window, even if response latency varies.
-          const serverNow = api?.server_time
-            ? api.server_time * 1000
-            : sample.t;
-          const serverBefore =
-            lastServer || serverNow - (sample.t - (previous?.t ?? sample.t));
-          const localBefore = previous?.t ?? sample.t;
-          const uncertain = !api || api.logging_enabled === false ||
+          // Translation only. Stretching a server interval by the ratio of
+          // polling delays changes the price of an otherwise identical request.
+          const serverNow = api?.server_time ? api.server_time * 1000 : measured;
+          const offset = measured + (performance.now() - mono) / 2 - serverNow;
+          const jump = serverOffset != null && Math.abs(offset - serverOffset) > 2000;
+          if (api && (serverOffset == null || jump)) serverOffset = offset;
+          const serverBefore = lastServer || serverNow - (measured - (previous?.t ?? measured));
+          const uncertain = !api || api.logging_enabled === false || jump ||
             api.partial === true || legacy !== !!api.legacy ||
             serverNow <= serverBefore || (!!api.legacy && snapshotFull(api.entries ?? [], serverBefore));
-          const localTime = (seconds: number) =>
-            localBefore + ((seconds * 1000 - serverBefore) * (sample.t - localBefore)) /
-              Math.max(1, serverNow - serverBefore);
+          const localTime = (seconds: number) => seconds * 1000 + (serverOffset ?? 0);
+          const nextTail: RequestWindow[] = [];
+          const include = (q: RequestWindow) => {
+            if (q.done && q.end > measured) {
+              // The monitor may see a completion just after this measurement.
+              // Keep its tokens until the next sample covers the actual end.
+              nextTail.push(q);
+              if (q.start < measured) requests.push({...q, end: measured, done:false, tokens:0});
+            } else requests.push(q);
+          };
+          const carried = new Set(tail.map(q => q.id));
+          for (const q of tail) include(q);
           for (const e of api?.entries ?? []) {
-            if (e.kind === "lifecycle") continue;
+            if (e.kind === "lifecycle" || carried.has(e.id)) continue;
             if (e.finished_at && e.finished_at * 1000 <= serverBefore && api?.legacy) continue;
             const end = e.finished_at
-              ? Math.min(sample.t, localTime(e.finished_at))
+              ? localTime(e.finished_at)
               : sample.t;
-            requests.push({
+            include({
               id: e.id,
               partial:
                 uncertain || !lastServer ||
@@ -221,8 +239,7 @@ function collect() {
             });
           }
           if (!previous && !d.history.paused && d.history.last && d.history.last < sample.t &&
-              d.history.days[day(d.history.last)]?.session === session && !d.sample &&
-              sample.t - d.history.last > 15000) {
+              d.history.days[day(d.history.last)]?.session === session && !d.sample) {
             previous = { t: d.history.last, zone: new Date(d.history.last).getTimezoneOffset(),
               cpu: null, gpu: null };
             revision = d.revision;
@@ -250,14 +267,19 @@ function collect() {
               starting = false;
             }
           }
-          if (previous && revision === d.revision) {
-            const before = previous;
+          const edits = changes.filter(c => c.revision > revision && c.revision <= d.revision);
+          if (previous && (revision === d.revision || !d.history.paused)) {
+            const unknownPlan = d.revision - revision !== edits.length;
+
+            const before = unknownPlan ? {...previous, cpu:null, gpu:null} : previous;
             let committedRevision: number | undefined;
+            let retry = false;
             await write(() => {
               if (cancelled) return;
               const latest = db().read(false, day(sample.t));
-              if (latest.revision !== revision || !latest.plan.enabled) {
+              if (latest.revision !== d.revision || !latest.plan.enabled) {
                 publish(latest);
+                retry = true;
                 return;
               }
               const h = latest.history;
@@ -281,14 +303,18 @@ function collect() {
                 h.running = [];
               }
               h.legacy = !!api?.legacy;
-              record(h, latest.plan, before, sample, session, requests, uncertain);
+              if (record(h, latest.plan, before, sample, session, requests, uncertain || unknownPlan, edits, held) === false) {
+                held = sample;
+                retry = true;
+                return;
+              }
               if (h.last === sample.t) {
                 const updated = db().append(latest, before.t);
                 committedRevision = updated.revision;
                 publish(updated);
               }
             });
-            if (cancelled) return;
+            if (cancelled || retry) return;
             if (committedRevision !== undefined) {
               revision = committedRevision;
             } else if (usePower.getState().revision !== d.revision) {
@@ -303,6 +329,9 @@ function collect() {
           legacy = !!api?.legacy;
           lastServer = api && api.logging_enabled !== false ? serverNow : 0;
           previous = sample;
+          changes.length = 0;
+          held = undefined;
+          tail = nextTail;
           usePower.setState({
             sample,
             busy: requests.some((q) => !q.done),
@@ -342,6 +371,7 @@ function collect() {
     } else failed();
     return () => {
       cancelled = true;
+      changes.length = 0;
       controller.abort();
       window.clearTimeout(timer);
       release();
