@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type SetStateAction,
   useEffect,
   useState,
   useCallback,
@@ -9,6 +10,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isTauri, setApiBase } from "@/lib/api-base";
+import { BackendLogBuffer } from "./backend-log-lines";
 import { toast } from "@/lib/toast";
 import { invalidateHardwareInfo } from "@/hooks/use-hardware-info";
 import {
@@ -127,7 +129,7 @@ function externalConflictMessage(preflight: DesktopPreflightResult) {
 export function useTauriBackend() {
   const [status, setStatus] = useState<BackendStatus>("checking");
   const statusRef = useRef<BackendStatus>(status);
-  const [logs, setLogs] = useState<string[]>([]);
+  const [logs, setLogLines] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [installDiskFull, setInstallDiskFull] = useState(false);
   // Guard against double startServer calls
@@ -144,8 +146,56 @@ export function useTauriBackend() {
   const [currentStepIndex, setCurrentStepIndex] = useState(-1);
   const [elevationPackages, setElevationPackages] = useState<string[]>([]);
   const [progressDetail, setProgressDetail] = useState<string | null>(null);
-  const [startupMessage, setStartupMessage] = useState<StartupMessage>(
+  const [startupMessage, setStartupMessageState] = useState<StartupMessage>(
     INITIAL_STARTUP_MESSAGE,
+  );
+  // Output arrives one event per line, hundreds at a time: one state update per frame, not a
+  // TauriWrapper render per line.
+  const [logBuffer] = useState(() => new BackendLogBuffer());
+  const lineFlushRef = useRef<{ frame: number; timer: number } | null>(null);
+  const flushLogLines = useCallback(() => {
+    const scheduled = lineFlushRef.current;
+    if (scheduled) {
+      cancelAnimationFrame(scheduled.frame);
+      window.clearTimeout(scheduled.timer);
+      lineFlushRef.current = null;
+    }
+    const flushed = logBuffer.flush();
+    if (!flushed) return;
+    setLogLines(flushed.kept);
+    const { startupLines } = flushed;
+    if (startupLines.length > 0) {
+      setStartupMessageState((current) => startupLines.reduce(startupMessageFromLog, current));
+    }
+  }, [logBuffer]);
+  // Lines already received land before a reset, as they did when each line set state itself.
+  const setLogs = useCallback(
+    (next: SetStateAction<string[]>) => {
+      flushLogLines();
+      const kept = typeof next === "function" ? next(logBuffer.kept) : next;
+      logBuffer.replace(kept);
+      setLogLines(kept);
+    },
+    [flushLogLines, logBuffer],
+  );
+  const setStartupMessage = useCallback(
+    (next: SetStateAction<StartupMessage>) => {
+      flushLogLines();
+      setStartupMessageState(next);
+    },
+    [flushLogLines],
+  );
+  const queueLogLine = useCallback(
+    (line: string, startup: boolean) => {
+      logBuffer.push(line, startup);
+      if (lineFlushRef.current) return;
+      // The timer covers a hidden window, where animation frames do not run.
+      lineFlushRef.current = {
+        frame: requestAnimationFrame(flushLogLines),
+        timer: window.setTimeout(flushLogLines, 100),
+      };
+    },
+    [flushLogLines, logBuffer],
   );
   // Dedupe step names (Strict Mode, event replay).
   const seenStepsRef = useRef(new Set<string>());
@@ -703,10 +753,11 @@ export function useTauriBackend() {
       currentStepIndex,
       progressDetail,
       elevationPackages,
-      lastUiLogLines: logs,
+      // Not `logs`: that state lags a flush until React commits, and the queue holds newer lines.
+      lastUiLogLines: logBuffer.snapshot(),
       flow,
     });
-  }, [currentStepIndex, elevationPackages, error, logs, progressDetail]);
+  }, [currentStepIndex, elevationPackages, error, logBuffer, progressDetail]);
 
   // After the Tauri listeners are registered.
   useEffect(() => {
@@ -743,7 +794,7 @@ export function useTauriBackend() {
       }
 
       register<string>("install-progress", (e) => {
-        setLogs((prev) => [...prev.slice(-499), e.payload]);
+        queueLogLine(e.payload, false);
       });
 
       // Informational only; start_install's success path starts the server, to avoid races.
@@ -774,7 +825,7 @@ export function useTauriBackend() {
       });
 
       register<string>("repair-progress", (e) => {
-        setLogs((prev) => [...prev.slice(-499), e.payload]);
+        queueLogLine(e.payload, false);
       });
 
       register<string[]>("repair-needs-elevation", (e) => {
@@ -821,8 +872,7 @@ export function useTauriBackend() {
       });
 
       register<string>("server-log", (e) => {
-        setLogs((prev) => [...prev.slice(-499), e.payload]);
-        setStartupMessage((current) => startupMessageFromLog(current, e.payload));
+        queueLogLine(e.payload, true);
       });
 
       // Reaping blocks Rust's quit thread up to ~15s; cover it or it looks frozen.
@@ -875,6 +925,12 @@ export function useTauriBackend() {
     return () => {
       disposed = true;
       cleanup.forEach((fn) => fn());
+      const scheduled = lineFlushRef.current;
+      if (scheduled) {
+        cancelAnimationFrame(scheduled.frame);
+        window.clearTimeout(scheduled.timer);
+        lineFlushRef.current = null;
+      }
       stopExternalServerPoll();
       stopManagedEnvironmentWait();
     };

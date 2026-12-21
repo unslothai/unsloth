@@ -330,6 +330,26 @@ test("any change behind the sidebar hands it back to the live blur at once, and 
   stop();
 });
 
+test("scaled windows skip sidebar queries and resume after zoom returns to 1x", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(1000);
+  assert.ok(engaged(w));
+  dpr = 2;
+  const query = document.querySelector;
+  try {
+    document.querySelector = () => assert.fail("unnecessary sidebar search at 2x");
+    advance(1000);
+    assert.ok(!engaged(w));
+  } finally {
+    document.querySelector = query;
+  }
+  dpr = 1;
+  advance(1000);
+  assert.ok(engaged(w));
+  stop();
+});
+
 test("the live blur stays wherever the copy cannot match it", () => {
   const cases: [string, (w: ReturnType<typeof world>) => void][] = [
     ["a scaled or zoomed window", () => (dpr = 1.25)],

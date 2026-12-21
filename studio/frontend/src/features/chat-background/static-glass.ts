@@ -155,9 +155,6 @@ const maskOf = (t: Target) => (t.frame ? MASK_PROPS.map((p) => glassStyle(t).get
 function blocked(t: Target, wallpaper: HTMLElement): boolean {
   const host = t.host;
   return (
-    // Above 1x Chromium samples the right edge of a backdrop-filter neither mirrored nor from its neighbours:
-    // the copy differs there by up to 96/255 on a striped wallpaper, so scaled or zoomed windows keep the live blur.
-    window.devicePixelRatio !== 1 ||
     !wallpaper.isConnected ||
     !wallpaper.parentElement?.contains(host) ||
     (t.frame
@@ -255,7 +252,8 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
   };
 
   const sync = () => {
-    const t = findTarget();
+    // Scaled windows need live blur because Chromium samples the edge differently.
+    const t = window.devicePixelRatio === 1 ? findTarget() : null;
     const host = t?.host;
     if (engaged && engaged.host !== host) disengage();
     if (!t || !host?.parentElement || blocked(t, wallpaper)) {
