@@ -139,3 +139,11 @@ test("a result whose type is not an image is not shown or offered as one", () =>
     assert.equal(isMcpImageResult(result("image/png", type)), false, type);
   }
 });
+
+test("an image from Studio's own image model opens in the viewer, and a video keeps its controls", () => {
+  const card = readSrc("components/assistant-ui/tool-ui-image-generation.tsx");
+  const figure = card.slice(card.indexOf("function SandboxMediaFigure("), card.indexOf("function GeneratedImagePlaceholder("));
+  // The blob outlives the card's object URL, which is revoked on unmount.
+  assert.match(figure, /openImageViewer\(\[\{[^\]]*load: \(\) => Promise\.resolve\(blob\)/);
+  assert.match(figure, /kind === "image" \? \(\s*<button[^]*?onClick=\{handleOpen\}[^]*?<img[^]*?<\/button>\s*\) : \(\s*<video/);
+});
