@@ -2748,6 +2748,13 @@ export const ar = {
         menuBarIconDescription:
           "إظهار أيقونة Unsloth في شريط القوائم في macOS. عند إخفائها، يبقى Unsloth في الـ Dock، حتى عند بدء التشغيل عند تسجيل الدخول.",
         menuBarIconSaveError: "تعذّر تحديث إعداد أيقونة شريط القوائم.",
+        hideFromDock: "إخفاء من الـ Dock",
+        hideFromDockDescription:
+          "إزالة أيقونة الـ Dock وإدخال Cmd-Tab أثناء إغلاق نافذة Unsloth، ليعمل Unsloth من شريط القوائم. يعودان أثناء فتح النافذة.",
+        hideFromDockNeedsMenuBar:
+          "فعّل «إظهار في شريط القوائم» أولًا: بدون أيقونة شريط القوائم، تكون أيقونة الـ Dock هي الطريق الوحيد للعودة إلى Unsloth.",
+        hideFromDockSaveError:
+          "تعذّر تحديث إعداد الإخفاء من الـ Dock.",
         loadError: "تعذر تحميل إعداد التشغيل عند تسجيل الدخول.",
         saveError: "تعذر تحديث إعداد التشغيل عند تسجيل الدخول.",
       },

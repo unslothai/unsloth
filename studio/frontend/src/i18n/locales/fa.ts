@@ -2928,6 +2928,13 @@ export const fa = {
         menuBarIconDescription:
           "نماد Unsloth در نوار منوی macOS نمایش داده می‌شود. وقتی پنهان باشد، Unsloth به‌جای آن در Dock می‌ماند، از جمله وقتی هنگام ورود به سیستم شروع می‌شود.",
         menuBarIconSaveError: "به‌روزرسانی تنظیم نماد نوار منو ناموفق بود.",
+        hideFromDock: "پنهان کردن از Dock",
+        hideFromDockDescription:
+          "وقتی پنجرهٔ Unsloth بسته است، نماد Dock و مورد Cmd-Tab حذف می‌شوند تا Unsloth از نوار منو اجرا شود. وقتی پنجره باز است برمی‌گردند.",
+        hideFromDockNeedsMenuBar:
+          "ابتدا «نمایش در نوار منو» را روشن کنید: بدون نماد نوار منو، نماد Dock تنها راه بازگشت به Unsloth است.",
+        hideFromDockSaveError:
+          "به‌روزرسانی تنظیم پنهان کردن از Dock ناموفق بود.",
         loadError: "بارگذاری تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
         saveError: "به‌روزرسانی تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
       },

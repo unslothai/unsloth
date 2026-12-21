@@ -2725,6 +2725,13 @@ export const ja = {
         menuBarIconDescription:
           "macOS のメニューバーに Unsloth のアイコンを表示します。非表示にすると、ログイン時に起動した場合を含め、Unsloth は Dock に残ります。",
         menuBarIconSaveError: "メニューバーアイコンの設定を更新できませんでした。",
+        hideFromDock: "Dock に表示しない",
+        hideFromDockDescription:
+          "Unsloth のウインドウを閉じている間は Dock アイコンと Cmd-Tab の項目を表示せず、メニューバーから使えるようにします。ウインドウを開いている間は表示されます。",
+        hideFromDockNeedsMenuBar:
+          "先に「メニューバーに表示」をオンにしてください。メニューバーアイコンがないと、Dock アイコンが Unsloth に戻る唯一の手段になります。",
+        hideFromDockSaveError:
+          "Dock 非表示の設定を更新できませんでした。",
         loadError: "ログイン時起動の設定を読み込めませんでした。",
         saveError: "ログイン時起動の設定を更新できませんでした。",
       },

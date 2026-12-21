@@ -2837,6 +2837,13 @@ export const th = {
         menuBarIconDescription:
           "แสดงไอคอน Unsloth ในแถบเมนูของ macOS เมื่อซ่อนไว้ Unsloth จะอยู่ใน Dock แทน รวมถึงเมื่อเริ่มทำงานตอนลงชื่อเข้าใช้",
         menuBarIconSaveError: "อัปเดตการตั้งค่าไอคอนแถบเมนูไม่สำเร็จ",
+        hideFromDock: "ซ่อนจาก Dock",
+        hideFromDockDescription:
+          "นำไอคอนใน Dock และรายการใน Cmd-Tab ออกขณะที่หน้าต่าง Unsloth ปิดอยู่ เพื่อให้ Unsloth ทำงานจากแถบเมนู และจะกลับมาขณะที่หน้าต่างเปิดอยู่",
+        hideFromDockNeedsMenuBar:
+          "เปิด แสดงในแถบเมนู ก่อน: หากไม่มีไอคอนแถบเมนู ไอคอนใน Dock จะเป็นทางเดียวที่จะกลับไปยัง Unsloth",
+        hideFromDockSaveError:
+          "อัปเดตการตั้งค่าซ่อนจาก Dock ไม่สำเร็จ",
         loadError: "โหลดการตั้งค่าเปิดเมื่อลงชื่อเข้าใช้ไม่สำเร็จ",
         saveError: "อัปเดตการตั้งค่าเปิดเมื่อลงชื่อเข้าใช้ไม่สำเร็จ",
       },

@@ -2970,6 +2970,13 @@ export const pl = {
           "Pokazuj ikonę Unsloth na pasku menu macOS. Gdy jest ukryta, Unsloth pozostaje w Docku, także przy uruchamianiu po zalogowaniu.",
         menuBarIconSaveError:
           "Nie udało się zaktualizować ustawienia ikony na pasku menu.",
+        hideFromDock: "Ukryj w Docku",
+        hideFromDockDescription:
+          "Usuwa ikonę z Docka i pozycję z Cmd-Tab, gdy okno Unsloth jest zamknięte, aby Unsloth działał z paska menu. Wracają, gdy okno jest otwarte.",
+        hideFromDockNeedsMenuBar:
+          "Najpierw włącz Pokazuj na pasku menu: bez ikony na pasku menu ikona w Docku jest jedyną drogą powrotu do Unsloth.",
+        hideFromDockSaveError:
+          "Nie udało się zaktualizować ustawienia ukrywania w Docku.",
         loadError:
           "Nie udało się wczytać ustawienia uruchamiania po zalogowaniu.",
         saveError:

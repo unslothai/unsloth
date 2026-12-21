@@ -2775,6 +2775,13 @@ export const fr = {
           "Afficher l'icône Unsloth dans la barre de menus de macOS. Une fois masquée, Unsloth reste dans le Dock, y compris lors d'un démarrage à la connexion.",
         menuBarIconSaveError:
           "Impossible de mettre à jour le réglage de l'icône dans la barre de menus.",
+        hideFromDock: "Masquer du Dock",
+        hideFromDockDescription:
+          "Retire l'icône du Dock et l'entrée Cmd-Tab tant que la fenêtre d'Unsloth est fermée, pour qu'Unsloth fonctionne depuis la barre de menus. Elles reviennent quand la fenêtre est ouverte.",
+        hideFromDockNeedsMenuBar:
+          "Activez d'abord Afficher dans la barre de menus : sans l'icône de la barre de menus, l'icône du Dock est le seul moyen de revenir à Unsloth.",
+        hideFromDockSaveError:
+          "Impossible de mettre à jour le réglage Masquer du Dock.",
         loadError:
           "Impossible de charger le réglage de lancement à la connexion.",
         saveError:

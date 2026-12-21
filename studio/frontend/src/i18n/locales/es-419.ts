@@ -2975,6 +2975,13 @@ export const es419 = {
           "Muestra el ícono de Unsloth en la barra de menús de macOS. Cuando está oculto, Unsloth permanece en el Dock, incluso cuando se abre al iniciar sesión.",
         menuBarIconSaveError:
           "No se pudo actualizar la opción del ícono de la barra de menús.",
+        hideFromDock: "Ocultar del Dock",
+        hideFromDockDescription:
+          "Quita el ícono del Dock y la entrada de Cmd-Tab mientras la ventana de Unsloth está cerrada, para que Unsloth funcione desde la barra de menús. Vuelven mientras la ventana está abierta.",
+        hideFromDockNeedsMenuBar:
+          "Primero activa Mostrar en la barra de menús: sin el ícono de la barra de menús, el ícono del Dock es la única forma de volver a Unsloth.",
+        hideFromDockSaveError:
+          "No se pudo actualizar la opción de ocultar del Dock.",
         loadError: "No se pudo cargar la opción de ejecutar al iniciar sesión.",
         saveError:
           "No se pudo actualizar la opción de ejecutar al iniciar sesión.",
