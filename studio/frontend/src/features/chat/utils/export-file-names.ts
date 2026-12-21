@@ -3,7 +3,8 @@
 
 const MAX_NAME = 80;
 // Windows refuses these names with any extension too ("CON.txt").
-const RESERVED = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
+// ISO-8859-1 superscripts count as digits, as in the RAG source filename helper.
+const RESERVED = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 
 export function safeFileName(title: string, fallback = "chat"): string {
   const cleaned = title
