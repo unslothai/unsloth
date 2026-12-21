@@ -149,6 +149,9 @@ def _apply_os(
     monkeypatch.setattr(hw.sys, "platform", platform_name)
     monkeypatch.setattr(hw.platform, "system", lambda: system_name)
     monkeypatch.setattr(hw, "IS_ROCM", is_rocm)
+    if platform_name == "linux" and not hasattr(os, "uname"):
+        uname = types.SimpleNamespace(machine = "x86_64", release = "6.8.0")
+        monkeypatch.setattr(os, "uname", lambda: uname, raising = False)
     if os_key == "wsl":
         # Pinned so the cell is a real WSL host rather than a relabelled Linux one.
         monkeypatch.setattr(llama_cpp, "_wsl_system_rocm_lib_dirs", lambda: ["/opt/rocm/lib"])

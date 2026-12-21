@@ -14,6 +14,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason = "Launch harness requires os.fork")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Reapplied by the retry itself on the base env (the CUDA 12 FA compaction stopgap).

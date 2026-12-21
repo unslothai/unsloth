@@ -32,6 +32,8 @@ def _capture(root: Path, mode: str) -> None:
 
     os.environ["LAUNCH_PLAN_TEXTONLY_RETRY"] = mode
     LlamaCppBackend._find_free_port = staticmethod(lambda: 18443)
+    # The simulated RTX 5090 must not inherit the runner's ROCm torch build.
+    LlamaCppBackend._torch_is_rocm = staticmethod(lambda _torch: False)
     models = root / "models"
     h.materialize(str(models))
     slim = {**h.PROFILES["r142"], "hip_auto_lib": True}
