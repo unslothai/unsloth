@@ -9715,6 +9715,7 @@ export const es419 = {
       modelNone: "Ningún modelo cargado · Elige uno",
       modelIdle: "{model} · se carga cuando hace falta",
       modelUnknown: "Modelo cargado en Studio",
+      modelInstead: "Usando {model}, cargado en Studio",
       sandboxed: "Herramientas: sandbox",
       fullAccess: "Herramientas: acceso completo",
       telegramConnected: "Telegram conectado",

@@ -9112,6 +9112,7 @@ export const ja = {
       modelNone: "モデル未読み込み · 選択してください",
       modelIdle: "{model} · 必要なときに読み込み",
       modelUnknown: "Studio で読み込み中のモデル",
+      modelInstead: "Studio で読み込み中の {model} を使用中",
       sandboxed: "ツール: サンドボックス",
       fullAccess: "ツール: フルアクセス",
       telegramConnected: "Telegram 接続済み",

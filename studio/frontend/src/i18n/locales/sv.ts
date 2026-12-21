@@ -9459,6 +9459,7 @@ export const sv = {
       modelNone: "Ingen modell inläst · Välj en",
       modelIdle: "{model} · läses in vid behov",
       modelUnknown: "Modellen som är inläst i Studio",
+      modelInstead: "Använder {model}, inläst i Studio",
       sandboxed: "Verktyg: sandlåda",
       fullAccess: "Verktyg: full åtkomst",
       telegramConnected: "Telegram anslutet",

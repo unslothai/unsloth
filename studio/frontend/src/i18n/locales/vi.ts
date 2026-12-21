@@ -9614,6 +9614,7 @@ export const vi = {
       modelNone: "Chưa tải mô hình · Chọn một mô hình",
       modelIdle: "{model} · tải khi cần",
       modelUnknown: "Mô hình đã tải trong Studio",
+      modelInstead: "Đang dùng {model} đã tải trong Studio",
       sandboxed: "Công cụ: sandbox",
       fullAccess: "Công cụ: toàn quyền truy cập",
       telegramConnected: "Đã kết nối Telegram",

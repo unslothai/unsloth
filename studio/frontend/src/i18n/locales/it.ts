@@ -9293,6 +9293,7 @@ export const it = {
       modelNone: "Nessun modello caricato · Scegline uno",
       modelIdle: "{model} · si carica quando serve",
       modelUnknown: "Modello caricato in Studio",
+      modelInstead: "Usa {model}, caricato in Studio",
       sandboxed: "Strumenti: sandbox",
       fullAccess: "Strumenti: accesso completo",
       telegramConnected: "Telegram collegato",

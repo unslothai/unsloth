@@ -9632,6 +9632,7 @@ export const cs = {
       modelNone: "Není načtený žádný model · Vyberte ho",
       modelIdle: "{model} · načte se, až bude potřeba",
       modelUnknown: "Model načtený ve Studiu",
+      modelInstead: "Používá {model} načtený ve Studiu",
       sandboxed: "Nástroje: sandbox",
       fullAccess: "Nástroje: plný přístup",
       telegramConnected: "Telegram připojen",

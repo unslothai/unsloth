@@ -9246,6 +9246,7 @@ export const ptBR = {
       modelNone: "Nenhum modelo carregado · Escolha um",
       modelIdle: "{model} · carrega quando necessário",
       modelUnknown: "Modelo carregado no Studio",
+      modelInstead: "Usando {model}, carregado no Studio",
       sandboxed: "Ferramentas: sandbox",
       fullAccess: "Ferramentas: acesso total",
       telegramConnected: "Telegram conectado",

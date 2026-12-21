@@ -776,12 +776,17 @@ class ClawService:
         view = await asyncio.to_thread(self.status)
         if self.running:
             state = await self.models.model_state()
+            configured = self.config.get("model")
             view["model"] = {
-                "id": self.config.get("model"),
+                "id": configured,
                 "state": self.models.state_label(state),
                 "name": state.get("model") or self.models.pending_model(),
                 "context": state.get("context"),
                 "variant": state.get("variant"),
+                # Turns answer with the model Studio has loaded, not the chosen one.
+                "loaded_instead": bool(configured)
+                and bool(state.get("ready"))
+                and self.models.turn_model() is None,
             }
         return view
 

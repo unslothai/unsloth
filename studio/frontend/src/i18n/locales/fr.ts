@@ -9316,6 +9316,7 @@ export const fr = {
       modelNone: "Aucun modèle chargé · Choisissez-en un",
       modelIdle: "{model} · chargé au besoin",
       modelUnknown: "Modèle chargé dans Studio",
+      modelInstead: "Utilise {model}, chargé dans Studio",
       sandboxed: "Outils : bac à sable",
       fullAccess: "Outils : accès complet",
       telegramConnected: "Telegram connecté",

@@ -443,6 +443,11 @@ function ClawIdentity({ showMeter }: { showMeter: boolean }): ReactElement {
           {t("claw.status.modelLoading", { model: modelLabel(model.name ?? model.id) || t("claw.status.modelUnknown") })}
         </span>
       ) : null}
+      {status?.running && model?.state === "ready" && model.loaded_instead && model.name ? (
+        <span className="mt-1 text-ui-12 text-muted-foreground" data-claw-model-instead="">
+          {t("claw.status.modelInstead", { model: modelLabel(model.name) })}
+        </span>
+      ) : null}
     </div>
   );
 }

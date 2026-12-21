@@ -9284,6 +9284,7 @@ export const he = {
       modelNone: "לא נטען מודל · בחר אחד",
       modelIdle: "{model} · נטען בעת הצורך",
       modelUnknown: "המודל שנטען ב-Studio",
+      modelInstead: "משתמש ב-{model} שנטען ב-Studio",
       sandboxed: "כלים: ארגז חול",
       fullAccess: "כלים: גישה מלאה",
       telegramConnected: "Telegram מחובר",

@@ -9672,6 +9672,7 @@ export const pl = {
       modelNone: "Brak wczytanego modelu · Wybierz model",
       modelIdle: "{model} · wczytywany w razie potrzeby",
       modelUnknown: "Model wczytany w Studio",
+      modelInstead: "Używa modelu {model} wczytanego w Studio",
       sandboxed: "Narzędzia: piaskownica",
       fullAccess: "Narzędzia: pełny dostęp",
       telegramConnected: "Telegram połączony",

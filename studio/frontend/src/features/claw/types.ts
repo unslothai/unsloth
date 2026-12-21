@@ -74,6 +74,8 @@ export interface ClawStatus {
     name?: string | null;
     context?: number | null;
     variant?: string | null;
+    /** A different model Studio has loaded answers instead of the chosen one. */
+    loaded_instead?: boolean;
   };
   thread_id: string | null;
   context_tokens?: number | null;
