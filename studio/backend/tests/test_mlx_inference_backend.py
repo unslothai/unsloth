@@ -2578,6 +2578,22 @@ def test_mlx_vlm_image_injection_reuses_media_aliases(monkeypatch):
     assert captured[0][0]["content"] == [{"type": "image_url"}]
 
 
+def test_mlx_audio_turns_start_at_the_first_user_turn():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend, captured = MLXInferenceBackend(), []
+    backend._model, backend._is_vlm, backend._reads_audio = object(), True, lambda: True
+    backend._generate_vlm = lambda messages, *_a, **_kw: captured.append(messages) or iter(())
+    clip = {"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "audio"}]}
+    sent = [{"role": "system", "content": "s"}, {"role": "assistant", "content": "Hello"}, clip]
+    list(backend.generate_chat_response(sent, audios = [[0.0]]))
+    assert captured == [[sent[0], clip]]
+    backend._reads_vision, backend._processor = True, None
+    list(backend.generate_chat_response(sent, image = object(), audios = [[0.0]]))
+    assert [m["role"] for m in captured[-1]] == ["system", "user"]
+    assert backend._conversation_to_render(sent, "", None, audios = [[0.0]]) == [sent[0], clip]
+
+
 def test_mlx_vlm_model_config_prefers_config_with_model_type():
     from core.inference.mlx_inference import _mlx_vlm_model_config
 
@@ -10757,6 +10773,8 @@ def test_a_text_load_whose_engine_cannot_batch_says_so_before_it_commits(monkeyp
         {"images_base64": ["AAAA"]},
         {"videos": ["AAAAGGZ0eXBtcDQy"]},
         {"videos_base64": ["AAAAGGZ0eXBtcDQy"]},
+        {"audios": [object()]},
+        {"audio_clips": [b"\0\0\0\0"]},
     ),
 )
 def test_a_reply_the_batch_cannot_serve_decodes_alone(monkeypatch, extra):
@@ -12424,7 +12442,7 @@ def _fake_image(
     )
 
 
-def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees():
+def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees(monkeypatch):
     from core.inference.mlx_inference import MLXInferenceBackend as backend
 
     digest = backend._vlm_image_digest
@@ -12433,6 +12451,13 @@ def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees():
     assert digest([_fake_image(b"red!", raw = b"idx")]) != digest([_fake_image(b"blue", raw = b"idx")])
     assert digest([_fake_image(b"aaaa")]) != digest([_fake_image(b"aaaa", orientation = 6)])
     assert digest([_fake_image(b"aaaa")]) != digest([_fake_image(b"aaaa"), _fake_image(b"bbbb")])
+    monkeypatch.setitem(
+        sys.modules, "mlx_vlm.models.cache", SimpleNamespace(make_prompt_cache = None)
+    )
+    scope = backend()
+    scope._model, scope.active_model_name, scope._kv_cache_window = object(), "m", None
+    key = lambda *clips: scope._vlm_snapshot_scope(None, None, list(clips) or None)[1]  # noqa: E731
+    assert key(z := np.zeros(4)) == key(z.astype("f4")) != key(z, z + 1) != key(z + 1, z) != key(z)
 
 
 def test_vlm_add_special_tokens_falls_back_to_the_inline_rule(monkeypatch):
@@ -13352,6 +13377,13 @@ def test_mlx_vlm_a_video_turn_never_resumes_a_prompt_cache_snapshot(monkeypatch)
 
     assert backend._vlm_prompt_cache_session(False, None, "prompt") is not None
     assert backend._vlm_prompt_cache_session(False, None, "prompt", has_video = True) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(type(backend), "_vlm_bidirectional_vision", staticmethod(lambda _m: True))
+        patch.setattr(type(backend), "_vlm_snapshot_scope", lambda *_a: pytest.fail("cached"))
+        patch.setattr(backend._model, "config", {"model_type": "gemma4"}, raising = False)
+        assert backend._vlm_prompt_cache_session(False, [object()], "p", audios = [[0.0]]) is None
+        patch.setattr(backend._model, "config", {"model_type": "NemotronH_Nano_Omni_Reasoning_V3"})
+        assert backend._vlm_prompt_cache_session(False, None, "p", audios = [[0.0]]) is None
 
     turn = [
         {"role": "user", "content": [{"type": "video"}, {"type": "text", "text": "what moves"}]}
@@ -13387,6 +13419,12 @@ def test_mlx_vlm_a_video_turn_releases_retained_snapshots(monkeypatch):
 
     assert list(backend._generate_vlm(*args, _adapter_state = False, videos = [_CLIP_B64])) == ["ok"]
     assert released == [True]
+    backend._reads_vision = False
+    heard = [{"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "audio"}]}]
+    assert list(backend._generate_vlm(heard, *args[1:], _adapter_state = False, audios = [[0.0]]))
+    assert "input_ids" not in streams[-1][1] and streams[-1][1]["audio"] == [[0.0]]
+    backend._count_media_prompt_tokens = lambda *_a: 99
+    assert backend._count_prompt_tokens("p", audio = [[0.0]]) == 99
 
 
 def test_mlx_vlm_an_unset_budget_is_capped_for_a_video_turn(monkeypatch):
@@ -13870,6 +13908,40 @@ _PART_LIST_TEMPLATE = (
 )
 
 
+def test_audio_probe_requires_a_rendered_clip():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend = MLXInferenceBackend()
+    backend._processor = _JinjaImageProcessor(_PART_LIST_TEMPLATE)
+    assert not backend._renders_chat_audio()
+    backend._processor = _JinjaImageProcessor(
+        _PART_LIST_TEMPLATE.replace("== 'image'", "== 'audio'").replace("<image>", "<clip>")
+    )
+    assert backend._renders_chat_audio()
+
+
+def test_chat_audio_replays_thinking_without_mutating_history():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend = MLXInferenceBackend()
+    backend._processor = _JinjaImageProcessor(
+        _PART_LIST_TEMPLATE.replace("== 'image'", "== 'audio'").replace(
+            "{{ m['content'] }}", "{{ m.thinking }}{{ m['content'] }}"
+        )
+    )
+    reply = {"role": "assistant", "content": "answer", "reasoning_content": "past"}
+    turns = [
+        {"role": "user", "content": "first"},
+        reply,
+        {"role": "user", "content": [{"type": "audio"}]},
+    ]
+    prompt, _, _ = backend._render_vlm_prompt(
+        turns, None, audios = [object()], preserve_thinking = True
+    )
+    assert "pastanswer" in prompt
+    assert "thinking" not in reply
+
+
 def test_a_string_only_template_renders_image_turns_with_the_image_token():
     from core.inference.mlx_inference import MLXInferenceBackend
 
@@ -13900,6 +13972,18 @@ def test_a_string_only_template_renders_image_turns_with_the_image_token():
     backend._processor = _JinjaImageProcessor(_STRING_ONLY_TEMPLATE, image_token = None)
     with pytest.raises(TypeError):
         backend._render_vlm_prompt(turns, [object()])
+
+    backend._processor = _JinjaImageProcessor(_STRING_ONLY_TEMPLATE)
+    backend._processor.audio_token = "<|audio|>"
+    heard = [{"role": "user", "content": [{"type": "text", "text": "Hear"}, {"type": "audio"}]}]
+    prompt, _, _ = backend._render_vlm_prompt([*heard, *turns[1:]], None, audios = [object()])
+    assert prompt == "[INST] Hear\n<|audio|> [/INST]Red.</s>[INST] Sure? [/INST]"
+    assert backend._renders_chat_audio()
+    backend._processor.audio_token = None
+    assert not backend._renders_chat_audio()
+    backend._processor.audio_token = "<|audio|>"
+    with pytest.raises(RuntimeError, match = "1 structured audio item"):
+        backend._render_vlm_prompt(heard, None)
 
 
 def _sampling_release(monkeypatch, **utils_fields):
