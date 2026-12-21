@@ -3926,6 +3926,8 @@ from models.inference import (
     PromptUpsamplerPreviewResponse,
     DiffusionGenerateProgressResponse,
     DiffusionStatusResponse,
+    ChatImageModelRow,
+    ChatImageModelsResponse,
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
@@ -58599,7 +58601,7 @@ async def load_diffusion_model_gated(
             needs_gpu = False
 
         owner = current_account_id()
-        from core.inference.media_model_index import generator_name
+        from core.inference.chat_image_models import generator_name
 
         generator_pick = generator_name(
             request.display_repo_id or request.model_path, request.gguf_filename
@@ -60945,6 +60947,43 @@ async def unload_diffusion_model(
     return answer
 
 
+def _may_name_image_generator(via_api_key: bool) -> bool:
+    return not via_api_key and account_access.account_scope() is None
+
+
+@studio_router.get("/images/chat-models", response_model = ChatImageModelsResponse)
+async def chat_image_model_list(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """The on-device image models chat's Create image picker can offer."""
+    if not _may_name_image_generator(via_api_key):
+        return ChatImageModelsResponse()
+
+    def read() -> list[ChatImageModelRow]:
+        from core.inference.chat_image_models import chat_image_models
+        from core.inference.media_model_index import resident_is_pick
+        from hub.utils.gguf import extract_quant_token
+
+        status = _resident_media_status("text-to-image") or {}
+        return [
+            ChatImageModelRow(
+                name = model.name,
+                repo_id = model.repo_id,
+                model_path = model.pick.model_path,
+                model_kind = model.pick.model_kind or "pipeline",
+                gguf_filename = model.pick.gguf_filename,
+                quant = extract_quant_token(model.pick.gguf_filename)
+                if model.pick.model_kind == "gguf"
+                else None,
+                loaded = resident_is_pick(status, model.pick.model_id, model.pick),
+            )
+            for model in chat_image_models()
+        ]
+
+    return ChatImageModelsResponse(models = await asyncio.to_thread(read))
+
+
 @studio_router.get("/images/status", response_model = DiffusionStatusResponse)
 async def diffusion_status(
     current_subject: str = Depends(get_current_subject),
@@ -60992,7 +61031,7 @@ async def diffusion_status(
     )
     swap_model = None
     # Only for a caller chat accepts an image_generator from; off the loop, since it can scan the disk.
-    if can_swap and explicit_image and not via_api_key and account_access.account_scope() is None:
+    if can_swap and explicit_image and _may_name_image_generator(via_api_key):
         swap_model = await asyncio.to_thread(default_image_model)
     status_dict = {
         **status_dict,

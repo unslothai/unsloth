@@ -62,6 +62,7 @@ function loadRequest(pick: CreateImagePick) {
   return {
     model_path: pick.repoId,
     model_kind: pick.kind,
+    ...(pick.displayRepoId ? { display_repo_id: pick.displayRepoId } : {}),
     ...(pick.filename ? { gguf_filename: pick.filename } : {}),
   } as const;
 }
@@ -257,6 +258,7 @@ export function CreateImageDownloads() {
     pending && plan.status === "ready"
       ? diffusionStagingEntries(plan.plan.entries, pending.repoId, {
           filename: pending.filename,
+          displayRepoId: pending.displayRepoId,
         })
       : [];
   const refusal =
@@ -321,7 +323,10 @@ export function CreateImageDownloads() {
         });
         return {
           plan: next,
-          entries: diffusionStagingEntries(next.entries, pending.repoId, { filename: pending.filename }),
+          entries: diffusionStagingEntries(next.entries, pending.repoId, {
+            filename: pending.filename,
+            displayRepoId: pending.displayRepoId,
+          }),
         };
       }}
       onResolve={confirm}

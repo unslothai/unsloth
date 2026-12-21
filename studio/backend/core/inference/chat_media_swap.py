@@ -610,13 +610,22 @@ class StudioImage:
     async def prepare(self, name: str) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
+        from core.inference.chat_image_models import resolve_chat_image_model
         from core.inference.media_locality import is_edit_only
-        from core.inference.media_model_index import IMAGE_TASK, resolve_local_media_path
+        from core.inference.media_model_index import IMAGE_TASK
+        from utils.paths.path_utils import is_network_or_device_path
 
         pick = await asyncio.to_thread(_resolve_pick, DIFFUSION, name, IMAGE_TASK)
         if pick is None:
-            # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
-            pick = await asyncio.to_thread(resolve_local_media_path, name, task = IMAGE_TASK)
+            pick = await asyncio.to_thread(resolve_chat_image_model, name)
+        # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
+        if (
+            pick is None
+            and not is_network_or_device_path(name)
+            and os.path.isfile(os.path.join(name, "model_index.json"))
+        ):
+            from core.inference.media_model_index import MediaModelPick
+            pick = MediaModelPick(name, name, None, "pipeline")
         if pick is None:
             raise SwapUnavailable(f"Error: no downloaded image model matches '{name}'.")
         pick = _retired_copy_as_base(pick)

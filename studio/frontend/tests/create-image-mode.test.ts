@@ -19,12 +19,9 @@ const {
   deferImageLoadToTurn,
   ensureUnslothToolsServer,
   findUnslothToolsServer,
-  imageChoiceKey,
+  deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
-  isLoadedChoice,
-  localImageChoices,
-  sameModelName,
   splitDownloaded,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
@@ -350,76 +347,43 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
   );
 });
 
-const localFile = (path: string, extra = {}) => ({
-  id: path,
-  display_name: path.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, ""),
-  source: "custom",
-  task: "text-to-image",
-  ...extra,
-});
-
-test("the picker lists on-device models the catalog does not have, each as its own load", () => {
-  const rows = localImageChoices(
-    {
-      cachedGguf: [
-        { repo_id: "someone/Merge-GGUF", task: "text-to-image" },
-        { repo_id: "unsloth/Z-Image-Turbo-GGUF", task: "text-to-image" },
-        { repo_id: "someone/Chat-GGUF", task: "text-generation" },
-        { repo_id: "someone/Renamed-GGUF", task: "text-to-image", edit_only: true },
-        { repo_id: "someone/Torn-GGUF", task: "text-to-image", partial: true },
-      ],
-      cachedModels: [
-        { repo_id: "unsloth/New-Pipeline", task: "text-to-image" },
-        { repo_id: "unsloth/Lone-File", task: "text-to-image", single_file: true },
-        { repo_id: "someone/Pipeline", task: "text-to-image" },
-      ],
-      localModels: [
-        localFile("D:\\ComfyUI\\models\\checkpoints\\a-merge.safetensors"),
-        localFile("D:\\ComfyUI\\models\\checkpoints\\b-merge.safetensors"),
-        localFile("/comfy/unet/flux-Q8_0.gguf", { model_format: "gguf" }),
-        localFile("/comfy/quants", { model_format: "gguf" }),
-        localFile("/comfy/diffusers/pipe"),
-        localFile("/comfy/unet/QwenImageEdit-2511-Q4_K_M.gguf", { model_format: "gguf", edit_only: true }),
-        localFile("/comfy/unet/A.safetensors"),
-        localFile("/comfy/unet/a.safetensors"),
-        localFile("/comfy/video.safetensors", { task: "text-to-video" }),
-        localFile("/cache/snapshots/abc", { source: "hf_cache", model_id: "unsloth/New-Pipeline" }),
-      ],
-    },
-    new Set(["unsloth/z-image-turbo-gguf"]),
-  );
-  assert.deepEqual(rows.filter((r) => r.name.length === 1).map((r) => r.filename).sort(), [
-    "A.safetensors",
-    "a.safetensors",
-  ]);
-  assert.deepEqual(
-    rows.filter((r) => r.name.length > 1).map((r) => [r.name, r.repoId, r.kind, r.filename, r.format]),
+test("the picker shows the server's on-device models, less the repos its catalog rows cover", () => {
+  const file = (path: string, filename: string | null, extra = {}) => ({
+    name: (filename ?? path).replace(/\.\w+$/, ""),
+    repo_id: null,
+    model_path: path,
+    model_kind: "single_file" as const,
+    gguf_filename: filename,
+    quant: null,
+    loaded: false,
+    ...extra,
+  });
+  const gguf = { model_kind: "gguf" as const, name: "someone/Merge-GGUF", repo_id: "someone/Merge-GGUF" };
+  const catalog = [
+    { artifacts: [{ repoId: "unsloth/Z-Image-Turbo-GGUF" }] },
+  ] as unknown as Parameters<typeof deviceModelChoices>[1];
+  const rows = deviceModelChoices(
     [
-      ["a-merge", "D:\\ComfyUI\\models\\checkpoints", "single_file", "a-merge.safetensors", "checkpoint"],
-      ["b-merge", "D:\\ComfyUI\\models\\checkpoints", "single_file", "b-merge.safetensors", "checkpoint"],
-      ["flux-Q8_0", "/comfy/unet", "gguf", "flux-Q8_0.gguf", "gguf"],
-      ["Merge-GGUF", "someone/Merge-GGUF", "gguf", undefined, "gguf"],
-      ["New-Pipeline", "unsloth/New-Pipeline", "pipeline", undefined, "checkpoint"],
-      ["pipe", "/comfy/diffusers/pipe", "pipeline", undefined, "checkpoint"],
-      ["quants", "/comfy/quants", "gguf", undefined, "gguf"],
+      file("D:\\ComfyUI\\checkpoints", "a.safetensors"),
+      file("D:\\ComfyUI\\checkpoints", "b.safetensors", { loaded: true }),
+      file("someone/Merge-GGUF", "m-Q4_K_M.gguf", { ...gguf, quant: "Q4_K_M" }),
+      file("someone/Merge-GGUF", "m-Q8_0.gguf", { ...gguf, quant: "Q8_0" }),
+      file("/cache/snapshots/abc", null, { model_kind: "pipeline", name: "org/Pipe", repo_id: "org/Pipe" }),
+      file("unsloth/Z-Image-Turbo-GGUF", "z-Q4_0.gguf", { ...gguf, repo_id: "unsloth/z-image-turbo-gguf" }),
+    ],
+    catalog,
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.name, r.tags.join(), r.repoId, r.kind, r.filename, r.displayRepoId, r.localLoaded]),
+    [
+      ["a", "", "D:\\ComfyUI\\checkpoints", "single_file", "a.safetensors", undefined, false],
+      ["b", "", "D:\\ComfyUI\\checkpoints", "single_file", "b.safetensors", undefined, true],
+      ["Merge-GGUF", "Q4_K_M", "someone/Merge-GGUF", "gguf", "m-Q4_K_M.gguf", "someone/Merge-GGUF", false],
+      ["Merge-GGUF", "Q8_0", "someone/Merge-GGUF", "gguf", "m-Q8_0.gguf", "someone/Merge-GGUF", false],
+      ["Pipe", "", "/cache/snapshots/abc", "pipeline", undefined, "org/Pipe", false],
     ],
   );
-  assert.equal(new Set(rows.map(imageChoiceKey)).size, rows.length);
   assert.deepEqual(splitDownloaded(rows, new Set()), { onDevice: rows, recommended: [] });
-  // Two files in one folder: only the loaded one is Loaded, whichever way the path is written.
-  const loaded = { repoId: "D:/ComfyUI/models/checkpoints", filename: "b-merge.safetensors" };
-  assert.deepEqual(rows.filter((r) => isLoadedChoice(r, loaded)).map((r) => r.name), ["b-merge"]);
-  assert.equal(rows.some((r) => isLoadedChoice(r, null)), false);
-  // Two files on a case-sensitive disk are two rows, and only one of them is loaded.
-  assert.deepEqual(
-    rows
-      .filter((r) => isLoadedChoice(r, { repoId: "/comfy/unet", filename: "a.safetensors" }))
-      .map((r) => r.filename),
-    ["a.safetensors"],
-  );
-  assert.equal(sameModelName("/models/A", "/models/a"), false);
-  assert.equal(sameModelName("D:\\Models\\A", "d:/models/a"), true);
-  assert.equal(sameModelName("Org/Flux", "org/flux"), true);
 });
 
 test("a turn with no saved pick uses the model the server would swap in", async () => {

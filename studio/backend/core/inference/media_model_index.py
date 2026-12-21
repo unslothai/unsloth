@@ -562,42 +562,25 @@ def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPic
     return None if pick is _AMBIGUOUS else pick
 
 
-def generator_name(model: str, filename: Optional[str]) -> str:
-    """How chat names a loaded generator. A local folder can hold several checkpoints and a GGUF repo several
-    quants, so both keep ``:<file>``; the index knows any other model by its bare name only."""
-    from core.inference.local_model_resolver import _is_abs_path_id
+def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
+    """Every file a downloaded *task* model can load, model by model: the index drops a name two models share."""
+    from utils.account_context import current_account_id
+    from utils.scan_memo import scan_memo
 
-    if not filename:
-        return model
-    gguf_repo = "/" in model and filename.lower().endswith(".gguf")
-    return f"{model}:{filename}" if gguf_repo or _is_abs_path_id(model) else model
-
-
-def resolve_local_media_path(name: str, *, task: str) -> Optional[MediaModelPick]:
-    """The model at a ``<folder>`` or ``<folder>:<file>`` name, which the index leaves out of its keys.
-
-    The scan answers first: it covers a network folder without another disk probe. The pick keeps the
-    folder as its id, as a load from the Images page does."""
-    from utils.paths.path_utils import is_network_or_device_path
-
-    for pick in _cached_index(task).values():
-        if pick is _AMBIGUOUS or not os.path.isabs(pick.model_path):
-            continue
-        if same_identity(name, generator_name(pick.model_path, pick.gguf_filename)):
-            return replace(pick, model_id = pick.model_path)
-    # "org/repo" is a repo id even where such a folder exists; no repo id starts with a dot.
-    if is_network_or_device_path(name) or not (os.path.isabs(name) or name.startswith(".")):
-        return None
-    if _loadable_directory(Path(name)):
-        return MediaModelPick(name, name)
-    for cut, char in enumerate(name):
-        folder, filename = name[:cut], name[cut + 1 :]
-        kind = {".gguf": "gguf", ".safetensors": "single_file"}.get(Path(filename).suffix.lower())
-        if char != ":" or kind is None or not os.path.isabs(folder) or not os.path.isdir(folder):
-            continue
-        if _loader_can_open(folder, filename):
-            return MediaModelPick(folder, folder, filename, kind)
-    return None
+    with scan_memo():
+        rows = [row for row in _cached_rows(current_account_id())[1] if not row.folded]
+        return [
+            (
+                row.info,
+                [
+                    p
+                    for p in dict.fromkeys(_task_picks([row], task).values())
+                    if p is not _AMBIGUOUS
+                ],
+            )
+            for row in rows
+            if row.task == task
+        ]
 
 
 def available_media_model_ids(task: str) -> list[str]:

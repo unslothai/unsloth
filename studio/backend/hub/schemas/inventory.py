@@ -286,10 +286,6 @@ class LocalModelInfo(BaseModel):
         None,
         description = "Audio page workflows (speak, clone, music, transcribe) this row serves; null when not audio",
     )
-    edit_only: bool = Field(
-        False,
-        description = "A text-to-image row whose model only edits an input image, so a prompt alone cannot run it",
-    )
     base_model: Optional[str] = Field(
         None,
         description = "Base model from adapter_config.json when this is an adapter",
@@ -391,20 +387,11 @@ class CachedRepoBase(BaseModel):
     audio_type: Optional[str] = None
     # Audio page workflows the row serves, from the task first: audio.cpp music rows carry no audio_type.
     audio_workflows: Optional[List[str]] = None
-    # A text-to-image row whose model only edits an input image.
-    edit_only: bool = False
 
     @model_validator(mode = "after")
     def derive_audio_workflows(self):
         if self.audio_workflows is None:
             self.audio_workflows = inventory_audio_workflows(self.task, self.audio_type)
-        return self
-
-    @model_validator(mode = "after")
-    def derive_edit_only(self):
-        if self.task == "text-to-image" and not self.edit_only:
-            from core.inference.diffusion_families import is_edit_only_pick
-            self.edit_only = is_edit_only_pick(self.repo_id)
         return self
 
 

@@ -2020,12 +2020,6 @@ def detect_family_for_pick(
     return fam
 
 
-def is_edit_only_pick(repo_id: str, gguf_filename: Optional[str] = None) -> bool:
-    """Whether the detected family only edits an input image, though its listing task is text-to-image."""
-    fam = detect_family_for_pick(repo_id, gguf_filename)
-    return fam is not None and fam.edit
-
-
 def _family_from_hub_evidence(
     repo_id: str, gguf_filename: Optional[str]
 ) -> Optional[DiffusionFamily]:

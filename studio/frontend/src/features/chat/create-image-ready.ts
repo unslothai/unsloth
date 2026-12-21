@@ -2,7 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type ChatImageModel,
   getDiffusionStatus,
+  listChatImageModels,
   unloadDiffusionModel,
 } from "@/features/images/api";
 import { notifyModelEjected } from "@/lib/model-lifecycle-events";
@@ -72,6 +74,11 @@ export async function createImageModelReady(): Promise<boolean | null> {
   } catch {
     return null;
   }
+}
+
+/** Without the list the picker still has its catalog rows. */
+export function deviceImageModels(): Promise<ChatImageModel[]> {
+  return listChatImageModels().catch(() => []);
 }
 
 export async function loadedImageInfo(): Promise<{

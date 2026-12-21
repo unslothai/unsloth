@@ -55,8 +55,6 @@ export interface CachedInventoryRow {
   task?: string | null;
   audioType?: string | null;
   audioWorkflows?: string[] | null;
-  /** A text-to-image row whose model needs an input image. */
-  editOnly?: boolean;
   umbrellaFolder?: boolean;
   // Diffusion repo with no pipeline index: loadable only via from_single_file + a filename, so the task pickers must not offer it as a pipeline load.
   singleFile?: boolean;
@@ -97,8 +95,6 @@ export interface LocalInventoryRow {
   task?: string | null;
   audioType?: string | null;
   audioWorkflows?: string[] | null;
-  /** A text-to-image row whose model needs an input image. */
-  editOnly?: boolean;
   updatedAt: number | null;
   partial?: boolean;
   partialTransport?: string | null;

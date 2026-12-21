@@ -2067,7 +2067,6 @@ async def list_local_models_response(
                         update = {
                             "task": task,
                             "audio_type": audio_type,
-                            "edit_only": catalog_classification.local_image_edit_only(model, task),
                             **({"audio_workflows": workflows} if workflows else {}),
                         }
                     )
