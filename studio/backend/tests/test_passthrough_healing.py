@@ -230,14 +230,17 @@ class TestHealOpenaiMessage:
         msg = {"role": "assistant", "content": "just an answer"}
         assert heal_openai_message(msg, {"Bash"}) is False
 
-    def test_bare_string_arguments_use_schema_key(self):
-        msg = {
-            "role": "assistant",
-            "content": '<tool_call>{"name":"Bash","arguments":"echo hi"}</tool_call>',
-        }
+    @pytest.mark.parametrize(
+        "cmd", ["echo hi", "[ -f config.json ] && cat config.json", "{ echo hello; echo world; }"]
+    )
+    def test_bare_string_arguments_use_schema_key(self, cmd):
+        text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": cmd}) + "</tool_call>"
+        msg = {"role": "assistant", "content": text}
         assert heal_openai_message(msg, {"Bash"}, [BASH_COMMAND_TOOL]) is True
-        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
-        assert args == {"command": "echo hi"}
+        healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+        (call,) = _events_calls(healer.feed(text) + healer.finalize())
+        for recovered in (msg["tool_calls"][0], call):
+            assert json.loads(recovered["function"]["arguments"]) == {"command": cmd}
 
     def test_bare_string_arguments_decline_ambiguous_schema(self):
         msg = {

@@ -220,14 +220,11 @@ def _coerce_promoted_arguments(
     if isinstance(parsed, Mapping):
         args = coerce_arguments_by_schema(parsed, properties, repair = True)
         return args if _matches_schema(args, parameters) else None
-    if tool_schemas is not None and not isinstance(raw_args, str):
-        return None
-    if isinstance(raw_args, str):
-        if tool_schemas is not None:
-            if raw_args.lstrip().startswith(("{", "[")):
-                return None
-            key = _string_arg_key_from_schema(tool_schemas.get(tool_name))
-            return {key: raw_args} if key and _matches_schema({key: raw_args}, parameters) else None
+    if tool_schemas is not None:
+        if not isinstance(raw_args, str) or isinstance(parsed, list):
+            return None
+        key = _string_arg_key_from_schema(parameters)
+        return {key: raw_args} if key and _matches_schema({key: raw_args}, parameters) else None
     coerced = coerce_tool_arguments(raw_args, heal = True, tool_name = tool_name)
     return coerced.arguments
 
