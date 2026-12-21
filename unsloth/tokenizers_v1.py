@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Opt-in tokenizers v1 for plain encodes that pass parity checks against 0.x."""
 
 import contextlib
 import copy
@@ -192,7 +191,6 @@ class _Snapshot:
                     pad_to_multiple_of = padding["pad_to_multiple_of"],
                 )
             )
-            # Only 0.x needs stride when computing overflow.
             v1_truncation = (
                 None
                 if truncation is None
@@ -309,8 +307,6 @@ def _rebuild_encoding(encoding):
 
 
 class _CompatEncoding:
-    """Re-encode with 0.x on demand for fields missing in v1."""
-
     __slots__ = ("_v1", "_text", "_add", "_split", "_snapshot", "_padding", "_truncation", "_real")
 
     def __init__(
@@ -407,7 +403,6 @@ class TokenizersV1Backend:
         import tokenizers
 
         base = self._unsloth_base
-        # 0.22 builds the entire merged vocabulary to count it.
         if tokenizers.__version__.startswith("0.22."):
             size = (base.get_vocab_size(False), len(base.get_added_tokens_decoder()))
         else:
@@ -652,7 +647,6 @@ def _is_tokenizers_0x(backend):
 
 
 def enable_tokenizers_v1(tokenizer):
-    """Use v1 for supported encodes when UNSLOTH_TOKENIZERS_V1=1."""
     if not tokenizers_v1_enabled() or tokenizer is None:
         return tokenizer
     if isinstance(tokenizer, TokenizersV1Backend):

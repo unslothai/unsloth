@@ -921,7 +921,7 @@ def apply_chat_template_to_dataset(
                         tokenize = False, add_generation_prompt = False,
                     )
                 except Exception:
-                    pass  # Retry individually to isolate invalid rows.
+                    pass
                 else:
                     if remove_bos_prefix:
                         texts = [text.removeprefix('<bos>') for text in texts]
