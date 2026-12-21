@@ -329,10 +329,15 @@ def _cached_cpu_temperature() -> Optional[float]:
     global _temperature
     with _temperature_lock:
         now = time.monotonic()
-        # LHM publishes every two seconds. Share one read between both routes,
-        # without extending the eight-second lifetime of the hardware reading.
+        # Anchor the cache to publication, not to whichever route read it last.
+        # A poll just before the next LHM update can still see the old stamp.
+        # Briefly coalesce those reads (also during startup) without renewing it.
         windows = sys.platform == "win32"
-        ttl = 2.0 if windows else TEMPERATURE_TTL_S
+        if windows:
+            age_ms = _windows_snapshot[2] if _windows_snapshot else 2000
+            ttl = max(0.1, (2000 - age_ms) / 1000)
+        else:
+            ttl = TEMPERATURE_TTL_S
         expired = (
             windows
             and _windows_snapshot is not None

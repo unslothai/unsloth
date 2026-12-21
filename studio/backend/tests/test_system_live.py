@@ -307,6 +307,9 @@ def test_linux_cpu_temperature_prefers_the_package_sensor():
 
 
 def test_cpu_temperature_is_read_at_most_every_few_seconds(monkeypatch):
+    # This fixture supplies only temperature. Keep it independent of the host's
+    # active Windows reader. The V4 cache and its timing have dedicated tests.
+    monkeypatch.setattr(system_live.sys, "platform", "linux")
     clock = {"now": 1000.0}
     reads = []
     monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
@@ -329,7 +332,7 @@ def test_windows_temperature_and_power_share_a_fresh_snapshot(monkeypatch):
 
     def sensor(with_age = False):
         calls.append(True)
-        return (45, 80, 6500, 93500) if with_age else (45, 80)
+        return (45, 80, round(stamp[0] * 1000) - 93500, 93500) if with_age else (45, 80)
 
     monkeypatch.setattr(system_live.sys, "platform", "win32")
     monkeypatch.setattr(system_live.time, "monotonic", lambda: stamp[0])
@@ -337,10 +340,57 @@ def test_windows_temperature_and_power_share_a_fresh_snapshot(monkeypatch):
     monkeypatch.setattr(system_live, "_temperature", None)
     monkeypatch.setattr(system_live, "_lhm_sample", sensor)
     assert system_live._cached_cpu_temperature() == 45
-    stamp[0] += 1
-    assert system_live.cpu_telemetry()["sample_age_ms"] == 7500
+    stamp[0] += 0.05
+    assert system_live.cpu_telemetry()["sample_age_ms"] == 6550
     assert len(calls) == 1
+    stamp[0] += 0.95
+    assert system_live.cpu_telemetry()["sample_age_ms"] == 7500
+    assert len(calls) == 2
     stamp[0] += 0.6
     monkeypatch.setattr(system_live, "_lhm_sample", lambda with_age = False: None)
     assert system_live._cached_cpu_temperature() is None
     assert system_live.cpu_telemetry()["power_draw_w"] is None
+
+
+def test_live_poll_just_before_reader_update_cannot_pin_the_previous_sample(monkeypatch):
+    # The reader needs slightly more than 2 s including the sensor read.
+    clock = [100.0]
+    calls = []
+
+    def sensor(with_age = False):
+        calls.append(True)
+        stamp = 100000 if clock[0] < 102.021 else 102021
+        return (45, 80 if stamp == 100000 else 110, round(clock[0] * 1000) - stamp, stamp)
+
+    monkeypatch.setattr(system_live.sys, "platform", "win32")
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(system_live.time, "time", lambda: clock[0])
+    monkeypatch.setattr(system_live, "_temperature", None)
+    monkeypatch.setattr(system_live, "_windows_snapshot", None)
+    monkeypatch.setattr(system_live, "_lhm_sample", sensor)
+    assert system_live.cpu_telemetry()["sampled_at_ms"] == 100000
+    clock[0] = 101.0
+    assert system_live._cached_cpu_temperature() == 45
+    assert len(calls) == 1
+    clock[0] = 102.002
+    assert system_live._cached_cpu_temperature() == 45
+    clock[0] = 103.0
+    sample = system_live.cpu_telemetry()
+    assert sample["sampled_at_ms"] == 102021
+    assert sample["power_draw_w"] == 110
+    assert sample["sample_age_ms"] == 979
+    assert len(calls) == 3
+
+
+def test_windows_reader_startup_is_not_cached_for_a_full_period(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(system_live.sys, "platform", "win32")
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(system_live.time, "time", lambda: clock[0])
+    monkeypatch.setattr(system_live, "_temperature", None)
+    monkeypatch.setattr(system_live, "_windows_snapshot", None)
+    monkeypatch.setattr(system_live, "_lhm_sample", lambda with_age: None)
+    assert system_live.cpu_telemetry()["power_draw_w"] is None
+    clock[0] += 0.6
+    monkeypatch.setattr(system_live, "_lhm_sample", lambda with_age: (42, 75, 100, 100500))
+    assert system_live.cpu_telemetry()["power_draw_w"] == 75
