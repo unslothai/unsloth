@@ -183,11 +183,7 @@ def _mlx_vision_complete(
         if backend is None or backend.active_model_name != model or not backend._serves_mlx():
             return None
         features, _ = _sf_rendered_features(backend, backend.models[model])
-        can_disable = (
-            features.get("supports_reasoning")
-            and not features.get("reasoning_always_on")
-            and features.get("reasoning_style") in ("enable_thinking", "enable_thinking_effort")
-        )
+        can_disable = features.get("supports_reasoning") and not features.get("reasoning_always_on")
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     except Exception:  # noqa: BLE001
         logger.debug("MLX vision request failed", exc_info = True)

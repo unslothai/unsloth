@@ -367,10 +367,10 @@ def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch):
     assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
     assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")
     assert call.get("enable_thinking") is None and endpoint == (captioner._IN_PROCESS, "mlx-vlm")
-    flags = {"supports_reasoning": True, "reasoning_style": "enable_thinking"}
-    backend.models["mlx-vlm"]["chat_template_info"] = {"renderer_reasoning": flags}
-    assert captioner.describe_image(png.getvalue(), endpoint) == "TEXT: Revenue"
-    assert calls[-1]["enable_thinking"] is False
+    for control in ("enable_thinking", "reasoning_effort"):
+        backend.models["mlx-vlm"]["chat_template_info"] = {"template": "{{ " + control + " }}"}
+        assert captioner.describe_image(png.getvalue(), endpoint) == "TEXT: Revenue"
+        assert calls[-1]["enable_thinking"] is False
     backend.models["mlx-vlm"]["is_vision"] = False
     assert captioner.vision_endpoint() is None
     switch = lambda **_kw: iter([setattr(backend, "active_model_name", "b") or "TEXT: b"])  # noqa: E731
