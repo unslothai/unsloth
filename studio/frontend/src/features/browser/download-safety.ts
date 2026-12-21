@@ -76,6 +76,7 @@ const COMMON_TYPES: Record<string, string> = {
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
   "image/png": "png",
+  "image/apng": "apng",
   "image/jpeg": "jpg",
   "image/gif": "gif",
   "image/webp": "webp",

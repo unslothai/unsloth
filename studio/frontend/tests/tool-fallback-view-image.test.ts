@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "@typescript/typescript6";
 
+import { withTypeExtension } from "../src/features/browser/download-safety.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { openingTag } from "./helpers/tsx-ast.ts";
 
@@ -96,4 +97,24 @@ test("a tool picture keeps its own size, capped, and opens in the image viewer",
   );
   assert.equal(onClick, "{() => open(i)}");
   assert.match(images.getText(source), /openImageViewer\(/);
+});
+
+test("a downloaded tool picture is named for its real type, never one the server made up", () => {
+  assert.match(source.text, /fileName: withTypeExtension\(`tool-result-\$\{i \+ 1\}`, img\.mimeType, true\)/);
+  // The types mcp_client.py labels image payloads with.
+  for (const [type, extension] of [
+    ["image/png", "png"],
+    ["image/apng", "apng"],
+    ["image/jpeg", "jpg"],
+    ["image/gif", "gif"],
+    ["image/webp", "webp"],
+    ["image/bmp", "bmp"],
+    ["image/avif", "avif"],
+    ["image/tiff", "tiff"],
+    ["image/vnd.microsoft.icon", "ico"],
+    ["image/svg+xml", "svg"],
+  ]) {
+    assert.equal(withTypeExtension("tool-result-1", type, true), `tool-result-1.${extension}`);
+  }
+  assert.equal(withTypeExtension("tool-result-1", "image/exe", true), "tool-result-1");
 });

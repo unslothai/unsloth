@@ -39,8 +39,9 @@ import {
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
-import { extensionForMimeType } from "@/components/assistant-ui/image";
 import { openImageViewer } from "@/components/image-viewer";
+// eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
+import { withTypeExtension } from "@/features/browser/download-safety";
 import { useChatProjectScope } from "@/features/chat/chat-project-scope";
 // eslint-disable-next-line no-restricted-imports -- the feature barrel imports this component
 import { useToolAwaitingApproval } from "@/features/chat/tool-approval";
@@ -486,7 +487,7 @@ function ToolFallbackImages({
       images.map((img, i) => ({
         key: String(i),
         title: `Tool result ${i + 1}`,
-        fileName: `tool-result-${i + 1}.${extensionForMimeType(img.mimeType)}`,
+        fileName: withTypeExtension(`tool-result-${i + 1}`, img.mimeType, true),
         load: () => urlToBlob(toolImageSrc(img)),
       })),
       index,

@@ -33,7 +33,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-export const extensionForMimeType = (mimeType?: string): string => {
+const extensionForMimeType = (mimeType?: string): string => {
   switch (mimeType) {
     case "image/png":
       return "png";
