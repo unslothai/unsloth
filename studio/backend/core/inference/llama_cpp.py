@@ -6350,6 +6350,12 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# That floor was measured on CUDA only. On ROCm (Radeon AI PRO R9700 with VRAM held to 12 GB, PCIe 5 x16, Qwen4
+# UD-Q4_K_XL, share ~0.2) MTP n_max 2 under the cache decoded 12% (d0), 26% (chat) and 10% (d16k) faster than no
+# MTP, and n_max 3 was slower than 2; ROCm takes this lower floor. Below it, and PCIe 4 hosts, are unmeasured.
+_QWEN4_ROCM_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.15
+# off: ROCm takes the CUDA cached floor again.
+_ROCM_CACHED_SPILL_MTP_ENV = "UNSLOTH_ROCM_CACHED_SPILL_MTP"
 # Auto context for a spilled Qwen4 under the expert cache stops where its KV (and MTP) would leave the projected
 # cache under this share of the routed expert bytes, down to _REASONING_SLOT_CTX_FLOOR. RTX 3080 10 GB, UD-IQ3_XXS,
 # PCIe 3 x8: 114K left a 4.6 GB cache (0.34 share, 91% decode hits); 32K left 6.2 GB (0.46, 94%) and decoded 12-22%
@@ -15070,9 +15076,16 @@ def _moe_cache_cpu_share_tokens(
     return ["--moe-cache-cpu-share", f"{share:g}"]
 
 
-def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
+def _spill_mtp_below_floor(
+    resident_share: Optional[float],
+    *,
+    cached: bool = False,
+    backend: Optional[str] = None,
+) -> bool:
     if _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off":
         floor = _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    elif cached and backend == "rocm" and _moe_switch(_ROCM_CACHED_SPILL_MTP_ENV) != "off":
+        floor = _QWEN4_ROCM_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE
     elif cached:
         floor = _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE
     else:
@@ -45663,6 +45676,8 @@ class LlamaCppBackend:
                         # about the same decode hit rate, so its residency loss is not a decode loss.
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
 
+                        _spill_mtp_backend = self._mtp_draft_gpu_backend(binary)
+
                         def _room_keeps(after: Optional[float], ub: int) -> bool:
                             # Never takes a spilled MTP below its floor: MTP is worth more decode than the raise.
                             if after is None:
@@ -45675,8 +45690,12 @@ class LlamaCppBackend:
                             # Only the cache's raise lands here, so the cached floor prices it.
                             return after >= kept * _share_before and not (
                                 _mtp_will_engage
-                                and _spill_mtp_below_floor(after, cached = True)
-                                and not _spill_mtp_below_floor(_share_before, cached = True)
+                                and _spill_mtp_below_floor(
+                                    after, cached = True, backend = _spill_mtp_backend
+                                )
+                                and not _spill_mtp_below_floor(
+                                    _share_before, cached = True, backend = _spill_mtp_backend
+                                )
                             )
 
                         def _raise_gates() -> tuple[bool, bool, bool, bool]:
@@ -49249,6 +49268,7 @@ class LlamaCppBackend:
                             cached = bool(
                                 _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
                             ),
+                            backend = self._mtp_draft_gpu_backend(binary),
                         )
                         or _spill_mtp_host_too_weak(
                             _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)

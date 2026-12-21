@@ -378,6 +378,7 @@ _POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
 PROFILES["r9700x_hip"] = dict(_POD_9700X)
 PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
 PROFILES["r9700x_hip_mask"] = {**_POD_9700X, "env": {"HIP_VISIBLE_DEVICES": "0"}}
+PROFILES["r9700x_hip_mtp_off"] = {**_POD_9700X, "env": {"UNSLOTH_ROCM_CACHED_SPILL_MTP": "off"}}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -657,7 +658,7 @@ def cells(full = None):
     for group in ("rocm-linux", "rocm-win"):
         for profile in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
             add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
-    for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
+    for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask", "r9700x_hip_mtp_off"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
