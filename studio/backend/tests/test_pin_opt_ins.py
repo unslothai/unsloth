@@ -39,16 +39,11 @@ ALL = (
     "LLAMA_KV_LEND",
     # 16 GB Gemma 4 on ROCm, beside LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
-    # #795 on ROCm Qwen4 (measured on R9700 12 / 16 GB Auto plans)
     "LLAMA_SERVER_LM_TAIL_MERGE",
-    # #801: ROCm spilled Qwen4 prompt down-projection DMA overlap
     "LLAMA_HIP_PROMPT_DOWN_DMA",
-    # pin45a / 198a: early-resident MoE cache lookup (safe scope) on CUDA Gemma 4
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
-    # #802: x86 CPU tiled flash attention query-tile schedule + K8 pack
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
-    # #797: x86 CPU_REPACK prompt-width MUL_MAT_ID 4-row GEMM on MXFP4 experts
     "GGML_CPU_REPACK_MMID_GEMM",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
@@ -770,7 +765,6 @@ def test_tail_merge_gates(tmp_path, monkeypatch):
     )
     for backend in ("rocm", "vulkan", "metal", "cpu"):
         assert _run(binary, [], arch = "nemochonk", backend = backend) == ([], {})
-    # ROCm: Qwen4 spilled plans (MoE cache on) only, as measured on the R9700.
     assert _run(binary, CACHE, arch = "qwen4exp", backend = "rocm") == ([TAIL], {TAIL: "1"})
     assert _run(binary, [], arch = "qwen4exp", backend = "rocm") == ([], {})
     assert _run(binary, ["--moe-cache-mib", "0"], arch = "qwen4exp", backend = "rocm") == ([], {})
@@ -809,7 +803,6 @@ def test_hip_prompt_down_dma_rocm_qwen4_spilled_only(tmp_path, monkeypatch):
         arch = "qwen4exp",
         backend = "rocm",
     )[0] == [HIP_DOWN_DMA]
-    # Direct I/O, no MoE cache, other archs, other backends, multi-GPU, stock builds, and kill switch stay off.
     for args, extra_env in (
         ([], {}),
         (["--moe-cache-mib", "0"], {}),
@@ -837,23 +830,18 @@ def test_hip_prompt_down_dma_rocm_qwen4_spilled_only(tmp_path, monkeypatch):
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):
     safe = _build(tmp_path, {"libllama.so.1.1.1": (EARLY_RES, EARLY_MARK)})
     assert _run(safe, [*MTP, *CACHE], arch = "gemma4") == ([EARLY_RES], {EARLY_RES: "1"})
-    # Pre-198a builds without LLAMA_MOE_CACHE_EARLY_SCOPE stay closed even under =on.
     unsafe_dir = tmp_path / "unsafe"
     unsafe_dir.mkdir()
     unsafe = _build(unsafe_dir, {"libllama.so.1.1.1": (EARLY_RES,)})
     assert _run(unsafe, [*MTP, *CACHE], arch = "gemma4") == ([], {})
-    # The env form of the drafter and the cache counts as well.
     assert _run(
         safe, [], env = {"LLAMA_ARG_SPEC_TYPE": "draft-mtp", "LLAMA_ARG_MOE_CACHE_MIB": "9000"}
     )[0] == [EARLY_RES]
-    # Inkling (looped layers, <3% / neutral under the safe scope), Qwen4, NemoChonk stay off.
     for arch in ("inkling2", "inkling2_loop", "qwen4exp", "nemochonk"):
         assert _run(safe, [*MTP, *CACHE], arch = arch) == ([], {})
         assert _run(safe, [*DSPARK, *CACHE], arch = arch) == ([], {})
-    # Gemma 4 without MTP (spec off, ngram, DSpark, DFlash) was not measured.
     for spec in ([], ["--spec-type", "ngram-mod"], DSPARK, DFLASH):
         assert _run(safe, [*spec, *CACHE], arch = "gemma4") == ([], {}), spec
-    # Resident plans, ROCm / Vulkan / Metal / CPU and multi-GPU stay off.
     assert _run(safe, MTP, arch = "gemma4") == ([], {})
     assert _run(safe, [*MTP, "--moe-cache-mib", "0"], arch = "gemma4") == ([], {})
     for backend in ("rocm", "vulkan", "metal", "cpu"):
@@ -861,7 +849,6 @@ def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, 
     assert _run(safe, [*MTP, *CACHE], arch = "gemma4", n_gpus = 2) == ([], {})
     monkeypatch.setenv("UNSLOTH_MOE_CACHE_EARLY_RESIDENT", "off")
     assert _run(safe, [*MTP, *CACHE], arch = "gemma4") == ([], {})
-    # =on lifts the backend and GPU count gates, never the marker, the arch or the MTP + cache predicate.
     monkeypatch.setenv("UNSLOTH_MOE_CACHE_EARLY_RESIDENT", "on")
     assert _run(unsafe, [*MTP, *CACHE], arch = "gemma4") == ([], {})
     assert _run(safe, [*MTP, *CACHE], arch = "gemma4", n_gpus = 2)[0] == [EARLY_RES]
@@ -871,7 +858,6 @@ def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, 
 
 def test_cpu_fa_query_tiles_and_pack_k8_cpu_only_x86(tmp_path, x86, monkeypatch):
     binary = _build(tmp_path, {"libggml-cpu-zen4.so": (FA_TILES, FA_PACK8)})
-    # Gemma 4 on CPU gets both; Qwen3.5 on CPU gets QUERY_TILES only (PACK_K8 was not measured on Qwen).
     for on_cpu, args in ((True, ()), (False, ("--device", "none")), (False, ("-ngl", "0"))):
         env: dict = {}
         done = lc._pin_opt_in_env(
@@ -893,10 +879,8 @@ def test_cpu_fa_query_tiles_and_pack_k8_cpu_only_x86(tmp_path, x86, monkeypatch)
         n_gpus = 0,
         weights_on_cpu = True,
     ) == [FA_TILES]
-    # GPU launches (including -ot exps=CPU, where FA still runs on the GPU) stay off, even under =on.
     for args in ((), ("-ot", "blk\\..*_exps\\.=CPU"), ("--cpu-moe",)):
         assert _run(binary, args, arch = "gemma4") == ([], {})
-    # Flash-attn off or quantized K/V cache stays off (the pin is F16 K/V tiled FA only).
     for bad_args, bad_env in (
         (("--flash-attn", "off"), {}),
         (("-fa", "0"), {}),
@@ -916,7 +900,6 @@ def test_cpu_fa_query_tiles_and_pack_k8_cpu_only_x86(tmp_path, x86, monkeypatch)
             )
             == []
         )
-    # PACK_K8 is stacked on QUERY_TILES: turning QUERY_TILES off drops both; =on never lifts cpu_only or host.
     monkeypatch.setenv("UNSLOTH_CPU_FA_QUERY_TILES", "0")
     assert (
         lc._pin_opt_in_env(
@@ -983,25 +966,20 @@ def test_cpu_repack_mmid_gemm_cpu_only_gpt_oss_mxfp4(tmp_path, x86, monkeypatch)
         )
         return done, out
 
-    # Measured: CPU only (no GPU, --device none, -ngl 0), repack on, gpt-oss MXFP4 experts.
     assert run_mmid(mxfp4_moe, on_cpu = True) == ([REPACK_MMID], {REPACK_MMID: "1"})
     for args in (("--device", "none"), ("-ngl", "0")):
         assert run_mmid(mxfp4_moe, args)[0] == [REPACK_MMID], args
     assert run_mmid(mxfp4_moe, ("-nr", "--repack"), on_cpu = True)[0] == [REPACK_MMID]
-    # Hybrid GPU launches (experts on the CPU, the rest on the GPU) were not measured.
     for args in ((), ("--cpu-moe",), ("-ot", "exps=CPU"), ("--cpu-moe", *CACHE)):
         assert run_mmid(mxfp4_moe, args) == ([], {}), args
-    # MoE cache, --no-repack, LLAMA_ARG_REPACK=0 and the tiled-mm force stay off.
     assert run_mmid(mxfp4_moe, CACHE, on_cpu = True) == ([], {})
     assert run_mmid(mxfp4_moe, ("--no-repack",), on_cpu = True) == ([], {})
     assert run_mmid(mxfp4_moe, ("--repack", "-nr"), on_cpu = True) == ([], {})
     assert run_mmid(mxfp4_moe, env = {"LLAMA_ARG_REPACK": "0"}, on_cpu = True)[0] == []
     assert run_mmid(mxfp4_moe, env = {"GGML_CPU_TILED_MM_FORCE": "1"}, on_cpu = True)[0] == []
-    # Experts that are not MXFP4, and other architectures (even with MXFP4 experts), stay off.
     assert run_mmid(q8_moe, on_cpu = True) == ([], {})
     for arch in ("qwen3moe", "qwen4exp", "gemma4", "inkling2"):
         assert run_mmid(mxfp4_moe, on_cpu = True, arch = arch) == ([], {}), arch
-    # Linux x86_64 only: no Windows or ARM run, and =on does not lift the host gate.
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert run_mmid(mxfp4_moe, on_cpu = True) == ([], {})
     monkeypatch.setenv("UNSLOTH_CPU_REPACK_MMID_GEMM", "on")
@@ -1010,12 +988,10 @@ def test_cpu_repack_mmid_gemm_cpu_only_gpt_oss_mxfp4(tmp_path, x86, monkeypatch)
     monkeypatch.setattr("platform.machine", lambda: "aarch64")
     assert run_mmid(mxfp4_moe, on_cpu = True) == ([], {})
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
-    # =on does not lift cpu_only either.
     assert run_mmid(mxfp4_moe, ("--cpu-moe",)) == ([], {})
     monkeypatch.setenv("UNSLOTH_CPU_REPACK_MMID_GEMM", "off")
     assert run_mmid(mxfp4_moe, on_cpu = True) == ([], {})
     monkeypatch.delenv("UNSLOTH_CPU_REPACK_MMID_GEMM")
-    # A build without the switch never reads the GGUF header.
     old_dir = tmp_path / "old"
     old_dir.mkdir()
     old_bin = _build(old_dir, {"libggml-cpu-zen4.so": ("GGML_CPU_MMID_LOCAL_WIDE",)})

@@ -14829,7 +14829,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         markers = (_KV_LEND_CARRY_MARKER,),
     ),
-    # llama.cpp#795 on ROCm: measured on spilled Qwen4 only.
+    # llama.cpp#795: measured on spilled Qwen4 only.
     _PinOptIn(
         "LLAMA_SERVER_LM_TAIL_MERGE",
         "UNSLOTH_SERVER_LM_TAIL_MERGE",
@@ -14857,7 +14857,6 @@ _PIN_OPT_INS = (
         when = _moe_cache_on_mtp,
         markers = (_MOE_CACHE_EARLY_SCOPE_MARKER,),
     ),
-    # llama.cpp#802
     _PinOptIn(
         "GGML_CPU_FA_QUERY_TILES",
         "UNSLOTH_CPU_FA_QUERY_TILES",
@@ -14869,7 +14868,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux_or_windows,
         cpu_only = True,
     ),
-    # llama.cpp#802, measured on top of QUERY_TILES, Gemma 4 only
+    # llama.cpp#802: measured on Gemma 4 only.
     _PinOptIn(
         "GGML_CPU_FA_PACK_K8",
         "UNSLOTH_CPU_FA_PACK_K8",
@@ -14882,7 +14881,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux_or_windows,
         cpu_only = True,
     ),
-    # llama.cpp#797: measured on Linux CPU-only gpt-oss MXFP4 only.
+    # llama.cpp#797: measured on gpt-oss MXFP4 only.
     _PinOptIn(
         "GGML_CPU_REPACK_MMID_GEMM",
         "UNSLOTH_CPU_REPACK_MMID_GEMM",
