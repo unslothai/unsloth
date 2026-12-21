@@ -158,3 +158,38 @@ def test_unreadable_model_keeps_default(tmp_path, monkeypatch):
     (tmp_path / "bad.gguf").write_bytes(b"GGUF\3\0\0\0")
     for model in (tmp_path / "bad.gguf", tmp_path / "missing.gguf"):
         assert backend._fp4_act_prec_spawn_env([binary, "-m", str(model)], {}, (0,)) is None
+
+
+def test_draft_gguf_with_mxfp4_counts(tmp_path, monkeypatch):
+    draft = _gguf(tmp_path / "draft.gguf", DENSE_MXFP4)
+    for flag in ("-md", "--model-draft", "--spec-draft-model"):
+        _clear()
+        out = _env_for(tmp_path, monkeypatch, KQUANT, {0: 120}, args = (flag, draft))
+        assert out == {ENV: "q8"}, flag
+    _clear()
+    out = _env_for(tmp_path, monkeypatch, KQUANT, {0: 120}, env = {"LLAMA_ARG_MODEL_DRAFT": draft})
+    assert out == {"LLAMA_ARG_MODEL_DRAFT": draft, ENV: "q8"}
+
+
+def test_draft_gguf_without_fp4_or_missing_keeps_default(tmp_path, monkeypatch):
+    draft = _gguf(tmp_path / "draft.gguf", KQUANT)
+    assert _env_for(tmp_path, monkeypatch, KQUANT, {0: 120}, args = ("-md", draft)) is None
+    _clear()
+    missing = str(tmp_path / "nope.gguf")
+    assert _env_for(tmp_path, monkeypatch, KQUANT, {0: 120}, args = ("-md", missing)) is None
+    bad = tmp_path / "bad.gguf"
+    bad.write_bytes(b"GGUF\3\0\0\0")
+    for draft_path in (missing, str(bad)):
+        _clear()
+        out = _env_for(tmp_path, monkeypatch, NEMOCHONK, {0: 120}, args = ("-md", draft_path))
+        assert out == {ENV: "q8"}, draft_path
+    _clear()
+    assert _env_for(tmp_path, monkeypatch, KQUANT, {0: 120}, args = ("-hfd", "org/repo")) is None
+
+
+def test_fp4_only_in_a_later_shard_counts(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    first = _gguf(tmp_path / "m-00001-of-00002.gguf", KQUANT)
+    _gguf(tmp_path / "m-00002-of-00002.gguf", NEMOCHONK)
+    backend = _backend(monkeypatch, {0: 120})
+    assert backend._fp4_act_prec_spawn_env([binary, "-m", first], {}, (0,)) == {ENV: "q8"}
