@@ -14121,11 +14121,11 @@ def _cpu_runs_weight_types(
 
 
 _GGML_TYPE_MXFP4 = 39
-# Blackwell MMQ defaults to 4-bit activations (W4A4); q8 keeps W4A8. NemoChonk KLD vs CPU: 0.034 default, 0.0017 q8.
+# Blackwell MMQ defaults to 4-bit activations for FP4 weights (W4A4); q8 keeps W4A8, never less accurate,
+# costing prefill speed only (decode is q8_1 already). NemoChonk KLD vs CPU: 0.034 default, 0.0017 q8.
 _CUDA_MMQ_PREC_ENV = "GGML_CUDA_MMQ_PREC"
 _FP4_ACT_PREC_ENV = "UNSLOTH_FP4_ACT_PREC"
-# NVFP4-only models are excluded: their 4-bit-activation accuracy is not measured.
-_FP4_ACT_PREC_TYPES = frozenset({_GGML_TYPE_MXFP4})
+_FP4_ACT_PREC_TYPES = frozenset({_GGML_TYPE_MXFP4, _GGML_TYPE_NVFP4})
 
 
 def _blackwell_sm(sm: Optional[int]) -> bool:
@@ -37437,7 +37437,7 @@ class LlamaCppBackend:
         if value is None:
             return None
         logger.info(
-            "Launching with %s=%s: 8-bit activations for MXFP4 weights on Blackwell "
+            "Launching with %s=%s: 8-bit activations for FP4 weights on Blackwell "
             "(prompt processing; %s=auto keeps llama.cpp's 4-bit default).",
             _CUDA_MMQ_PREC_ENV,
             value,

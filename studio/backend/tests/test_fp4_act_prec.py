@@ -104,8 +104,15 @@ def test_older_cards_keep_default(tmp_path, monkeypatch, sm):
     assert _env_for(tmp_path, monkeypatch, NEMOCHONK, {0: sm}) is None
 
 
-def test_nvfp4_only_keeps_default(tmp_path, monkeypatch):
-    assert _env_for(tmp_path, monkeypatch, INKLING, {0: 120}) is None
+@pytest.mark.parametrize("sm", [100, 120, 121])
+def test_blackwell_nvfp4_only_gets_q8(tmp_path, monkeypatch, sm):
+    assert _env_for(tmp_path, monkeypatch, INKLING, {0: sm}) == {ENV: "q8"}
+
+
+def test_older_cards_nvfp4_keep_default(tmp_path, monkeypatch):
+    assert _env_for(tmp_path, monkeypatch, INKLING, {0: 89}) is None
+    assert _env_for(tmp_path, monkeypatch, INKLING, {0: 120}, env = {SWITCH: "auto"}) is None
+    assert _env_for(tmp_path, monkeypatch, INKLING, {0: 120}, env = {ENV: "q4"}) is None
 
 
 def test_k_quant_keeps_default(tmp_path, monkeypatch):
