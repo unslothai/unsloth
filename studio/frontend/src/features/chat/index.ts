@@ -774,6 +774,7 @@ export {
   askUserDrafts,
   askUserOptions,
   askUserShown,
+  awaitsUserAnswer,
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "./utils/ask-user";

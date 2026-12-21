@@ -139,6 +139,7 @@ import {
   isRewindCommand,
   isSkillsCommand,
   askUserDrafts,
+  awaitsUserAnswer,
   takeAskUserLiteralReply,
   useContextReportStore,
   useRewindDialogStore,
@@ -664,6 +665,7 @@ type PromptQueueTarget = {
   /** project captured when a new chat has no persisted row to read. */
   getQueueProjectId: () => string | null;
   getRunningThreadIds: () => string[];
+  awaitingAnswer: () => boolean;
   isRunning: () => boolean;
   append: (prompt: QueuedPrompt) => void | Promise<void>;
   complete: () => void;
@@ -1104,6 +1106,10 @@ async function dispatchQueuedPrompt(
   if (!isActivePromptQueueItem(run, item, generation)) {
     return;
   }
+  if (item.target.awaitingAnswer()) {
+    waitForPromptQueueTargetIdle(run, false);
+    return;
+  }
   appendQueuedPrompt(run, item);
 }
 
@@ -1508,6 +1514,9 @@ function handlePromptQueueRunState(
   const isRunning = isPromptQueueRunTargetRunning(run, runningByThreadId);
   const wasRunning = run.prevStoreRunning;
   run.prevStoreRunning = isRunning;
+  if (run.waitingForTargetIdle && !wasRunning && isRunning) {
+    schedulePromptQueueTargetStatePoll(run);
+  }
   if (!wasRunning || isRunning) {
     return;
   }
@@ -1776,11 +1785,11 @@ function stopPromptQueueRunForThreadIds(threadIds: string[]) {
   stopPromptQueueRun(threadIds);
 }
 
-function waitForPromptQueueTargetIdle(run: PromptQueueRun) {
+function waitForPromptQueueTargetIdle(run: PromptQueueRun, running = true) {
   clearPromptQueueRetryTimer(run);
   promptQueueActiveRunIds.delete(run.id);
   run.waitingForTargetIdle = true;
-  run.prevStoreRunning = true;
+  run.prevStoreRunning = running;
   syncPromptQueueUI();
   ensurePromptQueueSubscription();
 }
@@ -5035,6 +5044,7 @@ const Composer: FC<{
       getRunningThreadIds: () => {
         return getQueueThreadIds();
       },
+      awaitingAnswer: () => awaitsUserAnswer(getThreadRuntime()?.getState().messages.at(-1)),
       isRunning: () =>
         hasPreStreamRunReservation(getQueueThreadIds()) ||
         Boolean(getThreadRuntime()?.getState().isRunning),
@@ -5786,7 +5796,8 @@ const Composer: FC<{
     if (hasPendingAttachments) return;
     const liveThreadIsRunning =
       threadIsRunning || aui.thread().getState().isRunning;
-    const livePromptQueueActive = Boolean(
+    const answering = awaitsUserAnswer(aui.thread().getState().messages.at(-1));
+    const livePromptQueueActive = !answering && Boolean(
       findPromptQueueEntry(usePromptQueueUI.getState(), promptQueueThreadIds),
     );
     const livePreStreamRunActive =
@@ -5849,7 +5860,7 @@ const Composer: FC<{
       if (isResearchActive) {
         return;
       }
-      const queueAlreadyActive = Boolean(
+      const queueAlreadyActive = !answering && Boolean(
         findPromptQueueEntry(usePromptQueueUI.getState(), preStreamThreadIds),
       );
       if (waitForCurrentRun || queueAlreadyActive) {
@@ -6344,7 +6355,7 @@ const Composer: FC<{
 
       if (
         liveThreadIsRunning ||
-        livePromptQueueActive ||
+        (livePromptQueueActive && !awaitsUserAnswer(aui.thread().getState().messages.at(-1))) ||
         livePreStreamRunActive
       ) {
         event.preventDefault();

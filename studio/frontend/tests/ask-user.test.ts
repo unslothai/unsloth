@@ -10,6 +10,7 @@ import {
   askUserOptions,
   askUserShown,
   askUserSkipped,
+  awaitsUserAnswer,
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "../src/features/chat/utils/ask-user.ts";
@@ -51,6 +52,15 @@ test("only a shown question is interactive", () => {
   assert.equal(askUserShown(undefined), false);
 });
 
+test("a queued assignment waits for a person only after a successful question", () => {
+  const part = { type: "tool-call", toolName: "ask_user", result: "Asked the user: Which?" };
+  const message = { role: "assistant", content: [part] };
+  assert.ok(awaitsUserAnswer(message));
+  assert.equal(awaitsUserAnswer({ ...message, role: "user" }), false);
+  assert.equal(awaitsUserAnswer({ ...message, content: [{ ...part, result: "Error" }] }), false);
+  assert.equal(awaitsUserAnswer({ ...message, content: [{ ...part, toolName: "bash" }] }), false);
+});
+
 test("the user's reply marks the matching option", () => {
   const options = ["React", "Vue"];
   assert.equal(askUserChosen(options, " vue "), 1);
@@ -64,18 +74,18 @@ test("only interactive chats can opt into follow-up questions", () => {
     "utf8",
   );
   assert.equal(
-    adapter.match(/\.\.\.askUserTool\(userTexts\(messages\)\),/g)?.length,
+    adapter.match(/\.\.\.askUserTool\(messages\),/g)?.length,
     1,
   );
   assert.equal(
     adapter.match(
-      /\.\.\.askUserTool\(userTexts\(outboundMessages\), !options\.pairId && !queuedRunSettings\),/g,
+      /\.\.\.askUserTool\(messages, !options\.pairId && !queuedRunSettings\),/g,
     )?.length,
     2,
   );
   assert.match(
     adapter,
-    /interactive &&\s+useChatPreferencesStore\.getState\(\)\.followUpQuestions &&\s+!askUserSkipped\(/,
+    /!interactive \|\| !useChatPreferencesStore\.getState\(\)\.followUpQuestions/,
   );
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
 });

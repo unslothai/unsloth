@@ -69,6 +69,13 @@ export function askUserShown(result: unknown): boolean {
   return typeof result === "string" && result.startsWith(ASK_USER_SHOWN_PREFIX);
 }
 
+export function awaitsUserAnswer(message?: { role: string; content: unknown }): boolean {
+  return message?.role === "assistant" && Array.isArray(message.content) &&
+    message.content.some((part) =>
+      part?.type === "tool-call" && part.toolName === ASK_USER_TOOL_NAME && askUserShown(part.result),
+    );
+}
+
 export function askUserChosen(
   options: string[],
   answer: string | null,

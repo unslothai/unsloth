@@ -589,12 +589,14 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 
-function askUserTool(userMessages: string[], interactive = true): string[] {
-  return interactive &&
-    useChatPreferencesStore.getState().followUpQuestions &&
-    !askUserSkipped(userMessages.at(-1), translate("askUser.skipMessage"))
-    ? [ASK_USER_TOOL_NAME]
-    : [];
+function askUserTool(messages: Parameters<typeof userTexts>[0], interactive = true): string[] {
+  if (!interactive || !useChatPreferencesStore.getState().followUpQuestions) return [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role !== "user") continue;
+    if (askUserSkipped(messageText(messages[i].content), translate("askUser.skipMessage"))) return [];
+    break;
+  }
+  return [ASK_USER_TOOL_NAME];
 }
 
 /** A dropped connection no longer ends the server's reply, so Stop ends it by stream id. */
@@ -2681,7 +2683,7 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
-      ...askUserTool(userTexts(messages)),
+      ...askUserTool(messages),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -7698,7 +7700,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
-                      ...askUserTool(userTexts(outboundMessages), !options.pairId && !queuedRunSettings),
+                      ...askUserTool(messages, !options.pairId && !queuedRunSettings),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -7942,7 +7944,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
-                    ...askUserTool(userTexts(outboundMessages), !options.pairId && !queuedRunSettings),
+                    ...askUserTool(messages, !options.pairId && !queuedRunSettings),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
