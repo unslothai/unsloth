@@ -214,8 +214,7 @@ _SCALE_RE = re.compile(r"^\s*[-+]?\.?\d")
 
 
 def _drive_free_adapter_item(item: str, cwd_drive: str) -> tuple[str, Optional[str]]:
-    """One FNAME[:SCALE] item with a same-drive letter dropped; the second value is the path when a
-    scaled item's file sits on another drive and cannot be rewritten."""
+    """FNAME[:SCALE] with a same-drive letter dropped, plus the path when it sits on another drive."""
     path, sep, scale = item.rpartition(":")
     if not sep or not _SCALE_RE.match(scale):
         path, sep, scale = item, "", ""
@@ -224,8 +223,7 @@ def _drive_free_adapter_item(item: str, cwd_drive: str) -> tuple[str, Optional[s
     if path[:2].upper() != cwd_drive.upper():
         # Without a scale every build refuses the value, so the drive is not what to blame.
         return item, path if sep else None
-    # "C:\x.gguf" -> "\x.gguf", and "C:x.gguf" -> "x.gguf": the child resolves both against its cwd,
-    # which is on that drive. "C:\\x.gguf" needs one separator too, as "\\x" names a UNC share.
+    # A leading "\\" would name a UNC share, so keep one separator.
     rest = path[2:]
     if rest[:1] in ("\\", "/"):
         rest = rest[0] + rest.lstrip("\\/")
@@ -233,8 +231,7 @@ def _drive_free_adapter_item(item: str, cwd_drive: str) -> tuple[str, Optional[s
 
 
 def drive_lettered_scaled_item(item: str) -> Optional[str]:
-    """The file of a FNAME:SCALE item with a Windows drive letter and a numeric scale, else None.
-    Any drive: newer llama.cpp builds split at the last ':' and load it. Sizing reads the file here."""
+    """The file of a drive-lettered FNAME:SCALE item, which builds splitting at the last ':' load."""
     path, sep, scale = item.rpartition(":")
     if not sep or not _SCALE_RE.match(scale) or not _DRIVE_LETTER_RE.match(path):
         return None
@@ -244,10 +241,8 @@ def drive_lettered_scaled_item(item: str) -> Optional[str]:
 def drive_free_scaled_adapter_argv(
     argv: list[str], cwd: Optional[str] = None
 ) -> tuple[list[str], list[str]]:
-    """Older llama.cpp builds split each --lora-scaled / --control-vector-scaled item on EVERY ':'
-    (common/arg.cpp), so a Windows drive letter ("C:\\x.gguf:0.5") is refused with "FNAME:SCALE"
-    however it is quoted (#22638). Drops the drive letter of a file on the child's own drive, a
-    path Windows resolves to the same file. Returns the argv and the paths on other drives."""
+    """Older llama.cpp builds split scaled adapter items on every ':', refusing a drive letter
+    (#22638): drop it for files on the child's drive. Returns the argv and paths on other drives."""
     import ntpath
 
     cwd_drive = ntpath.splitdrive(cwd or os.getcwd())[0]
@@ -280,8 +275,7 @@ def drive_free_scaled_adapter_argv(
 
 
 def scaled_adapter_drive_refused(flag: Optional[str], args: Optional[Iterable[str]]) -> bool:
-    """Whether a refused scaled flag comes down to a drive letter: a file sits on another drive and
-    no item lacks a numeric scale, which every build refuses. Elsewhere "m:x.gguf" is a file name."""
+    """Whether a refused scaled flag comes down to a file on another drive, every item scaled."""
     if sys.platform != "win32" or flag not in _SCALED_ADAPTER_FLAGS:
         return False
     values = [value for name, value in owner_only_path_args(args) if name == flag]

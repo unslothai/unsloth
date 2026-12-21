@@ -10793,8 +10793,7 @@ def _sidecar_adapter_paths(extra_args: Optional[Iterable[str]]) -> list[str]:
             if sys.platform == "win32":
                 from core.inference.llama_server_args import drive_lettered_scaled_item
 
-                # Newer builds read a drive letter and the spawn drops a same-drive one for the rest
-                # (#22638), so the child loads the file: charge it.
+                # The child loads it: newer builds read the drive, and the spawn drops a same-drive one.
                 drive_lettered = drive_lettered_scaled_item(entry)
                 if drive_lettered is not None:
                     paths.append(drive_lettered)
@@ -35013,8 +35012,7 @@ class LlamaCppBackend:
             if _owned_by_user:
                 from core.inference.llama_server_args import scaled_adapter_drive_refused
 
-                # Only a drive letter the spawn could not drop (another drive) earns this advice (#22638);
-                # a value failing on its scale keeps the plain hint below.
+                # Only another drive, which the spawn cannot drop, earns the drive advice (#22638).
                 if scaled_adapter_drive_refused(_failed_flag, extra_args):
                     return (
                         f"llama-server rejected the value for '{_arg}'{_tail}. Older "
@@ -57359,8 +57357,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _drive_free_scaled_adapters(argv: list, cwd: Optional[str]) -> list:
-        """Windows: older llama.cpp builds cannot parse a drive letter in a scaled adapter flag (#22638),
-        so a file on the child's drive is passed drive-relative; one elsewhere is warned."""
+        """Windows: pass same-drive scaled adapters without the drive letter older builds refuse."""
         import ntpath
 
         from core.inference.llama_server_args import drive_free_scaled_adapter_argv

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#22638: llama.cpp splits every --lora-scaled / --control-vector-scaled item on each ':'
-(common/arg.cpp), so a Windows drive letter is refused with "lora-scaled format: FNAME:SCALE"."""
+"""#22638: older llama.cpp builds split --lora-scaled / --control-vector-scaled items on every ':'."""
 
 import sys
 from pathlib import Path
