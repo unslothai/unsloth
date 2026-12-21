@@ -345,9 +345,7 @@ def chat(
     err = Console(stderr = True)
     is_mlx_distributed, rank, _world_size = mlx_distributed_info()
     should_print = rank == 0
-    image_swap_requirement = (
-        "--image-generator requires a local Unsloth server and a single GGUF or Transformers chat."
-    )
+    image_swap_requirement = "--image-generator requires a local Unsloth server and a single GGUF, MLX or Transformers chat."
     if image_generator and (compare or no_server or is_mlx_distributed):
         raise typer.BadParameter(image_swap_requirement)
 

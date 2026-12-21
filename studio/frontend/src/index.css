@@ -2043,16 +2043,17 @@ html.pointer-cursors
 }
 
 /* JS-driven springs are handled via MotionConfig in the provider.
-   0s, not 0.01ms, on `*`: transition-property defaults to all, so a nonzero duration transitions
-   every property of every element (Chromium: thousands of no-op scrollbar-color transitions per
-   restyle in a long chat). Class-declared transitions and the overlays native-view.ts follows
-   keep 0.01ms so transitionend still fires. */
+   initial (0s), not 0.01ms, on `*`: transition-property defaults to all, so a nonzero duration
+   transitions every property of every element (Chromium: thousands of no-op scrollbar-color
+   transitions per restyle in a long chat). initial, not a written 0s: both compute to 0s, but a
+   written 0s on every element makes WebKit's restyles far slower. Class-declared transitions and
+   the overlays native-view.ts follows keep 0.01ms so transitionend still fires. */
 html.force-reduced-motion *,
 html.force-reduced-motion *::before,
 html.force-reduced-motion *::after {
 	animation-duration: 0.01ms !important;
 	animation-iteration-count: 1 !important;
-	transition-duration: 0s !important;
+	transition-duration: initial !important;
 	scroll-behavior: auto !important;
 }
 html.force-reduced-motion :is([class*="transition"], [data-sonner-toast], .find-bar-surface, [data-native-clickable], [data-native-rail] > *) {
@@ -6870,7 +6871,7 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	html:not(.force-motion) *::after {
 		animation-duration: 0.01ms !important;
 		animation-iteration-count: 1 !important;
-		transition-duration: 0s !important;
+		transition-duration: initial !important;
 		scroll-behavior: auto !important;
 	}
 	/* Same split as the html.force-reduced-motion block above. */

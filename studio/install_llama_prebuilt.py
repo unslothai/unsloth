@@ -10998,13 +10998,13 @@ def _route_to_vulkan_prebuilt(
         if host.is_linux:
             log(
                 f"AMD GPU arch {active} has no ROCm kernels; installing the Vulkan "
-                "llama.cpp prebuilt instead"
+                "Unsloth optimized llama.cpp prebuilt instead"
             )
         else:
             log(
                 "Active AMD GPU arch is not supported by the Windows HIP prebuilt "
-                f"({active}); installing the Vulkan llama.cpp prebuilt, which runs on "
-                "every AMD GPU here"
+                f"({active}); installing the Vulkan Unsloth optimized llama.cpp prebuilt, "
+                "which runs on every AMD GPU here"
             )
         host = _vulkan_only_host(host)
         persist_backend = "auto"
@@ -11012,7 +11012,7 @@ def _route_to_vulkan_prebuilt(
         log(
             "AMD integrated GPU detected "
             f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
-            "llama.cpp prebuilt, which is faster on these parts than ROCm"
+            "Unsloth optimized llama.cpp prebuilt, which is faster on these parts than ROCm"
         )
         host = _vulkan_only_host(host)
         persist_backend = "auto"
@@ -11020,7 +11020,7 @@ def _route_to_vulkan_prebuilt(
         log(
             "AMD RDNA 4 GPU detected "
             f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
-            "llama.cpp prebuilt, which decodes faster on these cards than ROCm "
+            "Unsloth optimized llama.cpp prebuilt, which decodes faster on these cards than ROCm "
             "(UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
         )
         host = _vulkan_only_host(host)
@@ -11034,12 +11034,13 @@ def _route_to_vulkan_prebuilt(
         # Persist as automatic so these installs stay eligible for the CPU crash recovery.
         persist_backend = "auto" if (amd_no_hip_host or amd_igpu_host) else "vulkan"
     elif auto_intel:
-        log("Intel GPU detected; installing the Vulkan llama.cpp prebuilt")
+        log("Intel GPU detected; installing the Vulkan Unsloth optimized llama.cpp prebuilt")
         persist_backend = None
     else:
         names = ", ".join(dict.fromkeys(_vulkan_auto_gpu_devices()))
         log(
-            f"Vulkan GPU found ({names}); installing the Vulkan llama.cpp prebuilt, "
+            f"Vulkan GPU found ({names}); installing the Vulkan "
+            "Unsloth optimized llama.cpp prebuilt, "
             "with the CPU bundle as fallback"
         )
         host = dataclasses_replace(_vulkan_only_host(host), vulkan_device_required = True)
@@ -11627,11 +11628,11 @@ def install_prebuilt(
                     )
             if install_dir.exists():
                 log(
-                    f"existing llama.cpp install detected at {install_dir}; validating staged prebuilt update before replacement"
+                    f"existing Unsloth optimized llama.cpp install detected at {install_dir}; validating staged prebuilt update before replacement"
                 )
             else:
                 log(
-                    f"no existing llama.cpp install detected at {install_dir}; performing fresh prebuilt install"
+                    f"no existing Unsloth optimized llama.cpp install detected at {install_dir}; performing fresh prebuilt install"
                 )
 
             # Listing failures become PrebuiltFallback here, not in the resolver: --resolve-prebuilt turns

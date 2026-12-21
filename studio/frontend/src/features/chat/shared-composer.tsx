@@ -2197,6 +2197,7 @@ export function SharedComposer({
           hasAudioInput: Boolean(resp.has_audio_input),
           hasVideoInput: Boolean(resp.has_video_input),
           speaks: Boolean(resp.speaks),
+          chatAudio: Boolean(resp.chat_audio),
         };
         if (idx === -1) {
           store.setModels([

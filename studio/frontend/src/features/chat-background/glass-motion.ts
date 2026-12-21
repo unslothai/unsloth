@@ -197,6 +197,10 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
 
   // Portal popups are marked before their first frame; only body's children are watched.
   const onMutations = (records: MutationRecord[]) => {
+    if (lastScroller && !lastScroller.isConnected) {
+      lastScroller = null;
+      lastTargets = null;
+    }
     for (const record of records) {
       for (const node of record.addedNodes) {
         if (!isElement(node)) continue;

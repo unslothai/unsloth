@@ -3015,12 +3015,12 @@ function Ensure-VCRedist {
     }
     if (Test-SetupUacUnanswerable) {
         step "vcredist" "missing; not installed (needs admin approval, and this run is unattended)" "Yellow"
-        substep "torch and the prebuilt llama.cpp need it. Run this once in an Admin terminal:" "Yellow"
+        substep "torch and the Unsloth optimized llama.cpp prebuilt need it. Run this once in an Admin terminal:" "Yellow"
         substep "winget install --id Microsoft.VCRedist.2015+.x64 --source winget --accept-package-agreements --accept-source-agreements" "Yellow"
         substep "(or install https://aka.ms/vs/17/release/vc_redist.x64.exe)" "Yellow"
         return
     }
-    Write-StudioLine "Microsoft Visual C++ Redistributable (2015-2022) is missing; the prebuilt llama.cpp and PyTorch need it. Installing the runtime..." -ForegroundColor Yellow
+    Write-StudioLine "Microsoft Visual C++ Redistributable (2015-2022) is missing; the Unsloth optimized llama.cpp prebuilt and PyTorch need it. Installing the runtime..." -ForegroundColor Yellow
     if ($null -ne (Get-Command winget -ErrorAction SilentlyContinue)) {
         try {
             Invoke-SetupCommand { winget install --id Microsoft.VCRedist.2015+.x64 --source winget --accept-package-agreements --accept-source-agreements } | Out-Null
@@ -5021,7 +5021,7 @@ if (-not $NvccPath -and $RequireOrExit) {
 
 if (-not $NvccPath) {
     if (-not $RequireOrExit) {
-        substep "no driver-compatible CUDA Toolkit found -- skipping; prebuilt llama.cpp needs no local toolkit" "Yellow"
+        substep "no driver-compatible CUDA Toolkit found -- skipping; the Unsloth optimized llama.cpp prebuilt needs no local toolkit" "Yellow"
         $script:CudaToolkitReady = $false
         return
     }
@@ -9722,7 +9722,7 @@ if ($LocalLlamaCppSrc) {
             if ((Get-PathState -Path $LlamaCppDir) -ne "Absent") {
                 step "llama.cpp" "install blocked; existing install could not be replaced" "Yellow"
                 substep "Close Unsloth or other llama.cpp users, or repair the ACLs on $LlamaCppDir, then retry" "Yellow"
-                Exit-SetupFailure "llama.cpp install is blocked; the existing install could not be replaced" 3
+                Exit-SetupFailure "Unsloth optimized llama.cpp install is blocked; the existing install could not be replaced" 3
             }
         }
         cmd /c "mklink /J `"$LlamaCppDir`" `"$ResolvedLocal`"" 2>&1 | Out-Null
@@ -9887,9 +9887,9 @@ if ($LocalLlamaCppLinked) {
             } else {
                 substep "Close Unsloth or other llama.cpp users and retry" "Yellow"
             }
-            Exit-SetupFailure "llama.cpp install is blocked; the existing install could not be replaced" 3
+            Exit-SetupFailure "Unsloth optimized llama.cpp install is blocked; the existing install could not be replaced" 3
         } elseif ($prebuiltExit -eq 4) {
-            step "llama.cpp" "not enough disk space to install llama.cpp" "Yellow"
+            step "llama.cpp" "not enough disk space to install Unsloth optimized llama.cpp" "Yellow"
             Write-LlamaFailureLog -Output $prebuiltOutput
             substep "Free up disk or move UNSLOTH_STUDIO_HOME/TEMP to a larger volume, then re-run" "Yellow"
             $PreservedLlamaServerFound = $false
@@ -9912,7 +9912,7 @@ if ($LocalLlamaCppLinked) {
                 substep "Existing install was restored" "Yellow"
             }
             substep "Check the error above, choose another backend, or retry" "Yellow"
-            Exit-SetupFailure "The selected llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
+            Exit-SetupFailure "The selected Unsloth optimized llama.cpp backend could not be installed, so the installer will not substitute a different source backend."
         } elseif ($prebuiltExit -eq 2) {
             $keptBackend = Get-GpuPrebuiltToKeepOverSourceBuild -InstallDir $LlamaCppDir
             if ($keptBackend) {
@@ -9926,7 +9926,7 @@ if ($LocalLlamaCppLinked) {
             if (Test-Path -LiteralPath $LlamaCppDir) {
                 substep "Prebuilt update failed; existing install was restored or cleaned before source build fallback" "Yellow"
             }
-            substep "Prebuilt llama.cpp path unavailable or failed validation -- falling back to source build" "Yellow"
+            substep "Unsloth optimized llama.cpp prebuilt unavailable or failed validation -- falling back to source build" "Yellow"
             $NeedLlamaSourceBuild = $true
             $script:LlamaSourceBuildIsFallback = $true
             }
@@ -9937,7 +9937,7 @@ if ($LocalLlamaCppLinked) {
                 substep "Existing install was restored or left unchanged" "Yellow"
             }
             substep "Source build was not started because it cannot repair an unexpected helper or permissions error" "Yellow"
-            Exit-SetupFailure "llama.cpp prebuilt helper failed unexpectedly (exit code $prebuiltExit). Check the error above and retry setup."
+            Exit-SetupFailure "Unsloth optimized llama.cpp prebuilt helper failed unexpectedly (exit code $prebuiltExit). Check the error above and retry setup."
         }
 }
 
@@ -10140,7 +10140,7 @@ if ($NeedLlamaSourceBuild -and -not $script:LlamaBuildToolsDeclined) {
         }
     }
 } else {
-    substep "OpenSSL dev install skipped -- prebuilt llama.cpp already validated" "Yellow"
+    substep "OpenSSL dev install skipped -- Unsloth optimized llama.cpp prebuilt already validated" "Yellow"
 }
 
 # ==========================================================================
@@ -10290,7 +10290,7 @@ if ($LocalLlamaCppLinked) {
         # A HIP source build needs the full HIP SDK.
         $_amdArch = if ($script:ROCmGfxArch) { $script:ROCmGfxArch } else { "ROCm" }
         substep "[WARN] AMD GPU ($_amdArch) detected, but the GPU-accelerated ROCm" "Yellow"
-        substep "       llama.cpp prebuilt could not be installed -- falling back to a CPU build." "Yellow"
+        substep "       Unsloth optimized llama.cpp prebuilt could not be installed -- falling back to a CPU build." "Yellow"
         substep "       The prebuilt is the AMD GPU path (no HIP SDK required). To restore GPU" "Yellow"
         substep "       acceleration: re-run the installer (check your network / proxy), or set" "Yellow"
         substep "       UNSLOTH_LLAMA_RELEASE_TAG to a tag with a gfx prebuilt for your GPU." "Yellow"
@@ -10787,7 +10787,7 @@ $DoneLabel = if ($env:SKIP_STUDIO_BASE -eq "1") { "Unsloth Studio Setup Complete
 if ($script:StudioVtOk -and -not $env:NO_COLOR) {
     Write-StudioLine ("  {0}{1}{2}" -f (Get-StudioAnsi Dim), $Rule, (Get-StudioAnsi Reset))
     if ($script:LlamaCppDegraded) {
-        Write-StudioLine ("  " + (Get-StudioAnsi Warn) + "$DoneLabel (limited: llama.cpp unavailable)" + (Get-StudioAnsi Reset))
+        Write-StudioLine ("  " + (Get-StudioAnsi Warn) + "$DoneLabel (limited: Unsloth optimized llama.cpp unavailable)" + (Get-StudioAnsi Reset))
     } else {
         Write-StudioLine ("  " + (Get-StudioAnsi Title) + $DoneLabel + (Get-StudioAnsi Reset))
     }
@@ -10795,7 +10795,7 @@ if ($script:StudioVtOk -and -not $env:NO_COLOR) {
 } else {
     Write-StudioLine "  $Rule" -ForegroundColor DarkGray
     if ($script:LlamaCppDegraded) {
-        Write-StudioLine "  $DoneLabel (limited: llama.cpp unavailable)" -ForegroundColor Yellow
+        Write-StudioLine "  $DoneLabel (limited: Unsloth optimized llama.cpp unavailable)" -ForegroundColor Yellow
     } else {
         Write-StudioLine "  $DoneLabel" -ForegroundColor Green
     }
@@ -10814,7 +10814,7 @@ if ($script:LlamaCppDegraded -and $env:SKIP_STUDIO_BASE -eq "1") {
     # Tauri mode reports instead of aborting, as setup.sh does: a non-zero exit fails the whole install.
     # [TAURI:PROGRESS], not [TAURI:STEP], which would push the step counter past INSTALL_STEPS.
     if (@("1", "true") -contains $env:UNSLOTH_TAURI_MODE) {
-        [Console]::Out.WriteLine("[TAURI:PROGRESS] llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds")
+        [Console]::Out.WriteLine("[TAURI:PROGRESS] Unsloth optimized llama.cpp unavailable; GGUF inference is disabled until 'unsloth studio update' succeeds")
         [Console]::Out.WriteLine("[TAURI:DIAG] llama_cpp=unavailable")
         [Console]::Out.Flush()
     } elseif ($script:LlamaBuildToolsDeclined) {

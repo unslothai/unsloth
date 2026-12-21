@@ -1451,14 +1451,13 @@ class HttpChatBackend:
             raise typer.Exit(code = 1)
         loaded = loaded if isinstance(loaded, dict) else {}
         if self.image_generator and (
-            loaded.get("is_mlx")
-            or loaded.get("is_npu")
+            loaded.get("is_npu")
             or loaded.get("is_audio")
             or loaded.get("is_diffusion")
             or loaded.get("engine", "auto") != "auto"
         ):
             raise typer.BadParameter(
-                "Image swapping requires a GGUF or Transformers chat model.",
+                "Image swapping requires a GGUF, MLX or Transformers chat model.",
                 param_hint = "--image-generator",
             )
         self.supports_images = bool(loaded.get("is_vision"))

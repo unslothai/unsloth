@@ -141,9 +141,8 @@ test("the context meter marks where a cloud chat compacts", () => {
   assert.equal(enText("chatExtras.contextUsage.autoCompactsAt"), "Auto-compacts at");
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /total=\{isExternalModel \? cloudContextWindow : loadedContextLength\}/);
-  assert.match(page, /compactAt=\{isExternalModel \? cloudCompactAt : localCompactAt\}/);
+  assert.match(page, /compactAt=\{isExternalModel \? cloudCompactionThreshold : localCompactAt\}/);
   assert.match(page, /const cloudCompactionThreshold =\s*isExternalModel && autoCompactEnabled/);
-  assert.match(page, /activeExternalProviderType === "openai_codex" \? null : cloudCompactionThreshold/);
 });
 
 test("the thread says whether history was summarized or had to be dropped", () => {
@@ -174,6 +173,7 @@ test("the thread says whether history was summarized or had to be dropped", () =
 
 test("the connection form stores Auto-compact at with the connection", () => {
   const dialog = readSrc("features/chat/chat-providers-dialog.tsx");
+  assert.doesNotMatch(dialog, /const supportsAutoCompactTokens =[^;]*openai_codex/);
   assert.match(dialog, /id="provider-auto-compact-tokens"/);
   assert.match(dialog, /parseAutoCompactPercent\(autoCompactPercentDraft\)/);
   assert.match(dialog, /autoCompactPercent != null \? \{ autoCompactTokens: null \} : \{\}/);

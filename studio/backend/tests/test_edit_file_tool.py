@@ -84,6 +84,27 @@ class TestReplacement:
         assert target.read_text() == "v = 2\nv = 2\n"
         assert "2 replacements" in result
 
+    def test_overlapping_candidates_need_more_context(self, workdir):
+        target = workdir / "events.txt"
+        original = "start\nretry\nretry\nretry\ndone\n"
+        target.write_text(original)
+        result = _edit(path = target.name, old_string = "retry\nretry", new_string = "ok")
+        assert target.read_text() == original
+        assert "2 places" in result
+        assert "line 2" in result and "line 3" in result
+
+    def test_ambiguous_edit_can_be_retried_from_bounded_examples(self, workdir):
+        target = workdir / "settings.ini"
+        text = "".join(f"[region-{i}]\nlimit=4\n" for i in range(5000))
+        target.write_text(text)
+        result = _edit(path = target.name, old_string = "limit=4", new_string = "limit=8")
+        assert target.read_text() == text
+        assert len(result) < 600
+        assert "line 4" in result and "[region-1]" in result and "[region-4999]" not in result
+        old = "[region-1]\nlimit=4"
+        _edit(path = target.name, old_string = old, new_string = old.replace("4", "8"))
+        assert target.read_text() == text.replace(old, old.replace("4", "8"))
+
     def test_only_the_first_match_changes_without_replace_all(self, workdir):
         target = workdir / "a.py"
         target.write_text("head\nv = 1\nmid\nv = 1\ntail\n")

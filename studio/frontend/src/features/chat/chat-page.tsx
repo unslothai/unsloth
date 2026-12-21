@@ -209,6 +209,7 @@ import {
 } from "./artifacts/store";
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
 import { McpServersDialogMount } from "./mcp-composer-button";
+import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
   ResearchActivityPanel,
@@ -405,7 +406,7 @@ import {
   saveChatItemAsProjectSource,
 } from "./prompt-storage/prompt-storage-dialog";
 import { ExportFormatItems } from "./components/export-format-items";
-import { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
+import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
 
@@ -3485,7 +3486,6 @@ export function ChatPage({
           autoCompactPercent: chatAutoCompactPercentInEffect,
         })
       : null;
-  const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
   const localCompactAt =
     !isExternalModel && autoCompactEnabled && loadedIsGguf
       ? localCompactionTrigger({
@@ -5137,6 +5137,7 @@ export function ChatPage({
   const lastOpenRouterChosenModel = useChatRuntimeStore(
     (s) => s.lastOpenRouterChosenModel,
   );
+  const claudeAgentNames = useClaudeAgentModelNames((s) => s.names);
   const modelNamesVersion = useModelDisplayNamesVersion();
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
@@ -5150,7 +5151,11 @@ export function ChatPage({
         .flatMap((provider) =>
           provider.models.map((model) => {
             // OpenRouter free router: show `openrouter:<chosen>` minus `/free` and the org prefix.
-            let displayName = providerModelDisplayName(provider.providerType, model);
+            let displayName = connectionModelLabel(
+              provider.providerType,
+              model,
+              claudeAgentNames,
+            );
             if (
               provider.providerType === "openrouter" &&
               model === "openrouter/free" &&
@@ -5172,7 +5177,12 @@ export function ChatPage({
             };
           }),
         ),
-    [externalProvidersForChat, lastOpenRouterChosenModel, modelNamesVersion],
+    [
+      externalProvidersForChat,
+      lastOpenRouterChosenModel,
+      claudeAgentNames,
+      modelNamesVersion,
+    ],
   );
   // An unticked model looks like a withdrawn one; the connection's cached catalog tells them apart.
   const externalConnections = useMemo<ExternalConnectionRef[]>(
@@ -5828,10 +5838,10 @@ export function ChatPage({
                                 renderUsage={renderUsage}
                                 memoryContextLength={isExternalModel ? cloudCompactionThreshold : (loadedContextLength ?? 4096)}
                                 memoryConnection={isExternalModel ? memoryConnection : null}
-                                compactAt={isExternalModel ? cloudCompactAt : localCompactAt}
+                                compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
                                 autoCompact={
                                   isExternalModel
-                                    ? cloudCompactAt !== null
+                                    ? cloudCompactionThreshold !== null
                                       ? {
                                           window: cloudTriggerWindow,
                                           connectionPercent: connectionAutoCompactPercent,
@@ -5852,7 +5862,7 @@ export function ChatPage({
                           used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
                           total={isExternalModel ? cloudContextWindow : loadedContextLength}
                           cloud={isExternalModel}
-                          compactAt={isExternalModel ? cloudCompactAt : localCompactAt}
+                          compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
                           cached={usageRows.cached}
                           cacheWrites={usageRows.cacheWrites}
                           promptTokens={usageRows.promptTokens}
@@ -5881,7 +5891,9 @@ export function ChatPage({
                               ? contextBreakdown
                               : null
                           }
-                          className="h-[var(--studio-chat-control-height,34px)]"
+                          // The 30px of the header's icon buttons: the 33px control height centred them
+                          // on a half pixel, which WebKit snaps a pixel low.
+                          className="h-[calc(30px*var(--ui-space-scale,1))]"
                         />,
                         contextMeterHost,
                       )}

@@ -3,7 +3,7 @@
 
 """--batch-size 3072 for single-GPU CUDA pinned Auto expert-cache launches at -ub 1536, so layer-major prompt groups
 engage. Default on for Qwen4 UD-Q4_K_XL MTP / DFlash plans on Linux (12 GB MTP, 24 GB DFlash); other models, plans
-and Windows only with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1; =0 keeps 2048. The 12 GB Qwen4 IQ3 rule is unchanged."""
+and Windows only with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1."""
 
 from __future__ import annotations
 
@@ -194,7 +194,8 @@ def test_iq3_rule_and_its_kill_switch_unchanged():
         (["--ubatch-size", "1024"], {}, {}),
         (["--flash-attn", "off"], {}, {}),
         (["--moe-cache-mib", "2048"], {}, {}),
-        (["--load-mode", "mmap"], {}, {}),
+        (["--load-mode", "mlock"], {}, {}),
+        (["--load-mode", "dio"], {}, {}),
         (["-c", "2048"], {}, {}),
         ([], {}, {"gpu_backend": "rocm"}),
         ([], {}, {"gpu_backend": "vulkan"}),
@@ -258,3 +259,190 @@ def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
     assert sorted(got) == sorted(_MOVED_CELLS)
     for cid in _MOVED_CELLS:
         assert got[cid] == golden[cid].replace(" b=3072 ub=1536 ", " b=- ub=1536 "), cid
+
+
+_SIZED_MMAP_SWITCH = "UNSLOTH_MOE_PROMPT_GROUP_SIZED_MMAP"
+
+_CMD_4090_Q4_DFLASH_MMAP = [
+    "--parallel",
+    "2",
+    "--flash-attn",
+    "on",
+    "-c",
+    "209920",
+    "--ubatch-size",
+    "1536",
+    "--fit",
+    "on",
+    "--model-draft",
+    "dflash-Qwen4-35B-A3B-Q8_0.gguf",
+    "--spec-type",
+    "draft-dflash",
+    "--spec-draft-n-max",
+    "3",
+    "--cache-ram",
+    "8192",
+    "--moe-cache-mib",
+    "auto",
+    "--fit-target",
+    "1740",
+]
+
+
+def _sized_mmap(switch):
+    return {} if switch is None else {_SIZED_MMAP_SWITCH: switch}
+
+
+@pytest.mark.parametrize("extra", [[], ["--load-mode", "mmap"]], ids = ["auto_mode", "mmap_named"])
+def test_measured_mmap_plan_default_on(extra):
+    cmd = [*_CMD_4090_Q4_DFLASH_MMAP, *extra]
+    assert _call(cmd) == _PAIR
+    assert _call(cmd, switch_env = _sized_mmap("1")) == _PAIR
+    assert _call([*cmd, "--spec-type", "draft-mtp"]) == _PAIR
+
+
+@pytest.mark.parametrize("val", ["0", "off"])
+def test_mmap_kill_switches(val):
+    assert _call(_CMD_4090_Q4_DFLASH_MMAP, switch_env = {_SIZED_MMAP_SWITCH: val}) == []
+    assert _call(_CMD_4090_Q4_DFLASH_MMAP, switch_env = {_SWITCH: val}) == []
+    assert _call(_CMD_4090_Q4_DFLASH_MMAP, switch_env = {_SWITCH: val, _SIZED_MMAP_SWITCH: "1"}) == []
+    assert _call(_CMD_4090_Q4_DFLASH, switch_env = {_SIZED_MMAP_SWITCH: val}) == _PAIR
+
+
+@pytest.mark.parametrize(
+    "cmd, kw, measured_q4",
+    [
+        ([*_CMD_4090_Q4_DFLASH_MMAP, "--moe-cache-mib", "8448"], {}, True),
+        ([*_CMD_4090_Q4_DFLASH, "--moe-cache-mib=4096"], {}, True),
+        (_CMD_4090_Q4_DFLASH_MMAP, {"qwen4_q4": False}, False),
+        ([*_CMD_4090_Q4_DFLASH_MMAP, "--spec-type", "none"], {}, False),
+        ([*_CMD_10GB_GEMMA, "--load-mode", "mmap"], {"qwen4_q4": False}, False),
+    ],
+    ids = ["sized_mmap", "sized_pinned", "other_quant_mmap", "no_draft_mmap", "gemma_mmap"],
+)
+def test_unmeasured_sized_and_mmap_plans_stay_opt_in(cmd, kw, measured_q4):
+    assert _call(cmd, **kw) == []
+    # UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 alone widens only the pinned Auto rule.
+    assert _call(cmd, switch = "1", **kw) == []
+    both = {_SIZED_MMAP_SWITCH: "1", _SWITCH: "1"}
+    assert _call(cmd, switch_env = both, **kw) == _PAIR
+    assert _call(cmd, switch_env = _sized_mmap("1"), **kw) == (_PAIR if measured_q4 else [])
+    assert _call(cmd, switch_env = {_SIZED_MMAP_SWITCH: "1", _SWITCH: "0"}, **kw) == []
+
+
+@pytest.mark.parametrize(
+    "bad_moe", [["--moe-cache-mib", "0"], ["--moe-cache-mib", "-1"], ["--moe-cache-mib", "off"]]
+)
+def test_sized_mmap_still_requires_an_expert_cache(bad_moe):
+    cmd = [*_CMD_4090_Q4_DFLASH_MMAP, *bad_moe]
+    assert _call(cmd) == []
+    assert _call(cmd, switch_env = {_SIZED_MMAP_SWITCH: "1", _SWITCH: "1"}) == []
+
+
+@pytest.mark.parametrize("switch", [None, "1"], ids = ["default", "opt_in"])
+@pytest.mark.parametrize(
+    "extra, env, kw",
+    [
+        (["-b", "2048"], {}, {}),
+        (["--batch-size", "4096"], {}, {}),
+        (["-ub", "512"], {}, {}),
+        ([], {"LLAMA_ARG_BATCH": "2048"}, {}),
+        ([], {"LLAMA_ARG_UBATCH": "1536"}, {}),
+        (["--flash-attn", "off"], {}, {}),
+        (["-c", "2048"], {}, {}),
+        ([], {}, {"gpu_backend": "rocm"}),
+        ([], {}, {"single_gpu": False}),
+    ],
+)
+def test_mmap_user_batch_and_safety_guards_win(extra, env, kw, switch):
+    sw = _sized_mmap(switch)
+    assert _call([*_CMD_4090_Q4_DFLASH_MMAP, *extra], env, switch_env = sw, **kw) == []
+
+
+def test_windows_mmap_stays_opt_in(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _call(_CMD_4090_Q4_DFLASH_MMAP) == []
+    assert _call(_CMD_4090_Q4_DFLASH_MMAP, switch_env = _sized_mmap("1")) == []
+    assert (
+        _call(_CMD_4090_Q4_DFLASH_MMAP, switch_env = {_SIZED_MMAP_SWITCH: "1", _SWITCH: "1"}) == _PAIR
+    )
+
+
+def test_iq3_rule_keeps_its_pinned_scope_under_sized_mmap():
+    kw = dict(qwen4_iq3 = True, qwen4_q4 = False, gpu_backend = "cuda", single_gpu = True)
+    mmap_iq3 = [a for a in _CMD_4070_Q4_MTP if a != "none"]
+    mmap_iq3.remove("--load-mode")
+    assert lc._qwen4_prompt_group_batch(mmap_iq3, {}, switch_env = {}, **kw) == []
+    assert lc._qwen4_prompt_group_batch(mmap_iq3, {}, switch_env = _sized_mmap("1"), **kw) == []
+
+
+_MMAP_MOVED_CELLS = (
+    "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r26|avail21",
+    "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r27|avail22",
+)
+_SIZED_CELL = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r24|auto"
+_WIN_MMAP_CELL = "cuda-win|qwen4_35b_a3b_q4kxl|v24|g4|r26|avail21"
+_NO_CACHE_CELL = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r16|auto"
+
+
+def test_golden_mmap_moved_cells_are_exactly_the_measured_scope():
+    golden = _golden()
+    for cid in _MMAP_MOVED_CELLS:
+        assert (
+            " b=3072 ub=1536 " in golden[cid]
+            and " moe=auto " in golden[cid]
+            and " load=- " in golden[cid]
+        ), cid
+        assert " spec=dflash:" in golden[cid], cid
+    for cid in (_SIZED_CELL, _WIN_MMAP_CELL, _NO_CACHE_CELL):
+        assert " b=- ub=1536 " in golden[cid], cid
+
+
+def _run_cells(tmp_path, cells, switch_env):
+    out = tmp_path / "plan.json"
+    env = dict(
+        os.environ,
+        LAUNCH_PLAN_ENV = json.dumps(switch_env),
+        LAUNCH_PLAN_FILTER = "^(" + "|".join(re.escape(cid) for cid in cells) + ")$",
+    )
+    r = subprocess.run(
+        [
+            sys.executable,
+            os.path.join(HERE, "_launch_plan_harness.py"),
+            "--out",
+            str(out),
+            "-j",
+            "3",
+            "--root",
+            str(tmp_path / "work"),
+        ],
+        capture_output = True,
+        text = True,
+        timeout = 900,
+        env = env,
+    )
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    with open(out) as f:
+        data = json.load(f)
+    got = dict(ln.split("  ", 1) for ln in H.golden_lines(data["results"], data["models_dir"]))
+    assert sorted(got) == sorted(cells)
+    return got
+
+
+@pytest.mark.parametrize(
+    "switch_env", [{_SIZED_MMAP_SWITCH: "0"}, {_SWITCH: "0"}], ids = ["sized_mmap_0", "batch_0"]
+)
+def test_mmap_kill_switches_restore_previous_plans_end_to_end(tmp_path, switch_env):
+    golden = _golden()
+    got = _run_cells(tmp_path, _MMAP_MOVED_CELLS, switch_env)
+    for cid in _MMAP_MOVED_CELLS:
+        assert got[cid] == golden[cid].replace(" b=3072 ub=1536 ", " b=- ub=1536 "), cid
+
+
+def test_sized_mmap_opt_in_end_to_end(tmp_path):
+    golden = _golden()
+    cells = (_SIZED_CELL, _WIN_MMAP_CELL, _NO_CACHE_CELL)
+    got = _run_cells(tmp_path, cells, {_SIZED_MMAP_SWITCH: "1"})
+    assert got[_SIZED_CELL] == golden[_SIZED_CELL].replace(" b=- ub=1536 ", " b=3072 ub=1536 ")
+    assert got[_WIN_MMAP_CELL] == golden[_WIN_MMAP_CELL]
+    assert got[_NO_CACHE_CELL] == golden[_NO_CACHE_CELL]
