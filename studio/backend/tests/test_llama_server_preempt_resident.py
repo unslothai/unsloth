@@ -827,3 +827,28 @@ def test_opt_in_one_window(plans, group, model, vram):
         assert _ctx(one) >= _ctx(_p(plans, model, "kvpre_r15", group, vram)["argv"])
     else:
         assert "--kv-resident-seqs" not in one and one == auto
+
+
+def test_parking_lost_after_the_context_grew_restores_todays_plan(plans, tmp_path):
+    """Host RAM below the reserve when the grown -c is priced: no cap, so no grown context either."""
+    m = "gemma4_26b_a4b_q4kxl"
+    cid = _cid(m, "kvpre_r15")
+    out = tmp_path / "plan.json"
+    r = subprocess.run(
+        [sys.executable, os.path.join(HERE, "_launch_plan_harness.py"), "--out", str(out)]
+        + ["--root", str(tmp_path / "work")],
+        capture_output = True,
+        text = True,
+        timeout = 900,
+        env = {
+            **os.environ,
+            "LAUNCH_PLAN_FILTER": "^" + cid.replace("|", r"\|") + "$",
+            "LAUNCH_PLAN_PREEMPT_FLIP": "1",
+        },
+    )
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    with open(out) as f:
+        data = json.load(f)
+    argv = H.normalize(data["results"][cid]["argv"], data["models_dir"])
+    assert "--preempt-ram" not in argv and "--kv-resident-seqs" not in argv
+    assert _ctx(argv) == _ctx(_p(plans, m, "auto")["argv"])

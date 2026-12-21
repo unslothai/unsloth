@@ -49517,7 +49517,15 @@ class LlamaCppBackend:
                             ),
                             extra_args = extra_args,
                         )
-                        if _resident_plan is not None and _resident_plan["ctx"] != effective_ctx:
+                        _grown_mib = (
+                            _preempt_mib_at(_resident_plan["ctx"])
+                            if _resident_plan is not None and _resident_plan["ctx"] != effective_ctx
+                            else None
+                        )
+                        if _grown_mib == 0:
+                            # The grown -c fits only with the cap, which needs parking: keep the base plan.
+                            _preempt_mib = 0
+                        elif _grown_mib is not None:
                             logger.info(
                                 "Resident windows: %d of %d slots keep a sliding window (%s); -c %d -> %d "
                                 "in the same memory. %s=N picks the count.",
@@ -49532,7 +49540,7 @@ class LlamaCppBackend:
                             max_available_ctx = max(max_available_ctx or 0, effective_ctx)
                             _vram_fit_ctx = effective_ctx
                             cmd[cmd.index("-c") + 1] = str(effective_ctx)
-                            _preempt_mib = _preempt_mib_at(effective_ctx)
+                            _preempt_mib = _grown_mib
                     if _preempt_mib != 0:
                         if _user_preempt_mib is None:
                             cmd.extend(["--preempt-ram", str(_preempt_mib)])

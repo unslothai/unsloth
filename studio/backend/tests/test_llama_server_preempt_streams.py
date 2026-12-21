@@ -7,6 +7,7 @@ and the recurrent-row wait grace."""
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import sys
 import types
@@ -249,13 +250,17 @@ class TestParkGraceLines:
         assert park.observe('data: {"x": 1}\n\n: pree') is False
 
 
+_FAKE_PIDS = itertools.count(1 << 30)
+
+
 def _hybrid(
     resident = 1,
     slots = 4,
     hybrid = True,
 ):
     return types.SimpleNamespace(
-        _process = object(),
+        # A pid of its own: an object() id can be reused by another test's leaked stream count.
+        _process = types.SimpleNamespace(pid = next(_FAKE_PIDS)),
         _port = 8080,
         _kv_resident_seqs_planned = resident,
         _preempt_hybrid_rows = hybrid,
@@ -372,3 +377,28 @@ def test_open_stream_counts_the_stream_and_grants_the_row_wait(monkeypatch):
         seen.append((preempt.streams_in_flight(inst), preempt.row_wait_granted(resp)))
     assert seen == [(2, True), (1, False)]
     assert preempt.streams_in_flight(inst) == 0
+
+
+@pytest.mark.parametrize("behind", [True, False])
+def test_silent_row_wait_gets_no_socket_ceiling_on_the_first_read(clock, monkeypatch, behind):
+    """Responses / Anthropic relays read without prefill tracking; a silent row wait must not hit the
+    finite first-read socket timeout while its logical grace is still running."""
+    ceilings = []
+    monkeypatch.setattr(
+        inference_mod, "_set_stream_response_read_timeout", lambda resp, s: ceilings.append(s)
+    )
+    backend = _hybrid(resident = 1)
+    held = preempt.stream_started(backend) if behind else None
+    try:
+        out = _run_lines(
+            clock,
+            [(1.0, _data("ok")), (1.0, "data: [DONE]\n\n")],
+            deadline = 10.0,
+            response = httpx.Response(200, request = httpx.Request("POST", "http://x")),
+            llama_backend = backend,
+        )
+    finally:
+        if held is not None:
+            held.close()
+    assert any("ok" in line for line in out)
+    assert (ceilings[0] is None) is behind

@@ -1461,6 +1461,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             }
         _kvpre_all = L._files_have_all
         L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
+    # LAUNCH_PLAN_PREEMPT_FLIP=1: host RAM falls below the parking reserve after the first price.
+    if os.environ.get("LAUNCH_PLAN_PREEMPT_FLIP") == "1" and hasattr(B, "_preempt_ram_for_launch"):
+        _flip_real, _flip_calls = B._preempt_ram_for_launch, []
+
+        def _flip(self, *a, **k):
+            _flip_calls.append(1)
+            return _flip_real(self, *a, **k) if len(_flip_calls) == 1 else 0
+
+        B._preempt_ram_for_launch = _flip
     if prof.get("lm_reserve_lib"):
         _lm_reads = L._lib_reads_env
         _lm_names = frozenset(
