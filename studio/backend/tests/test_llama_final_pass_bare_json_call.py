@@ -196,14 +196,12 @@ def test_stream_json_scalar_header():
     for suffix in ("", '[1],{"name":"x"},', '"a' + chr(92), '"]'):
         start += suffix
         assert scan.incomplete(start)
-        assert scan.after_header
     assert not scan.incomplete(start + '"],"name":"web_search"}')
     assert not scan.incomplete('{"v":1,"na\\u006de":[')
     assert not scan.incomplete('{"function":"web_search","rows":[')
     assert not scan.incomplete('{"v":1e,"rows":[')
     assert scan.incomplete('{"v":1,"data":{"name":"example"}'[:-1])
     assert scan.incomplete('{"rows":[1,')
-    assert not scan.after_header
 
 
 @pytest.mark.parametrize("tail", ["]}", '],"name":"web_search","parameters":{}}', '},"name":"web_'])

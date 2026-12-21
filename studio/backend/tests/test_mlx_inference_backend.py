@@ -12446,6 +12446,59 @@ def test_vlm_add_special_tokens_falls_back_to_the_inline_rule(monkeypatch):
     assert rule("gemma4", template) == "mlx-vlm's answer"
 
 
+def test_speculative_vlm_reuses_the_ids_that_sized_its_text_prompt(monkeypatch):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+    from core.inference import mlx_inference
+
+    lexicon = {"[UNK]": 0, "one": 1, "two": 2, "three": 3}
+    words = Tokenizer(models.WordLevel(lexicon, unk_token = "[UNK]"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = words)
+    encode, calls = tokenizer.encode, []
+
+    def counted(text, **kwargs):
+        calls.append(text)
+        return encode(text, **kwargs)
+
+    monkeypatch.setattr(tokenizer, "encode", counted)
+    generate = types.ModuleType("unsloth_zoo.mlx.generate")
+    generate.vlm_batch_adds_special_tokens = (
+        lambda model, processor: mlx_inference._vlm_add_special_tokens(
+            model.config.model_type, processor
+        )
+    )
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.generate", generate)
+    backend = mlx_inference.MLXInferenceBackend()
+    backend._reads_vision, backend._speculative_draft = True, object()
+    backend._tokenizer = backend._processor = tokenizer
+    backend._model = SimpleNamespace(config = SimpleNamespace(model_type = "qwen4_exp"))
+    backend._render_vlm_prompt = lambda messages, *_a, **_k: (
+        messages[0]["content"],
+        tokenizer,
+        None,
+    )
+
+    def plan(text):
+        return backend._plan_vlm_row(
+            [{"role": "user", "content": text}], None, **mlx_inference._row_kwargs({})
+        )
+
+    first = plan("one two")
+    assert backend._vlm_batch_prompt(first.prompt) == {"prompt_token_ids": [1, 2]}
+    first.prompt[1] = 3
+    assert plan("one two").prompt == [1, 2]
+    assert plan("two one").prompt == [2, 1]
+    assert calls == ["one two", "two one"]
+
+    backend._clear_prompt_cache()
+    backend._prompt_cache_mib = 0
+    assert plan("two one").prompt == plan("two one").prompt == [2, 1]
+    assert calls == ["one two", "two one", "two one", "two one"]
+    explicit = backend._plan_vlm_request({"prompt_ids": (3, 2)})
+    assert backend._vlm_batch_prompt(explicit.prompt) == {"prompt_token_ids": [3, 2]}
+
+
 def test_mlx_vlm_pixels_follow_the_order_the_markers_appear_in():
     """MLX binds pixels to markers by position; replayed MCP pictures carry earlier markers while
     the attachment's marker sits on the last user turn, so its pixels come last."""

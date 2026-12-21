@@ -154,7 +154,7 @@ def _capture(root):
     ]
     (root / "r").mkdir()
     rows.update(h.run_group("rocm-linux", rocm, str(models), str(root / "r"), jobs = 1))
-    (root / "plans.json").write_text(json.dumps(rows))
+    (root / "plans.json").write_text(json.dumps(rows), encoding = "utf-8")
 
 
 if __name__ == "__main__":

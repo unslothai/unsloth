@@ -2571,7 +2571,7 @@ def test_auth_retries_tag_transport_failures_like_the_first_attempt():
     ), "every tag belongs to the one helper"
     retry = src.split("async function retryWithCurrentToken", 1)[1]
     retry = retry.split("\n}\n", 1)[0]
-    assert "fetchWithTauriNetworkRetry" in retry
+    assert "fetchWithNetworkRetry" in retry
     # Without the await a pending promise is thrown and the tag is never seen.
     assert "throw await asTransportFailure(err);" in retry
     first = src.split("export async function authFetch", 1)[1]

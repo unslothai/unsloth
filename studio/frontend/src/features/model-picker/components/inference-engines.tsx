@@ -28,6 +28,7 @@ import {
 } from "@/hooks/use-gpu-info";
 import { useSystemInfo } from "@/hooks/use-system";
 import { formatGiB } from "@/lib/memory/format";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { type Ref, useEffect, useRef, useState } from "react";
@@ -526,7 +527,7 @@ export function InferenceEnginePicker({
         <span>{t("managedEngines.picker")}</span>
         {showInstallNotice && allBlocked ? (
           <span className="pe-2 text-ui-13 text-muted-foreground">
-            {needsFallback && selected ? nameOf(selected) : "llama.cpp"}
+            {needsFallback && selected ? nameOf(selected) : UNSLOTH_LLAMA_CPP_NAME}
           </span>
         ) : (
           <Select

@@ -20,8 +20,9 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
-# One xdist worker: the module-scoped plan fixture then builds the matrix once.
-pytestmark = pytest.mark.xdist_group("launch_plan_guard")
+_PLAN_TIMEOUT = 900
+# Any test can build the shared plan first. Let subprocess.run reap it before xdist loses the worker.
+pytestmark = [pytest.mark.xdist_group("launch_plan_guard"), pytest.mark.timeout(_PLAN_TIMEOUT + 30)]
 
 GIB = 1 << 30
 # Drafters needing recurrent rollback snapshots (llama.cpp need_n_rs_seq).
@@ -61,7 +62,7 @@ def plan(tmp_path_factory):
         ],
         capture_output = True,
         text = True,
-        timeout = 900,
+        timeout = _PLAN_TIMEOUT,
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
@@ -376,7 +377,7 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         ],
         capture_output = True,
         text = True,
-        timeout = 900,
+        timeout = _PLAN_TIMEOUT,
         env = env,
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]

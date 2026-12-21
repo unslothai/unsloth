@@ -1450,7 +1450,7 @@ def test_stale_unload_does_not_hide_an_update_refusal():
     llama._cancel_event.set()
     llama._llama_update_in_progress = True
 
-    with pytest.raises(RuntimeError, match = "llama.cpp is updating"):
+    with pytest.raises(RuntimeError, match = "Unsloth optimized llama.cpp is updating"):
         asyncio.run(
             inference_route._run_gguf_load_attempt(
                 llama,
