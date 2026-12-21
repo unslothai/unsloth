@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import re
+
 import pytest
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
@@ -44,7 +46,18 @@ def _inkling_launch(
     backend, gguf = _moe_backend(tmp_path, size_gib = size_gib, memory = list(memory))
     backend._architecture = arch
     backend._can_estimate_kv = lambda: True
-    backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
+    kv_per_cell = load_kwargs.pop("kv_per_cell", None)
+    if load_kwargs.pop("qsa_layers", False):
+        # Qwen4-35B-A3B's indexer: every fourth layer runs QSA over pools of 4 cells.
+        backend._indexer_key_length = 128
+        backend._compress_ratios = [0, 0, 0, 4] * 10
+        backend._nextn_predict_layers = 0
+        backend._embedding_length = 2048
+    if kv_per_cell:
+        backend._estimate_kv_cache_bytes = lambda ctx, *a, **k: int(ctx) * kv_per_cell
+        backend._context_length = load_kwargs.pop("context_length", 1048576)
+    else:
+        backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
     backend._available_system_memory_mib = lambda: 256 * 1024
     backend._gguf_tensor_scan = lambda _path: (arch, {}, int(max(1, size_gib - 1) * _GIB))
 
@@ -450,3 +463,156 @@ def test_context_scratch_is_priced_whole_on_every_card(tmp_path, _inkling_host, 
         memory = [(0, 32_000, 48_000), (1, 14_000, 24_000)],
     )
     assert _ubatch_values(cmd) == [], cmd
+
+
+def _proven_cards(monkeypatch, ids):
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_cuda_ids_running_at_least",
+        classmethod(lambda cls, binary, floor: frozenset(ids)),
+    )
+
+
+@pytest.fixture
+def _cuda_rows(monkeypatch):
+    """A CUDA build with ggml-org/llama.cpp#33007 on sm_75+ cards 0 and 1, listed by physical index."""
+    monkeypatch.setattr(llama_cpp_module, "_llama_lib_has_qsa_kv_rows", lambda *a, **k: True)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_installed_ggml_backends",
+        staticmethod(lambda binary = None: frozenset({"cuda"})),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_llama_server_runs_on_rocm", staticmethod(lambda binary = None: False)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
+    _proven_cards(monkeypatch, {0, 1})
+
+
+def _auto_qwen4(
+    tmp_path,
+    free_mib = 40_000,
+    raise_cost_mib = 2048,
+    **kwargs,
+):
+    return _inkling_launch(
+        tmp_path,
+        arch = "qwen4exp",
+        model_identifier = _QWEN4_ID,
+        memory = ((0, free_mib, 48_000),),
+        raise_cost_mib = raise_cost_mib,
+        n_ctx = 0,
+        kv_per_cell = 48 * 1024,
+        **{"qsa_layers": True, **kwargs},
+    )
+
+
+def _ctx(cmd):
+    return int(cmd[cmd.index("-c") + 1])
+
+
+def test_an_auto_qwen4_context_gives_up_a_little_for_the_raise(
+    tmp_path, _inkling_host, _inkling_log, _cuda_rows, monkeypatch
+):
+    monkeypatch.setenv("UNSLOTH_QWEN4_UBATCH", "off")
+    (tmp_path / "off").mkdir()
+    _backend, kept = _auto_qwen4(tmp_path / "off")
+    monkeypatch.delenv("UNSLOTH_QWEN4_UBATCH")
+    (tmp_path / "auto").mkdir()
+    backend, cmd = _auto_qwen4(tmp_path / "auto")
+
+    assert _ubatch_values(kept) == [], kept
+    assert _ubatch_values(cmd) == ["2048"], cmd
+    assert backend._n_ubatch == 2048
+    assert lc_floor() <= _ctx(cmd) < _ctx(kept), (_ctx(cmd), _ctx(kept))
+    # Searched above the 75% bound, not pinned to it.
+    assert _ctx(cmd) > -(-int(0.75 * _ctx(kept)) // 256) * 256 + 256, (_ctx(cmd), _ctx(kept))
+    assert any("so --ubatch-size 2048 fits" in line for line in _inkling_log), _inkling_log
+    raised = [line for line in _inkling_log if "raising --ubatch-size" in line]
+    assert len(raised) == 1, _inkling_log
+    # Priced at the shrunk context: the 4096 MiB compute step plus the QSA scorer's context-linear growth.
+    cost = int(re.search(r"\(\+(\d+) MiB compute buffer\)", raised[0]).group(1))
+    assert cost > 4096, raised
+
+
+def test_an_auto_context_keeps_three_quarters_of_itself(
+    tmp_path, _inkling_host, _inkling_log, _cuda_rows
+):
+    # The raise would need far more than a quarter of the Auto context: keep the context and 512.
+    _backend, cmd = _auto_qwen4(tmp_path, raise_cost_mib = 8192)
+    assert _ubatch_values(cmd) == [], cmd
+    assert not any("so --ubatch-size 2048 fits" in line for line in _inkling_log), _inkling_log
+
+
+_KEPT = {
+    "explicit_context": dict(n_ctx = 600_000),
+    "pass_through_c_0": dict(extra_args = ["-c", "0"]),
+    "pass_through_fitc": dict(extra_args = ["-fitc", "65536"]),
+    "env_ctx_size": dict(env = {"LLAMA_ARG_CTX_SIZE": "0"}),
+    # Native context fits at 512, so only the raise would shrink it.
+    "refuse_partial_fit": dict(refuse_partial_gpu_fit = True, context_length = 610_000),
+    # A 40 GiB model splits across both cards; without the one-card gate Auto shrinks.
+    "two_cards": dict(
+        memory = ((0, 40_000, 48_000), (1, 40_000, 48_000)), size_gib = 40, raise_cost_mib = 1024
+    ),
+    # GPU 0, which the plan uses, is not proven.
+    "ineligible_card": dict(proven = {1}),
+}
+
+
+@pytest.mark.parametrize("case", list(_KEPT))
+def test_these_auto_contexts_are_kept(
+    tmp_path, _inkling_host, _inkling_log, _cuda_rows, monkeypatch, case
+):
+    kw = dict(_KEPT[case])
+    for name, value in kw.pop("env", {}).items():
+        monkeypatch.setenv(name, value)
+    if "proven" in kw:
+        _proven_cards(monkeypatch, kw.pop("proven"))
+    launch = dict(
+        arch = "qwen4exp",
+        model_identifier = _QWEN4_ID,
+        memory = ((0, 40_000, 48_000),),
+        raise_cost_mib = 2048,
+        n_ctx = 0,
+        kv_per_cell = 48 * 1024,
+        qsa_layers = True,
+    )
+    launch.update(kw)
+    _backend, cmd = _inkling_launch(tmp_path, **launch)
+    assert "2048" not in _ubatch_values(cmd), cmd
+    assert not any("so --ubatch-size" in line for line in _inkling_log), _inkling_log
+    if case == "explicit_context":
+        assert _ctx(cmd) == 600_000, cmd
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [dict(tensor_parallel = True), dict(extra_args = ["--n-cpu-moe", "1"])],
+    ids = ["tensor_parallel", "n_cpu_moe"],
+)
+def test_two_card_plans_price_without_the_row_lists(
+    tmp_path, _inkling_host, _cuda_rows, monkeypatch, kwargs
+):
+    def planned(sub, proven):
+        _proven_cards(monkeypatch, proven)
+        (tmp_path / sub).mkdir()
+        _backend, cmd = _inkling_launch(
+            tmp_path / sub,
+            arch = "qwen4exp",
+            model_identifier = _QWEN4_ID,
+            memory = ((0, 40_000, 48_000), (1, 40_000, 48_000)),
+            raise_cost_mib = 1024,
+            n_ctx = 0,
+            kv_per_cell = 48 * 1024,
+            size_gib = 40,
+            qsa_layers = True,
+            **kwargs,
+        )
+        return _ctx(cmd)
+
+    assert planned("rows", {0, 1}) == planned("dense", set())
+
+
+def lc_floor():
+    return llama_cpp_module._RESIDENT_MOE_UBATCH_CTX_FLOOR

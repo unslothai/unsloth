@@ -55,7 +55,7 @@ test("the API screen swaps the Settings pointer for a Load multiple models toggl
   const page = readSrc("features/api-monitor/api-monitor-page.tsx");
   assert.doesNotMatch(page, /Enable loading multiple models in/);
   assert.match(page, /<MultiModelPanel \/>/);
-  assert.match(page, /<RemoteAccessSection title="Cloudflare HTTPS" inline=\{true\} \/>/);
+  assert.match(page, /<RemoteAccessSection title="Global HTTPS" inline=\{true\} \/>/);
   const panel = readSrc("features/api-monitor/components/multi-model-panel.tsx");
   // Off to "When they fit", never "Always", so one switch cannot evict a model.
   assert.match(panel, /next \? "fit" : "off"/);

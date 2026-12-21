@@ -39,6 +39,7 @@ const section = loadWithStubs<typeof SectionModule>(
     "@/components/ui/input": { Input },
     "@/components/ui/switch": { Switch: () => null },
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
     "../api/openai-auto-switch": {
       AUTO_SWITCH_UPDATED_EVENT: "settings-updated",
       loadOpenAIAutoSwitchSettings: async () => ({ ...stored }),

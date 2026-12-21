@@ -245,7 +245,7 @@ def prepare(plan, capability):
             if lease is not None and not may_have_started:
                 lease.release()
             cancelled = isinstance(exc, mxc_adapter.MxcLaunchCancelled)
-            refused = getattr(exc, "stage", None) == "policy"
+            refused = getattr(exc, "stage", None) in {"policy", "engine"}
             if plan.requested_mode == "auto" and not (may_have_started or cancelled or refused):
                 # The same environment as any other unisolated launch, session packages included.
                 kwargs = {
@@ -333,7 +333,7 @@ def verify_success(prepared, proc) -> dict:
         ),
         cleanup_status = str(result.get("cleanup") or "unknown"),
     )
-    if result.get("cleanup") != "complete":
+    if result.get("cleanup") not in {"complete", "deferred"}:
         forced = bool(result.get("timedOut") or result.get("cancelled"))
         if not forced:
             raise SandboxBuildError(

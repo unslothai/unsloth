@@ -45,6 +45,24 @@ test("letter tiles take a hue anywhere on the wheel, stable per name", () => {
 });
 
 test("the tile redraws once fonts load and when it resizes", () => {
-  assert.match(src, /document\.fonts\?\.ready\.then\(draw\)/);
-  assert.match(src, /new ResizeObserver\(draw\)/);
+  assert.match(
+    src,
+    /fonts\.ready\.then\(\(\) => \{[\s\S]*?queueTile\(canvas, true\)/,
+  );
+  assert.match(
+    src,
+    /new ResizeObserver\(\(entries\) => \{[\s\S]*?queueTile\(entry\.target/,
+  );
+});
+
+test("tiles paint in one batch, reading layout before any canvas resize", () => {
+  assert.match(src, /queueMicrotask\(flushTiles\)/);
+  const flush = src.slice(
+    src.indexOf("function flushTiles"),
+    src.indexOf("function observeTileSize"),
+  );
+  assert.ok(flush.indexOf("offsetWidth") < flush.indexOf("canvas.width ="));
+  assert.ok(
+    flush.indexOf("getComputedStyle") < flush.indexOf("canvas.width ="),
+  );
 });

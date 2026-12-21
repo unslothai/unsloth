@@ -15,7 +15,12 @@ the assistant action bar in thread.tsx, so the next move of a control fails here
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _en_catalog import en_string  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 THREAD_TSX = REPO / "studio" / "frontend" / "src" / "components" / "assistant-ui" / "thread.tsx"
@@ -65,15 +70,16 @@ def _asked_for() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
 
 def _rendered(tsx: str) -> tuple[set[str], set[str]]:
     bar = _assistant_bar_source(tsx)
-    tooltips = set(re.findall(r"tooltip=\"([^\"]+)\"", bar))
+    tooltips = {en_string(key) for key in re.findall(r"tooltip=\{t\(\"([^\"]+)\"\)\}", bar)}
     # Label is the last text before closing tag; arrow-function attributes break a [^>] match.
     menu_items = set()
     for body in re.findall(
         r"<ActionBarMorePrimitive\.Item\b([\s\S]*?)</ActionBarMorePrimitive\.Item>", bar
     ):
         lines = [line.strip() for line in body.splitlines() if line.strip()]
-        if lines and not lines[-1].startswith(("<", "{", "/")):
-            menu_items.add(lines[-1])
+        label = re.fullmatch(r"\{t\(\"([^\"]+)\"\)\}", lines[-1]) if lines else None
+        if label:
+            menu_items.add(en_string(label.group(1)))
     return tooltips, menu_items
 
 

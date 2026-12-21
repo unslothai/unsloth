@@ -1,8 +1,8 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# install.ps1 gives new Windows x64 cu130 Python 3.13 installs torch 2.13 (the only route the
-# prebuilt-wheels-cu13 release covers) while an existing 2.4-2.14 install keeps its release. The
+# install.ps1 gives new Windows x64 cu130 Python 3.13 installs torch 2.14 (prebuilt-wheels-cu13
+# covers 2.13 and 2.14 there) while an existing 2.4-2.14 install keeps its release. The
 # Windows port of tests/sh/test_cu130_torch213_route.sh. Helpers are extracted from install.ps1 by
 # AST; the interpreter, host arch, mirror check and PyPI fetch are stubs.
 # Run: pwsh -NoProfile -File tests/studio/test_cu130_torch213_route.ps1
@@ -34,6 +34,12 @@ foreach ($text in (Get-FunctionAsts $installPath @(
 }
 foreach ($text in (Get-FunctionAsts $setupPath @("Get-TritonWindowsSpec"))) { Invoke-Expression $text }
 $script:Cu130TorchCeiling = "2.15.0"
+$_installText = Get-Content -LiteralPath $installPath -Raw
+foreach ($n in @("Cu130NewInstallTorchSpec", "Cu130NewInstallVisionSpec", "Cu130NewInstallFloor")) {
+    $m = [regex]::Match($_installText, '(?m)^\s*\$script:' + $n + ' = "([^"]+)"')
+    if (-not $m.Success) { throw "$n not found in install.ps1" }
+    Set-Variable -Scope Script -Name $n -Value $m.Groups[1].Value
+}
 
 # Stubs. Functions shadow cmdlets, so Invoke-RestMethod here never reaches the network.
 $script:HostArch = "x86_64"
@@ -214,6 +220,27 @@ try {
     Check "Windows on ARM torch 2.15 pairs triton-windows 3.9" ((Get-TritonWindowsSpec -TorchVersion "2.15.0+cu134" -WinArm64 $true) -eq "triton-windows>=3.9,<3.10")
     Check "Windows on ARM nightly torch 2.16 dev keeps the open post28 floor" ((Get-TritonWindowsSpec -TorchVersion "2.16.0.dev20261126+cu135" -WinArm64 $true) -eq "triton-windows>=3.8.0.post28")
     Check "Windows on ARM unknown torch keeps the open post28 floor" ((Get-TritonWindowsSpec -TorchVersion "" -WinArm64 $true) -eq "triton-windows>=3.8.0.post28")
+
+    Write-Host "=== new installs take torch 2.14 ==="
+    Check "new-install torch spec is 2.14" ($script:Cu130NewInstallTorchSpec -eq "torch>=2.14.0,<2.15.0")
+    Check "new-install torchvision spec is 0.29" ($script:Cu130NewInstallVisionSpec -eq "torchvision>=0.29.0,<0.30.0")
+    Check "PyPI gate asks for the spec's floor" ($script:Cu130NewInstallFloor -eq "2.14.0")
+    Check "a resident 2.14.1 sits under the keep ceiling" ($null -ne (Get-PreviousTorchPin -TorchVersion "2.14.1+cu130" -Constraint "torch>=2.4,<$($script:Cu130TorchCeiling)"))
+    $script:RequiresDist = @("torch<2.15.0,>=2.4.0")
+    $r = Resolve-Cu130TorchRoute -IndexUrl "https://download.pytorch.org/whl/cu130" -PythonExe "py" -DefaultSpec "torch>=2.4,<2.12.0" -ExistingInstall $false
+    Check "fresh home on an open PyPI takes the route" ($r.NewInstall)
+    $r = Resolve-Cu130TorchRoute -IndexUrl "https://download.pytorch.org/whl/cu130" -PythonExe "py" -DefaultSpec "torch>=2.4,<2.12.0" -ExistingInstall $true
+    Check "existing home without UNSLOTH_TORCH_UPGRADE does not" (-not $r.NewInstall -and $r.PreserveSpec -eq "torch>=2.4,<2.15.0")
+    $env:UNSLOTH_TORCH_UPGRADE = "1"
+    $r = Resolve-Cu130TorchRoute -IndexUrl "https://download.pytorch.org/whl/cu130" -PythonExe "py" -DefaultSpec "torch>=2.4,<2.12.0" -ExistingInstall $true
+    Check "Repair (UNSLOTH_TORCH_UPGRADE=1) moves an existing home" ($r.NewInstall)
+    $script:RequiresDist = @("torch<2.14.0,>=2.4.0")
+    $r = Resolve-Cu130TorchRoute -IndexUrl "https://download.pytorch.org/whl/cu130" -PythonExe "py" -DefaultSpec "torch>=2.4,<2.12.0" -ExistingInstall $true
+    Check "a release capped below 2.14 closes the route even for Repair" (-not $r.NewInstall)
+    $pin = Get-UpgradeKeptTorchPin -TorchVersion "2.13.0+cu130" -DefaultSpec "torch>=2.4,<2.12.0" -PreserveSpec "torch>=2.4,<2.15.0" -NewInstallRoute $false
+    Check "Repair with the route closed keeps a resident 2.13" ($pin.TorchSpec -eq "torch==2.13.0")
+    Remove-Item Env:UNSLOTH_TORCH_UPGRADE
+    $script:RequiresDist = @("torch<2.15.0,>=2.4.0")
 
     Write-Host "=== wiring ==="
     $install = Get-Content -LiteralPath $installPath -Raw

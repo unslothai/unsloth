@@ -50,10 +50,15 @@ def _wait_gate_source() -> str:
 
 # Inlined, not copied: it builds the llama-server half of the /load payload these scenarios assert on.
 LOAD_REQUEST = _source_path("studio/frontend/src/features/chat/lib/load-request.ts")
+# Inlined ahead of it: llamaServerLoadFields calls ggufOnManagedEngine, and the module imports nothing.
+MANAGED_ENGINE = _source_path("studio/frontend/src/lib/managed-engine.ts")
 
 
 def _load_request_source() -> str:
     """The load-request module with its imports dropped; PREAMBLE supplies serverTuningLoadPayload."""
+    managed_engine = MANAGED_ENGINE.read_text(encoding = "utf-8")
+    assert "export function ggufOnManagedEngine(" in managed_engine
+    assert not re.search(r"^import ", managed_engine, re.M)
     source = "\n".join(
         line
         for line in LOAD_REQUEST.read_text(encoding = "utf-8").splitlines()
@@ -62,7 +67,7 @@ def _load_request_source() -> str:
         )
     )
     assert "export function llamaServerLoadFields(" in source
-    return source
+    return managed_engine + "\n" + source
 
 
 # Inlined, not stubbed: auto-load admits another cache's snapshot rows by this picker rule.
@@ -670,6 +675,10 @@ function reconcileTensorSplit(..._a: any[]) { return null; }
 function saveSpeculativeType(_x: any) {}
 function persistGpuMemoryModeOnLoad(..._a: any[]) {}
 function reasoningCapsFromLoad(_x: any) { return {}; }
+function noteLoadedModelReasoningMode(..._a: any[]) {}
+function pinnedReasoningEnabled(_x: any) { return null; }
+function reasoningDefaultOnLoad(_id: any, supports: boolean) { return supports; }
+function resolveReasoningEnabledOnLoad(_x: any) { return false; }
 function resolveToolsEnabledOnLoad(_x: any) { return {}; }
 function loadedGpuMemoryFields(_x: any) { return {}; }
 function resolveLoadedSpeculativeSettings(_x: any) { return {}; }
@@ -1016,7 +1025,7 @@ def _build_harness(run_dir: Path):
         (
             i
             for i, line in enumerate(lines)
-            if line.startswith("export function createOpenAIStreamAdapter")
+            if line.startswith("async function deepResearchRunSettings(")
         ),
         None,
     )

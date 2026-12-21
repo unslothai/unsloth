@@ -60,9 +60,21 @@ test("generation renders one accessible indeterminate task indicator", () => {
     source,
     /<output[\s\S]*aria-live="polite"[\s\S]*aria-atomic="true"[\s\S]*generationPresentation\.status[\s\S]*<\/output>/,
   );
-  assert.doesNotMatch(
+  const generationBar = source.match(
+    /<Progress\b[^>]*aria-label="Audio task in progress"[^>]*\/>/,
+  );
+  assert.ok(generationBar);
+  assert.doesNotMatch(generationBar[0], /aria-valuenow|value=/);
+});
+
+test("transcription fills its bar only from measured audio progress", () => {
+  assert.match(
     source,
-    /<Progress[\s\S]{0,300}aria-valuenow|<Progress[\s\S]{0,300}value=/,
+    /const progressPercent = running \? transcriptProgressPercent\(progress\) : null;/,
+  );
+  assert.match(
+    source,
+    /<Progress\s+value=\{progressPercent \?\? undefined\}\s+indeterminate=\{progressPercent === null\}\s+aria-label="Transcription in progress"/,
   );
 });
 

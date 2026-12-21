@@ -159,12 +159,30 @@ def _longest(trainer):
     return max(len(x) for x in trainer.train_dataset["input_ids"])
 
 
+def _llama_mask_sees_documents():
+    """Whether transformers' Llama builds its causal mask from position_ids, so packed documents stay apart.
+
+    Before masking_utils (transformers < 4.53) LlamaModel builds it through `_update_causal_mask`, which
+    takes no position_ids: SDPA / eager then attend across packed documents, so Unsloth refuses
+    padding-free and packing for the plain transformers model these tests build.
+    """
+    from transformers.models.llama.modeling_llama import LlamaModel
+
+    builder = getattr(LlamaModel, "_update_causal_mask", None)
+    if builder is None:
+        return True
+    return "position_ids" in inspect.signature(builder).parameters
+
+
 def test_default_sft_construction_does_not_trip_the_guard(tmp_path, trl_has_guard):
     """The reported break: a plain SFTTrainer(), no padding_free / max_length given."""
     trainer = _build(tmp_path)
     args = trainer.args
 
-    assert args.padding_free is True, "padding-free should still auto-enable"
+    if _llama_mask_sees_documents():
+        assert args.padding_free is True, "padding-free should still auto-enable"
+    else:
+        assert args.padding_free is False, "padding-free must stay off where documents would mix"
     assert args.packing is False
     assert args.max_seq_length == _MODEL_MAX_SEQ_LENGTH
     if trl_has_guard:
@@ -179,7 +197,7 @@ def test_explicit_max_length_resolves_the_same_on_every_trl(tmp_path, trl_has_gu
     trainer = _build(tmp_path, max_length = _USER_MAX_LENGTH)
     args = trainer.args
 
-    assert args.padding_free is True
+    assert args.padding_free is _llama_mask_sees_documents()
     assert args.max_seq_length == _USER_MAX_LENGTH
     if trl_has_guard:
         assert args.max_length is None
@@ -677,7 +695,8 @@ def test_packing_keeps_max_length(tmp_path):
     """TRL's guard only fires without packing, so packing runs keep max_length."""
     trainer = _build(tmp_path, packing = True)
 
-    assert trainer.args.packing is True
+    # Where documents would mix, the requested packing is refused; the cap is kept either way.
+    assert trainer.args.packing is _llama_mask_sees_documents()
     assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
 
 

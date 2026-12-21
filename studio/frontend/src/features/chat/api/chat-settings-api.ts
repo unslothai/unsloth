@@ -65,7 +65,6 @@ export interface PersistedChatSettings {
   reasoningEnabled?: boolean;
   toolsEnabled?: boolean;
   codeToolsEnabled?: boolean;
-  imageToolsEnabled?: boolean;
   webFetchToolsEnabled?: boolean;
   deepResearchEnabled?: boolean;
   researchWebsitePolicy?: ResearchWebsitePolicy;
@@ -90,6 +89,8 @@ export interface PersistedChatSettings {
   fitOnDeviceOnly?: boolean;
   /** Local GGUF chats: drop oldest turns instead of erroring at the window. */
   autoCompactEnabled?: boolean;
+  autoCompactPercent?: number;
+  autoCompactPercentByModel?: Record<string, number>;
   /** Off: a reply or Deep Research run stops once no tab follows it, instead of finishing on the server. */
   keepRunningWhenTabClosed?: boolean;
 }

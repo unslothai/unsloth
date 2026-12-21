@@ -109,11 +109,16 @@ export function studioBackupProjects(backup: Dict): ProjectRecord[] {
     const name = str(project.name);
     if (!id || !name) continue;
     const createdAt = num(project.createdAt) ?? Date.now();
+    const memoryMode = project.memoryMode;
     projects.push({
       id,
       name,
       // Dropped like systemPrompt: project instructions are injected as a system message.
       instructions: "",
+      // Kept so a project restored with memory off does not start reading personal memories.
+      ...(memoryMode === "project_only" || memoryMode === "off"
+        ? { memoryMode }
+        : {}),
       archived: project.archived === true,
       createdAt,
       updatedAt: num(project.updatedAt) ?? createdAt,

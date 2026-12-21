@@ -86,6 +86,7 @@ class WaylandBackend(LinuxBackend):
         self._session: Optional[_portal.PortalSession] = None
         self._grabber: Any = None
         self._displays: list[tuple[Display, _portal.Stream]] = []
+        self._frame_sizes: dict[int, tuple[int, int]] = {}
         self._pointer: Optional[tuple[float, float]] = None
         self._timer: Optional[threading.Timer] = None
         self._primed = False
@@ -215,6 +216,7 @@ class WaylandBackend(LinuxBackend):
         if session is not None:
             session.close()
         self._displays = []
+        self._frame_sizes = {}
         return stopped
 
     def close(self) -> None:
@@ -258,12 +260,14 @@ class WaylandBackend(LinuxBackend):
                 )
             grabber = self._grabber
         try:
-            return grabber.grab(stream.node).convert("RGB")
+            image = grabber.grab(stream.node)
         except Exception as exc:  # noqa: BLE001 - the stream ended or never sent a frame
             with self._lock:
                 if self._end():
                     raise BackendError(_USER_STOPPED) from exc
             raise BackendError("the shared screen could not be captured. Try again.") from exc
+        self._frame_sizes[stream.node] = image.size
+        return image.convert("RGB")
 
     def cursor(self) -> tuple[float, float]:
         pointer = self._pointer
@@ -271,23 +275,46 @@ class WaylandBackend(LinuxBackend):
             raise BackendError(_STOPPED)
         return pointer
 
-    def _stream_at(self, x: float, y: float) -> _portal.Stream:
+    def _display_at(self, x: float, y: float) -> tuple[Display, _portal.Stream]:
         for display, stream in self._displays:
             if display.contains(x, y):
-                return stream
-        return self._displays[0][1]
+                return display, stream
+        return self._displays[0]
 
-    def _motion(self, x: float, y: float) -> None:
-        self._live()
-        stream = self._stream_at(x, y)
+    def _motion(
+        self,
+        x: float,
+        y: float,
+        held: bool = False,
+    ) -> None:
+        session = self._live()
+        display, stream = self._display_at(x, y)
         x = min(max(x, stream.x), stream.x + stream.width - 1)
         y = min(max(y, stream.y), stream.y + stream.height - 1)
+        scale_x = scale_y = 1.0
+        if session.mutter:
+            if stream.node not in self._frame_sizes:
+                self.capture(display)
+            width, height = self._frame_sizes[stream.node]
+            scale_x, scale_y = width / stream.width, height / stream.height
+        scaled = (scale_x, scale_y) != (1.0, 1.0)
+        if held and scaled:
+            last_x, last_y = self._pointer
+            self._send(lambda session: session.motion(x - last_x, y - last_y))
+            self._pointer = (x, y)
+            return
         if not self._primed:
             # Mutter drops a session's first absolute motion, which would send the click elsewhere.
             self._send(lambda session: session.pointer(stream, x, y))
             time.sleep(0.05)
             self._primed = True
         self._send(lambda session: session.pointer(stream, x, y))
+        if scaled:
+            # Mutter divides positions by the scale and the portal caps them at the logical size.
+            across, down = x - stream.x, y - stream.y
+            self._send(
+                lambda session: session.motion(across - across / scale_x, down - down / scale_y)
+            )
         self._pointer = (x, y)
 
     def _button(self, button: str, down: bool) -> None:
@@ -318,7 +345,7 @@ class WaylandBackend(LinuxBackend):
             try:
                 time.sleep(0.08)
                 for x, y in points[1:]:
-                    self._motion(x, y)
+                    self._motion(x, y, held = True)
                     time.sleep(0.012)
                 time.sleep(0.08)
             finally:

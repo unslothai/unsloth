@@ -64,7 +64,7 @@ export const CARD_COLUMNS: Record<
   { minWidth: number; max: number; wideMinWidth: number }
 > = {
   small: { minWidth: 140, max: 6, wideMinWidth: 190 },
-  medium: { minWidth: 170, max: 5, wideMinWidth: 225 },
+  medium: { minWidth: 150, max: 5, wideMinWidth: 225 },
   large: { minWidth: 210, max: 4, wideMinWidth: 275 },
 };
 
@@ -137,9 +137,11 @@ const SOURCE_SETTING: Record<string, keyof LibrarySettings> = {
   model: "showFineTunes",
 };
 
-export function includedBySettings(itemId: string, settings: LibrarySettings): boolean {
-  const key = SOURCE_SETTING[itemId.slice(0, itemId.indexOf(":"))];
-  return !key || Boolean(settings[key]);
+export function includedBySettings(itemId: string, settings: LibrarySettings, fromChat = false): boolean {
+  const source = itemId.slice(0, itemId.indexOf(":"));
+  const key = SOURCE_SETTING[source];
+  if (!key || settings[key]) return true;
+  return fromChat && (source === "image" || source === "video") && settings.showChatToolFiles;
 }
 
 export type LibrarySortKey = "name" | "modified" | "size";

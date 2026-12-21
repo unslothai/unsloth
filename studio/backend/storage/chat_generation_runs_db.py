@@ -15,7 +15,7 @@ import time
 import weakref
 from functools import partial
 from pathlib import Path
-from typing import Any, Iterable, Union
+from typing import Any, Iterable, Optional, Union
 
 from storage.studio_db import get_connection, insert_server_chat_message, on_wal_keeper_closed
 from utils.account_context import current_account_id
@@ -324,6 +324,7 @@ def _loads(value: str | None, fallback: Any) -> Any:
 TIMEZONE_HEADERS_FIELD = "timezone_headers"
 # Server-derived API monitor and usage-receipt attribution; not a credential or part of retry identity.
 API_MONITOR_ORIGIN_FIELD = "api_monitor_via_api_key"
+CHAT_MODEL_FIELD = "use_chat_model"
 
 
 def canonical_request(
@@ -332,6 +333,7 @@ def canonical_request(
     user_message_id: str,
     assistant_message_id: str,
     request_payload: dict[str, Any],
+    roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[str, str]:
     request_json = json.dumps(
         request_payload,
@@ -339,17 +341,21 @@ def canonical_request(
         separators = (",", ":"),
         ensure_ascii = False,
     )
-    identity = json.dumps(
-        {
-            "threadId": thread_id,
-            "userMessageId": user_message_id,
-            "assistantMessageId": assistant_message_id,
-            "requestPayload": {
-                key: value
-                for key, value in request_payload.items()
-                if key not in (TIMEZONE_HEADERS_FIELD, API_MONITOR_ORIGIN_FIELD)
-            },
+    identity = {
+        "threadId": thread_id,
+        "userMessageId": user_message_id,
+        "assistantMessageId": assistant_message_id,
+        "requestPayload": {
+            key: value
+            for key, value in request_payload.items()
+            if key not in (TIMEZONE_HEADERS_FIELD, API_MONITOR_ORIGIN_FIELD, CHAT_MODEL_FIELD)
         },
+    }
+    # Omitted when unset, so requests without it hash as before.
+    if roleplay:
+        identity["replyMetadata"] = {"roleplay": roleplay}
+    identity = json.dumps(
+        identity,
         sort_keys = True,
         separators = (",", ":"),
         ensure_ascii = False,
@@ -574,12 +580,15 @@ def create_run(
     user_message_id: str,
     assistant_message_id: str,
     request_payload: dict[str, Any],
+    roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[dict[str, Any], bool]:
+    """``roleplay`` is the character turn stored on the reply's ``metadata.roleplay``."""
     request_json, request_hash = canonical_request(
         thread_id = thread_id,
         user_message_id = user_message_id,
         assistant_message_id = assistant_message_id,
         request_payload = request_payload,
+        roleplay = roleplay,
     )
     created = now_ms()
     worker_token = secrets.token_hex(16)
@@ -627,6 +636,7 @@ def create_run(
             raise ChatGenerationConflictError("This thread already has an active generation")
 
         metadata = {
+            **({"roleplay": roleplay} if roleplay else {}),
             "generationRunId": run_id,
             "generationSeq": 0,
             "generationStatus": "queued",
@@ -675,6 +685,9 @@ def create_run(
             merged_metadata = (
                 dict(assistant_metadata) if isinstance(assistant_metadata, dict) else {}
             )
+            if not roleplay:
+                # A speaker left on the row by an earlier attempt is not this run's.
+                merged_metadata.pop("roleplay", None)
             merged_metadata.update(metadata)
             conn.execute(
                 "UPDATE chat_messages SET metadata_json=? WHERE id=?",
@@ -955,6 +968,19 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             conn.commit()
             return None
         status = row["status"]
+        # A terminal run may still owe a research bind; that bind checks cancel_requested under its lock.
+        if (
+            status in {"completed", "failed"}
+            and not row["cancel_requested"]
+            and _loads(row["request_json"], {}).get("research_handoff")
+        ):
+            conn.execute(
+                "UPDATE chat_generation_runs SET cancel_requested=1, updated_at=? WHERE id=?",
+                (now_ms(), run_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)
+            ).fetchone()
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
             return _run_from_row(row)

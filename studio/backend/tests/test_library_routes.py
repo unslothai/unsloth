@@ -726,6 +726,367 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert forgotten == [video, video]
 
 
+def _chat_dir(thread: str) -> str:
+    from core.inference.tools import resolve_sandbox_workdir
+    from storage import studio_db
+
+    studio_db.upsert_chat_thread(
+        {"id": thread, "title": "T", "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    return resolve_sandbox_workdir(thread)
+
+
+def _chat_image(prompt: str, thread: str = "t-lib"):
+    from types import SimpleNamespace
+
+    from core.inference import generate_image_tool
+    from utils.account_context import current_account
+
+    image = _gallery_image(prompt)
+    directory = _chat_dir(thread)
+    copy = generate_image_tool._save_to_workdir(
+        SimpleNamespace(id = image), directory, current_account()
+    )
+    return image, os.path.join(directory, copy["name"])
+
+
+def _chat_video(
+    prompt: str,
+    monkeypatch,
+    thread: str = "t-lib",
+):
+    import time
+    from types import SimpleNamespace
+
+    import routes.video as video_routes
+    from core.inference import generate_video_tool
+    from utils.account_context import current_account
+
+    video = _gallery_video(prompt)
+    done = SimpleNamespace(status = "completed", seconds = 1, size = "4x4")
+    monkeypatch.setattr(video_routes, "_lookup_video", lambda _id: done)
+    directory = _chat_dir(thread)
+    result = generate_video_tool._await_job(
+        current_account(), video, directory, prompt, 1, None, time.monotonic() + 5
+    )
+    name = json.loads(result.split("__FILES__:", 1)[1])[0]["name"]
+    return video, os.path.join(directory, name)
+
+
+def _media_ids(client):
+    return sorted(_items(client)[0])
+
+
+def test_an_image_made_in_a_chat_is_listed_once_with_its_chat(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    assert os.path.isfile(copy)
+    assert _media_ids(client) == [f"image:{image}"]
+    item = _items(client)[0][f"image:{image}"]
+    assert (item["name"], item["threadId"], item["threadTitle"]) == ("A red cat.png", "t-lib", "T")
+    assert item["storageBytes"] == 2 * item["sizeBytes"]
+    assert item["sandboxBytes"] == item["sizeBytes"]
+
+
+def test_a_chat_video_is_listed_once_with_its_chat(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._video_items, library._sandbox_items))
+    video, copy = _chat_video("A calm sea", monkeypatch)
+    assert os.path.isfile(copy)
+    assert _media_ids(client) == [f"video:{video}"]
+    assert _items(client)[0][f"video:{video}"]["threadId"] == "t-lib"
+
+
+def test_a_chat_copy_the_model_changed_is_its_own_file(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    Path(copy).write_bytes(b"edited by the model")
+    library.invalidate_listing()
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    assert _media_ids(client) == sorted([f"image:{image}", sandbox])
+    assert _delete(client, f"image:{image}") == 200
+    assert Path(copy).read_bytes() == b"edited by the model"
+
+
+@pytest.mark.parametrize("list_after_edit", [True, False])
+def test_same_size_image_edit_survives_library_delete(client, monkeypatch, list_after_edit):
+    from PIL import Image, PngImagePlugin
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    assert _media_ids(client) == [f"image:{image}"]
+    size = Path(copy).stat().st_size
+    blue = Image.new("RGB", (1, 1), "blue")
+
+    def encoded(padding):
+        out = io.BytesIO()
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Description", "x" * padding)
+        blue.save(out, format = "PNG", pnginfo = info)
+        return out.getvalue()
+
+    edited = encoded(size - len(encoded(0)))
+    assert len(edited) == size and edited != Path(copy).read_bytes()
+    Path(copy).write_bytes(edited)
+    if list_after_edit:
+        library.invalidate_listing()
+        sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+        assert _media_ids(client) == sorted([f"image:{image}", sandbox])
+    assert _delete(client, f"image:{image}") == 200
+    assert Path(copy).read_bytes() == edited
+
+
+def test_delete_reports_chat_copy_left_on_disk(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    unlink = os.unlink
+
+    def locked(path, *args, **kwargs):
+        if os.fspath(path) == copy:
+            raise PermissionError("file in use")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", locked)
+        response = _post(client, "items/delete", id = f"image:{image}")
+    assert response.status_code == 500
+    assert "chat file remains" in response.json()["detail"]
+    assert _media_ids(client) == [sandbox]
+    assert _delete(client, sandbox) == 200
+    assert not Path(copy).exists()
+
+
+def test_gallery_unfavorite_before_library_listing(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Cold start")
+    gallery = f"image:{image}"
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    for item_id in (gallery, sandbox):
+        library_db.update_entry(item_id, favorite = True, fingerprint = library.fingerprint(item_id))
+    assert gallery in _favorites(client)
+    _patch(client, id = gallery, favorite = False)
+    assert not _items(client)[0][gallery]["favorite"]
+    assert not library_db.list_entries()[sandbox]["favorite"]
+
+
+def test_unrelated_offline_project_allows_gallery_delete(client, tmp_path):
+    from storage import studio_db
+
+    project = studio_db.upsert_chat_project(
+        {"id": "offline", "name": "Offline", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    root.rename(tmp_path / "disconnected")
+    image, copy = _chat_image("Available")
+    assert _delete(client, f"image:{image}") == 200
+    assert not Path(copy).exists()
+    assert not root.exists()
+
+
+def test_replaced_chat_file_does_not_import_old_overlay(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("New copy")
+    path = Path(copy)
+    sandbox = f"sandbox:t-lib:{path.name}"
+    _patch(client, id = sandbox, favorite = True, name = "Old name")
+    replacement = path.with_suffix(".tmp")
+    replacement.write_bytes(path.read_bytes())
+    replacement.replace(path)
+    item = _items(client)[0][f"image:{image}"]
+    assert (item["favorite"], item["name"]) == (False, "New copy.png")
+    assert sandbox not in library_db.list_entries()
+
+
+def test_every_hidden_chat_copy_keeps_its_overlay(client, monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Two chats")
+    directory = _chat_dir("t-two")
+    os.makedirs(directory, exist_ok = True)
+    shutil.copy2(copy, directory)
+    second = f"sandbox:t-two:{os.path.basename(copy)}"
+    library_db.update_entry(
+        second, favorite = True, name = "Mine", fingerprint = library.fingerprint(second)
+    )
+    item = _items(client)[0][f"image:{image}"]
+    assert (item["favorite"], item["name"]) == (True, "Mine")
+
+
+def test_refresh_during_unfavorite_preserves_the_write(client, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Concurrent")
+    gallery = f"image:{image}"
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    library_db.update_entry(gallery, favorite = True)
+    library_db.update_entry(
+        sandbox, favorite = True, name = "Mine", fingerprint = library.fingerprint(sandbox)
+    )
+    gallery_written, listed = threading.Event(), threading.Event()
+    update = library_db.update_entry
+
+    def pause_after_gallery(item_id, **fields):
+        update(item_id, **fields)
+        if item_id == gallery:
+            gallery_written.set()
+            listed.wait(1)
+
+    monkeypatch.setattr(library_db, "update_entry", pause_after_gallery)
+    with ThreadPoolExecutor(max_workers = 1) as pool:
+        pending = pool.submit(_patch, client, id = gallery, favorite = False)
+        assert gallery_written.wait(10)
+        try:
+            _items(client)
+        finally:
+            listed.set()
+        pending.result(timeout = 10)
+    assert not library_db.list_entries()[gallery]["favorite"]
+
+
+def test_gallery_link_can_be_favorited_and_deleted(client):
+    from core.inference import image_gallery
+
+    image, copy = _chat_image("Linked")
+    path = image_gallery.image_path(image)
+    target = path.with_suffix(".original")
+    path.rename(target)
+    try:
+        path.symlink_to(target)
+    except OSError as exc:
+        # Windows requires Developer Mode or the create-symbolic-links privilege.
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows account cannot create symbolic links")
+        raise
+    _patch(client, id = f"image:{image}", favorite = True)
+    assert _delete(client, f"image:{image}") == 200
+    assert target.is_file() and Path(copy).is_file()
+
+
+def test_gallery_under_a_linked_folder_merges_and_deletes_its_chat_copy(
+    client, monkeypatch, tmp_path
+):
+    from core.inference import image_gallery
+
+    image, copy = _chat_image("Linked folder")
+    linked = tmp_path / "linked-images"
+    try:
+        linked.symlink_to(image_gallery.gallery_dir(), target_is_directory = True)
+    except OSError as exc:
+        # Windows requires Developer Mode or the create-symbolic-links privilege.
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows account cannot create symbolic links")
+        raise
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: linked)
+    _patch(client, id = f"image:{image}", favorite = True)
+    assert _delete(client, f"image:{image}") == 200
+    assert not Path(copy).exists()
+
+
+def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    assert _delete(client, f"image:{image}") == 200
+    assert not os.path.exists(copy)
+    assert _media_ids(client) == []
+
+
+def test_the_images_page_delete_and_clear_leave_the_chat_copy(client, monkeypatch):
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    other, other_copy = _chat_image("A blue cat")
+    assert image_gallery.delete(image)
+    assert image_gallery.clear() == 1
+    assert os.path.isfile(copy) and os.path.isfile(other_copy)
+    names = sorted(os.path.basename(path) for path in (copy, other_copy))
+    assert _media_ids(client) == sorted(f"sandbox:t-lib:{name}" for name in names)
+
+
+def test_deleting_a_chat_video_in_the_library_deletes_the_chat_copy(client, monkeypatch):
+    import routes.video as video_routes
+    from core.inference import video_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._video_items, library._sandbox_items))
+    monkeypatch.setattr(video_routes, "_forget_terminal_video", lambda _id: None)
+    monkeypatch.setattr(video_routes, "_forget_openai_job", lambda _id: True)
+    video, copy = _chat_video("A calm sea", monkeypatch)
+    assert _delete(client, f"video:{video}") == 200
+    assert not os.path.exists(copy)
+    video, copy = _chat_video("A rough sea", monkeypatch)
+    assert video_gallery.delete(video)
+    assert os.path.isfile(copy)
+    assert _media_ids(client) == [f"sandbox:t-lib:{os.path.basename(copy)}"]
+
+
+def _overlay(item):
+    return item["favorite"], item["folderId"], item["name"]
+
+
+@pytest.mark.parametrize("gallery_name", [None, "Gallery cat.png"])
+def test_a_chat_copy_keeps_its_favorite_folder_and_name_once_merged(
+    client, monkeypatch, gallery_name
+):
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    image, copy = _chat_image("A red cat")
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    folder = _folder(client, "Cats", None)
+    _items(client)
+    _patch(client, id = sandbox, name = "My cat.png", favorite = True, folderId = folder)
+    assert _post(client, "items/opened", id = f"image:{image}").status_code == 200
+    if gallery_name:
+        _patch(client, id = f"image:{image}", name = gallery_name)
+    expected_name = gallery_name or "My cat.png"
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    library.invalidate_listing()
+    assert _overlay(_items(client)[0][f"image:{image}"]) == (True, folder, expected_name)
+    assert _post(client, "items/opened", id = f"image:{image}").status_code == 200
+    _patch(client, id = f"image:{image}", favorite = False, folderId = None)
+    assert _overlay(_items(client)[0][f"image:{image}"]) == (False, None, expected_name)
+    assert _delete(client, f"image:{image}") == 200
+    assert library_db.list_entries().get(sandbox) is None
+
+
+def test_what_was_set_on_a_chat_copy_stays_when_the_images_page_deletes_the_original(
+    client, monkeypatch
+):
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    image, copy = _chat_image("A red cat")
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    folder = _folder(client, "Cats", None)
+    _items(client)
+    _patch(client, id = sandbox, name = "My cat.png", favorite = True, folderId = folder)
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    library.invalidate_listing()
+    assert _overlay(_items(client)[0][f"image:{image}"]) == (True, folder, "My cat.png")
+    assert image_gallery.delete(image)
+    library.invalidate_listing()
+    assert _overlay(_items(client)[0][sandbox]) == (True, folder, "My cat.png")
+
+
+def test_what_was_set_on_a_merged_item_shows_on_whichever_copy_is_left(client, monkeypatch):
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    other, other_copy = _chat_image("A blue cat")
+    folder = _folder(client, "Cats", None)
+    _items(client)
+    for item_id in (f"image:{image}", f"image:{other}"):
+        _patch(client, id = item_id, name = "Mine.png", favorite = True, folderId = folder)
+    assert image_gallery.delete(image)
+    os.remove(other_copy)
+    library.invalidate_listing()
+    items = _items(client)[0]
+    assert _overlay(items[f"sandbox:t-lib:{os.path.basename(copy)}"]) == (True, folder, "Mine.png")
+    assert _overlay(items[f"image:{other}"]) == (True, folder, "Mine.png")
+
+
 def _audio_clip(prompt: str, **extra) -> str:
     from core.inference import audio_gallery
 

@@ -21,6 +21,8 @@ from utils import kernel_install  # noqa: E402
 _PRESENT = {
     "xformers": [
         ("xformers/__init__.py", ""),
+        ("xformers/ops/__init__.py", ""),
+        ("xformers/ops/fmha.py", "def memory_efficient_attention():\n    pass\n"),
         ("xformers/_cpp_lib.py", "import torch\n\n\ndef _register_extensions():\n    pass\n"),
     ],
     "flash_attn": [("flash_attn_2_cuda.py", "")],
@@ -104,3 +106,49 @@ def test_main_probes_torch_only_when_a_kernel_needs_a_wheel(monkeypatch):
     monkeypatch.setattr(kernel_install, "package_installs_offline_env", lambda: False)
     assert kernel_install.main([]) == 0
     assert probes == [{"timeout": 120, "include_windows": True}]
+
+
+def test_xformers_without_its_attention_kernels_fails_the_check(tmp_path):
+    # xformers 0.0.36+ beside PyPI's empty mslk: the extension registers, attention is missing,
+    # and `import unsloth` turns xformers off, so the installer must not call it loaded.
+    env, _ = _site(tmp_path, kernel = "xformers")
+    (tmp_path / "site" / "xformers" / "ops" / "fmha.py").write_text("")
+    assert _run_check("xformers", env, tmp_path) != 0
+
+
+# mslk built for another torch: its library fails to load, and xformers 0.0.36 then retries it
+# python-only, which imports.
+_NATIVE_ONLY_MSLK = (
+    "import os\n"
+    "if os.environ.get('MSLK_PYTHON_ONLY') != '1':\n"
+    "    raise OSError('libnvrtc.so.12: cannot open shared object file')\n"
+)
+
+
+@pytest.mark.parametrize(
+    "requires, mslk, loads",
+    [
+        ("mslk", _NATIVE_ONLY_MSLK, False),
+        ("mslk ; platform_system == 'Linux'", _NATIVE_ONLY_MSLK, False),
+        ("mslk", "", True),
+        ("mslk", None, False),
+        ("mslk ; extra == 'fast'", _NATIVE_ONLY_MSLK, True),
+        (None, _NATIVE_ONLY_MSLK, True),
+    ],
+)
+def test_xformers_check_needs_the_mslk_it_declares_to_load(tmp_path, requires, mslk, loads):
+    # A cu128 mslk beside a cu130 torch: xformers' own imports pass, `import unsloth` hides mslk.
+    env, _ = _site(tmp_path, kernel = "xformers")
+    (tmp_path / "site" / "xformers" / "__init__.py").write_text(
+        "import os\nos.environ['MSLK_PYTHON_ONLY'] = '1'\n"
+    )
+    dist = tmp_path / "site" / "xformers-0.0.36.dist-info"
+    dist.mkdir()
+    metadata = "Metadata-Version: 2.1\nName: xformers\nVersion: 0.0.36\n"
+    if requires is not None:
+        metadata += f"Requires-Dist: {requires}\n"
+    (dist / "METADATA").write_text(metadata)
+    if mslk is not None:
+        (tmp_path / "site" / "mslk").mkdir()
+        (tmp_path / "site" / "mslk" / "__init__.py").write_text(mslk)
+    assert (_run_check("xformers", env, tmp_path) == 0) is loads

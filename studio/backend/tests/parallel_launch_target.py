@@ -9,6 +9,21 @@ import queue
 import time
 
 
+def _core_row_sharded_embedding_requested():
+    """Load Unsloth's reader from its file: importing the package would run its import-time patching."""
+    import importlib.util
+
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "unsloth", "models", "fsdp2_row_embedding.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "_core_fsdp2_row_embedding", os.path.abspath(path)
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.row_sharded_embedding_requested()
+
+
 def train(event_queue, stop_queue, config):
     from core.training import parallel_launch
 
@@ -31,6 +46,7 @@ def train(event_queue, stop_queue, config):
             "UNSLOTH_STUDIO_TEST_NOT_ALLOWED",
         )
     }
+    info["core_row_sharded_embedding"] = _core_row_sharded_embedding_requested()
     from core.training import worker
 
     info["data_parallel_world_size"] = worker._data_parallel_world_size()

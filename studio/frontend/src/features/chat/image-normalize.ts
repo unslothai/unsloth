@@ -66,6 +66,51 @@ export function getChatImageSizeError(file: {
     : null;
 }
 
+// A missing browser callback must not block the composer indefinitely.
+const IMAGE_STEP_TIMEOUT_MS = 30_000;
+
+async function withImageTimeout<T>(file: File, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Reading ${file.name} timed out. Attach the image again.`)),
+      IMAGE_STEP_TIMEOUT_MS,
+    );
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Read while the picker file is still available, even if a reply will delay the send.
+export async function readChatImageDataURL(file: File): Promise<string> {
+  const failed = () => new Error(`Could not read ${file.name}. Attach the image again.`);
+  if (file.size === 0) {
+    throw failed();
+  }
+  const reader = new FileReader();
+  const read = new Promise<string>((resolve, reject) => {
+    reader.onload = () => {
+      if (typeof reader.result === "string" && reader.result) {
+        resolve(reader.result);
+      } else {
+        reject(failed());
+      }
+    };
+    reader.onerror = reader.onabort = () => reject(failed());
+    reader.readAsDataURL(file);
+  });
+  try {
+    return await withImageTimeout(file, read);
+  } finally {
+    if (reader.readyState === FileReader.LOADING) {
+      reader.abort();
+    }
+  }
+}
+
 // iOS Safari, the one browser that decodes HEIC, refuses canvases past 16.7 megapixels.
 const MAX_CONVERTED_IMAGE_PIXELS = 16_777_216;
 
@@ -74,24 +119,25 @@ export async function normalizeChatImage(file: File): Promise<File> {
   if (type === null) {
     return file;
   }
+  const image = new Image();
+  const canvas = document.createElement("canvas");
   const url = URL.createObjectURL(file);
   try {
-    const image = new Image();
-    image.src = url;
-    try {
-      await image.decode();
-    } catch {
-      throw new Error(
-        `This app can't read ${file.name}. Convert it to JPEG or PNG and attach it again.`,
-      );
-    }
+    const loaded = new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () =>
+        reject(new Error(
+          `This app can't read ${file.name}. Convert it to JPEG or PNG and attach it again.`,
+        ));
+      image.src = url;
+    });
+    await withImageTimeout(file, loaded);
     const scale = Math.min(
       1,
       Math.sqrt(
         MAX_CONVERTED_IMAGE_PIXELS / (image.naturalWidth * image.naturalHeight),
       ),
     );
-    const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.floor(image.naturalWidth * scale));
     canvas.height = Math.max(1, Math.floor(image.naturalHeight * scale));
     const context = canvas.getContext("2d");
@@ -103,9 +149,10 @@ export async function normalizeChatImage(file: File): Promise<File> {
       context.fillRect(0, 0, canvas.width, canvas.height);
     }
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) =>
+    const encoded = new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, type, 0.92),
     );
+    const blob = await withImageTimeout(file, encoded);
     if (!blob) {
       throw new Error(`Could not convert ${file.name}.`);
     }
@@ -118,6 +165,9 @@ export async function normalizeChatImage(file: File): Promise<File> {
       lastModified: file.lastModified,
     });
   } finally {
+    // Free the canvas backing store even on timeout.
+    canvas.width = canvas.height = 0;
+    image.removeAttribute("src");
     URL.revokeObjectURL(url);
   }
 }

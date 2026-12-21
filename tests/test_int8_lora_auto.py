@@ -89,7 +89,10 @@ def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
 @pytest.mark.parametrize(
     "change, said",
     [
-        (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition"), "GeForce"),
+        # An sm_120 workstation part other than the measured RTX PRO 6000.
+        (dict(name = "NVIDIA RTX PRO 5000 Blackwell"), "GeForce"),
+        (dict(name = "NVIDIA RTX PRO 6000D Blackwell"), "GeForce"),
+        (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb"), "GeForce"),
         # Same capability as a measured GeForce card, but an unmeasured workstation part.
         (dict(name = "NVIDIA RTX A6000", cap = (8, 6)), "GeForce"),
         # Same capability as a measured data-center card, but not that card.
@@ -341,6 +344,9 @@ def _moe_model(hidden = 4096):
         ("NVIDIA A100-SXM4-80GB", (8, 0), 2560),
         ("NVIDIA L4", (8, 9), 2048),
         ("NVIDIA L4", (8, 9), 4096),
+        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", (12, 0), 2560),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", (12, 0), 4096),
+        ("NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition", (12, 0), 5120),
     ],
 )
 def test_measured_datacenter_dense_lora_picks_int8(geforce, capsys, name, cap, hidden):
@@ -359,6 +365,19 @@ def test_measured_datacenter_dense_lora_picks_int8(geforce, capsys, name, cap, h
         ("NVIDIA A100-SXM4-40GB", (8, 0), _model(hidden = 2048), "below 2560"),
         ("NVIDIA A100-SXM4-40GB", (8, 0), _moe_model(), "mixture-of-experts"),
         ("NVIDIA L4", (8, 9), _moe_model(), "mixture-of-experts"),
+        # Under the RTX PRO 6000 cutoff (Qwen3-1.7B) the int8 base was not measured faster.
+        (
+            "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+            (12, 0),
+            _model(hidden = 2048),
+            "below 2560",
+        ),
+        (
+            "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+            (12, 0),
+            _moe_model(),
+            "mixture-of-experts",
+        ),
     ],
 )
 def test_datacenter_skips_small_and_moe_models(geforce, capsys, name, cap, model, said):
@@ -419,7 +438,14 @@ def test_free_vram_honours_the_per_process_memory_fraction(monkeypatch):
 
 
 @pytest.mark.parametrize("family", ["gemma4", "gemma3", "llama", "mistral", "qwen3_vl"])
-@pytest.mark.parametrize("name, cap", [("NVIDIA A100-SXM4-80GB", (8, 0)), ("NVIDIA L4", (8, 9))])
+@pytest.mark.parametrize(
+    "name, cap",
+    [
+        ("NVIDIA A100-SXM4-80GB", (8, 0)),
+        ("NVIDIA L4", (8, 9)),
+        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", (12, 0)),
+    ],
+)
 def test_datacenter_auto_only_for_measured_families(geforce, capsys, family, name, cap):
     # Gemma-4 measured KLD 0.023-0.027 on L4 (Qwen3-4B 0.0036): only measured families turn on automatically.
     geforce.update(name = name, cap = cap)
@@ -465,3 +491,58 @@ def test_recorded_fraction_applies_to_the_current_device(monkeypatch):
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setitem(dequant_cache._FRACTIONS, 0, 0.25)
     assert _utils._memory_fraction(None) == 0.25
+
+
+def _per_block_swapped(model):
+    model.__dict__["_unsloth_block_swap_per_block"] = True
+    return model
+
+
+def test_per_block_block_swap_keeps_the_automatic_int8_base_off(geforce, capsys):
+    model = _per_block_swapped(_model())
+    assert f8t.int8_lora_auto_reason(model) == f8t.INT8_LORA_AUTO_PER_BLOCK_SWAP
+    assert f8t.int8_lora_from_env(model) is None
+    out = capsys.readouterr().out
+    assert "automatic int8 LoRA base is off" in out and "UNSLOTH_LORA_BASE_INT8=1" in out
+    wrapper = types.SimpleNamespace(base_model = types.SimpleNamespace(model = model))
+    assert f8t.int8_lora_auto_reason(wrapper) == f8t.INT8_LORA_AUTO_PER_BLOCK_SWAP
+
+
+def test_single_buffer_block_swap_keeps_the_automatic_int8_decision(geforce):
+    assert f8t.int8_lora_auto_reason(_model()) is None
+    assert f8t.int8_lora_from_env(_model()) == "int8_lora_rotated"
+    model = _model()
+    model.__dict__["_unsloth_block_swap_per_block"] = False
+    assert f8t.int8_lora_auto_reason(model) is None
+
+
+def test_per_block_block_swap_leaves_an_explicit_int8_request_alone(geforce, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    model = _per_block_swapped(_model())
+    assert f8t.int8_lora_from_env(model) == "int8_lora_rotated"
+
+
+def test_master_bytes_charge_the_pinned_block(monkeypatch):
+    # 17408 x 5120 bf16 (a Qwen3-14B MLP weight) pins a 256 MiB block, not its 170 MiB.
+    from unsloth.optimizers import state_offload
+
+    model = torch.nn.Sequential(
+        torch.nn.Linear(5120, 17408, bias = False, device = "meta", dtype = torch.bfloat16)
+    )
+    monkeypatch.setattr(state_offload, "_pinned_size", lambda n: 1 << (n - 1).bit_length())
+    assert f8t._linear_master_bytes(model) == 256 << 20
+    monkeypatch.setattr(state_offload, "_pinned_size", lambda n: n)
+    assert f8t._linear_master_bytes(model) == 17408 * 5120 * 2
+
+
+def test_host_ram_gate_counts_rounded_masters(geforce, monkeypatch):
+    from unsloth.optimizers import state_offload
+
+    monkeypatch.setattr(state_offload, "_pinned_size", lambda n: 1 << (n - 1).bit_length())
+    model = _model()
+    model[0] = torch.nn.Linear(5120, 17408, bias = False, device = "meta", dtype = torch.bfloat16)
+    # Fits the raw 170 MiB master plus the margin, not the 256 MiB pinned block.
+    geforce["free"] = f8t._INT8_LORA_AUTO_HOST_MARGIN + (200 << 20)
+    assert "host RAM" in f8t.int8_lora_auto_reason(model)
+    geforce["free"] = f8t._INT8_LORA_AUTO_HOST_MARGIN + (300 << 20)
+    assert f8t.int8_lora_auto_reason(model) is None

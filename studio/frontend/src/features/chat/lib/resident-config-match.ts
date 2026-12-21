@@ -21,7 +21,7 @@ import {
 } from "@/lib/speculative-modes";
 
 import type { InferenceStatusResponse } from "../types/api";
-import { isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
+import { isGgufEngine, isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 import { isCpuFallbackReason } from "./gpu-placement";
 
 type ResidentRuntime = Pick<
@@ -32,6 +32,8 @@ type ResidentRuntime = Pick<
   | "engine_kv_cache_dtype"
   | "engine_seed"
   | "engine_gpu_memory_utilization"
+  | "engine_mtp"
+  | "engine_parallel_requests"
   | "load_in_4bit"
   | "context_length"
   | "requested_context_length"
@@ -598,6 +600,13 @@ export function residentRuntimeMatchesConfig(
     status.load_in_4bit !== (config.loadIn4bit !== false)
   )
     return false;
+  if (
+    status.engine === "strata" &&
+    ((status.engine_mtp ?? "auto") !== (config.engineMtp ?? "auto") ||
+      (status.engine_parallel_requests ?? null) !==
+        (config.engineParallelRequests ?? null))
+  )
+    return false;
   if (isManagedEngineId(status.engine) && status.is_gguf !== true) {
     if (
       isStackEngine(status.engine) &&
@@ -610,7 +619,15 @@ export function residentRuntimeMatchesConfig(
         (config.engineGpuMemoryUtilization ?? null))
     )
       return false;
-    if (
+    if (isGgufEngine(status.engine)) {
+      // A GGUF load reads only customContextLength, and 0 asks for Auto.
+      if (
+        standing.resolveContextLength(config.customContextLength ?? null) !==
+        (status.requested_context_length ?? 0)
+      ) {
+        return false;
+      }
+    } else if (
       config.maxSeqLength != null &&
       config.maxSeqLength > 0 &&
       config.maxSeqLength !==

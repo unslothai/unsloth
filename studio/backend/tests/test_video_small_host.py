@@ -589,7 +589,11 @@ def test_narrow_cast_reads_bit_identical_to_the_dense_load(bf16_te_dir):
 def _wan5b_sizes(monkeypatch):
     sizes = {"transformer": 9558, "text_encoder": WAN5B_TE_LOADED_MIB}
     monkeypatch.setattr(VS, "loaded_mib", lambda cand: sizes[cand.component])
-    monkeypatch.setattr(VS, "converted_others_mib", lambda *a, **k: WAN5B_TE_MIB)
+    monkeypatch.setattr(
+        VS,
+        "converted_others_mib",
+        lambda *a, skip = (), **k: 0 if "text_encoder" in skip else WAN5B_TE_MIB,
+    )
 
 
 def test_wan5b_t4_reader_stages_the_dit_and_maps_the_encoder(bf16_te_dir, monkeypatch):
@@ -676,3 +680,98 @@ def test_wan5b_big_host_maps_nothing(bf16_te_dir, monkeypatch):
         pipe_kwargs, source = str(bf16_te_dir), revision = None, base = None, device = "cuda"
     )
     assert calls == [] and "text_encoder" not in pipe_kwargs and "transformer" not in pipe_kwargs
+
+
+# W6800 under a 15 GiB cgroup: the cold load had 13602 MiB available and engaged; a later load in the same Studio home
+# (both casts cached) saw a little more available, priced "fits" (0 + 10836 + 3072 <= 14200) and converted the bf16
+# encoder densely in host RAM, then group offload pushed it over the cap (OOM kill, rc 137).
+W6800_COLD = dict(available = 13602, total = 15360)
+W6800_WARM = dict(available = 14200, total = 15360)
+
+
+class _Log:
+    def __init__(self):
+        self.lines = []
+
+    def _add(self, msg, *args, **kw):
+        self.lines.append(msg % args if args else msg)
+
+    info = warning = error = debug = _add
+
+
+def _read(V, src):
+    pipe_kwargs = {"torch_dtype": dict(FP16_DEFAULT), "cache_dir": None, "local_files_only": True}
+    V._read_cast_cache(pipe_kwargs, source = str(src), revision = None, base = None, device = "cuda")
+    return pipe_kwargs
+
+
+def test_wan5b_second_load_maps_the_cached_encoder_even_when_the_plan_fits(
+    bf16_te_dir, monkeypatch
+):
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    calls = _wire(monkeypatch, **W6800_COLD)
+    first = _read(V, bf16_te_dir)
+    assert calls == [("transformer", "cuda")] and {"transformer", "text_encoder"} <= set(first)
+    log = _Log()
+    monkeypatch.setattr(V, "logger", log)
+    calls.clear()
+    _wire(monkeypatch, **W6800_WARM)
+    second = _read(V, bf16_te_dir)
+    # main: the encoder is left to the dense bf16 -> float16 conversion in host RAM
+    assert "text_encoder" in second
+    _identical(second["text_encoder"], first["text_encoder"])
+    _identical(second["text_encoder"], _dense_te(bf16_te_dir))
+    assert any(
+        "video.small_host: mapping cached float16 casts of ['text_encoder']" in line
+        for line in log.lines
+    ), log.lines
+
+
+@pytest.mark.parametrize("env", [(VS.FIT_ENV, "0"), (VS.SMALL_HOST_ENV, "0")])
+def test_cached_encoder_kill_switch_keeps_the_dense_conversion(bf16_te_dir, monkeypatch, env):
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    _wire(monkeypatch, **W6800_COLD)
+    assert "text_encoder" in _read(V, bf16_te_dir)
+    monkeypatch.setenv(*env)
+    _wire(monkeypatch, **W6800_WARM)
+    assert "text_encoder" not in _read(V, bf16_te_dir)
+
+
+def test_cached_encoder_mapping_drops_it_from_the_host_price(bf16_te_dir, monkeypatch):
+    # Both cached on a host that is short anyway: the cached encoder is mapped, not priced as a host conversion, so
+    # nothing is left to refuse.
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    _wire(monkeypatch, **W6800_COLD)
+    _read(V, bf16_te_dir)
+    _wire(monkeypatch, available = 9000, total = 15360)
+    assert {"transformer", "text_encoder"} <= set(_read(V, bf16_te_dir))
+
+
+def test_cached_encoder_leaves_the_other_conversions_priced(bf16_te_dir, monkeypatch):
+    # The cached encoder is left out of the others price at its source, so an over-budget component beside it keeps
+    # its full price (subtracting the encoder's loaded size from others under-priced it).
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    _wire(monkeypatch, **W6800_COLD)
+    _read(V, bf16_te_dir)
+    expert = 20000
+    monkeypatch.setattr(
+        VS,
+        "converted_others_mib",
+        lambda *a, skip = (), **k: expert + (0 if "text_encoder" in skip else WAN5B_TE_MIB),
+    )
+    seen = []
+    real = VS.plan_stage
+    monkeypatch.setattr(
+        VS, "plan_stage", lambda *a, **k: seen.append(k["others_mib"]) or real(*a, **k)
+    )
+    _wire(monkeypatch, **W6800_WARM)
+    assert "text_encoder" in _read(V, bf16_te_dir)
+    assert seen == [expert]

@@ -444,7 +444,10 @@ def _drop_tokens_outside_the_gguf(tokenizer):
         if not drop:
             return tokenizer
         state["added_tokens"] = [t for t in state["added_tokens"] if t["content"] not in drop]
-        tokenizer._tokenizer = type(backend).from_str(json.dumps(state))
+        # tokenizers' own from_str: transformers may wrap the backend in an object without one.
+        from tokenizers import Tokenizer
+
+        tokenizer._tokenizer = Tokenizer.from_str(json.dumps(state))
     except Exception:
         pass
     return tokenizer

@@ -571,6 +571,22 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     ],
   },
   {
+    // No unsloth mirror yet. -fp8 widens to bf16 at load (or keeps fp8 codes on a small host); -nf4 is bitsandbytes 4-bit.
+    canonicalId: "ideogram-ai/Ideogram-4.6-dev",
+    displayName: "Ideogram 4.6",
+    description: "Text-to-image and image editing",
+    scope: "image",
+    artifacts: [
+      bf16Pipeline("ideogram-ai/Ideogram-4.6-dev", 35, {
+        gated: true,
+        totalParams: 9281661568,
+        denseQuantable: false,
+      }),
+      fp8Pipeline("ideogram-ai/Ideogram-4.6-dev-fp8", 35, { gated: true, totalParams: 9281661568 }),
+      bnb4bit("ideogram-ai/Ideogram-4.6-dev-nf4", 12, { gated: true, totalParams: 9281661568 }),
+    ],
+  },
+  {
     canonicalId: "stabilityai/sdxl-turbo",
     displayName: "SDXL Turbo",
     description: "Text-to-image",
@@ -1389,7 +1405,6 @@ export interface DeviceBudget {
   budgetFraction?: number;
   /** GPUs gpuGb sums, for the loader's per-card VRAM reserve. Absent means one. */
   gpuCount?: number;
-  /** Apple MLX loader budget (`GpuInfo.unifiedLoadBudgetGb`); past it a GGUF reads `marginal`. */
   unifiedLoadBudgetGb?: number | null;
   /** Dense quant schemes this host runs, best first; empty keeps the bf16 sizing rule. */
   denseQuantSchemes?: readonly string[];
@@ -1491,8 +1506,9 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
   return null;
 }
 
-/** With a repo default, keep it wherever it loads, else step down. Without one, the largest
- *  comfortable quant, else the largest that runs, else the smallest. Null when nothing is sized. */
+/** With a repo default, keep it wherever it loads, else the largest smaller quant that runs.
+ *  Without one, the largest comfortable quant, else the largest that runs, else the smallest.
+ *  Null when nothing is sized. */
 export function recommendedQuantForDevice<T extends GgufVariantSizes>(
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,
@@ -1515,9 +1531,10 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
       ? variant
       : best,
   );
+  const hasDefault = preferred !== null && variants.includes(preferred);
   // Step down from the default when it cannot load, never up past it.
   const candidates =
-    preferred && variants.includes(preferred)
+    hasDefault
       ? ggufVariantFitSizeBytes(preferred) <= 0 ||
         fitOfVariant(preferred) !== "oom"
         ? [preferred]
@@ -1526,7 +1543,12 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
           )
       : bySizeDesc;
   return (
-    candidates.find((variant) => ggufFitIsComfortable(fitOfVariant(variant))) ??
+    candidates.find((variant) => {
+      const fit = fitOfVariant(variant);
+      return hasDefault
+        ? fit !== "oom" && fit !== "streamed"
+        : ggufFitIsComfortable(fit);
+    }) ??
     candidates.find((variant) => fitOfVariant(variant) !== "oom") ??
     smallestFootprint
   );

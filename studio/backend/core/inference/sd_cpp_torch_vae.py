@@ -90,23 +90,28 @@ def _load_decoder(vae_path: str) -> Any:
     from safetensors.torch import load_file
 
     st = os.stat(vae_path)
-    key = (os.path.realpath(vae_path), st.st_size, st.st_mtime_ns)
+    fold = _fold_enabled()
+    # The fold switch is part of the key, so a same-process toggle never reuses the other decoder.
+    key = (os.path.realpath(vae_path), st.st_size, st.st_mtime_ns, fold)
     with _LOCK:
         vae = _CACHE.get(key)
         if vae is not None:
             return vae
-        config = _vae_config(vae_path) or {}
-        accepted = inspect.signature(AutoencoderKLFlux2.__init__).parameters
-        vae = AutoencoderKLFlux2(**{k: v for k, v in config.items() if k in accepted})
-        # Built in fp32; the copy casts a bf16 / fp16 file up.
-        vae.load_state_dict(load_file(vae_path), strict = True)
-        vae = vae.eval().requires_grad_(False)
-        # Only the decoder runs here; the encoder would be a second copy of its weights in host RAM.
-        vae.encoder = None
-        vae.quant_conv = None
-        vae = vae.to(memory_format = torch.channels_last)
-        if _fold_enabled():
-            _fold_upsamplers(vae)
+        # Built outside inference mode: the fold reads weight version counters, which inference tensors lack,
+        # and a cached decoder must not depend on its first caller's grad mode.
+        with torch.inference_mode(False):
+            config = _vae_config(vae_path) or {}
+            accepted = inspect.signature(AutoencoderKLFlux2.__init__).parameters
+            vae = AutoencoderKLFlux2(**{k: v for k, v in config.items() if k in accepted})
+            # Built in fp32; the copy casts a bf16 / fp16 file up.
+            vae.load_state_dict(load_file(vae_path), strict = True)
+            vae = vae.eval().requires_grad_(False)
+            # Only the decoder runs here; the encoder would be a second copy of its weights in host RAM.
+            vae.encoder = None
+            vae.quant_conv = None
+            vae = vae.to(memory_format = torch.channels_last)
+            if fold:
+                _fold_upsamplers(vae)
         _CACHE.clear()
         _CACHE[key] = vae
         return vae

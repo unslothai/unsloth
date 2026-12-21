@@ -11,6 +11,7 @@ import {
   withoutLoraAdapter,
 } from "../src/features/model-picker/model-config/lora-adapter-args.ts";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const A = "/home/me/exports/run/run-adapter-peft/Qwen3-0.6B-lora-q8_0.gguf";
@@ -100,20 +101,20 @@ test("the scan's gguf_adapter reaches the chat store", () => {
   );
 });
 
-test("GGUF run settings offer a LoRA Adapter row outside Advanced", () => {
+test("GGUF run settings offer a LoRA Adapter row inside Advanced", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );
   assert.match(page, /function LoraAdapterRow\(/);
   const row = page.indexOf("<LoraAdapterRow");
-  const toggle = page.indexOf("<AdvancedSettingsToggle", row);
+  const toggle = page.lastIndexOf("<AdvancedSettingsToggle", row);
   assert.ok(
-    row > 0 && toggle > row,
-    "the row renders before the Advanced toggle",
+    toggle > 0 && row > toggle,
+    "the row renders after the Advanced toggle",
   );
   assert.match(
     page,
-    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    /\{showAdvanced && isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
   assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);
@@ -153,9 +154,17 @@ test("the LoRA row has one control: the dropdown ends in Other path to LoRA, and
     "features/model-picker/components/model-config-page.tsx",
   );
   const row = page.slice(page.indexOf("function LoraAdapterRow("));
-  assert.match(row, /<SelectItem value=\{OTHER_LORA_PATH\}>Other path to LoRA<\/SelectItem>/);
+  assert.match(
+    row,
+    /<SelectItem value=\{OTHER_LORA_PATH\}>\{t\("modelConfigPage\.lora\.otherPath"\)\}<\/SelectItem>/,
+  );
+  assert.equal(enText("modelConfigPage.lora.otherPath"), "Other path to LoRA");
+  assert.equal(enText("modelConfigPage.lora.path"), "Path to LoRA");
   assert.match(row, /const pathMode = available\.length === 0 \|\| otherOpen;/);
-  assert.match(row, /hasChoices \? "Other path to LoRA" : "Path to LoRA"/);
+  assert.match(
+    row,
+    /hasChoices\s*\? t\("modelConfigPage\.lora\.otherPath"\)\s*: t\("modelConfigPage\.lora\.path"\)/,
+  );
   // The field no longer sits beside the dropdown; it replaces it.
   assert.match(row, /\{pathMode \? \(/);
 });

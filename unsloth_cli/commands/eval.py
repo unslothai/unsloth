@@ -113,7 +113,7 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
 
 def _guard_peft_bin_on_old_torch() -> None:
     """The hf backend never imports unsloth, so its PEFT guard is absent: PEFT reads adapter_model.bin
-    with torch.load(weights_only=True), which runs code on torch < 2.6 (CVE-2025-32434). Idempotent."""
+    with torch.load(weights_only=True), which runs code on torch < 2.6. Idempotent."""
     try:
         import torch
         from packaging.version import Version
@@ -131,7 +131,7 @@ def _guard_peft_bin_on_old_torch() -> None:
     def _guarded(f, *args, **kwargs):
         raise RuntimeError(
             f"Refusing to load `{os.path.basename(str(f))}` with torch {version}: torch < 2.6 can run "
-            "code hidden in .bin files even with weights_only=True (CVE-2025-32434). Upgrade to "
+            "code hidden in .bin files even with weights_only=True. Upgrade to "
             "torch >= 2.6, or use an adapter saved as adapter_model.safetensors."
         )
 
@@ -454,8 +454,8 @@ def doc_to_target(row):
 
 def process_results(doc, results):
     # few-shot examples still show gold as written
-    golds = _gold_options(doc[TARGET_KEY])
-    response = results[0]
+    golds = [gold.replace("\\r\\n", "\\n") for gold in _gold_options(doc[TARGET_KEY])]
+    response = results[0].replace("\\r\\n", "\\n")
     # a single-line option ends at the first newline, where a single-line dataset's stop ends it
     first_line = response.split("\\n")[0]
     for gold in golds:
@@ -511,7 +511,8 @@ def _stop_sequence(
 ) -> str:
     # a newline run longer than any answer holds, so multi-line answers are generated whole
     values = [row.get(target_key) for row in _dataset_rows(data_file, builder)]
-    targets = [option for value in values for option in _gold_options(value)]
+    # CRLF normalised here only: the generation budget sizes raw answers
+    targets = [o.replace("\r\n", "\n") for value in values for o in _gold_options(value)]
     longest = max((len(run) for t in targets for run in re.findall(r"\n+", t)), default = 0)
     return "\n" * (longest + 1)
 
@@ -602,7 +603,10 @@ def make_dataset_task(
         "fewshot_delimiter": max(stop, "\n\n", key = len),
         "output_type": "generate_until",
         "doc_to_text": _doc_column(input_key),
-        "generation_kwargs": {"until": [stop]},
+        # few-shot shows CRLF golds as written, so a model may answer with CRLF runs
+        "generation_kwargs": {
+            "until": [stop] if stop == "\n" else [stop, stop.replace("\n", "\r\n")]
+        },
         # process_results strips and compares; the filter keeps its name for the exact_match,strip key
         "filter_list": [{"name": "strip", "filter": [{"function": "take_first"}]}],
         "metric_list": [{"metric": "exact_match", "aggregation": "mean", "higher_is_better": True}],
