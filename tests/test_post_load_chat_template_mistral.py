@@ -17,7 +17,8 @@ def _load_helper(called):
         if isinstance(n, ast.FunctionDef) and n.name == "_fix_post_load_chat_template"
     )
     namespace = {
-        "_fix_chat_template_for_tokenizer": lambda tok, tmpl: called.append(tok) or (tmpl + " PATCHED")
+        "_fix_chat_template_for_tokenizer": lambda tok, tmpl: called.append(tok)
+        or (tmpl + " PATCHED")
     }
     exec(compile(ast.Module([node], []), str(_TOKENIZER_UTILS), "exec"), namespace)
     return namespace["_fix_post_load_chat_template"]

@@ -590,9 +590,7 @@ def _fix_post_load_chat_template(tokenizer):
         from transformers import ProcessorMixin
     except ImportError:
         ProcessorMixin = ()
-    text_tokenizer = (
-        tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
-    )
+    text_tokenizer = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
     old = getattr(text_tokenizer, "chat_template", None)
     if not isinstance(old, str) or not old:
         return tokenizer
