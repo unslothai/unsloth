@@ -401,7 +401,9 @@ function isMcpImageResult(val: unknown): val is McpImageResult {
         typeof img === "object" &&
         img !== null &&
         typeof (img as { data?: unknown }).data === "string" &&
-        typeof (img as { mimeType?: unknown }).mimeType === "string",
+        typeof (img as { mimeType?: unknown }).mimeType === "string" &&
+        // An imported chat can claim any type; the viewer must not offer a program or page for download.
+        /^image\//i.test((img as { mimeType: string }).mimeType),
     )
   );
 }

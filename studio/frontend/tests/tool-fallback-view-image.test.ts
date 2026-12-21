@@ -101,11 +101,12 @@ test("a tool picture keeps its own size, capped, and opens in the image viewer",
 
 test("a downloaded tool picture is named for its real type, never one the server made up", () => {
   assert.match(source.text, /fileName: withTypeExtension\(`tool-result-\$\{i \+ 1\}`, img\.mimeType, true\)/);
-  // The types mcp_client.py labels image payloads with.
+  // The types mcp_client.py labels image payloads with, plus the image/jpg some servers send.
   for (const [type, extension] of [
     ["image/png", "png"],
     ["image/apng", "apng"],
     ["image/jpeg", "jpg"],
+    ["image/jpg", "jpg"],
     ["image/gif", "gif"],
     ["image/webp", "webp"],
     ["image/bmp", "bmp"],
@@ -117,4 +118,24 @@ test("a downloaded tool picture is named for its real type, never one the server
     assert.equal(withTypeExtension("tool-result-1", type, true), `tool-result-1.${extension}`);
   }
   assert.equal(withTypeExtension("tool-result-1", "image/exe", true), "tool-result-1");
+});
+
+test("a result whose type is not an image is not shown or offered as one", () => {
+  const guard = source.statements.find(
+    (node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && node.name?.text === "isMcpImageResult",
+  );
+  assert.ok(guard);
+  const isMcpImageResult = new Function(
+    `${ts.transpile(guard.getText(source), { target: ts.ScriptTarget.ESNext })}; return isMcpImageResult;`,
+  )() as (value: unknown) => boolean;
+  const result = (...types: string[]) => ({
+    text: "ok",
+    images: types.map((mimeType) => ({ data: "AAAA", mimeType })),
+  });
+  assert.equal(isMcpImageResult(result("image/png", "image/JPEG")), true);
+  for (const type of ["application/x-msdownload", "text/x-sh", "text/html", "ximage/png", ""]) {
+    assert.equal(isMcpImageResult(result(type)), false, type);
+    assert.equal(isMcpImageResult(result("image/png", type)), false, type);
+  }
 });
