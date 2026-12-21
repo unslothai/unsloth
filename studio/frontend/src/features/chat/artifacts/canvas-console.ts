@@ -151,7 +151,7 @@ export function buildCanvasFixPrompt(
   if (kind === "html" && preview) {
     prompt = preview === "browser"
       ? `${request}\nThis is a chat preview. Do not search the disk or web for the filename. Use browser_read_file and browser_edit_file if available. Otherwise use the HTML in this conversation or ask me for the source.`
-      : `Fix the HTML preview from this chat so it runs cleanly. Read its source with browser_read_file if available. Otherwise use the HTML in this conversation or retrieve it with search_conversation. If you cannot access it, ask me for the source.\nPreview label: "${name}".`;
+      : `Fix the HTML preview from this chat. Return the corrected HTML in one code block. Work directly from the earlier HTML without tools. Only if the code was omitted, look it up with search_conversation or ask me to paste it.\nPreview label: "${name}".`;
   }
   return [
     prompt,

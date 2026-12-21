@@ -178,7 +178,7 @@ test("only generated chat previews explain where to find the source", () => {
   assert.match(prompt, /browser_read_file and browser_edit_file if available/);
   assert.match(prompt, /HTML in this conversation/);
   const chat = buildCanvasFixPrompt("invoice.html", errors, "html", "chat");
-  assert.match(chat, /search_conversation/);
+  assert.match(chat, /earlier HTML[\s\S]*Only if the code was omitted[\s\S]*search_conversation/);
   assert.match(chat, /Preview label: "invoice.html"/);
   assert.doesNotMatch(prompt, /search_conversation/);
   assert.doesNotMatch(chat, /browser_edit_file/);
