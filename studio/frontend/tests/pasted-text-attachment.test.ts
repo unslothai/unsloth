@@ -142,6 +142,16 @@ test("the file is named after the opening of the paste", () => {
     `${"z".repeat(32)}.txt`,
   );
   assert.equal(
+    pastedTextFileName("a" + "😀".repeat(16)),
+    "a" + "😀".repeat(15) + ".txt",
+  );
+  assert.equal(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+      pastedTextFileName("a" + "😀".repeat(16)),
+    ),
+    false,
+  );
+  assert.equal(
     pastedTextFileName("src/lib\\util:\tmain"),
     "src lib util main.txt",
   );

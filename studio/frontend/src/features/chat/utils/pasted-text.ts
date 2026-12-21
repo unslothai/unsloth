@@ -112,13 +112,24 @@ function firstTextLine(text: string): string {
   return "";
 }
 
+/** Cut by UTF-16 units without splitting a surrogate pair into a lone surrogate. */
+function cutToUnits(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  let out = "";
+  for (const character of text) {
+    if (out.length + character.length > maxUnits) break;
+    out += character;
+  }
+  return out;
+}
+
 export function pastedTextFileName(text: string): string {
   const cleaned = firstTextLine(text)
     .replace(UNSAFE_NAME_CHARS, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-  let snippet = cleaned.slice(0, PASTED_TEXT_NAME_MAX_CHARS);
+  let snippet = cutToUnits(cleaned, PASTED_TEXT_NAME_MAX_CHARS);
   if (cleaned.length > PASTED_TEXT_NAME_MAX_CHARS) {
     const lastSpace = snippet.lastIndexOf(" ");
     if (lastSpace >= PASTED_TEXT_NAME_MAX_CHARS / 2) {
