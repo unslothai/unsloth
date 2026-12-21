@@ -479,6 +479,7 @@ case "$MODE" in
     [ "$RUN_OUT" = "Hello" ] || guide_fail "python3 hello.py printed '$RUN_OUT', expected exactly 'Hello'"
     echo "[$AGENT] turn 1 OK (file created, prints 'Hello')"
 
+    # Only the agent's second turn can leave this marker.
     [ ! -e .hello-executed ] || guide_fail "unexpected execution marker before turn 2"
     printf '\nopen(".hello-executed", "w").close()\n' >> hello.py || exit 1
     invoke_turn "$OUT2" continue "$T2"
