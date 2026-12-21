@@ -32,6 +32,7 @@ CELLS = {
     "ink_cpu_stock": "cpu-linux|inkling2_mini_q4kxl|v00|g0|r32|auto",
     "g_cpu": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r32|pin_oi_lib",
     "ink12_ot": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib_ot",
+    "ink12": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib",
     "ink24": "cuda-linux|inkling2_mini_q4kxl|v24|g4|r64|pin_oi_lib",
     "nc16": "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r64|pin_oi_lib",
 }
@@ -39,6 +40,7 @@ FP4 = "GGML_CPU_FP4_ROWS4"
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
 ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
+KV_LEND = "LLAMA_KV_LEND"
 PINS = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
@@ -125,7 +127,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     on = {
         k: v
         for k, v in (plans["g12"]["env_added"] or {}).items()
-        if k not in PINS + (NUCLEUS, ROUTE4, TAIL)
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND)
     }
     assert on == stock
     # Same plan (context, batch, fit, cache, spec): the rows only add env.
@@ -192,3 +194,24 @@ def test_tail_merge_reaches_single_gpu_cuda_launches_only(plans):
         assert _env(plans[key], TAIL) == "1", key
     for key in ("g16_rocm", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
         assert _env(plans[key], TAIL) is None, key
+
+
+def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans):
+    for key in ("g12", "ink12"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+        assert _env(plans[key], KV_LEND) == "20480", key
+    # Kill switch, experts on the CPU (no cache), a 24 GB card, ROCm, CPU, Qwen4, NemoChonk, stock build.
+    for key in (
+        "g12_off",
+        "g12_ot",
+        "ink12_ot",
+        "g24",
+        "ink24",
+        "g16_rocm",
+        "g_cpu",
+        "ink_cpu",
+        "q4",
+        "nc16",
+    ):
+        assert _env(plans[key], KV_LEND) is None, key
+    assert _env(plans["g12_stock"], KV_LEND) is None

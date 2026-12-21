@@ -33,6 +33,7 @@ ALL = (
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_Q35_ORDER",
     "LLAMA_SERVER_LM_TAIL_MERGE",
+    "LLAMA_KV_LEND",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
