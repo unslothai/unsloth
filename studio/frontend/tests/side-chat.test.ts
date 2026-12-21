@@ -46,7 +46,7 @@ test("context is the owning chat's, read once at the send, before the run awaits
   assert.match(PANEL, /useBrowserStore\.getState\(\)\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
   assert.match(PANEL, /chatRef\.current = chat;/);
   assert.match(PANEL, /const origin = useCallback\(\(\) => chatRef\.current, \[\]\);/);
-  assert.match(PANEL, /const side = useMemo\(\s*\(\) => \(\{ context: readContext, chat: origin \}\),\s*\[readContext, origin\],?\s*\);/);
+  assert.match(PANEL, /context: readContext,\s*chat: origin,\s*loadHistory: \(\) => loadSideChatHistory\(tabId, origin\(\)\),\s*\}\),\s*\[readContext, origin, tabId\]/);
   assert.match(PANEL, /side=\{side\}/);
   const run = ADAPTER.slice(ADAPTER.indexOf("export function createOpenAIStreamAdapter"));
   const snapshot = run.indexOf("const sideContext = options.side?.context() ?? [];");
@@ -99,7 +99,7 @@ test("drafts and files are temporary, and unsent text survives closing the panel
   assert.match(PROVIDER, /const incognito = this\.alwaysTemporary \|\| useChatRuntimeStore\.getState\(\)\.incognito;/);
   assert.match(PROVIDER, /new ToolOnlyAttachmentAdapter\(detached\)/);
   assert.match(PROVIDER, /useChatRuntimeStore\.getState\(\)\.activeThreadId,\s*\);\s*\},\s*detached,\s*\),/);
-  assert.match(PROVIDER, /newThreadSwitchStateRef,\s*detached,\s*\);\s*const persistedChatAdapter/);
+  assert.match(PROVIDER, /newThreadSwitchStateRef,\s*detached,\s*side,\s*\);\s*const persistedChatAdapter/);
   // The runtime outlives the view; restoring the empty temporary draft would wipe its text.
   assert.match(
     THREAD,

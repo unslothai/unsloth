@@ -2741,6 +2741,7 @@ function useStudioRuntimeAdapters(
   backgroundedRef?: { current: boolean },
   newThreadSwitchStateRef?: { current: NewThreadSwitchState },
   detached = false,
+  side?: SideChatBinding,
 ): StudioRuntimeAdapters {
   const signalReady = useAppShellReadySignal();
   const aui = useAui();
@@ -3052,6 +3053,9 @@ function useStudioRuntimeAdapters(
   const history = useMemo<ThreadHistoryAdapter>(
     () => ({
       async load() {
+        // A detached tab has no remote id. Loading an empty repo after a mount-time
+        // import would reset its head, so restore it as the initial history instead.
+        if (side) return side.loadHistory();
         const completeLoad = <T,>(result: T, loadedThreadId?: string): T => {
           // A runtime bootstraps on an empty thread first, so an unrequested load is not readiness.
           const loadedTheRequestedThread =
@@ -3409,6 +3413,7 @@ function useStudioRuntimeAdapters(
       onInitialHistoryReady,
       pairId,
       reloadReadyThreadId,
+      side,
       signalReady,
     ],
   );
@@ -3506,6 +3511,7 @@ function useRuntimeHook(
     backgroundedRef,
     newThreadSwitchStateRef,
     detached,
+    side,
   );
   const persistedChatAdapter = useMemo(
     () =>
@@ -4819,6 +4825,7 @@ export function useInComparePane(): boolean {
 const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
+  loadHistory: () => ExportedMessageRepository;
   context: () => { role: "user" | "assistant"; content: string }[];
   chat: () => string;
 };

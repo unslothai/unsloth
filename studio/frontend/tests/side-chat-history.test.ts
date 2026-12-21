@@ -3,12 +3,15 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ExportedMessageRepository } from "@assistant-ui/core";
+import { MessageRepository } from "@assistant-ui/core/internal";
 
 import {
   adoptSideChats,
   bindSideChatTab,
   closedSideChats,
   forgetSideChats,
+  loadSideChatHistory,
   saveSideChat,
   sideChatTitle,
   storedSideChats,
@@ -60,6 +63,40 @@ test("each chat keeps its newest ten side chats", () => {
   assert.deepEqual(closed("single:b"), ["other"]);
 });
 
+test("a restored tab continues from its saved head after reload", () => {
+  reset();
+  const repo = ExportedMessageRepository.fromArray([
+    { role: "user", content: "first question" },
+    { role: "assistant", content: "first answer" },
+  ]);
+  saveSideChat({ id: "s1", chat: "single:a", title: "first question", updatedAt: 1, repo });
+  bindSideChatTab("tab1", "s1");
+  const state = useSideChatHistory.getState();
+  const sessions = JSON.parse(JSON.stringify(storedSideChats(state))).sessions;
+  useSideChatHistory.setState({ sessions, open: { ...state.open } });
+
+  const thread = new MessageRepository();
+  thread.import(loadSideChatHistory("tab1", "single:a"));
+  const next = ExportedMessageRepository.fromArray([{ role: "user", content: "follow-up" }]);
+  thread.addOrUpdateMessage(thread.headId, next.messages[0]!.message);
+  assert.deepEqual(thread.getMessages().map((m) => m.content), [
+    [{ type: "text", text: "first question" }],
+    [{ type: "text", text: "first answer" }],
+    [{ type: "text", text: "follow-up" }],
+  ]);
+  assert.equal(useSideChatHistory.getState().open.tab1, "s1");
+});
+
+test("an unrelated or stale tab cannot load or overwrite another chat's history", () => {
+  reset();
+  save("s1", "single:a");
+  bindSideChatTab("tab1", "s1");
+  assert.deepEqual(loadSideChatHistory("tab2", "single:a").messages, []);
+  assert.deepEqual(loadSideChatHistory("tab1", "single:b").messages, []);
+  assert.equal(useSideChatHistory.getState().open.tab1, undefined);
+  assert.deepEqual(closed("single:a"), ["s1"]);
+});
+
 test("a side chat is named after its first question", () => {
   assert.equal(
     sideChatTitle([
@@ -74,14 +111,14 @@ test("a side chat is named after its first question", () => {
 test("the side chat tab saves as it changes, restores on reload and offers Reopen when empty", () => {
   const side = readSrc("features/chat/components/side-chat.tsx");
   assert.match(side, /<SideChatMemory tabId=\{tabId\} chat=\{chat\} \/>/);
-  assert.match(side, /session\.id === open\[tabId\] && session\.chat === chatRef\.current/);
+  assert.match(readSrc("features/chat/runtime-provider.tsx"), /if \(side\) return side\.loadHistory\(\);/);
   assert.match(side, /<ReopenSideChats tabId=\{tabId\} chat=\{chat\} \/>/);
   assert.match(side, /onChatAdopted\(adoptSideChats\);/);
 });
 
 test("a temporary chat's side chats stay in memory and never reach storage", () => {
   reset();
-  saveSideChat({ id: "t1", chat: "single:temp", title: "t", updatedAt: 1, repo: {}, temporary: true });
+  saveSideChat({ id: "t1", chat: "single:temp", title: "t", updatedAt: 1, repo: { messages: [] }, temporary: true });
   save("k1", "single:kept");
   bindSideChatTab("tab1", "t1");
   bindSideChatTab("tab2", "k1");

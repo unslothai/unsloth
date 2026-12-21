@@ -30,6 +30,7 @@ import {
   bindSideChatTab,
   closedSideChats,
   forgetSideChats,
+  loadSideChatHistory,
   newSideChatId,
   saveSideChat,
   sideChatTitle,
@@ -118,10 +119,6 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     // Asked from a temporary chat: kept for this page only, never written to storage.
     const temporary =
       useChatRuntimeStore.getState().incognito && useBrowserStore.getState().chat === chatRef.current;
-    const { open, sessions } = useSideChatHistory.getState();
-    const saved = sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
-    if (saved) aui.thread().import(saved.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
-    else bindSideChatTab(tabId, null);
     let last = "";
     const save = () => {
       const thread = aui.thread().getState();
@@ -173,7 +170,7 @@ function ReopenSideChats({ tabId, chat }: { tabId: string; chat: string }) {
           key={session.id}
           type="button"
           onClick={() => {
-            aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+            aui.thread().import(session.repo);
             bindSideChatTab(tabId, session.id);
           }}
           className="max-w-full cursor-pointer truncate rounded-full bg-muted px-3.5 py-1.5 text-ui-13 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -282,8 +279,12 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
   );
   const origin = useCallback(() => chatRef.current, []);
   const side = useMemo(
-    () => ({ context: readContext, chat: origin }),
-    [readContext, origin],
+    () => ({
+      context: readContext,
+      chat: origin,
+      loadHistory: () => loadSideChatHistory(tabId, origin()),
+    }),
+    [readContext, origin, tabId],
   );
   return (
     <ChatRuntimeProvider

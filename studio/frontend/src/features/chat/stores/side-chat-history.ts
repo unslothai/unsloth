@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ExportedMessageRepository } from "@assistant-ui/react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -9,7 +10,7 @@ export type SideChatSession = {
   chat: string;
   title: string;
   updatedAt: number;
-  repo: unknown;
+  repo: ExportedMessageRepository;
   /** From a temporary chat: in memory only. */
   temporary?: boolean;
 };
@@ -106,6 +107,15 @@ export function bindSideChatTab(tabId: string, sessionId: string | null): void {
     const { [tabId]: _old, ...open } = state.open;
     return { open: sessionId ? { ...open, [tabId]: sessionId } : open };
   });
+}
+
+export function loadSideChatHistory(tabId: string, chat: string): ExportedMessageRepository {
+  const { open, sessions } = useSideChatHistory.getState();
+  const saved = sessions.find((session) => session.id === open[tabId] && session.chat === chat);
+  if (saved) return saved.repo;
+  // A stale binding must not let the next send replace another chat's history.
+  if (open[tabId]) bindSideChatTab(tabId, null);
+  return { messages: [] };
 }
 
 export function closedSideChats(state: State, chat: string): SideChatSession[] {
