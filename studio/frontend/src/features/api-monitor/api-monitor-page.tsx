@@ -60,6 +60,7 @@ import { MediaApiExamples } from "@/features/settings/components/media-api-examp
 import { useApiTunnelPref } from "@/features/settings/components/usage-examples";
 import { remoteApiOrigin } from "@/features/settings/api/remote-access-state";
 import { RemoteAccessSection } from "@/features/settings/components/remote-access-section";
+import { ConnectedModelsPanel } from "./components/connected-models-panel";
 import { MultiModelPanel } from "./components/multi-model-panel";
 import { getApiBase, isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -166,7 +167,7 @@ const SERVER_STATUS: Record<
   ready: { label: "Ready", dot: "bg-emerald-500" },
   loading: { label: "Loading model", dot: "bg-amber-500 animate-pulse" },
   checking: { label: "Checking models…", dot: "bg-muted-foreground/60" },
-  idle: { label: "No model loaded", dot: "bg-muted-foreground/60" },
+  idle: { label: "No local model loaded", dot: "bg-muted-foreground/60" },
 };
 
 const PANE_HEIGHT =
@@ -1673,7 +1674,7 @@ export function ApiMonitorPage(): ReactElement {
               </span>
             </div>
             <p className="text-sm text-muted-foreground">
-              Serve your local models to any OpenAI-compatible client and watch
+              Use local and connected models in OpenAI-compatible clients and watch
               each request live.
             </p>
           </div>
@@ -1806,7 +1807,7 @@ export function ApiMonitorPage(): ReactElement {
               <p className="text-ui-12 text-muted-foreground">
                 {checkingTranscription
                   ? SERVER_STATUS.checking.label
-                  : "No models loaded"}
+                  : "No local models loaded"}
               </p>
             ) : null}
             {served.length > 0 ? (
@@ -1880,6 +1881,13 @@ export function ApiMonitorPage(): ReactElement {
           <div className={cn("border-t px-6 py-1", DIVIDER)}>
             <MultiModelPanel />
           </div>
+          {isOwner ? (
+            <div className={cn("border-t", DIVIDER)}>
+              <ConnectedModelsPanel
+                copyButton={(id) => <CopyButton value={id} label="Copy connected model ID" />}
+              />
+            </div>
+          ) : null}
         </section>
 
         {isOwner ? (
