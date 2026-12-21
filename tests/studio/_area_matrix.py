@@ -2133,7 +2133,6 @@ def culprit(result: dict, turns: int, mode: str, area: str) -> list[str]:
                 run = with_deps([area])
 
                 def cpu(css: str = "") -> float:
-                    # Stream adds a turn and cancelling a pending reply changes the composer.
                     page = Page(browser, base, turns, result["modes"][mode], [])
                     try:
                         if css:
