@@ -1188,6 +1188,23 @@ def _image_text(
     return text, " ".join(notes) or None
 
 
+def _ocr_covers_original(original: str, scanned: str) -> bool:
+    """True when OCR already contains the typed text as a whole phrase, not a substring of a longer word."""
+    if not original:
+        return True
+    start = 0
+    while True:
+        at = scanned.find(original, start)
+        if at < 0:
+            return False
+        before = scanned[at - 1] if at else ""
+        after_at = at + len(original)
+        after = scanned[after_at] if after_at < len(scanned) else ""
+        if (not before or not before.isalnum()) and (not after or not after.isalnum()):
+            return True
+        start = at + 1
+
+
 def _page_text(
     page,
     scanned_text: dict[int, str],
@@ -1197,7 +1214,11 @@ def _page_text(
     # raw: leading whitespace is content (an empty TSV cell, a code block).
     original = page.text if raw else page.text.strip()
     scanned = scanned_text.get(page.page_number, "")
-    return scanned if original in scanned else "\n\n".join(filter(None, [original, scanned]))
+    return (
+        scanned
+        if _ocr_covers_original(original, scanned)
+        else "\n\n".join(filter(None, [original, scanned]))
+    )
 
 
 def _length_before(pages: list, texts: dict[int, str], page_number: int) -> int:
