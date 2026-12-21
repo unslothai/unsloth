@@ -153,6 +153,15 @@ class TestTheCharacterCapHonoursIt:
 
 
 class TestPagingTheRest:
+    def test_failed_build_keeps_a_short_error_between_progress_and_cleanup(self):
+        text = "Exit code 1:\n" + "building\n" * 500
+        text += "error[E0425]: cannot find value total\n" + "cleaning\n" * 500 + "cleanup complete"
+        out = tools._truncate(text, 768, failed_command = True)
+        preview = out.split("\n\n... (truncated")[0]
+        assert preview.startswith("Exit code 1:\nbuilding")
+        assert "cannot find value total" in preview
+        assert preview.endswith("cleanup complete") and len(preview) <= 768
+
     def test_failure_pages_from_the_first_hidden_line(self, tmp_path, monkeypatch):
         monkeypatch.setattr(tools, "_posix_tools_available", lambda: True)
         text = "Exit code 1:\n" + "compiling\n" * 900 + "error: unknown field"

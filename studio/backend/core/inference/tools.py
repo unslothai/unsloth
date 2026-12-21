@@ -24112,6 +24112,9 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+_FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
+
+
 def _truncate(
     text: str,
     limit: int | None = None,
@@ -24176,6 +24179,14 @@ def _truncate(
         prefix, boundary = _head_whole_lines(text, limit // 3)
         marker = "\n... [output omitted] ...\n"
         tail_chars = limit - len(prefix) - len(marker)
+        # Include one complete diagnostic without scanning a multi-MB log.
+        hidden_end = len(text) - tail_chars
+        match = _FAILURE_LINE.search(text, len(prefix), min(hidden_end, 65536))
+        if match and limit >= 512:
+            end = text.find("\n", match.end(), min(hidden_end, match.start() + limit // 4))
+            if end >= 0:
+                marker += text[match.start() : end] + marker
+                tail_chars = limit - len(prefix) - len(marker)
         split = prefix + marker + text[-tail_chars:]
         if _dense_char_limit(split, cap, cost) >= len(split):
             head, on_boundary, preview = prefix, boundary, split
