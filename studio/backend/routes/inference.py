@@ -6551,6 +6551,15 @@ def _build_tool_action_nudge(
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
+    if memory_tip and any(
+        "lookup" in (tool["function"].get("parameters") or {}).get("properties", {})
+        for tool in tools
+        if isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "update_memory"
+    ):
+        memory_tip = (
+            "Some saved facts did not fit. Use update_memory with scope and lookup to read a "
+            "missing fact if needed. Only change durable facts the user states, corrects or forgets."
+        )
     if not (has_web or has_code or has_artifact or has_research or has_skills):
         return memory_tip
     model_size_b = _extract_model_size_b(model_name)
@@ -39004,6 +39013,11 @@ async def produce_openai_chat_completions(
     if _cut_recovery is not None:
         # The recovery rewrote the messages an auto-switch may already have parsed.
         _pre_parsed = None
+    _resume_note = (
+        _cut_recovery[0].partition("\nOriginal request:")[0]
+        if _cut_recovery and _cut_recovery[2]
+        else False
+    )
 
     # ── Parse messages (handles multimodal content parts) ─────
     # Reuse the pre-hook parse when an auto-switch already did it; otherwise parse the messages here.
@@ -39486,7 +39500,7 @@ async def produce_openai_chat_completions(
                     compaction_percent = _request_compaction_percent(payload),
                     compact_context = getattr(payload, "compact_context", None) is True,
                     record_cut_thought = _cut_thought_recoverable(payload),
-                    recovering_thought = bool(_cut_recovery and _cut_recovery[2]),
+                    recovering_thought = _resume_note,
                 )
 
             _tool_admission_mode = "chat_tool_stream" if payload.stream else "chat_tool_nonstream"
@@ -40434,7 +40448,7 @@ async def produce_openai_chat_completions(
                 tools_withheld = _tool_loop_unusable,
                 chat_template_kwargs = _extra_chat_template_kwargs(payload),
                 record_cut_thought = _cut_thought_recoverable(payload),
-                recovering_thought = bool(_cut_recovery and _cut_recovery[2]),
+                recovering_thought = _resume_note,
                 stream_answer = bool(payload.stream),
             )
 
@@ -41744,6 +41758,7 @@ async def produce_openai_chat_completions(
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                 compaction_percent = _request_compaction_percent(payload),
                 compact_context = getattr(payload, "compact_context", None) is True,
+                recovering_thought = _resume_note,
                 **_sf_website_policy_kwargs,
                 **_sf_tool_progress_kwargs,
                 **({"client_tool_names": _sf_client_tool_names} if _sf_client_tool_names else {}),
@@ -42539,6 +42554,7 @@ async def produce_openai_chat_completions(
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                 compaction_percent = _request_compaction_percent(payload),
                 force_reset = getattr(payload, "compact_context", None) is True,
+                recovering_thought = _resume_note,
                 max_tokens = effective_max_tokens,
                 thread_id = payload.thread_id,
                 cancel_event = cancel_event,

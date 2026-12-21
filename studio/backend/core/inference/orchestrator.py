@@ -3279,6 +3279,7 @@ class InferenceOrchestrator:
         request_branch: Optional[list] = None,
         live_branch: Optional[list] = None,
         force_reset: bool = False,
+        recovering_thought: bool | str = False,
         keeps_boundary: bool = False,
         images: Optional[list] = None,
         on_compacting: Optional[Callable[[], None]] = None,
@@ -3425,6 +3426,7 @@ class InferenceOrchestrator:
                 **recap,
                 checkpoint_source = request_branch,
                 force_reset = force_reset,
+                recovering_thought = recovering_thought,
                 **_compaction_fit_kwargs(
                     context_policy, compaction_headroom_ratio, compaction_percent
                 ),
@@ -3867,6 +3869,7 @@ class InferenceOrchestrator:
         compaction_headroom_ratio: Optional[float] = None,
         compaction_percent: Optional[int] = None,
         compact_context: bool = False,
+        recovering_thought: bool | str = False,
         tool_choice = None,
         disable_parallel_tool_use: bool = False,
         mcp_match_exchange: Optional[dict] = None,
@@ -4032,6 +4035,7 @@ class InferenceOrchestrator:
                 anchor_ids = pinned,
                 replay_boundary = not _sticky_boundary_applied,
                 force_reset = compact_context and not _sticky_boundary_applied,
+                recovering_thought = recovering_thought,
                 recall_done = _conversation_recall_done,
                 request_branch = _request_branch,
                 live_branch = live_branch,
