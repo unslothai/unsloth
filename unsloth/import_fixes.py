@@ -2360,8 +2360,6 @@ def _unmask_rows_attending_to_nothing(
     if isinstance(kv_offset, torch.Tensor):
         kv_offset = kv_offset.to(device = mask.device, dtype = torch.long)
     if isinstance(kv_offset, torch.Tensor) and kv_offset.dim() == 1 and kv_offset.numel() > 1:
-        # StaticSlidingWindowLayer returns per-slot offsets for its ring or an expanded
-        # common offset for a multi-token update. Both are relative to slot zero.
         columns = (positions - kv_offset[0]).remainder(kv_len)
     else:
         columns = (positions - kv_offset).clamp(0, kv_len - 1)

@@ -2831,8 +2831,7 @@ def _wrap_grpo_ddp_gradient_sync(trainer_cls):
         if ddp is None:
             device_map = getattr(model, "hf_device_map", None)
             if isinstance(device_map, dict) and len(_accelerator_indices(device_map)) > 1:
-                # Different GPUs can replay GRPO checkpoints concurrently, racing
-                # the compiler's trace state and shared activation buffers.
+                # Concurrent multi-GPU replays race the compiler's trace state and shared activation buffers.
                 with torch.autograd.grad_mode.set_multithreading_enabled(False):
                     return original_training_step(self, model, *args, **kwargs)
         else:
