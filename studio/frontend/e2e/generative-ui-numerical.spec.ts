@@ -59,6 +59,7 @@ test("a click sends action data only in the follow-up user message", async ({ pa
   const composer = page.getByRole("textbox", { name: "Message input" });
   await composer.fill("Unsent draft");
   await button.click();
+  await expect(page.getByText("Finish or clear your draft before using the interface")).toBeVisible();
   await expect(composer).toHaveValue("Unsent draft");
   expect(requests()).toBe(1);
   await composer.clear();

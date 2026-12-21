@@ -124,8 +124,14 @@ def test_windows_cuda_gemma_drops_drafter_for_cache(tmp_path):
     # A 16 GB Windows host cannot pin the experts (#24633 guard), so the drafter is not dropped in vain.
     assert "spec=mtp:2+md" in on[GEMMA_WIN_10_R16][1], on[GEMMA_WIN_10_R16][1]
 
-    # Unmeasured extensions stay as they were: NemoChonk on Windows CUDA, gemma-4 on ROCm.
-    for cid in (GEMMA_WIN_10_R16, NEMOCHONK_WIN_16, GEMMA_ROCM_LINUX_10, GEMMA_ROCM_WIN_10):
+    # NemoChonk on 16 GB Windows CUDA takes the all_moe trade by default; this switch turns it off too.
+    row, summ, argv = on[NEMOCHONK_WIN_16]
+    assert "spec=none" in summ and "moe=auto" in summ, summ
+    assert row.get("spec_mtp_dropped_for_cache") is True
+    assert "spec=mtp:2+md" in off[NEMOCHONK_WIN_16][1], off[NEMOCHONK_WIN_16][1]
+
+    # Unmeasured extensions stay as they were: gemma-4 on ROCm.
+    for cid in (GEMMA_WIN_10_R16, GEMMA_ROCM_LINUX_10, GEMMA_ROCM_WIN_10):
         assert on[cid][2] == off[cid][2], (cid, on[cid][1], off[cid][1])
         env_on, env_off = (r[cid][0]["env_added"] for r in (on, off))
         assert env_on == env_off, (cid, env_on, env_off)

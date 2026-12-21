@@ -188,6 +188,28 @@ def test_openui_accepts_a_corrected_program_and_then_closes():
     assert controller.active_tools() == []
 
 
+def test_forced_tools_do_not_override_studio_openui_off(monkeypatch):
+    import asyncio
+    from models.inference import ChatCompletionRequest
+    from routes import inference
+
+    monkeypatch.setattr("state.tool_policy.get_tool_policy", lambda: True)
+    monkeypatch.setattr(inference, "_enabled_agent_skills", lambda: [])
+    payload = ChatCompletionRequest(
+        model = "local", messages = [{"role": "user", "content": "Hi"}], enable_tools = False
+    )
+    assert inference._effective_enable_tools(payload)
+    catalog = asyncio.run(
+        inference._select_request_tools(payload, tools_on = True, mcp_allowed = False)
+    )
+    names = {tool["function"]["name"] for tool in catalog}
+    assert "web_search" in names
+    assert "render_openui" not in names
+    assert "render_openui" not in inference._build_tool_action_nudge(
+        tools = catalog, model_name = payload.model
+    )
+
+
 def test_openui_call_cannot_run_when_schema_is_absent():
     controller = ToolLoopController(tools = [])
     call = controller.prepare_call(

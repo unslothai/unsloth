@@ -646,6 +646,12 @@ export const ko = {
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
   },
+  askUser: {
+    label: "질문",
+    typeOwn: "또는 직접 답변 입력",
+    skip: "건너뛰기",
+    skipMessage: "건너뛰고 알아서 정해 줘",
+  },
   computerUse: {
     label: "컴퓨터 사용",
     pill: "컴퓨터",
@@ -705,7 +711,7 @@ export const ko = {
   },
   managedEngines: {
     strataFullInstall: "Strata를 사용하려면 Unsloth를 전체 설치해야 합니다.",
-    useLlamaCpp: "llama.cpp 사용",
+    useLlamaCpp: "Unsloth optimized llama.cpp 사용",
     gpu: "GPU",
     gpuHelp: "사용할 GPU를 선택하세요.",
     parallelism: "멀티 GPU 모드",
@@ -2726,6 +2732,13 @@ export const ko = {
         menuBarIconDescription:
           "macOS 메뉴 막대에 Unsloth 아이콘을 표시합니다. 숨기면 로그인 시 시작된 경우를 포함해 Unsloth는 Dock에 남아 있습니다.",
         menuBarIconSaveError: "메뉴 막대 아이콘 설정을 업데이트하지 못했습니다.",
+        hideFromDock: "Dock에서 숨기기",
+        hideFromDockDescription:
+          "Unsloth 창이 닫혀 있는 동안 Dock 아이콘과 Cmd-Tab 항목을 없애 Unsloth를 메뉴 막대에서 실행합니다. 창이 열려 있는 동안에는 다시 나타납니다.",
+        hideFromDockNeedsMenuBar:
+          "먼저 메뉴 막대에 표시를 켜세요. 메뉴 막대 아이콘이 없으면 Dock 아이콘이 Unsloth로 돌아가는 유일한 방법입니다.",
+        hideFromDockSaveError:
+          "Dock에서 숨기기 설정을 업데이트하지 못했습니다.",
         loadError: "로그인 시 실행 설정을 불러오지 못했습니다.",
         saveError: "로그인 시 실행 설정을 업데이트하지 못했습니다.",
       },
@@ -2790,7 +2803,7 @@ export const ko = {
         speedLimitDescription:
           "값을 설정하지 않으면 제한이 없습니다. 제한된 다운로드는 HTTPS를 사용합니다.",
         speedLimitNoLimit: "제한 없음",
-        speedLimitInvalid: "Mbit/s 단위의 숫자를 입력하거나 비워 두세요.",
+        speedLimitInvalid: "{unit} 단위의 숫자를 입력하거나 비워 두세요.",
         speedLimitUsesHttps: "속도 제한이 설정되어 있는 동안 다운로드는 HTTPS를 사용합니다. 50GB를 넘는 파일은 여전히 Xet을 사용하며 제한이 적용되지 않습니다.",
       },
       uploads: {
@@ -3384,7 +3397,7 @@ export const ko = {
         sharedWithSystemRam: "시스템 RAM과 공유",
         estimatedAvailable: "예상 사용 가능: {value}",
         alsoSystemRam: "시스템 RAM에서 최대 {value}까지 추가로 사용 가능",
-        llamaCppBuild: "llama.cpp {backend} 빌드",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend} 빌드",
         ggufInference: "GGUF 모델 메모리",
         unavailable: "사용할 수 없음",
         detecting: "GPU를 확인하는 중...",
@@ -3419,25 +3432,25 @@ export const ko = {
       llamaBackend: {
         title: "GGUF 추론 엔진",
         label: "연산 백엔드",
-        description: "llama.cpp가 GGUF 모델을 실행할 때 사용하는 백엔드입니다.",
-        runningOn: "llama.cpp가 현재 {backend}에서 실행 중입니다.",
-        hint: "이 백엔드용 llama.cpp 빌드를 설치하고 업데이트 후에도 유지합니다. 자동 선택이 충돌하거나 GPU 드라이버가 지원하지 않을 때 유용합니다. 이 컴퓨터용 빌드가 있는 백엔드만 표시되며 학습에는 영향이 없습니다.",
+        description: "Unsloth optimized llama.cpp가 GGUF 모델을 실행할 때 사용하는 백엔드입니다.",
+        runningOn: "Unsloth optimized llama.cpp가 현재 {backend}에서 실행 중입니다.",
+        hint: "이 백엔드용 Unsloth optimized llama.cpp 빌드를 설치하고 업데이트 후에도 유지합니다. 자동 선택이 충돌하거나 GPU 드라이버가 지원하지 않을 때 유용합니다. 이 컴퓨터용 빌드가 있는 백엔드만 표시되며 학습에는 영향이 없습니다.",
         autoWith: "자동 ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm이 설치되어 있지 않음",
           rocmNoAccess: "GPU에 액세스할 수 없음",
-          otherRelease: "llama.cpp 업데이트 필요",
+          otherRelease: "Unsloth optimized llama.cpp 업데이트 필요",
           checkFailed: "확인할 수 없음",
           noBuild: "이 컴퓨터용 빌드 없음",
         },
         apply: "적용",
         applying: "설치 중...",
-        applyHint: "새 빌드를 내려받고 llama.cpp를 다시 시작합니다. 로드된 모델은 언로드됩니다.",
-        applyHintWithSize: "{size}를 내려받고 llama.cpp를 다시 시작합니다. 로드된 모델은 언로드됩니다.",
-        switchedTo: "이제 llama.cpp가 {backend}에서 실행됩니다.",
-        switchFailed: "llama.cpp 백엔드를 변경하지 못했습니다.",
+        applyHint: "새 빌드를 내려받고 Unsloth optimized llama.cpp를 다시 시작합니다. 로드된 모델은 언로드됩니다.",
+        applyHintWithSize: "{size}를 내려받고 Unsloth optimized llama.cpp를 다시 시작합니다. 로드된 모델은 언로드됩니다.",
+        switchedTo: "이제 Unsloth optimized llama.cpp가 {backend}에서 실행됩니다.",
+        switchFailed: "Unsloth optimized llama.cpp 백엔드를 변경하지 못했습니다.",
         switchInterrupted: "전환이 완료되기 전에 중단되었습니다.",
         envLocked: "환경 변수 UNSLOTH_LLAMA_CPP_BACKEND가 {backend}(으)로 고정했으며, 이 설정보다 우선합니다.",
         customPath: {
@@ -3445,7 +3458,7 @@ export const ko = {
           description: "직접 빌드한 llama-server를 사용합니다.",
           hint: "llama-server가 들어 있는 llama.cpp 폴더 또는 build/bin 아래에 있는 빌드를 선택하세요. 사용자 지정 런타임은 GGUF 채팅, 임베딩, 지원되는 음성 모델에 사용됩니다. 환경 변수가 계속 우선합니다.",
           automatic: "자동(번들)",
-          bundled: "Unsloth가 설치한 llama.cpp 런타임을 사용합니다.",
+          bundled: "Unsloth가 설치한 Unsloth optimized llama.cpp 런타임을 사용합니다.",
           active: "다음 모델 로드부터 사용자 지정 llama-server를 사용합니다.",
           environmentManaged: "{variable} 환경 변수로 관리됩니다.",
           missingBinary: "이 폴더에서 llama-server를 더 이상 사용할 수 없습니다. 다른 폴더를 선택하거나 번들 런타임을 사용하세요.",
@@ -3467,7 +3480,7 @@ export const ko = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "관리되는 llama.cpp 설치를 찾을 수 없어 전환할 백엔드가 없습니다.",
+          notInstalled: "관리되는 Unsloth optimized llama.cpp 설치를 찾을 수 없어 전환할 백엔드가 없습니다.",
           localLink: "llama.cpp는 직접 연결한 로컬 디렉터리이므로 Unsloth가 교체하지 않습니다.",
           sourceBuild: "이 llama.cpp는 소스에서 빌드되어 여기서 백엔드를 전환할 수 없습니다.",
           customPath: "사용자 지정 llama.cpp 폴더가 선택되어 있습니다. 해당 빌드가 컴퓨팅 백엔드를 결정합니다.",
@@ -3476,7 +3489,7 @@ export const ko = {
             "업데이트 확인이 비활성화되어 있어(UNSLOTH_DISABLE_UPDATE_CHECK=1) 사용 가능한 백엔드를 조회하지 않습니다.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf 추론 cuda rocm hip vulkan metal cpu gpu 가속기 prebuilt 전환 엔진",
+          "Unsloth optimized llama.cpp backend gguf 추론 cuda rocm hip vulkan metal cpu gpu 가속기 prebuilt 전환 엔진",
       },
       modelMemory: {
         title: "모델 로딩",
@@ -3676,6 +3689,10 @@ export const ko = {
       configurationFlagsSuffix: "참고하세요.",
       modelNote:
         "Claude Code와 Codex에는 llama-server가 제공하는 GGUF 모델 또는 MLX 모델이 필요합니다. 다른 에이전트는 transformers 기반 모델도 사용할 수 있습니다. Unsloth에 이미 로드된 모델을 사용하려면 --model을 제거하세요.",
+      health: {
+        notDetected: "감지되지 않음",
+        terminal: "터미널에서 {agent} 설정을 확인하세요.",
+      },
       subagent: {
         title: "로컬 모델을 서브에이전트로 사용",
         description:
@@ -3684,7 +3701,7 @@ export const ko = {
         copySetupCommand: "서브에이전트 설정 명령 복사",
         usagePrompt: "그런 다음 {agent}에서 다음과 같이 입력하세요:",
         copyUsagePrompt: "서브에이전트 사용 프롬프트 복사",
-        defaultPrompt: "로컬 에이전트를 실행해 이 함수를 구현해 줘.",
+        defaultPrompt: "로컬 에이전트에게 이 함수가 어떻게 작동하는지 설명해 달라고 해 줘.",
         opencodePrompt: "@unsloth 이 테스트 실패의 원인을 찾아줘",
       },
       quickstart: {
@@ -3722,7 +3739,7 @@ export const ko = {
         persist:
           "Unsloth가 관리하는 에이전트 저장소를 실행 사이에 유지합니다.",
         asSubagent:
-          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenCode, Pi).",
+          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, Pi).",
         apiKey:
           "Unsloth API 키를 지정합니다(또는 UNSLOTH_API_KEY 환경 변수를 설정합니다).",
         reasoning:
@@ -4002,6 +4019,9 @@ export const ko = {
         generativeUiAuto: "Automatic",
         generativeUiKeywords:
           "generative ui genui openui chart table calculator dashboard interactive component form",
+        followUpQuestions: "후속 질문",
+        followUpQuestionsDescription:
+          "요청이 불분명할 때 모델이 간단한 객관식 질문을 할 수 있게 합니다.",
         foldIntoThinking: "도구 호출을 사고 과정으로 묶기",
         foldIntoThinkingDescription:
           "해당 턴의 도구 호출을 별도 행 대신 사고 과정 블록 안에 표시합니다.",
@@ -4575,7 +4595,7 @@ export const ko = {
       packageVersion: "패키지 버전",
       backendVersion: "백엔드 버전",
       desktopAppVersionUnavailable: "확인할 수 없음",
-      llamaCppVersion: "llama.cpp 버전",
+      llamaCppVersion: "Unsloth optimized llama.cpp 버전",
       audioCppVersion: "audio.cpp 버전",
       mlxVersion: "MLX 버전",
       fastflowlmVersion: "FastFlowLM 버전",
@@ -7230,7 +7250,7 @@ export const ko = {
     noItemisedNotes:
       "이 빌드는 항목별 릴리스 노트가 도입되기 전 버전이므로 변경 사항을 비교할 수 없습니다.",
     compareFailed: "이 릴리스들을 비교할 수 없습니다.",
-    llamaChangesLabel: "{from}에서 {to}까지의 새 llama.cpp 변경 사항",
+    llamaChangesLabel: "{from}에서 {to}까지의 새 Unsloth optimized llama.cpp 변경 사항",
     showingChanges: "변경 사항 {total}개 중 {shown}개 표시",
     noCarriedChanges: "이 빌드에 포함된 새 변경 사항이 없습니다.",
     notesFor: "{release} 릴리스 노트",
@@ -7795,9 +7815,9 @@ export const ko = {
       information: "정보",
     },
     llama: {
-      update: "llama.cpp 업데이트",
+      update: "Unsloth optimized llama.cpp 업데이트",
       updating: "업데이트 중...",
-      updated: "llama.cpp를 {tag}(으)로 업데이트했습니다.",
+      updated: "Unsloth optimized llama.cpp를 {tag}(으)로 업데이트했습니다.",
       latestBuild: "최신 빌드",
       modelReloaded: "모델을 다시 로드했습니다.",
       reloadToEnable: "{drafter}을(를) 사용하려면 모델을 다시 로드하세요.",
@@ -7828,9 +7848,9 @@ export const ko = {
       mtpNotFoundLocal:
         "이 로컬 모델은 MTP를 지원하지만 일치하는 드래프터 파일을 찾지 못했습니다. mtp-*.gguf를 모델 옆이나 MTP 폴더에 넣은 다음 모델을 다시 로드하세요.",
       mtpNotFoundRemote:
-        "이 모델은 MTP를 지원하지만 드래프터 파일을 다운로드하지 못해 MTP가 꺼졌으며, llama.cpp 빌드가 지원하는 경우 n-gram 추측 디코딩으로 대체됩니다. 네트워크 연결 또는 Hugging Face 접근 권한을 확인한 다음 모델을 다시 로드해 드래프터를 다시 시도하세요.",
-      notInBuild: "설치된 llama.cpp 빌드에서는 {drafter}을(를) 사용할 수 없어 이 모델은 해당 기능 없이 실행 중입니다.",
-      updateToEnable: "사용하려면 llama.cpp를 업데이트하세요.",
+        "이 모델은 MTP를 지원하지만 드래프터 파일을 다운로드하지 못해 MTP가 꺼졌으며, Unsloth optimized llama.cpp 빌드가 지원하는 경우 n-gram 추측 디코딩으로 대체됩니다. 네트워크 연결 또는 Hugging Face 접근 권한을 확인한 다음 모델을 다시 로드해 드래프터를 다시 시도하세요.",
+      notInBuild: "설치된 Unsloth optimized llama.cpp 빌드에서는 {drafter}을(를) 사용할 수 없어 이 모델은 해당 기능 없이 실행 중입니다.",
+      updateToEnable: "사용하려면 Unsloth optimized llama.cpp를 업데이트하세요.",
     },
     context: {
       aboveFreeMemory:
@@ -8387,8 +8407,8 @@ export const ko = {
       anePrefillHint: "각 레이어의 일부를 GPU와 함께 Neural Engine에서 실행해 긴 프롬프트를 더 빨리 읽습니다. 답변이 약간 달라질 수 있습니다. 처음에는 이 Mac을 측정하느라 로드가 더 오래 걸립니다.",
     },
     engram: {
-      unsupportedSwapped: "이 llama.cpp 빌드는 별도 테이블을 로드할 수 없어 다음 로드가 실패합니다. llama.cpp를 업데이트하거나 기본 제공 테이블을 선택하세요.",
-      unsupported: "테이블을 바꾸려면 더 최신 llama.cpp가 필요합니다. 다른 정밀도를 선택하려면 업데이트하세요.",
+      unsupportedSwapped: "이 Unsloth optimized llama.cpp 빌드는 별도 테이블을 로드할 수 없어 다음 로드가 실패합니다. Unsloth optimized llama.cpp를 업데이트하거나 기본 제공 테이블을 선택하세요.",
+      unsupported: "테이블을 바꾸려면 더 최신 Unsloth optimized llama.cpp가 필요합니다. 다른 정밀도를 선택하려면 업데이트하세요.",
       downloadsTable: "다음 로드 때 {precision} 테이블({size})을 다운로드합니다.",
       builtInNotNeeded: "기본 제공 {precision} 테이블({size})은 필요하지 않습니다.",
       downloadsBuiltIn: "다음 로드 때 기본 제공 {precision} 테이블({size})을 다운로드합니다.",

@@ -162,6 +162,7 @@
   },
   "allowScripts": {
     "@biomejs/biome@1.9.4": true,
+    "@openuidev/lang-core@1.2.0": false,
     "msw@2.14.3": true,
     "fsevents": true
   }

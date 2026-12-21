@@ -646,6 +646,12 @@ export const ru = {
     readOnly: "{path} (только чтение)",
     writable: "{path} (запись)",
   },
+  askUser: {
+    label: "Вопрос",
+    typeOwn: "Или введите свой ответ",
+    skip: "Пропустить",
+    skipMessage: "Пропусти, реши сам",
+  },
   computerUse: {
     label: "Работа с компьютером",
     pill: "Компьютер",
@@ -705,7 +711,7 @@ export const ru = {
   },
   managedEngines: {
     strataFullInstall: "Для Strata требуется полная установка Unsloth.",
-    useLlamaCpp: "Использовать llama.cpp",
+    useLlamaCpp: "Использовать Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Выберите, какие GPU использовать.",
     parallelism: "Режим нескольких GPU",
@@ -2751,6 +2757,13 @@ export const ru = {
           "Показывать значок Unsloth в строке меню macOS. Если он скрыт, Unsloth остаётся в Dock, в том числе при запуске при входе в систему.",
         menuBarIconSaveError:
           "Не удалось обновить настройку значка в строке меню.",
+        hideFromDock: "Скрыть из Dock",
+        hideFromDockDescription:
+          "Убирает значок из Dock и из Cmd-Tab, пока окно Unsloth закрыто, чтобы Unsloth работал из строки меню. Пока окно открыто, они возвращаются.",
+        hideFromDockNeedsMenuBar:
+          "Сначала включите «Показывать в строке меню»: без значка в строке меню значок в Dock — единственный способ вернуться в Unsloth.",
+        hideFromDockSaveError:
+          "Не удалось обновить настройку скрытия из Dock.",
         loadError: "Не удалось загрузить настройку автозапуска.",
         saveError: "Не удалось обновить настройку автозапуска.",
       },
@@ -2815,7 +2828,7 @@ export const ru = {
         speedLimitDescription:
           "Без ограничения, пока не задано значение. Ограниченная загрузка идёт по HTTPS.",
         speedLimitNoLimit: "Без ограничения",
-        speedLimitInvalid: "Введите число в Мбит/с или оставьте поле пустым.",
+        speedLimitInvalid: "Введите число в {unit} или оставьте поле пустым.",
         speedLimitUsesHttps: "Пока задано ограничение скорости, загрузки используют HTTPS. Файлы больше 50 ГБ по-прежнему загружаются через Xet без ограничения.",
       },
       uploads: {
@@ -3415,7 +3428,7 @@ export const ru = {
         sharedWithSystemRam: "Общая с оперативной памятью системы",
         estimatedAvailable: "Примерно доступно: {value}",
         alsoSystemRam: "Может дополнительно занять до {value} системной RAM",
-        llamaCppBuild: "llama.cpp, сборка {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp, сборка {backend}",
         ggufInference: "Память для моделей GGUF",
         unavailable: "недоступно",
         detecting: "Поиск GPU...",
@@ -3453,25 +3466,25 @@ export const ru = {
       llamaBackend: {
         title: "Движок инференса GGUF",
         label: "Вычислительный бэкенд",
-        description: "Бэкенд, на котором llama.cpp выполняет модели GGUF.",
-        runningOn: "Сейчас llama.cpp работает на {backend}.",
-        hint: "Устанавливает сборку llama.cpp для этого бэкенда и сохраняет выбор при обновлениях. Пригодится, если автоматический выбор падает или драйвер видеокарты его не поддерживает. Показаны только бэкенды, для которых есть сборка под этот компьютер; на обучение это не влияет.",
+        description: "Бэкенд, на котором Unsloth optimized llama.cpp выполняет модели GGUF.",
+        runningOn: "Сейчас Unsloth optimized llama.cpp работает на {backend}.",
+        hint: "Устанавливает сборку Unsloth optimized llama.cpp для этого бэкенда и сохраняет выбор при обновлениях. Пригодится, если автоматический выбор падает или драйвер видеокарты его не поддерживает. Показаны только бэкенды, для которых есть сборка под этот компьютер; на обучение это не влияет.",
         autoWith: "Автоматически ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm не установлен",
           rocmNoAccess: "нет доступа к GPU",
-          otherRelease: "требуется обновление llama.cpp",
+          otherRelease: "требуется обновление Unsloth optimized llama.cpp",
           checkFailed: "не удалось проверить",
           noBuild: "нет сборки для этого компьютера",
         },
         apply: "Применить",
         applying: "Установка...",
-        applyHint: "Скачает новую сборку и перезапустит llama.cpp. Загруженная модель будет выгружена.",
-        applyHintWithSize: "Скачает {size} и перезапустит llama.cpp. Загруженная модель будет выгружена.",
-        switchedTo: "Теперь llama.cpp работает на {backend}.",
-        switchFailed: "Не удалось изменить бэкенд llama.cpp.",
+        applyHint: "Скачает новую сборку и перезапустит Unsloth optimized llama.cpp. Загруженная модель будет выгружена.",
+        applyHintWithSize: "Скачает {size} и перезапустит Unsloth optimized llama.cpp. Загруженная модель будет выгружена.",
+        switchedTo: "Теперь Unsloth optimized llama.cpp работает на {backend}.",
+        switchFailed: "Не удалось изменить бэкенд Unsloth optimized llama.cpp.",
         switchInterrupted: "Переключение было прервано до завершения.",
         envLocked: "Значение {backend} задано переменной окружения UNSLOTH_LLAMA_CPP_BACKEND, она важнее этой настройки.",
         customPath: {
@@ -3479,7 +3492,7 @@ export const ru = {
           description: "Используйте собственную сборку llama-server.",
           hint: "Выберите папку llama.cpp с llama-server или сборку, где он находится в build/bin. Пользовательская среда используется для чата GGUF, эмбеддингов и поддерживаемых голосовых моделей. Переменные окружения по-прежнему имеют приоритет.",
           automatic: "Автоматически (в комплекте)",
-          bundled: "Используется среда llama.cpp, установленная Unsloth.",
+          bundled: "Используется среда Unsloth optimized llama.cpp, установленная Unsloth.",
           active: "Ваш llama-server будет использован при следующей загрузке модели.",
           environmentManaged: "Управляется переменной окружения {variable}.",
           missingBinary: "llama-server больше недоступен в этой папке. Выберите другую папку или используйте комплектную среду.",
@@ -3501,7 +3514,7 @@ export const ru = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "Управляемая установка llama.cpp не найдена, поэтому менять нечего.",
+          notInstalled: "Управляемая установка Unsloth optimized llama.cpp не найдена, поэтому менять нечего.",
           localLink: "llama.cpp, это локальный каталог, который вы подключили сами, и Unsloth его не заменяет.",
           sourceBuild: "Этот llama.cpp собран из исходников, его бэкенд нельзя переключить отсюда.",
           customPath: "Выбрана пользовательская папка llama.cpp. Её сборка определяет вычислительный бэкенд.",
@@ -3510,7 +3523,7 @@ export const ru = {
             "Проверка обновлений отключена (UNSLOTH_DISABLE_UPDATE_CHECK=1), поэтому доступные бэкенды не запрашиваются.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf инференс cuda rocm hip vulkan metal cpu gpu ускоритель prebuilt переключить движок",
+          "Unsloth optimized llama.cpp backend gguf инференс cuda rocm hip vulkan metal cpu gpu ускоритель prebuilt переключить движок",
       },
       modelMemory: {
         title: "Загрузка модели",
@@ -3708,6 +3721,10 @@ export const ru = {
       configurationFlagsSuffix: "о флагах.",
       modelNote:
         "Claude Code и Codex требуют модель GGUF, обслуживаемую llama-server, или модель MLX. Другие агенты могут работать и с моделями на основе transformers; уберите --model, чтобы использовать модель, уже загруженную в Unsloth.",
+      health: {
+        notDetected: "Не обнаружено",
+        terminal: "Проверьте настройки {agent} в терминале.",
+      },
       subagent: {
         title: "Использовать локальную модель в качестве субагента",
         description:
@@ -3717,7 +3734,7 @@ export const ru = {
         usagePrompt: "Затем в {agent} введите:",
         copyUsagePrompt: "Копировать промпт для вызова субагента",
         defaultPrompt:
-          "Запусти локального агента, чтобы реализовать эту функцию.",
+          "Попроси локального агента объяснить, как работает эта функция.",
         opencodePrompt: "@unsloth найди причину этого падения теста",
       },
       quickstart: {
@@ -3758,7 +3775,7 @@ export const ru = {
         persist:
           "Сохраняет между запусками хранилище агента, управляемое Unsloth.",
         asSubagent:
-          "Оставляет родительского агента на текущей модели и регистрирует Unsloth как локального субагента (Claude Code, Codex, OpenCode и Pi).",
+          "Оставляет родительского агента на текущей модели и регистрирует Unsloth как локального субагента (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode и Pi).",
         apiKey:
           "Передаёт ваш ключ API Unsloth (альтернатива: переменная UNSLOTH_API_KEY).",
         reasoning:
@@ -4038,6 +4055,9 @@ export const ru = {
         generativeUiAuto: "Automatic",
         generativeUiKeywords:
           "generative ui genui openui chart table calculator dashboard interactive component form",
+        followUpQuestions: "Уточняющие вопросы",
+        followUpQuestionsDescription:
+          "Разрешить модели задать короткий вопрос с вариантами ответа, когда запрос неясен.",
         foldIntoThinking: "Группировать вызовы инструментов в Размышлениях",
         foldIntoThinkingDescription:
           "Показывать вызовы инструментов хода внутри блока размышлений, а не отдельными строками.",
@@ -4617,7 +4637,7 @@ export const ru = {
       packageVersion: "Версия пакета",
       backendVersion: "Версия серверной части",
       desktopAppVersionUnavailable: "Недоступно",
-      llamaCppVersion: "Версия llama.cpp",
+      llamaCppVersion: "Версия Unsloth optimized llama.cpp",
       audioCppVersion: "Версия audio.cpp",
       mlxVersion: "Версия MLX",
       fastflowlmVersion: "Версия FastFlowLM",
@@ -7288,7 +7308,7 @@ export const ru = {
     noItemisedNotes:
       "Эта сборка старше подробных заметок о выпуске, поэтому сравнить изменения невозможно.",
     compareFailed: "Не удалось сравнить эти выпуски.",
-    llamaChangesLabel: "Новые изменения llama.cpp с {from} по {to}",
+    llamaChangesLabel: "Новые изменения Unsloth optimized llama.cpp с {from} по {to}",
     showingChanges: "Показано изменений: {shown} из {total}",
     noCarriedChanges: "Для этой сборки новые изменения не указаны.",
     notesFor: "Заметки о выпуске {release}",
@@ -7868,9 +7888,9 @@ export const ru = {
       information: "Информация",
     },
     llama: {
-      update: "Обновить llama.cpp",
+      update: "Обновить Unsloth optimized llama.cpp",
       updating: "Обновление...",
-      updated: "llama.cpp обновлён: {tag}.",
+      updated: "Unsloth optimized llama.cpp обновлён: {tag}.",
       latestBuild: "последняя сборка",
       modelReloaded: "Модель перезагружена.",
       reloadToEnable: "Перезагрузите модель, чтобы включить {drafter}.",
@@ -7901,10 +7921,10 @@ export const ru = {
       mtpNotFoundLocal:
         "Эта локальная модель поддерживает MTP, но подходящий файл драфтера не найден. Поместите файл mtp-*.gguf рядом с моделью или в её папку MTP и перезагрузите модель.",
       mtpNotFoundRemote:
-        "Эта модель поддерживает MTP, но файл драфтера не удалось скачать, поэтому MTP отключён, а вместо него используется спекулятивное декодирование n-gram, если его поддерживает сборка llama.cpp. Проверьте подключение к сети или доступ к Hugging Face и перезагрузите модель, чтобы снова попробовать скачать драфтер.",
+        "Эта модель поддерживает MTP, но файл драфтера не удалось скачать, поэтому MTP отключён, а вместо него используется спекулятивное декодирование n-gram, если его поддерживает сборка Unsloth optimized llama.cpp. Проверьте подключение к сети или доступ к Hugging Face и перезагрузите модель, чтобы снова попробовать скачать драфтер.",
       notInBuild:
-        "В установленной сборке llama.cpp нет {drafter}, поэтому модель работает без него.",
-      updateToEnable: "Обновите llama.cpp, чтобы включить его.",
+        "В установленной сборке Unsloth optimized llama.cpp нет {drafter}, поэтому модель работает без него.",
+      updateToEnable: "Обновите Unsloth optimized llama.cpp, чтобы включить его.",
     },
     context: {
       aboveFreeMemory:
@@ -8479,8 +8499,8 @@ export const ru = {
       anePrefillHint: "Быстрее читает длинные промпты, выполняя часть каждого слоя на Neural Engine рядом с GPU. Ответы могут немного измениться. Первая загрузка занимает больше времени, пока этот Mac проходит замеры.",
     },
     engram: {
-      unsupportedSwapped: "Эта сборка llama.cpp не может загрузить отдельную таблицу, поэтому следующая загрузка не удастся. Обновите llama.cpp или выберите встроенную таблицу.",
-      unsupported: "Для замены таблицы нужна более новая llama.cpp. Обновите её, чтобы выбрать другую точность.",
+      unsupportedSwapped: "Эта сборка Unsloth optimized llama.cpp не может загрузить отдельную таблицу, поэтому следующая загрузка не удастся. Обновите Unsloth optimized llama.cpp или выберите встроенную таблицу.",
+      unsupported: "Для замены таблицы нужна более новая Unsloth optimized llama.cpp. Обновите её, чтобы выбрать другую точность.",
       downloadsTable: "При следующей загрузке будет скачана таблица {precision} ({size}).",
       builtInNotNeeded: "Встроенная таблица {precision} ({size}) не нужна.",
       downloadsBuiltIn: "При следующей загрузке будет скачана встроенная таблица {precision} ({size}).",

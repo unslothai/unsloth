@@ -158,6 +158,23 @@ def test_edit_resumes_at_complete_lines_without_replaying_prefix(monkeypatch, tm
     assert sum(e.get("result", "").startswith("Created ") for e in events) == 1
 
 
+@pytest.mark.parametrize("cuts", [4, 5])
+def test_progressing_edit_uses_remaining_request_credits(monkeypatch, tmp_path, cuts):
+    streams = [_stream("edit_file", _cut("row 0\npar"), "length")]
+    for i in range(1, cuts):
+        streams.append(_stream("submit_lines", '{"lines":["row %d","par' % i, "length"))
+    streams += [_stream("submit_lines", '{"lines":["end"]}', "tool_calls"), _ANSWER]
+    sent = []
+    target = tmp_path / "demo.txt"
+    for _ in _run(monkeypatch, tmp_path, streams, sent):
+        if len(sent) <= cuts:
+            assert not target.exists()
+    if cuts == 4:
+        assert target.read_text() == "row 0\nrow 1\nrow 2\nrow 3\nend\n"
+    else:
+        assert len(sent) == 5 and not target.exists()
+
+
 @pytest.mark.parametrize("stale", [True, False])
 def test_recheck_all_edits_after_interruption(monkeypatch, tmp_path, stale):
     target = tmp_path / "demo.txt"

@@ -88,6 +88,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     OPENUI_SKIPPED_RESULT,
     UNPARSED_ARGUMENTS_KEY,
@@ -112,6 +113,7 @@ from core.inference.tool_stream_exec import (
 from core.inference.tools import (
     build_rag_autoinject,
     execute_tool,
+    result_reader_for,
     PythonCallAnalyses,
     is_high_risk_tool_call,
     mcp_image_share,
@@ -192,6 +194,8 @@ _TOOL_SKIPPED = {
     "disabled": _TOOL_DISABLED,
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
 }
+
+_ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
 
 # Verbatim from the local loops: the last pass answers instead of asking for more.
 _BUDGET_EXHAUSTED_NUDGE = (
@@ -2146,17 +2150,24 @@ async def _stream_with_studio_tools(
                 # Close the provider-streamed card for enabled tools or it spins; an unknown tool gets no card, since that would advertise a tool the user switched off.
                 if decision.action == "disabled":
                     continue
+                if decision.tool_name == "render_openui":
+                    skipped_result = OPENUI_SKIPPED_RESULT
+                elif (
+                    decision.tool_name == ASK_USER_TOOL_NAME
+                    and decision.action == "render_html_repeat"
+                ):
+                    skipped_result = _ASK_USER_SKIPPED
+                else:
+                    skipped_result = _TOOL_SKIPPED.get(
+                        decision.action, "Unsloth did not run this call."
+                    )
                 for card_line in _unrun_call_card(
                     tool_name = decision.tool_name,
                     tool_call_id = (
                         call.get("card_id") or call.get("stream_id") or decision.tool_call_id
                     ),
                     arguments = decision.arguments,
-                    result = (
-                        OPENUI_SKIPPED_RESULT
-                        if decision.tool_name == "render_openui"
-                        else _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call.")
-                    ),
+                    result = skipped_result,
                     provenance = decision.provenance,
                 ):
                     yield card_line
@@ -2325,6 +2336,8 @@ async def _stream_with_studio_tools(
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
                 if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
+                    if accepts_kwarg(execute_tool, "result_reader"):
+                        kwargs["result_reader"] = result_reader_for(allowed_tool_names)
                     kwargs["result_budget_tokens"] = _result_budget_tokens(
                         window,
                         run.max_tokens,
@@ -2548,6 +2561,8 @@ async def _stream_with_studio_tools(
                 loop_mcp_image_parts,
                 _lead,
             )
+        if controller.asked_user:
+            break
 
         if turn_executed_real_tool:
             max_reprompts = _MAX_POST_TOOL_REPROMPTS

@@ -480,6 +480,26 @@ def test_python_exec_error_exit_identical_with_streaming():
     assert streamed.startswith("Exit code 3:")
 
 
+@pytest.mark.parametrize(
+    "run, command",
+    [
+        (_python_exec, "print('setup' * 500)\nprint('missing SKU')\nraise SystemExit(3)"),
+        (_bash_exec, "echo " + "setup" * 500 + " && echo missing-SKU && exit 3"),
+    ],
+    ids = ["python", "terminal"],
+)
+def test_long_failure_shows_the_diagnostic(monkeypatch, run, command):
+    from core.inference import tools
+
+    monkeypatch.setattr(tools, "_tool_result_char_budget", lambda: 768)
+    chunks = []
+    result = run(command, output_callback = chunks.append)
+    assert result.startswith("Exit code 3:\n")
+    assert "missing" in result and "SKU" in result
+    assert len(result) < 1000
+    assert "setup" * 500 in "".join(chunks)
+
+
 def test_python_exec_timeout_message_identical_with_streaming():
     code = "import time\ntime.sleep(30)\n"
     baseline = _python_exec(code, timeout = 1)

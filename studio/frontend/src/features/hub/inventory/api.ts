@@ -88,6 +88,7 @@ export interface CachedModelRepo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -127,6 +128,7 @@ export interface LocalModelInfo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;

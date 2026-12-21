@@ -155,8 +155,8 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
       // A turn that is already running would race the model; ignore the click. A preview
       // the server has not accepted yet sends nothing.
       if (threadRunning || !accepted) return;
-      const composer = aui.composer();
-      const draft = composer.getState();
+      // Inside a message, aui.composer() selects that message's edit composer.
+      const draft = aui.thread().composer().getState();
       // Never send a half-written draft or a staged attachment along with the click.
       if (draft.text.trim().length > 0 || draft.attachments.length > 0) {
         toast.info("Finish or clear your draft before using the interface", {

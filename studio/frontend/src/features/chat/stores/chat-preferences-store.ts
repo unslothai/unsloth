@@ -65,6 +65,8 @@ export interface ChatPreferencesState {
   setToolVisibility: (value: DisplayVisibility) => void;
   foldToolActivityIntoThinking: boolean;
   setFoldToolActivityIntoThinking: (value: boolean) => void;
+  followUpQuestions: boolean;
+  setFollowUpQuestions: (value: boolean) => void;
   pastedTextMinChars: number;
   setPastedTextMinChars: (value: number) => void;
   autoScrollWhileGenerating: boolean;
@@ -145,6 +147,8 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       foldToolActivityIntoThinking: false,
       setFoldToolActivityIntoThinking: (foldToolActivityIntoThinking) =>
         set({ foldToolActivityIntoThinking }),
+      followUpQuestions: false,
+      setFollowUpQuestions: (followUpQuestions) => set({ followUpQuestions }),
       pastedTextMinChars: PASTED_TEXT_DEFAULT_MIN_CHARS,
       setPastedTextMinChars: (pastedTextMinChars) =>
         set({ pastedTextMinChars }),
@@ -210,6 +214,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ),
           foldToolActivityIntoThinking:
             saved?.foldToolActivityIntoThinking ?? false,
+          followUpQuestions: saved?.followUpQuestions === true,
           pastedTextMinChars: normalisePastedTextMinChars(
             saved?.pastedTextMinChars,
           ),

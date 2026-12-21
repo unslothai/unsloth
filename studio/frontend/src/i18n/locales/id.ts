@@ -708,6 +708,12 @@ export const id = {
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
   },
+  askUser: {
+    label: "Pertanyaan",
+    typeOwn: "Atau ketik jawaban Anda sendiri",
+    skip: "Lewati",
+    skipMessage: "Lewati, kamu yang putuskan",
+  },
   computerUse: {
     label: "Penggunaan komputer",
     pill: "Komputer",
@@ -767,7 +773,7 @@ export const id = {
   },
   managedEngines: {
     strataFullInstall: "Strata memerlukan instalasi lengkap Unsloth.",
-    useLlamaCpp: "Gunakan llama.cpp",
+    useLlamaCpp: "Gunakan Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Pilih GPU yang akan digunakan.",
     parallelism: "Mode multi-GPU",
@@ -2935,6 +2941,13 @@ export const id = {
         menuBarIconDescription:
           "Tampilkan ikon Unsloth di bilah menu macOS. Jika disembunyikan, Unsloth tetap berada di Dock, termasuk saat dimulai ketika masuk.",
         menuBarIconSaveError: "Gagal memperbarui pengaturan ikon bilah menu.",
+        hideFromDock: "Sembunyikan dari Dock",
+        hideFromDockDescription:
+          "Hapus ikon Dock dan entri Cmd-Tab saat jendela Unsloth ditutup, sehingga Unsloth berjalan dari bilah menu. Keduanya kembali saat jendela terbuka.",
+        hideFromDockNeedsMenuBar:
+          "Aktifkan Tampilkan di bilah menu terlebih dahulu: tanpa ikon bilah menu, ikon Dock adalah satu-satunya jalan kembali ke Unsloth.",
+        hideFromDockSaveError:
+          "Gagal memperbarui pengaturan sembunyikan dari Dock.",
         loadError: "Gagal memuat pengaturan jalankan saat masuk.",
         saveError: "Gagal memperbarui pengaturan jalankan saat masuk.",
       },
@@ -3005,7 +3018,7 @@ export const id = {
         speedLimitDescription:
           "Tanpa batas kecuali ada angka yang diatur. Unduhan yang dibatasi memakai HTTPS.",
         speedLimitNoLimit: "Tanpa batas",
-        speedLimitInvalid: "Masukkan angka dalam Mbit/s, atau biarkan kolom kosong.",
+        speedLimitInvalid: "Masukkan angka dalam {unit}, atau biarkan kolom kosong.",
         speedLimitUsesHttps: "Unduhan menggunakan HTTPS selama batas kecepatan diatur. File di atas 50 GB tetap menggunakan Xet, tanpa batas.",
       },
       uploads: {
@@ -3603,7 +3616,7 @@ export const id = {
         sharedWithSystemRam: "Dibagi dengan RAM sistem",
         estimatedAvailable: "Perkiraan tersedia: {value}",
         alsoSystemRam: "Juga dapat meminjam hingga {value} RAM sistem",
-        llamaCppBuild: "Build {backend} llama.cpp",
+        llamaCppBuild: "Build {backend} Unsloth optimized llama.cpp",
         ggufInference: "Memori model GGUF",
         unavailable: "tidak tersedia",
         detecting: "Memeriksa GPU...",
@@ -3643,27 +3656,27 @@ export const id = {
         title: "Engine inferensi GGUF",
         label: "Backend komputasi",
         description:
-          "Backend yang digunakan llama.cpp untuk menjalankan model GGUF.",
-        runningOn: "llama.cpp saat ini berjalan di {backend}.",
-        hint: "Menginstal build llama.cpp untuk backend ini dan mempertahankannya saat pembaruan. Berguna saat pilihan otomatis mogok atau driver GPU Anda tidak mendukungnya. Hanya backend yang memiliki build untuk mesin ini yang dicantumkan; pelatihan tidak terpengaruh.",
+          "Backend yang digunakan Unsloth optimized llama.cpp untuk menjalankan model GGUF.",
+        runningOn: "Unsloth optimized llama.cpp saat ini berjalan di {backend}.",
+        hint: "Menginstal build Unsloth optimized llama.cpp untuk backend ini dan mempertahankannya saat pembaruan. Berguna saat pilihan otomatis mogok atau driver GPU Anda tidak mendukungnya. Hanya backend yang memiliki build untuk mesin ini yang dicantumkan; pelatihan tidak terpengaruh.",
         autoWith: "Otomatis ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm belum terpasang",
           rocmNoAccess: "tidak ada akses ke GPU",
-          otherRelease: "memerlukan pembaruan llama.cpp",
+          otherRelease: "memerlukan pembaruan Unsloth optimized llama.cpp",
           checkFailed: "tidak dapat memeriksa",
           noBuild: "tidak ada build untuk mesin ini",
         },
         apply: "Terapkan",
         applying: "Menginstal...",
         applyHint:
-          "Mengunduh build baru dan memulai ulang llama.cpp. Model yang dimuat akan dilepas.",
+          "Mengunduh build baru dan memulai ulang Unsloth optimized llama.cpp. Model yang dimuat akan dilepas.",
         applyHintWithSize:
-          "Mengunduh {size} dan memulai ulang llama.cpp. Model yang dimuat akan dilepas.",
-        switchedTo: "llama.cpp sekarang berjalan di {backend}.",
-        switchFailed: "Tidak dapat mengubah backend llama.cpp.",
+          "Mengunduh {size} dan memulai ulang Unsloth optimized llama.cpp. Model yang dimuat akan dilepas.",
+        switchedTo: "Unsloth optimized llama.cpp sekarang berjalan di {backend}.",
+        switchFailed: "Tidak dapat mengubah backend Unsloth optimized llama.cpp.",
         switchInterrupted: "Peralihan terhenti sebelum selesai.",
         envLocked:
           "Diatur ke {backend} oleh variabel lingkungan UNSLOTH_LLAMA_CPP_BACKEND, yang menggantikan pengaturan ini.",
@@ -3672,7 +3685,7 @@ export const id = {
           description: "Gunakan build llama-server Anda sendiri.",
           hint: "Pilih folder llama.cpp yang berisi llama-server, atau build yang menyimpannya di build/bin. Runtime kustom digunakan untuk chat GGUF, embedding, dan model suara yang didukung. Variabel lingkungan tetap diprioritaskan.",
           automatic: "Otomatis (bawaan)",
-          bundled: "Menggunakan runtime llama.cpp yang diinstal oleh Unsloth.",
+          bundled: "Menggunakan runtime Unsloth optimized llama.cpp yang diinstal oleh Unsloth.",
           active:
             "llama-server kustom Anda akan digunakan pada pemuatan model berikutnya.",
           environmentManaged: "Dikelola oleh variabel lingkungan {variable}.",
@@ -3698,7 +3711,7 @@ export const id = {
         },
         unsupported: {
           notInstalled:
-            "Tidak ditemukan instalasi llama.cpp terkelola, jadi tidak ada backend yang dapat dialihkan.",
+            "Tidak ditemukan instalasi Unsloth optimized llama.cpp terkelola, jadi tidak ada backend yang dapat dialihkan.",
           localLink:
             "llama.cpp adalah direktori lokal yang Anda tautkan sendiri, jadi Unsloth tidak akan menggantinya.",
           sourceBuild:
@@ -3711,7 +3724,7 @@ export const id = {
             "Pemeriksaan pembaruan dinonaktifkan (UNSLOTH_DISABLE_UPDATE_CHECK=1), jadi backend yang tersedia tidak dicari.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary inferensi akselerator alihkan kustom jalur direktori",
+          "Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary inferensi akselerator alihkan kustom jalur direktori",
       },
       modelMemory: {
         title: "Pemuatan model",
@@ -3927,6 +3940,10 @@ export const id = {
       configurationFlagsSuffix: "untuk flag.",
       modelNote:
         "Claude Code dan Codex memerlukan model GGUF yang dilayani oleh llama-server, atau model MLX. Agen lain juga dapat menggunakan model berbasis transformer; hapus --model untuk menggunakan model yang sudah dimuat di Unsloth.",
+      health: {
+        notDetected: "Tidak terdeteksi",
+        terminal: "Periksa pengaturan {agent} di terminal.",
+      },
       subagent: {
         title: "Gunakan model lokal sebagai subagen",
         description:
@@ -3936,7 +3953,7 @@ export const id = {
         usagePrompt: "Lalu di {agent}, ketik:",
         copyUsagePrompt: "Salin prompt penggunaan subagen",
         defaultPrompt:
-          "Jalankan agen lokal untuk mengimplementasikan fungsi ini.",
+          "Minta agen lokal menjelaskan cara kerja fungsi ini.",
         opencodePrompt: "@unsloth temukan penyebab kegagalan tes ini",
       },
       quickstart: {
@@ -3974,7 +3991,7 @@ export const id = {
         persist:
           "Pertahankan penyimpanan agen yang dikelola Unsloth di antara proses.",
         asSubagent:
-          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenCode, dan Pi).",
+          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, dan Pi).",
         apiKey: "Berikan kunci API Unsloth Anda (atau atur UNSLOTH_API_KEY).",
         reasoning:
           "Gunakan penalaran di chat: on, off, atau auto. Auto mengikuti template chat model, yang biasanya berarti on.",
@@ -4280,6 +4297,9 @@ export const id = {
         generativeUiAuto: "Automatic",
         generativeUiKeywords:
           "generative ui genui openui chart table calculator dashboard interactive component form",
+        followUpQuestions: "Pertanyaan lanjutan",
+        followUpQuestionsDescription:
+          "Izinkan model mengajukan pertanyaan pilihan ganda singkat saat permintaan tidak jelas.",
         foldIntoThinking: "Kelompokkan panggilan alat di bawah Berpikir",
         foldIntoThinkingDescription:
           "Tampilkan panggilan alat suatu giliran di dalam blok Berpikir-nya, alih-alih di baris tersendiri.",
@@ -4897,7 +4917,7 @@ export const id = {
       packageVersion: "Versi Paket",
       backendVersion: "Versi backend",
       desktopAppVersionUnavailable: "Tidak tersedia",
-      llamaCppVersion: "Versi llama.cpp",
+      llamaCppVersion: "Versi Unsloth optimized llama.cpp",
       audioCppVersion: "Versi audio.cpp",
       mlxVersion: "Versi MLX",
       fastflowlmVersion: "Versi FastFlowLM",
@@ -7659,7 +7679,7 @@ export const id = {
     noItemisedNotes:
       "Build ini lebih lama dari catatan rilis per item, sehingga perubahannya tidak dapat dibandingkan.",
     compareFailed: "Tidak dapat membandingkan rilis ini.",
-    llamaChangesLabel: "Perubahan llama.cpp baru dari {from} ke {to}",
+    llamaChangesLabel: "Perubahan Unsloth optimized llama.cpp baru dari {from} ke {to}",
     showingChanges: "Menampilkan {shown} dari {total} perubahan",
     noCarriedChanges:
       "Tidak ada perubahan baru yang dibawa yang tercantum untuk build ini.",
@@ -8243,9 +8263,9 @@ export const id = {
       information: "Informasi",
     },
     llama: {
-      update: "Perbarui llama.cpp",
+      update: "Perbarui Unsloth optimized llama.cpp",
       updating: "Memperbarui...",
-      updated: "llama.cpp diperbarui ke {tag}.",
+      updated: "Unsloth optimized llama.cpp diperbarui ke {tag}.",
       latestBuild: "build terbaru",
       modelReloaded: "Model Anda dimuat ulang.",
       reloadToEnable: "Muat ulang model Anda untuk mengaktifkan {drafter}.",
@@ -8276,10 +8296,10 @@ export const id = {
       mtpNotFoundLocal:
         "Model lokal ini mendukung MTP, tetapi file drafter yang cocok tidak ditemukan. Letakkan mtp-*.gguf miliknya di samping model atau di folder MTP-nya, lalu muat ulang model.",
       mtpNotFoundRemote:
-        "Model ini mendukung MTP, tetapi file drafter-nya tidak dapat diunduh, sehingga MTP nonaktif dan model beralih ke decoding spekulatif n-gram jika build llama.cpp mendukungnya. Periksa koneksi jaringan atau akses Hugging Face Anda, lalu muat ulang model untuk mencoba drafter lagi.",
+        "Model ini mendukung MTP, tetapi file drafter-nya tidak dapat diunduh, sehingga MTP nonaktif dan model beralih ke decoding spekulatif n-gram jika build Unsloth optimized llama.cpp mendukungnya. Periksa koneksi jaringan atau akses Hugging Face Anda, lalu muat ulang model untuk mencoba drafter lagi.",
       notInBuild:
-        "{drafter} tidak tersedia di build llama.cpp yang terinstal, sehingga model ini berjalan tanpanya.",
-      updateToEnable: "Perbarui llama.cpp untuk mengaktifkannya.",
+        "{drafter} tidak tersedia di build Unsloth optimized llama.cpp yang terinstal, sehingga model ini berjalan tanpanya.",
+      updateToEnable: "Perbarui Unsloth optimized llama.cpp untuk mengaktifkannya.",
     },
     context: {
       aboveFreeMemory:
@@ -8855,8 +8875,8 @@ export const id = {
       anePrefillHint: "Membaca prompt panjang lebih cepat dengan menjalankan sebagian setiap lapisan di Neural Engine di samping GPU. Jawaban dapat sedikit berubah. Pemuatan pertama lebih lama karena mengukur Mac ini.",
     },
     engram: {
-      unsupportedSwapped: "Build llama.cpp ini tidak dapat memuat tabel terpisah, sehingga pemuatan berikutnya gagal. Perbarui llama.cpp, atau pilih tabel bawaan.",
-      unsupported: "Mengganti tabel memerlukan llama.cpp yang lebih baru. Perbarui untuk memilih presisi lain.",
+      unsupportedSwapped: "Build Unsloth optimized llama.cpp ini tidak dapat memuat tabel terpisah, sehingga pemuatan berikutnya gagal. Perbarui Unsloth optimized llama.cpp, atau pilih tabel bawaan.",
+      unsupported: "Mengganti tabel memerlukan Unsloth optimized llama.cpp yang lebih baru. Perbarui untuk memilih presisi lain.",
       downloadsTable: "Pemuatan berikutnya mengunduh tabel {precision} ({size}).",
       builtInNotNeeded: "Tabel bawaan {precision} ({size}) tidak diperlukan.",
       downloadsBuiltIn: "Pemuatan berikutnya mengunduh tabel bawaan {precision} ({size}).",
