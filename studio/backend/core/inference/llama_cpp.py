@@ -67402,7 +67402,9 @@ _binary_scan.register(
     *_preempt.KV_RESIDENT_LIB_MARKERS,
 )
 for _row in _PIN_OPT_INS:
-    _binary_scan.register(_row.globs, _env_marker(_row.env))
+    _binary_scan.register(
+        _row.globs, _env_marker(_row.env), *(re.compile(re.escape(m)) for m in _row.markers)
+    )
 del _row
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
