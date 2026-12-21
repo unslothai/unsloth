@@ -7671,6 +7671,34 @@ def _dsv41_expert_first_ok(
     return _with < 0.15 and _without - _with >= 0.06
 
 
+def _dspark_spill_extras_ok(extra_args: Sequence[str]) -> bool:
+    """These sampling defaults and CPU thread counts do not change the expert VRAM estimate.
+
+    UNSLOTH_DSPARK_SPILL_EXTRAS=0 restores the old behaviour (any extra argument skips the estimate)."""
+    if os.environ.get("UNSLOTH_DSPARK_SPILL_EXTRAS", "").strip() == "0":
+        return False
+    args = iter(extra_args)
+    for token in args:
+        name, attached, value = token.partition("=")
+        if name in ("--seed", "-s", "--threads", "-t", "--threads-batch", "-tb", "--top-k"):
+            pattern = r"-?[0-9]+"
+        elif name in (
+            "--temp",
+            "--temperature",
+            "--top-p",
+            "--min-p",
+            "--repeat-penalty",
+            "--presence-penalty",
+            "--frequency-penalty",
+        ):
+            pattern = r"-?[0-9]+(?:\.[0-9]+)?"
+        else:
+            return False
+        if not re.fullmatch(pattern, value if attached else next(args, "")):
+            return False
+    return True
+
+
 # Auto keeps a spilled Inkling 2 Mini's DSpark only if no expert leaves the GPU: 54-86% shares decoded 0.30-0.97x of
 # off (L4, T4, RTX 6000 Ada, #21204's 4070 / 5070 Ti); a 71% load won 1.04-1.07x on fast host RAM, 0.31x on an L4.
 _SIDECAR_SPILL_MIN_RESIDENT_SHARE = 1.0
@@ -39021,6 +39049,7 @@ class LlamaCppBackend:
                 _spec_dropped_no_vram = False
                 _dsv41_expert_first = False
                 _spec_dropped_moe_spill = False
+                _inkling_spill_extras_priced = False
                 _spec_dropped_disk_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
@@ -41536,7 +41565,7 @@ class LlamaCppBackend:
                             )
 
                         # Upper bound on the drafter-free expert share for a Studio-managed launch on one
-                        # discrete card. None (no decision) for pass-through llama-server flags or
+                        # discrete card. None (no decision) for unpriced pass-through flags or
                         # LLAMA_ARG_* env: they can change any term priced here.
                         def _sidecar_spill_expert_shares() -> Optional[tuple[float, float]]:
                             from core.inference.offload_planner import smart_offload_enabled
@@ -41550,7 +41579,13 @@ class LlamaCppBackend:
                             if (
                                 _mtp_kv_unsized
                                 or _draft_bytes <= 0
-                                or extra_args
+                                or (
+                                    extra_args
+                                    and not (
+                                        _mtp_effective == "dspark"
+                                        and _dspark_spill_extras_ok(extra_args)
+                                    )
+                                )
                                 or any(k.startswith("LLAMA_ARG_") for k in os.environ)
                                 # llama.cpp caps the micro-batch at the context; this prices it uncapped.
                                 or (_effective_ubatch and _effective_ubatch > _ctx)
@@ -41734,6 +41769,7 @@ class LlamaCppBackend:
                                 and _spill_shares[0] < _SIDECAR_SPILL_MIN_RESIDENT_SHARE
                             ):
                                 _spec_dropped_no_vram = True
+                                _inkling_spill_extras_priced = bool(extra_args)
                                 _spec_dropped_moe_spill = True
                                 _mtp_will_engage = False
                                 mtp_overhead_fn = None
@@ -49770,7 +49806,7 @@ class LlamaCppBackend:
                                     _MOE_CACHE_CPU_SHARE_ENV: _MOE_CACHE_THIN_CPU_SHARE,
                                 },
                             )
-                            and not extra_args
+                            and (not extra_args or _inkling_spill_extras_priced)
                             and sys.platform.startswith("linux")
                             and len(_detected_gpus or ()) == 1
                             and not _MOE_CACHE_THIN_IQUANT_RE.search(
