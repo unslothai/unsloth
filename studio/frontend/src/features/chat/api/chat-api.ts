@@ -2332,7 +2332,6 @@ export async function* streamChatCompletions(
   options?: {
     /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
     resumable?: { id: string; stop: () => void };
-    /** False when the caller chose its own model independently of Chat. */
     useChatModel?: boolean;
   },
 ): AsyncGenerator<OpenAIChatChunk> {
@@ -2544,13 +2543,11 @@ export async function* streamChatCompletions(
   }
 }
 
-/** A local selection can depend on the quant and vision projector used when Chat loaded it. */
 function chatModelHeader(
   payload: Omit<OpenAIChatCompletionsRequest, "stream">,
   useChatModel = true,
 ): Record<string, string> {
   if (payload.provider_id || payload.provider_type || payload.external_model) return {};
-  // An explicit opt-out keeps independent model selections out of legacy chat detection.
   return { "X-Unsloth-Chat-Model": useChatModel ? "1" : "0" };
 }
 

@@ -12550,7 +12550,6 @@ CHAT_MODEL_HEADER = "X-Unsloth-Chat-Model"
 
 
 def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
-    """Only a session's own chat can echo the checkpoint selected in the model picker."""
     from utils.model_aliases import ALIAS_SCOPE_KEY
 
     scope = getattr(request, "scope", None) or {}
@@ -12562,7 +12561,6 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
     ):
         return False
     if getattr(state, "use_chat_model", False) is True:
-        # A durable run carries the choice made by its creator.
         return True
     if not scope.get("path"):
         return False
@@ -12582,7 +12580,6 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
 def _chat_snapshot_variant(
     requested: str, target: str, variant: Optional[str], launch
 ) -> Optional[str]:
-    """Restore a chat launch only for its exact snapshot, optionally qualified by its quant."""
     from core.inference.local_model_resolver import local_gguf_pinned_variant
     from core.inference.model_identity import same_model, same_variant
 
@@ -12597,7 +12594,6 @@ def _chat_snapshot_variant(
         return variant if same_variant(variant, quant) else None
     if not quant or same_variant(quant, variant):
         return variant
-    # A bare path defaults to the preferred quant. Recover the selected build only if still indexed.
     pinned = local_gguf_pinned_variant(f"{target}:{quant}", allow_scan = False)
     return pinned if same_variant(pinned, quant) else None
 
@@ -14614,7 +14610,6 @@ async def _maybe_auto_switch_model(
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
                             serving_backend = _serving_backend()
-                            # The idle stash uses the path itself when no alias was advertised.
                             advertised = override_id
                             if chat_launch is not None:
                                 advertised = (

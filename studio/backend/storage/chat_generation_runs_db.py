@@ -324,7 +324,6 @@ def _loads(value: str | None, fallback: Any) -> Any:
 TIMEZONE_HEADERS_FIELD = "timezone_headers"
 # Server-derived API monitor and usage-receipt attribution; not a credential or part of retry identity.
 API_MONITOR_ORIGIN_FIELD = "api_monitor_via_api_key"
-# Server-only chat routing metadata. Retries keep the original launch choice across UI upgrades.
 CHAT_MODEL_FIELD = "use_chat_model"
 
 

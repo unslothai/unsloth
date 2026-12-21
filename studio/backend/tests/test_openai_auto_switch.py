@@ -4026,7 +4026,6 @@ def test_resident_repo_reloads_when_companion_finishes_in_existing_snapshot(
 
 @pytest.fixture
 def chat_snapshot(tmp_path, monkeypatch):
-    """A secondary cache whose selected weights and projector live in separate revisions."""
     repo, weights, companion = _vision_gguf_cache_repo(tmp_path)
     (weights / "vision-model-Q8_0.gguf").write_bytes(b"GGUF weights")
     (companion / "mmproj-vision-model-F16.gguf").write_bytes(b"GGUF companion")
@@ -4039,7 +4038,6 @@ def chat_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
 
-    # The picker loaded a non-default quant. The path alone resolves to the default.
     assert resolver.resolve_local_gguf(str(weights), include_companion_scope = True) == (
         str(weights),
         "Q4_K_M",
@@ -4106,14 +4104,12 @@ def test_chat_snapshot_keeps_the_projector_from_the_original_load(
         assert reload.n_batch == 128
     else:
         assert recorder.calls == []
-    # A draft must leave the projector available to the next image turn.
     asyncio.run(
         inference_route._maybe_auto_switch_model(
             checkpoint, _chat_snapshot_request(), "tester", require_vision = True
         )
     )
     assert len(recorder.calls) == int(idle)
-    # A secondary cache path cannot advertise a repo id that could resolve to another cache.
     assert backend._openai_advertised_id is None
 
 
