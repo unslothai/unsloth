@@ -200,6 +200,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             key,
             model["id"],
             expected = previous,
+            window = window,
             key_id = int(row["id"]),
             key_created_at = row.get("created_at"),
             key_proof = proof,

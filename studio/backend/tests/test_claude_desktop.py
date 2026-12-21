@@ -118,6 +118,26 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
     assert desktop.state() == {"previous": None, "base": BASE, "key_id": 7}
 
 
+@pytest.mark.parametrize(
+    ("window", "declares_1m"),
+    [(1_042_688, True), (1_000_000, True), (999_999, False), (None, False)],
+)
+def test_connect_declares_the_1m_variant_only_for_a_1m_window(library, window, declares_1m):
+    desktop.connect(BASE, "sk-unsloth-key", "unsloth/model", key_id = 7, window = window)
+
+    entry, = _json(library / f"{desktop.PROFILE_ID}.json")["inferenceModels"]
+    assert entry == (
+        {
+            "name": "claude-unsloth",
+            "labelOverride": "unsloth/model",
+            "supports1m": True,
+            "prefer1m": True,
+        }
+        if declares_1m
+        else {"name": "claude-unsloth", "labelOverride": "unsloth/model"}
+    )
+
+
 @pytest.mark.parametrize("content", ["{ not json", "[]", ""])
 def test_a_profile_list_that_cannot_be_read_is_never_written_over(library, content):
     library.mkdir(parents = True)

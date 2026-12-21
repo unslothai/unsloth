@@ -157,6 +157,19 @@ def _profile_lock():
         yield
 
 
+def _model_entry(label: str, window: Optional[int]) -> dict:
+    entry = {"name": MODEL_NAME, "labelOverride": label}
+    # Claude Desktop pins gateway sessions to a 200k CLAUDE_CODE_MAX_CONTEXT_TOKENS
+    # of its own unless the profile's model declares a 1M variant. supports1m adds
+    # that variant and prefer1m makes it the only (default) pick; the "[1m]" suffix
+    # lifts the cap client-side and is stripped before the request reaches the
+    # gateway, so the model it serves is unchanged.
+    if window and window >= 1_000_000:
+        entry["supports1m"] = True
+        entry["prefer1m"] = True
+    return entry
+
+
 @_profile_lock()
 def connect(
     base: str,
@@ -164,6 +177,7 @@ def connect(
     label: str,
     *,
     expected: Optional[dict] = None,
+    window: Optional[int] = None,
     **record,
 ) -> None:
     if expected is not None and state() != expected:
@@ -185,7 +199,7 @@ def connect(
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
             "inferenceGatewayAuthScheme": "bearer",
-            "inferenceModels": [{"name": MODEL_NAME, "labelOverride": label}],
+            "inferenceModels": [_model_entry(label, window)],
             "modelDiscoveryEnabled": False,
             "toolSearchEnabled": False,
             "inferenceStreamIdleTimeoutSec": 1800,
