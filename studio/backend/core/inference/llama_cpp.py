@@ -13917,6 +13917,7 @@ _LLAMA_COMMON_LIB_GLOBS = (
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
 _GEMMA4_ARCHS = frozenset({"gemma4"})
 _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
+_MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
 
 
 @dataclass(frozen = True)
@@ -13991,6 +13992,15 @@ _PIN_OPT_INS = (
         frozenset({"qwen4exp"}) | _GEMMA4_ARCHS | _INKLING2_ARCHS,
         when = _cpu_experts_no_cache,
         host = _linux_amd_x86,
+    ),
+    # Few-row MMQ multi: one launch for sibling quantized projections (Q/K/V, gate/up) in the DFlash2 verify batch.
+    # Studio Auto argv, Muse Glimmer 1.5 30B + DFlash2, one RTX 5090: decode +3.1-3.5%, same greedy text.
+    _PinOptIn(
+        "GGML_CUDA_MMQ_FEW_MULTI",
+        "UNSLOTH_MMQ_FEW_MULTI",
+        _GGML_CUDA_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        when = _extra_args_requests_dflash,
     ),
 )
 
