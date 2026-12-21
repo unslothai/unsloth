@@ -8446,8 +8446,7 @@ def _nvidia_inference_devices(*, launcher_orders_pci: bool = False) -> list[Dict
     ):
         return []
     if mask_order is not None:
-        # CUDA stops at the first invalid ordinal. Filtering by membership alone
-        # would make GPU 1 selectable on a two-card host with mask 0,9,1.
+        # CUDA stops at the first ordinal with no card: 0,9,1 exposes only GPU 0.
         physical_ids = {row["index"] for row in physical}
         allowed = set()
         for index in mask_order:
@@ -8514,8 +8513,7 @@ def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
 def _torchless_cuda_can_pin() -> bool:
     from core.inference.llama_cpp import LlamaCppBackend
 
-    # Even if Vulkan lists only the CUDA cards, narrowing CUDA_VISIBLE_DEVICES
-    # lets llama.cpp pick up the excluded cards again through Vulkan.
+    # llama.cpp reopens cards hidden by CUDA_VISIBLE_DEVICES through Vulkan.
     return "vulkan" not in LlamaCppBackend._installed_ggml_backends()
 
 
