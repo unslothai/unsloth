@@ -14272,7 +14272,7 @@ class _PinOptIn:
     cpu_types: frozenset = frozenset()
     # output layer must run on a GPU; =on never lifts it
     gpu_only: bool = False
-    # (low, high]: free MiB of the one GPU the launch runs on, as Studio planned it (unknown: closed); =on lifts it
+    # (low, high] planned free MiB of the launch's single GPU; unknown = off
     free_mib: Optional[tuple] = None
 
 
@@ -14412,14 +14412,13 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return not reserves_ram and not direct_io
 
 
-# Initial KV cells for LLAMA_KV_LEND (the pin's value is a cell count; unset or 0 is off). The measured value.
 _KV_LEND_CELLS = 20480
-# 12 GB class, as Studio's planner sees the card: the measured cells had 12000 MiB free; a 10 GB card is excluded.
+# 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
 
 
 def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """MoE cache on (a spilled plan) and a context at least twice the lent start, so most of the KV is lendable."""
+    """Spilled plan (MoE cache on) with a context at least twice the lent start."""
     if not _moe_cache_on(cmd, env):
         return False
     raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
@@ -14581,11 +14580,7 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,  # layer-major prompts need the experts' GPU copies
     ),
-    # KV-tail lending: the KV starts at 20480 cells and the unreached tail (plus the compute buffer it would need)
-    # goes to the MoE cache until a sequence needs it; the KV then grows in place, the context stays Studio's.
-    # Studio Auto argv, 12000 MiB free on one CUDA card: Gemma-4-26B-A4B (draft-mtp) decode d0 +54.3%, chat +49.5%;
-    # Inkling-2-Mini (ngram-mod) +38.6% / +32.8%; greedy text identical 51/51 each. libllama itself turns it off for
-    # draft contexts, more than one GPU, no MoE cache and --swa-full. Measured archs and card class only.
+    # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -14611,8 +14606,6 @@ def _pin_opt_in_env(
     gpu_free_mib: Optional[Sequence[int]] = None,
 ) -> list:
     """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
-
-    ``gpu_free_mib``: the planner's free MiB per GPU the launch runs on (rows with ``free_mib`` need exactly one).
 
     ``backend`` and ``weights_on_cpu`` may be callables: each runs lazily, at most once."""
     binary = binary or (cmd[0] if cmd else None)
