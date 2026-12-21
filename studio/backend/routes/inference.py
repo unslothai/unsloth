@@ -40288,6 +40288,7 @@ async def produce_openai_chat_completions(
                     monitor_id,
                     {
                         "prompt_tokens": _prompt_tokens,
+                        "prompt_tokens_details": _usage.get("prompt_tokens_details"),
                         "completion_tokens": _completion_tokens,
                         "total_tokens": _prompt_tokens + _completion_tokens,
                     },
@@ -41043,6 +41044,7 @@ async def produce_openai_chat_completions(
                     monitor_id,
                     {
                         "prompt_tokens": _prompt_tokens,
+                        "prompt_tokens_details": _prompt_details,
                         "completion_tokens": _sum_completion,
                         "total_tokens": _prompt_tokens + _sum_completion,
                     },
