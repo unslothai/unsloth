@@ -369,6 +369,7 @@ def hide_xformers_built_for_another_torch() -> None:
         if importlib.util.find_spec("xformers") is None:
             return
         from utils.wheel_utils import xformers_requires_mslk, xformers_torch_requirement_unmet
+
         mismatch = xformers_torch_requirement_unmet()
         missing_mslk = (
             mismatch is None

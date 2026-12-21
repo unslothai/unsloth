@@ -68,7 +68,15 @@ def _setup_ips(
             pass
         return current["importable"]
 
-    def _fake_install_wheel(wheel_url: str, *, python_executable: str, use_uv: bool, uv_needs_system: bool = False, reinstall: bool = False, **_kwargs):
+    def _fake_install_wheel(
+        wheel_url: str,
+        *,
+        python_executable: str,
+        use_uv: bool,
+        uv_needs_system: bool = False,
+        reinstall: bool = False,
+        **_kwargs,
+    ):
         installed_urls.append((wheel_url, reinstall))
         if "/xformers-" in wheel_url:
             current["requires_mslk"] = False
@@ -89,9 +97,15 @@ def _setup_ips(
     )
     monkeypatch.setattr(ips, "install_wheel", _fake_install_wheel)
     monkeypatch.setattr(ips, "_count_install_action", lambda: actions.append(1))
-    monkeypatch.setattr(ips, "_installed_distribution_version", lambda name: mslk_dist_version if name == "mslk" else "0.0.36")
+    monkeypatch.setattr(
+        ips,
+        "_installed_distribution_version",
+        lambda name: mslk_dist_version if name == "mslk" else "0.0.36",
+    )
     monkeypatch.setattr(ips, "_note", lambda msg, *a, **k: notes.append(msg))
-    monkeypatch.setattr(ips, "_print_optional_install_failure", lambda label, res: failures.append(label))
+    monkeypatch.setattr(
+        ips, "_print_optional_install_failure", lambda label, res: failures.append(label)
+    )
     return installed_urls, notes, actions
 
 

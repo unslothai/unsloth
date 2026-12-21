@@ -7378,7 +7378,8 @@ def _ensure_xformers_mslk() -> None:
             outcome = install_prebuilt(
                 xf_url,
                 install = install_wheel,
-                verify = lambda: (importlib.invalidate_caches() or True) and not xformers_requires_mslk(),
+                verify = lambda: (importlib.invalidate_caches() or True)
+                and not xformers_requires_mslk(),
                 on_failed = lambda installer, wheel_result: _print_optional_install_failure(
                     f"Installing matching xFormers wheel with {installer}",
                     wheel_result,
