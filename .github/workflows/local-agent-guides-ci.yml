@@ -106,8 +106,7 @@ env:
 jobs:
   # ═════════════════════════════════════════════════════════════════════
   # Job 1: connection. One runner per shard: install Unsloth and serve the model once, then per
-  # agent, in turn: preflight the dialect, install, run the start.py recipe, assert a standalone
-  # pong reply. Every agent runs even when an earlier one fails; the job fails if any did.
+  # agent, in turn. Every agent runs even when an earlier one fails; the job fails if any did.
   # Per agent: its own npm prefix (on PATH only for that agent), GITHUB_PATH file, work dir and
   # Node (22, or 24 for openclaw). OpenCode stable and V2 sit in different shards: `unsloth start
   # opencode` prefers an opencode2 binary whenever it can find one.
@@ -408,7 +407,7 @@ jobs:
           retention-days: 7
 
   # ═════════════════════════════════════════════════════════════════════
-  # Job 2: file-edit. Deterministic 2-turn hello.py test on Gemma 4 E4B; slow, so weekly + dispatch only.
+  # Slow, so weekly + dispatch only.
   # ═════════════════════════════════════════════════════════════════════
   file-edit:
     name: file-edit (${{ matrix.agent }})
@@ -747,7 +746,6 @@ jobs:
           retention-days: 7
 
   # ═════════════════════════════════════════════════════════════════════
-  # Claude reports cached input in its final JSON result.
   # ═════════════════════════════════════════════════════════════════════
   prompt-cache:
     name: prompt-cache (gemma-3-270m)
