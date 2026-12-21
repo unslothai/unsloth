@@ -7529,6 +7529,18 @@ def _hermes_parent():
     parent = {name: providers[name]} if name in providers else {}
     if model["provider"].startswith("custom:") and not parent:
         _fail(f"Configure providers.{name} in {source} before using Hermes --as-subagent.")
+    provider = parent.get(name) or {}
+    key_env = str(provider.get("key_env") or "").strip()
+    if (
+        key_env
+        and not provider.get("api_key")
+        and not provider.get("key_cmd")
+        and not os.getenv(key_env, "").strip()
+    ):
+        _fail(
+            f"Export {key_env} for the Hermes parent before using --as-subagent. "
+            "The isolated Hermes home does not load the parent's .env file."
+        )
     # Pinned Hermes applies the global context to every child.
     if window := model.pop("context_length", None):
         if not parent:

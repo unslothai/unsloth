@@ -1507,6 +1507,22 @@ def test_subagent_model_id_warns_when_status_unavailable(monkeypatch, capsys):
     assert "could not verify the loaded GGUF variant" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("dotenv", [False, True])
+def test_hermes_subagent_requires_exported_parent_key(fake_studio, tmp_path, monkeypatch, dotenv):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("MY_CLOUD_KEY", raising = False)
+    (tmp_path / "config.yaml").write_text(
+        "model: {provider: 'custom:cloud', default: main}\n"
+        "providers: {cloud: {base_url: 'https://example.org/v1', key_env: MY_CLOUD_KEY}}\n"
+    )
+    if dotenv:
+        (tmp_path / ".env").write_text("MY_CLOUD_KEY=parent-only")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--as-subagent", "--no-launch"])
+    assert result.exit_code == 1, result.output
+    assert "MY_CLOUD_KEY" in result.output and "parent-only" not in result.output
+    assert not fake_studio
+
+
 def test_hermes_subagent_separates_parent_window_and_worker_route(
     fake_studio, tmp_path, monkeypatch
 ):
@@ -1514,6 +1530,7 @@ def test_hermes_subagent_separates_parent_window_and_worker_route(
     source = tmp_path / "parent"
     source.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(source))
+    monkeypatch.setenv("MY_CLOUD_KEY", "exported-parent-key")
     config = source / "config.yaml"
     original = """model: {provider: 'custom:cloud', default: main, context_length: 262144}
 providers:
@@ -1526,6 +1543,7 @@ providers:
     assert result.exit_code == 0, result.output
     home = tmp_path / "agents" / "hermes-subagent"
     raw = (home / "config.yaml").read_text()
+    assert "exported-parent-key" not in raw + result.output
     assert "unrelated" not in raw and not (home / ".env").exists()
     assert config.read_text() == original
     data = yaml.safe_load(raw)
