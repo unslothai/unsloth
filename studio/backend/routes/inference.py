@@ -37804,6 +37804,20 @@ def _external_cancel_event(request: Request) -> threading.Event:
     return event if getattr(event, "durable", False) else threading.Event()
 
 
+class _ToolRoundTextBreak:
+    def __init__(self, enabled: bool):
+        self._enabled = enabled
+        self._shown = self._due = False
+
+    def round_ended(self) -> None:
+        self._due = self._enabled and self._shown
+
+    def before(self, text: str) -> str:
+        text = f"\n\n{text}" if self._due else text
+        self._shown, self._due = True, False
+        return text
+
+
 def _ui_stream_events_enabled(request: Optional[Request]) -> bool:
     if request is None:
         return False
@@ -40317,6 +40331,7 @@ async def produce_openai_chat_completions(
                         enabled_tool_names = _gguf_display_tool_names,
                     )
                     reasoning_extractor = _new_chat_reasoning_extractor()
+                    text_break = _ToolRoundTextBreak(enabled = not _ui_events)
                     _gguf_turn_raw = ""
                     _stream_usage = None
                     _stream_timings = None
@@ -40352,6 +40367,7 @@ async def produce_openai_chat_completions(
                                 )
                             )
                         if visible_delta:
+                            visible_delta = text_break.before(visible_delta)
                             api_monitor.append_reply(monitor_id, visible_delta)
                             chunks.append(_gguf_chat_delta_line(ChoiceDelta(content = visible_delta)))
                         return chunks
@@ -40368,6 +40384,7 @@ async def produce_openai_chat_completions(
                                 )
                             )
                         if final_visible:
+                            final_visible = text_break.before(final_visible)
                             api_monitor.append_reply(monitor_id, final_visible)
                             chunks.append(_gguf_chat_delta_line(ChoiceDelta(content = final_visible)))
                         return chunks
@@ -40478,6 +40495,7 @@ async def produce_openai_chat_completions(
                                     yield chunk
                                 prev_text = ""
                                 reasoning_extractor = _new_chat_reasoning_extractor()
+                                text_break.round_ended()
                                 # Yielded just before the loop blocks on the user.
                                 await _park_admission(bool(event.get("awaiting_confirmation")))
                                 approval_flush_pending = bool(event.get("awaiting_confirmation"))
@@ -40562,6 +40580,7 @@ async def produce_openai_chat_completions(
                                 ChoiceDelta(reasoning_content = reasoning_delta)
                             )
                         if visible_delta:
+                            visible_delta = text_break.before(visible_delta)
                             api_monitor.append_reply(monitor_id, visible_delta)
                             yield _gguf_chat_delta_line(ChoiceDelta(content = visible_delta))
 
@@ -42480,6 +42499,7 @@ async def produce_openai_chat_completions(
                     enabled_tool_names = _sf_display_tool_names,
                 )
                 reasoning_extractor = _new_sf_reasoning_extractor()
+                text_break = _ToolRoundTextBreak(enabled = not _ui_events)
                 approval_flush_pending = False
                 _sf_turn_raw = ""
                 _sf_client_calls = None
@@ -42509,6 +42529,7 @@ async def produce_openai_chat_completions(
                             )
                         )
                     if visible_delta:
+                        visible_delta = text_break.before(visible_delta)
                         api_monitor.append_reply(monitor_id, visible_delta)
                         out.append(
                             _chat_content_chunk(completion_id, created, model_name, visible_delta)
@@ -42524,6 +42545,7 @@ async def produce_openai_chat_completions(
                         api_monitor.mark_first_token(monitor_id)
                         out.append(_chat_reasoning_chunk(completion_id, created, model_name, fr))
                     if fv:
+                        fv = text_break.before(fv)
                         api_monitor.append_reply(monitor_id, fv)
                         out.append(_chat_content_chunk(completion_id, created, model_name, fv))
                     return out
@@ -42622,6 +42644,7 @@ async def produce_openai_chat_completions(
                                 yield _c
                             prev_text = ""
                             reasoning_extractor = _new_sf_reasoning_extractor()
+                            text_break.round_ended()
                             approval_flush_pending = bool(event.get("awaiting_confirmation"))
                             if (event.get("provenance") or {}).get("provisional"):
                                 _sf_reply["card"] = _sf_reply["turns"]
@@ -42671,6 +42694,7 @@ async def produce_openai_chat_completions(
                             completion_id, created, model_name, reasoning_delta
                         )
                     if visible_delta:
+                        visible_delta = text_break.before(visible_delta)
                         api_monitor.append_reply(monitor_id, visible_delta)
                         yield _chat_content_chunk(completion_id, created, model_name, visible_delta)
 
