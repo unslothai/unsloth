@@ -8749,6 +8749,8 @@ function useContinuation() {
     completed: status?.type === "complete",
     canResume,
     resumedChars: partial.length + carriedReasoning.length,
+    reasoningCheckpoint: (metadata as { custom?: { reasoningCheckpoint?: boolean } } | undefined)
+      ?.custom?.reasoningCheckpoint,
     startContinuation,
   };
 }
@@ -8765,7 +8767,7 @@ const ContinueMessageBar: FC = () => {
 const ContinueMessageBarForLastMessage: FC = () => {
   const t = useT();
   const aui = useAui();
-  const { messageId, reason, canResume, resumedChars, startContinuation } =
+  const { messageId, reason, canResume, resumedChars, reasoningCheckpoint, startContinuation } =
     useContinuation();
 
   const resumable = Boolean(reason) && canResume;
@@ -8796,6 +8798,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     !claimHeldElsewhere &&
     resumable &&
     shouldAutoContinueMessage(messageId, reason, parentId, {
+      reasoningCheckpoint,
       fits: truncation?.fits,
       // Same chars/4 estimator as the backend fit, enough to spot a partial that ate the budget.
       partialTokens: Math.ceil(resumedChars / 4),

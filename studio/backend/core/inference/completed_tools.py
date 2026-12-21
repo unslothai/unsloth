@@ -7,7 +7,14 @@ from core.inference.context_window import compact_completed_tool_arguments
 def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
     if limit - tokens < 32:
         return fitted, tokens
-    kinds = ("edit_file", "web_search", "search_conversation", "terminal", "python")
+    kinds = (
+        "edit_file",
+        "web_search",
+        "search_conversation",
+        "background_task",
+        "terminal",
+        "python",
+    )
     latest = {}
     user = None
     for i in range(len(messages) - 1):
@@ -73,7 +80,14 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
         if len(body) > 384:
             spill = body.rfind(".unsloth_tool_output/")
             tail = body[spill : spill + 160] if 192 <= spill < len(body) - 160 else body[-160:]
-            body = body[:192] + "\n[excerpt omitted]\n" + tail
+            head = body[:192]
+            if kind == "background_task":
+                state = body.find("\nState: ")
+                if state >= 0:
+                    line = body[state : state + 77].split("\n", 2)[1]
+                    if state + len(line) + 1 > len(head):
+                        head = body[: 188 - len(line)] + "...\n" + line
+            body = head + "\n[excerpt omitted]\n" + tail
         groups.append(
             {
                 u: {"role": "user", "content": question["content"]},
