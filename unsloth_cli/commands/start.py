@@ -249,6 +249,40 @@ _PROVIDER_HEADER = f"[model_providers.{_CODEX_PROFILE}]"
 _PASSTHROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 
+def _take_tool_profile(ctx: click.Context) -> Optional[str]:
+    args = ctx.args
+    end = args.index("--") if "--" in args else len(args)
+    selection = None
+    for index, arg in enumerate(args[:end]):
+        name, equals, profile = arg.partition("=")
+        if name != "--tools":
+            continue
+        if not equals and index + 1 < end:
+            profile = args[index + 1]
+        if profile not in ("auto", "minimal", "coding"):
+            continue
+        if ctx.info_name not in ("claude", "pi") or any(
+            ctx.params.get(flag) for flag in ("app", "as_subagent", "auto_route")
+        ):
+            _fail("Use tool profiles only with local Claude Code or Pi CLI sessions.")
+        if selection:
+            _fail("Choose only one --tools profile.")
+        selection = (index, 1 if equals else 2, profile)
+    if selection:
+        index, count, profile = selection
+        del args[index : index + count]
+        before = args[: args.index("--") if "--" in args else len(args)]
+        native = {"--tools"}
+        if ctx.info_name == "pi":
+            native.update(("-t", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"))
+        if any(flag.partition("=")[0] in native for flag in before):
+            return None
+        if ctx.params.get("lean"):
+            _fail("Choose either --lean or a --tools profile.")
+        return profile
+    return None
+
+
 class _PassthroughCommand(TyperCommand):
     """Preserve the option separator when forwarding arguments to an agent."""
 
@@ -269,6 +303,9 @@ class _PassthroughCommand(TyperCommand):
     def invoke(self, ctx: click.Context):
         global _agent_ctx
         _agent_ctx = ctx
+        ctx.meta["tool_profile"] = _take_tool_profile(ctx)
+        if profiles := os.getenv("UNSLOTH_AGENT_PROFILES"):
+            _apply_agent_profile(ctx, Path(profiles))
         ctx.meta["unsloth_raw_args"] = list(ctx.args)
         return super().invoke(ctx)
 
@@ -604,6 +641,12 @@ _LEAN_OPTION = typer.Option(
         "Use a smaller prompt for local coding. Claude Code exposes Bash, Read, Edit and Write. "
         "Codex uses shorter instructions and fewer optional tools."
     ),
+)
+_OPENCLAW_SUBAGENT_POLICY = typer.Option(
+    None,
+    "--subagent-policy",
+    rich_help_panel = _PANEL_SESSION,
+    help = "Limit OpenClaw worker actions to read and ls, or deny all actions. The parent can still send file contents in messages.",
 )
 _AS_SUBAGENT_OPTION = typer.Option(
     False,
@@ -1027,6 +1070,73 @@ _SAMPLING_FIELDS = (
 _REASONING_FIELDS = frozenset({"reasoning", "reasoning_effort"})
 _ALL_REQUEST_FIELDS = frozenset(_SAMPLING_FIELDS) | _REASONING_FIELDS
 _REQUEST_BODY_KEYS = (*_SAMPLING_FIELDS, "enable_thinking", "reasoning_effort")
+
+
+def _apply_agent_profile(ctx, path):
+    from fnmatch import fnmatchcase
+
+    model, _ = _consume_positional_model(ctx.params.get("model"), ctx.args)
+    if not model or model.startswith(_CONNECTION_MODEL_PREFIX):
+        return
+    repo, quant = _split_repo_variant(model)
+    selectors = dict(
+        agent = ctx.info_name,
+        model = repo,
+        quant = ctx.params.get("gguf_variant") or quant,
+        engine = ctx.params.get("engine"),
+        hardware = os.getenv("UNSLOTH_AGENT_HARDWARE"),
+        task = os.getenv("UNSLOTH_AGENT_TASK"),
+    )
+    config = _read_json_object(path)
+    if not config or config.get("version") != 1 or not isinstance(config.get("profiles"), list):
+        _fail("UNSLOTH_AGENT_PROFILES must point to a version 1 JSON file with a profiles list.")
+    allowed = _ALL_REQUEST_FIELDS | {
+        "max_tokens",
+        "parallel",
+        "speculative_type",
+        "spec_draft_n_max",
+        "tool_call_healing",
+        "tool_call_nudging",
+    }
+    params = {p.name: p for p in ctx.command.params if p.name in allowed}
+    for i, rule in enumerate(config["profiles"], 1):
+        match = rule.get("match") if isinstance(rule, dict) else None
+        if (
+            not isinstance(match, dict)
+            or not match.get("model")
+            or not all(key in selectors and isinstance(value, str) for key, value in match.items())
+        ):
+            _fail(f"Invalid agent profile match at rule {i}.")
+        if not all(
+            selectors[k] and fnmatchcase(selectors[k].casefold(), v.casefold())
+            for k, v in match.items()
+        ):
+            continue
+        options = rule.get("options")
+        if not isinstance(options, dict) or not options or options.keys() - params.keys():
+            _fail(f"Invalid or unsupported options for {ctx.info_name} at agent profile {i}.")
+        applied = []
+        for name, value in options.items():
+            if ctx.get_parameter_source(name).name != "DEFAULT":
+                continue
+            if (
+                type(value) not in (float, int, str, bool)
+                or isinstance(value, float)
+                and not math.isfinite(value)
+            ):
+                _fail(f"Invalid value for {name} in agent profile {i}.")
+            converted = params[name].process_value(ctx, value)
+            if isinstance(converted, float) and not math.isfinite(converted):
+                _fail(f"Invalid value for {name} in agent profile {i}.")
+            ctx.params[name] = converted
+            applied.append(name)
+        if applied:
+            typer.echo(
+                f"Using agent profile {i} for {ctx.info_name} ({', '.join(applied)}).", err = True
+            )
+        return
+
+
 _STUDIO_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "max", "xhigh")
 _CODEX_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 
@@ -6397,6 +6507,8 @@ def _remember_start(base: str, entry: dict) -> None:
     )
     subagent = ctx.params.get("as_subagent") or ctx.params.get("auto_route")
     args = _typed_options(ctx)
+    if ctx.meta.get("tool_profile"):
+        args += ["--tools", ctx.meta["tool_profile"]]
     if agent == "codex":
         # The user's profile is merged into ours on every launch, so --continue must pass it again.
         profile, _ = _forwarded_codex_profile(getattr(ctx, "args", []))
@@ -6428,6 +6540,19 @@ def _remember_start(base: str, entry: dict) -> None:
         _write_private_json(_last_start_path(), last)
     except OSError:
         pass
+
+
+@start_app.command("doctor")
+def doctor(
+    agent: Optional[str] = typer.Argument(None),
+    as_json: bool = typer.Option(False, "--json", help = "Print machine-readable diagnostics."),
+    check_tools: bool = typer.Option(
+        False, "--check-tools", help = "Request one synthetic tool call without executing it."
+    ),
+):
+    """Check installed clients and the active Studio model without starting an agent."""
+    from .agent_doctor import inspect_agent
+    inspect_agent(agent, as_json, check_tools)
 
 
 @start_app.callback(invoke_without_command = True)
@@ -7508,6 +7633,73 @@ def _with_hermes_docker_pastes(config: dict, home: Path) -> None:
     except OSError:
         return
     terminal["docker_volumes"] = [*volumes, ours]
+
+
+def _hermes_parent():
+    source = _hermes_user_home(os.environ.get("HERMES_HOME", "")) / "config.yaml"
+    config = _parse_app_config(source, _read_app_file(source)) or {}
+    model = config.get("model")
+    if not isinstance(model, dict) or not model.get("default") or not model.get("provider"):
+        _fail(f"Configure the parent model.default and model.provider in {source} first.")
+    name = model["provider"].removeprefix("custom:")
+    if name.lower().replace("_", "-") == "unsloth-local":
+        _fail("Choose a parent provider other than unsloth-local.")
+    providers = config.get("providers") or {}
+    parent = {name: providers[name]} if name in providers else {}
+    if model["provider"].startswith("custom:") and not parent:
+        _fail(f"Configure providers.{name} in {source} before using Hermes --as-subagent.")
+    provider = parent.get(name) or {}
+    key_env = str(provider.get("key_env") or "").strip()
+    if (
+        key_env
+        and not provider.get("api_key")
+        and not provider.get("key_cmd")
+        and not os.getenv(key_env, "").strip()
+    ):
+        _fail(
+            f"Export {key_env} for the Hermes parent before using --as-subagent. "
+            "The isolated Hermes home does not load the parent's .env file."
+        )
+    # Pinned Hermes applies the global context to every child.
+    if window := model.pop("context_length", None):
+        if not parent:
+            _fail(
+                "Move the parent context_length to its named provider before using Hermes --as-subagent."
+            )
+        _subdict(_subdict(parent[name], "models"), model["default"])["context_length"] = window
+    return {
+        "model": model,
+        "providers": parent,
+        **{
+            k: config[k]
+            for k in ("approvals", "terminal", "toolsets", "platform_toolsets", "disabled_toolsets")
+            if k in config
+        },
+    }
+
+
+def _write_hermes_subagent(home, config, base, entry, body):
+    import yaml
+
+    window = int(_model_window(entry) or 0)
+    if window < 64000:
+        _shutdown_auto_served()
+        _fail("Hermes requires a local worker with at least 64,000 tokens of context.")
+    name = entry["id"]
+    config["providers"]["unsloth-local"] = {
+        "base_url": f"{base}/v1",
+        "key_env": "UNSLOTH_SUBAGENT_KEY",
+        "api_mode": "openai",
+        "models": {name: {"context_length": window}},
+        "max_output_tokens": opencode_output_limit(window),
+        "extra_body": body,
+    }
+    config["delegation"] = {
+        "provider": "custom:unsloth-local",
+        "model": name,
+        "inherit_mcp_toolsets": False,
+    }
+    _write_private_text(home / "config.yaml", yaml.safe_dump(config))
 
 
 def write_hermes_config(
@@ -9511,7 +9703,8 @@ def claude(
     auto_route: bool = _AUTO_ROUTE_OPTION,
     app: bool = _CLAUDE_APP_OPTION,
 ):
-    """Point Claude Code at the running Unsloth server and start it."""
+    """Start Claude Code. Use --tools minimal (Read), coding (basic tools) or auto (fit context)."""
+    profile = ctx.meta.get("tool_profile")
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _check_app_flags(app, ctx.args, as_subagent or auto_route)
     if app:
@@ -9557,6 +9750,10 @@ def claude(
     def check_context(entry, *, loaded = True):
         nonlocal lean
         window = _model_window(entry)
+        if profile:
+            lean = profile != "auto" or bool(
+                window and _agent_compacts_at("claude", int(window)) < _CLAUDE_PROMPT_TOKENS
+            )
         alternative = ""
         if window and refuse_small_context and not ctx.args and not lean:
             compact_at = _agent_compacts_at("claude", int(window))
@@ -9675,7 +9872,8 @@ def claude(
     # Claude keeps only the last --settings, so a forwarded one is merged into ours instead of dropped.
     user_settings, args = _forwarded_claude_settings(ctx.args)
     if lean:
-        args = ["--tools=" + ",".join(_CLAUDE_LEAN_TOOLS), *args]
+        tools = ("Read",) if profile == "minimal" else _CLAUDE_LEAN_TOOLS
+        args = ["--tools=" + ",".join(tools), *args]
     keep_auto_mode = yolo or any(
         arg.split("=", 1)[0] in ("--permission-mode", "--dangerously-skip-permissions")
         for arg in args[: args.index("--") if "--" in args else len(args)]
@@ -9928,21 +10126,33 @@ def openclaw(
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
+    subagent_policy: Optional[Literal["research-only", "no-files"]] = _OPENCLAW_SUBAGENT_POLICY,
 ):
     """Point OpenClaw at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _reject_auto_route("openclaw", ctx.args)
     _check_app_flags(app, ctx.args, as_subagent)
+    if subagent_policy and not as_subagent:
+        _fail("--subagent-policy requires --as-subagent.")
     if as_subagent:
         if yolo:
             _fail("OpenClaw subagents follow the parent's permissions. Omit --yolo.")
-        if ctx.args and (ctx.args[0] not in ("agent", "tui") or "--local" not in ctx.args):
+        if (
+            ctx.args
+            and ctx.args[:2] != ["gateway", "run"]
+            and (ctx.args[0] not in ("agent", "tui") or "--local" not in ctx.args)
+        ):
             _fail(
-                "Use OpenClaw --as-subagent with tui --local or agent --local. A running Gateway uses its own config."
+                "Use OpenClaw --as-subagent with tui --local, agent --local or gateway run. A running Gateway uses its own config."
             )
         parent = _openclaw_app_target().path
         if not parent.is_file():
             _fail(f"Configure your OpenClaw parent model in {parent} before using --as-subagent.")
+        if subagent_policy == "research-only":
+            existing = _parse_app_config(parent, _read_app_file(parent), allow_json5 = True)
+            tools = (existing.get("tools") or {}).get("subagents") or {}
+            if tools.get("tools") or "$include" in json.dumps(existing):
+                _fail("Set tools.subagents.tools.allow in the existing OpenClaw policy or include.")
     install_hint = (
         "iwr -useb https://openclaw.ai/install.ps1 | iex"
         if os.name == "nt"
@@ -9983,14 +10193,19 @@ def openclaw(
         )
         with _session_config("openclaw-subagent", launch, persist = persist) as cfg:
             config_path = cfg / "openclaw.json"
-            _write_private_json(
-                config_path,
-                {
-                    "$include": _agent_config_path(parent, command),
-                    "models": {"providers": {"unsloth-local": provider}},
-                    "agents": {"defaults": {"subagents": {"model": ref}}},
-                },
-            )
+            overlay = {
+                "$include": _agent_config_path(parent, command),
+                "models": {"providers": {"unsloth-local": provider}},
+                "agents": {"defaults": {"subagents": {"model": ref}}},
+            }
+            if subagent_policy:
+                policy = (
+                    {"allow": ["read", "ls"]}
+                    if subagent_policy == "research-only"
+                    else {"deny": ["*"]}
+                )
+                overlay["tools"] = {"subagents": {"tools": policy}}
+            _write_private_json(config_path, overlay)
             roots = [str(parent.parent)]
             if current := os.getenv("OPENCLAW_INCLUDE_ROOTS"):
                 roots.append(current)
@@ -10299,11 +10514,16 @@ def hermes(
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
 ):
     """Point Hermes (Nous Research) at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("hermes", ctx.args)
-    _check_app_flags(app, ctx.args)
+    _reject_auto_route("hermes", ctx.args)
+    _check_app_flags(app, ctx.args, as_subagent)
+    if as_subagent:
+        if any(arg.split("=")[0] in ("--profile", "-p") for arg in ctx.args):
+            _fail("Select the Hermes parent profile with HERMES_HOME instead of --profile.")
+        parent = _hermes_parent()
     native_args = [*_yolo_command_flags("hermes", yolo), *ctx.args]
     command = ["hermes", *_hermes_resume_oneshot_args(native_args)]
     install_hint = _hermes_install_hint()
@@ -10317,6 +10537,12 @@ def hermes(
         launch = launch,
         server_options = server_options,
     )
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+        with _session_config("hermes-subagent", launch, persist = persist) as home:
+            _write_hermes_subagent(home, parent, base, entry, server_options.request_body())
+            env = {"UNSLOTH_SUBAGENT_KEY": key, "HERMES_HOME": str(home)}
+            return _run(base, entry, env, command, launch = launch, install_hint = install_hint)
     if app:
         target = _hermes_app_target(server_options.request_body())
         _add_app_provider(target, base, api_key, entry)
@@ -10383,7 +10609,7 @@ def pi(
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     share_providers: bool = _SHARE_PROVIDERS_OPTION,
 ):
-    """Point Pi (coding agent) at the running Unsloth server and start it."""
+    """Start Pi. Use --tools minimal (read), coding (read, bash, edit, write) or auto (Pi defaults)."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _reject_auto_route("pi", ctx.args)
     install_hint = _npm_install_hint(
@@ -10444,6 +10670,7 @@ def pi(
                 clear_screen = True,
             )
         return
+    tools = {"minimal": "read", "coding": "read,bash,edit,write"}.get(ctx.meta.get("tool_profile"))
     command = [
         "pi",
         "--provider",
@@ -10451,6 +10678,7 @@ def pi(
         "--model",
         entry["id"],
         *_yolo_command_flags("pi", yolo),
+        *(["--tools", tools] if tools else []),
         *ctx.args,
     ]
     with _session_config("pi", launch, persist = persist) as home:

@@ -1120,3 +1120,111 @@ def test_qwen38_near_slot_pin_leaves_user_values_alone(inherited):
 def test_qwen38_near_slot_pin_names_exist_in_the_shipped_libraries():
     assert lc._KV_ROWS_DISABLE_ENV == "LLAMA_KV_ROWS_DISABLE"
     assert lc._CUDA_FA_Q8_VERIFY6_ENV == "GGML_CUDA_FA_Q8_VERIFY6"
+
+
+INLINE = {"GGML_CUDA_FA_Q8_INLINE": "1"}
+
+
+@pytest.fixture
+def inline_lib(tmp_path):
+    (tmp_path / "libggml-cuda.so").write_bytes(b"x\0GGML_CUDA_FA_Q8_INLINE\0")
+    return tmp_path
+
+
+def _inline(
+    cmd,
+    env = None,
+    *,
+    lib_dir,
+    backend = "cuda",
+    single = True,
+    gemma4 = True,
+    qwen4 = False,
+    switch = None,
+):
+    return lc._cuda_pin_env(
+        cmd,
+        {} if env is None else env,
+        gpu_backend = backend,
+        single_gpu = single,
+        gemma4 = gemma4,
+        qwen4 = qwen4,
+        switch_env = {**NO_COMPACT, **({} if switch is None else switch)},
+        lib_dir = lib_dir,
+    )
+
+
+def test_gemma_q8_mtp_single_slot_gets_fa_q8_inline(inline_lib):
+    env = {"A": "1"}
+    assert _inline(GEMMA_CMD, env, lib_dir = inline_lib) == {"A": "1", **GEMMA, **INLINE}
+    assert env == {"A": "1"}
+
+
+def test_fa_q8_inline_needs_the_lib_to_read_it(tmp_path):
+    (tmp_path / "libggml-cuda.so").write_bytes(b"x\0GGML_CUDA_FA_Q8_SPLIT_D\0")
+    assert _inline(GEMMA_CMD, lib_dir = tmp_path) == GEMMA
+    assert _inline(GEMMA_CMD, lib_dir = None) == GEMMA
+
+
+@pytest.mark.parametrize("value", ["0", "off"])
+def test_fa_q8_inline_kill_switch(inline_lib, value):
+    switch = {"UNSLOTH_GEMMA_FA_Q8_INLINE": value}
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, switch = switch) == GEMMA
+    split_off = {"UNSLOTH_GEMMA_Q8_SPLIT_D": value}
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, switch = split_off) == {**MASK, **INLINE}
+
+
+def test_fa_q8_inline_kill_switch_read_from_process_env(inline_lib, monkeypatch):
+    def run():
+        return lc._cuda_pin_env(
+            GEMMA_CMD,
+            {},
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = True,
+            qwen4 = False,
+            lib_dir = inline_lib,
+        )
+
+    monkeypatch.delenv("UNSLOTH_GEMMA_FA_Q8_INLINE", raising = False)
+    assert run() == {**GEMMA, **INLINE}
+    monkeypatch.setenv("UNSLOTH_GEMMA_FA_Q8_INLINE", "0")
+    assert run() == GEMMA
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_fa_q8_inline_value_wins(inline_lib, value):
+    env = {"GGML_CUDA_FA_Q8_INLINE": value}
+    assert _inline(GEMMA_CMD, dict(env), lib_dir = inline_lib) == {**env, **GEMMA}
+
+
+def test_fa_q8_inline_decided_apart_from_user_split_d(inline_lib):
+    env = {"GGML_CUDA_FA_Q8_SPLIT_D": "0"}
+    assert _inline(GEMMA_CMD, dict(env), lib_dir = inline_lib) == {**env, **MASK, **INLINE}
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda c: [a if a != "q8_0" else "f16" for a in c],  # F16 K/V
+        lambda c: c[: c.index("--cache-type-v")],  # V stays F16
+        lambda c: [a if a != "mtp" else "none" for a in c],  # no MTP
+        lambda c: [*c, "--parallel", "2"],  # two slots
+    ],
+)
+def test_fa_q8_inline_needs_q8_kv_mtp_and_one_slot(inline_lib, edit):
+    assert _inline(edit(list(GEMMA_CMD)), lib_dir = inline_lib) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_fa_q8_inline_needs_plain_cuda(inline_lib, backend):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, backend = backend) is None
+
+
+def test_fa_q8_inline_needs_one_device(inline_lib):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, single = False) is None
+
+
+def test_fa_q8_inline_skips_other_models(inline_lib):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, gemma4 = False) is None
+    assert _inline(QWEN4_CMD, lib_dir = inline_lib, gemma4 = False, qwen4 = True) == QWEN4

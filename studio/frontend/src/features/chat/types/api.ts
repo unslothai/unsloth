@@ -690,6 +690,7 @@ export interface OpenAIChatMessage {
 
 export interface OpenAIChatCompletionsRequest {
   model: string;
+  unsloth_background?: boolean;
   messages: OpenAIChatMessage[];
   stream: boolean;
   /** Reasoning-class OpenAI models reject these; caller may omit. */
@@ -817,6 +818,7 @@ export interface OpenAIChatChunk {
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;
+  reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
     prompt_tokens_before?: number;

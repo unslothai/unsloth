@@ -321,7 +321,7 @@ def _request_uses_checkpoint(requested_policy: Optional[str] = None) -> bool:
 def _fit_context(messages, **kwargs):
     """Requests that may not reset silently keep rolling; UNSLOTH_CONTEXT_POLICY=rolling is the escape."""
     can_reset = bool(kwargs.pop("can_reset", False))
-    # Whether sticky_dropped is a checkpoint RESET depth; defaults True for callers with no thread state.
+    archive_health = kwargs.pop("archive_health", None)
     sticky_is_checkpoint = bool(kwargs.pop("sticky_is_checkpoint", True))
     # Naming a tool the request lacks makes the model print the call as text.
     recall_offered = bool(kwargs.pop("recall_offered", True))
@@ -330,6 +330,7 @@ def _fit_context(messages, **kwargs):
         requested_policy = None
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
+    recovering_thought = kwargs.pop("recovering_thought", False)
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     sticky_exchanges = kwargs.pop("sticky_exchanges", None)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
@@ -398,12 +399,12 @@ def _fit_context(messages, **kwargs):
             kwargs.pop("sticky_dropped", None)
         if can_reset and use_checkpoint:
             # A degraded archive downgrades reset to replay and refuses only new epochs; searchable must be cleared so unindexed turns are not claimed.
-            _degraded: dict = {}
+            health = archive_health if archive_health is not None else {}
 
             def _is_degraded() -> bool:
-                if "value" not in _degraded:
-                    _degraded["value"] = _archive_is_degraded()
-                return bool(_degraded["value"])
+                if "degraded" not in health:
+                    health["degraded"] = _archive_is_degraded()
+                return health["degraded"]
 
             fitted, truncation = checkpoint.fit_checkpoint_context(
                 messages,
@@ -411,6 +412,7 @@ def _fit_context(messages, **kwargs):
                 retain_tool_receipts = retain_tool_receipts,
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
+                recovering_thought = recovering_thought,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
                 checkpoint_source = checkpoint_source,
@@ -945,6 +947,18 @@ class _StreamingJsonTail:
         except ValueError:
             return self.comma
         return self.comma if name in ("name", "function") else -1
+
+
+class _RespawnNeedsFinalPass(Exception):
+    pass
+
+
+def _window_exhausted(truncation, context_length):
+    return (
+        truncation
+        and not truncation.get("fits")
+        and truncation["prompt_tokens_after"] >= context_length
+    )
 
 
 class _LlamaStreamCancelled(Exception):
@@ -8494,10 +8508,12 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 # Pinned llama.cpp keep-alive (unslothai/llama.cpp#610): a sleep kernel on a low-priority stream stops Windows down-clocking
 # the GPU between decode submissions; it stops 0.2 s after the last graph. One discrete GPU, full offload only: on 2+
 # devices it slows decode, so _cuda_keepalive_off_env turns ours back to 0 when a retry widens the mask. A user
-# GGML_CUDA_KEEPALIVE wins; UNSLOTH_WIN_CUDA_KEEPALIVE=0 turns ours off.
+# GGML_CUDA_KEEPALIVE wins; UNSLOTH_WIN_CUDA_KEEPALIVE=0 turns ours off, =1 turns it on for any card.
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
+# Default only for GeForce (measured on RTX 5090); an RTX PRO 6000 Blackwell cut Qwen4 MTP decode 3-4x (#24671).
+_WIN_CUDA_KEEPALIVE_GPU_RE = re.compile(r"\bgeforce\b")
 # On by default: +16-29% pp8k on a Windows RTX 5090, decode within ~1%.
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE"
 _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "GGML_CUDA_KEEPALIVE_PROMPT_PAUSE"
@@ -8520,14 +8536,25 @@ def _env_switch(env: Mapping[str, str], name: str, default: bool) -> bool:
 
 
 def _win_cuda_keepalive_value(
-    env: Mapping[str, str], *, platform: str, backend: str, full_offload: bool, n_gpus: int
+    env: Mapping[str, str],
+    *,
+    platform: str,
+    backend: str,
+    full_offload: bool,
+    n_gpus: int,
+    geforce: bool,
 ) -> Optional[str]:
-    """GGML_CUDA_KEEPALIVE value to give llama-server, or None to leave its env as it is."""
+    """GGML_CUDA_KEEPALIVE value for llama-server, or None to leave its env as is."""
     if platform != "win32" or backend != "cuda" or not full_offload or n_gpus != 1:
         return None
     if _GGML_CUDA_KEEPALIVE_ENV in env:
         return None
-    if not _env_switch(env, _WIN_CUDA_KEEPALIVE_ENV, _WIN_CUDA_KEEPALIVE_DEFAULT):
+    raw = str(env.get(_WIN_CUDA_KEEPALIVE_ENV) or "").strip().lower()
+    if raw in _SWITCH_OFF:
+        return None
+    if raw in _SWITCH_ON:
+        return "1"
+    if not _WIN_CUDA_KEEPALIVE_DEFAULT or not geforce:
         return None
     return "1"
 
@@ -8724,6 +8751,77 @@ def _mmproj_q8_sibling(projector: Optional[str]) -> Optional[str]:
     except OSError:
         return None
     return None
+
+
+# =0 keeps the stock plan: CPU projector, Q8_0 only for the drafter floor.
+_MMPROJ_SMALL_SIBLING_ENV = "UNSLOTH_MMPROJ_SMALL_SIBLING"
+_MMPROJ_SMALL_SIBLING_TAGS = ("q4_k_m", "q8_0")
+_MMPROJ_SIBLING_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0|q4_k_m)$", re.IGNORECASE)
+
+
+def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_MMPROJ_SMALL_SIBLING_ENV) or "")
+    return raw.strip().lower() not in ("0", "off", "false", "no", "none")
+
+
+def _mmproj_sibling_stem(name: str) -> str:
+    stem = Path(name).name.lower()
+    if stem.endswith(".gguf"):
+        stem = stem[: -len(".gguf")]
+    return _MMPROJ_SIBLING_TAG_RE.sub("", stem)
+
+
+def _pick_mmproj_small_siblings(candidates: Iterable[str], projector: Optional[str]) -> list[str]:
+    """Smaller quants of ``projector`` among ``candidates`` (same name but the precision tag), in
+    ladder order (Q4_K_M, then Q8_0); none at or above the projector's own rung."""
+    if not projector:
+        return []
+    name = Path(projector).name.lower()
+    if "mmproj" not in name:
+        return []
+    own = next(
+        (i for i, t in enumerate(_MMPROJ_SMALL_SIBLING_TAGS) if name.endswith(t + ".gguf")),
+        len(_MMPROJ_SMALL_SIBLING_TAGS),
+    )
+    stem = _mmproj_sibling_stem(name)
+    names = [
+        str(c)
+        for c in candidates
+        if "/" not in str(c).replace("\\", "/")
+        and "mmproj" in Path(c).name.lower()
+        and _mmproj_sibling_stem(c) == stem
+    ]
+    out: list[str] = []
+    for tag in _MMPROJ_SMALL_SIBLING_TAGS[:own]:
+        out += sorted(c for c in names if Path(c).name.lower().endswith(tag + ".gguf"))
+    return out
+
+
+def _mmproj_small_siblings(
+    projector: Optional[str], extra: Iterable[Optional[str]] = ()
+) -> list[str]:
+    """Non-empty smaller projector quants beside ``projector`` (plus ``extra`` fetched paths), in
+    ladder order."""
+    if not projector:
+        return []
+    found: dict[str, str] = {}
+    try:
+        parent = Path(projector).parent
+        for pick in _pick_mmproj_small_siblings((p.name for p in parent.iterdir()), projector):
+            if (parent / pick).is_file() and (parent / pick).stat().st_size > 0:
+                found.setdefault(pick.lower(), str(parent / pick))
+    except OSError:
+        pass
+    for e in extra:
+        if not e:
+            continue
+        try:
+            if Path(e).is_file() and Path(e).stat().st_size > 0:
+                found.setdefault(Path(e).name.lower(), str(e))
+        except OSError:
+            continue
+    order = _pick_mmproj_small_siblings(list(found), projector)
+    return [found[n] for n in order]
 
 
 def _auto_dflash_mode() -> str:
@@ -10611,6 +10709,22 @@ def _gemma_shared_assistant(path, caps, args, env) -> bool:
         return False
 
 
+# The shared-KV Gemma assistant runs at most one row per slot (no prompt catch-up), yet --fit
+# sizes its compute buffer at the target's ubatch. "0" / "off" keeps the target's ubatch.
+_GEMMA_SHARED_MTP_UBATCH_ENV = "UNSLOTH_GEMMA_SHARED_MTP_UBATCH"
+
+
+def _gemma_shared_mtp_n_ubatch(
+    path: Optional[str], n_parallel: Optional[int], caps: Mapping[str, object], args, env
+) -> Optional[int]:
+    """max(1, slots) for the shared-KV Gemma assistant; None when off, not shared or user-set."""
+    if _moe_switch(_GEMMA_SHARED_MTP_UBATCH_ENV, env) == "off":
+        return None
+    if not _gemma_shared_assistant(path, caps, args, env):
+        return None
+    return max(1, int(n_parallel or 1))
+
+
 def _block_draft_n_ubatch(
     path: Optional[str], n_parallel: Optional[int], caps: Mapping[str, object], args, env
 ) -> Optional[int]:
@@ -10680,6 +10794,63 @@ def _sidecar_adapter_bytes(extra_args: Optional[Iterable[str]]) -> Optional[int]
         except OSError:
             return None
     return total
+
+
+_ADAPTER_TENSOR_SUFFIXES = (".lora_a", ".lora_b")
+
+
+def _adapter_base_tensor(name: str) -> str:
+    for suffix in _ADAPTER_TENSOR_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _adapter_tensor_hits_lookup_table(name: str) -> bool:
+    base = _adapter_base_tensor(name)
+    return (
+        base.startswith("token_embd")
+        or _is_per_layer_embedding(base)
+        or any(base in names for names in _LOOKUP_LAZY_READ_TENSORS.values())
+    )
+
+
+@functools.lru_cache(maxsize = 64)
+def _adapter_file_hits_lookup_tables(path: str, size: int, mtime_ns: int) -> bool:
+    """One header read per adapter file identity; unreadable fails closed (True)."""
+    try:
+        with open(path, "rb") as f:
+            if struct.unpack("<I", f.read(4))[0] != 0x46554747:  # b"GGUF"
+                return True
+            if struct.unpack("<I", f.read(4))[0] < 2:
+                return True
+            n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+            for _ in range(n_kv):
+                f.seek(struct.unpack("<Q", f.read(8))[0], 1)
+                LlamaCppBackend._gguf_skip_value(f, struct.unpack("<I", f.read(4))[0])
+            for _ in range(n_tensors):
+                raw = f.read(struct.unpack("<Q", f.read(8))[0])
+                n_dims = struct.unpack("<I", f.read(4))[0]
+                f.seek(8 * n_dims + 4 + 8, 1)  # dims, ggml type, data offset
+                if _adapter_tensor_hits_lookup_table(raw.decode("utf-8", "replace")):
+                    return True
+    except Exception as e:
+        logger.debug("Adapter header read failed for %s (%s)", path, e)
+        return True
+    return False
+
+
+def _sidecar_adapters_hit_lookup_tables(extra_args: Optional[Iterable[str]]) -> bool:
+    """llama-adapter.cpp puts each LoRA pair on its own base tensor's buffer, so only an adapter
+    on token_embd or a lookup table (or an unreadable one) changes how the embeddings map."""
+    for path in _sidecar_adapter_paths(extra_args):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return True
+        if _adapter_file_hits_lookup_tables(path, st.st_size, st.st_mtime_ns):
+            return True
+    return False
 
 
 def _with_studio_lora(extra_args: Optional[Iterable[str]], lora_path: Optional[str]) -> list[str]:
@@ -12628,6 +12799,9 @@ def _qwen4_cpu_mmid_local_env(
 # decode +14.1% / +13.0%, chat +13.6% / +15.0%, same greedy text and draft acceptance.
 _GEMMA_Q8_SPLIT_D_ENV = "UNSLOTH_GEMMA_Q8_SPLIT_D"
 _CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_RESERVE")
+# unslothai/llama.cpp#708: Gemma Q8_0 D=512 MMA decode window.
+_GEMMA_FA_Q8_INLINE_ENV = "UNSLOTH_GEMMA_FA_Q8_INLINE"
+_CUDA_FA_Q8_INLINE_ENV = "GGML_CUDA_FA_Q8_INLINE"
 # #658 copies the down bank of missed experts on a side stream while gate/up run (Qwen4 bank shapes, one
 # CUDA device). Spilled Qwen4-35B-A3B UD-Q4_K_XL + MTP, RTX 5070 / 3060: decode +5.5% / +6.7%, chat +5.8% / +8.0%.
 _MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
@@ -12954,6 +13128,13 @@ def _cuda_pin_env(
         and not any(name in env for name in _CUDA_FA_Q8_SPLIT_D_ENVS)
     ):
         added.update({name: "1" for name in _CUDA_FA_Q8_SPLIT_D_ENVS})
+    if (
+        gemma_q8_mtp
+        and _moe_switch(_GEMMA_FA_Q8_INLINE_ENV, switch_env) != "off"
+        and _CUDA_FA_Q8_INLINE_ENV not in env
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_FA_Q8_INLINE_ENV)
+    ):
+        added[_CUDA_FA_Q8_INLINE_ENV] = "1"
     if (
         gemma_q8_mtp
         and _moe_switch(_GEMMA_EARLY_FA_MASK_ENV, switch_env) != "off"
@@ -13808,14 +13989,15 @@ _LLAMA_COMMON_LIB_GLOBS = (
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
 _GEMMA4_ARCHS = frozenset({"gemma4"})
 _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
+_MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
 
 
 @dataclass(frozen = True)
 class _PinOptIn:
-    env: str  # the llama.cpp switch, set to "1"
+    env: str
     switch: str  # UNSLOTH_* kill switch
     globs: tuple  # libraries one of which must read ``env``
-    archs: frozenset  # GGUF general.architecture values measured
+    archs: Optional[frozenset]  # None: any architecture (cpu_types gates)
     backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
     single_gpu: bool = True
     requires: tuple = ()  # switches that must be "1" first (stacked measurements)
@@ -13823,6 +14005,76 @@ class _PinOptIn:
         None  # argv / env predicate
     )
     host: Optional[Callable[[], bool]] = None  # host predicate (CPU vendor), not lifted by =on
+    value: str = "1"
+    # ggml types, at least one tensor of which must run on the CPU (_cpu_runs_weight_types); =on never lifts it
+    cpu_types: frozenset = frozenset()
+
+
+# GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
+_GGML_TYPE_NVFP4 = 40
+_GGML_CPU_FP4_LIB_GLOBS = ("libggml-cpu*.so*", "ggml-cpu*.dll", "llama-server")
+
+
+@functools.lru_cache(maxsize = 64)
+def _gguf_file_weight_types(path: str, _size: int, _mtime_ns: int) -> "tuple[frozenset, frozenset]":
+    from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
+
+    experts: set = set()
+    other: set = set()
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
+            raise ValueError(f"not a GGUF v2+ file: {path}")
+        n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        for _ in range(n_kv):
+            f.seek(struct.unpack("<Q", f.read(8))[0], 1)
+            LlamaCppBackend._gguf_skip_value(f, struct.unpack("<I", f.read(4))[0])
+        for _ in range(n_tensors):
+            name = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+            f.seek(8 * struct.unpack("<I", f.read(4))[0], 1)
+            ggml_type, _offset = struct.unpack("<IQ", f.read(12))
+            block = _BLOCK_RE.match(name)
+            (experts if block and _MOE_EXPERT_RE.match(block.group(2)) else other).add(ggml_type)
+    return frozenset(experts), frozenset(other)
+
+
+def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
+    """Over every shard of a split; a missing shard raises, so the row stays closed."""
+    from core.inference.offload_layout import split_shard_paths
+
+    experts: frozenset = frozenset()
+    other: frozenset = frozenset()
+    for path in split_shard_paths(model_path) or [model_path]:
+        st = os.stat(path)
+        part_experts, part_other = _gguf_file_weight_types(str(path), st.st_size, st.st_mtime_ns)
+        experts |= part_experts
+        other |= part_other
+    return experts, other
+
+
+def _cpu_runs_weight_types(
+    cmd: Sequence[str], env: Mapping[str, str], types: frozenset, weights_on_cpu: bool
+) -> bool:
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model:
+        return False
+    if weights_on_cpu or _args_keep_target_on_cpu(cmd, env):
+        experts, other = _gguf_weight_types(model)
+        return bool(types & (experts | other))
+    if not _argv_puts_moe_experts_on_cpu(cmd, env):
+        return False
+    return bool(types & _gguf_weight_types(model)[0])
+
+
+def _x86_64_linux_or_windows() -> bool:
+    if not (sys.platform.startswith("linux") or sys.platform == "win32"):
+        return False
+    import platform
+
+    machine = platform.machine()
+    if sys.platform == "win32":
+        # A 32-bit Python on 64-bit Windows reports the host in PROCESSOR_ARCHITEW6432.
+        machine = os.environ.get("PROCESSOR_ARCHITEW6432") or machine
+    return machine.lower() in ("x86_64", "amd64")
 
 
 def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -13832,6 +14084,21 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and "LLAMA_ARG_MOE_CACHE_MIB" not in env
         and "GGML_CPU_TILED_MM_FORCE" not in env
     )
+
+
+def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """MoE cache on (last --moe-cache-mib, else its env twin, is auto or > 0) and the weights stay mmap-loaded:
+    no --load-mode none / mlock / dio and no env twin selecting one, so spilled experts sit in a CPU_Mapped buffer."""
+    if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
+        cache_on = _argv_moe_cache_enabled(cmd)
+    else:
+        cache_on = _argv_moe_cache_enabled(
+            ["--moe-cache-mib", str(env.get("LLAMA_ARG_MOE_CACHE_MIB") or "")]
+        )
+    if not cache_on:
+        return False
+    _mlock, reserves_ram, direct_io = resolve_effective_load_state(list(cmd), env)
+    return not reserves_ram and not direct_io
 
 
 def _linux_amd_x86() -> bool:
@@ -13883,6 +14150,37 @@ _PIN_OPT_INS = (
         when = _cpu_experts_no_cache,
         host = _linux_amd_x86,
     ),
+    # Measured on Inkling-2-Mini UD-Q4_K_XL (NVFP4 experts). On x86 NVFP4 only (MXFP4 only on ARM NEON, never timed).
+    _PinOptIn(
+        "GGML_CPU_FP4_ROWS4",
+        "UNSLOTH_CPU_FP4_ROWS4",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        None,
+        backends = frozenset(),
+        single_gpu = False,
+        host = _x86_64_linux_or_windows,
+        value = "2",
+        cpu_types = frozenset({_GGML_TYPE_NVFP4}),
+    ),
+    # Few-row MMQ multi: one launch for sibling quantized projections (Q/K/V, gate/up) in the DFlash2 verify batch.
+    # Studio Auto argv, Muse Glimmer 1.5 30B + DFlash2, one RTX 5090: decode +3.1-3.5%, same greedy text.
+    _PinOptIn(
+        "GGML_CUDA_MMQ_FEW_MULTI",
+        "UNSLOTH_MMQ_FEW_MULTI",
+        _GGML_CUDA_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        when = _extra_args_requests_dflash,
+    ),
+    # In-graph MoE cache lookup for mmap-loaded (CPU_Mapped) experts. Measured archs only: Gemma 4 never engages
+    # (per-expert scales keep the lookup on the host), other MoE families unmeasured.
+    _PinOptIn(
+        "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
+        "UNSLOTH_MOE_CACHE_INGRAPH_MAPPED",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"nemochonk", "qwen4exp"}),
+        # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
+        when = _moe_cache_on_mapped,
+    ),
 )
 
 
@@ -13895,10 +14193,11 @@ def _pin_opt_in_env(
     backend: Union[Optional[str], Callable[[], Optional[str]]] = None,
     n_gpus: Optional[int] = None,
     rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
+    weights_on_cpu: Union[bool, Callable[[], bool]] = False,
 ) -> list:
     """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
 
-    ``backend`` may be a callable: it is probed once, and only for a backend-gated row whose other gates passed."""
+    ``backend`` and ``weights_on_cpu`` may be callables: each runs lazily, at most once."""
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
         return []
@@ -13911,9 +14210,18 @@ def _pin_opt_in_env(
             resolved.append(backend() if callable(backend) else backend)
         return resolved[0]
 
+    on_cpu = []
+
+    def _weights_on_cpu() -> bool:
+        if not on_cpu:
+            on_cpu.append(bool(weights_on_cpu() if callable(weights_on_cpu) else weights_on_cpu))
+        return on_cpu[0]
+
     for row in rows:
         switch = _moe_switch(row.switch)
-        if switch == "off" or architecture not in row.archs or row.env in env:
+        if switch == "off" or row.env in env:
+            continue
+        if row.archs is not None and architecture not in row.archs:
             continue
         if any(env.get(req) != "1" for req in row.requires):
             continue
@@ -13929,15 +14237,20 @@ def _pin_opt_in_env(
             lib_dir = lib_dir or _llama_lib_dir(binary)
             if not _lib_reads_env(lib_dir, row.globs, row.env):
                 continue
+            # Last: a build without the switch never pays the no-GPU probe or the GGUF header read.
+            if row.cpu_types and not _cpu_runs_weight_types(
+                cmd, env, row.cpu_types, _weights_on_cpu()
+            ):
+                continue
         except Exception as exc:  # noqa: BLE001 -- unknown build or argv: leave llama.cpp's default
             logger.debug("pin opt-in %s probe failed: %s", row.env, exc)
             continue
-        env[row.env] = "1"
+        env[row.env] = row.value
         done.append(row.env)
     if done:
         logger.info(
             "Launching with %s (measured pin opt-ins; UNSLOTH_<name>=off skips one).",
-            ", ".join(f"{name}=1" for name in done),
+            ", ".join(f"{name}={env[name]}" for name in done),
         )
     return done
 
@@ -14092,6 +14405,27 @@ _SPILL_MTP_CACHE_WIN_CUDA_ENV = "UNSLOTH_SPILL_MTP_CACHE_CROSS_OS"
 def _spill_mtp_cache_win_cuda_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether a Windows CUDA gemma-4 spill may drop Auto MTP for the expert cache (on unless set to 0)."""
     return _moe_switch(_SPILL_MTP_CACHE_WIN_CUDA_ENV, env) != "off"
+
+
+# The all_moe drafter/cache trade on Windows CUDA (same scope, link gate and #24633 pin guard as Linux); 0 here or
+# UNSLOTH_SPILL_MTP_CACHE_CROSS_OS=0 keeps the drafter. Measurements: #24724.
+_SPILL_MTP_CACHE_WIN_ALL_ENV = "UNSLOTH_SPILL_MTP_CACHE_WIN_ALL"
+
+
+def _spill_mtp_cache_win_all_enabled(
+    architecture: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Whether a Windows CUDA all_moe spill (NemoChonk) may drop Auto MTP for the expert cache (on unless set to 0)."""
+    return (
+        architecture in _SPILL_MTP_CACHE_DEFAULT_ARCHS
+        and _moe_switch(_SPILL_MTP_CACHE_WIN_ALL_ENV, env) != "off"
+        and _spill_mtp_cache_win_cuda_enabled(env)
+    )
+
+
+# After that drop the Auto spill ubatch raise stays off: at 2048 it cut context 71% below the MTP plan, while the
+# default ubatch keeps more context than MTP. 1 runs the raise again.
+_SPILL_MTP_CACHE_WIN_UBATCH_ENV = "UNSLOTH_SPILL_MTP_CACHE_WIN_UBATCH"
 
 
 def _spill_mtp_cache_default_scope(
@@ -19600,6 +19934,57 @@ class LlamaCppBackend:
             logger.debug("Auto DFlash residency prediction failed: %s", exc)
             return False
 
+    def _mmproj_vram_tight(
+        self,
+        model_path: Optional[str],
+        *,
+        mmproj_path: Optional[str],
+        draft_paths: Iterable[Optional[str]] = (),
+        binary: Optional[str] = None,
+        gpu_ids: Optional[Iterable[int]] = None,
+        extra_args: Optional[list[str]] = None,
+    ) -> bool:
+        """Whether model + drafters + projector (with its encoder allowance) and a small KV floor
+        come near free GPU VRAM, so a smaller projector quant is worth fetching before the plan."""
+        if not model_path or not mmproj_path:
+            return False
+        try:
+            free = self._get_gpu_free_memory(binary, for_llama_server = True)
+            poll = getattr(getattr(self, "_process", None), "poll", None)
+            if callable(poll) and poll() is None:
+                own = getattr(self, "_planned_vram_mib", None) or {}
+                free = [(i, f + int(own.get(i, 0))) for i, f in free]
+            if gpu_ids is not None:
+                wanted = {int(i) for i in gpu_ids}
+                free = [g for g in free if g[0] in wanted] or free
+            free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
+            if free_bytes <= 0:
+                return False
+            size = self._get_gguf_size_bytes(model_path)
+            host = _host_pinned_input_bytes(
+                self._gguf_tensor_scan(model_path),
+                extra_args,
+                os.environ,
+                lazy_mode = "off",
+                host_forced = self._host_forced_table_archs(binary),
+            )
+            proj = Path(mmproj_path).stat().st_size if Path(mmproj_path).is_file() else 0
+            if proj <= 0:
+                return False
+            device = (
+                max(0, size - max(0, int(host or 0)))
+                + int(proj * self._MMPROJ_VRAM_SAFETY)
+                + _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
+                + self._CUDA_CONTEXT_RESERVE_BYTES
+            )
+            for d in draft_paths:
+                if d and Path(d).is_file():
+                    device += Path(d).stat().st_size
+            return device * _AUTO_DFLASH_SPILL_MARGIN > free_bytes
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Projector VRAM prediction failed: %s", exc)
+            return False
+
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
@@ -20008,9 +20393,8 @@ class LlamaCppBackend:
             or _extra_args_set_any_flag(extra_args, _FIT_CONTROL_FLAGS)
             or any(source_env.get(name) for name in _FIT_CONTROL_ENV_VARS)
             or fit_is_enabled_in(extra_args)
-            # A pass-through adapter sits on the base tensor's buffer (llama-adapter.cpp:335) and
-            # nothing here charges it: keep the discount unspent.
-            or _sidecar_adapter_paths(extra_args)
+            # Callers charge the other adapters' bytes out of the discount.
+            or _sidecar_adapters_hit_lookup_tables(extra_args)
         )
 
     @staticmethod
@@ -20294,7 +20678,11 @@ class LlamaCppBackend:
             ):
                 return max(0, int(probe_discount) - auto_table)
             return probe_discount
-        if _sidecar_adapter_paths(extra_args):
+        if _sidecar_adapters_hit_lookup_tables(extra_args):
+            return probe_discount
+        # Adapter weights are resident and never in model_size_fit: charge them to the table.
+        adapter_bytes = _sidecar_adapter_bytes(extra_args)
+        if adapter_bytes is None:
             return probe_discount
         scan = self._gguf_tensor_scan(model_path)
         streamed = (
@@ -20349,6 +20737,7 @@ class LlamaCppBackend:
                 + int(need_at_ctx)
                 + int(prompt)
                 + int(table_bytes * _LAZY_RESIDENT_MARGIN_FRAC)
+                + adapter_bytes
             )
             ceiling_mib = min(int(budget_mib), int(avail) - _HOST_RAM_HEADROOM_MIB)
             return need <= max(0, ceiling_mib) * 1024 * 1024
@@ -20363,6 +20752,7 @@ class LlamaCppBackend:
         )
         if self._apple_lazy_flags:
             return max(0, int(probe_discount) - table)
+        table = max(0, table - adapter_bytes)
         if table > probe_discount:
             logger.info(
                 "Metal fit: %.2f GB of lookup tables are read lazily from disk, outside "
@@ -22122,15 +22512,20 @@ class LlamaCppBackend:
     )
 
     @staticmethod
-    def _all_selected_gpus_match(pattern, gpu_indices = None) -> bool:
-        """True iff every selected NVIDIA GPU name matches pattern (mixed, consumer, ROCm or CPU is False); maps physical ids to mask-relative ordinals for lookup."""
+    def _all_selected_gpus_match(
+        pattern,
+        gpu_indices = None,
+        *,
+        need_torch = True,
+    ) -> bool:
+        """True iff every selected NVIDIA GPU name matches pattern; need_torch=False also answers without CUDA torch (chat-only)."""
         try:
-            import torch
-
-            if getattr(torch.version, "hip", None) is not None:
-                return False  # ROCm reuses torch.cuda.*; not a CUDA part
-            if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
-                return False
+            if need_torch:
+                import torch
+                if getattr(torch.version, "hip", None) is not None:
+                    return False  # ROCm reuses torch.cuda.*; not a CUDA part
+                if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+                    return False
             info = LlamaCppBackend._cuda_device_info() or []
 
             # Mirror _get_gpu_free_memory; unset or unparsable CUDA_VISIBLE_DEVICES keeps physical id == ordinal.
@@ -23355,7 +23750,12 @@ class LlamaCppBackend:
                 "so they stay charged. A llama.cpp update may remove that.",
                 embeddings / (1024**3),
             )
-        return unmapped
+            return 0
+        # The probe loads the base GGUF alone: charge resident adapter weights out of the discount.
+        adapter_bytes = _sidecar_adapter_bytes(extra_args)
+        if adapter_bytes is None:
+            return 0
+        return max(0, unmapped - adapter_bytes)
 
     @staticmethod
     def _apple_metal_wired_ceiling_bytes() -> int:
@@ -26833,10 +27233,6 @@ class LlamaCppBackend:
     def _sized_cache_ram_mib(
         self, fit_kwargs: Mapping[str, Any], state_bytes: int
     ) -> Optional[int]:
-        """Largest --cache-ram up to one saved full-context state (target + draft + checkpoints,
-        server-task.cpp skips a bigger one) the fit still holds; None keeps the default. When
-        the default itself does not fit beside the load, the largest size below it that does
-        (half of it, 0 turns the cache off)."""
         mib = 1024 * 1024
         avail = self._host_ram_budget_mib()
 
@@ -36865,10 +37261,11 @@ class LlamaCppBackend:
         child_gpu_physical_ids: Optional[tuple[int, ...]],
         *,
         cpu_only: Optional[bool] = None,
+        no_gpu: Optional[bool] = None,
     ) -> Optional[dict]:
-        """A copy of ``env`` with the measured pin opt-ins for this spawn, or None when no row applies."""
+        """``no_gpu`` None: the last load's GPU count, else whether the binary ships no GPU backend."""
         _arch = getattr(self, "_architecture", None)
-        if not cmd or not any(_arch in row.archs for row in _PIN_OPT_INS):
+        if not cmd or not any(row.archs is None or _arch in row.archs for row in _PIN_OPT_INS):
             return None
         if cpu_only is None:
             cpu_only = _device_selection_is_cpu(cmd, env) or (
@@ -36883,6 +37280,13 @@ class LlamaCppBackend:
             except Exception:  # noqa: BLE001 -- unknown backend: the backend-gated rows stay closed
                 return "unknown"
 
+        def _pin_weights_on_cpu() -> bool:
+            if cpu_only or no_gpu:
+                return True
+            if no_gpu is None and getattr(self, "_detected_gpu_count", None) == 0:
+                return True
+            return no_gpu is None and self._binary_ships_no_gpu_backend(cmd[0], env)
+
         _env = dict(env)
         if not _pin_opt_in_env(
             cmd,
@@ -36890,6 +37294,7 @@ class LlamaCppBackend:
             architecture = _arch,
             backend = _pin_backend,
             n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
+            weights_on_cpu = _pin_weights_on_cpu,
         ):
             return None
         return _env
@@ -37602,6 +38007,7 @@ class LlamaCppBackend:
             self._dflash_retry_needed = False
             model_path = _preflight_model_path
             _mmproj_q8_fetched: Optional[str] = None
+            _mmproj_small_fetched: Optional[str] = None
             try:
                 if hf_repo:
                     # Scope HF_HUB_OFFLINE to the download block only when DNS is dead.
@@ -37696,6 +38102,52 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
+                        # Never for a user --mmproj.
+                        _mm_drafter_floor_fetch = bool(
+                            _spec_canon == "auto"
+                            and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
+                            and not _extra_args_set_spec_type(extra_args)
+                            and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
+                        )
+                        if (
+                            is_vision
+                            and mmproj_path
+                            and model_path
+                            and _mmproj_small_sibling_enabled()
+                            and not extra_args_disable_mmproj(extra_args)
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                            and not _mmproj_small_siblings(mmproj_path)[:1]
+                            and (
+                                _mm_drafter_floor_fetch
+                                or self._mmproj_vram_tight(
+                                    model_path,
+                                    mmproj_path = mmproj_path,
+                                    draft_paths = (
+                                        mtp_draft_path,
+                                        dspark_draft_path,
+                                        dflash_draft_path,
+                                    ),
+                                    binary = binary,
+                                    gpu_ids = gpu_ids,
+                                    extra_args = extra_args,
+                                )
+                            )
+                        ):
+                            _small_for = mmproj_path
+                            try:
+                                _mmproj_small_fetched = self._download_companion_gguf(
+                                    hf_repo = hf_repo,
+                                    hf_token = hf_token,
+                                    pick = lambda names, _p = _small_for: next(
+                                        iter(_pick_mmproj_small_siblings(names, _p)), None
+                                    ),
+                                    label = "smaller mmproj",
+                                    cancel_event = download_cancel_event,
+                                    near_path = model_path,
+                                )
+                            except Exception as exc:  # noqa: BLE001 - optional companion
+                                logger.debug("Smaller projector fetch failed: %s", exc)
+                                _mmproj_small_fetched = None
                         # Q8_0 projector for the drafter-floor plan; never for a user --mmproj.
                         if (
                             is_vision
@@ -37708,6 +38160,11 @@ class LlamaCppBackend:
                             and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
                             and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                             and not _mmproj_q8_sibling(mmproj_path)
+                            and not _mmproj_small_fetched
+                            and not (
+                                _mmproj_small_sibling_enabled()
+                                and _mmproj_small_siblings(mmproj_path)
+                            )
                         ):
                             _q8_for = mmproj_path
                             try:
@@ -38492,6 +38949,7 @@ class LlamaCppBackend:
                 _gemma_resident_draft_ub = None
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
+                _win_all_moe_mtp_dropped = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
@@ -40243,6 +40701,62 @@ class LlamaCppBackend:
                                 - int(mmproj_size * (self._MMPROJ_VRAM_SAFETY - 1.0)),
                                 _mm_discrete,
                             )
+                        _mm_small_orig: Optional[tuple] = None
+                        if (
+                            _mm_needs_fit
+                            and not tensor_parallel
+                            and _mmproj_small_sibling_enabled()
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                        ):
+                            _mm_proj_reserve = mmproj_size + int(
+                                mmproj_size * (self._MMPROJ_VRAM_SAFETY - 1.0)
+                            )
+                            for _mm_sib in _mmproj_small_siblings(
+                                launch_mmproj_path, (_mmproj_small_fetched, _mmproj_q8_fetched)
+                            ):
+                                _mm_sib_bytes = self._mmproj_vram_bytes(_mm_sib)
+                                if not 0 < _mm_sib_bytes < mmproj_size:
+                                    continue
+                                _mm_need_sib = (
+                                    _mm_need
+                                    - _mm_proj_reserve
+                                    + _mm_sib_bytes
+                                    + int(_mm_sib_bytes * (self._MMPROJ_VRAM_SAFETY - 1.0))
+                                )
+                                _sib_needs_fit = _mm_probe_needs_fit(
+                                    _mm_need_sib, _mm_budgeted_gpus
+                                )
+                                if (
+                                    not _sib_needs_fit
+                                    and _mm_discrete
+                                    and _layer_min_gpus <= len(_mm_discrete)
+                                ):
+                                    _sib_needs_fit = _mm_probe_needs_fit(
+                                        _mm_need_sib, _mm_discrete
+                                    ) and not _mm_probe_needs_fit(
+                                        _mm_need - _mm_proj_reserve, _mm_discrete
+                                    )
+                                if _sib_needs_fit:
+                                    continue
+                                logger.info(
+                                    "Auto: using the smaller vision projector %s (%.1f GB) instead "
+                                    "of %s (%.1f GB), which does not fit in VRAM beside the model "
+                                    "at %d context, so image encoding stays on the GPU (%s=0 runs "
+                                    "the projector on the CPU instead).",
+                                    Path(_mm_sib).name,
+                                    _mm_sib_bytes / 1e9,
+                                    Path(launch_mmproj_path).name,
+                                    mmproj_size / 1e9,
+                                    _mm_floor_ctx,
+                                    _MMPROJ_SMALL_SIBLING_ENV,
+                                )
+                                _mm_small_orig = (launch_mmproj_path, mmproj_size, model_size)
+                                model_size += _mm_sib_bytes - mmproj_size
+                                mmproj_size = _mm_sib_bytes
+                                launch_mmproj_path = _mm_sib
+                                _mm_need = _mm_need_sib
+                                _mm_needs_fit = False
+                                break
                         if _mm_needs_fit:
                             if tensor_parallel:
                                 # Held, not applied here: layer-split numbers would misprice a tensor load. The tensor downgrade below needs this verdict.
@@ -40374,20 +40888,36 @@ class LlamaCppBackend:
                                 return False
 
                             if not _mm_keeps_drafter(mmproj_size) and _mm_keeps_drafter(0):
-                                _mm_q8 = (
-                                    (_mmproj_q8_fetched or _mmproj_q8_sibling(launch_mmproj_path))
-                                    if _mmproj_q8_mode(_mm_df_mode)
-                                    and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
-                                    else None
-                                )
-                                _mm_q8_bytes = self._mmproj_vram_bytes(_mm_q8) if _mm_q8 else 0
+                                _mm_q8_ladder: list[str] = []
                                 if (
-                                    _mm_q8
-                                    and 0 < _mm_q8_bytes < mmproj_size
-                                    and _mm_keeps_drafter(_mm_q8_bytes)
+                                    _mmproj_q8_mode(_mm_df_mode)
+                                    and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
                                 ):
+                                    if _mmproj_small_sibling_enabled():
+                                        _mm_q8_ladder = _mmproj_small_siblings(
+                                            launch_mmproj_path,
+                                            (_mmproj_small_fetched, _mmproj_q8_fetched),
+                                        )
+                                    else:
+                                        _mm_q8_ladder = [
+                                            p
+                                            for p in (
+                                                _mmproj_q8_fetched
+                                                or _mmproj_q8_sibling(launch_mmproj_path),
+                                            )
+                                            if p
+                                        ]
+                                _mm_q8, _mm_q8_bytes = None, 0
+                                for _mm_cand in _mm_q8_ladder:
+                                    _mm_cand_bytes = self._mmproj_vram_bytes(_mm_cand)
+                                    if 0 < _mm_cand_bytes < mmproj_size and _mm_keeps_drafter(
+                                        _mm_cand_bytes
+                                    ):
+                                        _mm_q8, _mm_q8_bytes = _mm_cand, _mm_cand_bytes
+                                        break
+                                if _mm_q8:
                                     logger.info(
-                                        "Auto: using the Q8_0 vision projector %s (%.1f GB) instead "
+                                        "Auto: using the smaller vision projector %s (%.1f GB) instead "
                                         "of %s (%.1f GB) so the %s fits beside it (%s=0 keeps the "
                                         "stock projector and drops the drafter).",
                                         Path(_mm_q8).name,
@@ -40410,6 +40940,9 @@ class LlamaCppBackend:
                                         _mm_df_kind,
                                         _MMPROJ_DRAFTER_FLOOR_ENV,
                                     )
+                                    if _mm_small_orig is not None:
+                                        # The CPU runs the projector the plan started from.
+                                        launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
                                     _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
                     # An OOM recovery adds no drafter the crashed load did not run.
@@ -43992,6 +44525,12 @@ class LlamaCppBackend:
                                 and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
                                 and _spill_mtp_cache_win_cuda_enabled()
                             )
+                            or (
+                                sys.platform == "win32"
+                                and _spill_mtp_cache_win_all_enabled(
+                                    getattr(self, "_architecture", None)
+                                )
+                            )
                         )
                         and self._moe_cache_auto_eligible(
                             caps = server_caps,
@@ -44051,6 +44590,7 @@ class LlamaCppBackend:
                             _gemma_mtp_dropped_win_cuda = _gm_blocks
                         if _gm_blocks and _gm_all_moe:
                             _gemma_mtp_dropped_for_cache = True
+                            _win_all_moe_mtp_dropped = sys.platform == "win32"
                             _mtp_reserves_gpu = False
                             _mtp_kv_unsized = False
                             _mtp_gpu_bytes_remain = False
@@ -44102,6 +44642,18 @@ class LlamaCppBackend:
                     if _dsv41_expert_first and _spill_n_ubatch == 2048:
                         _spill_n_ubatch = 1024
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
+                    if (
+                        _win_all_moe_mtp_dropped
+                        and _moe_ub_switch == "auto"
+                        and _spill_n_ubatch != n_ubatch
+                        and _moe_switch(_SPILL_MTP_CACHE_WIN_UBATCH_ENV) != "on"
+                    ):
+                        logger.info(
+                            "MoE experts are offloaded to system RAM; keeping --ubatch-size for the "
+                            "context after dropping the MTP drafter for --moe-cache-mib (%s=1 raises it).",
+                            _SPILL_MTP_CACHE_WIN_UBATCH_ENV,
+                        )
+                        _moe_ub_switch = "off"
                     if _spill_n_ubatch != n_ubatch and _moe_ub_switch != "off":
                         _share_before = (
                             _moe_resident_share_now() if _moe_ub_switch == "auto" else None
@@ -46904,19 +47456,25 @@ class LlamaCppBackend:
                                 + _moe_host_expert_bytes
                             )
                     if _size_prompt_cache:
-                        _planned_cache_ram = self._sized_cache_ram_mib(
-                            _cache_fit,
+                        _saved_state = (
                             _cache_fit["kv_cache_bytes"]
                             + _cache_fit["mtp_bytes"]
-                            + _ckpt_host_bytes,
+                            + _ckpt_host_bytes
+                        )
+                        # llama-server saves a title before restoring the displaced conversation.
+                        _title_bytes = 0
+                        _cache_slots = _extra_args_n_parallel(_fit_extras, _fit_env) or n_parallel
+                        if _cache_slots == 1 and effective_ctx > 0:
+                            _title_bytes = min(
+                                256 * 1024**2,
+                                _cache_fit["kv_cache_bytes"]
+                                * min(1024, effective_ctx)
+                                // effective_ctx,
+                            )
+                        _planned_cache_ram = self._sized_cache_ram_mib(
+                            _cache_fit, _saved_state + _title_bytes
                         )
                         if _pin_cache_ram_cap and _moe_cache_on_mmap:
-                            # Admitted at the smallest prompt cache: grow it while RAM holds the mapped load.
-                            _map_state = (
-                                _cache_fit["kv_cache_bytes"]
-                                + _cache_fit["mtp_bytes"]
-                                + _ckpt_host_bytes
-                            )
                             _lo, _hi = (
                                 0,
                                 int(
@@ -46936,7 +47494,7 @@ class LlamaCppBackend:
                                             ]
                                             + _moe_cache_fixed_host_bytes
                                             + self._llama_server_growth_bytes(
-                                                _mid * 1024 * 1024, _map_state
+                                                _mid * 1024 * 1024, _saved_state
                                             ),
                                             "announce": False,
                                         }
@@ -46949,11 +47507,6 @@ class LlamaCppBackend:
                             _planned_cache_ram = _lo if _lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
                         elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
                             # Admitted at the smallest prompt cache: grow it while the pin keeps its safe share.
-                            _pin_state = (
-                                _cache_fit["kv_cache_bytes"]
-                                + _cache_fit["mtp_bytes"]
-                                + _ckpt_host_bytes
-                            )
                             _lo, _hi = (
                                 0,
                                 int(
@@ -46966,7 +47519,9 @@ class LlamaCppBackend:
                                 _mid = (_lo + _hi + 1) // 2
                                 if self._pinned_load_mode_keeps(
                                     _pin_for_cache_kwargs,
-                                    self._llama_server_growth_bytes(_mid * 1024 * 1024, _pin_state),
+                                    self._llama_server_growth_bytes(
+                                        _mid * 1024 * 1024, _saved_state
+                                    ),
                                     announce = False,
                                 ):
                                     _lo = _mid
@@ -46993,10 +47548,10 @@ class LlamaCppBackend:
                             )
                         elif _planned_cache_ram is not None:
                             logger.info(
-                                "Prompt cache: --cache-ram %d MiB so a saved conversation "
-                                "of up to %d tokens is kept.",
+                                "Prompt cache: %d MiB for a %d MiB session and %d MiB auxiliary target.",
                                 _planned_cache_ram,
-                                effective_ctx,
+                                _saved_state // 1024**2,
+                                _title_bytes // 1024**2,
                             )
                     if _cache_fit is not None:
                         _peak_growth = self._llama_server_growth_bytes(
@@ -48385,6 +48940,25 @@ class LlamaCppBackend:
                     if _block_ub and _block_ub < _named_batch_sizes(_launch_args)[1]:
                         spec_flags.extend(["--spec-draft-n-ubatch", str(_block_ub)])
                 if (
+                    self._speculative_type == "draft-mtp"
+                    and "--model-draft" in spec_flags
+                    and "--spec-draft-n-ubatch" not in spec_flags
+                ):
+                    _launch_args = [*cmd, *(extra_args or [])]
+                    _shared_ub = _gemma_shared_mtp_n_ubatch(
+                        spec_flags[spec_flags.index("--model-draft") + 1],
+                        _extra_args_n_parallel(_launch_args) or n_parallel,
+                        server_caps,
+                        extra_args,
+                        os.environ,
+                    )
+                    if (
+                        _shared_ub
+                        and _shared_ub
+                        < _named_batch_sizes(_launch_args, os.environ, n_batch, n_ubatch)[1]
+                    ):
+                        spec_flags.extend(["--spec-draft-n-ubatch", str(_shared_ub)])
+                if (
                     _ink_w1_host
                     and self._speculative_type == "draft-dspark"
                     and "--model-draft" in spec_flags
@@ -49602,8 +50176,7 @@ class LlamaCppBackend:
                     if not threads_overridden:
                         env.setdefault("OMP_NUM_THREADS", "2")
                     # Keep the GPU out of its idle clock between decode submissions (see _win_cuda_keepalive_value).
-                    _win_keepalive = _win_cuda_keepalive_value(
-                        env,
+                    _win_ka_args = dict(
                         platform = sys.platform,
                         backend = self._mtp_draft_gpu_backend(binary),
                         full_offload = full_offload_tuning_active,
@@ -49611,6 +50184,21 @@ class LlamaCppBackend:
                             gpu_indices if gpu_indices is not None else (_detected_gpus or ())
                         ),
                     )
+                    _win_keepalive = _win_cuda_keepalive_value(
+                        env,
+                        geforce = LlamaCppBackend._all_selected_gpus_match(
+                            _WIN_CUDA_KEEPALIVE_GPU_RE, gpu_indices, need_torch = False
+                        ),
+                        **_win_ka_args,
+                    )
+                    if (
+                        _win_keepalive is None
+                        and _win_cuda_keepalive_value(env, geforce = True, **_win_ka_args) is not None
+                    ):
+                        logger.info(
+                            "GGML_CUDA_KEEPALIVE left unset: it is on by default only for GeForce cards (%s=1 turns it on)",
+                            _WIN_CUDA_KEEPALIVE_ENV,
+                        )
                     if _win_keepalive is not None:
                         _win_keepalive_ours = True
                         env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive
@@ -51389,6 +51977,7 @@ class LlamaCppBackend:
                             _attempt_env,
                             _child_gpu_physical_ids,
                             cpu_only = _spawn_cpu_only,
+                            no_gpu = not _detected_gpus or _child_has_no_gpu,
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
@@ -59030,6 +59619,8 @@ class LlamaCppBackend:
         chat_template_kwargs: Optional[dict] = None,
         record_cut_thought: bool = True,
         stream_answer: bool = False,
+        recovering_thought: bool | str = False,
+        _retry_can_reset: bool = False,
     ) -> Generator[Union[str, dict], None, None]:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
@@ -59118,6 +59709,7 @@ class LlamaCppBackend:
                     tools_withheld = tools_withheld,
                 )
                 _recap = {}
+                _archive_health = {}
                 _sticky, _sticky_is_checkpoint, _sticky_manual = _sticky_compaction_details(
                     thread_id,
                     _before_fit,
@@ -59149,8 +59741,10 @@ class LlamaCppBackend:
                     sticky_manual = _sticky_manual,
                     **_recap,
                     force_reset = compact_context,
+                    recovering_thought = recovering_thought,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
+                    archive_health = _archive_health,
                     recall_offered = False,
                     **_compaction_fit_kwargs(
                         context_policy, compaction_headroom_ratio, compaction_percent
@@ -59207,7 +59801,7 @@ class LlamaCppBackend:
                 retry_max_tokens = payload["max_tokens"]
                 retry_context_overflow = None
                 retry_preflight_context_length = self._effective_context_length
-                # Re-cost here, not at the breaks: results and nudges appended after the last re-cost left the pool unaware of this final pass, the largest request.
+                _can_reset = _can_reset and not _archive_health.get("degraded")
                 if truncation:
                     yield {"type": "context_truncated", **truncation}
             except Exception as exc:
@@ -59221,6 +59815,11 @@ class LlamaCppBackend:
             _reasoning_kw,
             bool(payload.get("continue_final_message")),
             cancel_event,
+            recoverable = (
+                record_cut_thought
+                and _request_uses_checkpoint(context_policy)
+                and (_can_reset if retry_preflight_context_length is not None else _retry_can_reset)
+            ),
         )
         if _budget is not None:
             payload["thinking_budget_tokens"] = _budget
@@ -59289,6 +59888,11 @@ class LlamaCppBackend:
                 compact_context = compact_context,
                 chat_template_kwargs = chat_template_kwargs,
                 stream_answer = stream_answer,
+                record_cut_thought = record_cut_thought,
+                recovering_thought = recovering_thought,
+                _retry_can_reset = retry_preflight_context_length is not None
+                and _can_reset
+                and context_overflow_ is None,
                 _allow_respawn_retry = False,
             )
 
@@ -59470,6 +60074,7 @@ class LlamaCppBackend:
                     _metadata_usage = _with_reasoning_tokens(
                         _metadata_usage, self.reasoning_tokens(reasoning_text, _spent)
                     )
+                    checkpoint = None
                     if (
                         record_cut_thought
                         and _metadata_finish_reason == "length"
@@ -59478,9 +60083,14 @@ class LlamaCppBackend:
                         and not (cancel_event is not None and cancel_event.is_set())
                         and (max_tokens is None or _spent < max_tokens)
                     ):
-                        self._mark_cut_thought(thread_id, resumed_reasoning + reasoning_text)
+                        saved = self._mark_cut_thought(
+                            thread_id, resumed_reasoning + reasoning_text, bool(recovering_thought)
+                        )
+                        if saved or recovering_thought:
+                            checkpoint = saved
                     yield {
                         "type": "metadata",
+                        **({"reasoning_checkpoint": checkpoint} if checkpoint is not None else {}),
                         # Never None: consumers call usage.get(...).
                         "usage": _metadata_usage or {},
                         "timings": _metadata_timings,
@@ -59553,7 +60163,20 @@ class LlamaCppBackend:
         continue_final_message: bool = False,
         cancel_event = None,
         prompt_tokens: Optional[int] = None,
+        recoverable: bool = False,
+        auto_resume: bool = True,
     ) -> Optional[int]:
+        if (
+            recoverable
+            and not continue_final_message
+            and os.environ.get(
+                "UNSLOTH_CHECKPOINT_REASONING", "unlimited" if auto_resume else "auto"
+            )
+            == "unlimited"
+            and (max_tokens is None or max_tokens >= (self._effective_context_length or 0))
+            and not _archive_write_failed()
+        ):
+            return requested
         budget = self._room_thinking_budget(
             messages,
             tools,
@@ -59642,11 +60265,16 @@ class LlamaCppBackend:
             self._effective_context_length, prompt, max_tokens, requested
         )
 
-    def _mark_cut_thought(self, thread_id: Optional[str], thought: str) -> bool:
+    def _mark_cut_thought(
+        self,
+        thread_id: Optional[str],
+        thought: str,
+        continuing: bool = False,
+    ) -> bool:
         from core.inference import cut_thought
 
         kept, close = self._close_cut_thought(thought)
-        if not cut_thought.mark(thread_id, kept, close):
+        if not cut_thought.mark(thread_id, kept, close, original = thought, continuing = continuing):
             return False
         logger.info(
             "Thought cut by the context window (%d chars); closed with %r and "
@@ -59747,6 +60375,7 @@ class LlamaCppBackend:
         mcp_match_exchange: Optional[dict] = None,
         record_cut_thought: bool = True,
         client_tool_names: Optional[frozenset] = None,
+        recovering_thought: bool | str = False,
     ) -> Generator[dict, None, None]:
         """
         Agentic loop: let the model call tools, execute them, and continue.
@@ -59788,6 +60417,7 @@ class LlamaCppBackend:
             build_rag_autoinject,
             compaction_receipt_field,
             execute_tool,
+            result_reader_for,
             PythonCallAnalyses,
             has_text_only_provisional_card,
             is_high_risk_tool_call,
@@ -60111,7 +60741,12 @@ class LlamaCppBackend:
             span = _lead_think_span(text)
             return text[:span] + _streaming_stripper.strip(text[span:])
 
-        def _build_metadata_event(usage, timings, finish_reason):
+        def _build_metadata_event(
+            usage,
+            timings,
+            finish_reason,
+            counted_tokens = 0,
+        ):
             """Usage/timings metadata merged across iterations; None when nothing to report."""
             _fu = _backfill_usage_from_timings(usage, timings) or {}
             _fp = _fu.get("prompt_tokens", 0)
@@ -60133,7 +60768,9 @@ class LlamaCppBackend:
             }
             # Earlier passes' completions are already inside _fp, so the context is _fp + this pass only.
             if _accumulated_completion_tokens:
-                _usage["context_tokens"] = _fp + int(_fu.get("completion_tokens") or 0)
+                _usage["context_tokens"] = (
+                    _fp + int(_fu.get("completion_tokens") or 0) + counted_tokens
+                )
             # Keep cached_tokens (KV-cache hits) so the tool path reports them, not always 0.
             if _fu.get("prompt_tokens_details"):
                 _usage["prompt_tokens_details"] = _fu["prompt_tokens_details"]
@@ -60274,6 +60911,15 @@ class LlamaCppBackend:
             return neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )
+
+        def _recovery_turn(rows):
+            for i in range(len(rows) - 1, -1, -1):
+                if (
+                    rows[i].get("role") == "user"
+                    and rows[i].get("content") != _continue_after_length_message()
+                ):
+                    return rows[i:]
+            return rows
 
         def _evict_until_it_fits(
             candidate,
@@ -60542,6 +61188,7 @@ class LlamaCppBackend:
                     )
                     # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
+                    _archive_health = {}
                     _recap = {}
                     _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
                         (0, True, False)
@@ -60579,6 +61226,8 @@ class LlamaCppBackend:
                         sticky_manual = _iteration_sticky_manual,
                         **_recap,
                         force_reset = _iteration_force_reset,
+                        recovering_thought = recovering_thought,
+                        archive_health = _archive_health,
                         **_compaction_fit_kwargs(
                             context_policy, compaction_headroom_ratio, compaction_percent
                         ),
@@ -60587,9 +61236,7 @@ class LlamaCppBackend:
                         _after_tool
                         and requested_choice == "auto"
                         and _edit_draft is None
-                        and truncation
-                        and not truncation.get("fits")
-                        and truncation["prompt_tokens_after"] >= self._effective_context_length
+                        and _window_exhausted(truncation, self._effective_context_length)
                     ):
                         _last_sent_tools = None
                         _append_budget_exhausted_nudge = False
@@ -60784,6 +61431,7 @@ class LlamaCppBackend:
                     if truncation:
                         yield {"type": "context_truncated", **truncation}
                     _preflight_succeeded = True
+
                 except Exception as exc:
                     logger.warning("Could not preflight the rolling context window: %s", exc)
 
@@ -60916,6 +61564,14 @@ class LlamaCppBackend:
                             context_policy, compaction_headroom_ratio, compaction_percent
                         ),
                     )
+                    if (
+                        _after_tool
+                        and requested_choice == "auto"
+                        and _edit_draft is None
+                        and _window_exhausted(truncation, self._effective_context_length)
+                    ):
+                        conversation = _before_respawn_fit
+                        raise _RespawnNeedsFinalPass
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
                     # Record here: the reopened stream raises before forwarding sees the refusal.
                     from core.inference import context_refusal  # noqa: PLC0415
@@ -60945,6 +61601,8 @@ class LlamaCppBackend:
                             )
                         # Report every shortened retry, including a rescued refusal.
                         _respawn_truncations.append(truncation)
+                except _RespawnNeedsFinalPass:
+                    raise
                 except Exception as exc:
                     logger.warning("Could not refit rolling context after respawn: %s", exc)
                     raise
@@ -61056,6 +61714,16 @@ class LlamaCppBackend:
                     payload.get("chat_template_kwargs"),
                     bool(payload.get("continue_final_message")),
                     cancel_event,
+                    recoverable = (
+                        record_cut_thought
+                        and _preflight_succeeded
+                        and not _archive_health.get("degraded")
+                        and _iteration_can_reset
+                        and not _edit_draft
+                        and _request_uses_checkpoint(context_policy)
+                    ),
+                    auto_resume = requested_choice == "auto"
+                    and _length_continuations < _MAX_LENGTH_CONTINUATIONS,
                 )
                 if _budget is not None:
                     payload["thinking_budget_tokens"] = _budget
@@ -61820,10 +62488,10 @@ class LlamaCppBackend:
                                 _fits_c = _cap_left_c != 0 and _loop_continuation_fits(
                                     _cand_c, safe_tools, _reasoning_kw, True
                                 )
+                                pins = _recovery_turn(_cand_c) if _last_progress else ()
                                 if _cap_left_c != 0 and not _fits_c:
-                                    # Like the thought continuation: abandoning ends the turn, so preflight never drops older exchanges.
                                     _evicted_c = _evict_until_it_fits(
-                                        _cand_c, safe_tools, _reasoning_kw, True
+                                        _cand_c, safe_tools, _reasoning_kw, True, set(map(id, pins))
                                     )
                                     if _evicted_c is not None and _loop_continuation_fits(
                                         _evicted_c, safe_tools, _reasoning_kw, True
@@ -61840,6 +62508,7 @@ class LlamaCppBackend:
                                     _length_continuations -= 1
                                 else:
                                     conversation[:] = _cand_c
+                                    _retry_pins = pins
                                     continue_final_message = True
                                     if _cap_left_c is not None:
                                         _continuation_max_tokens = _cap_left_c
@@ -61867,6 +62536,8 @@ class LlamaCppBackend:
                             and not (
                                 _preflight_succeeded
                                 and _iteration_can_reset
+                                and not (tool_controller.history or _auto or _mcp_auto)
+                                and _edit_draft is None
                                 and record_cut_thought
                                 and thread_id
                                 and _loop_budget_left(0) is None
@@ -61875,9 +62546,15 @@ class LlamaCppBackend:
                             )
                         ):
                             _length_continuations += 1
-                            _last_progress = _unfinished_thought_progress(reasoning_accum)
-                            # Check fit and cap: the recovery request must not be rejected.
                             _cand_l = list(conversation)
+                            if (
+                                _last_progress
+                                and len(_cand_l) >= 2
+                                and _cand_l[-2].get("content") == _last_progress
+                                and _cand_l[-1].get("content") == _continue_after_length_message()
+                            ):
+                                del _cand_l[-2:]
+                            _last_progress = _unfinished_thought_progress(reasoning_accum)
                             append_assistant_turn(
                                 _cand_l,
                                 {
@@ -61902,12 +62579,17 @@ class LlamaCppBackend:
                                 payload.get("max_tokens") or 0
                             )
                             _cap_left_l = _loop_budget_left(_spent_l)
+                            pins = (
+                                _recovery_turn(_cand_l)
+                                if tool_controller.history or _auto or _mcp_auto
+                                else ()
+                            )
                             _fits_l = _cap_left_l != 0 and _loop_continuation_fits(
                                 _cand_l, safe_tools, _reasoning_kw
                             )
                             if _cap_left_l != 0 and not _fits_l:
                                 _evicted_l = _evict_until_it_fits(
-                                    _cand_l, safe_tools, _reasoning_kw
+                                    _cand_l, safe_tools, _reasoning_kw, protect = set(map(id, pins))
                                 )
                                 if _evicted_l is not None and _loop_continuation_fits(
                                     _evicted_l, safe_tools, _reasoning_kw
@@ -61925,6 +62607,7 @@ class LlamaCppBackend:
                                 _length_continuations -= 1
                             else:
                                 conversation[:] = _cand_l
+                                _retry_pins = pins
                                 _thought_before_retries = _join_thoughts(
                                     _thought_before_retries, _resumed_reasoning + reasoning_accum
                                 )
@@ -61953,8 +62636,9 @@ class LlamaCppBackend:
                             )
                             _cap_spent_g = _reasoning_cap_spent or _loop_budget_left(_spent_g) == 0
                             yield {"type": "status", "text": ""}
-                            if not (
+                            saved = (
                                 record_cut_thought
+                                and _edit_draft is None
                                 and not _cap_spent_g
                                 and self._mark_cut_thought(
                                     thread_id,
@@ -61962,8 +62646,10 @@ class LlamaCppBackend:
                                         _thought_before_retries,
                                         _resumed_reasoning + reasoning_accum,
                                     ),
+                                    bool(recovering_thought),
                                 )
-                            ):
+                            )
+                            if not saved:
                                 yield {
                                     "type": "content",
                                     "text": (
@@ -61978,6 +62664,8 @@ class LlamaCppBackend:
                                 _iter_usage, _iter_timings, _iter_finish_reason
                             )
                             if _meta is not None:
+                                if saved or recovering_thought:
+                                    _meta["reasoning_checkpoint"] = saved
                                 yield _meta
                             return
 
@@ -62201,7 +62889,10 @@ class LlamaCppBackend:
                         and (_edit_draft or "submit_lines" not in _enabled_tool_names)
                         and not client_tool_names
                         and requested_choice == "auto"
-                        and _length_continuations < _MAX_LENGTH_CONTINUATIONS
+                        and (
+                            _edit_draft is not None
+                            or _length_continuations < _MAX_LENGTH_CONTINUATIONS
+                        )
                         and _continuation_credits < _MAX_CONTINUATION_CREDITS
                         and not (cancel_event and cancel_event.is_set())
                     ):
@@ -63101,6 +63792,16 @@ class LlamaCppBackend:
                                 # filled, so late results claimed as much as early ones; nothing
                                 # downstream recovers since the fit protects the newest turn.
                                 if accepts_kwarg(execute_tool, "result_budget_tokens"):
+                                    if accepts_kwarg(execute_tool, "result_reader"):
+                                        kwargs["result_reader"] = result_reader_for(
+                                            {
+                                                (tool.get("function") or {}).get("name")
+                                                for tool in active_tools
+                                            }
+                                            if forced_name
+                                            else _enabled_tool_names,
+                                            client_tool_names,
+                                        )
                                     _pending = list(tool_calls or [])[_call_index + 1 :]
                                     _pending_msgs = [
                                         {
@@ -63621,6 +64322,25 @@ class LlamaCppBackend:
                     _pending_context_usage = None
 
                 yield {"type": "status", "text": ""}
+                if tool_controller.asked_user:
+                    while _model_note_events:
+                        yield _model_note_events.pop(0)
+                    # This pass is already in the accumulators; count it once.
+                    _meta = _build_metadata_event(
+                        {**(_iter_usage or {}), "completion_tokens": 0},
+                        {
+                            key: value
+                            for key, value in (_iter_timings or {}).items()
+                            if not key.startswith("predicted")
+                        },
+                        "stop",
+                        counted_tokens = (
+                            _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
+                        ).get("completion_tokens", 0),
+                    )
+                    if _meta is not None:
+                        yield _meta
+                    return
                 if tool_controller.force_final_answer or not tool_controller.has_active_tools():
                     _append_budget_exhausted_nudge = False
                     break
@@ -63633,6 +64353,10 @@ class LlamaCppBackend:
                         break
                 continue
 
+            except _RespawnNeedsFinalPass:
+                _last_sent_tools = None
+                _append_budget_exhausted_nudge = False
+                break
             except _LlamaStreamCancelled:
                 _held = _cancelled_hold_text()
                 if _held:
@@ -63754,12 +64478,7 @@ class LlamaCppBackend:
                 )
                 conversation, truncation = _fit_with_instruction_pins(conversation, **final_fit)
                 # The final pass keeps schemas only for prefix reuse.
-                if (
-                    _final_tools
-                    and truncation
-                    and not truncation.get("fits")
-                    and truncation["prompt_tokens_after"] >= self._effective_context_length
-                ):
+                if _final_tools and _window_exhausted(truncation, self._effective_context_length):
                     _final_tools = None
                     conversation, truncation = _fit_with_instruction_pins(
                         _before_final_fit, **final_fit
@@ -63898,7 +64617,7 @@ class LlamaCppBackend:
                 _refit_tail_merged = True
 
         def _refit_final_after_respawn() -> None:
-            nonlocal conversation
+            nonlocal conversation, _final_tools
             _before_respawn_fit = conversation
             if (
                 _final_preflight_context_length is None
@@ -63912,8 +64631,7 @@ class LlamaCppBackend:
             if max_tokens is None:
                 stream_payload["max_tokens"] = self._effective_context_length
             try:
-                conversation, truncation = _fit_with_instruction_pins(
-                    conversation,
+                retry_fit = dict(
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
                     max_tokens = max_tokens,
@@ -63942,8 +64660,15 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                conversation, truncation = _fit_with_instruction_pins(conversation, **retry_fit)
+                if _final_tools and _window_exhausted(truncation, self._effective_context_length):
+                    _final_tools = None
+                    stream_payload.pop("tools", None)
+                    stream_payload.pop("tool_choice", None)
+                    conversation, truncation = _fit_with_instruction_pins(
+                        _before_respawn_fit, **retry_fit
+                    )
                 if truncation:
-                    # Archive only; see the iteration respawn refit above.
                     truncation.update(
                         _archive_and_recall(
                             conversation,
@@ -63973,14 +64698,7 @@ class LlamaCppBackend:
                     if not _continuation_would_be_served(
                         stream_payload["messages"], _refit_continue
                     ):
-                        # Protect the current user turn and its recovery tail.
-                        _refit_protect = {id(_message) for _message in _refit_tail}
-                        for _message in reversed(
-                            _refit_messages[: len(_refit_messages) - len(_refit_tail)]
-                        ):
-                            _refit_protect.add(id(_message))
-                            if _message.get("role") == "user":
-                                break
+                        _refit_protect = set(map(id, _recovery_turn(stream_payload["messages"])))
                         _refit_evicted = _evict_until_it_fits(
                             stream_payload["messages"],
                             _final_tools,
@@ -64001,6 +64719,19 @@ class LlamaCppBackend:
                             )
                         )
                     _final_respawn_truncations.append(truncation)
+                stream_payload.pop("thinking_budget_tokens", None)
+                budget = self._window_thinking_budget(
+                    stream_payload["messages"],
+                    _final_tools,
+                    stream_payload["max_tokens"],
+                    thinking_budget_tokens,
+                    enable_thinking,
+                    _reasoning_kw,
+                    bool(stream_payload.get("continue_final_message")),
+                    cancel_event,
+                )
+                if budget is not None:
+                    stream_payload["thinking_budget_tokens"] = budget
             except Exception as exc:
                 logger.warning("Could not refit rolling context after respawn: %s", exc)
                 raise
@@ -64328,12 +65059,14 @@ class LlamaCppBackend:
                             _candidate_messages, True
                         )
                         if _next_cap != 0 and not _served:
-                            # As the in-loop path: last decision of the turn, so one eviction short still gets that eviction.
                             _evicted_f = _evict_until_it_fits(
                                 _candidate_messages,
                                 _final_tools,
                                 stream_payload.get("chat_template_kwargs"),
                                 True,
+                                set(map(id, _recovery_turn(_candidate_messages)))
+                                if _last_progress
+                                else None,
                             )
                             if _evicted_f is not None and _continuation_would_be_served(
                                 _evicted_f, True
@@ -64393,9 +65126,17 @@ class LlamaCppBackend:
                             )
 
                             _final_length_continuations += 1
-                            _last_progress = progress
-                            # Build the candidate first; commit only if it will run, else payload and usage are double-counted.
                             _candidate_r = list(stream_payload["messages"])
+                            replacing = bool(
+                                _last_progress
+                                and len(_candidate_r) >= 2
+                                and _candidate_r[-2].get("content") == _last_progress
+                                and _candidate_r[-1].get("content")
+                                == _continue_after_length_message()
+                            )
+                            if replacing:
+                                del _candidate_r[-2:]
+                            _last_progress = progress
                             _merged_r = (
                                 bool(stream_payload.get("continue_final_message"))
                                 and trailing_assistant_text(_candidate_r) is not None
@@ -64418,13 +65159,8 @@ class LlamaCppBackend:
                                 _candidate_r, None, self.markup_profile
                             )
                             _next_cap_r = _remaining_output_budget()
-                            # Protect the current user turn and recovery tail.
                             _recovery_tail = _candidate_r[-2:]
-                            _recovery_protect = {id(_message) for _message in _recovery_tail}
-                            for _message in reversed(_candidate_r[:-2]):
-                                _recovery_protect.add(id(_message))
-                                if _message.get("role") == "user":
-                                    break
+                            _recovery_protect = set(map(id, _recovery_turn(_candidate_r)))
                             _served_r = _next_cap_r != 0 and _continuation_would_be_served(
                                 _candidate_r, False, _reasoning_kw
                             )
@@ -64445,7 +65181,8 @@ class LlamaCppBackend:
                                 stream_payload["messages"] = tool_controller.messages_to_send(
                                     _candidate_r
                                 )
-                                # Preserve both recovery messages across a respawn.
+                                if replacing:
+                                    del _refit_tail[-2:]
                                 _record_refit_tail(_candidate_r, _recovery_tail, _merged_r)
                                 # User-ended recovery invalidates continuation flags.
                                 stream_payload.pop("continue_final_message", None)
@@ -65230,6 +65967,7 @@ _binary_scan.register(
     *(
         _env_marker(name)
         for name in (
+            _CUDA_FA_Q8_INLINE_ENV,
             _CUDA_HC_PROMPT_FUSE_ENV,
             _CUDA_MMQ_FIXUP_FAST_ENV,
             _CUDA_MMVQ_F32_ACT_ENV,
