@@ -2231,6 +2231,7 @@ class ExternalProviderClient:
         read_timeout: Optional[float] = None,
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
+        grammar_tools: Optional[list[dict[str, Any]]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in; prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
@@ -2554,6 +2555,13 @@ class ExternalProviderClient:
         # Forward tools/tool_choice on every OAI-compat route; dropping them silently loses function calling.
         if tools:
             body["tools"] = tools
+            if grammar_tools and served_kind == "llama_cpp":
+                # As in the GGUF loop, the parser needs every callable name, but
+                # only the held listing belongs in the cached prompt prefix.
+                from core.inference.chat_template_helpers import neutralize_tool_descriptions
+
+                body["tools"] = neutralize_tool_descriptions(grammar_tools)
+                body.setdefault("chat_template_kwargs", {})["tools"] = tools
         # FastFlowLM turns a bare "none" into a decoding constraint, which turns NPU speculation off.
         if tool_choice is not None and not (
             self.provider_type == "lemonade" and tool_choice_disabled and not tools
@@ -8503,6 +8511,20 @@ class ExternalProviderClient:
             await self.served_context_window(model)
             cached = _served_owners.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
+
+    @property
+    def supports_mcp_match_exchange(self) -> bool:
+        """Only opt in known engines after the custom connection's template probe."""
+        if self.provider_type == "llama_cpp":
+            return True
+        return (
+            self.provider_type == "custom"
+            and self.api_type == "chat_completions"
+            and (
+                self._served_as == "llama_cpp"
+                or (self._engine is not None and self._engine.id == "strata")
+            )
+        )
 
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
         if self.provider_type != "custom" or self.api_type != "chat_completions":

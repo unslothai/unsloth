@@ -51,7 +51,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
-from core.inference.chat_template_helpers import append_assistant_turn
+from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -456,6 +456,8 @@ class ToolLoopRun:
     served_window: Callable[[], Awaitable[int | None]] | None = None
     max_tokens: int | None = None
     loaded_mcp_tools: tuple = ()
+    # None declares deferred schemas on the wire. An empty exchange keeps the listing fixed.
+    mcp_match_exchange: dict | None = None
 
 
 @dataclass(frozen = True)
@@ -1661,6 +1663,19 @@ async def _stream_with_studio_tools(
             yield _sse(event)
         conversation.extend(autoinject["messages"])
 
+    exchange = run.mcp_match_exchange
+    if (
+        exchange
+        and exchange.get("messages")
+        and tool_choice != "none"
+        and not forced_tool_name(tool_choice)
+        and not run.continue_final_message
+        and (unlimited or remaining > 0)
+    ):
+        for event in exchange["events"]:
+            yield _sse(event)
+        conversation.extend(exchange["messages"])
+
     round_id = 0
     executed_any = False
     model_name = run.model or "external"
@@ -1711,10 +1726,17 @@ async def _stream_with_studio_tools(
         provider_error_line: str | None = None
         provider_error: Any = None
 
-        # External APIs cannot separate decoding schemas from the prompt's tools.
-        active_tools = controller.active_tools(include_deferred = True)
+        # Text healing still needs the schemas delivered in search results.
+        active_tools = controller.active_tools(include_deferred = exchange is None)
+        decoding_tools = (
+            controller.active_tools(include_deferred = True)
+            if exchange is not None
+            else active_tools
+        )
+        if hasattr(transport, "grammar_tools"):
+            transport.grammar_tools = decoding_tools if decoding_tools != active_tools else None
         loaded = (
-            [t for t in active_tools if (t.get("function") or {}).get("name") not in heal_names]
+            [t for t in decoding_tools if (t.get("function") or {}).get("name") not in heal_names]
             if heal_names
             else []
         )
@@ -2333,7 +2355,7 @@ async def _stream_with_studio_tools(
                         window,
                         run.max_tokens,
                         getattr(transport, "sent_messages", None) or conversation,
-                        controller.active_tools(include_deferred = True),
+                        controller.active_tools(include_deferred = exchange is None),
                         turn,
                         calls,
                         tool_messages,
