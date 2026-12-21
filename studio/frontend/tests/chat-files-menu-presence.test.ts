@@ -88,6 +88,9 @@ test("new inventories only build file groups and rows while the popover content 
         SUMMARY_PREVIEW_ROWS: 5,
         useChatHasMessages: () => true,
       },
+      "../lib/chat-edits": {},
+      "../api/chat-api": {},
+      "../stores/chat-edits-store": { useChatEdits: () => [] },
       "@/features/library": {
         formatSize: (bytes: number | null) =>
           bytes === null ? null : `${bytes} B`,
@@ -232,6 +235,9 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "@/components/ui/touch-click": {},
     "../lib/chat-summary": {},
     "./chat-summary": {},
+    "../lib/chat-edits": {},
+    "../api/chat-api": {},
+    "../stores/chat-edits-store": {},
     "@/lib/native-files": {},
     "@/lib/toast": {},
     "@assistant-ui/react": {},

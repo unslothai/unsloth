@@ -54,7 +54,7 @@ test("the checklist tool rides along only with multi-step tools, in every reques
 });
 
 
-test("the checklist shows inline in the trace and in the Plan tab, with no composer strip to open the wrong chat's plan", () => {
+test("the checklist shows inline in the trace and in the To-dos tab, with no composer strip to open the wrong chat's to-dos", () => {
   const thread = readFileSync(new URL("../src/components/assistant-ui/thread.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(thread, /TaskListStrip/);
   assert.match(thread, /update_todos: withToolConfirmation\(TaskListToolUI\)/);

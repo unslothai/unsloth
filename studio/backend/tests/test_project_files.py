@@ -732,3 +732,70 @@ def test_reuse_still_requires_the_owner(env, monkeypatch):
     with pytest.raises(HTTPException) as caught:
         _create(env, monkeypatch, "p2", True)
     assert caught.value.status_code == 403
+
+
+def _read(root, path, **kwargs):
+    handle, size = project_files.open_file(str(root), path, **kwargs)
+    with os.fdopen(handle, "rb") as opened:
+        return opened.read(), size
+
+
+def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
+    _tree(tmp_path, ["a/b/c/d/e/deep.txt", "top.txt"])
+    assert _read(tmp_path, "a/b/c/d/e/deep.txt") == (b"x", 1)
+    assert _read(tmp_path, "./a\\b/c/d/e/deep.txt")[0] == b"x"
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "id_rsa").write_text("k")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("c")
+    for path in ("", "..", "../x", "/etc/passwd", "a", "a/b", "missing.txt", ".ssh/id_rsa", ".git/config"):
+        with pytest.raises(project_files.ProjectPathError):
+            project_files.open_file(str(tmp_path), path)
+    with pytest.raises(project_files.ProjectPathError):
+        project_files.open_file(str(tmp_path), "top.txt", skip_names = frozenset({"top.txt"}))
+
+
+@needs_symlinks
+def test_a_file_behind_a_link_out_of_the_root_never_opens(tmp_path):
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    (root / "inside").mkdir()
+    (root / "inside" / "ok.txt").write_text("ok")
+    os.symlink(outside, root / "escape")
+    os.symlink(outside / "secret.txt", root / "secret-link.txt")
+    os.symlink(root / "inside" / "ok.txt", root / "alias.txt")
+    for path in ("escape/secret.txt", "secret-link.txt"):
+        with pytest.raises(project_files.ProjectPathError):
+            project_files.open_file(str(root), path)
+    assert _read(root, "alias.txt")[0] == b"ok"
+
+
+def test_route_serves_project_files_as_downloads_and_hides_the_managed_bookkeeping(env):
+    _tree(env.repo, ["src/pkg/mod/sub/deep/app.py"])
+    (env.repo / "page.html").write_text("<script>alert(1)</script>")
+    (env.repo / "shot.png").write_bytes(b"\x89PNG")
+    with _routes() as client:
+        url = "/api/chat/projects/p1/files/content"
+        assert client.get("/api/chat/projects/nope/files/content", params = {"path": "a"}).status_code == 404
+        _use_repo(env)
+        deep = client.get(url, params = {"path": "src/pkg/mod/sub/deep/app.py"})
+        assert deep.status_code == 200, deep.text
+        assert deep.content == b"x"
+        assert deep.headers["x-content-type-options"] == "nosniff"
+        page = client.get(url, params = {"path": "page.html"})
+        assert page.headers["content-type"] == "application/octet-stream"
+        assert page.headers["content-disposition"].startswith("attachment;")
+        assert client.get(url, params = {"path": "shot.png"}).headers["content-type"] == "image/png"
+        for path in ("..", "../repo/main.py", str(env.outside), "src", ".git/config"):
+            assert client.get(url, params = {"path": path}).status_code == 404, path
+
+
+def test_route_refuses_a_file_too_large_to_open(env, monkeypatch):
+    _use_repo(env)
+    monkeypatch.setattr(project_files, "FILE_MAX_BYTES", 4)
+    with _routes() as client:
+        response = client.get("/api/chat/projects/p1/files/content", params = {"path": "main.py"})
+    assert response.status_code == 413

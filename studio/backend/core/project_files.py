@@ -135,6 +135,43 @@ def list_directory(
     return {"path": "/".join(parts), "entries": entries, "truncated": truncated}
 
 
+FILE_MAX_BYTES = 50 * 1024 * 1024
+
+
+def open_file(root: str, path: Optional[str], skip_names: frozenset = frozenset()) -> tuple[int, int]:
+    """A read-only descriptor and size for a regular file inside root, at any depth.
+
+    Same rules as the listing: no .git, no sensitive names, no link that leads out. The caller closes it.
+    """
+    parts = relative_parts(path)
+    if not parts or (len(parts) == 1 and parts[0] in skip_names) or not os.path.isdir(root):
+        raise ProjectPathError(path)
+    root = os.path.realpath(root)
+    real = os.path.realpath(os.path.join(root, *parts))
+    if not _within(root, real):
+        raise ProjectPathError(path)
+    try:
+        # O_NOFOLLOW: a link swapped in after realpath would otherwise be followed.
+        handle = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    except OSError as exc:
+        raise ProjectPathError(path) from exc
+    try:
+        info = os.fstat(handle)
+        # Re-check against the open descriptor, or a parent swapped for a link escapes.
+        again = os.path.realpath(os.path.join(root, *parts))
+        checked = os.stat(again)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or not _within(root, again)
+            or (checked.st_dev, checked.st_ino) != (info.st_dev, info.st_ino)
+        ):
+            raise ProjectPathError(path)
+    except BaseException:
+        os.close(handle)
+        raise
+    return handle, info.st_size
+
+
 def _is_subsequence(needle: str, haystack: str) -> bool:
     it = iter(haystack)
     return all(ch in it for ch in needle)

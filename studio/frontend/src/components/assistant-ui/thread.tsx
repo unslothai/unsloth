@@ -76,6 +76,7 @@ import {
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
+import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import { observeReplyPaint } from "@/components/assistant-ui/reply-paint";
 import { observeDistantRow } from "@/components/assistant-ui/distant-rows";
@@ -3293,6 +3294,7 @@ const ComposerAnimated: FC<{
           disableQueue={disableQueue}
         />
       </div>
+      <ComposerWorkspaceRow />
     </div>
   );
 };

@@ -5846,6 +5846,36 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .chat-files-list::-webkit-scrollbar {
 	display: none;
 }
+/* The composer's Work in pickers: the search box stays, the rows scroll with the bar near the edge. */
+.workspace-picker-menu > [data-slot="dropdown-menu-viewport"] {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+/* The plus menu's scrollbar: a 4px pill near the edge, not the system bar. */
+.workspace-picker-list {
+	margin-inline-end: calc(-8px * var(--ui-space-scale, 1));
+	/* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
+	scrollbar-width: auto;
+	scrollbar-color: auto;
+}
+.workspace-picker-list::-webkit-scrollbar {
+	width: 12px;
+}
+.workspace-picker-list::-webkit-scrollbar-track {
+	margin-block: 4px;
+	background: transparent;
+}
+.workspace-picker-list::-webkit-scrollbar-thumb {
+	border-style: solid;
+	border-color: transparent;
+	border-width: 0 4px 0 4px;
+	border-radius: 9999px;
+	background: rgb(99 99 99 / calc(0.15 * var(--contrast-wash-gain, 1))) padding-box;
+}
+.dark .workspace-picker-list::-webkit-scrollbar-thumb {
+	background-color: rgb(164 164 164 / calc(0.4 * var(--contrast-wash-gain, 1)));
+}
 /* The scrollbar at the menu's very edge: the side padding moves inside the scrolling viewport. */
 .composer-row-menu[data-slot] {
 	padding-inline: 0 !important;

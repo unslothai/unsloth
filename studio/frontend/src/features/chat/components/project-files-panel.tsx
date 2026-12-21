@@ -17,6 +17,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
   useCallback,
@@ -174,20 +175,81 @@ function PathLabel({ path }: { path: string }): ReactElement {
   );
 }
 
+/** The row's body: a button that opens the file when the panel can show one, else plain. */
+function FileBody({
+  path,
+  onOpen,
+  className,
+  style,
+  children,
+}: {
+  path: string;
+  onOpen?: (path: string) => void;
+  className: string;
+  style?: CSSProperties;
+  children: ReactNode;
+}): ReactElement {
+  if (!onOpen) {
+    return (
+      <div className={className} style={style}>
+        {children}
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(path)}
+      className={cn(
+        className,
+        "cursor-pointer rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+      )}
+      style={style}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** The chat's own edits, drawn like the Git status labels of this panel. */
+function ChatMark({ mark }: { mark?: "A" | "M" }): ReactElement | null {
+  if (!mark) return null;
+  return (
+    <span
+      title={mark === "A" ? "Created by this chat" : "Changed by this chat"}
+      data-changed-by-chat={mark}
+      className={cn(
+        "shrink-0 rounded-full px-1.5 py-0.5 text-ui-10 font-medium",
+        TONE_CLASS[mark === "A" ? "green" : "amber"],
+      )}
+    >
+      {mark === "A" ? "New" : "Edited"}
+    </span>
+  );
+}
+
 function FlatFileRow({
   path,
   leading,
+  mark,
   onCopy,
   onAdd,
+  onOpen,
 }: {
   path: string;
   leading?: ReactNode;
+  mark?: "A" | "M";
   onCopy: (path: string) => void;
   onAdd: (path: string) => void;
+  onOpen?: (path: string) => void;
 }): ReactElement {
   return (
     <div className={ROW_CLASS}>
-      <div className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm">
+      <FileBody
+        path={path}
+        onOpen={onOpen}
+        className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm"
+      >
         {leading}
         <HugeiconsIcon
           icon={File01Icon}
@@ -195,7 +257,8 @@ function FlatFileRow({
           className="size-4 shrink-0 text-muted-foreground"
         />
         <PathLabel path={path} />
-      </div>
+        <ChatMark mark={mark} />
+      </FileBody>
       <RowActions path={path} file={true} onCopy={onCopy} onAdd={onAdd} />
     </div>
   );
@@ -220,8 +283,16 @@ function ChangeStatusLabel({
 
 export function ProjectFilesPanel({
   projectId,
+  className,
+  changedByChat,
+  onOpenFile,
 }: {
   projectId: string;
+  className?: string;
+  /** Files this chat's edit calls created (A) or changed (M). */
+  changedByChat?: ReadonlyMap<string, "A" | "M">;
+  /** Given where a file can open, as in the side panel. */
+  onOpenFile?: (path: string) => void;
 }): ReactElement {
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -395,8 +466,10 @@ export function ProjectFilesPanel({
               <FlatFileRow
                 key={result.path}
                 path={result.path}
+                mark={changedByChat?.get(result.path)}
                 onCopy={copyPath}
                 onAdd={addToChat}
+                onOpen={onOpenFile}
               />
             ))
           )}
@@ -420,8 +493,10 @@ export function ProjectFilesPanel({
               key={`${change.status}:${change.path}`}
               path={change.path}
               leading={<ChangeStatusLabel status={change.status} />}
+              mark={changedByChat?.get(change.path)}
               onCopy={copyPath}
               onAdd={addToChat}
+              onOpen={change.status === "deleted" ? undefined : onOpenFile}
             />
           ))
         )}
@@ -507,7 +582,9 @@ export function ProjectFilesPanel({
       }
       return (
         <div key={key} className={ROW_CLASS}>
-          <div
+          <FileBody
+            path={path}
+            onOpen={onOpenFile}
             className={cn(
               "flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-2.5 text-sm",
               entry.hidden && "text-muted-foreground",
@@ -523,10 +600,11 @@ export function ProjectFilesPanel({
             <span className="min-w-0 flex-1 truncate" title={path}>
               {entry.name}
             </span>
+            <ChatMark mark={changedByChat?.get(path)} />
             <span className="shrink-0 text-ui-11 text-muted-foreground">
               {entry.size == null ? "" : formatBytes(entry.size)}
             </span>
-          </div>
+          </FileBody>
           <RowActions
             path={path}
             file={true}
@@ -539,7 +617,7 @@ export function ProjectFilesPanel({
   }
 
   return (
-    <div className="mt-8 rounded-2xl bg-muted/30 px-4 py-4">
+    <div className={cn("mt-8 rounded-2xl bg-muted/30 px-4 py-4", className)}>
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex h-9 min-w-0 flex-1 basis-48 items-center gap-2 rounded-full border border-border bg-background px-3.5 transition-colors focus-within:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
           <HugeiconsIcon

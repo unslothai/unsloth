@@ -4,7 +4,7 @@
 import { Thread } from "@/components/assistant-ui/thread";
 import { SurfaceTabIdContext, useBrowserStore } from "@/features/browser";
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
-import { currentEntry } from "@/features/browser/store";
+import { chatKeyOfThread, currentEntry, onChatAdopted } from "@/features/browser/store";
 import { useT } from "@/i18n";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { MessageCirclePlusIcon } from "@hugeicons/core-free-icons";
@@ -12,6 +12,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { sideChatHistory } from "../lib/side-chat";
 import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
 import { useSelectionQuotes } from "../quotes/selection-quotes-store";
@@ -22,6 +23,17 @@ import {
   useSideChatInbox,
 } from "../side-chat-return";
 import { trackThreadScroll } from "../thread-scroll-flag";
+import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
+import {
+  adoptSideChats,
+  bindSideChatTab,
+  closedSideChats,
+  forgetSideChats,
+  newSideChatId,
+  saveSideChat,
+  sideChatTitle,
+  useSideChatHistory,
+} from "../stores/side-chat-history";
 
 type MessageLike = { role: string; content: readonly unknown[] };
 
@@ -89,7 +101,95 @@ function SideChatInboxReader({ chat }: { chat: string }) {
   return null;
 }
 
-function SideChatEmpty() {
+// Hooked once: a new chat's side chats follow it to its saved id, a deleted chat's go with it.
+let followingChats = false;
+function followMainChats(): void {
+  if (followingChats) return;
+  followingChats = true;
+  onChatAdopted(adoptSideChats);
+  onChatThreadsDeleted((threadIds) => {
+    for (const threadId of threadIds) forgetSideChats(chatKeyOfThread(threadId));
+  });
+}
+
+/**
+ * Keeps this tab's side chat under its main chat: restored on reload, saved as it changes, and
+ * left in that chat's history when the tab closes. Only that chat can reopen it.
+ */
+function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
+  const aui = useAui();
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
+  useEffect(() => {
+    followMainChats();
+    const { open, sessions } = useSideChatHistory.getState();
+    const saved = sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
+    if (saved) aui.thread().import(saved.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+    else bindSideChatTab(tabId, null);
+    let last = "";
+    const save = () => {
+      const thread = aui.thread().getState();
+      if (thread.isRunning || thread.messages.length === 0) return;
+      const repo = aui.thread().export();
+      const key = JSON.stringify(repo);
+      if (key === last) return;
+      last = key;
+      // Read each time: Reopen rebinds the tab to the session it brought back.
+      let sessionId = useSideChatHistory.getState().open[tabId];
+      if (!sessionId) {
+        sessionId = newSideChatId();
+        bindSideChatTab(tabId, sessionId);
+      }
+      saveSideChat({
+        id: sessionId,
+        chat: chatRef.current,
+        title: sideChatTitle(thread.messages as readonly { role?: unknown; content?: unknown }[]),
+        updatedAt: Date.now(),
+        repo,
+      });
+    };
+    const stop = aui.subscribe(save);
+    return () => {
+      stop();
+      try {
+        save();
+      } catch {
+        // The runtime may already be gone; the last change was saved when it happened.
+      }
+      bindSideChatTab(tabId, null);
+    };
+  }, [aui, tabId]);
+  return null;
+}
+
+const MAX_REOPEN = 3;
+
+/** Reopens one of this chat's earlier side chats in this tab. */
+function ReopenSideChats({ tabId, chat }: { tabId: string; chat: string }) {
+  const t = useT();
+  const aui = useAui();
+  const sessions = useSideChatHistory(useShallow((state) => closedSideChats(state, chat).slice(0, MAX_REOPEN)));
+  if (sessions.length === 0) return null;
+  return (
+    <div className="pointer-events-auto mt-3 flex max-w-full flex-col items-center gap-1.5" data-side-chat-reopen="">
+      {sessions.map((session) => (
+        <button
+          key={session.id}
+          type="button"
+          onClick={() => {
+            aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+            bindSideChatTab(tabId, session.id);
+          }}
+          className="max-w-full cursor-pointer truncate rounded-full bg-muted px-3.5 py-1.5 text-ui-13 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {t("browser.surfaces.sideReopen", { title: session.title || t("browser.surfaces.side") })}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function SideChatEmpty({ tabId, chat }: { tabId: string; chat: string }) {
   const t = useT();
   const empty = useAuiState(({ thread }) => thread.messages.length === 0);
   if (!empty) return null;
@@ -106,6 +206,7 @@ function SideChatEmpty() {
       <p className="max-w-80 text-ui-13 text-muted-foreground">
         {t("browser.surfaces.sideDescription")}
       </p>
+      <ReopenSideChats tabId={tabId} chat={chat} />
     </div>
   );
 }
@@ -138,7 +239,7 @@ export function SideChatPanel() {
   );
 }
 
-function SideChatView({ active }: { active: boolean }) {
+function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string; chat: string }) {
   const aui = useAui();
   // Desktop drops are window-wide: without its own target, a file dropped here joins the main chat's draft.
   const { ref: nativeDrop } = useNativeFileDrop({
@@ -166,7 +267,7 @@ function SideChatView({ active }: { active: boolean }) {
         data-side-chat=""
         className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background [&_.aui-thread-viewport]:px-4"
       >
-        <SideChatEmpty />
+        <SideChatEmpty tabId={tabId} chat={chat} />
         <Thread hideWelcome={true} />
       </div>
     </ChatActiveContext.Provider>
@@ -201,8 +302,9 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
     >
       <SideChatLink tabId={tabId} chat={chat} />
       <SideChatInboxReader chat={chat} />
+      <SideChatMemory tabId={tabId} chat={chat} />
       <SideChatOriginContext.Provider value={origin}>
-        {slot ? createPortal(<SideChatView active={active} />, slot) : null}
+        {slot ? createPortal(<SideChatView active={active} tabId={tabId} chat={chat} />, slot) : null}
       </SideChatOriginContext.Provider>
     </ChatRuntimeProvider>
   );

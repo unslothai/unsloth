@@ -457,6 +457,7 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
         </ContextMenuItem>
         <SurfaceContextItem id="activity" />
         <SurfaceContextItem id="files" />
+        <SurfaceContextItem id="edits" />
       </ContextMenuContent>
     </ContextMenu>
   );

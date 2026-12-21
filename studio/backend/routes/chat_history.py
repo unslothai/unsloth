@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal, Optional, Union
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.routing import APIRoute
+from fastapi.responses import StreamingResponse
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -387,6 +388,12 @@ class ChatProjectWorkingFolder(BaseModel):
 
 class ChatProjectFolderAccess(BaseModel):
     serverPath: bool = False
+
+
+class StudioDevice(BaseModel):
+    # None for a managed account: the host's name is the owner's to share.
+    name: Optional[str] = None
+    platform: Literal["mac", "windows", "linux"]
 
 
 class ChatProjectCreate(ChatProject):
@@ -1764,6 +1771,16 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
     return path, (st.st_dev, st.st_ino)
 
 
+@router.get("/device", response_model = StudioDevice)
+def get_studio_device(current_subject: str = Depends(get_current_subject)):
+    """The machine chats' tools run on, as the composer's Work in menu names it."""
+    from core.device_name import device_name, device_platform
+
+    return StudioDevice(
+        name = device_name() if is_owner_context() else None, platform = device_platform()
+    )
+
+
 @router.get("/project-folder-access", response_model = ChatProjectFolderAccess)
 def get_project_folder_access(current_subject: str = Depends(get_current_subject)):
     return ChatProjectFolderAccess(serverPath = policy.server_folder_pick_permitted())
@@ -1869,6 +1886,68 @@ def search_project_files(
 
     root, _ = _project_files_root(project_id)
     return ProjectFileSearch(**project_files.search_files(root, q, limit))
+
+
+# Images keep their type; anything else is an opaque download, so a file in the folder never runs as a page.
+_PROJECT_FILE_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+
+
+@router.get("/projects/{project_id}/files/content")
+def read_project_file(
+    project_id: str,
+    path: str = Query(..., min_length = 1, max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
+):
+    """A file in the folder the project's tools run in, at any depth. Paths outside it are 404."""
+    from urllib.parse import quote
+
+    from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
+
+    root, chosen = _project_files_root(project_id)
+    try:
+        handle, size = project_files.open_file(
+            root, path, skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES
+        )
+    except project_files.ProjectPathError as exc:
+        raise HTTPException(status_code = 404, detail = "File not found") from exc
+    if size > project_files.FILE_MAX_BYTES:
+        os.close(handle)
+        raise HTTPException(status_code = 413, detail = "The file is too large to open here.")
+    name = os.path.basename(path.replace("\\", "/").rstrip("/"))
+    media_type = _PROJECT_FILE_IMAGE_TYPES.get(os.path.splitext(name)[1].lower())
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Length": str(size),
+    }
+    if media_type is None:
+        media_type = "application/octet-stream"
+        ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+        headers["Content-Disposition"] = (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
+        )
+
+    def _read():
+        # Exactly Content-Length: a running tool can still append to the file.
+        remaining = size
+        with os.fdopen(handle, "rb") as opened:
+            while remaining > 0:
+                chunk = opened.read(min(64 * 1024, remaining))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(_read(), media_type = media_type, headers = headers)
 
 
 @router.get("/projects/{project_id}/changes", response_model = ProjectChanges)

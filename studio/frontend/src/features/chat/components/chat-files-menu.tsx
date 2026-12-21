@@ -85,7 +85,10 @@ import {
   useState,
 } from "react";
 import { create } from "zustand";
+import { readProjectFile } from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
+import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
+import { useChatEdits } from "../stores/chat-edits-store";
 import {
   type ChatFile,
   type ChatFileSort,
@@ -251,7 +254,14 @@ export function dataUrlBlob(url: string): Blob {
 }
 
 /** False when files open outside the browser panel. */
-export async function openChatFile(file: ChatFile): Promise<boolean> {
+export async function openChatFile(
+  file: ChatFile,
+  options: {
+    view?: "preview" | "changes";
+    /** Reads the bytes another way, as a project's folder does past the sandbox route's depth. */
+    load?: () => Promise<Blob>;
+  } = {},
+): Promise<boolean> {
   if (!filesOpenInBrowser()) return false;
   // Same key as the chat's file cards, so both reuse one tab.
   const key = file.sandbox
@@ -260,7 +270,9 @@ export async function openChatFile(file: ChatFile): Promise<boolean> {
   const html =
     file.kind === "html" || /\.html?$/i.test(file.sandbox?.name ?? "");
   let blob: Blob;
-  if (file.sandbox) {
+  if (options.load) {
+    blob = await options.load();
+  } else if (file.sandbox) {
     blob = await loadSandboxFile(file.sandbox.sessionId, file.sandbox.name);
   } else if (file.dataUrl) {
     blob = dataUrlBlob(file.dataUrl);
@@ -277,7 +289,7 @@ export async function openChatFile(file: ChatFile): Promise<boolean> {
       name: file.name,
       code: await blob.text(),
       diff,
-      view: diff ? "changes" : "preview",
+      view: diff ? (options.view ?? "changes") : "preview",
     });
     return true;
   }
@@ -285,7 +297,9 @@ export async function openChatFile(file: ChatFile): Promise<boolean> {
     blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
   openFileInBrowser({ blob, name: file.name, contentType, key, diff });
   const tabId = useBrowserStore.getState().activeTabId;
-  if (diff && tabId) useBrowserStore.getState().setFileView(tabId, { mode: "changes" });
+  if (diff && tabId) {
+    useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes" });
+  }
   return true;
 }
 
@@ -960,6 +974,11 @@ function ChatFilesContents({
 // Published from inside the chat's runtime, so the header's panel menu, outside it, sees it too.
 const useFilesProject = create<{ projectId: string | null }>(() => ({ projectId: null }));
 
+/** The project the shown chat belongs to, published outside the runtime for the panel's views. */
+export function useFilesProjectId(): string | null {
+  return useFilesProject((state) => state.projectId);
+}
+
 const ProjectFilesPanel = lazy(() =>
   import("./project-files-panel").then((module) => ({ default: module.ProjectFilesPanel })),
 );
@@ -989,11 +1008,22 @@ function ChatFilesList() {
   );
 }
 
+// Which list Files shows in a project chat; the composer's folder opens it on the project's.
+const useFilesSource = create<{ source: "chat" | "project" }>(() => ({ source: "chat" }));
+
+/** Opens Files on the project's folder. */
+export function openProjectFolderFiles(): void {
+  useFilesSource.setState({ source: "project" });
+  useBrowserStore.getState().openSurface({ surface: "files" });
+}
+
 export function ChatFilesPanel() {
   const t = useT();
   // The published scope, not context: the mobile and project overlays render outside the runtime.
   const projectId = useFilesProject((state) => state.projectId);
-  const [source, setSource] = useState<"chat" | "project">("chat");
+  const source = useFilesSource((state) => state.source);
+  const setSource = (value: "chat" | "project") => useFilesSource.setState({ source: value });
+  const edits = useChatEdits();
   if (!projectId) return <ChatFilesList />;
   return (
     <div className="flex size-full min-h-0 flex-col">
@@ -1019,13 +1049,63 @@ export function ChatFilesPanel() {
         ) : (
           <Suspense fallback={null}>
             <div className="p-3">
-              <ProjectFilesPanel projectId={projectId} />
+              <ProjectFilesPanel
+                projectId={projectId}
+                className="mt-0"
+                changedByChat={changedByChat(edits)}
+                onOpenFile={(path) => {
+                  const edited = edits.find((file) => file.path === path);
+                  const open = edited
+                    ? openEditedFile(projectId, edited, "preview")
+                    : openProjectFile(projectId, path);
+                  open.catch(() => toast.error(t("browser.surfaces.editsOpenFailed", { name: path })));
+                }}
+              />
             </div>
           </Suspense>
         )}
       </div>
     </div>
   );
+}
+
+/** The chat's own edits marked in the project tree: A for a file it created, M for one it changed. */
+function changedByChat(edits: readonly EditedFile[]): ReadonlyMap<string, "A" | "M"> {
+  return new Map(edits.map((file) => [file.path, file.created ? "A" : "M"]));
+}
+
+/** Opens the project's copy of an edited file in a panel tab, its edits under Changes. */
+export async function openEditedFile(
+  projectId: string,
+  file: EditedFile,
+  view: "preview" | "changes",
+): Promise<boolean> {
+  const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
+  return openChatFile(
+    {
+      id: `edit:${file.path}`,
+      name: file.name,
+      kind: "file",
+      messageId: null,
+      prompt: null,
+      sandbox: { sessionId, name: file.path },
+      edits: [unifiedDiff(file)],
+    },
+    { view, load: () => readProjectFile(projectId, file.path) },
+  );
+}
+
+/** Opens a file of the project's folder in a panel tab, on the same key the chat's file cards use. */
+export function openProjectFile(projectId: string, path: string): Promise<boolean> {
+  const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
+  return openChatFile({
+    id: `project:${path}`,
+    name: path.split("/").pop() || path,
+    kind: "file",
+    messageId: null,
+    prompt: null,
+    sandbox: { sessionId, name: path },
+  }, { load: () => readProjectFile(projectId, path) });
 }
 
 export function FilesProjectBridge() {

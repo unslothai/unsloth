@@ -7,11 +7,18 @@ import {
   registerSurface,
   useBrowserStore,
 } from "@/features/browser";
-import { usePanelRunSettings, usePanelRunning } from "@/features/browser/surfaces";
+import {
+  type SurfaceHost,
+  setSurfaceHost,
+  usePanelRunSettings,
+  usePanelRunning,
+  useSurfaceHost,
+} from "@/features/browser/surfaces";
 import { useShortcut } from "@/features/settings";
 import {
   Activity01Icon,
   CheckListIcon,
+  FileDiffIcon,
   FolderLibraryIcon,
   MessageCirclePlusIcon,
   Telescope02Icon,
@@ -28,8 +35,10 @@ import {
   FilesProjectBridge,
   useChatHasFiles,
 } from "./components/chat-files-menu";
-import { ResearchActivityPanel } from "./components/research-activity-panel";
 import { SummaryBridge } from "./components/chat-summary";
+import { EditsBridge, EditsPanel } from "./components/edits";
+import { useHasChatEdits } from "./stores/chat-edits-store";
+import { ResearchActivityPanel } from "./components/research-activity-panel";
 import {
   MainThreadBridge,
   SideChatPanel,
@@ -45,6 +54,21 @@ import {
   terminalResearchStatuses,
   useResearchRunStore,
 } from "./stores/research-run-store";
+
+/** The New Chat runtime as a surface host. */
+const chatHost: SurfaceHost = {
+  useHasCalls: useHasToolActivity,
+  useHasSteps: () => Boolean(useTaskList()),
+  useHasFiles: useChatHasFiles,
+  useHasEdits: useHasChatEdits,
+  useResearchRunId: () => {
+    const threadId = useChatRuntimeStore((state) => state.activeThreadId);
+    return useResearchRunStore((state) =>
+      threadId ? state.latestRunByThreadId[threadId] : undefined,
+    );
+  },
+};
+setSurfaceHost(chatHost);
 
 const FILES = { surface: "files" } as const;
 const PLAN = { surface: "plan" } as const;
@@ -62,7 +86,7 @@ registerSurface("plan", {
   description: "browser.surfaces.planDescription",
   empty: "browser.surfaces.planEmpty",
   shortcut: "openSidePanelPlan",
-  useTarget: () => (useTaskList() ? PLAN : null),
+  useTarget: (given) => (useSurfaceHost(given).useHasSteps() ? PLAN : null),
   component: TaskListPanel,
 });
 
@@ -72,7 +96,7 @@ registerSurface("files", {
   description: "browser.surfaces.filesDescription",
   empty: "browser.surfaces.filesEmpty",
   shortcut: "openSidePanelFiles",
-  useTarget: () => (useChatHasFiles() ? FILES : null),
+  useTarget: (given) => (useSurfaceHost(given).useHasFiles() ? FILES : null),
   component: ChatFilesPanel,
 });
 
@@ -81,11 +105,8 @@ registerSurface("research", {
   title: "browser.surfaces.research",
   description: "browser.surfaces.researchDescription",
   empty: "browser.surfaces.researchEmpty",
-  useTarget: () => {
-    const threadId = useChatRuntimeStore((state) => state.activeThreadId);
-    const runId = useResearchRunStore((state) =>
-      threadId ? state.latestRunByThreadId[threadId] : undefined,
-    );
+  useTarget: (given) => {
+    const runId = useSurfaceHost(given).useResearchRunId();
     return runId ? { surface: "research", runId } : null;
   },
   component: ({ entry }) =>
@@ -110,6 +131,17 @@ registerSurface("side", {
   component: SideChatPanel,
 });
 
+const EDITS = { surface: "edits" } as const;
+
+registerSurface("edits", {
+  icon: FileDiffIcon,
+  title: "browser.surfaces.edits",
+  description: "browser.surfaces.editsDescription",
+  empty: "browser.surfaces.editsEmpty",
+  useTarget: (given) => (useSurfaceHost(given).useHasEdits() ? EDITS : null),
+  component: EditsPanel,
+});
+
 const ACTIVITY = { surface: "activity" } as const;
 
 registerSurface("activity", {
@@ -118,13 +150,11 @@ registerSurface("activity", {
   description: "browser.surfaces.activityDescription",
   empty: "browser.surfaces.activityEmpty",
   shortcut: "openSidePanelActivity",
-  useTarget: () => {
-    const tools = useHasToolActivity();
-    const plan = Boolean(useTaskList());
-    const threadId = useChatRuntimeStore((state) => state.activeThreadId);
-    const research = useResearchRunStore((state) =>
-      Boolean(threadId && state.latestRunByThreadId[threadId]),
-    );
+  useTarget: (given) => {
+    const host = useSurfaceHost(given);
+    const tools = host.useHasCalls();
+    const plan = host.useHasSteps();
+    const research = Boolean(host.useResearchRunId());
     return tools || plan || research ? ACTIVITY : null;
   },
   component: ActivityPanel,
@@ -139,12 +169,10 @@ const viewShortcut = (available: boolean) => ({
 });
 
 function WorkspaceShortcuts() {
-  const threadId = useChatRuntimeStore((state) => state.activeThreadId);
-  const research = useResearchRunStore((state) =>
-    Boolean(threadId && state.latestRunByThreadId[threadId]),
-  );
-  const plan = Boolean(useTaskList());
-  const activity = useHasToolActivity() || plan || research;
+  const host = chatHost;
+  const research = Boolean(host.useResearchRunId());
+  const plan = host.useHasSteps();
+  const activity = host.useHasCalls() || plan || research;
   // The plan is Activity's first section now; its chord opens Activity there.
   useShortcut("openSidePanelPlan", openView(ACTIVITY), viewShortcut(plan));
   useShortcut(
@@ -155,7 +183,7 @@ function WorkspaceShortcuts() {
   useShortcut(
     "openSidePanelFiles",
     openView(FILES),
-    viewShortcut(useChatHasFiles()),
+    viewShortcut(host.useHasFiles()),
   );
   useShortcut("openSidePanelSideChat", openView(SIDE), viewShortcut(true));
   return null;
@@ -185,6 +213,7 @@ export function WorkspaceBridges() {
       <TaskListBridge />
       <MainThreadBridge />
       <ActivityBridge />
+      <EditsBridge />
       <WorkspaceShortcuts />
       <PanelRunningBridge />
       <FilesProjectBridge />

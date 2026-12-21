@@ -147,7 +147,7 @@ function PlanActions({ items }: { items: readonly TaskItem[] }) {
     reset.current = setTimeout(() => setCopied(false), 1500);
   };
   const save = () =>
-    downloadFile(markdown(), "plan.md", "text/markdown;charset=utf-8").catch((error) => {
+    downloadFile(markdown(), "to-dos.md", "text/markdown;charset=utf-8").catch((error) => {
       if (!isDownloadCancelled(error)) toast.error(t("browser.surfaces.planSaveFailed"));
     });
   return (
@@ -192,9 +192,14 @@ export function PlanSection({ items }: { items: readonly TaskItem[] }) {
   );
 }
 
+/** The chat runtime's steps, fed to To-dos. */
 export function TaskListPanel() {
+  return <TodosView steps={useTaskList()} />;
+}
+
+/** To-dos from plain data, so any agent's step list can show here. */
+export function TodosView({ steps: items }: { steps: readonly TaskItem[] | null }) {
   const t = useT();
-  const items = useTaskList();
   if (!items) {
     return (
       <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">

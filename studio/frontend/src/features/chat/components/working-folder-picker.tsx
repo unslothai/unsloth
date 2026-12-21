@@ -65,20 +65,25 @@ export type WorkingFolderDetail = {
   problem?: string | null;
 };
 
-export function WorkingFolderPicker({
-  value,
+/** Whether this caller can pick a working folder at all. */
+export function useCanChooseFolder(): boolean {
+  const isOwner = useIsAccountOwner();
+  const supported = useNativePathLeasesSupported();
+  const browse = useServerFolderPick(!isTauri && isOwner);
+  return (isTauri && supported && isOwner) || browse;
+}
+
+/** Picks a folder the way this install can: the native dialog on Desktop, the server browser otherwise. */
+export function useFolderChoice({
   onChange,
   disabled,
-  needsReselect = false,
   onPendingChange,
-  detail,
+  initialPath,
 }: {
-  value: string | null;
   onChange: (value: WorkingFolderSelection | null) => void | Promise<void>;
   disabled?: boolean;
-  needsReselect?: boolean;
   onPendingChange?: (pending: boolean) => void;
-  detail?: WorkingFolderDetail;
+  initialPath?: string;
 }) {
   const t = useT();
   const isOwner = useIsAccountOwner();
@@ -125,6 +130,55 @@ export function WorkingFolderPicker({
       }
     }
   }
+
+  const browser = browsing ? (
+    <Suspense fallback={null}>
+      <FolderBrowser
+        open={true}
+        onOpenChange={setBrowsing}
+        onSelect={(path) =>
+          void change(true, {
+            serverPath: path,
+            displayName:
+              path
+                .replace(/[\\/]+$/, "")
+                .split(/[\\/]/)
+                .pop() || path,
+          })
+        }
+        initialPath={initialPath}
+        title={t("projectDialog.workingFolder.browserTitle")}
+        description={t("projectDialog.workingFolder.browserDescription")}
+        confirmLabel={t("projectDialog.workingFolder.browserConfirm")}
+        showModelHints={false}
+      />
+    </Suspense>
+  ) : null;
+  return { isOwner, native, available, picking, change, browser };
+}
+
+export function WorkingFolderPicker({
+  value,
+  onChange,
+  disabled,
+  needsReselect = false,
+  onPendingChange,
+  detail,
+}: {
+  value: string | null;
+  onChange: (value: WorkingFolderSelection | null) => void | Promise<void>;
+  disabled?: boolean;
+  needsReselect?: boolean;
+  onPendingChange?: (pending: boolean) => void;
+  detail?: WorkingFolderDetail;
+}) {
+  const t = useT();
+  const { isOwner, available, picking, change, browser } = useFolderChoice({
+    onChange,
+    disabled,
+    onPendingChange,
+    initialPath: (value && detail?.path) || undefined,
+  });
 
   const chosen = Boolean(value);
   const problem = detail?.problem && !needsReselect ? detail.problem : null;
@@ -270,29 +324,7 @@ export function WorkingFolderPicker({
                 : t("projectDialog.workingFolder.unavailable")}
         </p>
       )}
-      {browsing && (
-        <Suspense fallback={null}>
-          <FolderBrowser
-            open={true}
-            onOpenChange={setBrowsing}
-            onSelect={(path) =>
-              void change(true, {
-                serverPath: path,
-                displayName:
-                  path
-                    .replace(/[\\/]+$/, "")
-                    .split(/[\\/]/)
-                    .pop() || path,
-              })
-            }
-            initialPath={(value && detail?.path) || undefined}
-            title={t("projectDialog.workingFolder.browserTitle")}
-            description={t("projectDialog.workingFolder.browserDescription")}
-            confirmLabel={t("projectDialog.workingFolder.browserConfirm")}
-            showModelHints={false}
-          />
-        </Suspense>
-      )}
+      {browser}
     </section>
   );
 }

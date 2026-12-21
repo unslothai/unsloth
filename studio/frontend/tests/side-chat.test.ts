@@ -50,7 +50,7 @@ test("the side chat is a full chat that is never saved and never takes over the 
   assert.match(panel, /<ChatRuntimeProvider\s+modelType="base"\s+detached=\{true\}\s+side=\{side\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}\s*>/);
   assert.match(panel, /<Thread hideWelcome=\{true\} \/>/);
   // The panel sits in the main chat's runtime, which cannot nest another: the side chat runs beside it.
-  assert.match(panel, /\{slot \? createPortal\(<SideChatView active=\{active\} \/>, slot\) : null\}/);
+  assert.match(panel, /\{slot \? createPortal\(<SideChatView active=\{active\} tabId=\{tabId\} chat=\{chat\} \/>, slot\) : null\}/);
   assert.match(read("../src/features/chat/chat-page.tsx"), /\) : null\}\s*<SideChatHost active=\{active\} \/>\s*<\/LibraryAttachmentTargetContext\.Provider>/);
 
   const provider = read("../src/features/chat/runtime-provider.tsx");
@@ -157,7 +157,7 @@ test("a duplicated Side chat tab gets its own slot, so each tab shows its own si
   );
 });
 
-test("Plan and Activity show nothing from the single chat hidden behind Compare", () => {
+test("To-dos and Activity show nothing from the single chat hidden behind Compare", () => {
   const plan = read("../src/features/chat/components/task-list.tsx");
   assert.match(plan, /const shown = useChatActive\(\);\s*useEffect\(\(\) => \{\s*useTaskListStore\.setState\(\{\s*items: shown \? \(JSON\.parse\(serialized\) as TaskItem\[\] \| null\) : null,\s*\}\);\s*\}, \[serialized, shown\]\);/);
   const activity = read("../src/features/chat/components/activity.tsx");

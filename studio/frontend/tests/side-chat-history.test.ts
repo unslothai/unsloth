@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  adoptSideChats,
+  bindSideChatTab,
+  closedSideChats,
+  forgetSideChats,
+  saveSideChat,
+  sideChatTitle,
+  useSideChatHistory,
+} from "../src/features/chat/stores/side-chat-history.ts";
+import { readSrc } from "./helpers/kit.ts";
+
+const reset = () => useSideChatHistory.setState({ sessions: [], open: {} });
+const save = (id: string, chat: string, at = Date.now()) =>
+  saveSideChat({ id, chat, title: id, updatedAt: at, repo: { messages: [] } });
+const closed = (chat: string) => closedSideChats(useSideChatHistory.getState(), chat).map((session) => session.id);
+
+test("a chat's side chats are only ever offered in that chat, newest first", () => {
+  reset();
+  save("a1", "single:a");
+  save("b1", "single:b");
+  save("a2", "single:a");
+  assert.deepEqual(closed("single:a"), ["a2", "a1"]);
+  assert.deepEqual(closed("single:b"), ["b1"]);
+  // A new chat starts with none.
+  assert.deepEqual(closed("new:fresh"), []);
+});
+
+test("the side chat a tab shows is not offered to reopen until the tab lets it go", () => {
+  reset();
+  save("a1", "single:a");
+  bindSideChatTab("tab1", "a1");
+  assert.deepEqual(closed("single:a"), []);
+  bindSideChatTab("tab1", null);
+  assert.deepEqual(closed("single:a"), ["a1"]);
+});
+
+test("side chats follow a new chat to its saved id and go when it is deleted", () => {
+  reset();
+  save("n1", "new:x");
+  adoptSideChats("new:x", "single:x");
+  assert.deepEqual(closed("new:x"), []);
+  assert.deepEqual(closed("single:x"), ["n1"]);
+  forgetSideChats("single:x");
+  assert.deepEqual(closed("single:x"), []);
+});
+
+test("each chat keeps its newest ten side chats", () => {
+  reset();
+  for (let index = 0; index < 12; index++) save(`s${index}`, "single:a");
+  save("other", "single:b");
+  assert.equal(closed("single:a").length, 10);
+  assert.equal(closed("single:a")[0], "s11");
+  assert.deepEqual(closed("single:b"), ["other"]);
+});
+
+test("a side chat is named after its first question", () => {
+  assert.equal(
+    sideChatTitle([
+      { role: "assistant", content: [{ type: "text", text: "hi" }] },
+      { role: "user", content: [{ type: "text", text: "  hello\nmore" }] },
+    ]),
+    "hello",
+  );
+  assert.equal(sideChatTitle([{ role: "user", content: [{ type: "text", text: "x".repeat(60) }] }]).length, 40);
+});
+
+test("the side chat tab saves as it changes, restores on reload and offers Reopen when empty", () => {
+  const side = readSrc("features/chat/components/side-chat.tsx");
+  assert.match(side, /<SideChatMemory tabId=\{tabId\} chat=\{chat\} \/>/);
+  assert.match(side, /session\.id === open\[tabId\] && session\.chat === chatRef\.current/);
+  assert.match(side, /<ReopenSideChats tabId=\{tabId\} chat=\{chat\} \/>/);
+  assert.match(side, /onChatAdopted\(adoptSideChats\);/);
+});

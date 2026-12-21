@@ -44,7 +44,7 @@ import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatActive } from "../runtime-provider";
 import { taskProgress } from "../lib/task-list";
 import { codeToolsOn, useChatRuntimeStore } from "../stores/chat-runtime-store";
-import { useRunningToolLabel } from "./activity";
+import { useRunningActivityLine } from "./activity";
 import { useTaskList } from "./task-list";
 import {
   useEnabledMcpServersStore,
@@ -386,7 +386,7 @@ function MemoryRow() {
 function ActivitySection({ onClose }: { onClose: () => void }) {
   const t = useT();
   const plan = useTaskList();
-  const running = useRunningToolLabel();
+  const running = useRunningActivityLine();
   if (!plan && !running) return null;
   const progress = plan ? taskProgress(plan) : null;
   const open = () => afterClose(onClose, () => useBrowserStore.getState().openSurface({ surface: "activity" }));

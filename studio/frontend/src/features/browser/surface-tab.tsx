@@ -15,7 +15,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { DragDropVerticalIcon, MoreHorizontalIcon, PinIcon, PinOffIcon, ThreeDViewIcon } from "@hugeicons/core-free-icons";
+import {
+  DragDropVerticalIcon,
+  MoreHorizontalIcon,
+  PinIcon,
+  PinOffIcon,
+  Settings01Icon,
+  ThreeDViewIcon,
+} from "@hugeicons/core-free-icons";
 import { useShortcutLabel } from "@/features/settings/hooks/use-shortcut";
 import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { useT } from "@/i18n";
@@ -263,7 +270,8 @@ export function SurfaceLaunchers({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" sideOffset={6} className="browser-menu library-actions-menu w-60">
               <DropdownMenuItem onSelect={() => setEditing(true)}>
-                <span className="ps-[calc(var(--icon-size)+0.5rem)]">{t("browser.surfaces.customize")}</span>
+                <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-icon" />
+                {t("browser.surfaces.customize")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               {arranged.map((base) => (

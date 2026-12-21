@@ -158,8 +158,8 @@ test("the panel button keeps its place as the panel or run settings open", () =>
   assert.ok(readSrc("features/chat/chat-settings-sheet.tsx").includes(`pr-[calc(${inset})]`));
 });
 
-test("Plan lives in Activity, Research opens from its run, and empty views stay off the grid", () => {
-  assert.match(readSrc("features/browser/surfaces.ts"), /export const SURFACE_ORDER: readonly SurfaceId\[\] = \["activity", "files", "side"\];/);
+test("To-dos live in Activity, Research opens from its run, and empty views stay off the grid", () => {
+  assert.match(readSrc("features/browser/surfaces.ts"), /export const SURFACE_ORDER: readonly SurfaceId\[\] = \["activity", "files", "edits", "side"\];/);
   const activity = readSrc("features/chat/components/activity.tsx");
   assert.match(activity, /\{plan \? <PlanSection items=\{plan\} \/> : null\}/);
   const surfaces = readSrc("features/chat/workspace-surfaces.tsx");
