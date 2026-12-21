@@ -78,7 +78,6 @@ def _run_mlx_loop(
 
 
 def test_mlx_loop_refuses_a_tts_command_instead_of_dropping_it(monkeypatch):
-    """An unsupported checkpoint still owes the caller a terminal response."""
     sent = _run_mlx_loop(monkeypatch, [{"type": "generate_audio", "request_id": "r1"}])
 
     errors = [m for m in sent if m.get("type") in ("audio_error", "error")]

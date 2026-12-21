@@ -100,7 +100,6 @@ import type { SttSidecar } from "./use-stt-sidecar";
 
 const STT_STATUS_POLL_MS = 30_000;
 
-// The picker admits these only after the inventory finds the bundled speech decoder.
 function hasBundledSpeechDecoder(meta: ModelSelectorChangeMeta): boolean {
   return meta.isDownloaded === true && meta.audioType === "audio_vlm";
 }
@@ -473,7 +472,6 @@ export function useAudioModelSlot({
           );
           resyncEvicted(evicted, "audio");
           // Only on success: a failed attempt leaves the previous model resident.
-          // A speaking chat stays resident when another is loaded alongside it.
           selectedSpeaker.current = chatModelReadsAloud(res) ? res.model || request.model_path : null;
           lastTtsLoad.current = retryLoad;
           lastTtsLoadRequest.current = request;

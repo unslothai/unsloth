@@ -1511,7 +1511,6 @@ test("Speak routes to the selected chat decoder even when the primary also speak
   const switchedBack = await describeAudioSlot(primary, async () => omni, primary.model_identifier);
   assert.equal(switchedBack.slotModel, null);
   assert.equal(switchedBack.status, primary);
-  // A stale probe can return the primary after the kept model was ejected.
   const gone = await describeAudioSlot(primary, async () => primary, omni.model_identifier);
   assert.equal(gone.slotModel, null);
 });

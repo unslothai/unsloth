@@ -243,7 +243,6 @@ export function mossTtsMaxFrames(
     : MOSS_TTS_MAX_FRAMES;
 }
 
-/** A chat model can also read aloud. Speech-to-speech alone does not imply TTS. */
 export function chatModelReadsAloud(
   status?: Pick<InferenceStatusResponse, "audio_type" | "audio_workflows" | "speaks"> | null,
 ): boolean {
@@ -488,7 +487,6 @@ export function isGgufTtsTarget({
 
 export type MacTtsPickAction = "allow" | "use-gguf-sibling" | "reject";
 
-/** Mac picks without a native runtime or a verified MLX speech decoder need a GGUF build. */
 export function macTtsPickAction({
   isMac,
   isGguf,
@@ -832,7 +830,6 @@ export async function describeAudioSlot(
       speakingChat ??= view;
     }
   }
-  // With no explicit chat decoder selected, prefer a dedicated voice.
   if (dedicated) return dedicated;
   if (speakingChat) return speakingChat;
   // No audio model loaded: never let Eject or the header act on the chat model.

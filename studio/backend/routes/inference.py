@@ -43941,7 +43941,6 @@ def _slot_model_objects() -> list[dict]:
         audio_type = model_info.get("audio_type")
         is_sep = audio_type == AUDIO_CPP_SEP_AUDIO_TYPE
         if _chat_model_reads_aloud(model_info):
-            # Keep the chat task so the same entry remains available for text generation.
             entry["audio_workflows"] = ["speak"]
             _add_audio_voices(entry, model_info.get("audio_options"))
         elif (

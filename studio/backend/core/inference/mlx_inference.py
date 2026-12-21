@@ -8130,7 +8130,6 @@ class MLXInferenceBackend:
             _audio_type == "audio_vlm"
             and getattr(self._model, "joint_audio_text_generation", False) is True
         )
-        # Keep the chat route. Only a checkpoint with the bundled Liquid decoder can also read text.
         reads_aloud = speaks and has_lfm3_codec(
             getattr(self._model, "model_path", None), _mlx_vlm_model_config(self._model)[1]
         )
@@ -11108,7 +11107,6 @@ class MLXInferenceBackend:
         audio_options = None,
         **kwargs,
     ):
-        """Read text verbatim with LFM3's audio-only decoder and its speech sampling defaults."""
         from core.inference.audio_errors import (
             AudioBackendUnsupportedError,
             AudioGenerationCancelledError,

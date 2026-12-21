@@ -672,7 +672,6 @@ def _local_model_classification_for_task(
 
 
 def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str]]:
-    """Additional chat speech or audio.cpp workflows. None keeps the task default."""
     if audio_type == "audio_vlm":
         return ["speak"]
     if audio_type != "audiocpp_tts":

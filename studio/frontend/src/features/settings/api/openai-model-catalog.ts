@@ -92,7 +92,6 @@ export function audioModelsFromCatalog(body: unknown): AudioApiModel[] {
   if (!Array.isArray(data)) {
     return [];
   }
-  // A chat decoder can also read aloud. Keep dedicated speech models first for automatic picks.
   const audio: AudioApiModel[] = [];
   const chatSpeakers: AudioApiModel[] = [];
   for (const entry of data) {

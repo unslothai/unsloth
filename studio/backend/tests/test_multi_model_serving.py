@@ -148,14 +148,13 @@ def test_kept_mlx_chat_speaker_serves_read_aloud_and_unnamed_speech(backends):
         await inf._route_to_kept_audio_model("speak")
         return model_slots.routed_slot.get()
 
-    # Spoken replies alone are insufficient for standalone TTS.
     assert asyncio.run(route()) is None
     assert "audio_workflows" not in inf._openai_model_objects()[-1]
     info["audio_workflows"] = ["speak"]
     assert asyncio.run(route()) is speaker
     entry = inf._openai_model_objects()[-1]
     assert entry["id"] == "org/Audio"
-    assert "task" not in entry  # still listed as chat
+    assert "task" not in entry
     assert entry["audio_workflows"] == ["speak"]
     assert entry["audio_voices"] == ["female", "male"]
 

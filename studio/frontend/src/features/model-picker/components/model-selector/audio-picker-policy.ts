@@ -250,7 +250,6 @@ export function audioPickIsRoutable({
   });
 }
 
-/** LFM3 keeps its chat task. A complete local checkpoint can also offer Speak. */
 export function mlxSpeechRow(
   row: {
     audio_type?: string | null;
