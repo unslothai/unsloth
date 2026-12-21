@@ -4389,6 +4389,11 @@ export const ko = {
         label: "토큰 사용량 보고",
         description: "엔드포인트에 정확한 토큰 수를 요청해 컨텍스트 바에 실제 사용량을 표시합니다. 엔드포인트가 요청을 거부하면 끄세요.",
       },
+      remoteToolsOnly: {
+        label: "이 컴퓨터에서 도구를 실행하지 않기",
+        description:
+          "도구, 웹 검색, MCP는 원격 Unsloth에서만 실행됩니다. 원격에서 실행할 수 없으면 메시지가 전송되지 않고 채팅에 이유가 표시됩니다.",
+      },
       firstTokenWait: {
         useSettings: "설정 한도",
         description: "이 연결이 첫 토큰을 기다릴 수 있는 시간입니다. 설정 한도는 설정에서 지정한 앱 전체 대기 한도를 사용합니다.",

@@ -534,6 +534,8 @@ export function ChatProvidersSettings({
   const [autoReloadModels, setAutoReloadModels] = useState(false);
   const [sharedDraft, setSharedDraft] = useState(false);
   const [requestUsage, setRequestUsage] = useState(false);
+  const [remoteToolsOnly, setRemoteToolsOnly] = useState(false);
+  const isRemoteUnsloth = providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
   const isAccountOwner = useIsAccountOwner();
   const loginMode = useLoginMode();
   const modelFieldsAtOpenRef = useRef<string | null>(null);
@@ -1033,6 +1035,7 @@ export function ChatProvidersSettings({
     setNewModelCheckDraft("daily");
     setSharedDraft(false);
     setRequestUsage(false);
+    setRemoteToolsOnly(false);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     checkedKeyRef.current = "";
@@ -1582,6 +1585,7 @@ export function ChatProvidersSettings({
         extraHeaders,
         ...(showShareToggle && sharedDraft ? { shared: true } : {}),
         ...(showCustomReasoning && requestUsage ? { requestUsage: true } : {}),
+        ...(isRemoteUnsloth && remoteToolsOnly ? { remoteToolsOnly: true } : {}),
         apiKey: apiKey.trim(),
 
       });
@@ -1621,6 +1625,7 @@ export function ChatProvidersSettings({
         requestUsage: created.provider_type === "custom"
           ? created.request_usage === true
           : undefined,
+        remoteToolsOnly: created.remote_tools_only === true,
 
         hasApiKey: created.has_api_key,
         shared: created.shared === true,
@@ -1807,6 +1812,9 @@ export function ChatProvidersSettings({
         ...(showCustomReasoning && requestUsage !== (existing.requestUsage === true)
           ? { requestUsage }
           : {}),
+        ...(isRemoteUnsloth && remoteToolsOnly !== (existing.remoteToolsOnly === true)
+          ? { remoteToolsOnly }
+          : {}),
         ...(credentialEdit.action === "replace"
           ? { apiKey: credentialEdit.apiKey }
           : credentialEdit.action === "clear"
@@ -1851,6 +1859,7 @@ export function ChatProvidersSettings({
         requestUsage: updated.provider_type === "custom"
           ? updated.request_usage === true
           : undefined,
+        remoteToolsOnly: updated.remote_tools_only === true,
 
         hasApiKey: updated.has_api_key,
         shared: updated.shared === true,
@@ -2003,6 +2012,7 @@ export function ChatProvidersSettings({
     setNewModelCheckDraft(newModelCheckOf(provider));
     setSharedDraft(provider.shared === true);
     setRequestUsage(provider.requestUsage === true);
+    setRemoteToolsOnly(provider.remoteToolsOnly === true);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     // A browser-held key prefilled into the field was not typed, so opening the form does not check it.
@@ -3088,6 +3098,31 @@ export function ChatProvidersSettings({
                 </div>
               ) : null}
 
+              {isRemoteUnsloth ? (
+                <div className="flex items-start justify-between gap-4 py-3">
+                  <div className="space-y-1">
+                    <Label
+                      htmlFor="provider-remote-tools-only"
+                      className="text-sm font-medium"
+                    >
+                      {t("settings.apiKeys.remoteToolsOnly.label")}
+                    </Label>
+                    <p
+                      id="provider-remote-tools-only-help"
+                      className="text-xs text-muted-foreground"
+                    >
+                      {t("settings.apiKeys.remoteToolsOnly.description")}
+                    </p>
+                  </div>
+                  <Switch
+                    className="mt-[var(--ui-title-cap-inset)]"
+                    id="provider-remote-tools-only"
+                    checked={remoteToolsOnly}
+                    onCheckedChange={setRemoteToolsOnly}
+                    aria-describedby="provider-remote-tools-only-help"
+                  />
+                </div>
+              ) : null}
               {showShareToggle ? (
                 <div className="flex items-start justify-between gap-4 py-3">
                   <div className="space-y-1">
@@ -3615,9 +3650,11 @@ export function ChatProvidersSettings({
           </div>
           {runsStudioToolsLocally ? (
             <p className="-mb-1 px-1 pt-1.5 text-xs leading-snug text-muted-foreground">
-              {providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
-                ? "Search, Tools and MCP run on the remote Unsloth when it allows them, otherwise on this machine."
-                : "Search, Tools and MCP run on this machine and send results to the provider."}{" "}
+              {!isRemoteUnsloth
+                ? "Search, Tools and MCP run on this machine and send results to the provider."
+                : remoteToolsOnly
+                  ? null
+                  : "Search, Tools and MCP run on the remote Unsloth when it allows them, otherwise on this machine."}{" "}
               Risky calls still ask first.
             </p>
           ) : null}

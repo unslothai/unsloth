@@ -4350,6 +4350,11 @@ export const en = {
         label: "Report token usage",
         description: "Asks the endpoint for exact token counts so the context bar shows real usage. Turn this off if the endpoint rejects requests.",
       },
+      remoteToolsOnly: {
+        label: "Never run tools on this computer",
+        description:
+          "Tools, web search and MCP only run on the remote Unsloth. If it can't run them, your message isn't sent and the chat says why.",
+      },
       firstTokenWait: {
         useSettings: "Settings limit",
         description: "How long this connection may wait for its first token. Settings limit uses the app-wide waiting limit from Settings.",

@@ -4653,6 +4653,11 @@ export const pl = {
         label: "Raportuj użycie tokenów",
         description: "Prosi punkt końcowy o dokładną liczbę tokenów, aby pasek kontekstu pokazywał rzeczywiste użycie. Wyłącz, jeśli punkt końcowy odrzuca żądania.",
       },
+      remoteToolsOnly: {
+        label: "Nigdy nie uruchamiaj narzędzi na tym komputerze",
+        description:
+          "Narzędzia, wyszukiwanie w sieci i MCP działają tylko na zdalnym Unsloth. Jeśli nie może ich uruchomić, wiadomość nie zostanie wysłana, a czat poda powód.",
+      },
       firstTokenWait: {
         useSettings: "Limit z ustawień",
         description: "Jak długo to połączenie może czekać na pierwszy token. Limit z ustawień używa limitu oczekiwania dla całej aplikacji z Ustawień.",

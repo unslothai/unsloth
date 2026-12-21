@@ -4649,6 +4649,11 @@ export const nl = {
         label: "Tokengebruik rapporteren",
         description: "Vraagt het endpoint om exacte tokenaantallen, zodat de contextbalk het echte gebruik toont. Zet dit uit als het endpoint verzoeken weigert.",
       },
+      remoteToolsOnly: {
+        label: "Tools nooit op deze computer uitvoeren",
+        description:
+          "Tools, zoeken op het web en MCP worden alleen op de externe Unsloth uitgevoerd. Als dat niet kan, wordt je bericht niet verzonden en vertelt de chat waarom.",
+      },
       firstTokenWait: {
         useSettings: "Limiet uit instellingen",
         description: "Hoe lang deze verbinding op het eerste token mag wachten. De limiet uit instellingen gebruikt de app-brede wachtlimiet uit Instellingen.",

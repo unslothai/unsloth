@@ -4596,6 +4596,11 @@ export const sv = {
         label: "Rapportera tokenanvändning",
         description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
       },
+      remoteToolsOnly: {
+        label: "Kör aldrig verktyg på den här datorn",
+        description:
+          "Verktyg, webbsökning och MCP körs bara på fjärr-Unsloth. Om det inte kan köra dem skickas inte ditt meddelande och chatten förklarar varför.",
+      },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",
         description: "Hur länge den här anslutningen får vänta på sin första token. Gränsen från inställningar använder appens gemensamma väntegräns från Inställningar.",

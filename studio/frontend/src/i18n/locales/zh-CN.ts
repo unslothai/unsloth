@@ -4344,6 +4344,11 @@ export const zhCN = {
         label: "报告 token 用量",
         description: "向端点请求精确的 token 数，让上下文栏显示真实用量。如果端点拒绝请求，请关闭此项。",
       },
+      remoteToolsOnly: {
+        label: "绝不在此电脑上运行工具",
+        description:
+          "工具、网页搜索和 MCP 只在远程 Unsloth 上运行。如果它无法运行，你的消息不会发送，聊天中会说明原因。",
+      },
       firstTokenWait: {
         useSettings: "跟随设置",
         description: "此连接等待首个 token 的最长时间。“跟随设置”使用设置中适用于整个应用的等待上限。",

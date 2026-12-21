@@ -4623,6 +4623,11 @@ export const cs = {
         label: "Hlásit využití tokenů",
         description: "Požádá koncový bod o přesné počty tokenů, aby lišta kontextu ukazovala skutečné využití. Vypněte, pokud koncový bod požadavky odmítá.",
       },
+      remoteToolsOnly: {
+        label: "Nikdy nespouštět nástroje na tomto počítači",
+        description:
+          "Nástroje, vyhledávání na webu a MCP běží jen na vzdáleném Unsloth. Pokud je nemůže spustit, zpráva se neodešle a chat uvede důvod.",
+      },
       firstTokenWait: {
         useSettings: "Limit z nastavení",
         description: "Jak dlouho může toto připojení čekat na první token. Limit z nastavení použije limit čekání pro celou aplikaci z Nastavení.",

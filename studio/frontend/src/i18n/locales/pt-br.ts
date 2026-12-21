@@ -4431,6 +4431,11 @@ export const ptBR = {
         label: "Informar uso de tokens",
         description: "Pede ao endpoint a contagem exata de tokens para que a barra de contexto mostre o uso real. Desative se o endpoint rejeitar as solicitações.",
       },
+      remoteToolsOnly: {
+        label: "Nunca executar ferramentas neste computador",
+        description:
+          "Ferramentas, pesquisa na web e MCP só são executados no Unsloth remoto. Se ele não puder executá-los, sua mensagem não é enviada e o chat explica o motivo.",
+      },
       firstTokenWait: {
         useSettings: "Limite das configurações",
         description: "Quanto tempo esta conexão pode esperar pelo primeiro token. O limite das configurações usa o limite de espera geral do app definido em Configurações.",

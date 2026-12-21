@@ -32,6 +32,8 @@ export interface ExternalProviderConfig {
   apiType?: ProviderApiType;
   reasoningConfig?: CustomReasoningConfig;
   requestUsage?: boolean;
+  /** Remote Unsloth: its tools never run on this machine; a chat that needs them here is refused. */
+  remoteToolsOnly?: boolean;
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
@@ -813,6 +815,8 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
         ? normalizeCustomReasoningConfig(raw.reasoningConfig)
         : undefined,
     requestUsage: providerType === "custom" ? raw.requestUsage === true : undefined,
+    remoteToolsOnly:
+      providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ? raw.remoteToolsOnly === true : undefined,
     models: raw.models
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
