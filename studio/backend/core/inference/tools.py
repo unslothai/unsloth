@@ -15871,6 +15871,21 @@ async def get_enabled_mcp_tools(
     return await asyncio.to_thread(_listing)
 
 
+def mcp_servers_without_tools(server_ids) -> list[str]:
+    rows = {server["id"]: server for server in mcp_servers_db.list_servers()}
+    listed = {
+        server["id"]
+        for server in _enabled_mcp_servers(list(rows.values()))
+        if _mcp_server_allowed(server)
+        and _mcp_specs_for_server(
+            server, [public_tool(server, tool) for tool in _catalog_tools(server) or ()]
+        )
+    }
+    missing = [server_id for server_id in server_ids if server_id not in listed]
+    names = sorted(f"'{rows[i].get('display_name') or i}'" for i in missing if i in rows)
+    return names + (["a removed server"] if any(i not in rows for i in missing) else [])
+
+
 def mcp_search_argument(name: str, tool: dict) -> str | None:
     schema = _mcp_input_schema(tool)
     required = schema.get("required") or []

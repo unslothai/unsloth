@@ -1757,6 +1757,32 @@ def test_a_run_reports_unavailable_mcp_servers(monkeypatch):
         generate(monkeypatch, producer, task = make_task(mcpServerIds = ["missing"]))
 
 
+@pytest.mark.parametrize(
+    "selected, missing",
+    [(["live", "removed"], "a removed server"), (["live", "down"], "'Search'")],
+)
+def test_a_run_fails_when_one_selected_mcp_server_has_no_tools(monkeypatch, selected, missing):
+    from core.inference import mcp_client
+    from storage import mcp_servers_db
+
+    monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
+    mcp_servers_db.create_server("live", "Live", "https://live.example/mcp")
+    mcp_servers_db.create_server("down", "Search", "http://127.0.0.1:9/mcp")
+    mcp_client.cache_tools("live", [{"name": "lookup"}])
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        return completion("Ran with only the live app.")
+
+    try:
+        with pytest.raises(RunFailed, match = f"selected MCP servers: {missing}"):
+            generate(monkeypatch, producer, task = make_task(mcpServerIds = selected))
+    finally:
+        mcp_client.invalidate_tool_cache()
+
+
 def test_a_run_reports_when_selected_mcp_tools_are_disabled(monkeypatch):
     from state import tool_policy
 
