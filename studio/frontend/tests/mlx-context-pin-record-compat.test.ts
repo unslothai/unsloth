@@ -189,8 +189,8 @@ const ROWS: Row[] = [
       "and reads normally.",
   },
   {
-    name: "version 19 (genuinely future)",
-    raw: { version: 19, customContextLength: 32768 },
+    name: "version 20 (genuinely future)",
+    raw: { version: 20, customContextLength: 32768 },
     normalizedPin: null,
     rawPin: 32768,
     isDefault: true,
@@ -347,7 +347,8 @@ test("both pin shapes are stamped version 1, so neither is distinguishable by ve
   );
   assert.equal(stage({ version: 17, customContextLength: 32768 }).remembered, true);
   assert.equal(stage({ version: 18, customContextLength: 32768 }).remembered, true);
-  assert.equal(stage({ version: 19, customContextLength: 32768 }).remembered, false);
+  assert.equal(stage({ version: 19, customContextLength: 32768 }).remembered, true);
+  assert.equal(stage({ version: 20, customContextLength: 32768 }).remembered, false);
 });
 
 

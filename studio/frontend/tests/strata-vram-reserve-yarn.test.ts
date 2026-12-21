@@ -8,7 +8,7 @@ import { installLocalStorageFake, registerStoreStubResolver } from "./helpers/ki
 registerStoreStubResolver();
 installLocalStorageFake();
 
-const { normalizePerModelConfig, isDefaultConfig } = await import(
+const { normalizePerModelConfig, isDefaultConfig, toStoredPerModelConfig } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
 const { loadedConfigSignature: configSignature } = await import(
@@ -119,4 +119,15 @@ test("saved model settings keep the reserve and YaRN picks", () => {
   );
   assert.equal(back.engineVramReserveMib, 2048);
   assert.equal(back.engineYarnFactor, 2);
+});
+
+test("a saved reserve or YaRN pick is stamped v19 so an older client cannot erase it", () => {
+  const stamp = (patch: object) =>
+    toStoredPerModelConfig(normalizePerModelConfig({ engine: "strata", ...patch })).version;
+  assert.equal(stamp({ engineVramReserveMib: 2048 }), 19);
+  assert.equal(stamp({ engineVramReserveMib: 0 }), 19);
+  assert.equal(stamp({ engineYarnFactor: 2 }), 19);
+  // Strata picks older clients already keep stay readable by them.
+  assert.ok(stamp({ engineMtp: "off", engineParallelRequests: 4 }) < 19);
+  assert.equal(toStoredPerModelConfig(normalizePerModelConfig({ kvCacheDtype: "f16" })).version, 18);
 });
