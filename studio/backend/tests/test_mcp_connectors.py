@@ -2309,6 +2309,37 @@ def test_provider_file_previews():
         asyncio.run(extract(b"\x00", 0))
 
 
+def test_provider_pdf_reads_pages_past_the_web_fetch_cap():
+    import fitz
+    from core.inference.mcp_provider_files import extract
+
+    doc = fitz.open()
+    for n in range(1, 61):
+        doc.new_page().insert_text((72, 72), [f"Key fact #{n}."] * 30)
+    data = doc.tobytes()
+    doc.close()
+
+    text, offset, reads = "", 0, 0
+    while offset is not None:
+        part = asyncio.run(extract(data, offset))
+        text += part["text"]
+        offset = part["next_offset"]
+        reads += 1
+    assert reads > 1
+    assert all(f"## Page {n}\n" in text and f"Key fact #{n}." in text for n in (1, 50, 51, 60))
+    assert "capped" not in text
+
+    doc = fitz.open()
+    for _ in range(51):
+        doc.new_page()
+    scanned = doc.tobytes()
+    doc.close()
+    assert asyncio.run(extract(scanned, 0)) == {
+        "text": "(PDF contains no extractable text)",
+        "next_offset": None,
+    }
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_dropbox_no_redirect_pkce_and_refresh(provider_api, monkeypatch, managed):
     import base64

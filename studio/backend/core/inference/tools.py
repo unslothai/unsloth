@@ -17810,12 +17810,16 @@ def _meta_refresh_target(body: bytes, page_url: str) -> str | None:
     return None
 
 
-def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
+def _extract_pdf_text(
+    data: bytes,
+    max_chars: int = _MAX_PAGE_CHARS,
+    max_pages: int | None = _MAX_WEB_PDF_PAGES,
+) -> str:
     """Extract page-delimited text with the same parser used by RAG ingestion."""
     from ..rag.parsers import parse_pdf_bytes
 
-    pages, total_pages = parse_pdf_bytes(data, max_pages = _MAX_WEB_PDF_PAGES)
-    page_limit_reached = total_pages > _MAX_WEB_PDF_PAGES
+    pages, total_pages = parse_pdf_bytes(data, max_pages = max_pages)
+    page_limit_reached = max_pages is not None and total_pages > max_pages
     parts: list[str] = []
     length = 0
     text_limited = False
@@ -17836,13 +17840,13 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     text = "".join(parts).rstrip()
     if not text:
         if page_limit_reached:
-            return f"(PDF contains no extractable text in the first {_MAX_WEB_PDF_PAGES} pages)"
+            return f"(PDF contains no extractable text in the first {max_pages} pages)"
         return ""
     limits = []
     if text_limited:
         limits.append(f"text limited to {max_chars:,} characters")
     if page_limit_reached:
-        limits.append(f"page processing capped at {_MAX_WEB_PDF_PAGES} pages")
+        limits.append(f"page processing capped at {max_pages} pages")
     if limits:
         marker = f"\n\n... (PDF extraction {'; '.join(limits)})"
         text = text[: max_chars - len(marker)].rstrip() + marker

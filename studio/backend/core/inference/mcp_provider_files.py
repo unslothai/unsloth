@@ -105,7 +105,10 @@ def _office_text(archive):
 def _text(data):
     if data.startswith(b"%PDF-"):
         from core.inference.tools import _extract_pdf_text
-        return _extract_pdf_text(data, max_chars = 1_000_000)
+        return (
+            _extract_pdf_text(data, max_chars = 1_000_000, max_pages = None)
+            or "(PDF contains no extractable text)"
+        )
     if data.startswith(b"PK\x03\x04"):
         result = io.StringIO()
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
