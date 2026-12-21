@@ -138,6 +138,12 @@ def list_directory(
 FILE_MAX_BYTES = 50 * 1024 * 1024
 
 
+def _check_resolved(root: str, real: str, skip_names: frozenset, path: Optional[str]) -> None:
+    resolved = relative_parts(os.path.relpath(real, root))
+    if not resolved or (len(resolved) == 1 and resolved[0] in skip_names):
+        raise ProjectPathError(path)
+
+
 def open_file(
     root: str,
     path: Optional[str],
@@ -154,6 +160,8 @@ def open_file(
     real = os.path.realpath(os.path.join(root, *parts))
     if not _within(root, real):
         raise ProjectPathError(path)
+    # A link may hide a sensitive or skipped file behind an innocent name: judge where it resolves.
+    _check_resolved(root, real, skip_names, path)
     try:
         # O_NOFOLLOW: a link swapped in after realpath would otherwise be followed.
         handle = os.open(

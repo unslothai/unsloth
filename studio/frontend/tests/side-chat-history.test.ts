@@ -11,6 +11,7 @@ import {
   forgetSideChats,
   saveSideChat,
   sideChatTitle,
+  storedSideChats,
   useSideChatHistory,
 } from "../src/features/chat/stores/side-chat-history.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -76,4 +77,16 @@ test("the side chat tab saves as it changes, restores on reload and offers Reope
   assert.match(side, /session\.id === open\[tabId\] && session\.chat === chatRef\.current/);
   assert.match(side, /<ReopenSideChats tabId=\{tabId\} chat=\{chat\} \/>/);
   assert.match(side, /onChatAdopted\(adoptSideChats\);/);
+});
+
+test("a temporary chat's side chats stay in memory and never reach storage", () => {
+  reset();
+  saveSideChat({ id: "t1", chat: "single:temp", title: "t", updatedAt: 1, repo: {}, temporary: true });
+  save("k1", "single:kept");
+  bindSideChatTab("tab1", "t1");
+  bindSideChatTab("tab2", "k1");
+  assert.deepEqual(closed("single:temp"), []);
+  const stored = storedSideChats(useSideChatHistory.getState());
+  assert.deepEqual(stored.sessions.map((session) => session.id), ["k1"]);
+  assert.deepEqual(stored.open, { tab2: "k1" });
 });

@@ -22,6 +22,7 @@ import {
   takeSideChatQuotes,
   useSideChatInbox,
 } from "../side-chat-return";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { trackThreadScroll } from "../thread-scroll-flag";
 import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
 import {
@@ -114,6 +115,9 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
   chatRef.current = chat;
   useEffect(() => {
     followMainChats();
+    // Asked from a temporary chat: kept for this page only, never written to storage.
+    const temporary =
+      useChatRuntimeStore.getState().incognito && useBrowserStore.getState().chat === chatRef.current;
     const { open, sessions } = useSideChatHistory.getState();
     const saved = sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
     if (saved) aui.thread().import(saved.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
@@ -138,6 +142,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
         title: sideChatTitle(thread.messages as readonly { role?: unknown; content?: unknown }[]),
         updatedAt: Date.now(),
         repo,
+        ...(temporary ? { temporary: true } : {}),
       });
     };
     const stop = aui.subscribe(save);

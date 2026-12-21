@@ -10,6 +10,8 @@ export type SideChatSession = {
   title: string;
   updatedAt: number;
   repo: unknown;
+  /** From a temporary chat: in memory only. */
+  temporary?: boolean;
 };
 
 type State = {
@@ -22,14 +24,20 @@ const MAX_SESSIONS = 200;
 // A side chat with large attachments stays in memory only; one entry must not fill localStorage.
 const MAX_SAVED_CHARS = 1_000_000;
 
+/** What reaches storage: not a temporary chat's side chats, nor one too large to keep. */
+export function storedSideChats(state: State): State {
+  const sessions = state.sessions.filter(
+    (session) => !session.temporary && JSON.stringify(session.repo).length <= MAX_SAVED_CHARS,
+  );
+  const kept = new Set(sessions.map((session) => session.id));
+  return { open: Object.fromEntries(Object.entries(state.open).filter(([, id]) => kept.has(id))), sessions };
+}
+
 export const useSideChatHistory = create<State>()(
   persist((): State => ({ sessions: [], open: {} }), {
     name: "unsloth_side_chat_history",
     storage: createJSONStorage(() => localStorage),
-    partialize: (state) => ({
-      open: state.open,
-      sessions: state.sessions.filter((session) => JSON.stringify(session.repo).length <= MAX_SAVED_CHARS),
-    }),
+    partialize: storedSideChats,
   }),
 );
 

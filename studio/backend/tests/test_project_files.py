@@ -762,6 +762,19 @@ def test_a_file_opens_at_any_depth_with_the_listings_rules(tmp_path):
 
 
 @needs_symlinks
+@needs_symlinks
+def test_a_link_inside_the_root_cannot_reach_a_sensitive_or_skipped_file(tmp_path):
+    _tree(tmp_path, [".ssh/config", ".git/config", "marker.json"])
+    os.symlink(tmp_path / ".ssh" / "config", tmp_path / "visible")
+    os.symlink(tmp_path / ".git" / "config", tmp_path / "also-visible")
+    os.symlink(tmp_path / "marker.json", tmp_path / "plain-name")
+    for path in ("visible", "also-visible"):
+        with pytest.raises(project_files.ProjectPathError):
+            project_files.open_file(str(tmp_path), path)
+    with pytest.raises(project_files.ProjectPathError):
+        project_files.open_file(str(tmp_path), "plain-name", skip_names = frozenset({"marker.json"}))
+
+
 def test_a_file_behind_a_link_out_of_the_root_never_opens(tmp_path):
     root = tmp_path / "root"
     outside = tmp_path / "outside"
