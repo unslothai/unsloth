@@ -8860,6 +8860,9 @@ _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
 _DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
 _DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda"})
+# The chain is taken only when it leaves the plan without it alone: the same projector placement and drafter decisions,
+# and an Auto context cut no deeper than this (its 64 verify rows cost 2.7-7.7% on the 24-32 GB cards measured).
+_DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
 
 
 def _dflash_ngram_chain_default(
@@ -39014,6 +39017,8 @@ class LlamaCppBackend:
                     )
                     raise ValueError(_early_non_chat)
 
+            # Set by the planner: whether ngram-mod may chain before DFlash2 on this plan (None: not planned).
+            self._dflash_ngram_chain_plan = None
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
             # #11308: DFlash2 + --split-mode tensor aborts at startup (ggml-org/llama.cpp#27819) and the
@@ -41453,7 +41458,11 @@ class LlamaCppBackend:
                             _extra_args_ngram_rows_n_max(extra_args, named, spec_default),
                         )
 
-                    def _dflash_chain_priced() -> bool:
+                    # ngram-mod chained before DFlash2: decided with the chain unpriced ("pre": the plan without it),
+                    # then "on" (priced from there) or "off" (stood down: the plan without it, unchanged).
+                    _chain_gate: dict = {"phase": "pre", "force": None, "accept": False}
+
+                    def _dflash_chain_wanted_here() -> bool:
                         _caps = self.probe_server_capabilities(binary) or {}
                         if not (
                             _caps.get("supports_ngram_mod")
@@ -41471,6 +41480,22 @@ class LlamaCppBackend:
                                 gpus = bool(_detected_gpus),
                             ),
                         )
+
+                    def _dflash_chain_priced() -> bool:
+                        if _chain_gate["phase"] == "off" or _mtp_effective != "dflash":
+                            return False
+                        if _chain_gate["phase"] == "pre" and not _chain_gate["force"]:
+                            return False
+                        return _dflash_chain_wanted_here()
+
+                    def _chain_stand_down(why: str) -> None:
+                        if _chain_gate["phase"] != "off" and _dflash_chain_wanted_here():
+                            logger.info(
+                                "Spec decoding: keeping draft-dflash alone, as chaining ngram-mod before it "
+                                "would %s.",
+                                why,
+                            )
+                        _chain_gate["phase"] = "off"
 
                     def _spec_rows_n_max() -> int:
                         # Draft depth whose verify rows no drafter reserve prices: ngram-mod / --spec-default
@@ -41839,7 +41864,8 @@ class LlamaCppBackend:
                             + int(mmproj_size * (self._MMPROJ_VRAM_SAFETY - 1.0))
                             + (self._MTP_DRAFT_COMPUTE_BYTES if _mm_mtp_on_gpu else 0)
                         )
-                        if _mm_floor_ctx > 0 and self._can_estimate_kv():
+                        _mm_need_has_cc = _mm_floor_ctx > 0 and self._can_estimate_kv()
+                        if _mm_need_has_cc:
                             _mm_need += (
                                 _kv_bytes(_mm_floor_ctx)
                                 + _cc_bytes(_mm_floor_ctx)
@@ -41852,6 +41878,20 @@ class LlamaCppBackend:
                         # Same selector, fraction and split-aware overhead as the placement, so this
                         # probe is never more optimistic than the placement it gates.
                         _mm_split_aware = self._can_estimate_kv()
+
+                        def _mm_need_chain_bytes() -> int:
+                            # _mm_need priced its compute buffer at the floor without the chain: add the chain's rows.
+                            if not _mm_need_has_cc:
+                                return 0
+                            _was = _chain_gate["force"]
+                            try:
+                                _chain_gate["force"] = True
+                                _on = _cc_bytes(_mm_floor_ctx)
+                                _chain_gate["force"] = False
+                                _off = _cc_bytes(_mm_floor_ctx)
+                            finally:
+                                _chain_gate["force"] = _was
+                            return max(0, _on - _off)
 
                         def _mm_probe_needs_fit(
                             need: int,
@@ -41883,6 +41923,8 @@ class LlamaCppBackend:
                                 )
                             )[1]
 
+                        # The projector's starting point, for the chain's check below.
+                        _mm_chain_snap = (launch_mmproj_path, mmproj_size, _mm_need)
                         _mm_needs_fit = _mm_probe_needs_fit(_mm_need, _mm_budgeted_gpus)
                         # APU VRAM is host RAM, so moving the projector frees nothing there; also
                         # pin when that alone lets discrete cards hold the model (#7624).
@@ -42146,6 +42188,112 @@ class LlamaCppBackend:
                                         launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
                                     _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
+                        def _mm_placement(chain: bool) -> tuple:
+                            # The projector decisions above, replayed with or without the chain's verify rows priced:
+                            # (projector file, "gpu" / "cpu"). Mirrors the code above; any drift stands the chain down.
+                            _was = _chain_gate["force"]
+                            _chain_gate["force"] = chain
+                            try:
+                                _p, _sz, _need = _mm_chain_snap
+                                _need += _mm_need_chain_bytes() if chain else 0
+                                _safety = self._MMPROJ_VRAM_SAFETY - 1.0
+                                _nf = _mm_probe_needs_fit(_need, _mm_budgeted_gpus)
+                                if (
+                                    not _nf
+                                    and _mm_discrete
+                                    and _layer_min_gpus <= len(_mm_discrete)
+                                ):
+                                    _nf = _mm_probe_needs_fit(
+                                        _need, _mm_discrete
+                                    ) and not _mm_probe_needs_fit(
+                                        _need - _sz - int(_sz * _safety), _mm_discrete
+                                    )
+                                _orig = None
+                                if (
+                                    _nf
+                                    and not tensor_parallel
+                                    and _mmproj_small_sibling_enabled()
+                                    and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                                ):
+                                    _reserve = _sz + int(_sz * _safety)
+                                    for _sib in _mmproj_small_siblings(
+                                        _p, (_mmproj_small_fetched, _mmproj_q8_fetched)
+                                    ):
+                                        _sb = self._mmproj_vram_bytes(_sib)
+                                        if not 0 < _sb < _sz:
+                                            continue
+                                        _ns = _need - _reserve + _sb + int(_sb * _safety)
+                                        _snf = _mm_probe_needs_fit(_ns, _mm_budgeted_gpus)
+                                        if (
+                                            not _snf
+                                            and _mm_discrete
+                                            and _layer_min_gpus <= len(_mm_discrete)
+                                        ):
+                                            _snf = _mm_probe_needs_fit(
+                                                _ns, _mm_discrete
+                                            ) and not _mm_probe_needs_fit(
+                                                _need - _reserve, _mm_discrete
+                                            )
+                                        if _snf:
+                                            continue
+                                        _orig, _p, _sz, _need, _nf = _p, _sib, _sb, _ns, False
+                                        break
+                                if _nf:
+                                    return (_p, "cpu")
+                                if (
+                                    _mm_df_mode != "off"
+                                    and _mm_df_kind is not None
+                                    and not explicit_ctx
+                                    and not tensor_parallel
+                                    and effective_ctx > _mm_floor_ctx
+                                    and self._can_estimate_kv()
+                                ):
+                                    if not _mm_keeps_drafter(_sz) and _mm_keeps_drafter(0):
+                                        _ladder: list = []
+                                        if (
+                                            _mmproj_q8_mode(_mm_df_mode)
+                                            and _extra_args_device(extra_args, {"--mmproj", "-mm"})
+                                            is None
+                                        ):
+                                            if _mmproj_small_sibling_enabled():
+                                                _ladder = _mmproj_small_siblings(
+                                                    _p, (_mmproj_small_fetched, _mmproj_q8_fetched)
+                                                )
+                                            else:
+                                                _ladder = [
+                                                    q
+                                                    for q in (
+                                                        _mmproj_q8_fetched
+                                                        or _mmproj_q8_sibling(_p),
+                                                    )
+                                                    if q
+                                                ]
+                                        for _cand in _ladder:
+                                            _cb = self._mmproj_vram_bytes(_cand)
+                                            if 0 < _cb < _sz and _mm_keeps_drafter(_cb):
+                                                return (_cand, "gpu")
+                                        return (_orig or _p, "cpu")
+                                return (_p, "gpu")
+                            except NameError:
+                                # A helper the plan without the chain never built: not comparable.
+                                return ("?", "?")
+                            finally:
+                                _chain_gate["force"] = _was
+
+                        if (
+                            _chain_gate["phase"] == "pre"
+                            and _mtp_effective == "dflash"
+                            and _dflash_chain_wanted_here()
+                        ):
+                            _mm_now = (
+                                launch_mmproj_path,
+                                "cpu"
+                                if (_mmproj_cpu_pinned or (tensor_parallel and _mm_needs_fit))
+                                else "gpu",
+                            )
+                            if _mm_placement(False) != _mm_now or _mm_placement(True) != _mm_now:
+                                _chain_stand_down("move the vision projector")
+
                     # An OOM recovery adds no drafter the crashed load did not run.
                     if (
                         _mtp_will_engage
@@ -42273,6 +42421,45 @@ class LlamaCppBackend:
                         # drafter-ranked subset; a discrete-tier subset pays no checkpoints.
                         _target_placements: list[tuple[int, int, float, int]] = []
                         _drafter_order = _probe_orders[-1]
+
+                        def _chain_drafter_ctx(_n: int, _subset, _ctx_wo: int, chain: bool) -> int:
+                            # The context this subset keeps with the DFlash drafter, priced with or without the chain.
+                            _was = _chain_gate["force"]
+                            _chain_gate["force"] = chain
+                            try:
+                                _cc_k = lambda c, _k = _n: _cc_bytes(c, _k)
+                                _base_k = _probe_base(True, _n)
+                                _budget_k = _pool_budget_mib(_subset, _probe_frac(True))
+                                _foot_k = (
+                                    _base_k
+                                    + _kv_bytes(_ctx_wo)
+                                    + _cc_k(_ctx_wo)
+                                    + _mtp_bytes(_ctx_wo)
+                                ) / (1024 * 1024)
+                                if _foot_k <= _budget_k:
+                                    return _ctx_wo
+                                if explicit_ctx:
+                                    return 0
+                                return self._fit_context_to_vram(
+                                    _ctx_wo,
+                                    _budget_k,
+                                    _base_k,
+                                    cache_type_kv,
+                                    swa_full = swa_full,
+                                    n_parallel = n_parallel,
+                                    kv_unified = planned_kv_unified,
+                                    n_ubatch = _effective_ubatch,
+                                    flash_attn = planned_flash_attn,
+                                    mtp_engaged = True,
+                                    mtp_overhead_fn = mtp_overhead_fn,
+                                    compute_ctx_bytes_fn = _cc_k,
+                                    budget_frac = 1.0,
+                                    pooled = True,
+                                    total_mib = None,
+                                    ctx_checkpoints = _subset_ckpts(_subset),
+                                )
+                            finally:
+                                _chain_gate["force"] = _was
 
                         def _probe_target_ctx(_n: int, _subset) -> Optional[int]:
                             # The target-only context the placement loop gives ``_subset``, or None.
@@ -42486,6 +42673,23 @@ class LlamaCppBackend:
                                 _ctx_wo = _probe_target_ctx(_n, _subset)
                                 if _ctx_wo is None:
                                     continue
+                                if (
+                                    _chain_gate["phase"] == "pre"
+                                    and not _chain_gate["accept"]
+                                    and _mtp_effective == "dflash"
+                                    and _dflash_chain_wanted_here()
+                                ):
+                                    _chain_ctx_off = _chain_drafter_ctx(_n, _subset, _ctx_wo, False)
+                                    _chain_ctx_on = _chain_drafter_ctx(_n, _subset, _ctx_wo, True)
+                                    if _chain_ctx_off <= 0 or _chain_ctx_on < _chain_ctx_off * (
+                                        1 - _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT
+                                    ):
+                                        _chain_stand_down(
+                                            "cut the context from %d to %d"
+                                            % (_chain_ctx_off, _chain_ctx_on)
+                                        )
+                                    else:
+                                        _chain_gate["accept"] = True
                                 _cc_n = lambda c, _k = _n: _cc_bytes(c, _k)
                                 _shared = _kv_bytes(_ctx_wo) + _cc_n(_ctx_wo)
                                 _foot_w = (
@@ -43031,6 +43235,14 @@ class LlamaCppBackend:
                                     _dd_avail / 1024,
                                     _SPEC_ON_DISK_SPILL_ENV,
                                 )
+
+                    # The chain is decided: priced from here on only if every check above agreed.
+                    if _chain_gate["phase"] == "pre":
+                        if _chain_gate["accept"]:
+                            _chain_gate["phase"] = "on"
+                        else:
+                            _chain_stand_down("leave its context unchecked")
+                    self._dflash_ngram_chain_plan = _chain_gate["phase"] == "on"
 
                     # Flat fallback only when the draft KV is unsized; an embedded head keeps its reserve.
                     _flat_mtp_engages = _mtp_will_engage and (
@@ -56450,6 +56662,7 @@ class LlamaCppBackend:
             if (
                 caps.get("supports_ngram_mod")
                 and not _extra_args_set_spec_type(extra_args)
+                and getattr(self, "_dflash_ngram_chain_plan", None) is not False
                 and _dflash_ngram_chain_wanted(
                     dense = int(self.n_moe_layers or 0) <= 0,
                     spilled = bool(spilled),

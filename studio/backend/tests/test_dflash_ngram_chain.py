@@ -233,11 +233,14 @@ def test_chain_default(auto, arch, backend, gpus, expected):
 
 
 @pytest.mark.parametrize(
-    "env, backend_kind, chain",
-    [(None, "cuda", True), ("0", "cuda", False), (None, "rocm", False), ("1", "rocm", True)],
+    "env, backend_kind", [(None, "cuda"), ("0", "cuda"), (None, "rocm"), ("1", "cuda")]
 )
-def test_the_launch_prices_and_emits_the_chain(monkeypatch, tmp_path, env, backend_kind, chain):
-    """Through load_model with Auto: the chain is in the argv only when on, and only then are its ngram rows priced."""
+def test_a_launch_the_planner_cannot_check_keeps_dflash_alone(
+    monkeypatch, tmp_path, env, backend_kind
+):
+    """Through load_model with Auto: this fake host gives the planner no KV estimate, so it cannot check the chain's
+    context cost; the chain stands down and nothing of it is emitted or priced. The chain-on launch through the real
+    route is covered by test_dflash_ngram_chain_plan.py."""
     import _sidecar_fit_helpers as h  # noqa: PLC0415
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
@@ -271,11 +274,8 @@ def test_the_launch_prices_and_emits_the_chain(monkeypatch, tmp_path, env, backe
         model_identifier = "org/muse-glimmer-1.5-30b-gguf",
     )["cmd"]
     types = [cmd[i + 1] for i, f in enumerate(cmd) if f == "--spec-type"]
-    if chain:
-        assert types == ["ngram-mod,draft-dflash"]
-        assert "--spec-ngram-mod-n-max" in cmd
-        assert priced and max(priced) == lc._NGRAM_MOD_DEFAULT_N_MAX
-    else:
-        assert types == ["draft-dflash"]
-        assert "--spec-ngram-mod-n-max" not in cmd
-        assert max(priced or [0]) == 0
+    assert not backend._can_estimate_kv()
+    assert backend._dflash_ngram_chain_plan is False
+    assert types == ["draft-dflash"]
+    assert "--spec-ngram-mod-n-max" not in cmd
+    assert max(priced or [0]) == 0

@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""The ngram-mod chain before DFlash2 is taken only when it leaves the plan without it alone: the same vision
+projector file and placement, and an Auto context cut within _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT. Otherwise the launch
+is the UNSLOTH_DFLASH_NGRAM_CHAIN=0 plan, byte for byte. Runs the launch-plan harness like the golden table."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_TESTS_DIR = Path(__file__).resolve().parent
+_BACKEND_DIR = _TESTS_DIR.parent
+for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import _launch_plan_harness as H  # noqa: E402
+
+CHAIN = "ngram-mod,dflash:7+md"
+ALONE = "dflash:7+md"
+_TIGHT_CUT = 0.05  # below the 7.0% the chain costs on the cuda-linux 24 GB plan
+
+# Runs the harness with the chain's context-cut limit lowered, in the same process the harness plans in.
+_WRAPPER = """
+import runpy, sys
+sys.path.insert(0, {backend!r})
+import core.inference.llama_cpp as L
+L._DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = {cut!r}
+sys.argv = [{harness!r}] + sys.argv[1:]
+runpy.run_path({harness!r}, run_name = "__main__")
+"""
+
+
+def _cells(group, profiles):
+    return [
+        dict(
+            id = f"{group}|muse_glimmer_q4kxl|v24|g4|r64|{p}",
+            group = group,
+            model = "muse_glimmer_q4kxl",
+            vram_gb = 24,
+            gen = 4,
+            ram_gb = 64,
+            profile = p,
+        )
+        for p in profiles
+    ]
+
+
+@pytest.fixture(scope = "module")
+def plans(tmp_path_factory):
+    root = tmp_path_factory.mktemp("chainplan")
+    models_dir = root / "models"
+    H.materialize(str(models_dir))
+    harness = str(_TESTS_DIR / "_launch_plan_harness.py")
+    wrapper = root / "tight_cut.py"
+    wrapper.write_text(
+        _WRAPPER.format(backend = str(_BACKEND_DIR), cut = _TIGHT_CUT, harness = harness),
+        encoding = "utf-8",
+    )
+    arms = {
+        "default": ({}, harness),
+        "off": ({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"}, harness),
+        "tight": ({}, str(wrapper)),
+    }
+    out = {}
+    for arm, (env_extra, script) in arms.items():
+        for group in ("cuda-linux", "cuda-win"):
+            cdir = root / f"{arm}-{group}"
+            cdir.mkdir()
+            cells = _cells(group, ["auto", "mmfloor", "mmfloor_off", "mmfloor_q8"])
+            (cdir / "cells.json").write_text(json.dumps(cells), encoding = "utf-8")
+            env = dict(os.environ)
+            env.pop("UNSLOTH_DFLASH_NGRAM_CHAIN", None)
+            env["LAUNCH_PLAN_ENV"] = json.dumps(env_extra)
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    script,
+                    "--group",
+                    group,
+                    "--cells",
+                    str(cdir / "cells.json"),
+                    "--models",
+                    str(models_dir),
+                    "--workdir",
+                    str(cdir),
+                    "-j",
+                    "4",
+                ],
+                capture_output = True,
+                text = True,
+                env = env,
+                timeout = 900,
+            )
+            assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+            for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
+                argv = tuple(
+                    os.path.basename(t) if os.sep in t else t
+                    for t in H.normalize(row.get("argv") or [], None)
+                )
+                summ = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
+                out[(arm, cid)] = (argv, summ)
+    return out
+
+
+def _plan(plans, arm, group, profile):
+    return plans[(arm, f"{group}|muse_glimmer_q4kxl|v24|g4|r64|{profile}")]
+
+
+@pytest.mark.parametrize("profile", ["mmfloor", "mmfloor_off"])
+def test_projector_change_stands_the_chain_down(plans, profile):
+    # Pricing the chain's 64 verify rows would push the BF16 projector past its 8K fit on cuda-linux 24 GB
+    # (=1: CPU projector -> Q4_K_M on the GPU; =0: drafter dropped -> kept): keep the plan without the chain.
+    argv, summ = _plan(plans, "default", "cuda-linux", profile)
+    off_argv, off_summ = _plan(plans, "off", "cuda-linux", profile)
+    assert "ngram-mod," not in summ["spec"]
+    assert argv == off_argv and summ == off_summ
+
+
+@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
+@pytest.mark.parametrize("profile", ["auto", "mmfloor_q8"])
+def test_chain_keeps_the_projector_and_prices_its_rows(plans, group, profile):
+    argv, summ = _plan(plans, "default", group, profile)
+    off_argv, off_summ = _plan(plans, "off", group, profile)
+    assert summ["spec"] == CHAIN and off_summ["spec"] == ALONE
+    assert summ["mmproj"] == off_summ["mmproj"]
+    assert ("--no-mmproj-offload" in argv) == ("--no-mmproj-offload" in off_argv)
+    c, c_off = int(summ["c"]), int(off_summ["c"])
+    assert c_off * (1 - 0.08) <= c < c_off  # its verify rows are priced, within the limit
+
+
+@pytest.mark.parametrize("profile", ["auto", "mmfloor_q8"])
+def test_context_cut_past_the_limit_stands_the_chain_down(plans, profile):
+    argv, summ = _plan(plans, "tight", "cuda-linux", profile)
+    off_argv, off_summ = _plan(plans, "off", "cuda-linux", profile)
+    assert summ["spec"] == ALONE
+    assert argv == off_argv and summ == off_summ
