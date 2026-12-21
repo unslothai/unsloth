@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -56,6 +57,7 @@ def _events(stdout: str):
     errors = []
     commands = []
     writes = []
+    failed_writes = {}
     usage = None
     for line in stdout.splitlines():
         try:
@@ -80,21 +82,44 @@ def _events(stdout: str):
         elif kind == "command_execution":
             commands.append(item)
         elif kind == "file_change":
+            paths = [change["path"] for change in item["changes"]]
             if item.get("status") == "completed":
-                writes.extend(c["path"][:500] for c in item["changes"])
+                for path in paths:
+                    failed_writes.pop(path, None)
+                    writes.append(path[:500])
+            elif paths:
+                failed_writes.update(dict.fromkeys(paths))
             else:
                 errors.append("Local file change failed.")
-    return messages, errors, commands, writes, usage
+    if failed_writes and not errors:
+        errors.append("Local file change failed.")
+    return messages, errors, commands, writes, usage, failed_writes
 
 
-def _result_text(stdout: str, show_last_command: bool = False) -> str:
-    messages, errors, commands, writes, usage = _events(stdout)
-    if errors:
-        raise RuntimeError(_bounded(errors[-1]))
-    if not messages:
-        raise RuntimeError("The local Codex agent returned no readable result.")
-    text = _bounded(messages[-1])
+def _no_search_matches(item):
+    # Exit 1 is a normal negative result for a single search. Exclude shell expressions.
+    if item.get("exit_code") != 1 or item.get("aggregated_output"):
+        return False
+    command = str(item.get("command"))
+    wrapper = re.fullmatch(r"""(?:/(?:usr/)?bin/)?(?:ba|z)?sh -l?c (['"])(.+)\1""", command)
+    if wrapper:
+        command = wrapper[2]
+    return bool(re.fullmatch(r"(?:rg|grep)(?: -[niFw]+)*(?: [\w./][\w./-]*)+", command))
+
+
+def _result_text(
+    stdout: str,
+    show_last_command: bool = False,
+    *,
+    exit_error: str = "",
+) -> str:
+    messages, errors, commands, writes, usage, failed_writes = _events(stdout)
+    if exit_error and not errors:
+        errors.append(exit_error)
+    text = _bounded(messages[-1]) if messages else ""
     evidence = {"commands": len(commands), "writes": writes[:8], "usage": usage}
+    if failed_writes:
+        evidence["failed_writes"] = [path[:500] for path in list(failed_writes)[:8]]
     if commands:
         last = commands[-1]
         output = str(last.get("aggregated_output") or "")[-2000:]
@@ -104,12 +129,19 @@ def _result_text(stdout: str, show_last_command: bool = False) -> str:
             f"Last command it ran: {command}\n"
             f"Exit code: {last.get('exit_code')}\nOutput:\n{output}"
         )
-        if last.get("status") == "failed" or last.get("exit_code") not in (None, 0):
-            error = RuntimeError(report)
-            error.evidence = _WorkerResult(text, **evidence).evidence
-            raise error
-        if show_last_command:
+        if not errors and (
+            last.get("status") == "failed" or last.get("exit_code") not in (None, 0)
+        ):
+            if not _no_search_matches(last):
+                errors.append(f"{report}\n\nWorker answer (unverified): {text[:2000]}")
+        if show_last_command and not errors:
             text = f"{text[:_MAX_RESULT_CHARACTERS - len(report) - 2]}\n\n{report}"
+    if errors or not messages:
+        error = RuntimeError(
+            _bounded(errors[-1]) if errors else "The local Codex agent returned no readable result."
+        )
+        error.evidence = _WorkerResult(text, **evidence).evidence
+        raise error
     return _WorkerResult(text, **evidence)
 
 
@@ -159,14 +191,10 @@ def run_local_agent(
     process, stdout, stderr = _run_worker(
         executable, command, local_env, _CODEX_ENV_UNSET, prompt, cancel_event, os.getcwd()
     )
+    exit_error = ""
     if process.returncode != 0:
-        # stderr is codex's own banner; the last error event says why the run stopped.
-        errors = _events(stdout)[1]
-        detail = (errors[-1] if errors else "") or stderr.strip()
-        raise RuntimeError(
-            _bounded(detail) or f"Local Codex exited with code {process.returncode}."
-        )
-    return _result_text(stdout, show_last_command)
+        exit_error = stderr.strip() or f"Local Codex exited with code {process.returncode}."
+    return _result_text(stdout, show_last_command, exit_error = exit_error)
 
 
 def main() -> None:
@@ -184,7 +212,7 @@ def main() -> None:
             try:
                 return run_local_agent(task, cancel_event, show_last_command = True)
             except Exception as exc:
-                if cancel_event.is_set():
+                if cancel_event.is_set() or getattr(exc, "evidence", None):
                     raise
                 # The parent's shell is off with --auto-route, so it must not pretend the step ran.
                 raise RuntimeError(

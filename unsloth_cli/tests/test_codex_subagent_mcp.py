@@ -250,6 +250,51 @@ def test_failed_worker_action_survives_long_success_claim():
     assert len(str(error.value)) < 5000
 
 
+def _completed_turn(*items):
+    events = [{"type": "item.completed", "item": item} for item in items]
+    events.append({"type": "item.completed", "item": {"type": "agent_message", "text": "Done"}})
+    events.append({"type": "turn.completed", "usage": {"input_tokens": 21}})
+    return "\n".join(map(json.dumps, events))
+
+
+@pytest.mark.parametrize(
+    "command", ["rg absent README.md", "/bin/bash -lc 'rg -n absent README.md'"]
+)
+def test_no_search_matches_is_a_result(command):
+    output = _completed_turn(
+        dict(type = "command_execution", command = command, status = "failed", exit_code = 1)
+    )
+    result = bridge._result_text(output, show_last_command = True)
+    assert "Exit code: 1" in result
+    assert result.evidence["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "command,code", [("rg absent README.md", 2), ("/bin/bash -lc 'rg absent README.md; pytest'", 1)]
+)
+def test_search_errors_and_compound_commands_still_fail(command, code):
+    output = _completed_turn(
+        dict(type = "command_execution", command = command, status = "failed", exit_code = code)
+    )
+    with pytest.raises(RuntimeError, match = "Exit code"):
+        bridge._result_text(output)
+
+
+def test_retried_patch_only_resolves_the_retried_path():
+    def patch(status, *paths):
+        changes = [{"path": path, "kind": "update"} for path in paths]
+        return dict(type = "file_change", changes = changes, status = status)
+
+    failed = patch("failed", "a", "b")
+    retry = patch("completed", "a")
+    with pytest.raises(RuntimeError, match = "file change failed") as error:
+        bridge._result_text(_completed_turn(failed, retry))
+    assert error.value.evidence["writes"] == ["a"]
+    assert error.value.evidence["failed_writes"] == ["b"]
+    result = bridge._result_text(_completed_turn(failed, retry, patch("completed", "b")))
+    assert result.evidence["writes"] == ["a", "b"]
+
+
 def test_local_child_prioritizes_failed_turn_over_progress():
     output = "\n".join(
         [
@@ -264,6 +309,42 @@ def test_local_child_prioritizes_failed_turn_over_progress():
     )
     with pytest.raises(RuntimeError, match = "local failure"):
         bridge._result_text(output)
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_auto_route_keeps_diagnosis_and_writes(monkeypatch, exit_code):
+    monkeypatch.setattr(
+        bridge, "_config", lambda: {"auto_route": True, "api_key": "test", "codex_home": "child"}
+    )
+    monkeypatch.setattr(bridge.sys, "argv", ["bridge"])
+    monkeypatch.setattr(bridge.shutil, "which", lambda _: "/usr/local/bin/codex")
+    captured = {}
+    monkeypatch.setattr(bridge, "serve", lambda **kwargs: captured.update(kwargs))
+    output = _completed_turn(
+        dict(type = "file_change", status = "completed", changes = [{"path": "a"}]),
+        dict(
+            type = "command_execution",
+            command = "pytest",
+            exit_code = 1,
+            aggregated_output = "AssertionError",
+        ),
+    ).replace("Done", "The fixture is stale")
+    child = subprocess.CompletedProcess(["codex"], exit_code)
+    monkeypatch.setattr(bridge, "_run_worker", lambda *args: (child, output, "disconnected"))
+    bridge.main()
+    request = {
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "unsloth_agent", "arguments": {"task": "edit"}},
+    }
+    result = worker._response(request, lambda task: captured["run_agent"](task, threading.Event()))[
+        "result"
+    ]
+    text = result["content"][0]["text"]
+    assert result["isError"] and "was not done" not in text
+    assert ("disconnected" if exit_code else "AssertionError") in text
+    assert "The fixture is stale" in result["structuredContent"]["answer"]
+    assert result["structuredContent"]["writes"] == ["a"]
 
 
 def test_auto_route_result_shows_the_last_command_the_child_ran():
