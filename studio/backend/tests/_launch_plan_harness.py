@@ -69,6 +69,11 @@ PROFILES = {
     "auto": {},
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
     "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
+    # Inkling-2-Mini 8 GB: direct I/O off at ~21 GiB free; kill switch, user value, 18 GiB keep it.
+    "ink_once": {"avail_mib": 21400},
+    "ink_once_off": {"avail_mib": 21400, "env": {"UNSLOTH_INKLING_MAPPED_ONCE": "0"}},
+    "ink_once_user": {"avail_mib": 21400, "env": {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}},
+    "ink_once_18g": {"avail_mib": 18400},
     "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
     # Measured pin opt-ins (_PIN_OPT_INS) on a build whose libraries read them, on an AMD x86 host.
     "pin_oi_lib": {"pin_oi_lib": True},
@@ -533,6 +538,9 @@ def cells(full = None):
         for avail in avails:
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 48, avail = avail)
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 16, 4, 64, "rocm_win_reserve_off")
+    for group in ("cuda-linux", "cuda-win", "rocm-linux"):
+        for profile in ("ink_once", "ink_once_off", "ink_once_user", "ink_once_18g"):
+            add(group, "inkling2_mini_q4kxl", 8, 4, 24, profile)
     # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
