@@ -15076,13 +15076,18 @@ def _spill_mtp_paging_stands_down(
     host_need_bytes: Optional[int],
     host_avail_mib: Optional[float],
     env: Optional[Mapping[str, str]] = None,
+    backend: Optional[str] = None,
 ) -> bool:
     """Whether Auto drops a spilled MoE's embedded MTP because, with no expert cache, the experts left on the CPU
-    (``host_need_bytes``) outgrow available RAM less the headroom and page from disk. Unreadable RAM keeps MTP."""
+    (``host_need_bytes``) outgrow available RAM less the headroom and page from disk. Unreadable RAM keeps MTP.
+    ROCm keeps MTP unless the switch is 1: measured faster there (#24781)."""
     if host_need_bytes is None or host_avail_mib is None or host_need_bytes <= 0:
         return False
     env = os.environ if env is None else env
-    if str(env.get(_SPILL_MTP_PAGING_OFF_ENV, "")).strip().lower() in ("0", "false", "no", "off"):
+    _switch = str(env.get(_SPILL_MTP_PAGING_OFF_ENV, "")).strip().lower()
+    if _switch in ("0", "false", "no", "off"):
+        return False
+    if backend == "rocm" and _switch not in ("1", "true", "yes", "on"):
         return False
     if str(env.get(_SPEC_ON_DISK_SPILL_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
         return False
@@ -49058,7 +49063,13 @@ class LlamaCppBackend:
                     self._host_ram_budget_mib() if _moe_cache_refused_need is not None else None
                 )
                 _spill_mtp_paging_now = _spill_mtp_paging_stands_down(
-                    _moe_cache_refused_need, _spill_mtp_paging_avail
+                    _moe_cache_refused_need,
+                    _spill_mtp_paging_avail,
+                    backend = (
+                        self._mtp_draft_gpu_backend(binary)
+                        if _moe_cache_refused_need is not None
+                        else None
+                    ),
                 )
                 # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
                 _spill_mtp_stands_down = (
