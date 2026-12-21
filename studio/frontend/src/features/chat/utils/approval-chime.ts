@@ -11,9 +11,11 @@ const CHIME_NOTES: readonly (readonly [frequency: number, offset: number])[] = [
 ];
 const CHIME_PEAK_GAIN = 0.12;
 const CHIME_NOTE_SECONDS = 0.35;
+const MAX_UNLOCK_DELAY_MS = 500;
 
 let audio: AudioContext | null = null;
 let chimes = 0;
+let unlocked = false;
 
 type AudioContextConstructor = new () => AudioContext;
 
@@ -27,7 +29,7 @@ function audioContextConstructor(): AudioContextConstructor | null {
 }
 
 /** Play the approval chime. Also the preview when its switch turns on. */
-export function playApprovalChime(): void {
+export async function playApprovalChime(): Promise<void> {
   const Context = audioContextConstructor();
   if (!Context) return;
   try {
@@ -36,8 +38,19 @@ export function playApprovalChime(): void {
     const chime = ++chimes;
     // Suspended after each chime so an idle context does not keep the audio device awake.
     if (context.state === "suspended") {
-      void context.resume().catch(() => undefined);
+      // Autoplay can hold resume() until a later gesture. The audio clock is
+      // frozen meanwhile, so scheduling now would replay every missed chime.
+      const requestedAt = Date.now();
+      await context.resume();
+      if (chime !== chimes) return;
+      // Once unlocked, waking the device after our own suspend can be slow
+      // (especially on WebKit) even when autoplay is allowed.
+      if (!unlocked && Date.now() - requestedAt > MAX_UNLOCK_DELAY_MS) {
+        await context.suspend();
+        return;
+      }
     }
+    unlocked = true;
     const start = context.currentTime + 0.01;
     let last: OscillatorNode | null = null;
     for (const [frequency, offset] of CHIME_NOTES) {

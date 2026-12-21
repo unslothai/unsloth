@@ -273,6 +273,66 @@ test("a browser agent question alerts like a tool call, and each source's sync k
   assert.equal(waiting.useApprovalWaitingStore.getState().threadIds.size, 0);
 });
 
+function blockPlayback(audio: Audio, initialState = "suspended") {
+  let unblock!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  Object.assign(window, {
+    AudioContext: class extends audioContextStub(audio) {
+      state = initialState;
+      async suspend() {
+        this.state = "suspended";
+        await super.suspend();
+      }
+      async resume() {
+        await blocked;
+        this.state = "running";
+      }
+    },
+  });
+  return unblock;
+}
+
+test("a blocked approval never queues notes for the next user interaction", async () => {
+  const { chimeModule, audio } = await load({});
+  const unblock = blockPlayback(audio);
+  const pending = chimeModule.playApprovalChime();
+  assert.equal(audio.notes, 0);
+  mock.timers.tick(5_000);
+  unblock();
+  await pending;
+  assert.equal(audio.notes, 0);
+  assert.equal(audio.suspends, 1);
+});
+
+test("only the fresh chime plays when a new approval unlocks audio", async () => {
+  const { chimeModule, audio } = await load({});
+  const unblock = blockPlayback(audio);
+  const stale = chimeModule.playApprovalChime();
+  mock.timers.tick(5_000);
+  const fresh = chimeModule.playApprovalChime();
+  unblock();
+  await Promise.all([stale, fresh]);
+  assert.equal(audio.notes, 2);
+  assert.equal(audio.suspends, 0);
+  audio.ends[1]?.();
+  assert.equal(audio.suspends, 1);
+});
+
+test("a slow wake after the preview suspended audio still plays the next approval", async () => {
+  const { chimeModule, audio } = await load({});
+  const unblock = blockPlayback(audio, "running");
+  await chimeModule.playApprovalChime();
+  audio.ends[1]?.();
+  assert.equal(audio.suspends, 1);
+  const next = chimeModule.playApprovalChime();
+  mock.timers.tick(1_200);
+  unblock();
+  await next;
+  assert.equal(audio.notes, 4);
+});
+
 test("the audio context is suspended after the last overlapping chime, not the first", async () => {
   const { chimeModule, audio } = await load({});
   chimeModule.playApprovalChime();
