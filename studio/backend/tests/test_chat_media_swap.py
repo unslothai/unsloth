@@ -1021,6 +1021,7 @@ def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeyp
     from utils.account_context import AccountContext, arun_as
 
     backend = SimpleNamespace(active_model_name = "text", models = {"text": {}}, _proc = object())
+    backend.models["text"].update(is_mlx = True, mlx_preserve_dtype = True)
     backend.save_prompt_cache_for_resume = lambda abort: {"engine": "mlx"}
     monkeypatch.setattr(llama_keepwarm, "_set_kv_resume", (stashed := []).append)
     monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
@@ -1033,7 +1034,7 @@ def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeyp
     monkeypatch.setattr(inference, "load_model_gated", reload)
     token = "one-off-test-token"
     replacement = "replacement-test-token"
-    request = LoadRequest(model_path = "text", hf_token = token)
+    request = LoadRequest(model_path = "text", hf_token = token, max_seq_length = 4096)
     response = LoadResponse(status = "loaded", model = "text", display_name = "Text", inference = {})
     response.is_mlx = True
     swap.remember_transformers_load(request, response, True)
@@ -1047,6 +1048,7 @@ def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeyp
         assert token not in repr(snap)
         await chat.reload(snap, await chat.save_kv(snap, lambda: False))
         assert stashed == [{"engine": "mlx", "origin": "swap"}, "load"]
+        assert reload.await_args.args[0].mlx_preserve_dtype
         assert reload.await_args.args[0].hf_token == token
         assert await arun_as(other, chat.snapshot()) is None
         with pytest.raises(swap.SwapUnavailable):

@@ -168,7 +168,6 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
     global _transformers_load
     previous = _transformers_load
     _transformers_load = None
-    # Transformers and MLX chat both run on the orchestrator's worker.
     if (
         response.is_gguf
         or response.is_npu
@@ -209,6 +208,7 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
             update = {
                 # The loader may have inherited precision on its private request copy.
                 "load_in_4bit": entry.get("load_in_4bit_requested", request.load_in_4bit),
+                "mlx_preserve_dtype": entry.get("mlx_preserve_dtype", request.mlx_preserve_dtype),
                 "n_parallel": entry.get("parallel_slots", request.n_parallel),
                 "hf_token": None,
                 "force_cancel_active": False,
