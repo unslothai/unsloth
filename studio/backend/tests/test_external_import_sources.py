@@ -596,6 +596,87 @@ def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
     assert sorted(s["display_name"] for s in mcp_servers_db.list_servers()) == ["prod", "staging"]
 
 
+def _saved_servers():
+    from storage import mcp_servers_db
+    return {s["display_name"]: s for s in mcp_servers_db.list_servers()}
+
+
+def test_setup_fills_tokens_kept_in_environment_variables(
+    claude_home, codex_home, tmp_path, monkeypatch, client
+):
+    monkeypatch.setenv("GITHUB_PAT", "ghp_real")
+    monkeypatch.delenv("MISSING_PAT", raising = False)
+    for app in ("cursor", "gemini"):
+        monkeypatch.setenv(f"UNSLOTH_{app.upper()}_HOME", str(tmp_path / app))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+    def remote(name, token):
+        return {
+            name: {
+                "url": f"https://{name}.example.com/mcp",
+                "headers": {"Authorization": f"Bearer {token}"},
+            }
+        }
+
+    _session(claude_home)
+    (claude_home / ".claude.json").write_text(
+        json.dumps(
+            {"mcpServers": {**remote("gh", "${GITHUB_PAT}"), **remote("gone", "${MISSING_PAT}")}}
+        )
+    )
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.repo]\nurl = "https://repo.example.com/mcp"\nbearer_token_env_var = "GITHUB_PAT"\n\n'
+        '[mcp_servers.hdr]\nurl = "https://hdr.example.com/mcp"\n'
+        'env_http_headers = { "X-Api-Key" = "GITHUB_PAT" }\n'
+    )
+    _write(tmp_path / "cursor" / "mcp.json", [{"mcpServers": remote("cur", "${env:GITHUB_PAT}")}])
+    _write(tmp_path / "gemini" / "settings.json", [{"mcpServers": remote("gem", "$GITHUB_PAT")}])
+    opencode_config = {"mcp": remote("oc", "{env:GITHUB_PAT}")}
+    opencode_config["mcp"]["oc"]["type"] = "remote"
+    _write(tmp_path / "xdg" / "opencode" / "opencode.json", [opencode_config])
+
+    def run(source, *names):
+        request = {"chats": False, "mcpServers": list(names)}
+        return client.post(f"/api/import/{source}", json = request).json()
+
+    body = run("claude", "gh", "gone")
+    assert body["mcp_servers_added"] == 1
+    assert body["warnings"] == [
+        "MCP server gone: ${MISSING_PAT} is not set where Unsloth Studio runs."
+    ]
+    assert run("codex", "repo", "hdr")["mcp_servers_added"] == 2
+    for source, name in (("cursor", "cur"), ("gemini", "gem"), ("opencode", "oc")):
+        assert run(source, name)["warnings"] == []
+    servers = _saved_servers()
+    assert "gone" not in servers
+    expected = {"Authorization": "Bearer ghp_real"}
+    for name in ("gh", "repo", "cur", "gem", "oc"):
+        assert json.loads(servers[name]["headers_json"]) == expected, name
+    assert json.loads(servers["hdr"]["headers_json"]) == {"X-Api-Key": "ghp_real"}
+
+
+def test_setup_keeps_the_tool_limits_set_in_the_source_app(
+    codex_home, tmp_path, monkeypatch, client
+):
+    monkeypatch.setenv("UNSLOTH_GEMINI_HOME", str(tmp_path / "gemini"))
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.repo]\ncommand = "gh-mcp"\n'
+        'enabled_tools = ["read_file", "delete_repository"]\ndisabled_tools = ["delete_repository"]\n'
+    )
+    gem = {"command": "gem-mcp", "includeTools": ["search"], "excludeTools": ["drop_table"]}
+    _write(tmp_path / "gemini" / "settings.json", [{"mcpServers": {"gem": gem}}])
+    for source, name in (("codex", "repo"), ("gemini", "gem")):
+        request = {"chats": False, "mcpServers": [name]}
+        assert client.post(f"/api/import/{source}", json = request).json()["mcp_servers_added"] == 1
+    servers = _saved_servers()
+    assert json.loads(servers["repo"]["allowed_tools_json"]) == ["read_file", "delete_repository"]
+    assert json.loads(servers["repo"]["disabled_tools_json"]) == ["delete_repository"]
+    assert json.loads(servers["gem"]["allowed_tools_json"]) == ["search"]
+    assert json.loads(servers["gem"]["disabled_tools_json"]) == ["drop_table"]
+
+
 def test_crlf_instructions_import_once(claude_home, client):
     from core import agents_md
 
