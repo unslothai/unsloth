@@ -1747,7 +1747,12 @@ fn show_main_window(app: &tauri::AppHandle) {
 /// The frontend calls this once the main window is on screen. Under the GPU supervisor it is
 /// the point after which a crash is no longer a launch failure.
 #[tauri::command]
-fn renderer_ready() {
+fn renderer_ready(app: tauri::AppHandle) {
+    // The frontend shows the window itself on these paths, bypassing show_main_window.
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
     #[cfg(target_os = "linux")]
     linux_gpu_supervisor::note_window_shown();
 }
