@@ -14272,6 +14272,8 @@ class _PinOptIn:
     cpu_types: frozenset = frozenset()
     # output layer must run on a GPU; =on never lifts it
     gpu_only: bool = False
+    # (low, high] planned free MiB of the launch's single GPU; unknown = off
+    free_mib: Optional[tuple] = None
 
 
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
@@ -14408,6 +14410,21 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         return False
     _mlock, reserves_ram, direct_io = resolve_effective_load_state(list(cmd), env)
     return not reserves_ram and not direct_io
+
+
+_KV_LEND_CELLS = 20480
+# 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
+_KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
+
+
+def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Spilled plan (MoE cache on) with a context at least twice the lent start."""
+    if not _moe_cache_on(cmd, env):
+        return False
+    raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+    if raw is None:
+        raw = env.get("LLAMA_ARG_CTX_SIZE")
+    return int(str(raw or "0").strip()) >= 2 * _KV_LEND_CELLS
 
 
 def _linux_amd_x86() -> bool:
@@ -14563,6 +14580,16 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,  # layer-major prompts need the experts' GPU copies
     ),
+    # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS | _INKLING2_ARCHS,
+        when = _kv_lend_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB,
+    ),
 )
 
 
@@ -14576,6 +14603,7 @@ def _pin_opt_in_env(
     n_gpus: Optional[int] = None,
     rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
     weights_on_cpu: Union[bool, Callable[[], bool]] = False,
+    gpu_free_mib: Optional[Sequence[int]] = None,
 ) -> list:
     """Set each measured opt-in pin switch of ``rows`` whose gates pass; returns the names set (in place).
 
@@ -14608,6 +14636,16 @@ def _pin_opt_in_env(
         if any(env.get(req) != "1" for req in row.requires):
             continue
         if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
+            continue
+        if (
+            switch != "on"
+            and row.free_mib is not None
+            and not (
+                gpu_free_mib is not None
+                and len(gpu_free_mib) == 1
+                and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
+            )
+        ):
             continue
         try:
             if row.when is not None and not row.when(cmd, env):
@@ -37947,6 +37985,7 @@ class LlamaCppBackend:
             backend = _pin_backend,
             n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
             weights_on_cpu = _pin_weights_on_cpu,
+            gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
         ):
             return None
         return _env
@@ -39660,6 +39699,7 @@ class LlamaCppBackend:
                 # Seed before the try (except falls through to the launch; the probe may throw first). Capture before manual empties gpus so defaults stay GPU-aware.
                 _detected_gpus: list[tuple[int, int]] = []
                 self._detected_gpu_count = 0
+                self._detected_gpu_free_mib = None
                 _shared_gpu_ids: set[int] = set()
                 _vulkan_igpu_ids: frozenset[int] = frozenset()
                 _placement_ctx_checkpoints = 0
@@ -39920,6 +39960,7 @@ class LlamaCppBackend:
                     # drives GPU-aware speculative defaults, the list feeds the CPU-fallback check.
                     _detected_gpus = list(gpus)
                     self._detected_gpu_count = len(_detected_gpus)
+                    self._detected_gpu_free_mib = tuple(int(free) for _idx, free in _detected_gpus)
                     _auto_tp_reason = auto_tensor_split_reason(
                         platform = sys.platform,
                         backends = self._installed_ggml_backends(binary),

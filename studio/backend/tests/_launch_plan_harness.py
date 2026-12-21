@@ -83,6 +83,7 @@ PROFILES = {
         "env": {
             "UNSLOTH_GRAMMAR_INDEX": "off",
             "UNSLOTH_GEMMA_FA_SERIAL_KV": "off",
+            "UNSLOTH_KV_LEND": "off",
         },
     },
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
