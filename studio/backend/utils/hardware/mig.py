@@ -42,14 +42,11 @@ def smi_ids_name_cuda_cards() -> bool:
     if sys.platform != "linux":
         return True  # no MIG
     gen = gpu_query._static_gen
-    if visible_devices() is not None:
-        answer = False
-    else:
-        instances = nvidia.get_mig_gpu_indices_or_none()
-        mode = nvidia.get_mig_mode_gpu_indices_or_none()
-        if instances is None or mode is None:
-            return _smi_ids_answer == (gen, True)
-        answer = not instances and not mode
+    instances = nvidia.get_mig_gpu_indices_or_none()
+    mode = nvidia.get_mig_mode_gpu_indices_or_none()
+    answer = not (instances or mode or visible_devices() is not None)
+    if answer and (instances is None or mode is None):
+        return _smi_ids_answer == (gen, True)
     _smi_ids_answer = (gen, answer)
     return answer
 

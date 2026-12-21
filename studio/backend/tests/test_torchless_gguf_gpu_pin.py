@@ -300,13 +300,16 @@ def test_a_failed_listing_keeps_the_last_torchless_answer(monkeypatch):
     assert hw.torchless_cuda_gpu_ids() is None
 
 
-def test_a_mig_answer_is_not_kept_as_no_mig(monkeypatch):
+@pytest.mark.parametrize("instances, mode", [({0}, None), (None, {0})])
+def test_one_mig_answer_ends_a_kept_no_mig_answer(monkeypatch, instances, mode):
     import utils.hardware.mig as mig
 
     _torchless_host(monkeypatch, _TWO_CARDS)
-    _mig_listing(monkeypatch, {0}, {0})
+    _mig_listing(monkeypatch, set(), set())
+    assert mig.smi_ids_name_cuda_cards() is True
+    _mig_listing(monkeypatch, instances, mode)
     assert mig.smi_ids_name_cuda_cards() is False
-    _mig_listing(monkeypatch, None, {0})
+    _mig_listing(monkeypatch, None, None)
     assert mig.smi_ids_name_cuda_cards() is False
 
 
