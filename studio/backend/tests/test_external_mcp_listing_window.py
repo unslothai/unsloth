@@ -36,16 +36,24 @@ def _route(
     served,
     catalog = None,
     select = None,
+    api_type = "chat_completions",
+    engine = None,
     **overrides,
 ):
     """Runs the external route for a saved custom connection until it selects tools or enters the loop."""
     from models.inference import ChatCompletionRequest
     from routes import inference as inf
     from routes import providers
+    from core.inference.external_provider import ExternalProviderClient
 
     class _Client:
+        supports_mcp_match_exchange = ExternalProviderClient.supports_mcp_match_exchange
+
         def __init__(self, **kwargs):
             self.provider_type = kwargs.get("provider_type")
+            self.api_type = api_type
+            self._engine = SimpleNamespace(id = engine) if engine else None
+            self._served_as = None
 
         async def served_context_window(self, model):
             return served
@@ -72,7 +80,7 @@ def _route(
             "id": pid,
             "provider_type": "custom",
             "base_url": "http://127.0.0.1:8080/v1",
-            "api_type": "chat_completions",
+            "api_type": api_type,
             "display_name": "Saved connection",
             "is_enabled": True,
         },
@@ -149,6 +157,81 @@ def test_a_saved_connection_falls_back_to_its_catalog_window(monkeypatch):
 
 def test_an_unknown_window_still_lists_every_tool(monkeypatch):
     assert _route(monkeypatch, None) is None
+
+
+@pytest.mark.parametrize(
+    "engine, api_type, stable",
+    [
+        ("strata", "chat_completions", True),
+        ("strata", "responses", False),
+        (None, "chat_completions", False),
+    ],
+)
+def test_only_supported_engines_keep_a_stable_listing_between_matches(
+    monkeypatch, engine, api_type, stable
+):
+    async def select(*args, **kwargs):
+        return [_SEARCH_SPEC]
+
+    monkeypatch.setattr(tools_mod, "mcp_match_exchange", lambda messages, tools: None)
+    run = _route(
+        monkeypatch,
+        65_536,
+        select = select,
+        api_type = api_type,
+        engine = engine,
+        thread_id = "chat",
+    )
+    assert run.mcp_match_exchange == ({} if stable else None)
+
+
+@pytest.mark.parametrize("engine", ["strata", "llama_cpp"])
+def test_deferred_schema_only_reaches_the_llama_parser(monkeypatch, engine):
+    import json
+
+    import httpx
+
+    from core.inference import external_provider
+    from core.inference.external_provider import ExternalProviderClient
+
+    bodies = []
+
+    def handle(request):
+        if request.method == "GET":
+            if request.url.path == "/health" and engine == "strata":
+                return httpx.Response(200, json = {"service": "strata"})
+            if request.url.path == "/props" and engine == "llama_cpp":
+                return httpx.Response(200, json = {"default_generation_settings": {}})
+            return httpx.Response(404)
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content = b"data: [DONE]\n\n")
+
+    async def go():
+        async with httpx.AsyncClient(transport = httpx.MockTransport(handle)) as http:
+            monkeypatch.setattr(external_provider, "_http_client", http)
+            client = ExternalProviderClient(
+                provider_type = "custom", base_url = f"http://{engine}.example/v1", api_key = ""
+            )
+            await client.served_engine("local")
+            assert client.supports_mcp_match_exchange
+            for name in ("ping", "pong"):
+                extra = {"type": "function", "function": {"name": f"mcp__srv__{name}"}}
+                async for _ in client.stream_chat_completion(
+                    messages = [{"role": "user", "content": name}],
+                    model = "local",
+                    tools = [_SEARCH_SPEC],
+                    grammar_tools = [_SEARCH_SPEC, extra],
+                ):
+                    pass
+
+    _drive(go())
+    assert len(bodies) == 2
+    for body, name in zip(bodies, ("ping", "pong")):
+        if engine == "llama_cpp":
+            assert body["tools"][-1]["function"]["name"] == f"mcp__srv__{name}"
+            assert body["chat_template_kwargs"]["tools"] == [_SEARCH_SPEC]
+        else:
+            assert body["tools"] == [_SEARCH_SPEC]
 
 
 def test_a_later_turn_keeps_the_tools_the_thread_loaded(monkeypatch):

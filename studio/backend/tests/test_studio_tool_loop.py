@@ -138,6 +138,7 @@ def _run(
     supports_vision = False,
     mcp_image = None,
     continue_final_message = False,
+    mcp_match_exchange = None,
     **policy_kwargs,
 ):
     policy_fields = {
@@ -163,6 +164,8 @@ def _run(
                 tool_choice = tool_choice,
                 supports_vision = supports_vision,
                 continue_final_message = continue_final_message,
+                mcp_match_exchange = mcp_match_exchange,
+                loaded_mcp_tools = tuple((mcp_match_exchange or {}).get("names", ())),
             ),
             policy = ToolLoopPolicy(**policy_fields),
             cancel_event = cancel_event,
@@ -2325,6 +2328,40 @@ def test_a_trailing_image_turn_takes_the_notice_as_a_text_part():
             ],
         }
     ]
+
+
+def test_mcp_match_follows_user_and_stays_callable_without_changing_prefix(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+    from core.inference.tools import build_synthetic_search_exchange
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    name = ping["function"]["name"]
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping} if name in names else {}
+    )
+    exchange = build_synthetic_search_exchange(
+        tool_name = "mcp_tool_search",
+        call_prefix = "mcp_auto_",
+        status_label = "Finding MCP tools",
+        query = "ping",
+        text = json.dumps(ping),
+        sources = None,
+    )
+    exchange["names"] = [name]
+    call = json.dumps({"name": name, "arguments": {"query": "ping"}})
+    transport = FakeTransport(
+        [
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    messages = [{"role": "user", "content": "ping"}]
+    lines = _run(transport, messages = messages, tools = [search], mcp_match_exchange = exchange)
+    assert transport.requests[0]["messages"] == messages + exchange["messages"]
+    assert [request["tools"] for request in transport.requests] == [[search], [search]]
+    assert [c["name"] for c in executed] == [name]
+    assert _events(lines, "tool_start")[0]["tool_name"] == "mcp_tool_search"
 
 
 def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):
