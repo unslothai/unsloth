@@ -185,7 +185,6 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
             onChange={(value) => set({ shape: value })}
             options={SHAPES.map((value) => ({
               value,
-              kind: value === "transparent" ? "none" : value,
               label: shapeLabel[value],
             }))}
           />
