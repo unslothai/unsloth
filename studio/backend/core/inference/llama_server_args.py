@@ -279,8 +279,8 @@ def scaled_adapter_drive_refused(flag: Optional[str], args: Optional[Iterable[st
     if sys.platform != "win32" or flag not in _SCALED_ADAPTER_FLAGS:
         return False
     values = [value for name, value in owner_only_path_args(args) if name == flag]
-    items = [item for value in values for item in value.split(",") if item]
-    if not all(_SCALE_RE.match(item.rpartition(":")[2]) for item in items):
+    items = [item.rpartition(":") for value in values for item in value.split(",")]
+    if not all(path and sep and _SCALE_RE.match(scale) for path, sep, scale in items):
         return False
     return any(drive_free_scaled_adapter_argv([flag, value])[1] for value in values)
 

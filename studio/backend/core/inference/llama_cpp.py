@@ -10793,7 +10793,7 @@ def _sidecar_adapter_paths(extra_args: Optional[Iterable[str]]) -> list[str]:
             if sys.platform == "win32":
                 from core.inference.llama_server_args import drive_lettered_scaled_item
 
-                # The child loads it: newer builds read the drive, and the spawn drops a same-drive one.
+                # Last-':' builds load any drive; for older ones the spawn drops a same-drive letter.
                 drive_lettered = drive_lettered_scaled_item(entry)
                 if drive_lettered is not None:
                     paths.append(drive_lettered)
@@ -10801,11 +10801,7 @@ def _sidecar_adapter_paths(extra_args: Optional[Iterable[str]]) -> list[str]:
                     continue
             # Upstream demands exactly 2 parts, so a bare or drive-lettered path throws.
             head, colon, tail = entry.partition(":")
-            if not (colon and head) or ":" in tail:
-                continue
-            try:
-                float(tail)
-            except ValueError:
+            if not (colon and head) or ":" in tail or not _SCALE_RE.match(tail):
                 continue
             paths.append(head)
             priced += 1
@@ -35013,7 +35009,7 @@ class LlamaCppBackend:
                 from core.inference.llama_server_args import scaled_adapter_drive_refused
 
                 # Only another drive, which the spawn cannot drop, earns the drive advice (#22638).
-                if scaled_adapter_drive_refused(_failed_flag, extra_args):
+                if "FNAME:SCALE" in _why and scaled_adapter_drive_refused(_failed_flag, extra_args):
                     return (
                         f"llama-server rejected the value for '{_arg}'{_tail}. Older "
                         f"llama.cpp builds split this value at every ':', so they cannot "

@@ -222,8 +222,10 @@ def test_drive_lettered_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_pa
 
 def test_off_windows_sizing_is_unchanged(monkeypatch):
     import core.inference.llama_cpp as llama_cpp
+
     monkeypatch.setattr(llama_cpp.sys, "platform", "linux")
     assert llama_cpp._sidecar_adapter_paths(["--lora-scaled", r"C:\x\a.gguf:0.5"]) == []
+    assert llama_cpp._sidecar_adapter_paths(["--lora-scaled", r"\x\a.gguf:0.5f"]) == [r"\x\a.gguf"]
 
 
 @pytest.mark.parametrize(
@@ -234,6 +236,8 @@ def test_off_windows_sizing_is_unchanged(monkeypatch):
         r"D:\loras\a.gguf",
         r"D:\loras\a.gguf:bad",
         r"C:\loras\a.gguf:bad,D:\loras\b.gguf:1",
+        r"2026.gguf,D:\loras\b.gguf:1",
+        r"D:\loras\a.gguf:1,",
     ],
 )
 def test_scale_error_keeps_the_plain_hint(monkeypatch, value):
@@ -250,6 +254,22 @@ def test_scale_error_keeps_the_plain_hint(monkeypatch, value):
     )
 
     assert "Fix it in the extra arguments for this model." in text
+    assert "drive letter" not in text
+
+
+def test_a_refusal_other_than_the_format_gets_no_drive_advice(monkeypatch):
+    import core.inference.llama_server_args as server_args
+
+    _on_platform(monkeypatch, "win32")
+    monkeypatch.setattr(server_args.os, "getcwd", lambda: r"C:\Program Files\Unsloth")
+    text = LlamaCppBackend._classify_start_failure_text(
+        'error while handling argument "--lora-scaled": stof\n',
+        r"C:\models\gemma.gguf",
+        None,
+        extra_args = ["--lora-scaled", r"D:\loras\a.gguf:1e999"],
+    )
+
+    assert "the value is not a number" in text
     assert "drive letter" not in text
 
 
