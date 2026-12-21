@@ -5,8 +5,9 @@
 
 import os
 import queue as _queue
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -225,60 +226,62 @@ def test_every_mlx_command_gets_exactly_one_reply(monkeypatch, cmd_type):
     "setting, enabled",
     [(None, True), ("0", False), ("false", False), ("1", True), ("TRUE", True), ("yes", True)],
 )
-def test_mlx_idle_warmth_is_default_on_bounded_and_failure_safe(monkeypatch, setting, enabled):
-    import sys
-    from types import ModuleType
-
+def test_mlx_idle_warmth_persists_while_loaded_and_is_failure_safe(monkeypatch, setting, enabled):
     now, ticks = [100.0], []
     monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
     if setting is None:
         monkeypatch.delenv("UNSLOTH_MLX_GPU_KEEP_WARM", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_MLX_GPU_KEEP_WARM", setting)
-    core = ModuleType("mlx.core")
-    core.float32 = object()
-    core.zeros = lambda *a, **k: 0
-    core.eval = lambda x: ticks.append(x)
-    mlx = ModuleType("mlx")
-    mlx.core = core
-    monkeypatch.setitem(sys.modules, "mlx", mlx)
-    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    core = _fake_mlx_ticks(monkeypatch, ticks.append)
     warmth = worker._MLXIdleWarmth()
     warmth.tick(True)
     assert ticks == []
-    warmth.active()
-    assert warmth.timeout(True) == (0.5 if enabled else 1.0)
+    interval = warmth._PERIOD
+    assert warmth.timeout(True) == (min(1.0, interval) if enabled else 1.0)
+    now[0] += interval
     warmth.tick(False)
     assert ticks == []
     warmth.tick(True)
     assert ticks == ([1] if enabled else [])
     ticks.clear()
-    now[0] += 60
+    now[0] += 300
     warmth.tick(True)
-    assert ticks == []
-    warmth.active()
-    warmth.clear()
     warmth.tick(True)
-    assert ticks == []
-    warmth.active()
+    assert ticks == ([1] if enabled else [])
+    now[0] += interval
     core.eval = lambda x: (_ for _ in ()).throw(RuntimeError("tick failure"))
     warmth.tick(True)
     assert not warmth.enabled
     assert warmth.timeout(True) == 1.0
 
 
+def _fake_mlx_ticks(monkeypatch, evaluate):
+    def zeros(shape, *, dtype):
+        assert shape[0] > 0
+        return 0
+
+    core = ModuleType("mlx.core")
+    core.float32 = object()
+    core.zeros = zeros
+    core.eval = evaluate
+    mlx = ModuleType("mlx")
+    mlx.core = core
+    monkeypatch.setitem(sys.modules, "mlx", mlx)
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    return core
+
+
 @pytest.mark.parametrize("ending", ["unload", "reset", "cancel"])
 @pytest.mark.parametrize("blocked", [None, "drain", "teardown", "busy"])
-def test_mlx_loop_ticks_only_when_loaded_recent_and_idle(monkeypatch, blocked, ending):
+def test_mlx_loop_ticks_while_loaded_during_status_polling(monkeypatch, blocked, ending):
     now, ticks = [100.0], []
     monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
     monkeypatch.setenv("UNSLOTH_MLX_GPU_KEEP_WARM", "1")
-    monkeypatch.setattr(
-        worker._MLXIdleWarmth,
-        "tick",
-        lambda self, loaded: ticks.append(loaded) if self.timeout(loaded) == 0.5 else None,
+    _fake_mlx_ticks(monkeypatch, lambda x: ticks.append((commands.step, x)))
+    backend = SimpleNamespace(
+        active_model_name = "model", reset_generation_state = lambda: None, models = {}, loading_models = {}
     )
-    backend = SimpleNamespace(active_model_name = "model", reset_generation_state = lambda: None)
     monkeypatch.setattr(worker, "_dispatch_generate", lambda *a, **k: None)
     monkeypatch.setattr(
         worker, "_handle_unload", lambda *a, **k: setattr(backend, "active_model_name", None)
@@ -293,7 +296,8 @@ def test_mlx_loop_ticks_only_when_loaded_recent_and_idle(monkeypatch, blocked, e
             return int(busy[0])
 
         def step(self, waiting = None):
-            pass
+            if busy[0]:
+                now[0] += worker._MLXIdleWarmth._PERIOD
 
     monkeypatch.setattr(worker, "_ResidentBatch", Batch)
 
@@ -305,24 +309,30 @@ def test_mlx_loop_ticks_only_when_loaded_recent_and_idle(monkeypatch, blocked, e
             if self.step == 1:
                 return {"type": "generate", "request_id": "warm"}
             if self.step in (2, 3):
-                now[0] += 0.5
+                now[0] += 300 if self.step == 3 else worker._MLXIdleWarmth._PERIOD
                 blocked_now[0] = self.step == 2 and blocked in ("drain", "teardown")
                 busy[0] = self.step == 2 and blocked == "busy"
-                raise _queue.Empty
+                return {"type": "status"}
             if self.step == 4:
                 return {"type": ending}
             if self.step == 5:
+                now[0] += worker._MLXIdleWarmth._PERIOD
                 raise _queue.Empty
             return {"type": "shutdown"}
 
+    commands = Commands()
     _run_mlx_loop(
         monkeypatch,
         [],
         backend = backend,
-        command_queue = Commands(),
+        command_queue = commands,
         drain_event = SimpleNamespace(is_set = lambda: blocked == "drain" and blocked_now[0]),
         pending_teardowns = SimpleNamespace(
             any_in_flight = lambda: blocked == "teardown" and blocked_now[0], taken = lambda: None
         ),
     )
-    assert ticks == (["model", "model"] if blocked is None else ["model"])
+    expected = [(2, 1)] if blocked is None else []
+    expected.append((3, 1))
+    if ending != "unload":
+        expected.append((5, 1))
+    assert ticks == expected
