@@ -17,7 +17,7 @@ pytest.importorskip("uvicorn")
 import routes.mcp_servers as routes_mcp
 from core.inference import mcp_client
 from core.inference import tools
-from models.mcp_servers import McpServerTestRequest
+from models.mcp_servers import McpServerImportRequest, McpServerTestRequest
 from storage import mcp_servers_db as db
 
 GOOD = {"Authorization": "Bearer good-token"}
@@ -298,3 +298,45 @@ def test_rate_limited_probe_does_not_report_a_bad_token(vault):
     assert _listed("0123456789abcdef").probe_error is None
     vault.accept("good-token", otherwise = 401)
     assert "HTTP 401" in _test_connection(vault.url, WRONG).error
+
+
+def _import(servers):
+    request = McpServerImportRequest(config = {"mcpServers": servers})
+    result = asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u"))
+    assert result.errors == []
+    return {row.display_name: row for row in result.created}
+
+
+def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault):
+    rows = _import({"Vault": {"url": vault.url}, "VS Code": {"type": "http", "url": vault.url}})
+    for row in rows.values():
+        assert row.use_oauth is True and row.oauth_flow == "web"
+    states = asyncio.run(routes_mcp.list_auth_state(current_subject = "u"))
+    assert {state.server_id: state.state for state in states} == {
+        row.id: "signed_out" for row in rows.values()
+    }
+
+
+def test_an_imported_server_with_a_token_keeps_token_auth(vault):
+    rows = _import({"Good": {"url": vault.url, "headers": GOOD}})
+    rows |= _import({"Wrong": {"url": vault.url, "headers": WRONG}})
+    for row in rows.values():
+        assert row.use_oauth is False and row.oauth_flow is None
+    assert rows["Good"].headers == GOOD
+
+
+def test_an_imported_server_that_forbids_access_is_not_sent_to_sign_in(vault):
+    vault.accept("good-token", otherwise = 403)
+    row = _import({"Vault": {"url": vault.url}})["Vault"]
+    assert row.use_oauth is False and row.oauth_flow is None
+
+
+def test_an_imported_url_that_is_a_command_is_never_run(vault, tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    marker = tmp_path / "ran"
+    command = mcp_client.join_stdio_command(
+        [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
+    )
+    request = McpServerImportRequest(config = {"mcpServers": {"cmd": {"url": command}}})
+    asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u", via_api_key = True))
+    assert not marker.exists()

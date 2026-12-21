@@ -1168,7 +1168,31 @@ async def import_mcp_servers(
     One bad entry never 400s the whole batch -- failures are reported per
     entry."""
     env = os.environ if _may_read_this_computer(via_api_key, no_credential) else None
-    return _import_config(payload.config, via_api_key, no_credential, env)
+    entries, errors = parse_mcp_config(payload.config, env)
+    asked = await asyncio.gather(*map(_asks_for_sign_in, entries))
+    return _import_config(
+        payload.config,
+        via_api_key,
+        no_credential,
+        env,
+        resolved = (entries, errors),
+        sign_in = [entry for entry, asks in zip(entries, asked) if asks],
+    )
+
+
+async def _asks_for_sign_in(entry) -> bool:
+    url = entry.url
+    if entry.use_oauth or not mcp_local_configs.uses_oauth(entry):
+        return False
+    # A "url" that is really a command must never run here.
+    if is_stdio(url) or is_studio_tools(url):
+        return False
+    try:
+        headers = _normalize_headers(entry.headers)
+        await list_tools_async(url = url, headers = headers, timeout = probe_timeout(url, False))
+    except Exception as exc:  # noqa: BLE001
+        return isinstance(exc, McpAccessRefused) and exc.status == 401
+    return False
 
 
 def _may_read_this_computer(via_api_key: bool, no_credential: bool) -> bool:
@@ -1225,6 +1249,7 @@ def _import_config(
     web_sign_in: bool = False,
     selection: McpLocalImportRequest | None = None,
     resolved = None,
+    sign_in = (),
 ) -> McpServerImportResult:
     entries, errors = resolved if resolved is not None else parse_mcp_config(config, env)
     created: list[McpServerResponse] = []
@@ -1244,7 +1269,8 @@ def _import_config(
         except HTTPException as exc:
             errors.append(f"{entry.display_name}: {exc.detail}")
             continue
-        use_oauth = mcp_local_configs.uses_oauth(entry) if web_sign_in else entry.use_oauth
+        asks_sign_in = web_sign_in or entry in sign_in
+        use_oauth = mcp_local_configs.uses_oauth(entry) if asks_sign_in else entry.use_oauth
         provider = mcp_local_configs.connector(entry) if web_sign_in else None
         if provider:
             url = provider.url
@@ -1284,7 +1310,7 @@ def _import_config(
             allowed_tools_json = json.dumps(entry.allowed_tools)
             if entry.allowed_tools is not None
             else None,
-            oauth_flow = OAUTH_FLOW_WEB if web_sign_in and use_oauth else None,
+            oauth_flow = OAUTH_FLOW_WEB if asks_sign_in and use_oauth else None,
         )
         seen.append((name, url, None if no_credential else credential))
         created.append(_row_to_response(mcp_servers_db.get_server(server_id)))

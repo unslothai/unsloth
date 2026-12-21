@@ -355,6 +355,7 @@ class McpAccessRefused(Exception):
         fix: str = "Check its Authorization header, or turn on OAuth sign-in if the server uses it.",
     ):
         super().__init__(f"The server refused {_REFUSED[status]}. {fix}")
+        self.status = status
 
 
 class BotTokenRefused(McpAccessRefused, ValueError):
