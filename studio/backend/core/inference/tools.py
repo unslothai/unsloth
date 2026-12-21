@@ -15243,6 +15243,9 @@ def mcp_tool_spec(name) -> dict | None:
     return mcp_tool_specs([name]).get(name) if isinstance(name, str) else None
 
 
+_MCP_NAME_CASE_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
 def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
     function = spec["function"]
     parameters = function.get("parameters") or {}
@@ -15252,8 +15255,12 @@ def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
         f"{key} {value.get('description') or ''}" if isinstance(value, dict) else str(key)
         for key, value in props.items()
     )
-    # Names are word-split so notion-create-pages matches "create pages".
-    return re.sub(r"[_\-.]+", " ", function["name"]), function.get("description") or "", param_text
+    # Names are word-split so notion-create-pages and createJiraIssue match "create pages" and "create issue".
+    words = []
+    for word in re.split(r"[_\-.]+", function["name"]):
+        parts = _MCP_NAME_CASE_RE.sub(" ", word)
+        words.append(word if parts == word else f"{parts} {word}")
+    return " ".join(words), function.get("description") or "", param_text
 
 
 def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
