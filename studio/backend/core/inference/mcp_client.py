@@ -3221,6 +3221,9 @@ def _same_json_value(decoded: Any, value: Any) -> bool:
 def _mirrors_structured_result(text: str, structured: Any, wrapped: Any) -> bool:
     if text == wrapped or text == structured:
         return True
+    # The filesystem server mirrors its text block as {"content": text}.
+    if isinstance(structured, dict) and len(structured) == 1 and text in structured.values():
+        return True
     if isinstance(structured, dict) and wrapped is _MIRRORED and not text.lstrip().startswith("{"):
         return False
     try:

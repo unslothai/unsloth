@@ -765,3 +765,12 @@ def test_lifted_image_follows_block_images_so_a_widget_keeps_its_own():
     )
     payload = json.loads(flat.split("\n" + MCP_IMAGES_SENTINEL, 1)[1])
     assert [p["data"] for p in payload] == [PNG_B64, BIG_PNG_B64]
+
+
+def test_filesystem_style_content_mirror_is_not_duplicated():
+    # server-filesystem 2.5 returns {"content": text} beside the same text block.
+    text = "line one\nline two"
+    assert _flatten_result(_result(_text(text), structured = {"content": text})) == text
+    assert _flatten_result(_result(_text("ok"), structured = {"content": "other"})) == (
+        "ok\n{'content': 'other'}"
+    )
