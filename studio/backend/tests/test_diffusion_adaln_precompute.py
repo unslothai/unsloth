@@ -1111,7 +1111,6 @@ def test_a_graph_that_failed_to_reset_keeps_the_buffers_it_reads():
 
 
 def _bnb(model, match, kind):
-    """Swaps matching Linears for the bitsandbytes layers a bnb-4bit (double-quantised NF4) / int8 checkpoint loads."""
     bnb = pytest.importorskip("bitsandbytes")
     if not hasattr(getattr(bnb, "nn", None), "Params4bit"):
         pytest.skip("bitsandbytes is stubbed here")
@@ -1165,7 +1164,6 @@ def test_bnb_4bit_layers_keep_their_quant_state(family, parts):
     st = model.__dict__[ap.STATE_ATTR]
     if parts is _MODULATION:
         assert any(type(s._unsloth_orig).__name__ == "Linear4bit" for s in st.stand_ins)
-    # an offloaded call finds the embedder off the card and runs a clone of the host copy
     st._embedder = lambda _model, device: (ap._device_clone(st.tte_host, device),) * 2
     for _ in range(2):
         assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
@@ -1191,7 +1189,7 @@ def test_bnb_int8_modulation_layers_stay_live(family):
     ref = _run(model, calls)
     assert ap.install(model, _pipe(len(calls)), offloaded = True)
     assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
-    stands = model.__dict__[ap.STATE_ATTR].stand_ins  # norm_out is dense
+    stands = model.__dict__[ap.STATE_ATTR].stand_ins
     assert [type(s._unsloth_orig).__name__ for s in stands] == ["Linear"]
 
 
@@ -1214,7 +1212,6 @@ def test_bnb_int8_time_embedder_falls_back_when_off_the_card():
 @pytest.mark.parametrize("family", ["flux", "qwen"])
 @pytest.mark.parametrize("kind", ["nf4", "int8"])
 def test_bnb_whole_model_offload_matches_stock(family, kind):
-    """The hook that ``enable_model_cpu_offload`` installs: the precompute runs while the model is still on the host."""
     accelerate = pytest.importorskip("accelerate")
 
     def render(precompute):
