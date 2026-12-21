@@ -690,6 +690,7 @@ export interface OpenAIChatMessage {
 
 export interface OpenAIChatCompletionsRequest {
   model: string;
+  unsloth_background?: boolean;
   messages: OpenAIChatMessage[];
   stream: boolean;
   /** Reasoning-class OpenAI models reject these; caller may omit. */

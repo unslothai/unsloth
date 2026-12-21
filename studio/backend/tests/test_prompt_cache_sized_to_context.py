@@ -27,11 +27,16 @@ MIB = 1024 * 1024
 KV_BYTES_PER_TOKEN = MIB // 4
 CTX = 65536
 FULL_CONTEXT_MIB = CTX * KV_BYTES_PER_TOKEN // MIB
+SINGLE_SLOT_MIB = FULL_CONTEXT_MIB + 1024 * KV_BYTES_PER_TOKEN // MIB
 
 
 @pytest.fixture
 def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
+    if not hasattr(lc.os, "uname"):
+        monkeypatch.setattr(
+            lc.os, "uname", lambda: SimpleNamespace(machine = "x86_64"), raising = False
+        )
     monkeypatch.delenv("LLAMA_ARG_CACHE_RAM", raising = False)
 
     def run(
@@ -69,9 +74,12 @@ def cache_ram_flags(cmd):
     return [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--cache-ram"]
 
 
-def test_prompt_cache_holds_a_full_context_conversation(launch):
-    assert FULL_CONTEXT_MIB > 8192
-    assert last(launch(), "--cache-ram") == str(FULL_CONTEXT_MIB)
+def test_single_slot_can_save_a_title_before_restoring_the_main_prompt(launch):
+    assert last(launch(), "--cache-ram") == str(SINGLE_SLOT_MIB)
+    assert last(launch(n_parallel = 2), "--cache-ram") == str(FULL_CONTEXT_MIB)
+    assert last(launch(extra_args = ["--parallel", "2"]), "--cache-ram") == str(FULL_CONTEXT_MIB)
+    room = FULL_CONTEXT_MIB + 80
+    assert last(launch(avail_mib = room + 2048 + 1024), "--cache-ram") == str(room)
 
 
 def test_the_cache_holds_the_checkpoints_saved_with_the_conversation(launch, monkeypatch):
@@ -88,7 +96,7 @@ def test_the_cache_holds_the_checkpoints_saved_with_the_conversation(launch, mon
 
     monkeypatch.setattr(LlamaCppBackend, "_estimate_kv_cache_bytes", estimate)
     sized = launch(keep_estimator = True, ctx_checkpoints = 8)
-    assert last(sized, "--cache-ram") == str(FULL_CONTEXT_MIB + ckpt_mib)
+    assert last(sized, "--cache-ram") == str(SINGLE_SLOT_MIB + ckpt_mib)
 
 
 def test_a_context_the_default_already_holds_adds_no_flag(launch):
@@ -140,7 +148,7 @@ def test_windows_cuda_with_room_for_the_default_is_sized_as_before(launch, monke
     monkeypatch.setattr(
         LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True)
     )
-    assert last(launch(), "--cache-ram") == str(FULL_CONTEXT_MIB)
+    assert last(launch(), "--cache-ram") == str(SINGLE_SLOT_MIB)
     assert "--cache-ram" not in launch(n_ctx = 16384)
 
 
@@ -193,12 +201,12 @@ def test_a_build_without_the_flag_gets_none(launch):
 
 
 def test_windows_off_the_gpu_is_sized(launch):
-    assert cache_ram_flags(launch(platform = "win32", memory = ())) == [str(FULL_CONTEXT_MIB)]
+    assert cache_ram_flags(launch(platform = "win32", memory = ())) == [str(SINGLE_SLOT_MIB)]
 
 
 def test_windows_partial_offload_is_sized(launch):
     cmd = launch(platform = "win32", memory = ((0, 6 * 1024, 6 * 1024),))
-    assert cache_ram_flags(cmd) == [str(FULL_CONTEXT_MIB)]
+    assert cache_ram_flags(cmd) == [str(SINGLE_SLOT_MIB)]
 
 
 def test_windows_full_offload_keeps_only_its_own_zero(launch):

@@ -27233,10 +27233,6 @@ class LlamaCppBackend:
     def _sized_cache_ram_mib(
         self, fit_kwargs: Mapping[str, Any], state_bytes: int
     ) -> Optional[int]:
-        """Largest --cache-ram up to one saved full-context state (target + draft + checkpoints,
-        server-task.cpp skips a bigger one) the fit still holds; None keeps the default. When
-        the default itself does not fit beside the load, the largest size below it that does
-        (half of it, 0 turns the cache off)."""
         mib = 1024 * 1024
         avail = self._host_ram_budget_mib()
 
@@ -47460,19 +47456,25 @@ class LlamaCppBackend:
                                 + _moe_host_expert_bytes
                             )
                     if _size_prompt_cache:
-                        _planned_cache_ram = self._sized_cache_ram_mib(
-                            _cache_fit,
+                        _saved_state = (
                             _cache_fit["kv_cache_bytes"]
                             + _cache_fit["mtp_bytes"]
-                            + _ckpt_host_bytes,
+                            + _ckpt_host_bytes
+                        )
+                        # llama-server saves a title before restoring the displaced conversation.
+                        _title_bytes = 0
+                        _cache_slots = _extra_args_n_parallel(_fit_extras, _fit_env) or n_parallel
+                        if _cache_slots == 1 and effective_ctx > 0:
+                            _title_bytes = min(
+                                256 * 1024**2,
+                                _cache_fit["kv_cache_bytes"]
+                                * min(1024, effective_ctx)
+                                // effective_ctx,
+                            )
+                        _planned_cache_ram = self._sized_cache_ram_mib(
+                            _cache_fit, _saved_state + _title_bytes
                         )
                         if _pin_cache_ram_cap and _moe_cache_on_mmap:
-                            # Admitted at the smallest prompt cache: grow it while RAM holds the mapped load.
-                            _map_state = (
-                                _cache_fit["kv_cache_bytes"]
-                                + _cache_fit["mtp_bytes"]
-                                + _ckpt_host_bytes
-                            )
                             _lo, _hi = (
                                 0,
                                 int(
@@ -47492,7 +47494,7 @@ class LlamaCppBackend:
                                             ]
                                             + _moe_cache_fixed_host_bytes
                                             + self._llama_server_growth_bytes(
-                                                _mid * 1024 * 1024, _map_state
+                                                _mid * 1024 * 1024, _saved_state
                                             ),
                                             "announce": False,
                                         }
@@ -47505,11 +47507,6 @@ class LlamaCppBackend:
                             _planned_cache_ram = _lo if _lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
                         elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
                             # Admitted at the smallest prompt cache: grow it while the pin keeps its safe share.
-                            _pin_state = (
-                                _cache_fit["kv_cache_bytes"]
-                                + _cache_fit["mtp_bytes"]
-                                + _ckpt_host_bytes
-                            )
                             _lo, _hi = (
                                 0,
                                 int(
@@ -47522,7 +47519,9 @@ class LlamaCppBackend:
                                 _mid = (_lo + _hi + 1) // 2
                                 if self._pinned_load_mode_keeps(
                                     _pin_for_cache_kwargs,
-                                    self._llama_server_growth_bytes(_mid * 1024 * 1024, _pin_state),
+                                    self._llama_server_growth_bytes(
+                                        _mid * 1024 * 1024, _saved_state
+                                    ),
                                     announce = False,
                                 ):
                                     _lo = _mid
@@ -47549,10 +47548,10 @@ class LlamaCppBackend:
                             )
                         elif _planned_cache_ram is not None:
                             logger.info(
-                                "Prompt cache: --cache-ram %d MiB so a saved conversation "
-                                "of up to %d tokens is kept.",
+                                "Prompt cache: %d MiB for a %d MiB session and %d MiB auxiliary target.",
                                 _planned_cache_ram,
-                                effective_ctx,
+                                _saved_state // 1024**2,
+                                _title_bytes // 1024**2,
                             )
                     if _cache_fit is not None:
                         _peak_growth = self._llama_server_growth_bytes(

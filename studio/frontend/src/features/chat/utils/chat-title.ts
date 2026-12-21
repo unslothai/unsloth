@@ -546,7 +546,9 @@ export async function buildTitleRequest(
   ) {
     return null;
   }
-  return buildShortRequest(checkpoint, prompt, systemPrompt);
+  const request = await buildShortRequest(checkpoint, prompt, systemPrompt);
+  if (request && routing.kind === "local") request.unsloth_background = true;
+  return request;
 }
 
 /** A short, tool-free completion request; Translate uses it for every connection. */
