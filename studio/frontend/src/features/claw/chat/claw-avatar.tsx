@@ -100,6 +100,8 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
   const shape = useClawAvatar((state) => state.shape);
   const set = useClawAvatar((state) => state.set);
   const [editingName, setEditingName] = useState(false);
+  // Set by a cancel so the field's unmount blur doesn't save the discarded draft.
+  const nameCancelled = useRef(false);
   const [open, setOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const shapeLabel: Record<ClawAvatarShape, string> = {
@@ -149,6 +151,14 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
       <DialogContent
         className="max-h-[85vh] w-[calc(460px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto overscroll-contain rounded-[28px] p-7 pt-10 [--scroll-radius:28px] [scrollbar-width:none]! [&::-webkit-scrollbar]:w-0! [&::-webkit-scrollbar]:hidden"
         data-claw-avatar-picker=""
+        // Radix takes Escape in the capture phase, before the name field: while
+        // renaming, Escape cancels the edit and keeps the sheet open.
+        onEscapeKeyDown={(event) => {
+          if (!editingName) return;
+          event.preventDefault();
+          nameCancelled.current = true;
+          setEditingName(false);
+        }}
       >
         <DialogTitle className="sr-only">{t("claw.avatar.change")}</DialogTitle>
         <input
@@ -166,11 +176,14 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
             <ClawAvatarImage />
           </span>
           {editingName ? (
-            <ClawNameField name={name} onDone={() => setEditingName(false)} large={true} />
+            <ClawNameField name={name} onDone={() => setEditingName(false)} cancelled={nameCancelled} large={true} />
           ) : (
             <button
               type="button"
-              onClick={() => setEditingName(true)}
+              onClick={() => {
+                nameCancelled.current = false;
+                setEditingName(true);
+              }}
               title={t("claw.avatar.editName")}
               className="mt-4 cursor-text rounded-full px-3 font-heading text-ui-30 font-semibold tracking-[-0.02em] transition-colors hover:bg-nav-surface-hover"
             >
@@ -226,12 +239,22 @@ export function ClawAvatarEditor({ name }: { name: string }): ReactElement {
 }
 
 /** The name, editable in place: Enter or leaving the field saves it to IDENTITY.md. */
-export function ClawNameField({ name, onDone, large = false }: { name: string; onDone: () => void; large?: boolean }): ReactElement {
+export function ClawNameField({
+  name,
+  onDone,
+  cancelled,
+  large = false,
+}: {
+  name: string;
+  onDone: () => void;
+  cancelled?: { current: boolean };
+  large?: boolean;
+}): ReactElement {
   const t = useT();
   const [draft, setDraft] = useState(name);
   const done = useRef(false);
   const commit = () => {
-    if (done.current) return;
+    if (done.current || cancelled?.current) return;
     done.current = true;
     const next = draft.trim().slice(0, 60);
     onDone();
