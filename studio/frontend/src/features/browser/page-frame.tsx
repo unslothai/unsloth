@@ -134,7 +134,14 @@ export function registerArtifactFrame(tabId: string, frame: HTMLIFrameElement): 
   };
 }
 
-/** CSS zoom on a file preview scales the frame as well as its annotation coordinates. */
+export function watchFrameTransform(tabId: string, redraw: () => void): (() => void) | undefined {
+  const host = frames.get(tabId)?.closest("[data-browser-scope-tab]");
+  if (!host) return;
+  const observer = new MutationObserver(redraw);
+  observer.observe(host, { attributes: true, attributeFilter: ["style"] });
+  return () => observer.disconnect();
+}
+
 export function frameScale(tabId: string): number {
   const frame = frames.get(tabId);
   return frame?.offsetWidth ? frame.getBoundingClientRect().width / frame.offsetWidth : 1;

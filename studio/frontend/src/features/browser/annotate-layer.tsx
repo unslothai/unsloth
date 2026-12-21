@@ -21,7 +21,7 @@ import { screenshotPage } from "./capture";
 import { type AnnotateEvent, type AnnotateRect, MAX_MARKS } from "./frame-message";
 import { startNativeAnnotate } from "./native-annotate";
 import { focusPanel, nativeViewBounds } from "./native-view";
-import { type FrameCommand, frameRect, frameScale, onFrameAnnotate, sendFrameCommand } from "./page-frame";
+import { type FrameCommand, frameRect, frameScale, onFrameAnnotate, sendFrameCommand, watchFrameTransform } from "./page-frame";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { useBrowserStore } from "./store";
 
@@ -1035,10 +1035,15 @@ export function WebAnnotateLayer({
   useEffect(() => {
     const layer = layerRef.current;
     if (!layer) return;
-    const observer = new ResizeObserver(() => setLayout((value) => value + 1));
+    const redraw = () => setLayout((value) => value + 1);
+    const observer = new ResizeObserver(redraw);
     observer.observe(layer);
-    return () => observer.disconnect();
-  }, []);
+    const stop = !native && pending ? watchFrameTransform(tabId, redraw) : undefined;
+    return () => {
+      observer.disconnect();
+      stop?.();
+    };
+  }, [native, pending, tabId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
