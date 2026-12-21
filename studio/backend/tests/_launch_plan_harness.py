@@ -87,6 +87,8 @@ PROFILES = {
         },
     },
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
+    # A build that reads LLAMA_KV_LEND but predates the qwen4exp (hybrid_idx) lending: no row marker bytes.
+    "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
     "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
     "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
@@ -180,6 +182,8 @@ PROFILES = {
     "hip_auto_lib": {"hip_auto_lib": True},
     "hip_auto_lib_off": {"hip_auto_lib": True, "env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}},
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
+    # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
+    "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -465,6 +469,8 @@ def cells(full = None):
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
@@ -569,6 +575,7 @@ def cells(full = None):
             add("rocm-linux", "gemma4_26b_a4b_q4kxl", vram, 4, ram, "hip_auto_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_off")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_txt")
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_pin_oi")
     for group in ("rocm-win", "vulkan-linux", "cuda-linux"):
         add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib")
     ink_ds = "inkling2_mini_q4kxl_dspark"
@@ -1457,6 +1464,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
+        if hasattr(L, "_lib_has_bytes"):
+            _oi_has = L._lib_has_bytes
+            _oi_marks = (
+                frozenset()
+                if prof.get("pin_oi_no_markers")
+                else frozenset(m for row in L._PIN_OPT_INS for m in getattr(row, "markers", ()))
+            )
+            L._lib_has_bytes = lambda d, g, m, *a, **k: m in _oi_marks or _oi_has(d, g, m, *a, **k)
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True

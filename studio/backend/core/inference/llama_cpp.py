@@ -14375,6 +14375,12 @@ class _PinOptIn:
     # (name, value) env pairs the switch does not work with: one Studio set is removed when the row is set; one the user set
     # (present in Studio's own environment) wins and keeps the row off
     drops: tuple = ()
+    # byte strings one of the ``globs`` libraries must also contain (a build that reads ``env`` but lacks a later fix)
+    markers: tuple = ()
+
+
+def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
+    return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
@@ -14516,6 +14522,22 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 _KV_LEND_CELLS = 20480
 # 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
+# 16 GB class (RX 9060 XT: 16236 of 16304 MiB free at start)
+_KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
+# unslothai/llama.cpp#796 at 5aa813915ad4 lends qwen4exp's indexer cache (llama_memory_hybrid_idx) and names it in its
+# refusal text; an older build reads LLAMA_KV_LEND but refuses the memory module, so lending would be a no-op.
+_KV_LEND_HYBRID_IDX_MARKER = b"_iswa / _idx only"
+_QWEN4_ARCHS = frozenset({"qwen4exp"})
+
+
+# llama.cpp's verdict on LLAMA_KV_LEND at context creation ("<func>: KV lend: on, ..." / "<func>: KV lend off: <reason>").
+_KV_LEND_STATUS_RE = re.compile(
+    r"^(?:[A-Z] )?(?:\d+\.\d+\.\d+\.\d+ [A-Z] )?\w+: KV lend(?:: on\b| off: )"
+)
+
+
+def _kv_lend_status_line(line: str) -> bool:
+    return "KV lend" in line and _KV_LEND_STATUS_RE.match(line) is not None
 
 
 def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -14694,6 +14716,32 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
     ),
+    # RX 9060 XT 16 GB, Studio Auto plans, -c 20480 gain recovered at d0 / chat: Gemma-4-26B-A4B 99% / 100%,
+    # Qwen4-35B-A3B 89% / 81%, text identical in 21/21 turns each. The ROCm Gemma launch shares the drafter's
+    # compute buffers (5 MiB at a drafter ubatch of 2); lending drops that.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        markers = (_KV_LEND_HYBRID_IDX_MARKER,),
+    ),
 )
 
 
@@ -14760,6 +14808,8 @@ def _pin_opt_in_env(
                 continue
             lib_dir = lib_dir or _llama_lib_dir(binary)
             if not _lib_reads_env(lib_dir, row.globs, row.env):
+                continue
+            if not all(_lib_has_bytes(lib_dir, row.globs, m) for m in row.markers):
                 continue
             if row.gpu_only and (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
@@ -32727,7 +32777,8 @@ class LlamaCppBackend:
                     elif not levelled:
                         to_info = ready or _llama_line_is_warning_or_error(line, line_lower)
                     try:
-                        if to_info:
+                        # Startup only: a served request can echo user text.
+                        if to_info or (startup_len is None and _kv_lend_status_line(line)):
                             logger.info(f"[llama-server] {line}")
                         else:
                             logger.debug(f"[llama-server] {line}")
