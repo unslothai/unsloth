@@ -167,8 +167,8 @@ def test_marker_uses_installed_version(release_index, tmp_path, shell, requested
         start = source.index("_installed_package_version_exit=0")
         end = source.index("\n\n", start)
         script = (
-            'step() { :; }\nsubstep() { :; }\nPACKAGE_NAME=unsloth\n'
-            + '_VENV_PY=$1\n_PIN_VERSION=$2\n_UNSLOTH_VERSION_PIN_MARKER=$3\n'
+            "step() { :; }\nsubstep() { :; }\nPACKAGE_NAME=unsloth\n"
+            + "_VENV_PY=$1\n_PIN_VERSION=$2\n_UNSLOTH_VERSION_PIN_MARKER=$3\n"
             + source[start:end]
         )
         subprocess.run(
