@@ -565,7 +565,7 @@ def sync_generation_rng(model):
     cpu = torch.get_rng_state().to(comm)
     dist.broadcast(cpu, src = src, group = group)
     torch.set_rng_state(cpu.cpu())
-    if device.type in ("cuda", "xpu"):
+    if device.type in ("cuda", "xpu", "npu"):
         backend = getattr(torch, device.type)
         state = backend.get_rng_state(device).to(comm)
         dist.broadcast(state, src = src, group = group)
