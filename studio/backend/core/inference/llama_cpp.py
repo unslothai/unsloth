@@ -13570,8 +13570,7 @@ def _hip_listed_pin_card(
     *,
     sole_discrete: bool = False,
 ) -> bool:
-    # The discrete rows alone can hide a second device (e.g. an APU); ``sole_discrete`` is the
-    # one card left once the integrated GPU beside it is hidden from the child.
+    # sole_discrete: the iGPU beside this card is hidden from the child yet still counted in ``listed``.
     if not listed or len(rows) != 1:
         return False
     if not sole_discrete and (len(listed) != 1 or listed[0][0] != "ROCm0"):
@@ -13667,8 +13666,6 @@ _HIP_LISTED_GFX1151_RE = re.compile(r"(?<![\w-])radeon(?:\(tm\))?\s+80[456]0s(?!
 
 
 def _hip_listed_arch(listed, sole_discrete: Optional[dict] = None) -> Optional[str]:
-    """gfx arch of the single ``ROCm0`` a HIP build lists, by name; None for any other listing.
-    ``sole_discrete`` is the one discrete row left once an integrated GPU beside it is hidden."""
     if sole_discrete is not None:
         name = str(sole_discrete.get("name") or "").strip()
     else:
@@ -13684,9 +13681,7 @@ def _hip_listed_arch(listed, sole_discrete: Optional[dict] = None) -> Optional[s
 
 
 def _hip_listed_arch_for_load(binary: Optional[str], env: Mapping[str, str]) -> Optional[str]:
-    """The arch this load's --list-devices run named (no extra spawn), unless an arch override or the
-    switch says otherwise. Only filled when no ROCm torch and no unmappable visibility mask
-    (hip_device_inventory); the child inherits that mask, so it sees the same card."""
+    """Arch this load's --list-devices run named (no extra spawn); None under ROCm torch or an unmappable mask."""
     if (
         not binary
         or _moe_switch(_HIP_LISTED_ARCH_SWITCH, env) == "off"
@@ -16183,13 +16178,9 @@ _LIST_DEVICES_HEADER = "Available devices:"
 # A --list-devices row: "ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 16152 MiB free)".
 _LISTED_ROCM_ID_RE = re.compile(r"^ROCm(\d+)$")
 _LISTED_DEVICE_MEMORY_RE = re.compile(r"^(.*?)\s*\((\d+) MiB, (\d+) MiB free\)\s*$")
-# The bare name an AMD integrated GPU lists under when the driver has no marketing name for it:
-# the Ryzen 7000 / 9000 desktop iGPU (Raphael / Granite Ridge, gfx1036) is "AMD Radeon Graphics" on
-# Linux and "AMD Radeon(TM) Graphics" on Windows.
+# The Ryzen 7000 / 9000 desktop iGPU (gfx1036) lists under this bare name on Linux; "(TM)" on Windows.
 _HIP_GENERIC_IGPU_NAME_RE = re.compile(r"^amd radeon(?:\(tm\))? graphics$", re.IGNORECASE)
-# off: a listed integrated GPU beside a discrete card is sized and split onto as before.
 _HIP_IGPU_FILTER_SWITCH = "UNSLOTH_HIP_IGPU_FILTER"
-# off: any visibility mask keeps the HIP --list-devices inventory unsized, as before.
 _HIP_MASKED_INVENTORY_SWITCH = "UNSLOTH_HIP_MASKED_INVENTORY"
 
 
@@ -16198,11 +16189,7 @@ def _env_switch_off(name: str) -> bool:
 
 
 def _hip_inventory_physical_ids() -> tuple[bool, Optional[list[int]]]:
-    """(usable, ids) for the HIP --list-devices inventory under the visibility masks in force:
-    (True, None) with no mask, (True, ids) when listed ordinal i is physical id ids[i], (False,
-    None) when that cannot be proven. HIP reads HIP_VISIBLE_DEVICES, else CUDA_VISIBLE_DEVICES,
-    on top of ROCR_VISIBLE_DEVICES (Linux only); a stacked pair, GPU_DEVICE_ORDINAL, an empty
-    value, a uuid or a repeated index all decline, as the amd-smi arm does."""
+    """(usable, ids): ids[i] is the physical id of listed ordinal i; (False, None) when unprovable (stacked masks, GPU_DEVICE_ORDINAL, uuids)."""
 
     def _mask(name: str) -> Optional[str]:
         return os.environ.get(name) if name in _HIP_ORDINAL_MASK_ENV else None
@@ -16230,8 +16217,7 @@ def _hip_inventory_physical_ids() -> tuple[bool, Optional[list[int]]]:
 
 
 def _hip_gfx_by_ordinal(count: int, physical_ids: Optional[list[int]]) -> Optional[list[str]]:
-    """KFD's gfx target per listed HIP ordinal (Linux), or None when the topology cannot be
-    aligned with the listing: KFD writes it, so it holds under HSA_OVERRIDE_GFX_VERSION too."""
+    """KFD's gfx target per HIP ordinal (Linux), None if unalignable; unaffected by HSA_OVERRIDE_GFX_VERSION."""
     if sys.platform != "linux":
         return None
     try:
@@ -16249,10 +16235,7 @@ def _hip_gfx_by_ordinal(count: int, physical_ids: Optional[list[int]]) -> Option
 
 
 def _hip_listed_row_is_integrated(name: str, gfx: Optional[str]) -> Optional[bool]:
-    """True for a listed AMD integrated GPU, by KFD's gfx target when known, else by the bare
-    generic name; None when neither says so. Never used alone: only beside a discrete card."""
     from types import SimpleNamespace
-
     if gfx:
         try:
             from utils.hardware.hardware import _rocm_props_unified_status
@@ -21794,18 +21777,14 @@ class LlamaCppBackend:
 
     @staticmethod
     def _child_runtime_is_hip() -> bool:
-        """Whether the child's GPU runtime is HIP: a ROCm torch (AMD SDK wheels may leave
-        torch.version.hip unset, so 'rocm' in __version__ counts), or, with no ROCm or CUDA
-        torch, a HIP-only llama.cpp build. HIP reads HIP_VISIBLE_DEVICES before
-        CUDA_VISIBLE_DEVICES, so a chat-only install pinning CUDA_VISIBLE_DEVICES alone leaves an
-        inherited HIP or ROCR mask in charge."""
+        """Whether the child's GPU runtime is HIP: a ROCm torch, or a HIP-only llama.cpp build with no CUDA torch."""
         try:
             import torch as _torch
             if LlamaCppBackend._torch_is_rocm(_torch):
                 return True
             if getattr(getattr(_torch, "version", None), "cuda", None) is not None:
                 return False
-        except Exception:  # noqa: BLE001 - no torch is the chat-only case below
+        except Exception:  # noqa: BLE001 - no torch is the chat-only case
             pass
         if _env_switch_off(_HIP_MASKED_INVENTORY_SWITCH):
             return False
@@ -23957,8 +23936,7 @@ class LlamaCppBackend:
     @classmethod
     def _arch_gate_survivors(cls, binary: Optional[str] = None) -> list[int]:
         """Physical ids the arch gate keeps, for pinning: an uncovered arch crashes HSA enumeration.
-        Without ROCm torch, the discrete cards a HIP --list-devices inventory kept beside an
-        integrated GPU it hid this load (the Ryzen desktop iGPU), so the child never splits onto it."""
+        Without ROCm torch, the ids come from the listing that hid the iGPU, so the child never splits onto it."""
         try:
             hidden = getattr(_LOAD_PROBE_STATE, "hip_igpu_survivors", None) or {}
             survivors = hidden.get(binary or cls._find_llama_server_binary())
@@ -25430,12 +25408,9 @@ class LlamaCppBackend:
 
     @staticmethod
     def _get_gpu_memory_hip_list_devices(binary: Optional[str]) -> list[tuple[int, int, int]]:
-        """The HIP --list-devices arm of ``_get_gpu_memory``: physical ids (the inventory maps a
-        numeric mask's ordinals); [] whenever ``hip_device_inventory`` does not apply."""
         rows = LlamaCppBackend.hip_device_inventory(binary)
         if not rows:
             return []
-        # Physical HIP ids, as the torch arm reports them.
         LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = False
         logger.info(
             "ROCm GPU memory from llama-server --list-devices (no ROCm PyTorch): "
@@ -25447,10 +25422,6 @@ class LlamaCppBackend:
     def _hip_listed_discrete_rows(
         listed: Optional[list[tuple[str, str]]], gfx_by_ordinal: Optional[list[str]] = None
     ) -> list[dict]:
-        """Discrete ROCm rows from ``--list-devices`` output, sorted by HIP ordinal; APUs dropped.
-        An integrated GPU the name classifier cannot place (the Ryzen 7000 / 9000 desktop iGPU
-        lists as a bare "AMD Radeon Graphics" with ~half of host RAM) is dropped only beside a
-        discrete card, by KFD's gfx target (``gfx_by_ordinal``) when known, else by that name."""
         from types import SimpleNamespace
 
         from core.training.worker import _rocm_classify_unified_memory
@@ -25600,10 +25571,7 @@ class LlamaCppBackend:
         the bundled HIP runtime, but the amd-smi and torch arms both need ROCm torch, so the load was
         planned blind and Settings showed no GPU (#22093). Rows ``{index, name, free_mib,
         total_mib}``. [] (keep the old behaviour) for a non-HIP build, a ROCm torch (its arms own the
-        arch gate and APU pools), a visibility mask whose ordinals cannot be mapped to physical ids
-        (a numeric HIP / ROCR / CUDA mask maps, and rows carry physical ids), an APU (its pool is
-        host RAM), a failed probe, or ``UNSLOTH_LLAMA_HIP_LIST_DEVICES=0``. An integrated GPU
-        beside a discrete card is dropped and recorded so the launch pins the child past it."""
+        arch gate and APU pools)."""
         if os.environ.get("UNSLOTH_LLAMA_HIP_LIST_DEVICES", "1").strip().lower() in (
             "0",
             "false",
@@ -25637,7 +25605,7 @@ class LlamaCppBackend:
             and not _load_probe_memo_armed()
         )
         generation = gpu_memory_events.generation()
-        # The mask decides which cards list, so a cached listing never answers for another one.
+        # The mask changes which cards list, so it keys the cache.
         cache_key = binary if physical_ids is None else (binary, tuple(physical_ids))
         if use_cache:
             with _hip_inventory_lock:
@@ -25651,7 +25619,6 @@ class LlamaCppBackend:
         listed = LlamaCppBackend._run_list_device_rows(binary)
         listed_ordinals = sum(1 for ident, _desc in listed or () if _LISTED_ROCM_ID_RE.match(ident))
         if listed and physical_ids is not None and listed_ordinals != len(physical_ids):
-            # The mask names a device HIP did not open, so ordinal i is not mask entry i.
             logger.info(
                 "HIP --list-devices shows %d device(s) under a mask naming %d; not sizing "
                 "from it.",
@@ -25666,7 +25633,7 @@ class LlamaCppBackend:
 
         from core.training.worker import _rocm_classify_unified_memory
 
-        # Only the iGPU filter's drops pin the child: a named APU keeps its old, unpinned launch.
+        # Only the iGPU filter's drops pin the child; a named APU keeps its unpinned launch.
         listed_discrete = 0
         for ident, desc in listed or ():
             mem = _LISTED_DEVICE_MEMORY_RE.match(desc)
@@ -25679,7 +25646,6 @@ class LlamaCppBackend:
                 listed_discrete += 1
         igpu_hidden = bool(rows) and len(rows) < listed_discrete
         if physical_ids is not None:
-            # Physical ids, as the torch arm reports them, so a child pin names the same cards.
             rows = [dict(row, index = physical_ids[row["index"]]) for row in rows]
         _load_probe_memo_put("hip_list_devices", binary, [dict(row) for row in rows])
         sole = rows[0] if igpu_hidden and len(rows) == 1 else None
@@ -25691,7 +25657,6 @@ class LlamaCppBackend:
             archs[binary] = _hip_listed_arch(listed, sole)
         survivors = getattr(_LOAD_PROBE_STATE, "hip_igpu_survivors", None)
         if survivors is not None and not display:
-            # The launch pins the child to these, or llama.cpp splits onto the hidden iGPU.
             survivors[binary] = tuple(row["index"] for row in rows) if igpu_hidden else ()
         # A failed probe is never cached; an APU-only listing is, else each poll respawns it.
         with _hip_inventory_lock:

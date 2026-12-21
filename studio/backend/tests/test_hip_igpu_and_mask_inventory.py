@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A chat-only (no-torch) ROCm install sizes its cards from llama-server --list-devices (#22093).
-Measured on a Ryzen 7 9700X + Radeon AI PRO R9700 host, two ways that went wrong:
-
-- Under HIP_VISIBLE_DEVICES=0 the inventory declined, so Auto planned blind (-c 8192, no MoE cache).
-- Without a mask the 9700X's integrated GPU (Raphael / Granite Ridge, gfx1036), listed as
-  "AMD Radeon Graphics (15340 MiB, ...)" with half of host RAM, was counted as a second discrete
-  card and the model was split onto it.
-"""
+"""Chat-only ROCm sizing from --list-devices (#22093): masks must not blind it; a desktop iGPU is not a second card."""
 
 import sys
 from types import SimpleNamespace
@@ -37,7 +30,6 @@ SWITCHES = (
 
 @pytest.fixture
 def host(monkeypatch):
-    """Linux HIP prebuilt, no torch, no nvidia-smi / NVML; the listing and KFD's gfx targets are set per test."""
     from utils.hardware import amd, gpu_query, mig
 
     monkeypatch.setitem(sys.modules, "torch", None)  # `import torch` raises ImportError
@@ -77,9 +69,6 @@ def _sizes():
     return LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
 
 
-# ---- (2) the desktop iGPU beside a discrete card ----------------------------------------------
-
-
 def test_the_ryzen_desktop_igpu_is_not_a_second_gpu(host):
     assert _sizes() == [(0, 32556, 32624)]
 
@@ -105,7 +94,6 @@ def test_an_igpu_listed_first_keeps_the_discrete_cards_physical_id(host):
 
 
 def test_kfd_overrules_a_bare_name_on_a_discrete_card(host):
-    """A new discrete card can list under the bare name before the driver knows its marketing name."""
     host["rows"] = [R9700, ("ROCm1", "AMD Radeon Graphics (16304 MiB, 16152 MiB free)")]
     host["kfd"] = ["gfx1201", "gfx1201"]
     assert _sizes() == [(0, 32556, 32624), (1, 16152, 16304)]
@@ -121,7 +109,6 @@ def test_two_bare_named_cards_with_no_kfd_both_count(host):
 
 
 def test_an_igpu_only_host_plans_as_before(host):
-    """No discrete card beside it: the APU / iGPU-only path is not this filter's business."""
     host["rows"] = [("ROCm0", "AMD Radeon Graphics (15340 MiB, 15336 MiB free)")]
     host["kfd"] = ["gfx1036"]
     assert _sizes() == [(0, 15336, 15340)]
@@ -149,7 +136,6 @@ def test_the_launch_pins_the_child_past_the_hidden_igpu(host):
     with llama_cpp._load_probe_memo_scope():
         assert _sizes() == [(0, 32556, 32624)]
         assert LlamaCppBackend._arch_gate_survivors(BINARY) == [0]
-        # The one card left is the measured R9700, so the listed-card pins and arch reach it.
         assert llama_cpp._LOAD_PROBE_STATE.hip_pin_cards[BINARY] is True
         assert llama_cpp._LOAD_PROBE_STATE.hip_listed_arch[BINARY] == "gfx1201"
 
@@ -205,15 +191,12 @@ def test_a_cuda_build_child_pin_is_unchanged(host, monkeypatch):
     assert env == {"CUDA_VISIBLE_DEVICES": "1"}
 
 
-# ---- (1) a visibility mask restricts the inventory instead of blinding it ---------------------
-
-
 @pytest.mark.parametrize(
     "name", ["HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
 )
 def test_a_mask_hiding_the_igpu_sizes_the_card(host, name, monkeypatch):
     monkeypatch.setenv(name, "0")
-    host["rows"] = [R9700]  # what the child, inheriting the mask, lists
+    host["rows"] = [R9700]
     assert _sizes() == [(0, 32556, 32624)]
     assert host["calls"] == [BINARY]
 
@@ -242,7 +225,7 @@ def test_the_masked_card_gets_the_listed_pins(host, monkeypatch):
 @pytest.mark.parametrize(
     "env",
     [
-        {"ROCR_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0"},  # stacked: ordinals unprovable
+        {"ROCR_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0"},
         {"GPU_DEVICE_ORDINAL": "0"},
         {"HIP_VISIBLE_DEVICES": "GPU-1234abcd"},
         {"HIP_VISIBLE_DEVICES": ""},

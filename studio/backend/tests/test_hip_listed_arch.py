@@ -99,7 +99,6 @@ def test_not_filled_by_display_mask_or_rocm_torch(chat_only, monkeypatch):
     with lc._load_probe_memo_scope():
         lc.LlamaCppBackend.hip_device_inventory("server", display = True)
         assert lc._hip_listed_arch_for_load("server", {}) is None
-    # A mask the inventory cannot map (a numeric one maps and fills it: test_hip_igpu_and_mask_inventory).
     monkeypatch.setattr(lc, "_HIP_ORDINAL_MASK_ENV", ("HIP_VISIBLE_DEVICES",))
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "GPU-0123abcd")
     with lc._load_probe_memo_scope():

@@ -368,12 +368,10 @@ PROFILES["gfx1151_hip"] = {
 PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
-# The same card on a Ryzen 7000 / 9000 desktop: HIP also lists the CPU's iGPU (gfx1036) with half of host RAM,
-# and the user hides it with a mask instead. Both plan as r9700_hip (the child is pinned past the iGPU).
+# Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
 PROFILES["r9700_hip_igpu"] = {"hc_lib": True, "second_gpu": "AMD Radeon Graphics|15340|15336"}
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
-# A 12 GB card on the 29 GB Ryzen 9700X host the AMD Strata study measured: the experts spill, so Auto leaves
-# the child unpinned (--fit on) and only the iGPU pin keeps llama.cpp from splitting onto it.
+# 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
 _POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
 PROFILES["r9700x_hip"] = dict(_POD_9700X)
 PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
