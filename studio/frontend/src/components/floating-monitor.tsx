@@ -3,6 +3,8 @@
 
 import {
   FLOATING_PANEL_POSITION_KEYS,
+  desiredPanelHeight,
+  isDegenerateBox,
   type PanelResizeOptions,
   type ResizeEdges,
   resizedWidth,
@@ -45,6 +47,7 @@ import {
   type ReactNode,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -66,10 +69,14 @@ import {
   FLOATING_MONITOR_WIDTH,
   floatingMonitorConstraintStyle,
   clampMonitorScale,
+  clampResizeWidthToHeight,
   cornerScale,
+  createMonitorScaleSyncState,
   FLOATING_MONITOR_SCALE_MAX,
   FLOATING_MONITOR_SCALE_MIN,
   getFloatingMonitorLayout,
+  resetMonitorScaleSyncState,
+  stepMonitorScaleSync,
 } from "./floating-monitor-layout";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { Cancel01Icon, DragDropVerticalIcon } from "@hugeicons/core-free-icons";
@@ -224,6 +231,13 @@ function monitorScaleStyle(scale: number): CSSProperties {
   } as CSSProperties;
 }
 
+function clearMonitorScaleStyle(monitor: HTMLElement | null): void {
+  if (!monitor) return;
+  for (const name of Object.keys(monitorScaleStyle(1))) {
+    monitor.style.removeProperty(name);
+  }
+}
+
 function readStoredNumber(key: string): number | null {
   try {
     const raw = localStorage.getItem(key);
@@ -258,6 +272,7 @@ interface ResizeGesture {
 function initialScale(uiSpaceScale: number): number {
   const stored = readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale);
   if (stored !== null) {
+    storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth, null);
     return clampMonitorScale(stored);
   }
   const width = readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth);
@@ -292,8 +307,11 @@ function FloatingMonitorPanel({
   const [constraintsElement, setConstraintsElement] =
     useState<HTMLDivElement | null>(null);
   const cornerCard = useCornerCardFrameStore((state) => state.frame);
-  const [scale, setScale] = useState(() => initialScale(uiSpaceScale));
+  const [initialPreferredScale] = useState(() => initialScale(uiSpaceScale));
+  const preferredScaleRef = useRef(initialPreferredScale);
+  const [scale, setScale] = useState(initialPreferredScale);
   const scaleRef = useRef(scale);
+  const scaleSyncStateRef = useRef(createMonitorScaleSyncState());
   const uiSpaceScaleRef = useRef(uiSpaceScale);
   uiSpaceScaleRef.current = uiSpaceScale;
   const gestureRef = useRef<ResizeGesture | null>(null);
@@ -329,6 +347,35 @@ function FloatingMonitorPanel({
     resizeOptions,
   );
 
+  resizeOptions.constrainWidthForHeight = ({
+    width: candidateWidth,
+    startWidth,
+    naturalHeight,
+    availableHeight,
+    minWidth,
+    maxWidth,
+  }) => {
+    const constrained = clampResizeWidthToHeight({
+      candidateWidth,
+      startWidth,
+      naturalHeight,
+      availableHeight,
+      minWidth,
+      maxWidth,
+    });
+    const gesture = gestureRef.current;
+    const monitor = monitorRef.current;
+    if (gesture && monitor && constrained < candidateWidth) {
+      const next = cornerScale(gesture.scale, gesture.width, constrained);
+      for (const [name, value] of Object.entries(monitorScaleStyle(next))) {
+        monitor.style.setProperty(name, String(value));
+      }
+      scaleRef.current = next;
+      setScale(next);
+    }
+    return constrained;
+  };
+
   function beginResize(event: PointerEvent<HTMLElement>, edges: ResizeEdges) {
     const monitor = monitorRef.current;
     gestureRef.current = null;
@@ -336,7 +383,11 @@ function FloatingMonitorPanel({
       const box = monitor.getBoundingClientRect();
       const bounds = constraintsElement.getBoundingClientRect();
       const room = edges.x === -1 ? box.right - bounds.left : bounds.right - box.left;
-      const perScale = box.width / scaleRef.current;
+      const defaultPerScale = MONITOR_RESIZE.defaultWidth() * uiSpaceScaleRef.current;
+      const perScale =
+        Number.isFinite(defaultPerScale) && defaultPerScale > 0
+          ? defaultPerScale
+          : box.width / scaleRef.current;
       resizeOptions.minWidth = perScale * FLOATING_MONITOR_SCALE_MIN;
       resizeOptions.maxWidth = perScale * FLOATING_MONITOR_SCALE_MAX;
       gestureRef.current = {
@@ -374,25 +425,75 @@ function FloatingMonitorPanel({
   }
 
   function endResize(event: PointerEvent<HTMLElement>) {
-    const scaled = gestureRef.current !== null;
+    const gesture = gestureRef.current;
+    const scaled = gesture !== null;
     gestureRef.current = null;
     if (scrollRef.current) {
       scrollRef.current.style.overflowY = "";
     }
     finishResize(event);
     if (scaled) {
-      storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scaleRef.current);
+      resetMonitorScaleSyncState(scaleSyncStateRef.current);
+      if (scaleRef.current !== gesture.scale) {
+        preferredScaleRef.current = scaleRef.current;
+        storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, preferredScaleRef.current);
+      }
       // A stored width is clamped on restore without the Interface scale; the scaled w-64 matches it.
       resetWidth();
     }
   }
 
   function resetSize() {
+    preferredScaleRef.current = 1;
     scaleRef.current = 1;
+    resetMonitorScaleSyncState(scaleSyncStateRef.current);
     setScale(1);
     storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, null);
+    clearMonitorScaleStyle(monitorRef.current);
     resetWidth();
   }
+
+  useLayoutEffect(() => {
+    const monitor = monitorRef.current;
+    const constraints = constraintsElement;
+    if (!(monitor && constraints) || suppressed) {
+      return;
+    }
+    const syncEffectiveScale = () => {
+      if (gestureRef.current) {
+        return;
+      }
+      const constraintsBox = constraints.getBoundingClientRect();
+      if (isDegenerateBox(constraintsBox)) {
+        return;
+      }
+      const monitorBox = monitor.getBoundingClientRect();
+      const naturalHeight = desiredPanelHeight(
+        monitorBox.height,
+        scrollRef.current,
+        contentRef.current,
+      );
+      const next = stepMonitorScaleSync(scaleSyncStateRef.current, {
+        preferredScale: preferredScaleRef.current,
+        currentScale: scaleRef.current,
+        baseWidth: MONITOR_RESIZE.defaultWidth() * uiSpaceScaleRef.current,
+        naturalHeight,
+        constraintsWidth: constraintsBox.width,
+        constraintsHeight: constraintsBox.height,
+      });
+      if (next !== null) {
+        scaleRef.current = next;
+        setScale(next);
+      }
+    };
+    syncEffectiveScale();
+    const observer = new ResizeObserver(syncEffectiveScale);
+    observer.observe(constraints);
+    if (contentRef.current) {
+      observer.observe(contentRef.current);
+    }
+    return () => observer.disconnect();
+  }, [constraintsElement, contentRef, monitorRef, scrollRef, suppressed, uiSpaceScale]);
 
   // offsetWidth, not the bounding rect: a drag's transform skews the rect.
   useEffect(() => {
