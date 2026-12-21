@@ -10781,6 +10781,63 @@ def _sidecar_adapter_bytes(extra_args: Optional[Iterable[str]]) -> Optional[int]
     return total
 
 
+_ADAPTER_TENSOR_SUFFIXES = (".lora_a", ".lora_b")
+
+
+def _adapter_base_tensor(name: str) -> str:
+    for suffix in _ADAPTER_TENSOR_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _adapter_tensor_hits_lookup_table(name: str) -> bool:
+    base = _adapter_base_tensor(name)
+    return (
+        base.startswith("token_embd")
+        or _is_per_layer_embedding(base)
+        or any(base in names for names in _LOOKUP_LAZY_READ_TENSORS.values())
+    )
+
+
+@functools.lru_cache(maxsize = 64)
+def _adapter_file_hits_lookup_tables(path: str, size: int, mtime_ns: int) -> bool:
+    """One header read per adapter file identity; unreadable fails closed (True)."""
+    try:
+        with open(path, "rb") as f:
+            if struct.unpack("<I", f.read(4))[0] != 0x46554747:  # b"GGUF"
+                return True
+            if struct.unpack("<I", f.read(4))[0] < 2:
+                return True
+            n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+            for _ in range(n_kv):
+                f.seek(struct.unpack("<Q", f.read(8))[0], 1)
+                LlamaCppBackend._gguf_skip_value(f, struct.unpack("<I", f.read(4))[0])
+            for _ in range(n_tensors):
+                raw = f.read(struct.unpack("<Q", f.read(8))[0])
+                n_dims = struct.unpack("<I", f.read(4))[0]
+                f.seek(8 * n_dims + 4 + 8, 1)  # dims, ggml type, data offset
+                if _adapter_tensor_hits_lookup_table(raw.decode("utf-8", "replace")):
+                    return True
+    except Exception as e:
+        logger.debug("Adapter header read failed for %s (%s)", path, e)
+        return True
+    return False
+
+
+def _sidecar_adapters_hit_lookup_tables(extra_args: Optional[Iterable[str]]) -> bool:
+    """llama-adapter.cpp puts each LoRA pair on its own base tensor's buffer, so only an adapter
+    on token_embd or a lookup table (or an unreadable one) changes how the embeddings map."""
+    for path in _sidecar_adapter_paths(extra_args):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return True
+        if _adapter_file_hits_lookup_tables(path, st.st_size, st.st_mtime_ns):
+            return True
+    return False
+
+
 def _with_studio_lora(extra_args: Optional[Iterable[str]], lora_path: Optional[str]) -> list[str]:
     args = [str(a) for a in extra_args] if extra_args else []
     if lora_path:
@@ -20199,9 +20256,8 @@ class LlamaCppBackend:
             or _extra_args_set_any_flag(extra_args, _FIT_CONTROL_FLAGS)
             or any(source_env.get(name) for name in _FIT_CONTROL_ENV_VARS)
             or fit_is_enabled_in(extra_args)
-            # A pass-through adapter sits on the base tensor's buffer (llama-adapter.cpp:335) and
-            # nothing here charges it: keep the discount unspent.
-            or _sidecar_adapter_paths(extra_args)
+            # Callers charge the other adapters' bytes out of the discount.
+            or _sidecar_adapters_hit_lookup_tables(extra_args)
         )
 
     @staticmethod
@@ -20485,7 +20541,11 @@ class LlamaCppBackend:
             ):
                 return max(0, int(probe_discount) - auto_table)
             return probe_discount
-        if _sidecar_adapter_paths(extra_args):
+        if _sidecar_adapters_hit_lookup_tables(extra_args):
+            return probe_discount
+        # Adapter weights are resident and never in model_size_fit: charge them to the table.
+        adapter_bytes = _sidecar_adapter_bytes(extra_args)
+        if adapter_bytes is None:
             return probe_discount
         scan = self._gguf_tensor_scan(model_path)
         streamed = (
@@ -20540,6 +20600,7 @@ class LlamaCppBackend:
                 + int(need_at_ctx)
                 + int(prompt)
                 + int(table_bytes * _LAZY_RESIDENT_MARGIN_FRAC)
+                + adapter_bytes
             )
             ceiling_mib = min(int(budget_mib), int(avail) - _HOST_RAM_HEADROOM_MIB)
             return need <= max(0, ceiling_mib) * 1024 * 1024
@@ -20554,6 +20615,7 @@ class LlamaCppBackend:
         )
         if self._apple_lazy_flags:
             return max(0, int(probe_discount) - table)
+        table = max(0, table - adapter_bytes)
         if table > probe_discount:
             logger.info(
                 "Metal fit: %.2f GB of lookup tables are read lazily from disk, outside "
@@ -23546,7 +23608,12 @@ class LlamaCppBackend:
                 "so they stay charged. A llama.cpp update may remove that.",
                 embeddings / (1024**3),
             )
-        return unmapped
+            return 0
+        # The probe loads the base GGUF alone: charge resident adapter weights out of the discount.
+        adapter_bytes = _sidecar_adapter_bytes(extra_args)
+        if adapter_bytes is None:
+            return 0
+        return max(0, unmapped - adapter_bytes)
 
     @staticmethod
     def _apple_metal_wired_ceiling_bytes() -> int:
