@@ -13,6 +13,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { authFetch } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
+import { SettingsRow } from "@/features/settings/components/settings-row";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
@@ -114,161 +115,128 @@ export function ConnectedModelsPanel({
     }
   }
 
+  function renderModels() {
+    if (error) {
+      return (
+        <div
+          role="alert"
+          className="flex items-center gap-2 text-xs text-destructive"
+        >
+          {error}
+          <Button size="sm" variant="outline" onClick={() => reload()}>
+            Retry
+          </Button>
+        </div>
+      );
+    }
+    if (!access) {
+      return <p className="text-xs">Loading…</p>;
+    }
+    if (keys.length === 0 || ids.length === 0) {
+      const needsKey = keys.length === 0;
+      return (
+        <Button
+          size="sm"
+          variant="outline"
+          className="self-start"
+          onClick={() =>
+            useSettingsDialogStore
+              .getState()
+              .openDialog(needsKey ? "api-keys" : "connections")
+          }
+        >
+          {needsKey ? "Create an API key" : "Connect a chat model"}
+        </Button>
+      );
+    }
+    if (!selected) {
+      return null;
+    }
+    return (
+      <>
+        <p className="text-xs text-muted-foreground">
+          Requests use your saved provider credentials and may incur charges.
+        </p>
+        {(ids.length > 8 || query) && (
+          <Input
+            aria-label="Filter connected models"
+            placeholder="Find a model or connection"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
+        <div className="max-h-72 divide-y overflow-y-auto">
+          {visible.map((id) => {
+            const row = models[id];
+            const label = row
+              ? `${row.model} · ${row.connection}`
+              : "Unavailable connection";
+            return (
+              <div
+                key={id}
+                className="flex min-h-10 min-w-0 items-center gap-3 py-1.5"
+              >
+                <span className="min-w-0 flex-1 break-words text-ui-13">
+                  {row ? label : `${label} · ${id}`}
+                </span>
+                {row && enabled.has(id) && copyButton(id)}
+                <Switch
+                  aria-label={`Allow ${label} for ${selected.name}`}
+                  checked={enabled.has(id)}
+                  disabled={saving}
+                  onCheckedChange={(next) => toggle(id, next)}
+                />
+              </div>
+            );
+          })}
+          {visible.length === 0 && <p className="py-3 text-xs">No matches</p>}
+        </div>
+      </>
+    );
+  }
+
   return (
     <section
       id="connected-models"
       aria-label="Connected models"
-      className="scroll-mt-16 px-5 py-3"
+      className="scroll-mt-16 px-6"
     >
-      <div className="flex items-center justify-between gap-3">
-        <button
-          type="button"
-          className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm font-medium"
-          aria-expanded={open}
-          onClick={togglePanel}
-        >
-          Connected models
-          {access && published.size > 0 && (
-            <span className="text-xs text-muted-foreground">
-              {published.size} shared
-            </span>
-          )}
-        </button>
-        <Button type="button" variant="outline" size="sm" onClick={togglePanel}>
-          {open ? "Done" : "Manage"}
-        </Button>
-      </div>
+      <SettingsRow
+        label="Connected models"
+        disclosure={{ open, onToggle: togglePanel }}
+      >
+        {!open && published.size > 0 && (
+          <span className="text-xs text-muted-foreground">
+            {published.size} shared
+          </span>
+        )}
+        {open && keys.length > 0 && (
+          <Select
+            value={selected ? String(selected.id) : ""}
+            disabled={saving}
+            onValueChange={(id) => {
+              setKeyId(id);
+              setQuery("");
+            }}
+          >
+            <SelectTrigger size="sm" aria-label="API key">
+              {selected && (
+                <span className="text-xs text-muted-foreground">API key</span>
+              )}
+              <SelectValue placeholder="Choose an API key" />
+            </SelectTrigger>
+            <SelectContent>
+              {keys.map((key) => (
+                <SelectItem key={key.id} value={String(key.id)}>
+                  {key.name} · {key.key_prefix}…
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </SettingsRow>
       {open && (
-        <div className="mt-3 flex min-w-0 flex-col gap-3 pb-1">
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Allow an API key to use selected chat models. Requests go to the
-            provider with your saved credentials and may incur charges. Changes
-            take effect immediately.
-          </p>
-          {error && (
-            <div
-              role="alert"
-              className="flex items-center gap-2 text-xs text-destructive"
-            >
-              {error}
-              <Button size="sm" variant="outline" onClick={() => reload()}>
-                Retry
-              </Button>
-            </div>
-          )}
-          {!(access || error) && <p className="text-xs">Loading…</p>}
-          {access && (
-            <>
-              <div className="flex flex-wrap items-center gap-2">
-                {keys.length > 0 && (
-                  <Select
-                    value={selected ? String(selected.id) : ""}
-                    disabled={saving}
-                    onValueChange={(id) => {
-                      setKeyId(id);
-                      setQuery("");
-                    }}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      className="max-w-full"
-                      aria-label="API key"
-                    >
-                      <SelectValue placeholder="Choose an API key" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {keys.map((key) => (
-                        <SelectItem key={key.id} value={String(key.id)}>
-                          {key.name} · {key.key_prefix}…
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={saving}
-                  onClick={() =>
-                    useSettingsDialogStore.getState().openDialog("api-keys")
-                  }
-                >
-                  {keys.length > 0 ? "Manage keys" : "Create an API key"}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={saving}
-                  onClick={() =>
-                    useSettingsDialogStore.getState().openDialog("connections")
-                  }
-                >
-                  Manage connections
-                </Button>
-              </div>
-              {ids.length === 0 && (
-                <p className="text-xs text-muted-foreground">
-                  Enable a chat model in Settings → Connections. Subscription
-                  sign-ins and decision models are excluded.
-                </p>
-              )}
-              {selected && ids.length > 0 && (
-                <>
-                  {(ids.length > 8 || query) && (
-                    <Input
-                      aria-label="Filter connected models"
-                      placeholder="Find a model or connection"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                    />
-                  )}
-                  <div className="max-h-72 divide-y overflow-y-auto rounded-xl border px-4">
-                    {visible.map((id) => {
-                      const row = models[id];
-                      const label = row
-                        ? `${row.model} · ${row.connection}`
-                        : "Unavailable connection";
-                      return (
-                        <div
-                          key={id}
-                          className="flex min-w-0 items-center gap-3 py-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="break-words text-ui-13">{label}</p>
-                            {enabled.has(id) && (
-                              <div className="flex items-center gap-1">
-                                <code
-                                  className="truncate text-ui-11 text-muted-foreground"
-                                  title={id}
-                                >
-                                  {id}
-                                </code>
-                                {row && copyButton(id)}
-                              </div>
-                            )}
-                          </div>
-                          <Switch
-                            aria-label={`Allow ${label} for ${selected.name}`}
-                            checked={enabled.has(id)}
-                            disabled={saving}
-                            onCheckedChange={(next) => toggle(id, next)}
-                          />
-                        </div>
-                      );
-                    })}
-                    {visible.length === 0 && (
-                      <p className="py-3 text-xs">No matches</p>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Copy an enabled model ID into your client or refresh its
-                    model list at /v1/models.
-                  </p>
-                </>
-              )}
-            </>
-          )}
-        </div>
+        <div className="flex min-w-0 flex-col gap-2 pb-3">{renderModels()}</div>
       )}
     </section>
   );

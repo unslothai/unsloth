@@ -401,7 +401,7 @@ model's own format.
 
 1. In **Settings > Connections**, enable the model on its server or API provider.
 2. As the installation owner, select **Manage API access**. You can also open
-   **API > Connected models > Manage**.
+   **API > Connected models**.
 3. Choose an Unsloth API key and turn on just the models that app needs.
    Use an inference-only key if the app only needs to send requests.
 4. In the app, use the base URL on the API page and the same Unsloth key.
