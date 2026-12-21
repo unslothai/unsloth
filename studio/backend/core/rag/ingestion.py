@@ -647,17 +647,19 @@ def _run(
         scanned_pages = {p.page_number for p in pages if p.needs_ocr}
         ocred: set[int] = set()
         caption_on = config.CAPTION_IMAGES if caption is None else caption
-        # Past what OCR and captioning can reach this always fails below: skip the wasted OCR first.
-        reachable = config.OCR_MAX_PAGES if (config.OCR_SCANNED if ocr is None else ocr) else 0
-        if caption_on and is_pdf and captioner.vision_endpoint() is not None:
-            reachable += config.CAPTION_MAX_PAGES
-        if is_pdf and len(scanned_pages) > reachable:
-            if _abort_if_document_deleted(conn, job_id, document_id):
-                return
-            if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
-                conn.rollback()
-                raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-            raise pdf_ocr.unreadable_pages_error(sorted(scanned_pages)[reachable:])
+        limit = config.OCR_MAX_PAGES if (config.OCR_SCANNED if ocr is None else ocr) else 0
+        if is_pdf and 0 <= limit < len(scanned_pages):
+            uncovered = sorted(scanned_pages)[limit:]
+            if caption_on and captioner.vision_endpoint() is not None:
+                # pages_with_figures checks the limit after appending the first page.
+                uncovered = uncovered[max(1, config.CAPTION_MAX_PAGES) :]
+            if uncovered:
+                if _abort_if_document_deleted(conn, job_id, document_id):
+                    return
+                if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
+                    conn.rollback()
+                    raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
+                raise pdf_ocr.unreadable_pages_error(uncovered)
         if is_pdf:
             pages, ocred = _ocr_scanned_pages(pages, stored_path, conn, job_id, ocr = ocr)
         # Skip all figure work (PDF rasterization included) without a vision model.
