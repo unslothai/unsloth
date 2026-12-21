@@ -374,10 +374,14 @@ def test_fp4_user_value_wins(tmp_path, x86, value):
     assert done == [] and env == {FP4: value}
 
 
-def test_fp4_build_without_the_marker_is_left_alone(tmp_path, x86):
+def test_fp4_build_without_the_marker_is_left_alone(tmp_path, x86, monkeypatch):
     libs = {"libggml-cpu-x64.so": ("GGML_CPU_MMID_LOCAL_WIDE",)}
     binary, model = _build(tmp_path, libs), _gguf(tmp_path / "m.gguf", EXPERTS_NVFP4)
-    assert _fp4(binary, model, on_cpu = True) == ([], {})
+    asked = []
+    monkeypatch.setattr(lc, "_gguf_weight_types", lambda path: asked.append(path))
+    # Neither the no-GPU probe nor the header read runs on a build without the switch.
+    assert _fp4(binary, model, on_cpu = lambda: asked.append("probe") or True) == ([], {})
+    assert asked == []
 
 
 def test_fp4_kill_switch(tmp_path, x86, monkeypatch):

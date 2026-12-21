@@ -14147,14 +14147,15 @@ def _pin_opt_in_env(
                 continue
             if row.host is not None and not row.host():
                 continue
-            if row.cpu_types and not _cpu_runs_weight_types(
-                cmd, env, row.cpu_types, _weights_on_cpu()
-            ):
-                continue
             if switch != "on" and row.backends and _backend() not in row.backends:
                 continue
             lib_dir = lib_dir or _llama_lib_dir(binary)
             if not _lib_reads_env(lib_dir, row.globs, row.env):
+                continue
+            # Last: a build without the switch never pays the no-GPU probe or the GGUF header read.
+            if row.cpu_types and not _cpu_runs_weight_types(
+                cmd, env, row.cpu_types, _weights_on_cpu()
+            ):
                 continue
         except Exception as exc:  # noqa: BLE001 -- unknown build or argv: leave llama.cpp's default
             logger.debug("pin opt-in %s probe failed: %s", row.env, exc)
