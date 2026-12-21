@@ -1331,7 +1331,6 @@ def test_only_known_setup_wrappers_may_shadow_trainer_methods(ga):
     stub.train = types.MethodType(transformers.Trainer.train, stub)
     stub._prepare_dataset = lambda *a, **k: None
     assert mod._instance_overrides(stub) is None
-    # Portable resume wraps both checkpoint hooks on every trainer (unsloth/models/portable_resume.py).
     stub._load_optimizer_and_scheduler = lambda *a, **k: None
     stub._save_optimizer_and_scheduler = lambda *a, **k: None
     assert mod._instance_overrides(stub) is None
