@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""GGML_CUDA_MMQ_PREC=q8 (W4A8) for MXFP4 weights on Blackwell; NVFP4-only and older cards keep the default."""
 
 from __future__ import annotations
 

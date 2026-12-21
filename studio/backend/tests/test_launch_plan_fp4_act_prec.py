@@ -123,5 +123,4 @@ def test_blackwell_mxfp4_launches_with_q8_activations(tmp_path):
             MMQ not in (user[cid][0].get("env_added") or {})
             or user[cid][0]["env_added"][MMQ] == "q4"
         ), cid
-        # The env is the only change: the argv stays the same.
         assert dflt[cid][2] == killed[cid][2] == user[cid][2], cid

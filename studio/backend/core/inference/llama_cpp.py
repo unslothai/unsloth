@@ -14121,18 +14121,14 @@ def _cpu_runs_weight_types(
 
 
 _GGML_TYPE_MXFP4 = 39
-# ggml-cuda MMQ quantizes the activations of MXFP4 / NVFP4 weights to 4 bit on Blackwell by default (W4A4);
-# q8 keeps q8_1 activations (W4A8). Only MMQ (batches above 8 tokens: prompt processing) is affected, decode
-# (MMVQ, MTP verify included) is q8_1 already. NemoChonk UD-Q4_K_XL (MXFP4 experts), RTX PRO 6000 Blackwell,
-# KLD vs CPU: 0.034 (PPL +3.1%) default, 0.0017 (PPL +0.15%) with q8.
+# Blackwell MMQ defaults to 4-bit activations (W4A4); q8 keeps W4A8. NemoChonk KLD vs CPU: 0.034 default, 0.0017 q8.
 _CUDA_MMQ_PREC_ENV = "GGML_CUDA_MMQ_PREC"
-_FP4_ACT_PREC_ENV = "UNSLOTH_FP4_ACT_PREC"  # q8 (default) or auto (llama.cpp's default)
-# NVFP4-only models (Inkling NVFP4 experts, Maya-L NVFP4) are left out: their 4-bit-activation accuracy is not measured yet.
+_FP4_ACT_PREC_ENV = "UNSLOTH_FP4_ACT_PREC"
+# NVFP4-only models are excluded: their 4-bit-activation accuracy is not measured.
 _FP4_ACT_PREC_TYPES = frozenset({_GGML_TYPE_MXFP4})
 
 
 def _blackwell_sm(sm: Optional[int]) -> bool:
-    """sm_100 / sm_103 / sm_110 / sm_120 / sm_121; ggml's 4-bit path itself is sm_120+ only."""
     return sm is not None and 100 <= sm < 130
 
 
@@ -14143,7 +14139,6 @@ def _fp4_act_prec_value(
     model_types: Callable[[], "tuple[frozenset, frozenset]"],
     lib_reads_env: Callable[[], bool],
 ) -> Optional[str]:
-    """GGML_CUDA_MMQ_PREC for llama-server, or None to leave its env as is (a user value always wins)."""
     if _CUDA_MMQ_PREC_ENV in env:
         return None
     raw = str(env.get(_FP4_ACT_PREC_ENV) or "q8").strip().lower()
@@ -14157,7 +14152,7 @@ def _fp4_act_prec_value(
         if not lib_reads_env():
             return None
         experts, other = model_types()
-    except Exception as exc:  # noqa: BLE001 -- unknown build or GGUF: leave llama.cpp's default
+    except Exception as exc:  # noqa: BLE001
         logger.debug("%s probe failed: %s", _CUDA_MMQ_PREC_ENV, exc)
         return None
     if not _FP4_ACT_PREC_TYPES & (experts | other):
@@ -37407,7 +37402,6 @@ class LlamaCppBackend:
         *,
         cpu_only: Optional[bool] = None,
     ) -> Optional[dict]:
-        """``env`` plus GGML_CUDA_MMQ_PREC=q8 for an MXFP4 model on a Blackwell card, else None."""
         if not cmd or _CUDA_MMQ_PREC_ENV in env:
             return None
         if cpu_only is None:
