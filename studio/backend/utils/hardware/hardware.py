@@ -8496,8 +8496,10 @@ def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
         except Exception as e:
             logger.debug("Could not read the installed llama.cpp backend: %s", e)
             return False
-    if llama_backend != "cuda":
-        return False
+    return llama_backend == "cuda"
+
+
+def _torchless_cuda_ids_are_physical() -> bool:
     try:
         from core.inference.llama_cpp import LlamaCppBackend
 
@@ -8521,7 +8523,8 @@ def torchless_cuda_gpu_ids() -> Optional[list[int]]:
     """None delegates to torch. An empty list rejects all explicit picks."""
     if not torchless_cuda_llama_host():
         return None
-    if not _torchless_cuda_can_pin():
+    # Falling back to torch here would accept an inherited numeric mask as proof of a valid pin.
+    if not _torchless_cuda_ids_are_physical() or not _torchless_cuda_can_pin():
         return []
     try:
         devices = _nvidia_inference_devices(launcher_orders_pci = True)
@@ -8559,7 +8562,7 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
         return _hip_llama_inference_gpu_info()
     if llama_backend != "cuda" or _backend_label(get_device()) == "cuda":
         return None
-    torchless = torchless_cuda_llama_host(llama_backend)
+    torchless = torchless_cuda_llama_host(llama_backend) and _torchless_cuda_ids_are_physical()
     try:
         devices = _nvidia_inference_devices(launcher_orders_pci = torchless)
     except Exception as e:

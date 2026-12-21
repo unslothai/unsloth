@@ -257,7 +257,7 @@ def test_mig_host_offers_no_torchless_picks(monkeypatch):
     ]
     monkeypatch.setattr(mig, "visible_devices", lambda **kwargs: rows)
 
-    assert hw.torchless_cuda_gpu_ids() is None
+    assert hw.torchless_cuda_gpu_ids() == []
     _, inference_gpu = _system()
     assert not (inference_gpu.get("gguf_gpu_ids_supported") and inference_gpu["devices"])
 
@@ -284,7 +284,7 @@ def test_unconfirmed_mig_host_offers_no_torchless_picks(monkeypatch, instances, 
     _mig_listing(monkeypatch, instances, mode)
     monkeypatch.setattr(mig, "possible", lambda: driver_file)
 
-    assert hw.torchless_cuda_gpu_ids() is None
+    assert hw.torchless_cuda_gpu_ids() == []
 
 
 def test_a_failed_listing_keeps_the_last_torchless_answer(monkeypatch):
@@ -297,7 +297,7 @@ def test_a_failed_listing_keeps_the_last_torchless_answer(monkeypatch):
     _mig_listing(monkeypatch, None, set())
     assert hw.torchless_cuda_gpu_ids() == [0, 1]
     monkeypatch.setattr(gpu_query, "_static_gen", gpu_query._static_gen + 1)
-    assert hw.torchless_cuda_gpu_ids() is None
+    assert hw.torchless_cuda_gpu_ids() == []
 
 
 @pytest.mark.parametrize("instances, mode", [({0}, None), (None, {0})])
@@ -419,3 +419,19 @@ def test_torchless_mixed_inventory_keeps_capacity_but_disables_pins(monkeypatch,
     assert len(info["devices"]) == (2 if overlap else 3)
     assert info["gguf_gpu_ids_supported"] is False
     _assert_pin_rejected(monkeypatch, 0)
+
+
+@pytest.mark.parametrize("host", ["rocm", "mig"])
+def test_parent_mask_cannot_restore_unsupported_torchless_pins(monkeypatch, host):
+    import torch
+
+    _torchless_host(monkeypatch, _TWO_CARDS)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    if host == "rocm":
+        monkeypatch.setattr(torch.version, "hip", "6.4.43484", raising = False)
+    else:
+        _mig_listing(monkeypatch, {0, 1}, {0, 1})
+
+    assert _system()[1]["gguf_gpu_ids_supported"] is False
+    _assert_pin_rejected(monkeypatch, 1)
