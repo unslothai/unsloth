@@ -10784,11 +10784,6 @@ for dist in distributions(path=[sys.argv[1]]):
         $_unslothZooInstallSpec = if ($_pinnedZoo) { "unsloth-zoo==$_pinnedZoo" } else { "unsloth-zoo" }
         $_pinnedZooLabel = if ($_pinnedZoo) { $_pinnedZoo } else { "(newest compatible)" }
         substep "installing unsloth $PinVersion + unsloth-zoo $_pinnedZooLabel (--version)"
-        # Desktop's version gate leaves the backend named here alone while it is still what runs.
-        try {
-            $_pinJson = @{ version = $PinVersion } | ConvertTo-Json -Compress
-            [System.IO.File]::WriteAllText((Join-Path $VenvDir "unsloth_version_pin.json"), $_pinJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
-        } catch { }
     } else {
         Remove-Item -LiteralPath (Join-Path $VenvDir "unsloth_version_pin.json") -Force -ErrorAction SilentlyContinue
         $_floors = Resolve-UnslothFloorsForIndex -ReleaseSpec $_unslothReleaseInstallSpec -ZooSpec $_unslothZooInstallSpec `
@@ -11215,6 +11210,13 @@ sys.exit(2 if conflict else (0 if installed else 1))
     if ($_installedPackageVersionExit -eq 2) {
         substep "duplicate metadata found for $PackageName; the dependency pass will repair it" "Cyan"
     } elseif ($_installedPackageVersionExit -eq 0 -and $installedPackageVersion) {
+        # Desktop compares against the installed version, which uv may normalize (e.g. X.Y.Z.0).
+        if ($PinVersion) {
+            try {
+                $_pinJson = @{ version = $installedPackageVersion } | ConvertTo-Json -Compress
+                [System.IO.File]::WriteAllText((Join-Path $VenvDir "unsloth_version_pin.json"), $_pinJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
+            } catch { }
+        }
         $_installedPackageChange = ""
         if ($script:PrevPackageVersion -eq $installedPackageVersion) {
             $_installedPackageChange = " (unchanged)"

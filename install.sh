@@ -3138,13 +3138,10 @@ _maybe_reroute_strixhalo_to_2404() {
     [ -n "$_USER_PYTHON" ] && _rr_args="$_rr_args --python $(_rr_q "$_USER_PYTHON")"
     [ "$_VERBOSE" = true ] && _rr_args="$_rr_args --verbose"
     [ "$TAURI_MODE" = true ] && _rr_args="$_rr_args --tauri"
-    if [ -n "${UNSLOTH_WSL_REROUTE_CMD:-}" ]; then
-        _rr_cmd="$UNSLOTH_WSL_REROUTE_CMD"               # user took full control
-    elif [ -n "$_rr_args" ]; then
-        _rr_cmd="curl -fsSL https://unsloth.ai/install.sh | sh -s --$_rr_args"
-    else
-        _rr_cmd="curl -fsSL https://unsloth.ai/install.sh | sh"
-    fi
+    _rr_install="curl -fsSL https://unsloth.ai/install.sh | sh"
+    [ -z "$_rr_args" ] || _rr_install="$_rr_install -s --$_rr_args"
+    # Keep the same installer arguments in the manual retry, without printing a custom command.
+    _rr_cmd="${UNSLOTH_WSL_REROUTE_CMD:-$_rr_install}"
     # pipefail so a failed download is not masked by sh exiting 0 on empty input.
     _rr_rc=0
     wsl.exe -d "$_rr_target" -- bash -lc "$_rr_exports; $_rr_cmd" || _rr_rc=$?
@@ -3155,7 +3152,7 @@ _maybe_reroute_strixhalo_to_2404() {
         exit 2
     fi
     substep "Could not auto-continue in $_rr_target; run it yourself:" "$C_WARN"
-    substep "  wsl -d $_rr_target -- bash -lc 'curl -fsSL https://unsloth.ai/install.sh | sh'"
+    substep "  wsl -d $_rr_target -- bash -lc $(_rr_q "$_rr_install")"
     substep "Continuing CPU-only in Ubuntu ${_rr_ver:-this distro} for now." "$C_WARN"
     UNSLOTH_SKIP_ROCM_WSL_SETUP=1
     return 0
@@ -8225,7 +8222,6 @@ _pin_unsloth_version() {
     _unsloth_desktop_install_spec=$_unsloth_release_install_spec
     _unsloth_zoo_install_spec="unsloth-zoo${_puv_zoo:+==$_puv_zoo}"
     substep "installing unsloth $_PIN_VERSION + unsloth-zoo ${_puv_zoo:-(newest compatible)} (--version)"
-    printf '{"version": "%s"}\n' "$_PIN_VERSION" > "$_UNSLOTH_VERSION_PIN_MARKER" 2>/dev/null || true
 }
 if [ -n "$_PIN_VERSION" ]; then
     _pin_unsloth_version || exit 1
@@ -8577,6 +8573,10 @@ fi
 if [ "$_installed_package_version_exit" -eq 2 ]; then
     substep "duplicate metadata found for $PACKAGE_NAME; the dependency pass will repair it"
 elif [ -n "$_installed_package_version" ]; then
+    # Desktop compares against the installed version, which uv may normalize (e.g. X.Y.Z.0).
+    if [ -n "$_PIN_VERSION" ]; then
+        printf '{"version": "%s"}\n' "$_installed_package_version" > "$_UNSLOTH_VERSION_PIN_MARKER" 2>/dev/null || true
+    fi
     _installed_package_change=""
     if [ "${_PREV_PACKAGE_VERSION:-}" = "$_installed_package_version" ]; then
         _installed_package_change=" (unchanged)"

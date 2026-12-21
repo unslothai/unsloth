@@ -1485,7 +1485,7 @@ mod tests {
             studio_install_reason: None,
             llama_runtime_ok: Some(true),
             llama_runtime_reason: None,
-            version: Some(MIN_DESKTOP_BACKEND_VERSION.to_string()),
+            version: Some(expected_backend_version().to_string()),
         }
     }
 
@@ -1544,6 +1544,9 @@ mod tests {
 
         fs::write(venv.join(VERSION_PIN_MARKER), r#"{"version": "2026.10.3"}"#).unwrap();
         assert!(version_pin_holds(&bin, Some("2026.10.3")));
+        let mut pinned = healthy_capability();
+        pinned.version = Some("2026.10.3".to_string());
+        assert!(managed_capability_ready(&bin, &pinned));
         // Updated past the pin (or moved off it): the marker no longer speaks for the backend.
         assert!(!version_pin_holds(&bin, Some("2026.10.4")));
         assert!(!version_pin_holds(&bin, Some("2026.10.2")));

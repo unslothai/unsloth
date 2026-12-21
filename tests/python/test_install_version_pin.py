@@ -144,9 +144,56 @@ def test_sh_pins_the_release_and_the_zoo_it_shipped_with(release_index, tmp_path
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == [f"unsloth=={version}", f"unsloth=={version}", zoo]
     assert f"fetch unsloth {version}" in result.stderr
-    # Desktop's version gate reads this (studio/src-tauri/src/preflight/managed.rs) and leaves the pin alone.
-    marker = json.loads((tmp_path / "unsloth_version_pin.json").read_text(encoding = "utf-8"))
-    assert marker == {"version": version}
+    # Resolving the requested wheel alone must not mark an installation as pinned.
+    assert not (tmp_path / "unsloth_version_pin.json").exists()
+
+
+@needs_uv
+@pytest.mark.parametrize(
+    "shell", [pytest.param("sh", marks = needs_sh), pytest.param("powershell", marks = needs_pwsh)]
+)
+@pytest.mark.parametrize("requested", ["2026.10.6", "2026.10.6.0"])
+def test_marker_uses_installed_version(release_index, tmp_path, shell, requested):
+    venv = tmp_path / "venv"
+    subprocess.run(["uv", "venv", "--python", sys.executable, str(venv)], check = True)
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(python), "--no-deps", f"unsloth=={requested}"],
+        check = True,
+    )
+    marker = venv / "unsloth_version_pin.json"
+    if shell == "sh":
+        source = INSTALL_SH.read_text(encoding = "utf-8")
+        start = source.index("_installed_package_version_exit=0")
+        end = source.index("\n\n", start)
+        script = (
+            'step() { :; }\nsubstep() { :; }\nPACKAGE_NAME=unsloth\n'
+            + '_VENV_PY=$1\n_PIN_VERSION=$2\n_UNSLOTH_VERSION_PIN_MARKER=$3\n'
+            + source[start:end]
+        )
+        subprocess.run(
+            ["sh", "-c", script, "probe", python.as_posix(), requested, marker.as_posix()],
+            check = True,
+        )
+    else:
+        source = INSTALL_PS1.read_text(encoding = "utf-8")
+        start = source.index("$installedPackageVersion = (& $VenvPython")
+        end = source.index("\n\n", start)
+        script = (
+            "function step {}\nfunction substep {}\n$PackageName = 'unsloth'\n"
+            + "$VenvPython = $env:TEST_PYTHON\n$VenvDir = Split-Path -Parent $env:TEST_MARKER\n"
+            + "$PinVersion = $env:TEST_PIN\n"
+            + source[start:end]
+        )
+        run_pwsh(
+            [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
+            env = dict(
+                os.environ, TEST_PYTHON = str(python), TEST_MARKER = str(marker), TEST_PIN = requested
+            ),
+            timeout = 60,
+            check = True,
+        )
+    assert json.loads(marker.read_text(encoding = "utf-8")) == {"version": "2026.10.6"}
 
 
 @needs_uv
@@ -429,11 +476,9 @@ def test_desktop_gate_and_installers_agree_on_the_pin_marker():
     ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
     assert 'const VERSION_PIN_MARKER: &str = "unsloth_version_pin.json";' in managed
     assert '_UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"' in sh
-    assert 'printf \'{"version": "%s"}\\n\' "$_PIN_VERSION" > "$_UNSLOTH_VERSION_PIN_MARKER"' in sh
     # An unpinned install drops a marker an earlier pin left behind.
     assert 'rm -f "$_UNSLOTH_VERSION_PIN_MARKER"\n    _relax_unsloth_floors_to_index' in sh
     assert ps1.count('(Join-Path $VenvDir "unsloth_version_pin.json")') == 2
-    assert "@{ version = $PinVersion } | ConvertTo-Json -Compress" in ps1
 
 
 @needs_sh
