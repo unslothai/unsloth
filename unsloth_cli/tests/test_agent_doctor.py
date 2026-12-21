@@ -87,12 +87,15 @@ def test_probe_requires_actual_call(doctor, monkeypatch):
     assert run("pi", "--check-tools", code = 1)["tool_check"] == "failed"
 
 
-def test_unloaded_or_hosted_is_never_probed(doctor):
+def test_missing_or_non_chat_model_is_never_probed(doctor):
     run, status, requests = doctor
     for model in (None, "external::host::model"):
         status["active_model"] = model
         assert run("pi", "--check-tools", code = 1)["error"]
-    assert len(requests) == 2
+    status.update(active_model = "gemma", is_diffusion = True)
+    assert run("pi", code = 1)["error"]
+    assert run("pi", "--check-tools", code = 1)["error"]
+    assert [method for method, _ in requests] == ["GET"] * 4
 
 
 def test_doctor_denied(doctor, monkeypatch):

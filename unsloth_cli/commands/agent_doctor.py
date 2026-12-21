@@ -129,6 +129,7 @@ def inspect_agent(agent, as_json, check_tools):
             elif (
                 not model
                 or status.get("is_embedding")
+                or status.get("is_diffusion")
                 or model.startswith(start._CONNECTION_MODEL_PREFIX)
             ):
                 report["error"] = "Load a local chat model in Studio."
