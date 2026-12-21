@@ -1258,15 +1258,23 @@ def test_cpu_miss_host_rule(link, cores, platform, want):
     assert lc._moe_cpu_miss_host_wins(link, cores, 12288, platform) is want
 
 
-def test_cpu_miss_host_rule_vram_bounds(monkeypatch):
-    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, None, "linux")  # no VRAM bound by default
-    monkeypatch.setattr(lc, "_MOE_CPU_MISS_MAX_VRAM_MIB", 16384)
-    monkeypatch.setattr(lc, "_MOE_CPU_MISS_MIN_VRAM_MIB", 8192)
-    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, 16384, "linux")
-    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, 8192, "linux")
-    assert not lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, 24576, "linux")
-    assert not lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, 6144, "linux")
-    assert not lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, None, "linux")
+@pytest.mark.parametrize(
+    "vram, want",
+    [
+        (12282, True),  # 12 GB card
+        (16311, True),  # 16 GB card
+        (11 * 1024, True),  # lower edge, inclusive
+        (17 * 1024, True),  # upper edge, inclusive
+        (11 * 1024 - 1, False),
+        (17 * 1024 + 1, False),
+        (8188, False),  # 8 GB: another plan, not measured
+        (24564, False),  # 24 GB: not measured
+        (None, False),  # unknown
+        (0, False),
+    ],
+)
+def test_cpu_miss_host_rule_vram_bounds(vram, want):
+    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, vram, "linux") is want
 
 
 @pytest.mark.parametrize(
@@ -1341,6 +1349,7 @@ def _miss(
     qwen4 = True,
     link = PCIE3_X16,
     cores = 16,
+    vram = 12282,
 ):
     return (
         lc._cuda_pin_env(
@@ -1352,12 +1361,21 @@ def _miss(
             qwen4 = qwen4,
             switch_env = {**NO_COMPACT, **(switch or {})},
             lib_dir = lib,
-            gpu_total_mib = 12288,
+            gpu_total_mib = vram,
             host_link_gbps = lambda: link,
             physical_cores = lambda: cores,
         )
         or {}
     )
+
+
+def test_cpu_miss_auto_uses_launch_gpu_total(miss_lib):
+    assert _miss(miss_lib, vram = 16311)[MISS] == "1"
+    assert MISS not in _miss(miss_lib, vram = 8188)
+    assert MISS not in _miss(miss_lib, vram = 24564)
+    assert MISS not in _miss(miss_lib, vram = None)
+    assert MISS not in _miss(miss_lib, vram = 0)  # caller's unknown total
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, vram = 24564)[MISS] == "1"
 
 
 def test_cpu_miss_auto_follows_host_rule(miss_lib):

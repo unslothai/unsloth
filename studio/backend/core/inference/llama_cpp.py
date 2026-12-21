@@ -13121,24 +13121,29 @@ def _argv_fit_on_max_target(cmd: Sequence[str], env: Mapping[str, str], max_mib:
 # 69.0 vs 68.8 (the split path: 70.3 and 61.4).
 _MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
 _LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
-# Strata-style CPU-computed expert misses (unslothai/llama.cpp LLAMA_MOE_CPU_MISS, cpu_miss v2.1: claimed pool work, half the
-# physical cores to the pool, a miss is copied to VRAM only once its decayed use count reaches LLAMA_MOE_CPU_POOL_PROMOTE).
-# Spilled Qwen4-35B-A3B UD-Q4_K_XL, Studio Auto argv, decode d0 / d16k / chat vs the same argv without it: RTX 4070 Ti 12 GB
-# (PCIe 3 x16) 1.12 / 1.06 / 1.24x, RTX 5060 Ti 16 GB (PCIe 3 x8) 1.11 / 1.12 / 1.34x. Text is not bit-identical (CPU rounding,
-# teacher-forced KLD 0.023). Ryzen 5900XT on PCIe 4 x8: only 1.015 / 1.05 / 1.12x, so Auto turns it on only for Qwen4 on hosts
-# _moe_cpu_miss_host_wins accepts. UNSLOTH_MOE_CPU_MISS: 1 / on forces it on for any model with the expert cache (llama.cpp
-# copies experts with scales, e.g. Gemma, as before), 0 / off keeps it off. A user LLAMA_MOE_CPU_MISS or
-# LLAMA_MOE_CPU_POOL_PROMOTE always wins, and nothing is set unless the libllama reads the switch (r14.2 does not).
+# CPU-computed expert misses (unslothai/llama.cpp LLAMA_MOE_CPU_MISS, cpu_miss v2.1): a cache miss runs on a CPU pool (half the
+# physical cores) and is copied to VRAM only once its decayed use count reaches LLAMA_MOE_CPU_POOL_PROMOTE. Spilled Qwen4-35B-A3B
+# UD-Q4_K_XL, Studio Auto argv, decode d0 / d16k / chat vs without (3 rotated rounds, A/A within 1%); the host link predicts it:
+#   RTX PRO 4000 Blackwell, PCIe 4 x4,  7950X DDR5    16 GB 1.30 / 1.17 / 1.52   12 GB 1.36 / 1.25 / 1.51
+#   same box and card,      PCIe 4 x16                16 GB 1.00 / 1.06 / 1.03   12 GB 0.99 / 1.01 / 1.10
+#   RTX 5080,               PCIe 5 x8,  i5-14500      16 GB 0.89 / 0.95 / 0.95   12 GB 0.95 / 0.98 / 1.05
+#   RTX 4070 Ti,            PCIe 3 x16, Xeon DDR4     12 GB 1.12 / 1.06 / 1.24
+#   RTX 5060 Ti,            PCIe 3 x8,  Xeon DDR4     16 GB 1.11 / 1.12 / 1.34
+#   RTX 5060 Ti,            PCIe 4 x8,  Ryzen 5900XT  16 GB 1.015 / 1.05 / 1.12
+# Text is not bit-identical (CPU rounding, teacher-forced KLD 0.023). Auto: Qwen4 only, on hosts _moe_cpu_miss_host_wins accepts.
+# UNSLOTH_MOE_CPU_MISS: 1 / on forces it on for any model with the expert cache (llama.cpp copies experts with scales, e.g.
+# Gemma, as before), 0 / off keeps it off. A user LLAMA_MOE_CPU_MISS or LLAMA_MOE_CPU_POOL_PROMOTE always wins, and nothing is
+# set unless the libllama reads the switch (r14.2 does not).
 _MOE_CPU_MISS_SWITCH_ENV = "UNSLOTH_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
 _MOE_CPU_MISS_PROMOTE = "4"
-# Host rule thresholds (placeholders until more hosts are measured). Link = theoretical GB/s of the GPU's host link:
-# PCIe 3 x16 and PCIe 4 x8 are 15.75, PCIe 4 x16 and PCIe 5 x8 are 31.5.
+# Host rule. Link = theoretical GB/s of the GPU's host link (PCIe 3 x16 and 4 x8 are 15.75, 4 x16 and 5 x8 are 31.5).
+# VRAM: only 12 and 16 GB cards were measured (8 GB takes another plan). Linux only: no Windows host with a slow link was measured.
 _MOE_CPU_MISS_MAX_LINK_GBPS = 16.0
 _MOE_CPU_MISS_MIN_PHYSICAL_CORES = 8
-_MOE_CPU_MISS_MIN_VRAM_MIB: Optional[float] = None
-_MOE_CPU_MISS_MAX_VRAM_MIB: Optional[float] = None
+_MOE_CPU_MISS_MIN_VRAM_MIB: Optional[float] = 11 * 1024
+_MOE_CPU_MISS_MAX_VRAM_MIB: Optional[float] = 17 * 1024
 _MOE_CPU_MISS_PLATFORMS = ("linux",)
 
 
