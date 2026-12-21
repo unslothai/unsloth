@@ -171,6 +171,8 @@ def _matches_schema(
         list: "array",
         type(None): "null",
     }.get(type(value))
+    if kind == "number" and value.is_integer():
+        kind = "integer"
     if types is not None:
         types = types if isinstance(types, list) else [types]
         if kind not in types and not (kind == "integer" and "number" in types):
@@ -190,7 +192,12 @@ def _matches_schema(
         extra = None if "patternProperties" in schema else schema.get("additionalProperties")
         return all(_matches_schema(v, props.get(k, extra), depth + 1) for k, v in value.items())
     if isinstance(value, list):
-        return all(_matches_schema(v, schema.get("items"), depth + 1) for v in value)
+        prefix = schema.get("prefixItems")
+        prefix = prefix if isinstance(prefix, list) else []
+        return all(
+            _matches_schema(v, prefix[i] if i < len(prefix) else schema.get("items"), depth + 1)
+            for i, v in enumerate(value)
+        )
     return True
 
 

@@ -57,6 +57,26 @@ def test_invalid_arguments_are_text_in_both_modes(bad):
     assert _events_text(events) == text
 
 
+@pytest.mark.parametrize(
+    "values, valid",
+    [([3.0, "px"], True), ([3.5, "px"], False), ([3, 4], False), ([3, "px", 4], False)],
+)
+def test_tuple_schema_in_both_modes(values, valid):
+    pair = {
+        "type": "array",
+        "prefixItems": [{"type": "integer"}, {"type": "string"}],
+        "items": False,
+    }
+    schema = {"type": "object", "properties": {"limit": pair}}
+    tools = [{"type": "function", "function": {"name": "Read", "parameters": schema}}]
+    text = f'<tool_call>{{"name":"Read","arguments":{{"limit":{json.dumps(values)}}}}}</tool_call>'
+    msg = {"content": text}
+    healer = StreamToolCallHealer({"Read"}, tools)
+    events = healer.feed(text) + healer.finalize()
+    assert heal_openai_message(msg, {"Read"}, tools) is valid
+    assert bool(_events_calls(events)) is valid
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_double_encoded_parallel_calls_every_split(wrapped):
     args = {"command": "ls"}
