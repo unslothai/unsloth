@@ -427,7 +427,7 @@ def test_no_forwarded_max_tokens_is_a_slot_share():
         path = _BACKEND / rel
         if not path.is_file():
             continue
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
         for lineno, value in _max_tokens_values(tree):
             for sub in ast.walk(value):
                 name = (
@@ -821,7 +821,7 @@ class TestPreemptRamSizing:
         assert budget(8 * GIB) == budget(0) == int((64 - 10) * 1024 * 0.25)
 
     def test_launch_argv_prices_the_emitted_cache_ram(self):
-        src = (_BACKEND / "core/inference/llama_cpp.py").read_text()
+        src = (_BACKEND / "core/inference/llama_cpp.py").read_text(encoding = "utf-8")
         at = src.index("return self._preempt_ram_for_launch(")
         assert "prompt_cache_bytes = _prompt_cache_host_bytes(" in src[at : at + 800]
 
