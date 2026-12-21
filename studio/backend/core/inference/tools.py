@@ -7253,6 +7253,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "update_memory",
         "read_skill",
         "deep_research",
+        "ask_user",
         "mcp_tool_search",
         "view_image",
         # Reads, waits for or stops only the python/terminal calls this chat already started.
@@ -7267,8 +7268,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 
 def never_needs_approval(name: str) -> bool:
-    """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory", "background_task"}
+    """search_conversation only reads this chat's own compacted turns (#11671); ask_user only shows a question."""
+    return name in {"search_conversation", "update_memory", "background_task", "ask_user"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -14568,6 +14569,94 @@ DEEP_RESEARCH_TOOL = {
 }
 
 
+ASK_USER_MAX_OPTIONS = 4
+_ASK_USER_OPTION_CHARS = 120
+_ASK_USER_QUESTION_CHARS = 200
+
+# Not in ALL_TOOLS: only the Studio chat can show the card; the route offers it by name.
+ASK_USER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "ask_user",
+        "description": (
+            "Ask one essential multiple-choice question with 2 to 4 short options. "
+            "Ends this turn until the user picks or types a reply. Use only when "
+            "a missing decision changes the work and has no sensible default. "
+            "Request files or pasted text in a plain reply."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "One short question for the user.",
+                },
+                "options": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 2,
+                    "maxItems": ASK_USER_MAX_OPTIONS,
+                    "description": (
+                        f"2 to {ASK_USER_MAX_OPTIONS} short, distinct answers the user can "
+                        "pick from."
+                    ),
+                },
+            },
+            "required": ["question", "options"],
+        },
+    },
+}
+
+
+def _well_formed(text: str) -> str:
+    # A lone surrogate (half an emoji from an escaped JSON string) cannot be encoded as UTF-8.
+    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
+def ask_user_options(raw) -> list[str]:
+    if isinstance(raw, str):
+        text = raw.strip()
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            raw = re.split(r"\s*(?:\n|\|)\s*", text)
+    if not isinstance(raw, list):
+        return []
+    options: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            item = item.get("label") or item.get("text") or item.get("value") or ""
+        if not isinstance(item, (str, int, float)) or isinstance(item, bool):
+            continue
+        option = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)]|[A-Da-d][.)])\s+", "", _well_formed(str(item)))
+        option = " ".join(option.split())[:_ASK_USER_OPTION_CHARS]
+        if option and option.casefold() not in {o.casefold() for o in options}:
+            options.append(option)
+    return options[:ASK_USER_MAX_OPTIONS]
+
+
+def _ask_user_result(arguments: dict) -> str:
+    question = " ".join(_well_formed(str(arguments.get("question") or "")).split())
+    options = ask_user_options(arguments.get("options"))
+    if not question:
+        return "Error: ask_user needs a short question for the user."
+    if len(question) > _ASK_USER_QUESTION_CHARS or "\n" in str(arguments.get("question")).strip():
+        return (
+            "Error: ask_user takes one short single-line question, and this one was not "
+            "shown. Ask only the most important question, or answer without asking."
+        )
+    if len(options) < 2:
+        return (
+            f"Error: ask_user needs 2 to {ASK_USER_MAX_OPTIONS} distinct short options for the "
+            "user to pick from. Ask again with an options list, or answer without asking."
+        )
+    listed = "; ".join(options)
+    return (
+        f"Asked the user: {question} Options: {listed}. Your "
+        "response ended here; the user's answer is their next message. Continue from it."
+    )
+
+
 # OpenAI's function.name regex; MCP names that violate it would 400 the whole request, so they ship under an alias.
 _OPENAI_FN_NAME_MAX = 64
 _OPENAI_FN_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,%d}$" % _OPENAI_FN_NAME_MAX)
@@ -16349,6 +16438,8 @@ def execute_tool(
                 oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
             )
         return fitted
+    if name == "ask_user":
+        return _ask_user_result(arguments if isinstance(arguments, dict) else {})
     if name == "deep_research":
         if not str(arguments.get("question") or "").strip():
             return "Error: deep_research needs a question to investigate."

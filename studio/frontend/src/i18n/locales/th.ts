@@ -682,6 +682,12 @@ export const th = {
     readOnly: "{path} (อ่านอย่างเดียว)",
     writable: "{path} (เขียนได้)",
   },
+  askUser: {
+    label: "คำถาม",
+    typeOwn: "หรือพิมพ์คำตอบของคุณเอง",
+    skip: "ข้าม",
+    skipMessage: "ข้าม คุณตัดสินใจเลย",
+  },
   computerUse: {
     label: "การใช้คอมพิวเตอร์",
     pill: "คอมพิวเตอร์",
@@ -4126,6 +4132,9 @@ export const th = {
         visibility: "การเรียกใช้เครื่องมือ",
         visibilityDescription:
           "วิธีแสดงกิจกรรมของเครื่องมือ คุณยังขยายหรือยุบการเรียกใช้ใดก็ได้ด้วยตนเอง",
+        followUpQuestions: "คำถามติดตาม",
+        followUpQuestionsDescription:
+          "ให้โมเดลถามคำถามแบบหลายตัวเลือกสั้น ๆ เมื่อคำขอไม่ชัดเจน",
         foldIntoThinking: "จัดกลุ่มการเรียกใช้เครื่องมือไว้ใต้การคิด",
         foldIntoThinkingDescription:
           "แสดงการเรียกใช้เครื่องมือของเทิร์นภายในบล็อกการคิดแทนการแสดงเป็นแถวแยก",

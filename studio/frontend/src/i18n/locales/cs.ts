@@ -708,6 +708,12 @@ export const cs = {
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
   },
+  askUser: {
+    label: "Otázka",
+    typeOwn: "Nebo napište vlastní odpověď",
+    skip: "Přeskočit",
+    skipMessage: "Přeskoč, rozhodni sám",
+  },
   computerUse: {
     label: "Ovládání počítače",
     pill: "Počítač",
@@ -4286,6 +4292,9 @@ export const cs = {
         visibility: "Volání nástrojů",
         visibilityDescription:
           "Jak se aktivita nástrojů otevírá. Jakékoli volání můžete i tak sami rozbalit nebo sbalit.",
+        followUpQuestions: "Doplňující otázky",
+        followUpQuestionsDescription:
+          "Povolit modelu položit rychlou otázku s výběrem možností, když je požadavek nejasný.",
         foldIntoThinking: "Seskupit volání nástrojů pod Přemýšlení",
         foldIntoThinkingDescription:
           "Zobrazovat volání nástrojů dané odpovědi uvnitř jeho bloku Přemýšlení místo na samostatných řádcích.",

@@ -646,6 +646,12 @@ export const ar = {
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
   },
+  askUser: {
+    label: "سؤال",
+    typeOwn: "أو اكتب إجابتك الخاصة",
+    skip: "تخطي",
+    skipMessage: "تخطَّ، قرّر أنت",
+  },
   computerUse: {
     label: "استخدام الحاسوب",
     pill: "الحاسوب",
@@ -4016,6 +4022,9 @@ export const ar = {
         visibility: "استدعاءات الأدوات",
         visibilityDescription:
           "كيفية فتح نشاط الأدوات. لا يزال بإمكانك توسيع أو طي أي استدعاء بنفسك.",
+        followUpQuestions: "أسئلة المتابعة",
+        followUpQuestionsDescription:
+          "اسمح للنموذج بطرح سؤال سريع متعدد الخيارات عندما يكون الطلب غير واضح.",
         foldIntoThinking: "تجميع استدعاءات الأدوات ضمن التفكير",
         foldIntoThinkingDescription:
           "عرض استدعاءات الأدوات في الدور داخل كتلة التفكير بدلًا من صفوف مستقلة.",

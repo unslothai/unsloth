@@ -708,6 +708,12 @@ export const tr = {
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
   },
+  askUser: {
+    label: "Soru",
+    typeOwn: "Ya da kendi yanıtınızı yazın",
+    skip: "Atla",
+    skipMessage: "Atla, sen karar ver",
+  },
   computerUse: {
     label: "Bilgisayar kullanımı",
     pill: "Bilgisayar",
@@ -4270,6 +4276,9 @@ export const tr = {
         visibility: "Araç çağrıları",
         visibilityDescription:
           "Araç etkinliğinin nasıl açılacağı. Herhangi bir çağrıyı yine kendiniz genişletebilir veya daraltabilirsiniz.",
+        followUpQuestions: "Takip soruları",
+        followUpQuestionsDescription:
+          "İstek belirsiz olduğunda modelin kısa bir çoktan seçmeli soru sormasına izin ver.",
         foldIntoThinking: "Araç çağrılarını Düşünme altında grupla",
         foldIntoThinkingDescription:
           "Bir turun araç çağrılarını ayrı satırlar yerine o turun Düşünme bloğunun içinde gösterin.",

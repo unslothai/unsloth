@@ -708,6 +708,12 @@ export const id = {
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
   },
+  askUser: {
+    label: "Pertanyaan",
+    typeOwn: "Atau ketik jawaban Anda sendiri",
+    skip: "Lewati",
+    skipMessage: "Lewati, kamu yang putuskan",
+  },
   computerUse: {
     label: "Penggunaan komputer",
     pill: "Komputer",
@@ -4272,6 +4278,9 @@ export const id = {
         visibility: "Panggilan alat",
         visibilityDescription:
           "Cara aktivitas alat dibuka. Anda tetap dapat meluaskan atau menciutkan panggilan mana pun sendiri.",
+        followUpQuestions: "Pertanyaan lanjutan",
+        followUpQuestionsDescription:
+          "Izinkan model mengajukan pertanyaan pilihan ganda singkat saat permintaan tidak jelas.",
         foldIntoThinking: "Kelompokkan panggilan alat di bawah Berpikir",
         foldIntoThinkingDescription:
           "Tampilkan panggilan alat suatu giliran di dalam blok Berpikir-nya, alih-alih di baris tersendiri.",
