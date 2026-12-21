@@ -6,10 +6,7 @@ from types import SimpleNamespace
 from routes import rag as rag_routes
 
 
-def _page(
-    text,
-    number = 1,
-):
+def _page(text, number = 1):
     return SimpleNamespace(text = text, page_number = number)
 
 
