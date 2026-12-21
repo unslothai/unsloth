@@ -167,6 +167,18 @@ class TestLookupTableDiscount:
     def test_an_unreadable_adapter_drops_it(self, tmp_path):
         assert self._discount(["--lora", str(tmp_path / "missing.gguf")]) == (0, [])
 
+    def test_adapter_bytes_count_against_making_the_table_resident(self, tmp_path):
+        from test_lookup_table_fit import FLASH_NEXT_PLE
+
+        def run(extra_args):
+            backend = _apple_backend("qwen4exp", {PLE: FLASH_NEXT_PLE}, avail_gib = 119)
+            got = _apple_discount(backend, extra_args = extra_args, budget_gib = 86)
+            return got, backend._apple_lazy_flags
+
+        assert run([]) == (0, ["--lazy-mode", "off"])
+        path = _write_adapter(tmp_path / "big.gguf", STYLE_LORA, size = 2 * _GIB)
+        assert run(["--lora", path]) == (FLASH_NEXT_PLE - 2 * _GIB, [])
+
 
 class TestPublishedCeiling:
     """End to end through the Metal context guard: the 6 GiB embedding discount and a LoRA."""

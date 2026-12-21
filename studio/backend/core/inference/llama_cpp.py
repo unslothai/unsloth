@@ -20590,6 +20590,7 @@ class LlamaCppBackend:
                 + int(need_at_ctx)
                 + int(prompt)
                 + int(table_bytes * _LAZY_RESIDENT_MARGIN_FRAC)
+                + adapter_bytes
             )
             ceiling_mib = min(int(budget_mib), int(avail) - _HOST_RAM_HEADROOM_MIB)
             return need <= max(0, ceiling_mib) * 1024 * 1024
