@@ -948,6 +948,37 @@ def test_project_capture_respects_mode_at_save_and_at_write(db, mode):
     conn.close()
 
 
+@pytest.mark.parametrize("run_id", [None, "mcp-run"])
+def test_scheduled_recall_uses_target_profile_and_live_consent(db, run_id):
+    from core import chat_memory
+    from core.scheduled_tasks.scheduler import _run_memory
+    from types import SimpleNamespace
+
+    chat_memory.update(None, "editor", "Default editor", 0)
+    conn = _conn(db)
+    _thread(conn, "target")
+    store.upsert_profile(conn, "work", "Work")
+    store.bind_profile(conn, subject_type = "thread", subject_id = "target", profile_id = "work")
+    store.add(conn, scope = "personal", profile = "work", key = "editor", fact = "Work editor")
+    conn.commit()
+    conn.close()
+    selected = _run_memory({"threadId": "target"})
+    assert selected["id"] == "target"
+
+    def recall(snapshot):
+        payload = SimpleNamespace(thread_id = run_id, messages = [], _scheduled_memory = snapshot)
+        return chat_memory.apply_to_request(payload, 32768)
+
+    text = recall(selected)
+    assert "Work editor" in text and "Default editor" not in text
+    db[1]["memory_disabled:target"] = True
+    assert not recall(selected)
+    standalone = _run_memory({"projectId": "p"})
+    assert "Default editor" in recall(standalone)
+    db[1]["learned_memory_enabled"] = False
+    assert not recall(standalone)
+
+
 def test_project_only_rechecked_inside_tool_writer(db, monkeypatch):
     from core import chat_memory
 
@@ -1038,7 +1069,10 @@ def test_omitted_lookup_rechecks_consent_after_opening_storage(db, monkeypatch):
 
 
 @pytest.mark.parametrize("retrieval", [False, True])
-@pytest.mark.parametrize("change", ["thread_disabled", "settings_disabled", "project_only"])
+@pytest.mark.parametrize(
+    "change",
+    ["thread_disabled", "settings_disabled", "project_only", "project_disabled", "missing_thread"],
+)
 def test_context_rechecks_consent_after_opening_storage(tmp_path, monkeypatch, retrieval, change):
     from core import chat_memory
     from storage import studio_db
@@ -1061,6 +1095,10 @@ def test_context_rechecks_consent_after_opening_storage(tmp_path, monkeypatch, r
         conn = connect()
         if change == "project_only":
             studio_db.update_chat_project("p", {"memoryMode": "project_only"})
+        elif change == "project_disabled":
+            studio_db.update_chat_project("p", {"archived": True})
+        elif change == "missing_thread":
+            studio_db.update_chat_thread("t", {"archived": True})
         elif change == "thread_disabled":
             studio_db.upsert_app_settings({"memory_disabled:t": True})
         else:
@@ -1076,3 +1114,4 @@ def test_context_rechecks_consent_after_opening_storage(tmp_path, monkeypatch, r
         assert block["status"] == change
         assert block["text"] == "" and not block["facts"] and not block["omitted"]
         assert chat_memory._snapshot.get() is None
+        assert not chat_memory.offer("t")

@@ -46,25 +46,29 @@ def enabled():
         return False
 
 
-def _memory_status(thread_id):
-    if not thread_id:
+def _memory_status(thread_id, *, scheduled = None):
+    if not thread_id and scheduled is None:
         return "missing_thread", None
     if not enabled():
         return "settings_disabled", None
-    thread = studio_db.get_chat_thread(thread_id)
-    if not thread:
+    thread = studio_db.get_chat_thread(thread_id) if thread_id else scheduled
+    if not thread or thread.get("archived"):
         return "missing_thread", None
     mode = project_mode(thread.get("projectId"))
     if mode == "off":
         return "project_disabled", None
-    if studio_db.get_app_setting("memory_disabled:" + thread_id, False):
+    if thread_id and studio_db.get_app_setting("memory_disabled:" + thread_id, False):
         return "thread_disabled", None
     return "enabled", {**thread, "memoryMode": mode}
 
 
 def project_mode(project_id):
-    project = studio_db.get_chat_project(project_id) if project_id else None
-    return (project or {}).get("memoryMode") or "default"
+    if not project_id:
+        return "default"
+    project = studio_db.get_chat_project(project_id)
+    if not project or project.get("archived"):
+        return "off"
+    return project.get("memoryMode") or "default"
 
 
 def _scopes(thread):
@@ -331,8 +335,13 @@ def context(
     thread = None,
     query = "",
 ):
-    scheduled = thread is not None
-    status, thread = ("enabled", thread) if scheduled else _memory_status(thread_id)
+    scheduled = thread
+    if scheduled is not None:
+        # A scheduled request's transport ID can be an MCP run, not the target chat.
+        thread_id = scheduled.get("id")
+        status = "enabled"
+    else:
+        status, thread = _memory_status(thread_id)
     if not thread:
         _snapshot.set(None)
         return dict(text = "", omitted = 0, status = status, facts = [], saved_here = [])
@@ -346,17 +355,16 @@ def context(
     try:
         conn.execute("BEGIN")
         profile, _ = _profile_for_thread(conn, thread_id)
-        if not scheduled:
-            # Opening storage can wait behind a consent change. A reply may
-            # lose scopes during that wait, but must never gain a new one.
-            status, current = _memory_status(thread_id)
-            if current and (current.get("archived") or current.get("projectId") != project):
-                status, current = "missing_thread", None
-            if not current:
-                _snapshot.set(None)
-                return dict(text = "", omitted = 0, status = status, facts = [], saved_here = [])
-            allowed = _scopes(current)
-            scopes = [pair for pair in scopes if pair[0] in allowed]
+        # Opening storage can wait behind a consent change. A reply may
+        # lose scopes during that wait, but must never gain a new one.
+        status, current = _memory_status(thread_id, scheduled = scheduled)
+        if current and current.get("projectId") != project:
+            status, current = "missing_thread", None
+        if not current:
+            _snapshot.set(None)
+            return dict(text = "", omitted = 0, status = status, facts = [], saved_here = [])
+        allowed = _scopes(current)
+        scopes = [pair for pair in scopes if pair[0] in allowed]
         blocks = [(scope, _scope_state(conn, project_id, profile)) for scope, project_id in scopes]
         revisions = {scope: state[0] for scope, state in blocks}
         snapshot = _Snapshot(thread_id, project, profile, revisions)
