@@ -63,12 +63,10 @@ def _collapse_runaway(
     return "\n".join(out)
 
 
-# An MLX model is called in process: its worker serves no HTTP endpoint.
 _IN_PROCESS = "in-process"
 
 
 def vision_endpoint() -> tuple[str, str] | None:
-    """``(base_url, model)`` for a loaded vision GGUF or MLX model, else None."""
     try:
         from routes.inference import _peek_inference_backend, get_llama_cpp_backend
 
@@ -95,7 +93,6 @@ def _vision_auth_headers() -> dict | None:
 
 
 def _direct_llama_slot():
-    """Holds a chat slot for a call that bypasses the chat route (llama-server, or the MLX worker)."""
     try:
         from routes.inference import _direct_llama_request
         return _direct_llama_request()
@@ -182,11 +179,10 @@ def _mlx_vision_complete(
         from routes.inference import _peek_inference_backend
 
         backend = _peek_inference_backend()
-        # A switch since discovery: the new model is not the one that was found.
         if backend is None or backend.active_model_name != model or not backend._serves_mlx():
             return None
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    except Exception:  # noqa: BLE001 - a failed vision call is non-fatal
+    except Exception:  # noqa: BLE001
         logger.debug("MLX vision request failed", exc_info = True)
         return None
     cancel = threading.Event()
@@ -207,15 +203,15 @@ def _mlx_vision_complete(
                     if isinstance(chunk, GenStreamError):
                         return
                     if isinstance(chunk, str):
-                        text = chunk  # cumulative snapshots
+                        text = chunk
             # The slot can free after a switch: another model's reply is not this one's caption.
             if backend.active_model_name == model:
                 reply.append(text)
-        except Exception:  # noqa: BLE001 - a failed vision call is non-fatal
+        except Exception:  # noqa: BLE001
             logger.debug("MLX vision request failed", exc_info = True)
 
     # The worker's generation lock can be held by a long chat: bound the wait, not just the decode.
-    run = contextvars.copy_context().run  # the caller's account, as the GGUF request carries it
+    run = contextvars.copy_context().run
     worker = threading.Thread(target = run, args = (generate,), name = "rag-mlx-vision", daemon = True)
     worker.start()
     worker.join(timeout)

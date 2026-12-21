@@ -370,5 +370,5 @@ def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch):
     backend.models["mlx-vlm"]["is_vision"] = False
     assert captioner.vision_endpoint() is None
     switch = lambda **_kw: iter([setattr(backend, "active_model_name", "b") or "TEXT: b"])  # noqa: E731
-    backend.generate_chat_response = switch  # another model is active once the slot frees
+    backend.generate_chat_response = switch
     assert captioner.describe_image(png.getvalue(), endpoint) is None
