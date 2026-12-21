@@ -109,3 +109,71 @@ def test_the_folder_preview_reads_the_train_split_not_a_sidecar(tmp_path):
         dataset_path = tmp_path, train_split = "train", preview_size = 10
     )
     assert preview.column_names == ["instruction", "input", "output"]
+
+
+@pytest.mark.parametrize(
+    "suffix, first, second, expected",
+    [
+        (
+            "jsonl",
+            "",
+            '{"text":"valid","date":"2024-01-01T12:34:56Z"}\n{"text":"second","date":"2024-01-02T12:34:56Z"}\n',
+            {"text": "valid", "date": "2024-01-01T12:34:56Z"},
+        ),
+        ("json", "[]", '[{"text":"valid"},{"text":"second"}]', {"text": "valid"}),
+        (
+            "csv",
+            "text,answer\n",
+            "text,answer\nvalid,00501\nsecond,NA\n",
+            {"text": "valid", "answer": "00501"},
+        ),
+    ],
+)
+def test_folder_preview_with_empty_first_shard_matches_training(
+    tmp_path, monkeypatch, suffix, first, second, expected
+):
+    datasets = pytest.importorskip("datasets")
+    pytest.importorskip("fastapi")
+    from hub.services.datasets.local import _load_local_preview_slice
+    from utils.datasets.cache_safe import load_dataset_cache_safe
+    from utils.datasets.cells import csv_as_text_kwargs
+
+    monkeypatch.setattr(datasets.config, "HF_DATASETS_CACHE", tmp_path / "hf_cache")
+    folder = tmp_path / "dataset"
+    folder.mkdir()
+    (folder / f"part1.{suffix}").write_text(first, encoding = "utf-8")
+    (folder / f"part2.{suffix}").write_text(second, encoding = "utf-8")
+    files = [str(path) for path in dataset_files_in_dir(folder)]
+    loaded = load_dataset_cache_safe(
+        "csv" if suffix == "csv" else "json",
+        data_files = files,
+        split = "train",
+        **csv_as_text_kwargs(files),
+    )
+    assert len(loaded) == 2 and loaded[0] == expected
+
+    preview, total = _load_local_preview_slice(
+        dataset_path = folder, train_split = "train", preview_size = 1
+    )
+    assert (len(preview), total) == (1, len(loaded))
+    assert preview[0] == loaded[0]
+    assert preview.features == loaded.features
+
+
+@pytest.mark.parametrize("suffix, contents", [("jsonl", ""), ("csv", "text\n")])
+def test_folder_preview_with_only_empty_shards_is_rejected(tmp_path, monkeypatch, suffix, contents):
+    datasets = pytest.importorskip("datasets")
+    pytest.importorskip("fastapi")
+    from fastapi import HTTPException
+    from hub.services.datasets.local import _load_local_preview_slice
+
+    monkeypatch.setattr(datasets.config, "HF_DATASETS_CACHE", tmp_path / "hf_cache")
+    folder = tmp_path / "dataset"
+    folder.mkdir()
+    for name in ("part1", "part2"):
+        (folder / f"{name}.{suffix}").write_text(contents, encoding = "utf-8")
+    with pytest.raises(
+        HTTPException, match = "Dataset appears to be empty or could not be read"
+    ) as error:
+        _load_local_preview_slice(dataset_path = folder, train_split = "train", preview_size = 10)
+    assert error.value.status_code == 400
