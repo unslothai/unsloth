@@ -161,7 +161,6 @@ def test_unreadable_model_keeps_default(tmp_path, monkeypatch):
 
 
 def test_draft_gguf_with_mxfp4_counts(tmp_path, monkeypatch):
-    # main model has no FP4, the -md draft / MTP GGUF does: the draft's prefill runs MMQ in the same process
     draft = _gguf(tmp_path / "draft.gguf", DENSE_MXFP4)
     for flag in ("-md", "--model-draft", "--spec-draft-model"):
         _clear()
@@ -178,13 +177,13 @@ def test_draft_gguf_without_fp4_or_missing_keeps_default(tmp_path, monkeypatch):
     _clear()
     missing = str(tmp_path / "nope.gguf")
     assert _env_for(tmp_path, monkeypatch, KQUANT, {0: 120}, args = ("-md", missing)) is None
+    bad = tmp_path / "bad.gguf"
+    bad.write_bytes(b"GGUF\3\0\0\0")
+    for draft_path in (missing, str(bad)):
+        _clear()
+        out = _env_for(tmp_path, monkeypatch, NEMOCHONK, {0: 120}, args = ("-md", draft_path))
+        assert out == {ENV: "q8"}, draft_path
     _clear()
-    # a missing draft must not drop the main model's FP4 decision
-    assert _env_for(tmp_path, monkeypatch, NEMOCHONK, {0: 120}, args = ("-md", missing)) == {
-        ENV: "q8"
-    }
-    _clear()
-    # a remote draft repo is not read
     assert _env_for(tmp_path, monkeypatch, KQUANT, {0: 120}, args = ("-hfd", "org/repo")) is None
 
 
