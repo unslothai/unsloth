@@ -283,6 +283,8 @@ def test_hidden_kernels_lets_real_transformers_import(tmp_path):
     (meta / "METADATA").write_text(f"Metadata-Version: 2.1\nName: kernels\nVersion: {ver}\n")
     backend = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = dict(os.environ, PYTHONPATH = os.pathsep.join([str(tmp_path), backend]))
+    # Studio exports USE_HUB_KERNELS=NO process wide; inherited, transformers skips kernels and "broken" imports fine.
+    env.pop("USE_HUB_KERNELS", None)
     code = "import transformers.activations"
     broken = subprocess.run([sys.executable, "-c", code], env = env, capture_output = True, timeout = 300)
     assert broken.returncode != 0 and kc.KERNELS_CONFLICT_MARKER.encode() in broken.stderr

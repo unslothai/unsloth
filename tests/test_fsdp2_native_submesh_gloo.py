@@ -50,6 +50,14 @@ def _submesh(rank, whole = False):
     return mesh if whole else mesh["shard"]
 
 
+def _layout_flags(calls):
+    # shard_model agrees the layout in one multi-flag call; other agreements (frozen-encoder
+    # replication, GGUF capacity) are single flags, so the last call is not the layout one.
+    layout = [c for c in calls if len(c) >= 4]
+    assert len(layout) == 1, calls
+    return layout[0]
+
+
 def _case_grads(
     native,
     rank,
@@ -106,17 +114,18 @@ def _case_fit(native, rank):
     to the sharded layout."""
     perf = sys.modules["unsloth.models.fsdp2_perf"]
     perf._device_bytes = lambda device = None: 0 if rank == 3 else 1 << 40
-    agreed = {}
+    calls = []
     original = native._agree_over_ranks
 
     def record(*args, **kwargs):
-        agreed["flags"] = original(*args, **kwargs)
-        return agreed["flags"]
+        out = original(*args, **kwargs)
+        calls.append(list(out))
+        return out
 
     native._agree_over_ranks = record
     mesh = _submesh(rank)
     native.shard_model(_lora(1), native.FSDP2Config(param_dtype = torch.float32, mesh = mesh))
-    return {"fits": agreed["flags"][0]}
+    return {"fits": _layout_flags(calls)[0]}
 
 
 def _case_subgroup(native, rank):

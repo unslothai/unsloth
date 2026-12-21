@@ -56,7 +56,10 @@ test("the panel's resize handle opts out of the double-click reset", () => {
 test("HTML runs whole in the browser; only the source view is capped", () => {
   const view = read("../src/features/browser/file-view.tsx");
   assert.match(view, /const bytes = kind === "html" \? blob\.size : MAX_TEXT_BYTES;/);
-  assert.match(view, /<ArtifactHtmlFrame\s+code=\{text\}/);
+  assert.match(view, /embedSandboxImages\(text, origin, authFetch, \{ signal \}\)/);
+  assert.match(view, /<ArtifactHtmlFrame\s+code=\{previewHtml\}/);
+  assert.match(view, /const previewHtml = origin \? resolvedHtml : text;/);
+  assert.match(view, /const preview = truncateAttachmentPreviewText\(text\)/);
   assert.match(view, /<CodeSourceView code=\{preview\.text\}/);
 });
 
@@ -125,7 +128,9 @@ test("a browser-use question re-opens the panel even when it is already open, so
 test("opening the browser closes Research, which would otherwise hide it in the side pane", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   assert.match(page, /if \(handledBrowserOpenRef\.current === browserOpenSequence\) return;/);
-  assert.match(page, /if \(showResearchPanel && browserOpen && !browserOverlaid\) closeResearchPanel\(\);/);
+  assert.match(page, /if \(!browserOpen \|\| browserOverlaid\) return;/);
+  assert.doesNotMatch(page, /showEditorPreview/);
+  assert.match(page, /if \(researchMatchesThread && !isMobile\) closeResearchPanel\(\);/);
 });
 
 test("Request edits stays in overlays, staging the prompt for the visible composer", () => {

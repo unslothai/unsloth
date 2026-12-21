@@ -85,7 +85,7 @@ def _expect(z):
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
     monkeypatch.delenv(ENV, raising = False)
-    monkeypatch.delenv("UNSLOTH_DIFFUSION_VAE_OOM_RETRY", raising = False)
+    monkeypatch.delenv(O.OOM_RETRY_ENV, raising = False)
     _set_free(monkeypatch, 1)
     try:
         import diffusers.models.autoencoders.vae  # noqa: F401
@@ -209,3 +209,66 @@ def test_oom_on_one_row_retries_that_row_tiled():
     assert all(c == 1 for c in vae.calls)
     assert len(vae.calls) >= 5
     assert vae.use_tiling is False
+
+
+def test_oom_on_every_row_frees_the_card_once_and_restores_once(monkeypatch):
+    """One recovery scope spans the chunks: a later chunk's OOM reuses the freed card instead of restoring the
+    whole pipeline after each chunk and freeing it again."""
+    sessions: list = []
+    real = O.DecodeSession
+
+    class _Counting(real):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.restores = 0
+            sessions.append(self)
+
+        def restore(self, *a, **kw):
+            self.restores += 1
+            return super().restore(*a, **kw)
+
+    monkeypatch.setattr(O, "DecodeSession", _Counting)
+    vae = _vae()
+    seen = {"n": 0}
+    base = type(vae)._decode
+
+    def _decode(
+        self,
+        z,
+        return_dict = True,
+    ):
+        seen["n"] += 1
+        if seen["n"] in (1, 3):
+            self.calls.append(int(z.shape[0]))
+            raise _FakeOOM()
+        return base(self, z, return_dict)
+
+    monkeypatch.setattr(type(vae), "_decode", _decode)
+    O.uninstall(vae)
+    assert O.install(vae)
+    z = _z(2, side = 32)
+    out = vae.decode(z).sample
+    assert torch.equal(out, _expect(z))
+    assert len(sessions) == 1
+    assert sessions[0].restores == 1
+    assert O._scope_session(vae) is None
+
+
+def test_free_memory_dropping_mid_batch_keeps_the_chosen_chunks(monkeypatch):
+    """Each chunk decodes inside the batch's scope: it never re-reads free memory and re-splits (which
+    double-counted the rows)."""
+    vae = _vae()
+    z = _z(4, side = 32)
+    one = R.row_mib(vae, z[:1])
+    reads = {"n": 0}
+
+    def _free(vae, zz):
+        reads["n"] += 1
+        rows = 2 if reads["n"] == 1 else 1
+        return ((rows * one + 1) / 0.75, 1.0)
+
+    monkeypatch.setattr(R, "_free", _free)
+    out = vae.decode(z).sample
+    assert torch.equal(out, _expect(z))
+    assert vae.calls == [2, 2]
+    assert vae.__dict__["_unsloth_vae_rows_stats"] == {"calls": 1, "rows": 4, "chunks": 2}

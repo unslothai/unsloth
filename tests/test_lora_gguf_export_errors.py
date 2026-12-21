@@ -129,6 +129,8 @@ def _writer(
         "_place_gguf_output",
         "_partial_gguf_path",
         "_is_glm5_next_config",
+        "_lora_gguf_adapter_name",
+        "_lora_gguf_adapter_dir",
     }
     nodes = _load(names)
     _assert_save_helpers_resolve(nodes, namespace)

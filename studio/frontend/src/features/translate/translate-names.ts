@@ -56,6 +56,47 @@ export function findNames(source: string): string[] {
   return names;
 }
 
+/** True when `shorter` runs inside `longer` as whole words, never as the whole name. */
+export function nameInsideName(shorter: string, longer: string): boolean {
+  const longWords = longer.split(" ");
+  const shortWords = shorter.split(" ");
+  if (shortWords.length >= longWords.length) return false;
+  return longWords.some(
+    (_, at) =>
+      longWords.slice(at, at + shortWords.length).join(" ") === shorter,
+  );
+}
+
+// Scripts written without spaces between words (or, in Korean, within a name), where a name's spelling has no word boundary to check.
+const UNSPACED =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
+
+/**
+ * True when `part` is `whole`, or is written inside it as its own word or
+ * hyphenated piece (any run in unspaced scripts). Equal counts: Everest and
+ * Mount Everest are both Эверест in Russian.
+ */
+export function spellingWithin(part: string, whole: string): boolean {
+  const needle = part.trim();
+  const haystack = whole.trim();
+  if (!needle) return false;
+  for (
+    let at = haystack.indexOf(needle);
+    at >= 0;
+    at = haystack.indexOf(needle, at + 1)
+  ) {
+    const before = haystack.slice(0, at).slice(-1);
+    const after = haystack.slice(at + needle.length, at + needle.length + 1);
+    if (
+      UNSPACED.test(needle) ||
+      !(WORD_CHAR.test(before) || WORD_CHAR.test(after))
+    )
+      return true;
+  }
+  return false;
+}
+
 /** The name as the model wrote it on its own; null when it kept the original or wrote more than a name. */
 export function nameSpelling(
   source: string,
@@ -104,6 +145,7 @@ export function annotateNames(
   text: string,
   names: readonly NameSpelling[],
   annotated: Set<string>,
+  unused: readonly string[] = [],
 ): string {
   // Longest first, every mention claimed: a surname alone must not match inside its full name.
   const claimed: Array<[number, number]> = [];
@@ -111,10 +153,17 @@ export function annotateNames(
     claimed.push([tag.index, tag.index + tag[0].length]);
   }
   const inserts: Array<[number, string]> = [];
-  // Two names spelled alike cannot be told apart in the output, so neither is annotated.
+  // Two names spelled alike cannot be told apart in the output, so neither is
+  // annotated. `unused` holds spellings of names kept out of the guide: they
+  // claim their mentions and count here, but are never annotated.
   const shared = (target: string) =>
-    names.filter((name) => name.target === target).length > 1;
-  const byLength = [...names].sort((a, b) => b.target.length - a.target.length);
+    names.filter((name) => name.target === target).length +
+      unused.filter((spelling) => spelling === target).length >
+    1;
+  const byLength = [
+    ...names,
+    ...unused.map((target) => ({ source: null, target })),
+  ].sort((a, b) => b.target.length - a.target.length);
   for (const { source, target } of byLength) {
     for (
       let at = text.indexOf(target);
@@ -128,7 +177,7 @@ export function annotateNames(
       if (LETTER.test(text[after] ?? "") || !startsWord(text, at)) continue;
       if (claimed.some(([from, to]) => at < to && end > from)) continue;
       claimed.push([at, end]);
-      if (annotated.has(source) || shared(target)) continue;
+      if (source === null || annotated.has(source) || shared(target)) continue;
       annotated.add(source);
       if (!text.slice(after).trimStart().startsWith(`(${source})`))
         inserts.push([end, ` (${source})`]);

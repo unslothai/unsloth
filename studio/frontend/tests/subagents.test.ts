@@ -17,6 +17,7 @@ import {
   subagentElapsedMs,
   subagentForDescription,
   subagentListPollInterval,
+  subagentToolNames,
   summarizeSubagentArguments,
 } from "../src/features/chat/utils/subagents.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -243,13 +244,26 @@ test("a tool card finds its subagent only when the description is unique", () =>
   assert.equal(subagentForDescription(undefined, "Read docs"), null);
 });
 
-test("the toggle puts spawn_subagent into the external Studio-tools request, never temporary or Compare chats", () => {
-  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+test("the toggle skips temporary chats, Compare and dedicated agent transports", () => {
+  const chat = {
+    enabled: true,
+    temporary: false,
+    compare: false,
+    providerType: "openrouter",
+  };
   assert.equal(SUBAGENT_TOOL_NAME, "spawn_subagent");
-  assert.match(
-    adapter,
-    /\.\.\.\(subagentsEnabled && !browserTemporary && !options\.pairId\s*\?\s*\[SUBAGENT_TOOL_NAME\]\s*:\s*\[\]\)/,
-  );
+  assert.deepEqual(subagentToolNames(chat), [SUBAGENT_TOOL_NAME]);
+  assert.deepEqual(subagentToolNames({ ...chat, enabled: false }), []);
+  assert.deepEqual(subagentToolNames({ ...chat, temporary: true }), []);
+  assert.deepEqual(subagentToolNames({ ...chat, compare: true }), []);
+  for (const providerType of [undefined, "claude_agent", "openai_codex"]) {
+    assert.deepEqual(subagentToolNames({ ...chat, providerType }), []);
+  }
+});
+
+test("the external Studio tools use the opt-in subagent setting", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /\.\.\.subagentToolNames\(\{\s*enabled: subagentsEnabled,/);
   const store = readSrc("features/chat/stores/chat-runtime-store.ts");
   assert.match(
     store,

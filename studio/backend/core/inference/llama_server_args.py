@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -205,6 +206,84 @@ _TWO_VALUE_FLAGS: frozenset[str] = frozenset({"--control-vector-layer-range"})
 _OPTIONAL_SECOND_VALUE_FLAGS: frozenset[str] = frozenset(
     {"--lora-scaled", "--control-vector-scaled"}
 )
+
+_SCALED_ADAPTER_FLAGS: frozenset[str] = frozenset({"--lora-scaled", "--control-vector-scaled"})
+_DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
+# As std::stof reads it: leading spaces skipped, anything after the number ignored ("0.5f").
+_SCALE_RE = re.compile(r"^\s*[-+]?\.?\d")
+
+
+def _drive_free_adapter_item(item: str, cwd_drive: str) -> tuple[str, Optional[str]]:
+    """FNAME[:SCALE] with a same-drive letter dropped, plus the path when it sits on another drive."""
+    path, sep, scale = item.rpartition(":")
+    if not sep or not _SCALE_RE.match(scale):
+        path, sep, scale = item, "", ""
+    if not _DRIVE_LETTER_RE.match(path):
+        return item, None
+    if path[:2].upper() != cwd_drive.upper():
+        # Without a scale every build refuses the value, so the drive is not what to blame.
+        return item, path if sep else None
+    # A leading "\\" would name a UNC share, so keep one separator.
+    rest = path[2:]
+    if rest[:1] in ("\\", "/"):
+        rest = rest[0] + rest.lstrip("\\/")
+    return rest + sep + scale, None
+
+
+def drive_lettered_scaled_item(item: str) -> Optional[str]:
+    """The file of a drive-lettered FNAME:SCALE item, which builds splitting at the last ':' load."""
+    path, sep, scale = item.rpartition(":")
+    if not sep or not _SCALE_RE.match(scale) or not _DRIVE_LETTER_RE.match(path):
+        return None
+    return path
+
+
+def drive_free_scaled_adapter_argv(
+    argv: list[str], cwd: Optional[str] = None
+) -> tuple[list[str], list[str]]:
+    """Older llama.cpp builds split scaled adapter items on every ':', refusing a drive letter
+    (#22638): drop it for files on the child's drive. Returns the argv and paths on other drives."""
+    import ntpath
+
+    cwd_drive = ntpath.splitdrive(cwd or os.getcwd())[0]
+    if not _DRIVE_LETTER_RE.match(cwd_drive) or len(cwd_drive) != 2:
+        cwd_drive = ""
+    out = list(argv)
+    elsewhere: list[str] = []
+
+    def _rewrite(value: str) -> str:
+        items = []
+        for item in value.split(","):
+            fixed, stranded = _drive_free_adapter_item(item, cwd_drive) if item else (item, None)
+            items.append(fixed)
+            if stranded is not None:
+                elsewhere.append(stranded)
+        return ",".join(items)
+
+    i = 0
+    while i < len(out):
+        token = str(out[i])
+        if _flag_name(token) in _SCALED_ADAPTER_FLAGS:
+            flag, eq, inline = token.partition("=")
+            if eq:
+                out[i] = f"{flag}={_rewrite(inline)}"
+            elif i + 1 < len(out):
+                out[i + 1] = _rewrite(str(out[i + 1]))
+                i += 1
+        i += 1
+    return out, elsewhere
+
+
+def scaled_adapter_drive_refused(flag: Optional[str], args: Optional[Iterable[str]]) -> bool:
+    """Whether a refused scaled flag comes down to a file on another drive, every item scaled."""
+    if sys.platform != "win32" or flag not in _SCALED_ADAPTER_FLAGS:
+        return False
+    values = [value for name, value in owner_only_path_args(args) if name == flag]
+    items = [item.rpartition(":") for value in values for item in value.split(",")]
+    if not all(path and sep and _SCALE_RE.match(scale) for path, sep, scale in items):
+        return False
+    return any(drive_free_scaled_adapter_argv([flag, value])[1] for value in values)
+
 
 # Shape bounds, not security (the denylist is); fail here naming the limit rather than at execve.
 MAX_EXTRA_ARG_TOKENS = 256
@@ -1652,6 +1731,17 @@ def scrub_memory_env(env: dict, settings: Optional[tuple[bool, bool]] = None) ->
 _PAGEABLE_LOAD_MODE: dict[str, Optional[str]] = {"none": None, "mlock": "mmap+mlock"}
 # Mapping modes drop only if a later reserving selector shadowed their lock; else it returns.
 _SHADOWED_LOCK_LOAD_MODE = frozenset({"mmap+mlock"})
+# Page-locking modes and their mapped, unlocked twin, for a load too large to lock.
+_UNLOCKED_LOAD_MODE: dict[str, str] = {"mlock": "mmap", "mmap+mlock": "mmap"}
+# UNSLOTH_OVERSIZED_KEEP_MLOCK=1 keeps the page-lock on an oversized load, as before.
+OVERSIZED_KEEP_MLOCK_ENV = "UNSLOTH_OVERSIZED_KEEP_MLOCK"
+
+
+def oversized_lock_drop_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether an oversized load loses its page-lock; locking more than the RAM left is an OOM kill."""
+    source = os.environ if env is None else env
+    raw = source.get(OVERSIZED_KEEP_MLOCK_ENV)
+    return raw is None or raw.strip().lower() not in _ENV_TRUE_VALUES
 
 
 def _pageable_mode_replacement(
@@ -1669,6 +1759,7 @@ def _pageable_env_value(
     name: str,
     value: str,
     drop_shadowed_mlock: bool = False,
+    drop_lock: bool = False,
 ) -> tuple[bool, Optional[str]]:
     """``(rewrite, new_value)`` for an inherited var that disables mmap.
 
@@ -1682,6 +1773,12 @@ def _pageable_env_value(
     var goes and a ``mlock`` mode is dropped rather than promoted to ``mmap+mlock``.
     """
     normalized = value.strip().lower()
+    if drop_lock:
+        # The load is larger than the RAM left: any page-lock goes, a locking mode maps instead.
+        if name == "LLAMA_ARG_MLOCK":
+            return normalized in _ENV_TRUE_VALUES, None
+        if name == "LLAMA_ARG_LOAD_MODE" and normalized in _UNLOCKED_LOAD_MODE:
+            return True, _UNLOCKED_LOAD_MODE[normalized]
     if name == "LLAMA_ARG_MLOCK":
         # Only when already shadowed: resurrecting it would page-lock the oversized mapping
         return drop_shadowed_mlock and normalized in _ENV_TRUE_VALUES, None
@@ -1701,15 +1798,21 @@ def force_pageable_load(
     env: Optional[dict] = None,
     *,
     auto_unmapped: bool = False,
+    drop_lock: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Rewrites none/mlock to pageable: effective locks become mmap+mlock, shadowed locks stay
-    dropped, decided by pre-rewrite state; auto_unmapped gives an unset mode --load-mode mmap."""
+    dropped, decided by pre-rewrite state; auto_unmapped gives an unset mode --load-mode mmap.
+    drop_lock (a load larger than the RAM left) also removes every page-lock: mlock and
+    mmap+mlock become mmap, --mlock and LLAMA_ARG_MLOCK go."""
     tokens = [str(a) for a in (argv or [])]
     if auto_unmapped and load_mode_left_auto(tokens, env):
-        return [*tokens, "--load-mode", "mmap"], ["auto, which is none on this GPU"]
+        if not drop_lock or not resolve_effective_memory_state(tokens, env)[0]:
+            return [*tokens, "--load-mode", "mmap"], ["auto, which is none on this GPU"]
     # Only RAM-reserving launches are rewritten; pageable dio or mmap keeps every token, mlock included.
     _mlock_now, _reserves_now = resolve_effective_memory_state(tokens, env)
     drop_shadowed_mlock = _reserves_now and not _mlock_now
+    if drop_lock and not _mlock_now and not _reserves_now:
+        return tokens, []
     overridden: list[str] = []
     out: list[str] = []
     i, n = 0, len(tokens)
@@ -1721,8 +1824,8 @@ def force_pageable_load(
             overridden.append(token)
             i += 1
             continue
-        # A lock a later selector already cleared; named in overridden so the log describes the rewrite.
-        if drop_shadowed_mlock and flag in _MLOCK_FLAGS:
+        # A lock a later selector already cleared, or one the RAM cannot hold; named in overridden so the log describes the rewrite.
+        if (drop_shadowed_mlock or drop_lock) and flag in _MLOCK_FLAGS:
             overridden.append(token)
             i += 1
             continue
@@ -1734,6 +1837,11 @@ def force_pageable_load(
             else:
                 value, step = "", 1
             normalized = value.strip().lower()
+            if drop_lock and normalized in _UNLOCKED_LOAD_MODE:
+                overridden.append(" ".join(tokens[i : i + step]))
+                out.extend([tokens[i].split("=", 1)[0], _UNLOCKED_LOAD_MODE[normalized]])
+                i += step
+                continue
             # After --no-mmap, mlock is unlocked, so mmap+mlock would add a lock; mmap+mlock --no-mmap locks.
             rewrite_mode, replacement = _pageable_mode_replacement(normalized, drop_shadowed_mlock)
             if rewrite_mode:
@@ -1751,7 +1859,9 @@ def force_pageable_load(
         for name in MEMORY_ENV_VARS:
             if name not in env:
                 continue
-            rewrite, new_value = _pageable_env_value(name, str(env[name]), drop_shadowed_mlock)
+            rewrite, new_value = _pageable_env_value(
+                name, str(env[name]), drop_shadowed_mlock, drop_lock
+            )
             if not rewrite:
                 continue
             if new_value is None:
@@ -1977,3 +2087,107 @@ def translate_ngram_mod_args(
             continue
         out.extend([legacy, value])
     return out
+
+
+_CHAT_TEMPLATE_KWARGS_FLAGS: frozenset[str] = frozenset({"--chat-template-kwargs"})
+_PRESERVE_KEYS = (
+    "preserve_reasoning",
+    "preserve_thinking",
+    "clear_thinking",
+    "truncate_history_thinking",
+    "drop_thinking",
+)
+# Every template key each flag sets in llama.cpp (common/jinja/caps.cpp), so a stale one can't override it.
+_TEMPLATE_KWARG_FLAG_KEYS: dict[str, tuple[str, ...]] = {
+    "--reasoning": ("enable_thinking",),
+    "-rea": ("enable_thinking",),
+    "--reasoning-effort": ("reasoning_effort", "reasoning_strength"),
+    "--reasoning-preserve": _PRESERVE_KEYS,
+    "--no-reasoning-preserve": _PRESERVE_KEYS,
+}
+
+
+def _chat_template_kwargs_spans(tokens: list[str]) -> list[tuple[int, int, str]]:
+    """(start, stop, value) per --chat-template-kwargs; raises on one with no value."""
+    spans: list[tuple[int, int, str]] = []
+    i, n = 0, len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if _flag_name(tok) not in _CHAT_TEMPLATE_KWARGS_FLAGS:
+            i += 1
+        elif "=" in tok:
+            spans.append((i, i + 1, tok.split("=", 1)[1]))
+            i += 1
+        elif i + 1 < n and _flag_name(tokens[i + 1]) is None:
+            spans.append((i, i + 2, tokens[i + 1]))
+            i += 2
+        else:
+            raise ValueError("llama-server flag '--chat-template-kwargs' requires a value")
+    return spans
+
+
+def _replace_spans(
+    tokens: list[str],
+    spans: list[tuple[int, int, str]],
+    last: Optional[list[str]] = None,
+) -> list[str]:
+    out: list[str] = []
+    prev = 0
+    for idx, (start, stop, _) in enumerate(spans):
+        out.extend(tokens[prev:start])
+        if last is not None and idx == len(spans) - 1:
+            out.extend(last)
+        prev = stop
+    out.extend(tokens[prev:])
+    return out
+
+
+def _chat_template_kwargs_object(raw: Optional[str]) -> Optional[dict]:
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def merge_chat_template_kwargs_argv(
+    cmd: Iterable[str], extras: Iterable[str]
+) -> tuple[list[str], list[str]]:
+    """Fold every --chat-template-kwargs into one at the user's last, in argv order so the user's
+    keys win. llama.cpp merges repeats key by key but warns that only the last one is used."""
+    cmd_list = [str(a) for a in (cmd or [])]
+    extras_list = [str(a) for a in (extras or [])]
+    try:
+        cmd_spans = _chat_template_kwargs_spans(cmd_list)
+        user_spans = _chat_template_kwargs_spans(extras_list)
+    except ValueError:
+        return cmd_list, extras_list
+    if not user_spans or len(cmd_spans) + len(user_spans) < 2:
+        return cmd_list, extras_list
+    tokens = cmd_list + extras_list
+    values = {start: raw for start, _, raw in cmd_spans}
+    values.update({start + len(cmd_list): raw for start, _, raw in user_spans})
+    merged: dict = {}
+    first = cmd_spans[0][0] if cmd_spans else user_spans[0][0] + len(cmd_list)
+    for i in range(first, user_spans[-1][0] + len(cmd_list) + 1):
+        if i in values:
+            obj = _chat_template_kwargs_object(values[i])
+            # A value that is not a JSON object stays verbatim, so llama-server still reports it.
+            if obj is None:
+                return cmd_list, extras_list
+            merged.update(obj)
+            continue
+        flag = _flag_name(tokens[i])
+        keys = _TEMPLATE_KWARG_FLAG_KEYS.get(flag or "")
+        if keys is None:
+            continue
+        if keys[0] == "enable_thinking":
+            value = tokens[i].split("=", 1)[1] if "=" in tokens[i] else tokens[i + 1]
+            if value.strip() in {"auto", "-1"}:
+                continue
+        # A flag between two kwargs keeps its effect: the folded flag now lands after it.
+        for key in keys:
+            merged.pop(key, None)
+    return _replace_spans(cmd_list, cmd_spans), _replace_spans(
+        extras_list, user_spans, ["--chat-template-kwargs", json.dumps(merged)]
+    )

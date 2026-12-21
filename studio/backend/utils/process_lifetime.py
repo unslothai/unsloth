@@ -1510,6 +1510,12 @@ def _identity_for_record(pid: int, attempts: int = 3) -> Optional[str]:
     return None
 
 
+# Context-scoped, so a caller sees only the children spawned on its own call path.
+child_adopted: contextvars.ContextVar[Optional[Callable[[int], None]]] = contextvars.ContextVar(
+    "child_adopted", default = None
+)
+
+
 def adopt_pid(
     pid: Optional[int],
     identity: "Optional[str]" = None,
@@ -1535,6 +1541,12 @@ def adopt_pid(
         if pgid is not None:
             _tracked_pgids[pid] = pgid
         _write_breadcrumb()
+    observer = child_adopted.get()
+    if observer is not None and not from_snapshot:
+        try:
+            observer(pid)
+        except Exception:
+            pass
     if _is_windows() and _win_job_handle:
         try:
             import ctypes

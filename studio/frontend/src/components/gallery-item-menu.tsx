@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
-import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { PinSolidIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 
@@ -200,7 +200,7 @@ export function GalleryPinBadge({
           )}
         >
           <HugeiconsIcon
-            icon={PinIcon}
+            icon={PinSolidIcon}
             className="size-3 group-hover/pin:hidden group-focus-visible/pin:hidden"
           />
           <HugeiconsIcon

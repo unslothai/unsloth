@@ -71,6 +71,37 @@ CATALOG = [
 ]
 
 
+# Lemonade's ryzenai-llm (ONNX Runtime GenAI) rows, as server_models.json lists them; only with
+# FAKE_LEMOND_ONNX=1, so the FastFlowLM tests see the catalog they always did.
+ONNX_CATALOG = [
+    {
+        "id": "Qwen3-4B-Hybrid",
+        "checkpoint": "amd/Qwen3-4B-awq-quant-onnx-ryzenai-1.7-hybrid",
+        "labels": ["chat", "reasoning"],
+        "size": 5.17,
+    },
+    {
+        "id": "Llama-3.2-1B-Instruct-NPU",
+        "checkpoint": "amd/Llama-3.2-1B-Instruct-onnx-ryzenai-npu",
+        "labels": ["chat"],
+        "size": 1.96,
+    },
+    {
+        "id": "Qwen2.5-0.5B-Instruct-CPU",
+        "checkpoint": "amd/Qwen2.5-0.5B-Instruct-quantized_int4-float16-cpu-onnx",
+        "labels": ["chat"],
+        "size": 0.834,
+    },
+]
+
+
+def _catalog() -> list[dict]:
+    rows = [{"recipe": "flm", **row} for row in CATALOG]
+    if os.environ.get("FAKE_LEMOND_ONNX") == "1":
+        rows += [{"recipe": "ryzenai-llm", **row} for row in ONNX_CATALOG]
+    return rows
+
+
 def _flm_list_rows() -> list[dict]:
     """Rows `flm list` adds from an FLM_CONFIG_PATH catalog, installed when its files are on disk."""
     path = os.environ.get("FLM_CONFIG_PATH")
@@ -111,10 +142,13 @@ def main() -> None:
     key = os.environ.get("LEMONADE_API_KEY", "")
     cache = Path(args.cache_dir)
     record = cache / "requests.jsonl"
+    cache.mkdir(parents = True, exist_ok = True)
+    (cache / "hf_hub_cache.txt").write_text(os.environ.get("HF_HUB_CACHE", ""), encoding = "utf-8")
     downloaded = set(json.loads(os.environ.get("FAKE_LEMOND_DOWNLOADED", "[]")))
     flm_rows = _flm_list_rows()
     downloaded.update(row["id"] for row in flm_rows if row.pop("installed"))
     loaded: dict[str, dict] = {}
+    recipes: dict[str, str] = {}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -160,7 +194,7 @@ def main() -> None:
                                 "model_name": name,
                                 "device": "npu",
                                 "loaded": True,
-                                "recipe": "flm",
+                                "recipe": recipes.get(name, "flm"),
                                 "recipe_options": options,
                             }
                             for name, options in loaded.items()
@@ -175,8 +209,8 @@ def main() -> None:
                     200,
                     {
                         "data": [
-                            {"recipe": "flm", **row, "downloaded": row["id"] in downloaded}
-                            for row in [*CATALOG, *flm_rows]
+                            {**row, "downloaded": row["id"] in downloaded}
+                            for row in [*_catalog(), *({"recipe": "flm", **r} for r in flm_rows)]
                         ]
                     },
                 )
@@ -188,7 +222,16 @@ def main() -> None:
                 return
             body = self._body()
             name = body.get("model_name")
-            if self.path == "/v1/install":
+            if self.path == "/v1/install" and body.get("recipe") == "ryzenai-llm":
+                if os.environ.get("FAKE_LEMOND_ONNX_INSTALL_ERROR"):
+                    message = os.environ["FAKE_LEMOND_ONNX_INSTALL_ERROR"]
+                    self._send(500, {"error": {"message": message}})
+                    return
+                server_dir = cache / "bin" / "ryzenai-server" / "npu"
+                server_dir.mkdir(parents = True, exist_ok = True)
+                (server_dir / "ryzenai-server.exe").write_bytes(b"")
+                self._send(200, {"status": "success", "recipe": "ryzenai-llm", "backend": "npu"})
+            elif self.path == "/v1/install":
                 time.sleep(float(os.environ.get("FAKE_LEMOND_INSTALL_SECONDS", "0")))
                 flm = cache / "bin" / "flm" / "npu" / "flm"
                 flm.parent.mkdir(parents = True, exist_ok = True)
@@ -238,9 +281,74 @@ def main() -> None:
                     message = os.environ.get("FAKE_LEMOND_LOAD_ERROR", "flm failed to start")
                     self._send(500, {"error": {"message": message}})
                     return
+                recipe = next((row["recipe"] for row in _catalog() if row["id"] == name), "flm")
+                if (
+                    recipe == "ryzenai-llm"
+                    and not (
+                        cache / "bin" / "ryzenai-server" / "npu" / "ryzenai-server.exe"
+                    ).is_file()
+                ):
+                    self._send(500, {"error": {"message": "ryzenai-server is not installed"}})
+                    return
                 loaded.clear()
-                loaded[name] = {"ctx_size": body.get("ctx_size"), "flm_args": ""}
-                self._send(200, {"status": "success", "model_name": name, "recipe": "flm"})
+                recipes.clear()
+                # lemond fills in its 4096-token default when a load names no ctx_size.
+                options = {"ctx_size": body.get("ctx_size") or 4096}
+                if recipe == "flm":
+                    options["flm_args"] = ""
+                loaded[name] = options
+                recipes[name] = recipe
+                self._send(200, {"status": "success", "model_name": name, "recipe": recipe})
+            elif self.path == "/v1/chat/completions":
+                model = body.get("model")
+                if model not in loaded:
+                    self._send(404, {"error": {"message": f"Model '{model}' is not loaded."}})
+                    return
+                reply = f"Hello from {model} on {recipes.get(model, 'flm')}."
+                if body.get("stream"):
+                    chunks = [
+                        {
+                            "choices": [
+                                {"index": 0, "delta": {"role": "assistant", "content": reply}}
+                            ]
+                        },
+                        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                    ]
+                    events = (
+                        "".join(
+                            "data: "
+                            + json.dumps(
+                                {
+                                    "id": "chatcmpl-fake",
+                                    "object": "chat.completion.chunk",
+                                    "model": model,
+                                    **chunk,
+                                }
+                            )
+                            + "\n\n"
+                            for chunk in chunks
+                        )
+                        + "data: [DONE]\n\n"
+                    )
+                    data = events.encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                message = {"role": "assistant", "content": reply}
+                self._send(
+                    200,
+                    {
+                        "id": "chatcmpl-fake",
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": model,
+                        "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 6, "total_tokens": 11},
+                    },
+                )
             elif self.path == "/v1/unload":
                 failure = os.environ.get("FAKE_LEMOND_UNLOAD_FAILS")
                 if failure == "1":

@@ -164,9 +164,9 @@ test("Settings rows pin and unpin, and pinned models stay listed", () => {
   assert.match(SECTION, /pinnedModels=\{pinnedModels\}\s*onTogglePin=\{togglePin\}/);
 });
 
-test("pins are grey with the Recents unpin glyph, and tooltips are the app's own", () => {
+test("pins are grey with the Recents pinned glyph, and tooltips are the app's own", () => {
   for (const source of [MENU_PICKER, PICKER]) {
-    assert.match(source, /icon=\{(isPinned|pinned) \? PinOffIcon : PinIcon\}/);
+    assert.match(source, /icon=\{(isPinned|pinned) \? PinSolidIcon : PinIcon\}/);
     assert.doesNotMatch(source, /text-primary hover:text-primary|\? "text-primary"/);
     assert.doesNotMatch(source, /title=\{/);
     assert.match(source, /<TooltipContent side="top">/);

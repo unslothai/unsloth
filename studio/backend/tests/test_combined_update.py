@@ -610,7 +610,7 @@ def test_apply_runs_llama_then_whisper(monkeypatch, tmp_path):
     assert job["phases"]["whisper"]["to_tag"] == "v1.9.2-unsloth.1"
     assert job["from_tag"] == "b9493"
     assert job["to_tag"] == "b9518"
-    assert "Updated llama.cpp to b9518." in job["message"]
+    assert "Updated Unsloth optimized llama.cpp to b9518." in job["message"]
     assert "Updated whisper.cpp to v1.9.2-unsloth.1." in job["message"]
     assert job["progress"] == 1.0
     assert LEGACY_JOB_FIELDS <= set(job)
@@ -742,7 +742,7 @@ def test_apply_llama_failure_aborts_before_whisper(monkeypatch, tmp_path):
     assert job["phases"]["llama"]["state"] == "error"
     assert job["phases"]["whisper"]["state"] == "skipped"
     assert job["phases"]["whisper"]["reason"] == "aborted"
-    assert job["message"] == "llama.cpp update failed."
+    assert job["message"] == "Unsloth optimized llama.cpp update failed."
 
 
 def test_apply_whisper_failure_keeps_llama_partial_success(monkeypatch, tmp_path):
@@ -781,7 +781,7 @@ def test_apply_whisper_failure_keeps_llama_partial_success(monkeypatch, tmp_path
     job = _wait_for_job()
     assert job["state"] == "error", job
     assert events == ["llama", "whisper"]
-    assert "Updated llama.cpp to b9518." in job["message"]
+    assert "Updated Unsloth optimized llama.cpp to b9518." in job["message"]
     assert "whisper.cpp update failed." in job["message"]
     assert "whisper installer exploded" in (job["error"] or "")
     assert job["reload_required"] is True
@@ -808,7 +808,7 @@ def test_apply_skips_whisper_local_link_silently(monkeypatch, tmp_path):
     assert events == ["llama"]
     assert job["phases"]["whisper"]["state"] == "skipped"
     assert job["phases"]["whisper"]["reason"] == "local_link"
-    assert job["message"] == "Updated llama.cpp to b9518."
+    assert job["message"] == "Updated Unsloth optimized llama.cpp to b9518."
 
 
 def test_chained_progress_windows(monkeypatch, tmp_path):
@@ -836,8 +836,13 @@ def test_chained_progress_windows(monkeypatch, tmp_path):
     assert upd.start_update()["started"] is True
     job = _wait_for_job()
     assert job["state"] == "success", job
-    assert seen["at_whisper_start"] == pytest.approx(0.7)
-    assert seen["mid_whisper"] == pytest.approx(0.7 + 0.5 * 0.3)
+    # Slices are normalized over the runnable phases: llama, whisper, and the model reload that rides along
+    # with every llama update (#21984) even when it then finds nothing to reload.
+    assert job["phases"]["reload"]["state"] == "skipped"
+    total = upd._LLAMA_PHASE_WEIGHT + upd._WHISPER_PHASE_WEIGHT + upd._RELOAD_PHASE_WEIGHT
+    llama, whisper = upd._LLAMA_PHASE_WEIGHT / total, upd._WHISPER_PHASE_WEIGHT / total
+    assert seen["at_whisper_start"] == pytest.approx(llama)
+    assert seen["mid_whisper"] == pytest.approx(llama + 0.5 * whisper)
     assert job["progress"] == 1.0
 
 
@@ -1172,7 +1177,7 @@ def test_apply_audio_failure_keeps_llama_partial_success(monkeypatch, tmp_path):
     job = _wait_for_job()
     assert job["state"] == "error", job
     assert events == ["llama", "audio"]
-    assert "Updated llama.cpp to b9518." in job["message"]
+    assert "Updated Unsloth optimized llama.cpp to b9518." in job["message"]
     assert "audio.cpp update failed." in job["message"]
     assert "sha256 mismatch" in (job["error"] or "")
     assert job["phases"]["llama"]["state"] == "success"
@@ -1199,7 +1204,7 @@ def test_backend_switch_never_plans_audio(monkeypatch, tmp_path):
             "refusal": {
                 "started": False,
                 "reason": "already_selected",
-                "message": "llama.cpp is already set to cpu.",
+                "message": "Unsloth optimized llama.cpp is already set to cpu.",
             },
         },
     )

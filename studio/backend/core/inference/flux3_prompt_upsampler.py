@@ -392,11 +392,15 @@ def prepare_reference(image: Any, num_references: int) -> bytes:
     """JPEG bytes as in training: EXIF-upright, RGB over white, LANCZOS to budget, quality 92."""
     from PIL import Image, ImageOps
 
+    from .image_color import condition_srgb
+
     image = ImageOps.exif_transpose(image)
     if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
-        rgba = image.convert("RGBA")
+        rgba = condition_srgb(image.convert("RGBA"), in_place = True)
         image = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
-    image = image.convert("RGB")
+        image = image.convert("RGB")
+    else:
+        image = condition_srgb(image.convert("RGB"), in_place = True)
     size = get_reference_size(image.width, image.height, num_references)
     if image.size != size:
         image = image.resize(size, Image.Resampling.LANCZOS)

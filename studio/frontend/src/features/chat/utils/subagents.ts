@@ -1,9 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { CLAUDE_AGENT_PROVIDER_TYPE } from "../external-providers.ts";
 import type { SubagentRecord } from "../types/subagents.ts";
 
 export const SUBAGENT_TOOL_NAME = "spawn_subagent";
+
+export function subagentToolNames(input: {
+  enabled: boolean;
+  temporary: boolean;
+  compare: boolean;
+  providerType: string | undefined;
+}): string[] {
+  if (!input.enabled || input.temporary || input.compare) return [];
+  // Only direct provider connections can create a child transport.
+  const { providerType } = input;
+  if (!providerType || providerType === CLAUDE_AGENT_PROVIDER_TYPE || providerType === "openai_codex") {
+    return [];
+  }
+  return [SUBAGENT_TOOL_NAME];
+}
 
 export const SUBAGENT_LIST_POLL_ACTIVE_MS = 1500;
 export const SUBAGENT_LIST_POLL_IDLE_MS = 10_000;

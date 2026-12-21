@@ -297,6 +297,9 @@ RUN chmod +x /usr/local/bin/unsloth-studio-home \
              /usr/local/bin/unsloth-studio-password \
              /usr/local/bin/unsloth-studio-run \
              /usr/local/bin/unsloth-jupyter-tunnel
+# Studio reads this to show Docker update steps in Settings.
+RUN . /etc/unsloth-rocm-build \
+ && echo "unsloth/unsloth-rocm:${ROCM_GFX:+${ROCM_GFX}-}studio" > /etc/unsloth-studio-image
 
 # Studio and JupyterLab. Both bind 0.0.0.0 in the container; publish with -p.
 EXPOSE 8000 8888

@@ -160,6 +160,8 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
     zoomChanged?.();
     assert.equal(html.vars.get("--native-hole-x"), "625px");
     assert.equal(placeholder.vars.get("--native-hole-h"), "750px");
+    // the plain lengths are scaled once: dividing them too cut the page's left and top
+    assert.equal(html.vars.get("background-position"), "0 0, 0 700px, 0 100px, 1000px 100px");
     assert.equal(wallpaper.vars.get("--native-hole-x"), "400px");
     assert.equal(wallpaper.vars.get("--native-hole-w"), "500px");
     (globalThis as { nativeViewZoom?: number }).nativeViewZoom = 1;

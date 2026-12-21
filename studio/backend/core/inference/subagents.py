@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import json
 import os
@@ -20,8 +21,8 @@ from utils.account_context import current_account_id
 logger = get_logger(__name__)
 
 SUBAGENT_TOOL_NAME = "spawn_subagent"
-# Need the chat tab to act (browser actions, Deep Research), which a child has no channel to.
-_CLIENT_DRIVEN_TOOLS = frozenset({"deep_research"})
+# A child has no chat tab to show a question or drive Deep Research.
+_CLIENT_DRIVEN_TOOLS = frozenset({"ask_user", "deep_research"})
 
 SUBAGENT_TOOL: dict[str, Any] = {
     "type": "function",
@@ -377,10 +378,12 @@ class SubagentSpawner:
 
         from core.inference.browser_agent import BROWSER_TOOL_NAMES
         from core.inference.computer_use.tool import COMPUTER_TOOL_NAMES
+        from core.inference.tool_tasks import BACKGROUND_TASK_TOOL_NAME
 
         # Computer use: its emergency stop is keyed on the chat, which a child does not share.
         blocked = {
             SUBAGENT_TOOL_NAME,
+            BACKGROUND_TASK_TOOL_NAME,
             *_CLIENT_DRIVEN_TOOLS,
             *BROWSER_TOOL_NAMES,
             *COMPUTER_TOOL_NAMES,
@@ -391,11 +394,20 @@ class SubagentSpawner:
         )
         if not child_supports_vision:
             blocked.add("view_image")
-        available = [
-            tool
-            for tool in parent_policy.tools
-            if tool.get("function", {}).get("name") not in blocked
-        ]
+        available = []
+        for tool in parent_policy.tools:
+            fn = tool.get("function", {})
+            name = fn.get("name")
+            if name in blocked:
+                continue
+            # Background jobs belong to a saved chat. Keep child calls in the foreground
+            # without changing the parent's Python and terminal schemas.
+            if name in ("python", "terminal") and "background" in fn.get("parameters", {}).get(
+                "properties", {}
+            ):
+                tool = copy.deepcopy(tool)
+                del tool["function"]["parameters"]["properties"]["background"]
+            available.append(tool)
         requested = arguments.get("tools")
         child_tools = available
         if isinstance(requested, list) and requested:

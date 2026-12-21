@@ -144,6 +144,9 @@ def seed_thread(page, token):
 # The order appearance-custom-controls.tsx lists the chat width values in (standard, wide, full);
 # test_chat_width_driver_presets.py keeps the two in step. The names are only this driver's labels.
 CHAT_WIDTH_PRESETS = ("Standard", "Wide", "Full width")
+# The settings tab that renders the Chat width control, as (tab id, en tab label);
+# test_chat_width_driver_presets.py checks the tab still renders it.
+CHAT_WIDTH_TAB = ("appearance", "Appearance")
 
 
 def check_widths(page):
@@ -154,7 +157,7 @@ def check_widths(page):
         step(f"measure the {preset!r} preset across 7 viewports")
         page.set_viewport_size({"width": 1440, "height": 900})
         page.keyboard.press("Control+,")
-        page.get_by_role("dialog").get_by_role("button", name = "Chat", exact = True).click()
+        page.get_by_role("dialog").get_by_role("button", name = CHAT_WIDTH_TAB[1], exact = True).click()
         page.get_by_role("combobox", name = "Chat width").click()
         # By position, not label: the option text is copy (#16408 renamed Standard to Default).
         page.get_by_role("listbox").get_by_role("option").nth(index).click()

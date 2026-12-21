@@ -741,8 +741,43 @@ def test_children_never_get_client_driven_tools(executed):
         ]
     )
     child = AnsweringTransport()
-    _drive(parent, _spawner(lambda model: child), tools = [sa.SUBAGENT_TOOL, WEB, browser, research])
+    tools = [sa.SUBAGENT_TOOL, WEB, browser, research, _tool("ask_user")]
+    _drive(parent, _spawner(lambda model: child), tools = tools)
     assert _names(child.requests[0]["tools"]) == ["web_search"]
+
+
+@pytest.mark.parametrize("name", ["ask_user", "ask-user"])
+def test_spawns_after_a_question_wait_for_the_user(executed, name):
+    from core.inference.tools import ASK_USER_TOOL
+
+    parent = ScriptedTransport(
+        [
+            _tool_turn(
+                ("p1", "spawn_subagent", _spawn_args("Before", "a")),
+                ("q", name, {"question": "Which one?", "options": ["A", "B"]}),
+                ("p2", "spawn_subagent", _spawn_args("After", "b")),
+            ),
+        ]
+    )
+    tools = [sa.SUBAGENT_TOOL, WEB, ASK_USER_TOOL]
+    _drive(parent, _spawner(lambda model: AnsweringTransport()), tools = tools)
+    assert [call["name"] for call in executed] == ["ask_user"]
+    assert list(_records()) == ["Before"]
+
+
+def test_background_tasks_stay_in_the_parent_chat(executed, monkeypatch):
+    from core.inference.tool_tasks import with_background_tools
+
+    monkeypatch.delenv("UNSLOTH_STUDIO_DISABLE_BACKGROUND_TASKS", raising = False)
+    tools = with_background_tools([sa.SUBAGENT_TOOL, PY, _tool("terminal")])
+    parent = _spawn_python_child_parent()
+    child = AnsweringTransport()
+    _drive(parent, _spawner(lambda model: child), tools = tools)
+    assert _names(child.requests[0]["tools"]) == ["python", "terminal"]
+    for tool in child.requests[0]["tools"]:
+        assert "background" not in tool["function"]["parameters"]["properties"]
+    for tool in tools[1:3]:
+        assert "background" in tool["function"]["parameters"]["properties"]
 
 
 def test_error_after_earlier_text_fails_the_child(executed):

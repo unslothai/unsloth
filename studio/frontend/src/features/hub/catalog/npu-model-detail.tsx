@@ -6,6 +6,7 @@ import {
   type NpuModel,
   npuCapabilities,
   npuContextLabel,
+  npuEngineLabel,
   npuReadmeNote,
   npuResumeLabel,
   npuSizeLabel,
@@ -18,7 +19,7 @@ import {
   ChipIcon,
   Download01Icon,
   FavouriteIcon,
-  PackageIcon,
+  HardDriveIcon,
 } from "@hugeicons/core-free-icons";
 import { useSelectedModelMetadata } from "../hooks/use-selected-model-metadata";
 import {
@@ -93,7 +94,7 @@ export function NpuModelDetail({
               aria-hidden={true}
               className="size-1.5 rounded-full bg-format-npu"
             />
-            NPU
+            {npuEngineLabel(model)}
           </span>
           {npuCapabilities(model).map((capability) => (
             <CapabilityPill key={capability.key} capability={capability} />
@@ -123,7 +124,7 @@ export function NpuModelDetail({
         <StatGrid>
           <StatRow label="Checkpoint" value={model.checkpoint} icon={ChipIcon} />
           {sizeLabel && (
-            <StatRow label="Size" value={sizeLabel} icon={PackageIcon} />
+            <StatRow label="Size" value={sizeLabel} icon={HardDriveIcon} />
           )}
           {contextLabel && (
             <StatRow

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from core.inference import sd_cpp_cudnn as cd
+from utils import binary_scan
 
 RT = cd.CUDNN_RUNTIMES[12]
 
@@ -66,7 +67,7 @@ def _clean(monkeypatch):
     for var in (cd.CUDNN_INSTALL_ENV, cd.GGML_CUDNN_LIB_ENV, cd.GGML_CUDNN_ATTN_ENV):
         monkeypatch.delenv(var, raising = False)
     cd._FAILED.clear()
-    cd._SCAN_MEMO.clear()
+    binary_scan.clear()
     yield
     cd._FAILED.clear()
 

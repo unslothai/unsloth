@@ -40,6 +40,7 @@ export function LiveTrainingView(): ReactElement {
     useShallow((state) => ({
       jobId: state.jobId,
       phase: state.phase,
+      drafterProgress: state.drafterProgress,
       message: state.message,
       error: state.error,
       warnings: state.warnings,
@@ -64,6 +65,7 @@ export function LiveTrainingView(): ReactElement {
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
+      rlHistory: state.rlHistory,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -131,6 +133,7 @@ export function LiveTrainingView(): ReactElement {
 
   const viewData: TrainingViewData = {
     phase: runtime.phase,
+    drafterProgress: runtime.drafterProgress,
     currentStep: runtime.currentStep,
     totalSteps: runtime.totalSteps,
     currentLoss: runtime.currentLoss,
@@ -203,6 +206,7 @@ export function LiveTrainingView(): ReactElement {
           lrHistory={viewData.lrHistory}
           gradNormHistory={viewData.gradNormHistory}
           evalLossHistory={viewData.evalLossHistory}
+          rlHistory={runtime.rlHistory}
         />
       </div>
       {showOverlay ? (

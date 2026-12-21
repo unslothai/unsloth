@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import re
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -30,6 +32,9 @@ MAX_FRAME_RATE = 4
 MIN_SAMPLED_SECONDS = 1.0
 _PROBE_TIMEOUT_S = 30
 _SHRINK_TIMEOUT_S = 300
+_SHRUNK_CACHE: dict = {}
+_SHRUNK_CACHE_LOCK = threading.Lock()
+_SHRUNK_CACHE_MAX_CHARS = 32 * 1024 * 1024
 
 
 def video_tools(ffmpeg_dir: Optional[str] = None) -> Optional[tuple[str, str]]:
@@ -231,7 +236,40 @@ def shrink_video_for_llama(
     tools = video_tools(ffmpeg_dir)
     if tools is None:
         return video_b64
+    key = (
+        hashlib.sha256(raw).digest(),
+        max_bytes,
+        max_pixels,
+        sampled_fps,
+        tools,
+    )
+    raw_len = len(raw)
+    with _SHRUNK_CACHE_LOCK:
+        cached = _SHRUNK_CACHE.get(raw_len)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    # The helper must hold the only reference, so its `del raw` frees the upload before ffmpeg runs.
+    held = [raw]
+    del raw
+    shrunk_b64 = _shrink_uncached(held, video_b64, tools, max_bytes, max_pixels, sampled_fps, env)
+    if shrunk_b64 is not video_b64 and len(shrunk_b64) <= _SHRUNK_CACHE_MAX_CHARS:
+        with _SHRUNK_CACHE_LOCK:
+            _SHRUNK_CACHE.clear()
+            _SHRUNK_CACHE[raw_len] = (key, shrunk_b64)
+    return shrunk_b64
+
+
+def _shrink_uncached(
+    held: list[bytes],
+    video_b64: str,
+    tools: tuple[str, str],
+    max_bytes: int,
+    max_pixels: int,
+    sampled_fps: Optional[float],
+    env: Optional[Mapping[str, str]],
+) -> str:
     ffmpeg, ffprobe = tools
+    raw = held.pop()
     try:
         with tempfile.TemporaryDirectory(prefix = "unsloth-video-") as tmp:
             source = Path(tmp) / "clip"
@@ -269,6 +307,11 @@ def shrink_video_for_llama(
                     *filters,
                     "-c:v",
                     "mpeg4",
+                    # Random muxer UIDs change llama-server's media hash on every replay, losing its KV cache.
+                    "-fflags",
+                    "+bitexact",
+                    "-flags:v",
+                    "+bitexact",
                     # mpeg4 is widely supported but can outgrow low-bitrate sources; -fs caps output at the upload limit.
                     "-q:v",
                     "5",

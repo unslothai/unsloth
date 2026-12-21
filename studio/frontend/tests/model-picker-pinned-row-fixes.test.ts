@@ -30,7 +30,7 @@ test("a repo whose only quant is pinned is not listed again below Pinned", () =>
 });
 
 test("a pinned quant row shows its size and vision mark", () => {
-  assert.match(pickers, /sizes: new Map\(groups\.flatMap\(\(group\) => group\.sizes\)\)/);
+  assert.match(pickers, /const sizeBytes = pinnedVariant\?\.size_bytes;/);
   assert.match(
     pickers,
     /meta=\{\s*sizeBytes \? `GGUF · \$\{compactBytes\(sizeBytes\)\}` : "GGUF"\s*\}/,

@@ -2531,3 +2531,90 @@ def test_segments_memo_key_follows_eager_verdicts_not_traced_ones(monkeypatch):
     )  # a traced call's verdict keeps the key (Dynamo restart)
     att._ROCM_FLASH_BUCKETS[("cuda:0", "torch.bfloat16", 32, 2, 16, 16384, 16384, 1)] = False
     assert att._rocm_flash_segments_key(args) != k0  # an eager / stored verdict moves it
+
+
+_KLEIN = (3072, 24, 128)
+
+
+def _tie_timer(timed, flash_ms, native_ms):
+    def fake_time(
+        device,
+        dtype,
+        hidden,
+        heads,
+        head_dim,
+        tokens = 4096,
+        **kw,
+    ):
+        timed.append(tokens)
+        return {**_GOOD, "native_ms": native_ms, "flash_ms": flash_ms, "tokens": tokens}
+
+    return fake_time
+
+
+def test_klein_text_bucket_routes_the_same_in_every_fresh_process(monkeypatch):
+    monkeypatch.setattr(att, "_native_sdpa_fused_serves", lambda *a, **k: True)
+    verdicts, timed = [], []
+    for flash_ms, native_ms in ((4.43, 4.63), (4.49, 4.47)):
+        _restart(monkeypatch)
+        monkeypatch.setattr(att, "_ROCM_FLASH_STORED_MISSES", set())
+        monkeypatch.setattr(att, "_time_rocm_flash_block", _tie_timer(timed, flash_ms, native_ms))
+        verdicts.append(
+            att._rocm_flash_geometry_admitted(
+                "cuda:0", "torch.bfloat16", _KLEIN, tokens = 256, live = True
+            )
+        )
+    assert verdicts == [False, False]
+    assert timed == []
+
+
+def test_klein_text_bucket_ignores_an_older_stored_flash_timing(monkeypatch, tmp_path):
+    monkeypatch.setattr(att, "_native_sdpa_fused_serves", lambda *a, **k: False)
+    timed = []
+    monkeypatch.setattr(att, "_time_rocm_flash_block", _tie_timer(timed, 4.43, 4.63))
+    # stored under the math kernel, then ignored once fused SDPA serves the shape
+    assert att._rocm_flash_geometry_admitted("cuda:0", "torch.bfloat16", _KLEIN, tokens = 256) is True
+    assert timed == [256] and len(_cache_files(tmp_path)) == 1
+    _restart(monkeypatch)
+    monkeypatch.setattr(att, "_native_sdpa_fused_serves", lambda *a, **k: True)
+    assert (
+        att._rocm_flash_geometry_admitted("cuda:0", "torch.bfloat16", _KLEIN, tokens = 256) is False
+    )
+    assert att._rocm_flash_bucket_known("cuda:0", "torch.bfloat16", (_KLEIN,), 256, 256, 1) is False
+    assert timed == [256]
+
+
+@pytest.mark.parametrize(
+    "geometry, tokens, kv_tokens, fused",
+    [
+        (_KLEIN, 4096, 4096, True),
+        (_KLEIN, 512, 512, True),
+        ((1536, 12, 128), 256, 256, True),
+        ((5120, 40, 128), 4096, 512, True),
+        (
+            _KLEIN,
+            256,
+            256,
+            False,
+        ),
+    ],
+)
+def test_buckets_where_flash_can_win_are_still_timed(
+    monkeypatch, geometry, tokens, kv_tokens, fused
+):
+    monkeypatch.setattr(att, "_native_sdpa_fused_serves", lambda *a, **k: fused)
+    timed = []
+    monkeypatch.setattr(att, "_time_rocm_flash_block", _tie_timer(timed, 4.0, 5.0))
+    shape = {} if kv_tokens == tokens else {"kv_tokens": kv_tokens}
+    assert att._rocm_flash_geometry_admitted(
+        "cuda:0", "torch.bfloat16", geometry, tokens = tokens, **shape
+    )
+    assert timed == [tokens]
+
+
+def test_attention_share_bound_matches_the_probe_block():
+    # 256-511 token self-attention at hidden 3072: 4 * 511 * 3072 / (4 * 511 * 3072 + 24 * 3072**2)
+    assert att._rocm_flash_attention_share(_KLEIN, 256, 256) == pytest.approx(2044 / (2044 + 73728))
+    assert att._rocm_flash_attention_share(_KLEIN, 256, 256) < att.ROCM_FLASH_MIN_GAIN
+    assert att._rocm_flash_attention_share(_KLEIN, 512, 512) > att.ROCM_FLASH_MIN_GAIN
+    assert att._rocm_flash_attention_share(("x", 1, 1), 256, 256) == 1.0

@@ -105,6 +105,8 @@ class CloneSpec:
     instructions: bool = False
     # Reads a free voice or style description beside the reference (Breeze, VoxCPM2).
     description: bool = False
+    # Option carrying the reference path instead of voice_ref; audio.cpp refuses both at once.
+    reference_option: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -796,7 +798,6 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "magpie_tts",
             # Its spec lists clone, but from a short reference clip it may not keep the voice.
             "dramabox",
-            "vibevoice",
             "glm_tts",
             "outetts",
             "sanotts",
@@ -804,6 +805,13 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "zipvoice",
             "audio8_tts",
         )
+    ),
+    # One reference is Speaker 1. voice_samples, unlike voice_ref, caps the clip at the
+    # runtime's prompt limit (10 s off CUDA/ROCm) and caches its encoding.
+    AudioCppFamily(
+        "vibevoice",
+        "tts",
+        clone = CloneSpec("unused", reference_option = "voice_samples"),
     ),
     # Voice design only: every voice is designed from the instruction.
     AudioCppFamily(
@@ -2562,7 +2570,19 @@ def filled_options(model: "AudioCppModel", workflow: str, values: Optional[dict]
         keys,
         fill = (o["name"] for o in model.options) if model.fills_option_defaults else (),
     )
+    for name in _unmet_requirements(model, out):
+        del out[name]
     return _wire_option_names(out, pairs, model.request_keys)
+
+
+def _unmet_requirements(model: "AudioCppModel", options: dict) -> set[str]:
+    rules = rules_for(model.family, _rule_text(model), Path(model.variant.primary).name)
+    return {
+        name
+        for rule in rules
+        for name, needs in rule.requires.items()
+        if name in options and not option_matches(needs, options)
+    }
 
 
 def _legacy_option_names(
@@ -2610,9 +2630,11 @@ def ignored_options(model: "AudioCppModel", workflow: str, values: Optional[dict
     if pairs and keys is not None:
         keys = keys | {old for old, canonical in pairs if canonical in keys}
 
+    unmet = _unmet_requirements(model, request_options(workflow_options(model, workflow), values))
+
     def dropped(name: str) -> bool:
         name = legacy.get(name, name)
-        return name not in offered or (keys is not None and name not in keys)
+        return name not in offered or (keys is not None and name not in keys) or name in unmet
 
     return sorted(
         name for name in map(str, values) if name not in ("seed", "voice") and dropped(name)
@@ -3654,10 +3676,24 @@ def require_runnable(model: AudioCppModel, task: Optional[str] = None) -> None:
     if task in ("tts", "music") and model.task not in ("tts", "music", "sep"):
         if model.task == "asr":
             raise AudioCppModelError(
-                f"{model.display_name} is a speech-to-text model; choose it for dictation in "
-                "Settings, then Voice."
+                f"{model.display_name} is a speech-to-text model. Use it on the Transcribe page, "
+                "through /v1/audio/transcriptions, or pick it for dictation in Settings > Voice."
             )
         raise AudioCppModelError(f"{model.display_name} is not a speech or music model.")
+
+
+def asr_refusal(identifier: Optional[str]) -> Optional[str]:
+    try:
+        model = resolve(identifier, network = False)
+    except Exception:  # noqa: BLE001 - not resolvable from the cache: not an audio.cpp model
+        return None
+    if model is None or model.task != "asr":
+        return None
+    try:
+        require_runnable(model, "tts")
+    except AudioCppModelError as exc:
+        return str(exc)
+    return None
 
 
 def repo_of(identifier: Optional[str]) -> Optional[str]:
