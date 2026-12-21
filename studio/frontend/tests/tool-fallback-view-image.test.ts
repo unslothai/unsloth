@@ -147,3 +147,10 @@ test("an image from Studio's own image model opens in the viewer, and a video ke
   assert.match(figure, /openImageViewer\(\[\{[^\]]*load: \(\) => Promise\.resolve\(blob\)/);
   assert.match(figure, /kind === "image" \? \(\s*<button[^]*?onClick=\{handleOpen\}[^]*?<img[^]*?<\/button>\s*\) : \(\s*<video/);
 });
+
+test("the viewer says so when a file doesn't decode, and doesn't offer it for download", () => {
+  const viewer = readSrc("components/image-viewer.tsx");
+  assert.match(viewer, /fetched\.url === brokenUrl\s*\? \{ key: fetched\.key, failed: true \}/);
+  assert.match(viewer, /onError=\{\(\) => setBrokenUrl\(loaded\.url\)\}/);
+  assert.match(viewer, /disabled=\{!loaded \|\| "failed" in loaded \|\| !loaded\.blob\}/);
+});
