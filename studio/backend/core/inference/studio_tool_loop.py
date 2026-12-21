@@ -1729,9 +1729,7 @@ async def _stream_with_studio_tools(
         # Text healing still needs the schemas delivered in search results.
         active_tools = controller.active_tools(include_deferred = exchange is None)
         decoding_tools = (
-            controller.active_tools(include_deferred = True)
-            if exchange is not None
-            else active_tools
+            controller.active_tools(include_deferred = True) if exchange is not None else active_tools
         )
         if hasattr(transport, "grammar_tools"):
             transport.grammar_tools = decoding_tools if decoding_tools != active_tools else None

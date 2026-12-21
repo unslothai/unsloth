@@ -2559,7 +2559,6 @@ class ExternalProviderClient:
                 # As in the GGUF loop, the parser needs every callable name, but
                 # only the held listing belongs in the cached prompt prefix.
                 from core.inference.chat_template_helpers import neutralize_tool_descriptions
-
                 body["tools"] = neutralize_tool_descriptions(grammar_tools)
                 body.setdefault("chat_template_kwargs", {})["tools"] = tools
         # FastFlowLM turns a bare "none" into a decoding constraint, which turns NPU speculation off.
