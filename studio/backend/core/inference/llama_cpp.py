@@ -12530,7 +12530,7 @@ def _gemma_hip_auto_launch(
     return trial, {**env, **_GEMMA_HIP_AUTO_ENV}
 
 
-# NemoChonk sidecar MTP on one 32 GB CUDA card: the drafter (1..2 tokens) shares the target's compute buffers at
+# NemoChonk sidecar MTP on one 32 GB CUDA or ROCm card: the drafter (1..2 tokens) shares the target's compute buffers at
 # ubatch 256, so --moe-cache-mib auto gets ~1.5 GB more. Not on 24 GB cards: shared buffers cut pp8k 41% there.
 _NEMOCHONK_MTP_SLIM_SWITCH = "UNSLOTH_NEMOCHONK_MTP_SLIM"
 _NEMOCHONK_MTP_SLIM_VRAM_MIB = (30 * 1024, 40 * 1024)
@@ -51939,7 +51939,7 @@ class LlamaCppBackend:
                                 and _fit_devices == 1
                                 and len(_detected_gpus or ()) == 1
                                 and len(_pin_gpu_ids) == 1
-                                and _nc_backend == "cuda"
+                                and _nc_backend in ("cuda", "rocm")
                                 and (
                                     _nc_slim := _nemochonk_mtp_slim_launch(
                                         _spawn_argv,
@@ -51955,8 +51955,9 @@ class LlamaCppBackend:
                             ):
                                 _spawn_argv, _attempt_env = _nc_slim
                                 logger.info(
-                                    "NemoChonk CUDA MTP: drafter shares compute buffers, draft ubatch %d "
+                                    "NemoChonk %s MTP: drafter shares compute buffers, draft ubatch %d "
                                     "(set %s=0 to keep the stock launch).",
+                                    "ROCm" if _nc_backend == "rocm" else "CUDA",
                                     _NEMOCHONK_MTP_SLIM_DRAFT_UBATCH,
                                     _NEMOCHONK_MTP_SLIM_SWITCH,
                                 )
@@ -54121,6 +54122,20 @@ class LlamaCppBackend:
                                 and _vision_gpu_env[0] == _vision_gpu_cmd
                                 else env
                             )
+                            # The slim NemoChonk drafter's ubatch is added after _last_spawn_cmd; keep it with its env.
+                            _nc_slim_retry_ub = (
+                                self._architecture == "nemochonk"
+                                and _SHARE_COMPUTE_BUFFERS_ENV not in env
+                                and _retry_env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1"
+                                and not _extra_args_set_any_flag(cmd, {"--spec-draft-n-ubatch"})
+                            )
+                            if _nc_slim_retry_ub:
+                                cmd = [
+                                    *cmd,
+                                    "--spec-draft-n-ubatch",
+                                    str(_NEMOCHONK_MTP_SLIM_DRAFT_UBATCH),
+                                ]
+                                _last_spawn_cmd = list(cmd)
                             _textonly_env = (
                                 _cuda_fa_compact_off_env(
                                     _retry_env,
@@ -54211,6 +54226,10 @@ class LlamaCppBackend:
                                         _nd_reason,
                                     )
                                     _nd_tail = cmd[_textonly_spec_at + len(spec_flags) :]
+                                    if _nc_slim_retry_ub:
+                                        _nd_tail = _strip_flag_pairs(
+                                            _nd_tail, frozenset({"--spec-draft-n-ubatch"})
+                                        )
                                     _nd_stripped_extras: Optional[List[str]] = None
                                     if (
                                         _extra_args_requests_mtp(extra_args, env = _launch_spec_env)

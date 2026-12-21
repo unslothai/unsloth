@@ -4185,6 +4185,7 @@ from core.inference.passthrough_healing import (
     nudge_enabled,
     nudge_messages,
     nudge_should_retry,
+    discourage_tool_loop,
     response_has_promotable_calls,
 )
 from core.inference.engine_specs import is_managed_engine
@@ -53329,6 +53330,7 @@ async def anthropic_messages(
                 tool_choice = openai_tool_choice,
                 response_format = response_format,
                 chat_template_kwargs = template_kwargs,
+                auto_heal_tool_calls = payload.auto_heal_tool_calls,
                 backend_ctx = llama_backend.context_length,
                 markup = getattr(llama_backend, "markup_profile", None),
             )
@@ -54603,6 +54605,7 @@ def _build_passthrough_payload(
     stream_options = None,
     markup = None,
     thinking_budget_tokens = None,
+    auto_heal_tool_calls = None,
 ):
     from core.inference.chat_template_helpers import (
         forced_tool_catalog,
@@ -54632,6 +54635,10 @@ def _build_passthrough_payload(
         body["tools"] = llama_grammar_tools(_llama_compatible_tools(safe_tools))
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
+        if tool_choice in (None, "auto"):
+            body["messages"] = discourage_tool_loop(
+                body["messages"], safe_tools, auto_heal_tool_calls, response_format
+            )
     _apply_seeded_llama_request(body, seed)
     if stream and stream_options is not None:
         body["stream_options"] = stream_options
@@ -54744,6 +54751,7 @@ async def _anthropic_passthrough_stream(
         top_k,
         max_tokens,
         True,
+        auto_heal_tool_calls = auto_heal_tool_calls,
         stop = stop,
         min_p = min_p,
         repetition_penalty = repetition_penalty,
@@ -55232,6 +55240,7 @@ async def _anthropic_passthrough_non_streaming(
         top_k,
         max_tokens,
         False,
+        auto_heal_tool_calls = auto_heal_tool_calls,
         stop = stop,
         min_p = min_p,
         repetition_penalty = repetition_penalty,
@@ -55302,7 +55311,7 @@ async def _anthropic_passthrough_non_streaming(
         if (
             _allowed_tools
             and nudge_enabled(nudge_tool_calls, response_format = body.get("response_format"))
-            and nudge_should_retry(data, _allowed_tools, _healing_tools)
+            and nudge_should_retry(data, _allowed_tools, _healing_tools, messages = body["messages"])
         ):
             first_data = data
             retry_body = {
@@ -55913,6 +55922,7 @@ def _build_openai_passthrough_body(
         # Honor max_completion_tokens on the tools/response_format passthrough too.
         _effective_openai_max_tokens(payload),
         payload.stream,
+        auto_heal_tool_calls = getattr(payload, "auto_heal_tool_calls", None),
         stop = payload.stop,
         min_p = payload.min_p,
         repetition_penalty = payload.repetition_penalty,
@@ -57064,7 +57074,7 @@ async def _openai_passthrough_non_streaming_upstream(
     if (
         _allowed_tools
         and nudge_enabled(payload.nudge_tool_calls, response_format = body.get("response_format"))
-        and nudge_should_retry(data, _allowed_tools, body.get("tools"))
+        and nudge_should_retry(data, _allowed_tools, body.get("tools"), messages = body["messages"])
     ):
         first_data = data
         retry_body = {
