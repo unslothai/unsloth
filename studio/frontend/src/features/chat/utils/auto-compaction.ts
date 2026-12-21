@@ -18,10 +18,12 @@ export function ggufCompactionRequestFields(options: {
   compactNow?: boolean;
   // Character chats: rolling, since a checkpoint would turn old roleplay lines into standing instructions.
   rolling?: boolean;
+  percent?: number;
 }): {
   context_overflow?: "error" | "truncate_oldest";
   context_policy?: "rolling";
   compact_context?: true;
+  compaction_percent?: number;
 } {
   if (
     !options.isGguf &&
@@ -31,16 +33,20 @@ export function ggufCompactionRequestFields(options: {
   ) {
     return {};
   }
+  const percent = normalizeAutoCompactPercent(options.percent);
+  const share = percent !== undefined ? { compaction_percent: percent } : {};
   if (options.compactNow) {
-    return { context_overflow: "truncate_oldest", compact_context: true };
+    return { context_overflow: "truncate_oldest", compact_context: true, ...share };
   }
   if (!options.autoCompactEnabled) {
     // explicit error avoids the UNSLOTH_CONTEXT_OVERFLOW fallback, which may compact
     return { context_overflow: "error" };
   }
-  if (options.rolling) return { context_overflow: "truncate_oldest", context_policy: "rolling" };
+  if (options.rolling) {
+    return { context_overflow: "truncate_oldest", context_policy: "rolling", ...share };
+  }
   // omit context_policy so the server applies UNSLOTH_CONTEXT_POLICY
-  return { context_overflow: "truncate_oldest" };
+  return { context_overflow: "truncate_oldest", ...share };
 }
 
 // leaves 25% of the window free, matching _EXTERNAL_COMPACTION_HEADROOM for self-hosted servers
@@ -77,6 +83,78 @@ export function normalizeAutoCompactPercent(value: unknown): number | undefined 
     value <= AUTO_COMPACT_PERCENT_MAX
     ? value
     : undefined;
+}
+
+export const AUTO_COMPACT_PROMPT_SHARE_MAX = 90;
+
+export const AUTO_COMPACT_PERCENT_PRESETS = [90, 75, 50] as const;
+
+export function effectiveAutoCompactPercent(
+  ...candidates: (number | null | undefined)[]
+): number | undefined {
+  for (const candidate of candidates) {
+    const percent = normalizeAutoCompactPercent(candidate);
+    if (percent !== undefined) return percent;
+  }
+  return undefined;
+}
+
+export function chatAutoCompactPercent(
+  state: {
+    chatAutoCompactPercent: number | null;
+    chatAutoCompactThreadId: string | null;
+    activeThreadId: string | null;
+  },
+  threadId: string | null | undefined,
+): number | null {
+  const owner = state.chatAutoCompactThreadId;
+  const target = threadId ?? null;
+  const own = owner === target || (owner === null && target === state.activeThreadId);
+  return own ? state.chatAutoCompactPercent : null;
+}
+
+export function modelAutoCompactPercent(
+  state: { autoCompactPercentByModel?: Record<string, number> },
+  model: string | null | undefined,
+): number | undefined {
+  return model
+    ? normalizeAutoCompactPercent(state.autoCompactPercentByModel?.[model])
+    : undefined;
+}
+
+export function localAutoCompactPercent(
+  state: Parameters<typeof chatAutoCompactPercent>[0] & {
+    autoCompactPercent: number;
+    autoCompactPercentByModel?: Record<string, number>;
+    params: { checkpoint?: string | null };
+  },
+  threadId: string | null | undefined,
+): number | undefined {
+  return effectiveAutoCompactPercent(
+    chatAutoCompactPercent(state, threadId),
+    modelAutoCompactPercent(state, state.params.checkpoint),
+    state.autoCompactPercent,
+  );
+}
+
+export function promptTriggerTokens(window: number, percent: number): number {
+  return Math.max(
+    1,
+    Math.floor((window * Math.min(percent, AUTO_COMPACT_PROMPT_SHARE_MAX)) / 100),
+  );
+}
+
+export function localCompactionTrigger(options: {
+  contextLength: number | null | undefined;
+  maxTokens?: number | null;
+  percent?: number;
+}): number | null {
+  const window = options.contextLength;
+  if (!window || window <= 1) return null;
+  if (options.percent !== undefined) return promptTriggerTokens(window, options.percent);
+  const requested =
+    options.maxTokens && options.maxTokens > 0 ? options.maxTokens : window;
+  return window - Math.min(requested, Math.max(1, Math.floor(window / 4)));
 }
 
 export function normalizeAutoCompactPercentByModel(
@@ -178,10 +256,7 @@ function requestedCompactionThreshold(
   if (percent !== undefined) {
     // No catalogued window: compaction_percent lets the backend apply it to the served one.
     return window
-      ? {
-          threshold: Math.max(1, Math.floor((window * percent) / 100)),
-          uncapped: true,
-        }
+      ? { threshold: promptTriggerTokens(window, percent), uncapped: true }
       : null;
   }
   const override = normalizeAutoCompactTokens(autoCompactTokens);

@@ -116,6 +116,44 @@ def test_env_default_on_and_kill_switch(env_updates, expected):
     assert res.stdout.strip().split()[-2:] == expected
 
 
+def test_pipe_output_keeps_first_marker_and_partial_holds(monkeypatch):
+    from core.inference import stream_call_filter
+
+    _set_flags(True, True)
+    result = "<｜tool▁outputs▁begin｜><｜tool▁output▁begin｜>r1<｜tool▁output▁end｜><｜tool▁outputs▁end｜>"
+    tail = (
+        "\n"
+        + "".join(f"`x{i}` " for i in range(18))
+        + "</tool_call|>[THINK]x[/THINK]\n`<function=web_search>` <|tool_calls_section_end|>"
+    )
+    for marker in (result, "<|tool_call|>"):
+        text = marker + " ordinary text " * 48
+        outputs = []
+        for enabled in (False, True):
+            with monkeypatch.context() as flags:
+                flags.setattr(stream_call_filter, "STREAM_PIPE_CALLS", enabled)
+                with monkeypatch.context() as count:
+                    calls, prefixes = _count_strips(count, text, 1)
+                if enabled:
+                    # Short prefixes reset the sampled extension guard.
+                    assert max(calls) < 160, calls
+                else:
+                    assert min(calls) > 600, calls
+                assert parser._first_sentinel(marker, 0) == 0
+                snapshots = []
+                for names in GATES:
+                    for end in (False, True):
+                        g = parser.StreamingMarkupStripper(names, seg_final = end)
+                        d = inference._StreamingDisplayStrip(
+                            auto_heal_tool_calls = True, enabled_tool_names = names
+                        )
+                        for n in range(1, len(tail) + 1):
+                            prefix = marker + tail[:n]
+                            snapshots.append((g.strip(prefix), d.strip(prefix)))
+                outputs.append((prefixes, snapshots))
+        assert outputs[0] == outputs[1]
+
+
 def test_noncall_markers_stay_incremental_and_match_stock(monkeypatch):
     body = "    acc += compute_step(idx)  # steady prose line\n" * 60
     text = (

@@ -92,37 +92,38 @@ export function audioModelsFromCatalog(body: unknown): AudioApiModel[] {
   if (!Array.isArray(data)) {
     return [];
   }
-  return data.flatMap((entry) =>
-    typeof entry?.id === "string" &&
-    entry.id &&
-    typeof entry.task === "string" &&
-    AUDIO_TASKS.has(entry.task)
-      ? [
-          {
-            id: entry.id,
-            loaded: entry.loaded === true,
-            task: entry.task as AudioApiTask,
-            ...(Array.isArray(entry.audio_workflows)
-              ? {
-                  workflows: entry.audio_workflows.filter(
-                    (item): item is string => typeof item === "string",
-                  ),
-                }
-              : {}),
-            ...(Array.isArray(entry.audio_voices)
-              ? {
-                  voices: entry.audio_voices.filter(
-                    (item): item is string => typeof item === "string" && item !== "",
-                  ),
-                }
-              : {}),
-            ...(typeof entry.audio_family === "string" && entry.audio_family
-              ? { family: entry.audio_family }
-              : {}),
-          },
-        ]
-      : [],
-  );
+  const audio: AudioApiModel[] = [];
+  const chatSpeakers: AudioApiModel[] = [];
+  for (const entry of data) {
+    if (typeof entry?.id !== "string" || !entry.id) continue;
+    const chatSpeaker =
+      entry.loaded === true &&
+      (entry.task == null || entry.task === "text-generation") &&
+      Array.isArray(entry.audio_workflows) &&
+      entry.audio_workflows.includes("speak");
+    const task = chatSpeaker ? "text-to-speech" : entry.task;
+    if (typeof task !== "string" || !AUDIO_TASKS.has(task)) continue;
+    const model: AudioApiModel = {
+      id: entry.id,
+      loaded: entry.loaded === true,
+      task: task as AudioApiTask,
+    };
+    if (Array.isArray(entry.audio_workflows)) {
+      model.workflows = entry.audio_workflows.filter(
+        (item): item is string => typeof item === "string",
+      );
+    }
+    if (Array.isArray(entry.audio_voices)) {
+      model.voices = entry.audio_voices.filter(
+        (item): item is string => typeof item === "string" && item !== "",
+      );
+    }
+    if (typeof entry.audio_family === "string" && entry.audio_family) {
+      model.family = entry.audio_family;
+    }
+    (chatSpeaker ? chatSpeakers : audio).push(model);
+  }
+  return [...audio, ...chatSpeakers];
 }
 
 /** Quant pins mirror GGUF_QUANT_RE in studio/backend/utils/gguf_names.py. */

@@ -1865,6 +1865,10 @@
             "decorators": [],
             "signature": "self, text: str, start: int"
           },
+          "_unchanged_from_floor": {
+            "decorators": [],
+            "signature": "self, text: str, local"
+          },
           "unchanged": {
             "decorators": [],
             "signature": "self, text: str"
@@ -3130,7 +3134,7 @@
       "parse_tool_calls_from_text": {
         "decorators": [],
         "kind": "def",
-        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False"
+        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False, client_calls: bool=False"
       },
       "strip_outside_think": {
         "decorators": [],

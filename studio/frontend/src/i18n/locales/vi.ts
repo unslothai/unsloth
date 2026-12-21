@@ -752,6 +752,12 @@ export const vi = {
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
   },
+  askUser: {
+    label: "Câu hỏi",
+    typeOwn: "Hoặc nhập câu trả lời của bạn",
+    skip: "Bỏ qua",
+    skipMessage: "Bỏ qua, bạn quyết định",
+  },
   computerUse: {
     label: "Sử dụng máy tính",
     pill: "Máy tính",
@@ -811,7 +817,7 @@ export const vi = {
   },
   managedEngines: {
     strataFullInstall: "Strata yêu cầu cài đặt đầy đủ Unsloth.",
-    useLlamaCpp: "Dùng llama.cpp",
+    useLlamaCpp: "Dùng Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Chọn GPU sẽ sử dụng.",
     parallelism: "Chế độ nhiều GPU",
@@ -1052,6 +1058,19 @@ export const vi = {
     availableBeforeCompaction: "Còn trống trước khi nén",
     deferredMcp: "Công cụ MCP tải sau",
     connectors: "Kết nối MCP",
+    autoCompact: {
+      title: "Tự động thu gọn tại",
+      auto: "Tự động",
+      inherited: "Mặc định · {value}",
+      help: "Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn. Tin nhắn cũ được thu gọn sớm hơn.",
+      untilCompact: "Còn {tokens} đến khi tự động thu gọn",
+      compactsNext: "Sẽ thu gọn ở tin nhắn tiếp theo",
+      compact: "Thu gọn",
+      wouldCompactNow: "Sẽ thu gọn ngay",
+      appliesTo: "Áp dụng cho",
+      thisChat: "Chỉ cuộc trò chuyện này",
+      useForNewChats: "Luôn dùng cho mô hình này",
+    },
     memoryTitle: "Bộ nhớ trong cuộc trò chuyện này",
     memoryLabel: "Dùng bộ nhớ",
     memoryThreadDisabled: "Bộ nhớ đang tắt.",
@@ -2855,6 +2874,9 @@ export const vi = {
         performanceEstimate:
           "Mỗi bước khử nhiễu có thể mất vài phút: một đoạn 5 khung hình 832x480 từ Wan2.1 1.3B với 3 bước mất khoảng 4 phút trên 16 luồng CPU, và một đoạn đầy đủ với cài đặt mặc định có thể mất hàng giờ.",
         confirmAction: "Vẫn bật",
+        claudeAgent: "Claude Agent (thử nghiệm)",
+        claudeAgentForcedOnByEnv: "Đã bật bởi UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "Đã tắt bởi UNSLOTH_CLAUDE_AGENT.",
         loadError: "Không thể tải cài đặt Chế độ nhà phát triển.",
         saveError: "Không thể lưu cài đặt Chế độ nhà phát triển.",
       },
@@ -3085,7 +3107,7 @@ export const vi = {
         speedLimitDescription:
           "Không giới hạn trừ khi đặt một giá trị. Tải xuống bị giới hạn dùng HTTPS.",
         speedLimitNoLimit: "Không giới hạn",
-        speedLimitInvalid: "Nhập một số Mbit/s hoặc để trống.",
+        speedLimitInvalid: "Nhập một số {unit} hoặc để trống.",
         speedLimitUsesHttps: "Khi đặt giới hạn tốc độ, các lượt tải xuống dùng HTTPS. Các tệp trên 50 GB vẫn dùng Xet, không bị giới hạn.",
       },
       uploads: {
@@ -3679,7 +3701,7 @@ export const vi = {
         sharedWithSystemRam: "Dùng chung với RAM hệ thống",
         estimatedAvailable: "Ước tính còn trống: {value}",
         alsoSystemRam: "Có thể mượn thêm tối đa {value} RAM hệ thống",
-        llamaCppBuild: "llama.cpp bản {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp bản {backend}",
         ggufInference: "Bộ nhớ cho mô hình GGUF",
         unavailable: "không khả dụng",
         detecting: "Đang kiểm tra GPU...",
@@ -3716,27 +3738,27 @@ export const vi = {
       llamaBackend: {
         title: "Công cụ suy luận GGUF",
         label: "Backend tính toán",
-        description: "Backend mà llama.cpp dùng để chạy mô hình GGUF.",
-        runningOn: "llama.cpp hiện đang chạy trên {backend}.",
-        hint: "Cài đặt bản dựng llama.cpp cho backend này và giữ nguyên qua các lần cập nhật. Hữu ích khi lựa chọn tự động bị sập hoặc trình điều khiển GPU của bạn không hỗ trợ. Chỉ liệt kê các backend có bản dựng cho máy này; việc huấn luyện không bị ảnh hưởng.",
+        description: "Backend mà Unsloth optimized llama.cpp dùng để chạy mô hình GGUF.",
+        runningOn: "Unsloth optimized llama.cpp hiện đang chạy trên {backend}.",
+        hint: "Cài đặt bản dựng Unsloth optimized llama.cpp cho backend này và giữ nguyên qua các lần cập nhật. Hữu ích khi lựa chọn tự động bị sập hoặc trình điều khiển GPU của bạn không hỗ trợ. Chỉ liệt kê các backend có bản dựng cho máy này; việc huấn luyện không bị ảnh hưởng.",
         autoWith: "Tự động ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "Chưa cài đặt ROCm",
           rocmNoAccess: "không có quyền truy cập GPU",
-          otherRelease: "cần cập nhật llama.cpp",
+          otherRelease: "cần cập nhật Unsloth optimized llama.cpp",
           checkFailed: "không thể kiểm tra",
           noBuild: "không có bản dựng cho máy này",
         },
         apply: "Áp dụng",
         applying: "Đang cài đặt...",
         applyHint:
-          "Tải xuống bản dựng mới và khởi động lại llama.cpp. Mô hình đang nạp sẽ bị gỡ.",
+          "Tải xuống bản dựng mới và khởi động lại Unsloth optimized llama.cpp. Mô hình đang nạp sẽ bị gỡ.",
         applyHintWithSize:
-          "Tải xuống {size} và khởi động lại llama.cpp. Mô hình đang nạp sẽ bị gỡ.",
-        switchedTo: "llama.cpp hiện chạy trên {backend}.",
-        switchFailed: "Không thể thay đổi backend của llama.cpp.",
+          "Tải xuống {size} và khởi động lại Unsloth optimized llama.cpp. Mô hình đang nạp sẽ bị gỡ.",
+        switchedTo: "Unsloth optimized llama.cpp hiện chạy trên {backend}.",
+        switchFailed: "Không thể thay đổi backend của Unsloth optimized llama.cpp.",
         switchInterrupted:
           "Quá trình chuyển đổi bị gián đoạn trước khi hoàn tất.",
         envLocked:
@@ -3746,7 +3768,7 @@ export const vi = {
           description: "Dùng bản dựng llama-server của riêng bạn.",
           hint: "Chọn thư mục llama.cpp chứa llama-server, hoặc một bản dựng có llama-server nằm trong build/bin. Môi trường chạy tùy chỉnh được dùng cho trò chuyện GGUF, embedding và các mô hình giọng nói được hỗ trợ. Biến môi trường vẫn được ưu tiên.",
           automatic: "Tự động (đi kèm)",
-          bundled: "Dùng môi trường chạy llama.cpp do Unsloth cài đặt.",
+          bundled: "Dùng môi trường chạy Unsloth optimized llama.cpp do Unsloth cài đặt.",
           active:
             "llama-server tùy chỉnh của bạn sẽ được dùng ở lần nạp mô hình tiếp theo.",
           environmentManaged: "Được quản lý bởi biến môi trường {variable}.",
@@ -3771,7 +3793,7 @@ export const vi = {
         },
         unsupported: {
           notInstalled:
-            "Không tìm thấy bản cài đặt llama.cpp được quản lý, nên không có backend nào để chuyển.",
+            "Không tìm thấy bản cài đặt Unsloth optimized llama.cpp được quản lý, nên không có backend nào để chuyển.",
           localLink:
             "llama.cpp là một thư mục cục bộ do bạn tự liên kết, nên Unsloth sẽ không thay thế nó.",
           sourceBuild:
@@ -3784,7 +3806,7 @@ export const vi = {
             "Tính năng kiểm tra cập nhật đã bị tắt (UNSLOTH_DISABLE_UPDATE_CHECK=1), nên không tra cứu các backend khả dụng.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary suy luận tăng tốc chuyển đổi công cụ tùy chỉnh đường dẫn thư mục tệp thực thi",
+          "Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary suy luận tăng tốc chuyển đổi công cụ tùy chỉnh đường dẫn thư mục tệp thực thi",
       },
       modelMemory: {
         title: "Tải mô hình",
@@ -3999,6 +4021,10 @@ export const vi = {
       configurationFlagsSuffix: "để biết các cờ.",
       modelNote:
         "Claude Code và Codex yêu cầu mô hình GGUF do llama-server phục vụ, hoặc mô hình MLX. Các tác tử khác cũng có thể dùng mô hình chạy bằng transformers; bỏ --model để dùng mô hình đã nạp sẵn trong Unsloth.",
+      health: {
+        notDetected: "Không phát hiện",
+        terminal: "Kiểm tra cấu hình {agent} trong terminal.",
+      },
       subagent: {
         title: "Dùng mô hình cục bộ làm tác tử phụ",
         description:
@@ -4007,7 +4033,7 @@ export const vi = {
         copySetupCommand: "Sao chép lệnh thiết lập tác tử phụ",
         usagePrompt: "Sau đó trong {agent}, nhập:",
         copyUsagePrompt: "Sao chép lời nhắc sử dụng tác tử phụ",
-        defaultPrompt: "Tạo một tác tử cục bộ để triển khai hàm này.",
+        defaultPrompt: "Yêu cầu một tác tử cục bộ giải thích cách hoạt động của hàm này.",
         opencodePrompt:
           "@unsloth tìm nguyên nhân khiến bài kiểm thử này thất bại",
       },
@@ -4046,7 +4072,7 @@ export const vi = {
         launch: "Khởi chạy tác tử, hoặc chỉ in ra lệnh và biến môi trường.",
         persist: "Giữ dữ liệu tác tử do Unsloth quản lý giữa các lần chạy.",
         asSubagent:
-          "Giữ tác tử chính ở mô hình hiện tại và đăng ký Unsloth làm tác tử phụ cục bộ (Claude Code, Codex, OpenCode và Pi).",
+          "Giữ tác tử chính ở mô hình hiện tại và đăng ký Unsloth làm tác tử phụ cục bộ (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode và Pi).",
         apiKey: "Cung cấp khóa API Unsloth của bạn (hoặc đặt UNSLOTH_API_KEY).",
         reasoning:
           "Dùng suy luận trong cuộc trò chuyện: on, off hoặc auto. Auto theo mẫu trò chuyện của mô hình, thường có nghĩa là bật.",
@@ -4063,6 +4089,14 @@ export const vi = {
         title: "Truyền đối số cho tác tử",
         description:
           "Các đối số sau cờ của Unsloth được chuyển tiếp đến chính tác tử, nên các lệnh gốc như resume vẫn hoạt động:",
+      },
+      claudeDesktop: {
+        description:
+          "Dùng mô hình đã tải trong ứng dụng Claude Desktop. Kết nối sẽ khởi động lại Claude.",
+        disconnect: "Ngắt kết nối",
+        quitBody:
+          "Ứng dụng phải thoát để chuyển. Mọi thứ bạn chưa gửi sẽ bị mất.",
+        quitTitle: "Claude Desktop đang mở",
       },
       dryRun: {
         title: "Xem trước mà không khởi chạy",
@@ -4248,6 +4282,9 @@ export const vi = {
         "Các lượt cũ hơn được chuyển vào kho lưu trữ có thể tìm kiếm khi cuộc trò chuyện lấp đầy ngữ cảnh.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search thu gọn ngữ cảnh cửa sổ cắt bớt lưu trữ truy xuất tìm kiếm",
+      autoCompactAt: "Tự động thu gọn tại",
+      autoCompactAtDescription:
+        "Cho các mô hình và cuộc trò chuyện không có cài đặt riêng. Giá trị thấp hơn giúp cuộc trò chuyện nhẹ hơn.",
       keepRunningWhenTabClosed: "Tiếp tục chạy sau khi đóng thẻ",
       keepRunningWhenTabClosedDescription:
         "Câu trả lời, tìm kiếm trên web và Nghiên cứu chuyên sâu tiếp tục chạy trên máy chủ sau khi đóng thẻ. Tắt để dừng chúng thay vào đó.",
@@ -4331,6 +4368,9 @@ export const vi = {
         visibility: "Lệnh gọi công cụ",
         visibilityDescription:
           "Cách mở hoạt động của công cụ. Bạn vẫn có thể tự mở rộng hoặc thu gọn bất kỳ lệnh gọi nào.",
+        followUpQuestions: "Câu hỏi làm rõ",
+        followUpQuestionsDescription:
+          "Cho phép mô hình hỏi nhanh một câu trắc nghiệm khi yêu cầu chưa rõ ràng.",
         foldIntoThinking: "Nhóm lệnh gọi công cụ vào Suy nghĩ",
         foldIntoThinkingDescription:
           "Hiển thị các lệnh gọi công cụ của một lượt bên trong khối Suy nghĩ của lượt đó thay vì trên các hàng riêng.",
@@ -4953,7 +4993,7 @@ export const vi = {
       packageVersion: "Phiên bản gói",
       backendVersion: "Phiên bản backend",
       desktopAppVersionUnavailable: "Không khả dụng",
-      llamaCppVersion: "Phiên bản llama.cpp",
+      llamaCppVersion: "Phiên bản Unsloth optimized llama.cpp",
       audioCppVersion: "Phiên bản audio.cpp",
       mlxVersion: "Phiên bản MLX",
       fastflowlmVersion: "Phiên bản FastFlowLM",
@@ -7713,7 +7753,7 @@ export const vi = {
     noItemisedNotes:
       "Bản dựng này có trước khi ghi chú phát hành được liệt kê theo từng mục, nên không thể so sánh các thay đổi.",
     compareFailed: "Không thể so sánh các bản phát hành này.",
-    llamaChangesLabel: "Các thay đổi mới của llama.cpp từ {from} đến {to}",
+    llamaChangesLabel: "Các thay đổi mới của Unsloth optimized llama.cpp từ {from} đến {to}",
     showingChanges: "Đang hiển thị {shown} trên {total} thay đổi",
     noCarriedChanges:
       "Không có thay đổi bổ sung mới nào được liệt kê cho bản dựng này.",
@@ -7883,8 +7923,48 @@ export const vi = {
     update: "Cập nhật",
     undo: "Hoàn tác",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "Thử nghiệm",
+    intro: "Dùng Claude Code với khóa API hoặc nhà cung cấp đám mây.",
+    turnOn: "Bật",
+    turningOn: "Đang bật...",
+    forcedOff: "Đã tắt bởi UNSLOTH_CLAUDE_AGENT.",
+    checking: "Đang kiểm tra Claude Code...",
+    ready: "Sẵn sàng",
+    notReady: "Claude Code chưa sẵn sàng",
+    stepInstall: "Cài đặt Claude Code",
+    stepInstallHelp: "Chạy trong terminal.",
+    stepInstallNpm: "Hoặc dùng Node.js:",
+    stepInstallOther: "Các cách cài đặt khác",
+    stepSignIn: "Cấu hình nhà cung cấp",
+    stepSignInHelp: "Đặt thông tin xác thực trước khi khởi động Studio.",
+    stepCheck: "Kiểm tra lại",
+    stepCheckHelp: "Tự kiểm tra lại khi bạn quay lại.",
+    sdkMissing: "Thiếu Claude Agent SDK.",
+    sdkManual: "Hoặc cài đặt thủ công:",
+    install: "Cài đặt",
+    installing: "Đang cài đặt...",
+    checkFailed: "Không thể kiểm tra Claude Code.",
+    checkAgain: "Kiểm tra lại",
+    models: "Mô hình",
+    modelsSelected: "Đã chọn {count}",
+    moreModels: "Thêm mô hình",
+    advanced: "Nâng cao",
+    extraModels: "Thêm ID mô hình khác",
+    extraModelsHelp: "Mỗi dòng một mục.",
+    maxTokens: "Giới hạn Max Tokens",
+    maxTokensHelp: "Để trống để dùng giới hạn của từng mô hình.",
+    connect: "Kết nối",
+    save: "Lưu kết nối",
+    cancel: "Hủy",
+    pickModel: "Hãy chọn ít nhất một mô hình.",
+    copy: "Sao chép",
+    copied: "Đã sao chép",
+  },
   generationStats: {
     working: "Đang xử lý...",
+    startingClaude: "Đang khởi động Claude...",
     processingPrompt: "Đang xử lý lời nhắc {percent}%",
     compactingContext: "Đang thu gọn ngữ cảnh...",
     timeLeft: "còn {eta}",
@@ -8256,9 +8336,9 @@ export const vi = {
       information: "Thông tin",
     },
     llama: {
-      update: "Cập nhật llama.cpp",
+      update: "Cập nhật Unsloth optimized llama.cpp",
       updating: "Đang cập nhật...",
-      updated: "Đã cập nhật llama.cpp lên {tag}.",
+      updated: "Đã cập nhật Unsloth optimized llama.cpp lên {tag}.",
       latestBuild: "bản dựng mới nhất",
       modelReloaded: "Mô hình của bạn đã được nạp lại.",
       reloadToEnable: "Hãy nạp lại mô hình để bật {drafter}.",
@@ -8289,10 +8369,10 @@ export const vi = {
       mtpNotFoundLocal:
         "Mô hình cục bộ này hỗ trợ MTP nhưng không tìm thấy tệp mô hình nháp phù hợp. Hãy đặt tệp mtp-*.gguf cạnh mô hình hoặc trong thư mục MTP của mô hình rồi nạp lại mô hình.",
       mtpNotFoundRemote:
-        "Mô hình này hỗ trợ MTP nhưng không thể tải xuống tệp mô hình nháp, nên MTP bị tắt và mô hình chuyển sang giải mã suy đoán n-gram nếu bản dựng llama.cpp hỗ trợ. Hãy kiểm tra kết nối mạng hoặc quyền truy cập Hugging Face rồi nạp lại mô hình để thử lại mô hình nháp.",
+        "Mô hình này hỗ trợ MTP nhưng không thể tải xuống tệp mô hình nháp, nên MTP bị tắt và mô hình chuyển sang giải mã suy đoán n-gram nếu bản dựng Unsloth optimized llama.cpp hỗ trợ. Hãy kiểm tra kết nối mạng hoặc quyền truy cập Hugging Face rồi nạp lại mô hình để thử lại mô hình nháp.",
       notInBuild:
-        "{drafter} không có trong bản dựng llama.cpp đã cài đặt, nên mô hình này đang chạy mà không có tính năng đó.",
-      updateToEnable: "Hãy cập nhật llama.cpp để bật.",
+        "{drafter} không có trong bản dựng Unsloth optimized llama.cpp đã cài đặt, nên mô hình này đang chạy mà không có tính năng đó.",
+      updateToEnable: "Hãy cập nhật Unsloth optimized llama.cpp để bật.",
     },
     context: {
       aboveFreeMemory:
@@ -8870,8 +8950,8 @@ export const vi = {
       anePrefillHint: "Đọc lời nhắc dài nhanh hơn bằng cách chạy một phần mỗi lớp trên Neural Engine bên cạnh GPU. Câu trả lời có thể thay đổi đôi chút. Lần nạp đầu tiên mất lâu hơn vì cần đo trên máy Mac này.",
     },
     engram: {
-      unsupportedSwapped: "Bản dựng llama.cpp này không thể nạp bảng riêng, nên lần nạp tiếp theo sẽ thất bại. Hãy cập nhật llama.cpp hoặc chọn bảng tích hợp.",
-      unsupported: "Đổi bảng cần llama.cpp mới hơn. Hãy cập nhật để chọn độ chính xác khác.",
+      unsupportedSwapped: "Bản dựng Unsloth optimized llama.cpp này không thể nạp bảng riêng, nên lần nạp tiếp theo sẽ thất bại. Hãy cập nhật Unsloth optimized llama.cpp hoặc chọn bảng tích hợp.",
+      unsupported: "Đổi bảng cần Unsloth optimized llama.cpp mới hơn. Hãy cập nhật để chọn độ chính xác khác.",
       downloadsTable: "Lần nạp tiếp theo sẽ tải xuống bảng {precision} ({size}).",
       builtInNotNeeded: "Không cần bảng tích hợp {precision} ({size}).",
       downloadsBuiltIn: "Lần nạp tiếp theo sẽ tải xuống bảng tích hợp {precision} ({size}).",

@@ -136,7 +136,7 @@ def _mask(
     """Labels for each row via apply_completion_masking, the call the training worker makes."""
     from datasets import Dataset
     from unsloth.chat_templates import train_on_responses_only
-    from utils.datasets.completion_masking import apply_completion_masking
+    from utils.datasets.completion_masking import apply_completion_masking, resolved_markers
 
     markers: dict[str, Any] = {}
     notes: list[str] = []
@@ -147,11 +147,9 @@ def _mask(
         response_part = None,
         **_ignored,
     ):
-        inner = getattr(trainer.processing_class, "tokenizer", trainer.processing_class)
-        markers["instruction_part"] = instruction_part or getattr(
-            inner, "_unsloth_input_part", None
+        markers["instruction_part"], markers["response_part"] = resolved_markers(
+            trainer.processing_class, instruction_part, response_part
         )
-        markers["response_part"] = response_part or getattr(inner, "_unsloth_output_part", None)
         label_fn = train_on_responses_only(
             None,
             instruction_part = instruction_part,

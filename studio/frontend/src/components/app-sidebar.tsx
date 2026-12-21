@@ -234,6 +234,7 @@ import {
   fetchSidebarRowPage,
   readAllSidebarRowIds,
   readAllSidebarRows,
+  type SidebarRowPages,
   type SidebarRowSlot,
 } from "@/features/chat/hooks/use-sidebar-row-pages";
 import {
@@ -1748,7 +1749,13 @@ export function AppSidebar() {
     !trainUnavailable && trainingRecentsRoute && runItems.length > 0;
   const { displayTitle, avatarDataUrl } = useEffectiveProfile();
 
-  const { projects, hasLoaded: projectsLoaded } = useChatProjects();
+  const {
+    projects,
+    hasLoaded: projectsLoaded,
+    isLoading: projectsLoading,
+    loadFailed: projectsFailed,
+    retryProjects,
+  } = useChatProjects();
   const activeProjectId = isChatRoute
     ? ((search.project as string | undefined) ?? null)
     : null;
@@ -5472,8 +5479,18 @@ export function AppSidebar() {
     );
   }
 
-  // One folder per unpinned project. The header owns "New project", so the section stays
-  // even when every project is pinned.
+  function renderChatListStatus(pages: SidebarRowPages | undefined, empty?: string) {
+    if (!pages?.loaded || (pages.error && pages.loading)) {
+      return t("chatExtras.projectSwitcher.loadingRow");
+    }
+    if (!pages.error) return empty;
+    return (
+      <button type="button" className="cursor-pointer underline" onClick={pages.retry}>
+        {t("projectsPage.loadChatsFailed")}
+      </button>
+    );
+  }
+
   function renderProjectsSection(): ReactNode {
     if (!projectsSectionRendered) return null;
     return (
@@ -5553,11 +5570,20 @@ export function AppSidebar() {
                     })
                   }
                 />
-                {/* Every project is pinned, so the section is drawn with nothing in it. The
-                    line gives the body a height: without one it collapses to zero and the
-                    hit test walks straight past it, so a pinned folder dragged back has
-                    nowhere to land and nothing lights up. */}
-                {visibleProjectRecords.length === 0 && (
+                {/* Keep an empty drop target for pinned folders. */}
+                {projects.length === 0 && (projectsFailed || projectsLoading) ? (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      disabled={projectsLoading}
+                      onClick={retryProjects}
+                      className="h-auto px-3 text-ui-13"
+                    >
+                      {projectsLoading
+                        ? t("chatExtras.projectSwitcher.loadingRow")
+                        : `${t("chatExtras.projectSwitcher.loadFailed")}. ${t("picker.retry")}`}
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ) : visibleProjectRecords.length === 0 && (
                   <SidebarMenuItem>
                     <p className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center pl-3 pr-4 text-ui-13 leading-ui-18 tracking-nav text-nav-fg-muted">
                       {t(
@@ -6459,14 +6485,12 @@ export function AppSidebar() {
         }
       />
     )}
-    {/* An open folder with nothing in it says so. Muted and static apart from the drop: an empty
-        folder is exactly where a chat is dragged, and it has no row of its own to land on. */}
     {expanded && projectChats.length === 0 && (
       <SidebarMenuItem
         {...dnd.dropZoneProps({ section: order.section, folderId: project.id, blockEnd })}
       >
-        <p className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center pl-9 pr-4 text-ui-13 leading-ui-18 tracking-nav text-nav-fg-muted">
-          {t("shell.navigation.noChats")}
+        <p className="flex min-h-[calc(30px*var(--ui-space-scale,1))] items-center pl-9 pr-4 text-ui-13 leading-ui-18 tracking-nav text-nav-fg-muted">
+          {renderChatListStatus(folderPages(project.id), t("shell.navigation.noChats"))}
         </p>
       </SidebarMenuItem>
     )}
@@ -7173,7 +7197,11 @@ export function AppSidebar() {
                       }
                     />
                   </SidebarMenu>
-                  {/* existing project or archived threads can leave Recents empty. */}
+                  {sortedRecentChatItems.length === 0 && !chatItemsLoaded && (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">
+                      {renderChatListStatus(recentsPages)}
+                    </p>
+                  )}
                   {sidebarLooksEmpty &&
                     hasUnlistedChats === false && (
                       <p className="px-3 py-2 text-xs text-muted-foreground">

@@ -19,6 +19,11 @@ from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from typing import Optional, Generator
 from core.inference.worker import RowRefused
+from core.inference.lfm3_speech import (
+    _SPEECH_REPLY_SYSTEM_PROMPT,
+    _tts_system_prompt,
+    has_lfm3_codec,
+)
 from core.inference import context_refusal
 from core.inference.incremental_decode import IncrementalDecode
 from core.inference.native_tool_tokens import (
@@ -78,6 +83,7 @@ logger = get_logger(__name__)
 
 VLM_PREFILL_STEP = 2048
 VLM_PROMPT_CACHE_ENTRIES = 6
+VLM_TOKENIZED_PROMPT_MAX_BYTES = 8 * 1024**2
 
 
 def _prefill_layer_step(model, step, own):
@@ -2678,9 +2684,6 @@ def _discard_video_clip(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
-
-
-_SPEECH_REPLY_SYSTEM_PROMPT = "Respond with interleaved text and audio."
 
 
 def _mlx_lm_serves(model_type) -> bool:
@@ -6620,6 +6623,7 @@ class MLXInferenceBackend:
         self._model_fusion = ExitStack()
         self._tokenizer = None
         self._processor = None
+        self._vlm_batch_encoding = None
         self._is_vlm = False
         self._reads_vision = None
         self._turboquant_refusal = ""
@@ -6712,6 +6716,7 @@ class MLXInferenceBackend:
         self._vlm_snapshot_store = None
         self._vlm_snapshot_store_unavailable = False
         self._vlm_is_diffusion_model = None
+        self._vlm_batch_encoding = None
 
     def _resume_weight_files(self):
         from pathlib import Path
@@ -8124,6 +8129,13 @@ class MLXInferenceBackend:
             self._resume_files = self._resume_weight_files()
         except OSError:
             self._resume_files = False
+        speaks = (
+            _audio_type == "audio_vlm"
+            and getattr(self._model, "joint_audio_text_generation", False) is True
+        )
+        reads_aloud = speaks and has_lfm3_codec(
+            getattr(self._model, "model_path", None), _mlx_vlm_model_config(self._model)[1]
+        )
         self.models[model_name] = {
             # Per-model token for the native-template fallback (matches transformers).
             "hf_token": hf_token,
@@ -8147,8 +8159,13 @@ class MLXInferenceBackend:
             "is_audio": _audio_type is not None and _audio_type != "audio_vlm",
             "audio_type": _audio_type,
             "has_audio_input": is_audio_input_type(_audio_type),
-            "speaks": _audio_type == "audio_vlm"
-            and getattr(self._model, "joint_audio_text_generation", False) is True,
+            "speaks": speaks,
+            "audio_workflows": ["speak"] if reads_aloud else None,
+            "audio_options": [
+                {"name": "voice", "type": "enum", "values": ["female", "male"], "default": "female"}
+            ]
+            if reads_aloud
+            else None,
             "has_video_input": is_vision and _mlx_reads_video(self._processor),
             "context_length": _served_ctx,
             # Matches llama.cpp requested_n_ctx; served window alone cannot tell if a size was asked for.
@@ -9744,6 +9761,38 @@ class MLXInferenceBackend:
             **_row_kwargs(request),
         )
 
+    def _vlm_batch_text_ids(self, prompt):
+        from transformers import PreTrainedTokenizerBase
+        from unsloth_zoo.mlx.generate import vlm_batch_adds_special_tokens
+
+        tokenizer = self._tokenizer
+        if (
+            not self._reads_vision_input()
+            or not getattr(tokenizer, "is_fast", False)
+            or type(tokenizer).encode is not PreTrainedTokenizerBase.encode
+        ):
+            return None
+        model_type = getattr(getattr(self._model, "config", None), "model_type", None)
+        add_special = _vlm_add_special_tokens(model_type, self._processor)
+        if add_special != vlm_batch_adds_special_tokens(self._model, self._processor):
+            return None
+
+        cached = self._vlm_batch_encoding
+        if cached is not None and cached[0] is tokenizer and cached[1:3] == (prompt, add_special):
+            return list(cached[3])
+        try:
+            ids = tokenizer.encode(prompt, add_special_tokens = add_special)
+        except Exception as exc:
+            if is_metal_queue_dead(exc):
+                raise
+            return None
+        if not ids:
+            return None
+        nbytes = sys.getsizeof(prompt) + sys.getsizeof(ids) + len(ids) * sys.getsizeof(0)
+        if self._prompt_cache_mib != 0 and nbytes <= VLM_TOKENIZED_PROMPT_MAX_BYTES:
+            self._vlm_batch_encoding = tokenizer, prompt, add_special, tuple(ids)
+        return ids
+
     def _plan_vlm_row(
         self,
         messages,
@@ -9855,8 +9904,16 @@ class MLXInferenceBackend:
             enable_thinking = enable_thinking,
             resumes_thought = _resumes_thought(messages, continue_final_message),
         )
+        batch_ids = prompt if prompt_ids is not None else None
+        if (
+            batch_ids is None
+            and not images
+            and not videos
+            and getattr(self, "_speculative_draft", None) is not None
+        ):
+            batch_ids = self._vlm_batch_text_ids(prompt)
         max_new_tokens, prompt_n = self._media_sized_generation(
-            prompt, max_new_tokens, prompt_ids, images, videos
+            prompt, max_new_tokens, batch_ids, images, videos
         )
         vlm_kwargs = dict(
             max_tokens = max_new_tokens,
@@ -9913,7 +9970,7 @@ class MLXInferenceBackend:
             _require_row_detokenizer(streamed)
 
         return _VLMRowPlan(
-            prompt = prompt,
+            prompt = batch_ids if batch_ids is not None else prompt,
             images = images,
             videos = videos,
             think_prefix = think_prefix,
@@ -11054,8 +11111,6 @@ class MLXInferenceBackend:
         """One spoken question answered in interleaved text and speech, not streamed."""
         import base64
 
-        from mlx_vlm.generate import generate_audio
-
         if not (self.models.get(self.active_model_name) or {}).get("speaks"):
             raise RuntimeError("The loaded model cannot answer in speech.")
         # The model card's prompt for speech chat; a user prompt still applies after it.
@@ -11072,8 +11127,61 @@ class MLXInferenceBackend:
             num_images = 0,
             num_audios = 1,
         )
+        result, wav = self._generate_speech(
+            prompt, [audio_array], max_new_tokens, use_adapter, cancel_event
+        )
+        if result is None:
+            return
+        if result.text:
+            yield result.text
+        if wav:
+            yield {
+                "speech": base64.b64encode(wav).decode("ascii"),
+                "sample_rate": result.sample_rate,
+            }
+
+    def generate_audio_response(
+        self,
+        text,
+        max_new_tokens = 2048,
+        use_adapter = None,
+        cancel_event = None,
+        language = None,
+        audio_options = None,
+        **kwargs,
+    ):
+        from core.inference.audio_errors import (
+            AudioBackendUnsupportedError,
+            AudioGenerationCancelledError,
+        )
+
+        entry = self.models.get(self.active_model_name) or {}
+        if "speak" not in (entry.get("audio_workflows") or ()):
+            raise AudioBackendUnsupportedError("The loaded MLX model cannot read text aloud.")
+        prompt = _render_registered_vlm_prompt(
+            self._processor,
+            self._model,
+            [
+                {"role": "system", "content": _tts_system_prompt(language, audio_options)},
+                {"role": "user", "content": text},
+            ],
+            num_images = 0,
+        )
+        result, wav = self._generate_speech(prompt, None, max_new_tokens, use_adapter, cancel_event)
+        if result is None:
+            raise AudioGenerationCancelledError("Audio generation cancelled")
+        if not wav:
+            raise RuntimeError("The model returned no speech.")
+        self.last_generation_stats["truncated"] = result.finish_reason == "length"
+        return wav, result.sample_rate
+
+    def _generate_speech(self, prompt, audio, max_new_tokens, use_adapter, cancel_event):
+        from mlx_vlm.generate import generate_audio
+
+        if cancel_event is not None and cancel_event.is_set():
+            return None, None
         max_new_tokens = self._generation_limit(
-            prompt, max_new_tokens, audio = [audio_array], cap = UNSET_GENERATION_BUDGET
+            prompt, max_new_tokens, audio = audio, cap = UNSET_GENERATION_BUDGET
         )
         with (
             self._generation_lock,
@@ -11087,8 +11195,8 @@ class MLXInferenceBackend:
                 self._model,
                 self._processor,
                 prompt,
-                audio = [audio_array],
-                generation_mode = "interleaved",
+                audio = audio,
+                generation_mode = "interleaved" if audio else "audio",
                 max_tokens = max_new_tokens,
             )
             cancelled = cancel_event is not None and cancel_event.is_set()
@@ -11102,15 +11210,7 @@ class MLXInferenceBackend:
             result.generation_tps,
             finish_reason = result.finish_reason,
         )
-        if cancelled:
-            return
-        if result.text:
-            yield result.text
-        if spoke:
-            yield {
-                "speech": base64.b64encode(wav).decode("ascii"),
-                "sample_rate": result.sample_rate,
-            }
+        return (None, None) if cancelled else (result, wav)
 
     def generate_with_adapter_control(
         self,

@@ -1757,7 +1757,8 @@ export function ChatSettingsPanel({
                 info={t("runSettings.sampling.presencePenaltyInfo")}
               />
             ) : null}
-            {externalProviderType !== "github_copilot" ? (
+            {externalProviderType !== "github_copilot" &&
+            externalProviderType !== "claude_agent" ? (
               <ParamSlider
                 label={t("runSettings.sampling.maxTokens")}
                 value={params.maxTokens}

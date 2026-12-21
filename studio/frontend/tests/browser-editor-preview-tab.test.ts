@@ -32,10 +32,10 @@ test("the editor preview chord and the new tab's Open tile open the editor tab",
   assert.match(readSrc("features/browser/surface-tab.tsx"), /id: "editorPreview",[\s\S]*?run: \(\) => useBrowserStore\.getState\(\)\.openInternal\("editor"\),/);
 });
 
-test("off mobile the chat header has no editor preview button of its own", () => {
+test("the chat header has no editor preview button, at any width", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.equal(enText("chatPage.editorPreview"), "Editor preview");
-  assert.match(page, /\{view\.mode === "single" && isMobile \? \(\s*<Tooltip>\s*<TooltipPrimitive\.Trigger asChild=\{true\}>\s*<button\s*type="button"\s*aria-label=\{t\("chatPage\.editorPreview"\)\}/);
+  assert.doesNotMatch(page, /aria-label=\{t\("chatPage\.editorPreview"\)\}/);
   assert.match(page, /if \(isMobile\) setEditorPreviewOpen\(true\);\s*else useBrowserStore\.getState\(\)\.openInternal\("editor"\);/);
 });
 
