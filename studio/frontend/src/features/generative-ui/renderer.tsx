@@ -3,7 +3,42 @@
 
 // This module is lazy-loaded: keep every OpenUI import here so a chat that never
 // renders generative UI never downloads the component library or its stylesheet.
-import "@openuidev/react-ui/index.css";
+// Load the allowed components and their dependencies in package order. The
+// full sheet includes an unused agent chat shell with expensive :has() rules.
+import "@openuidev/react-ui/defaults.css";
+import "@openuidev/react-ui/styles/button.css";
+import "@openuidev/react-ui/styles/buttons.css";
+import "@openuidev/react-ui/styles/calendar.css";
+import "@openuidev/react-ui/styles/callout.css";
+import "@openuidev/react-ui/styles/card.css";
+import "@openuidev/react-ui/styles/cardHeader.css";
+import "@openuidev/react-ui/styles/charts.css";
+import "@openuidev/react-ui/styles/checkBoxGroup.css";
+import "@openuidev/react-ui/styles/checkBoxItem.css";
+import "@openuidev/react-ui/styles/chips.css";
+import "@openuidev/react-ui/styles/citation.css";
+import "@openuidev/react-ui/styles/codeBlock.css";
+import "@openuidev/react-ui/styles/datePicker.css";
+import "@openuidev/react-ui/styles/formControl.css";
+import "@openuidev/react-ui/styles/iconButton.css";
+import "@openuidev/react-ui/styles/inlineHeader.css";
+import "@openuidev/react-ui/styles/inlineMarkdownRenderer.css";
+import "@openuidev/react-ui/styles/input.css";
+import "@openuidev/react-ui/styles/label.css";
+import "@openuidev/react-ui/styles/markDownRenderer.css";
+import "@openuidev/react-ui/styles/optionCards.css";
+import "@openuidev/react-ui/styles/radioGroup.css";
+import "@openuidev/react-ui/styles/radioItem.css";
+import "@openuidev/react-ui/styles/select.css";
+import "@openuidev/react-ui/styles/separator.css";
+import "@openuidev/react-ui/styles/skeleton.css";
+import "@openuidev/react-ui/styles/slider.css";
+import "@openuidev/react-ui/styles/sourceFaviconImage.css";
+import "@openuidev/react-ui/styles/sources.css";
+import "@openuidev/react-ui/styles/table.css";
+import "@openuidev/react-ui/styles/tag.css";
+import "@openuidev/react-ui/styles/textArea.css";
+import "@openuidev/react-ui/styles/textContentWrapper.css";
 import "./renderer.css";
 import { useTheme } from "@/features/settings";
 import {
