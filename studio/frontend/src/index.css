@@ -6413,6 +6413,17 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	scrollbar-width: none;
 }
 
+/* Tabs scrolled out of view fade into the edge they're behind, so the strip reads as scrollable. */
+.browser-tablist[data-overflow="end"] {
+	mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}
+.browser-tablist[data-overflow="start"] {
+	mask-image: linear-gradient(to left, black calc(100% - 28px), transparent);
+}
+.browser-tablist[data-overflow="both"] {
+	mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+}
+
 .browser-tablist::-webkit-scrollbar {
 	display: none;
 }
