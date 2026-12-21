@@ -47,6 +47,7 @@ def test_apply_chat_template_accepts_sharegpt_rows_from_to_sharegpt():
             ]
         }
     )
-    assert apply_chat_template(role_rows, tokenizer = _tokenizer(), chat_template = ALPACA)[0][
-        "text"
-    ] == text
+    assert (
+        apply_chat_template(role_rows, tokenizer = _tokenizer(), chat_template = ALPACA)[0]["text"]
+        == text
+    )
