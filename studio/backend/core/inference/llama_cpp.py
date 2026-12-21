@@ -7793,6 +7793,9 @@ _DSV41_EXPERT_FIRST_24G_ENV = "UNSLOTH_DSV41_EXPERT_FIRST_24G"
 _DSV41_EXPERT_FIRST_24G_VRAM_MIB = (23 * 1024, 24 * 1024)
 _DSV41_EXPERT_FIRST_MIN_HOST_MIB = 240 * 1024
 _DSV41_FIXED_EXPERT_FIRST_ENV = "UNSLOTH_DSV41_FIXED_EXPERT_FIRST"
+_DSV41_FIXED_EXPERT_FIRST_MAX_CTX = 160768
+# 24 GB cards: the #24828 Auto fit on an RTX 4090; DSpark's own fit there is 176896, so it cannot serve these lengths.
+_DSV41_FIXED_EXPERT_FIRST_24G_MAX_CTX = 189440
 
 
 def _dsv41_fixed_expert_first_ok(
@@ -7801,13 +7804,22 @@ def _dsv41_fixed_expert_first_ok(
     effective_ctx: int,
     gpu_free_mib: float,
     host_available_mib: Optional[int],
+    gpu_total_mib: Optional[float] = None,
+    env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Fixed lengths from 128 Ki tokens up to the largest Auto fit measured on these hosts."""
+    """Fixed lengths from 128 Ki tokens up to the Auto fit measured on 32 GB (31 GiB free) or 24 GB (23 GiB free) cards."""
+    if requested_ctx != effective_ctx or (host_available_mib or 0) < 230 * 1024:
+        return False
+    if 131072 <= requested_ctx <= _DSV41_FIXED_EXPERT_FIRST_MAX_CTX and gpu_free_mib >= 31 * 1024:
+        return True
+    env = os.environ if env is None else env
+    lo24, hi24 = _DSV41_EXPERT_FIRST_24G_VRAM_MIB
     return (
-        131072 <= requested_ctx <= 160768
-        and requested_ctx == effective_ctx
-        and gpu_free_mib >= 31 * 1024
-        and (host_available_mib or 0) >= 230 * 1024
+        gpu_total_mib is not None
+        and lo24 <= gpu_total_mib <= hi24
+        and gpu_free_mib >= lo24
+        and 131072 <= requested_ctx <= _DSV41_FIXED_EXPERT_FIRST_24G_MAX_CTX
+        and _moe_switch(_DSV41_EXPERT_FIRST_24G_ENV, env) != "off"
     )
 
 
@@ -14502,8 +14514,12 @@ class _PinOptIn:
     value: str = "1"
     # ggml types, at least one tensor of which must run on the CPU (_cpu_runs_weight_types); =on never lifts it
     cpu_types: frozenset = frozenset()
+    # ggml types at least one MoE expert tensor must have; =on never lifts it
+    expert_cpu_types: frozenset = frozenset()
     # output layer must run on a GPU; =on never lifts it
     gpu_only: bool = False
+    # target layers on the CPU (not merely -ot exps=CPU); =on never lifts it
+    cpu_only: bool = False
     # (low, high] planned free MiB of the launch's single GPU; unknown = off
     free_mib: Optional[tuple] = None
     # (name, value) env pairs ``env`` does not work with: a Studio-set one is dropped, a user-set one keeps the row off
@@ -14570,6 +14586,15 @@ def _cpu_runs_weight_types(
         experts, other = _gguf_weight_types(model)
         return bool(types & (experts | other))
     if not _argv_puts_moe_experts_on_cpu(cmd, env):
+        return False
+    return bool(types & _gguf_weight_types(model)[0])
+
+
+def _model_has_expert_weight_types(
+    cmd: Sequence[str], env: Mapping[str, str], types: frozenset
+) -> bool:
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model:
         return False
     return bool(types & _gguf_weight_types(model)[0])
 
@@ -14650,6 +14675,53 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         return False
     _mlock, reserves_ram, direct_io = resolve_effective_load_state(list(cmd), env)
     return not reserves_ram and not direct_io
+
+
+def _moe_cache_no_direct_io(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if not _moe_cache_on(cmd, env):
+        return False
+    raw_dio = str(env.get("LLAMA_MOE_CACHE_DIRECT_IO") or "").strip().lower()
+    if raw_dio and raw_dio not in _LLAMA_ARG_FALSE_VALUES:
+        return False
+    return not resolve_effective_load_state(list(cmd), env)[2]
+
+
+def _cpu_fa_f16_kv_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _flash_attn_enabled_from_args(cmd, default = True, env = env) and (
+        _effective_main_cache_types(cmd, env) == ("f16", "f16")
+    )
+
+
+def _argv_repack_enabled(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    raw_env = str(env.get("LLAMA_ARG_REPACK") or "").strip().lower()
+    enabled = raw_env not in _LLAMA_ARG_FALSE_VALUES if raw_env else True
+    for raw in cmd:
+        flag = _flag_name(str(raw))
+        if flag in ("-nr", "--no-repack"):
+            enabled = False
+        elif flag == "--repack":
+            enabled = True
+    return enabled
+
+
+def _cpu_repack_moe_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        not _moe_cache_on(cmd, env)
+        and _argv_repack_enabled(cmd, env)
+        and "GGML_CPU_TILED_MM_FORCE" not in env
+    )
+
+
+def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
+
+
+def _x86_64_linux() -> bool:
+    return sys.platform.startswith("linux") and _x86_64_linux_or_windows()
+
+
+# Only the safe-scope build has it; the earlier full-scope build drifts on looped multi-token verify batches.
+_MOE_CACHE_EARLY_SCOPE_MARKER = b"LLAMA_MOE_CACHE_EARLY_SCOPE"
 
 
 _KV_LEND_CELLS = 20480
@@ -14895,6 +14967,71 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         markers = (_KV_LEND_CARRY_MARKER,),
     ),
+    # llama.cpp#795: measured on spilled Qwen4 only.
+    _PinOptIn(
+        "LLAMA_SERVER_LM_TAIL_MERGE",
+        "UNSLOTH_SERVER_LM_TAIL_MERGE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _moe_cache_on,
+        gpu_only = True,
+    ),
+    # llama.cpp#801: the pin refuses direct I/O.
+    _PinOptIn(
+        "LLAMA_HIP_PROMPT_DOWN_DMA",
+        "UNSLOTH_HIP_PROMPT_DOWN_DMA",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _moe_cache_no_direct_io,
+    ),
+    # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
+    _PinOptIn(
+        "LLAMA_MOE_CACHE_EARLY_RESIDENT",
+        "UNSLOTH_MOE_CACHE_EARLY_RESIDENT",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _moe_cache_on_mtp,
+        markers = (_MOE_CACHE_EARLY_SCOPE_MARKER,),
+    ),
+    _PinOptIn(
+        "GGML_CPU_FA_QUERY_TILES",
+        "UNSLOTH_CPU_FA_QUERY_TILES",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS | frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        when = _cpu_fa_f16_kv_on,
+        host = _x86_64_linux_or_windows,
+        cpu_only = True,
+    ),
+    # llama.cpp#802: measured on Gemma 4 only.
+    _PinOptIn(
+        "GGML_CPU_FA_PACK_K8",
+        "UNSLOTH_CPU_FA_PACK_K8",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        requires = ("GGML_CPU_FA_QUERY_TILES",),
+        when = _cpu_fa_f16_kv_on,
+        host = _x86_64_linux_or_windows,
+        cpu_only = True,
+    ),
+    # llama.cpp#797: measured on gpt-oss MXFP4 only.
+    _PinOptIn(
+        "GGML_CPU_REPACK_MMID_GEMM",
+        "UNSLOTH_CPU_REPACK_MMID_GEMM",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        frozenset({"gpt-oss"}),
+        backends = frozenset(),
+        single_gpu = False,
+        when = _cpu_repack_moe_ok,
+        host = _x86_64_linux,
+        cpu_only = True,
+        expert_cpu_types = frozenset({_GGML_TYPE_MXFP4}),
+    ),
 )
 
 
@@ -14966,9 +15103,15 @@ def _pin_opt_in_env(
                 continue
             if row.gpu_only and (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
+            if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
+                continue
             # Last: a build without the switch never pays the no-GPU probe or the GGUF header read.
             if row.cpu_types and not _cpu_runs_weight_types(
                 cmd, env, row.cpu_types, _weights_on_cpu()
+            ):
+                continue
+            if row.expert_cpu_types and not _model_has_expert_weight_types(
+                cmd, env, row.expert_cpu_types
             ):
                 continue
         except Exception as exc:  # noqa: BLE001 -- unknown build or argv: leave llama.cpp's default
@@ -42917,6 +43060,7 @@ class LlamaCppBackend:
                                         requested_ctx = requested_ctx,
                                         effective_ctx = effective_ctx,
                                         gpu_free_mib = gpus[0][1],
+                                        gpu_total_mib = total_by_idx.get(gpus[0][0], 0),
                                         host_available_mib = self._available_system_memory_mib(),
                                     )
                                 )
