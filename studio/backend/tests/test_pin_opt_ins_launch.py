@@ -49,6 +49,10 @@ ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
+HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
+EARLY_RES = "LLAMA_MOE_CACHE_EARLY_RESIDENT"
+FA_TILES = "GGML_CPU_FA_QUERY_TILES"
+FA_PACK8 = "GGML_CPU_FA_PACK_K8"
 PINS = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
@@ -135,7 +139,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     on = {
         k: v
         for k, v in (plans["g12"]["env_added"] or {}).items()
-        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY)
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES)
     }
     assert on == stock
     # Same plan (context, batch, fit, cache, spec): the rows only add env.
@@ -197,11 +201,67 @@ def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
         assert "LLAMA_Q35_ORDER" not in row, key
 
 
-def test_tail_merge_reaches_single_gpu_cuda_launches_only(plans):
-    for key in ("nc16", "g12", "q4", "ink"):
+def test_tail_merge_reaches_measured_single_gpu_cuda_and_rocm_qwen4_launches_only(plans):
+    for key in ("nc16", "g12", "q4", "ink", "q4_rocm16", "q4_rocm16_nomark"):
         assert _env(plans[key], TAIL) == "1", key
-    for key in ("g16_rocm", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
+    for key in ("g16_rocm", "g16_rocm_hip", "g_cpu", "ink_cpu", "g12_stock", "ink_cpu_stock"):
         assert _env(plans[key], TAIL) is None, key
+
+
+def test_hip_prompt_down_dma_reaches_spilled_rocm_qwen4_launches_only(plans):
+    for key in ("q4_rocm16", "q4_rocm16_nomark"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+        assert _env(plans[key], HIP_DOWN_DMA) == "1", key
+    for key in (
+        "g16_rocm",
+        "g16_rocm_hip",
+        "q4_16",
+        "q4",
+        "g12",
+        "ink12",
+        "nc16",
+        "g_cpu",
+        "ink_cpu",
+        "g12_stock",
+    ):
+        assert _env(plans[key], HIP_DOWN_DMA) is None, key
+
+
+def test_early_resident_reaches_spilled_cuda_gemma4_launches_only(plans):
+    for key in ("g12", "g16"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+        assert _env(plans[key], EARLY_RES) == "1", key
+    for key in (
+        "g12_ot",
+        "g24",
+        "g16_rocm",
+        "g16_rocm_hip",
+        "q4_16",
+        "q4",
+        "ink12",
+        "ink",
+        "nc16",
+        "g_cpu",
+        "g12_stock",
+    ):
+        assert _env(plans[key], EARLY_RES) is None, key
+
+
+def test_cpu_fa_tiles_and_pack_k8_reach_cpu_only_gemma4_launches_only(plans):
+    assert _env(plans["g_cpu"], FA_TILES) == "1"
+    assert _env(plans["g_cpu"], FA_PACK8) == "1"
+    for key in (
+        "g12",
+        "g12_ot",
+        "g24",
+        "g16_rocm",
+        "q4",
+        "ink_cpu",
+        "ink_cpu_stock",
+        "g12_stock",
+    ):
+        assert _env(plans[key], FA_TILES) is None, key
+        assert _env(plans[key], FA_PACK8) is None, key
 
 
 def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans):
