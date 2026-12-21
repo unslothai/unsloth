@@ -263,8 +263,7 @@ export function SurfaceLaunchers({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" sideOffset={6} className="browser-menu library-actions-menu w-60">
               <DropdownMenuItem onSelect={() => setEditing(true)}>
-                <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-icon" />
-                {t("browser.surfaces.customize")}
+                <span className="ps-[calc(var(--icon-size)+0.5rem)]">{t("browser.surfaces.customize")}</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               {arranged.map((base) => (

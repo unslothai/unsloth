@@ -195,7 +195,7 @@ function BrowserUseToggle() {
     <label
       htmlFor={id}
       className={cn(
-        "flex min-w-0 items-center gap-3 rounded-2xl bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] px-4 py-3",
+        "flex min-w-0 items-center gap-3 rounded-[14px] bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] px-4 py-3",
         disabled ? "cursor-default" : "cursor-pointer",
       )}
     >
@@ -233,7 +233,7 @@ function OpenResearchToggle() {
   return (
     <label
       htmlFor={id}
-      className="flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] px-4 py-3"
+      className="flex min-w-0 cursor-pointer items-center gap-3 rounded-[14px] bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] px-4 py-3"
     >
       <HugeiconsIcon
         icon={Telescope02Icon}
