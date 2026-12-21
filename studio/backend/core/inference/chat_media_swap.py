@@ -206,9 +206,10 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
         credential = (_account_key(), SecretStr(request.hf_token)) if request.hf_token else None,
         launch = request.model_copy(
             update = {
-                # The loader may have inherited precision on its private request copy.
+                # The loader inherits precision and context on a private request copy.
                 "load_in_4bit": entry.get("load_in_4bit_requested", request.load_in_4bit),
                 "mlx_preserve_dtype": entry.get("mlx_preserve_dtype", request.mlx_preserve_dtype),
+                "max_seq_length": entry.get("max_seq_length_requested", request.max_seq_length),
                 "n_parallel": entry.get("parallel_slots", request.n_parallel),
                 "hf_token": None,
                 "force_cancel_active": False,
