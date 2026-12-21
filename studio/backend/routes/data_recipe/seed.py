@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+from io import StringIO
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -959,7 +960,16 @@ def _read_preview_rows_from_local_file(path: Path, preview_size: int) -> list[di
                 full_df.to_csv(tmp_csv, index = False, encoding = "utf-8")
                 tmp_csv.replace(path)
         elif ext == ".jsonl":
-            df = pd.read_json(path, lines = True, **_JSON_READ_OPTIONS).head(preview_size)
+            with path.open("rb") as source:
+                records = (line for line in source if not line.isspace())
+                sample = list(islice(records, preview_size))
+            preview = StringIO(b"".join(sample).decode("utf-8-sig"))
+            try:
+                df = pd.read_json(preview, lines = True, **_JSON_READ_OPTIONS)
+            except (AttributeError, TypeError) as exc:
+                raise ValueError("inconsistent JSONL record types") from exc
+            if len(df) != len(sample):
+                raise ValueError("expected one JSON value per line")
         elif ext == ".json":
             try:
                 df = pd.read_json(path, **_JSON_READ_OPTIONS).head(preview_size)

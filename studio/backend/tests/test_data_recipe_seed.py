@@ -124,6 +124,54 @@ def test_local_json_seed_preview_keeps_its_values_as_written(monkeypatch, tmp_pa
     assert rows == records
 
 
+@pytest.mark.parametrize("tail", [b"invalid tail", b"\xff", b"null", b'{"a":1},{"a":2}'])
+def test_jsonl_seed_preview_stops_after_nonblank_records(monkeypatch, tmp_path, tail):
+    seed_route = _load_seed_route(monkeypatch, tmp_path)
+    monkeypatch.setattr(seed_route, "account_path", lambda path: None)
+    path = tmp_path / "seed.jsonl"
+    records = [{"zip": "007", "data": ["a", "b"]}, {"zip": "008", "data": {"qty": 3}}]
+    lines = [json.dumps(record) for record in records]
+    original = ("\n" + "\n  \n".join(lines) + "\n").encode() + tail
+    path.write_bytes(original)
+
+    assert seed_route._read_preview_rows_from_local_file(path, 2) == records
+    assert path.read_bytes() == original
+    with pytest.raises(HTTPException) as excinfo:
+        seed_route._read_preview_rows_from_local_file(path, 3)
+    assert excinfo.value.status_code == 422
+
+
+def test_jsonl_seed_upload_reports_only_columns_in_the_preview(monkeypatch, tmp_path):
+    from models.data_recipe import SeedInspectUploadRequest
+
+    seed_route = _load_seed_route(monkeypatch, tmp_path)
+    monkeypatch.setattr(seed_route, "SEED_UPLOAD_DIR", tmp_path / "seed-uploads")
+    monkeypatch.setattr(seed_route, "account_path", lambda path: None)
+    body = b'{"q":"a"}\n{"q":"b","label":"yes"}\n{"q":"c","later":true}'
+
+    response = seed_route.inspect_seed_upload(
+        SeedInspectUploadRequest(
+            filename = "seed.jsonl",
+            content_base64 = base64.b64encode(body).decode(),
+            preview_size = 2,
+        )
+    )
+
+    assert response.columns == ["q", "label"]
+    assert response.preview_rows == [{"q": "a", "label": None}, {"q": "b", "label": "yes"}]
+    assert Path(response.resolved_path).read_bytes() == body
+
+
+def test_jsonl_seed_preview_shorter_than_requested(monkeypatch, tmp_path):
+    seed_route = _load_seed_route(monkeypatch, tmp_path)
+    monkeypatch.setattr(seed_route, "account_path", lambda path: None)
+    path = tmp_path / "seed.jsonl"
+    path.write_text(" \n\n", encoding = "utf-8")
+    assert seed_route._read_preview_rows_from_local_file(path, 10) == []
+    path.write_text('{"text":"café"}', encoding = "utf-8")
+    assert seed_route._read_preview_rows_from_local_file(path, 10) == [{"text": "café"}]
+
+
 @pytest.mark.parametrize("filename", ["seed.jsonl", "seed.json", "seed.csv"])
 def test_a_utf8_bom_seed_upload_previews_and_runs_with_its_columns(monkeypatch, tmp_path, filename):
     from models.data_recipe import SeedInspectUploadRequest
