@@ -18,7 +18,6 @@ SECOND = "https://bookmark.test/followed"
 
 
 def follow_link(panel, address, content):
-    # Retry only while still on FIRST, avoiding a doubled slow navigation on loaded Windows runners.
     link = content.get_by_role("link", name = "Follow link")
     for attempt in range(3):
         link.click()
