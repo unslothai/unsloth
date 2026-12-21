@@ -362,24 +362,40 @@ def install_xformers_windows_rocm_stub() -> None:
 
 
 def hide_xformers_built_for_another_torch() -> None:
-    """Hide an xFormers whose torch requirement is unmet (#11545); None, not a stub, so nothing sees usable attention."""
+    """Hide an xFormers whose torch requirement is unmet (#11545) or whose declared mslk is absent; None, not a stub, so nothing sees usable attention."""
     if "xformers" in sys.modules:
         return
     try:
         if importlib.util.find_spec("xformers") is None:
             return
-        from utils.wheel_utils import xformers_torch_requirement_unmet
+        from utils.wheel_utils import xformers_requires_mslk, xformers_torch_requirement_unmet
         mismatch = xformers_torch_requirement_unmet()
+        missing_mslk = (
+            mismatch is None
+            and xformers_requires_mslk()
+            and (
+                ("mslk" in sys.modules and sys.modules["mslk"] is None)
+                or importlib.util.find_spec("mslk") is None
+            )
+        )
     except Exception:  # noqa: BLE001 -- a check that cannot answer leaves xformers alone
         return
-    if mismatch is None:
+    if mismatch is None and not missing_mslk:
         return
     sys.modules["xformers"] = None
-    xformers_version, requirement, torch_version = mismatch
-    print(
-        f"Unsloth: xformers {xformers_version} requires torch{requirement} but torch "
-        f"{torch_version} is installed, so it cannot be imported. Using PyTorch attention "
-        "instead.",
-        file = sys.stderr,
-        flush = True,
-    )
+    if mismatch is not None:
+        xformers_version, requirement, torch_version = mismatch
+        print(
+            f"Unsloth: xformers {xformers_version} requires torch{requirement} but torch "
+            f"{torch_version} is installed, so it cannot be imported. Using PyTorch attention "
+            "instead.",
+            file = sys.stderr,
+            flush = True,
+        )
+    else:
+        print(
+            "Unsloth: xformers requires mslk, which is not installed, so it cannot be imported. "
+            "Using PyTorch attention instead (run `unsloth install-kernels xformers` to repair).",
+            file = sys.stderr,
+            flush = True,
+        )

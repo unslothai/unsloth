@@ -68,9 +68,12 @@ from backend.utils.wheel_utils import (
     int8_gemm_platform_supported,
     int8_gemm_wheel_url,
     install_wheel,
+    mslk_wheel_url,
     probe_torch_wheel_env,
     url_exists,
+    xformers_requires_mslk,
     xformers_torch_requirement_unmet,
+    xformers_wheel_url,
 )
 from backend.utils.uv_path_safety import uv_safe_path as _uv_safe_path
 from backend.utils import rocm_flash_attn as _rocm_flash_attn
@@ -7319,6 +7322,75 @@ def _evict_xformers_requiring_another_torch() -> bool:
     return True
 
 
+def _mslk_importable() -> bool:
+    """Whether mslk has a real module on disk (not PyPI's empty 0.0.0) and loads under this torch."""
+    importlib.invalidate_caches()
+    if importlib.util.find_spec("mslk") is None:
+        return False
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", "import mslk"],
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT,
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def _ensure_xformers_mslk() -> None:
+    """Repair xFormers 0.0.36+ when PyPI left it with no usable mslk (#24761)."""
+    if NO_TORCH or IS_MACOS:
+        return
+    if not xformers_requires_mslk() or _mslk_importable():
+        return
+    env = probe_torch_wheel_env(
+        timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT if IS_WINDOWS else None,
+        include_windows = True,
+    )
+    if env is None:
+        return
+    mslk_url = mslk_wheel_url(env)
+    if mslk_url and url_exists(mslk_url):
+        _count_install_action()
+        with _install_heartbeat("mslk"):
+            outcome = install_prebuilt(
+                mslk_url,
+                install = install_wheel,
+                verify = _mslk_importable,
+                on_failed = lambda installer, wheel_result: _print_optional_install_failure(
+                    f"Installing mslk wheel with {installer}",
+                    wheel_result,
+                ),
+                use_uv = USE_UV,
+                uv_needs_system = UV_NEEDS_SYSTEM,
+                reinstall = _installed_distribution_version("mslk") is not None,
+            )
+        if outcome == "installed":
+            _note(f"installed mslk ({mslk_url.rsplit('/', 1)[-1]}) for xFormers")
+            return
+    xf_url = xformers_wheel_url(env)
+    if xf_url and url_exists(xf_url):
+        _count_install_action()
+        with _install_heartbeat("xformers"):
+            outcome = install_prebuilt(
+                xf_url,
+                install = install_wheel,
+                verify = lambda: (importlib.invalidate_caches() or True) and not xformers_requires_mslk(),
+                on_failed = lambda installer, wheel_result: _print_optional_install_failure(
+                    f"Installing matching xFormers wheel with {installer}",
+                    wheel_result,
+                ),
+                use_uv = USE_UV,
+                uv_needs_system = UV_NEEDS_SYSTEM,
+                reinstall = True,
+            )
+        if outcome == "installed":
+            _note(f"installed xFormers ({xf_url.rsplit('/', 1)[-1]}) without an mslk requirement")
+
+
 WINDOWS_ARM64_PUBLIC_INDEX_WHEELS: "dict[str, dict[str, str]]" = {
     "llvmlite": {"cp314": "0.49.0"},
     "numba": {"cp314": "0.67.0"},
@@ -12503,6 +12575,8 @@ def install_python_stack() -> int:
 
     # 13x. Optional win_arm64 features excluded by metadata; after the invariant so xformers matches torch.
     _install_wheelhouse_optionals()
+
+    _ensure_xformers_mslk()
 
     # 13y. The repairs above can land torchvision 0.26+ after studio.txt put datasets 4.3.0 down.
     if not NO_TORCH:
