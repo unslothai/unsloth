@@ -472,18 +472,18 @@ function overlays(selector: string, rect: DOMRect | null, skip: string | null = 
   return boxes;
 }
 
-// Backdrops that dim the whole page. Not every `-overlay`: a panel drag's is transparent, so a page
-// parked before its snapshot would show blank.
-const BACKDROP_SELECTOR =
-  '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"], [data-slot="image-zoom-overlay"]';
+const BACKDROP_SELECTOR = '[data-slot$="-overlay"]';
 
+/** Under a backdrop that dims the page. A clear one (a panel drag, chat search) would show a page parked
+ *  before its snapshot as blank. */
 function behindBackdrop(rect: DOMRect): boolean {
   return outsideThread(OVERLAY_SELECTOR).some(
     (element) =>
       element.matches?.(BACKDROP_SELECTOR) === true &&
       !element.closest("[data-native-page]") &&
       !element.querySelector("[data-native-page]") &&
-      intersects(element.getBoundingClientRect(), rect),
+      intersects(element.getBoundingClientRect(), rect) &&
+      opaque(getComputedStyle(element).backgroundColor),
   );
 }
 

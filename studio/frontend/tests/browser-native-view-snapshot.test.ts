@@ -70,6 +70,7 @@ Object.assign(globalThis, {
     },
   },
   CSS: { escape: (value: string) => value },
+  getComputedStyle: (element: { backgroundColor?: string }) => ({ backgroundColor: element.backgroundColor }),
   DOMRect: class {
     constructor(x: number, y: number, width: number, height: number) {
       // biome-ignore lint/correctness/noConstructorReturn: a plain rect stands in for DOMRect
@@ -141,16 +142,12 @@ const menu = {
   querySelector: () => null,
 };
 
-// matches() answers for its data-slot the way a real element would
-const viewportOverlay = (slot: string) => ({
+const viewportOverlay = (backgroundColor: string) => ({
+  backgroundColor,
   getBoundingClientRect: () => rect(0, 0, 1000, 800),
   closest: () => null,
   querySelector: () => null,
-  matches: (selector: string) =>
-    selector.split(",").some((part) => {
-      const [, suffix, value] = part.trim().match(/^\[data-slot(\$?)="([^"]+)"\]$/) ?? [];
-      return value !== undefined && (suffix ? slot.endsWith(value) : slot === value);
-    }),
+  matches: (selector: string) => selector === '[data-slot$="-overlay"]',
 });
 
 test("a menu that closes and reopens while the page is captured keeps the snapshot", async () => {
@@ -386,7 +383,7 @@ test("a modal dialog over the page parks it at once and captures it there, not a
     await frame();
     const tabId = useBrowserStore.getState().activeTabId;
     const since = calls.length;
-    overlays.push(viewportOverlay("dialog-overlay"));
+    overlays.push(viewportOverlay("oklab(0 0 0 / 0.3)"));
     await frame();
     const after = calls.slice(since);
     const park = after.findIndex(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
@@ -405,7 +402,7 @@ test("a modal dialog over the page parks it at once and captures it there, not a
   }
 });
 
-test("a panel drag's transparent overlay waits for the snapshot, not parking the page blank", async () => {
+test("a clear overlay (a panel drag, chat search) waits for the snapshot, not parking the page blank", async () => {
   const stop = startNativeViews();
   try {
     useBrowserStore.getState().openUrl("https://example.info/drag", { newTab: true });
@@ -414,7 +411,7 @@ test("a panel drag's transparent overlay waits for the snapshot, not parking the
     const tabId = useBrowserStore.getState().activeTabId;
     const parked = () =>
       calls.some(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId && args?.parked);
-    overlays.push(viewportOverlay("panel-resize-drag-overlay"));
+    overlays.push(viewportOverlay("rgba(0, 0, 0, 0)"));
     await frame();
     assert.equal(parked(), false, "nothing dims the page, so it stays until its snapshot shows");
     captureDone?.(new Uint8Array([137, 80, 78, 71]).buffer);
