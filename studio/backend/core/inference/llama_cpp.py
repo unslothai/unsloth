@@ -15044,6 +15044,36 @@ def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = Fa
     return resident_share is not None and resident_share < floor
 
 
+# Qwen4 keeps its embedded MTP head on a spill (_moe_cache_on_any_spill) because the expert cache serves the misses
+# from RAM. When the cache guard refuses the cache and the experts left on the CPU (plus the host-only checkpoints) do
+# not fit in available RAM, there is no cache and those experts page from disk: every drafted token makes the verify
+# batch route more of them through the page-in, and the draft reserve displaces more of the target from VRAM. Auto
+# then stands MTP down, as the #24543 disk-spill rule does for drafters (that rule prices all free VRAM as weights,
+# so it misses these loads). UNSLOTH_SPILL_MTP_PAGING_OFF=0 keeps MTP (the old plan); so does
+# UNSLOTH_SPEC_ON_DISK_SPILL=1.
+_SPILL_MTP_PAGING_OFF_ENV = "UNSLOTH_SPILL_MTP_PAGING_OFF"
+
+
+def _spill_mtp_paging_stands_down(
+    host_need_bytes: Optional[int],
+    host_avail_mib: Optional[float],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether Auto drops a spilled MoE's embedded MTP because, with no expert cache, the experts left on the CPU
+    (``host_need_bytes``) outgrow available RAM less the headroom and page from disk. Unreadable RAM keeps MTP."""
+    if host_need_bytes is None or host_avail_mib is None or host_need_bytes <= 0:
+        return False
+    env = os.environ if env is None else env
+    if str(env.get(_SPILL_MTP_PAGING_OFF_ENV, "")).strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if str(env.get(_SPEC_ON_DISK_SPILL_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    return (
+        int(host_need_bytes)
+        > max(0.0, float(host_avail_mib) - _HOST_RAM_HEADROOM_MIB) * 1024 * 1024
+    )
+
+
 def _spill_mtp_host_too_weak(
     resident_share: Optional[float], decode_threads: Optional[int]
 ) -> bool:
@@ -39640,6 +39670,8 @@ class LlamaCppBackend:
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
                 _moe_cache_lazy_table = False
+                # Experts left on the CPU plus host-only bytes when the cache guard refused the cache for RAM (else None).
+                _moe_cache_refused_need: Optional[int] = None
                 # The fit held the load without paging, but pinning it was refused (RAM share / growth).
                 _pin_refused = False
                 _rocm_pin_for_cache_only = False
@@ -47902,6 +47934,9 @@ class LlamaCppBackend:
                                 "--moe-cache-mib.",
                                 _moe_host_expert_bytes / (1024**3),
                             )
+                            _moe_cache_refused_need = int(_moe_host_expert_bytes or 0) + int(
+                                _fit_load_mode_kwargs.get("host_only_bytes") or 0
+                            )
                         elif _cache_mmap_left:
                             # Dropped here, not at launch, so the micro-batch and MTP floor below see it.
                             _moe_cache_ram_ok = _moe_cache_lazy_table = False
@@ -48983,6 +49018,12 @@ class LlamaCppBackend:
                     _cache_capped_live
                     and (_spill_cache_cap.get("share") or 0.0) < _QWEN4_SPILL_MIN_CACHE_SHARE
                 )
+                _spill_mtp_paging_avail = (
+                    self._host_ram_budget_mib() if _moe_cache_refused_need is not None else None
+                )
+                _spill_mtp_paging_now = _spill_mtp_paging_stands_down(
+                    _moe_cache_refused_need, _spill_mtp_paging_avail
+                )
                 # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
                 _spill_mtp_stands_down = (
                     _spec_canon == "auto"
@@ -48999,8 +49040,18 @@ class LlamaCppBackend:
                         or _spill_mtp_host_too_weak(
                             _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
                         )
+                        or _spill_mtp_paging_now
                     )
                 )
+                if _spill_mtp_paging_now and _spill_mtp_stands_down:
+                    logger.info(
+                        "Auto: no expert cache, and the %.1f GB of experts left on the CPU do not fit in "
+                        "the %.1f GB of RAM available, so they page from disk and every drafted token "
+                        "reads more of them; standing the spilled MTP head down (%s=0 keeps it).",
+                        _moe_cache_refused_need / (1024**3),
+                        _spill_mtp_paging_avail / 1024,
+                        _SPILL_MTP_PAGING_OFF_ENV,
+                    )
                 _cache_capped_keeps_reserve = bool(
                     _cache_capped_live
                     and sys.platform == "win32"
