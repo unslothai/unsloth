@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import subprocess
 
+from core.inference.model_ids import is_qwen3_instruct_2507
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 import json
 from pathlib import Path
@@ -42,13 +43,17 @@ _SGLANG_REASONING_PARSERS = {
 }
 
 
-def reasoning_parser_for_template(template, engine):
+def reasoning_parser_for_template(
+    template,
+    engine,
+    model_identifier = None,
+):
     """Reasoning parser for the model's own thinking markup; None leaves the launch unchanged."""
-    parser = _vllm_reasoning_parser(template)
+    parser = _vllm_reasoning_parser(template, model_identifier)
     return parser if engine == "vllm" else _SGLANG_REASONING_PARSERS.get(parser, parser)
 
 
-def _vllm_reasoning_parser(template):
+def _vllm_reasoning_parser(template, model_identifier):
     if not isinstance(template, str):
         return None
     if "<|channel|>" in template and "<|message|>" in template:
@@ -69,7 +74,9 @@ def _vllm_reasoning_parser(template):
             return None
         return "deepseek_v3" if "thinking" in template.replace("think>", "") else "deepseek_r1"
     if "<|im_start|>" in template:
-        return "qwen3" if "enable_thinking" in template else "deepseek_r1"
+        if "enable_thinking" in template:
+            return "qwen3"
+        return None if is_qwen3_instruct_2507(model_identifier) else "deepseek_r1"
     return None
 
 
@@ -416,13 +423,10 @@ def gpu_memory_fraction(
     reserve_share: float = 0.0,
     measure = None,
 ) -> float:
-    """Budget every selected physical GPU after the previous resident is stopped.
-
-    Reserve the larger of ``reserve_mib`` and ``reserve_share`` of each card for allocations the
-    engine does not budget. ``measure`` returns (total, free) MiB per selected GPU; nvidia-smi
-    answers by default. An unreadable
-    device is an actionable failure, never permission to fall back to a larger engine default.
-    """
+    """Budget every selected GPU after the previous resident stops; reserve the larger of
+    reserve_mib and reserve_share per card for unbudgeted allocations; measure gives (total,
+    free) MiB (default nvidia-smi); an unreadable device is an actionable failure, never a
+    fallback to a larger engine default."""
     from utils.vram_budget_settings import get_vram_budget_fraction
     try:
         rows = (measure or _nvidia_memory_rows)(gpu_ids)

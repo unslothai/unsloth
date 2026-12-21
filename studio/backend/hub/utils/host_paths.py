@@ -208,14 +208,25 @@ def restore_inventory_handles(payload: Any) -> Any:
     return _restore(payload, known)
 
 
+# Exact types only: a subclass may carry model_dump or be a Mapping, so it takes the full walk.
+_REDACT_PASSTHROUGH_TYPES = frozenset({type(None), bool, int, float, str})
+# str is absent: _restore rewrites handles inside text.
+_RESTORE_PASSTHROUGH_TYPES = frozenset({type(None), bool, int, float})
+
+
 def _restore(payload: Any, known: "dict[str, str]") -> Any:
+    if type(payload) in _RESTORE_PASSTHROUGH_TYPES:
+        return payload
     dumped = _dump_model(payload)
     if dumped is not None:
         return _restore(dumped, known)
     if isinstance(payload, Mapping):
         return {key: _restore(value, known) for key, value in payload.items()}
     if isinstance(payload, (list, tuple)):
-        restored = [_restore(item, known) for item in payload]
+        restored = [
+            item if type(item) in _RESTORE_PASSTHROUGH_TYPES else _restore(item, known)
+            for item in payload
+        ]
         if not isinstance(payload, tuple):
             return restored
         # NamedTuple takes fields positionally; try/except would explode a plain ('abc',) into chars.
@@ -305,8 +316,7 @@ def response_leaks_host_path(
 
 
 def _echoed(value: Any, echo: frozenset) -> bool:
-    """A reference cannot stand in for a path the caller NAMED: the HMAC is process-stable, so
-    referencing caller-chosen input is a confirmation oracle."""
+    """Never echo a caller-named path as a ref: a stable HMAC is a confirmation oracle."""
     text = _as_text(value)
     return bool(text) and text in echo
 
@@ -317,6 +327,8 @@ def _redact(
     redact_ambiguous_path: bool,
     echo: frozenset = frozenset(),
 ) -> Any:
+    if type(payload) in _REDACT_PASSTHROUGH_TYPES:
+        return payload
     dumped = _dump_model(payload)
     if dumped is not None:
         return _redact(dumped, redact_ambiguous_path = redact_ambiguous_path, echo = echo)
@@ -402,7 +414,9 @@ def _redact(
         return out
     if isinstance(payload, (list, tuple)):
         redacted = [
-            _redact(item, redact_ambiguous_path = redact_ambiguous_path, echo = echo)
+            item
+            if type(item) in _REDACT_PASSTHROUGH_TYPES
+            else _redact(item, redact_ambiguous_path = redact_ambiguous_path, echo = echo)
             for item in payload
         ]
         if not isinstance(payload, tuple):
@@ -575,8 +589,7 @@ def redact_inventory_error_detail(detail: Any, *, via_api_key: bool) -> Any:
 
 
 def redact_load_progress(progress: Any, *, via_api_key: bool) -> Any:
-    """A worker-thread failure stores ``str(exc)``, naming the path a ``ref:`` load resolved to,
-    answered on a LATER request whose handle map is empty."""
+    """Worker str(exc) can name the resolved path; redact it when the handle map is empty."""
     if not isinstance(progress, Mapping):
         return progress
     if host_paths_visible(via_api_key) or not progress.get("error"):
@@ -585,8 +598,7 @@ def redact_load_progress(progress: Any, *, via_api_key: bool) -> Any:
 
 
 def raised_inventory_detail(detail: Any, *, via_api_key: bool) -> Any:
-    """For a payload that was RAISED, since the route's wrappers never run. Restore first so a
-    path the caller owns comes back as its handle, then redact what is left."""
+    """Raised payloads skip route wrappers: restore caller-owned handles first, then redact."""
     return redact_inventory_error_detail(restore_inventory_handles(detail), via_api_key = via_api_key)
 
 

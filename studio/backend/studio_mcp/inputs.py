@@ -47,7 +47,9 @@ class ImageInput(BaseModel):
             raise ValueError("Give exactly one of path, data_url, gallery_id or video_id.")
         if self.frame is not None and self.video_id is None:
             raise ValueError("frame goes with video_id.")
-        if self.video_id is not None and not _MEDIA_ID.match(self.video_id):
+        if self.gallery_id is not None and not _MEDIA_ID.fullmatch(self.gallery_id):
+            raise ValueError("Unsloth Studio gallery ids are letters, digits, - and _.")
+        if self.video_id is not None and not _MEDIA_ID.fullmatch(self.video_id):
             raise ValueError("Unsloth Studio video ids are letters, digits, - and _.")
         return self
 
@@ -64,7 +66,7 @@ def sniff_image(data: bytes) -> Optional[str]:
 
 def read_local(caller: Caller, path: str, max_bytes: int) -> bytes:
     """A file named by the agent, read only for a caller on this computer and only when within ``max_bytes``."""
-    if not caller.direct_local:
+    if not caller.reads_host_files:
         raise ToolError(PATH_REMOTE)
     file = Path(path).expanduser()
     try:

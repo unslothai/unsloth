@@ -119,9 +119,7 @@ class TestTheProbeReadsTheFlagAndNotItsNamesakes:
         assert _probe(tmp_path, monkeypatch, **kwargs)["supports_reasoning_flag"] is False
 
     def test_a_parsed_catalogue_counts_even_on_a_nonzero_exit(self, tmp_path, monkeypatch):
-        """Same policy as the sibling flags: a nonzero exit after a full help still named
-        the flags, and the doubt is carried separately in *_probe_inconclusive.
-        """
+        """Like sibling flags, a nonzero exit after full help counts; doubt goes in *_probe_inconclusive."""
         caps = _probe(tmp_path, monkeypatch, MODERN_HELP, returncode = 1)
         assert caps["supports_reasoning_flag"] == caps["supports_reasoning_budget"] is True
         assert caps["reasoning_budget_probe_inconclusive"] is True
@@ -446,6 +444,8 @@ class TestAnInheritedReasoningModeIsHonoured:
             ("auto", "medium", "medium", True),
             ("off", "medium", "medium", True),
             ("on", "none", "none", False),
+            ("off", None, "off", False),
+            ("off", None, "no_think", False),
         ],
     )
     def test_an_effort_ladder_takes_the_pinned_effort(
@@ -455,13 +455,19 @@ class TestAnInheritedReasoningModeIsHonoured:
         monkeypatch.setenv("LLAMA_ARG_REASONING", reasoning)
         if effort_env is not None:
             monkeypatch.setenv("LLAMA_ARG_REASONING_EFFORT", effort_env)
+        template = EFFORT_TEMPLATE
+        if effort in ("off", "no_think"):
+            template = (
+                "{% if reasoning_effort not in ['high', 'low', 'OFF'] %}"
+                "{{ raise_exception('effort') }}{% endif %}"
+            ).replace("OFF", effort)
         backend, cmd = _launched(
             tmp_path,
             monkeypatch,
             os_label = "linux",
             vendor = "nvidia",
             modern = True,
-            template = EFFORT_TEMPLATE,
+            template = template,
         )
         assert "--reasoning" not in cmd
         assert json.loads(_reasoning_slice(cmd)[1]) == {"reasoning_effort": effort}

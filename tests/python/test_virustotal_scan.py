@@ -9,6 +9,7 @@ import fnmatch
 import importlib.util
 import itertools
 import pathlib
+import re
 import shlex
 import sys
 import time
@@ -349,9 +350,8 @@ class TestSingleUseUploadUrl:
 
 
 class TestDeadlineEnforcement:
-    """One attempt can block for the full socket timeout, so the deadline has to be
-    checked BEFORE a request, not after, or the step timeout kills the process
-    before any summary is written."""
+    """One attempt can block for the full socket timeout, so the deadline must be checked before
+    each request, or the step timeout kills the process before any summary is written."""
 
     def test_request_checks_deadline_before_issuing(self):
         calls = []
@@ -733,9 +733,8 @@ class TestMarkdownEscaping:
 
 
 class TestAnnotationEscaping:
-    """Engine names, detection labels and error strings are third-party data.
-    Actions truncates an annotation at the first newline, which would drop the
-    engine list exactly when the scan is trying to alert a maintainer."""
+    """Engine names, detection labels and error strings are third-party data; Actions truncates an
+    annotation at its first newline, dropping the engine list."""
 
     def test_percent_is_escaped_before_the_newlines(self):
         # Escaping % last would double-encode %0A into %250A.
@@ -847,8 +846,7 @@ class TestWorkflowOrdering:
 
     @staticmethod
     def _runner_temp(path):
-        """Maps the spellings of the runner temp dir to one token, since `with:` and `run:` use
-        different ones."""
+        """Maps the runner temp dir spellings to one token, since `with:` and `run:` use different ones."""
         normalised = " ".join(str(path).split())
         for spelling in ("${{ runner.temp }}", "${RUNNER_TEMP}", "$RUNNER_TEMP"):
             normalised = normalised.replace(spelling, "<RUNNER_TEMP>")
@@ -866,7 +864,19 @@ class TestWorkflowOrdering:
 
     def test_the_scan_is_its_own_job_gated_on_publish_release(self):
         job = self._scan_job()
-        assert job["needs"] == ["publish-release"]
+        assert job["needs"] == ["prepare-version"]
+        names = [step.get("name") for step in job["steps"]]
+        wait = job["steps"][names.index("Wait for the published release")]
+        run = wait["run"]
+        assert "LEGS=('Publish desktop release')" in run
+        assert "refusing to scan, these jobs did not succeed" in run
+        assert "refusing to scan without confirming it ran" in run
+        assert re.search(r'!=\s*"completed"', run), run
+        assert re.search(r'!=\s*"success"', run), run
+        assert names.index("Wait for the published release") < names.index(
+            "Download published assets"
+        )
+        assert names.index("Wait for the published release") < names.index("VirusTotal scan")
 
     def test_the_scan_job_is_not_conditioned_away(self):
         # The job must carry no `if:`; only `needs:` may gate it, since any condition can either

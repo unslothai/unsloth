@@ -90,7 +90,24 @@ with sync_playwright() as playwright:
         "editor",
         "editor",
     ]
-    run(a, dict(op = "type", ref = a_refs["first"], text = "submitted", submit = True, virtualInput = True))
+    editor = a.locator("[contenteditable]")
+    editor.evaluate(
+        "el => el.addEventListener('beforeinput', e => e.preventDefault(), {once:true})"
+    )
+    run(a, dict(op = "type", ref = a_refs["editor"], text = "ignored", virtualInput = True))
+    assert editor.inner_text() == "hell"
+    run(a, dict(op = "press", key = "Backspace", virtualInput = True))
+    assert editor.inner_text() == "hel"
+    run(a, dict(op = "type", ref = a_refs["editor"], text = "ok👩‍💻😀", virtualInput = True))
+    run(a, dict(op = "press", key = "Backspace", virtualInput = True))
+    assert editor.inner_text() == "ok👩‍💻"
+    run(a, dict(op = "press", key = "ArrowLeft", virtualInput = True))
+    run(a, dict(op = "press", key = "Delete", virtualInput = True))
+    assert editor.inner_text() == "ok"
+    run(a, dict(op = "focus", ref = a_refs["first"], virtualInput = True))
+    check_focus()
+    run(a, dict(op = "type", ref = a_refs["first"], text = "submitted", virtualInput = True))
+    run(a, dict(op = "press", key = "Enter", ref = a_refs["first"], virtualInput = True))
     assert a.evaluate("submits") == 1 and b.evaluate("submits") == 0
     check_focus()
     run(b, dict(op = "type", ref = b_refs["first"], text = "beta", submit = False))

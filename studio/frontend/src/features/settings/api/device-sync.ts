@@ -9,7 +9,18 @@ export type ClientPreferences = {
   updatedAt: number | null;
   interfaceScale: number | null;
   browser: Record<string, unknown> | null;
+  chat: Record<string, unknown> | null;
+  plusMenu: Record<string, unknown> | null;
+  material: Record<string, unknown> | null;
+  timeFormat: string | null;
+  spellcheck: boolean | null;
+  translate: Record<string, unknown> | null;
+  globalSystemPrompt: Record<string, unknown> | null;
 };
+
+export type ClientPreferencesChanges = Partial<
+  Omit<ClientPreferences, "saved" | "updatedAt">
+>;
 
 export type ChatBackgroundRecord = {
   saved: boolean;
@@ -31,7 +42,7 @@ export async function loadClientPreferences(): Promise<ClientPreferences> {
 }
 
 export async function saveClientPreferences(
-  data: Partial<Pick<ClientPreferences, "interfaceScale" | "browser">>,
+  data: ClientPreferencesChanges,
 ): Promise<ClientPreferences> {
   return json(
     await authFetch("/api/settings/client-preferences", {

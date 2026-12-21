@@ -26,8 +26,7 @@ def _patches_enabled() -> bool:
     return (os.environ.get(_ENV_ENABLE) or "").strip().lower() not in ("0", "off", "false", "no")
 
 
-# The shared needle guard (diffusion_autoopt.patches); the module-level name is what the resolvers below call, so a
-# test can still monkeypatch it here.
+# Resolvers call this module-level alias, so a test can monkeypatch the shared needle guard here.
 _body_has = body_has
 
 
@@ -90,9 +89,7 @@ def _zimage_forward(
     adaln_noisy: torch.Tensor | None = None,
     adaln_clean: torch.Tensor | None = None,
 ):
-    """``ZImageTransformerBlock.forward`` with the two gated residuals ``x = x + gate * sublayer``
-    fused to ``torch.addcmul``. The shift-free ``*scale`` modulation and non-gated residuals are
-    left as-is."""
+    """ZImage block fuses its two gated residuals into torch.addcmul; shift-free scale stays as-is."""
     from diffusers.models.transformers.transformer_z_image import select_per_token
 
     if self.modulation:
@@ -428,20 +425,18 @@ def _krea2_block_forward(
     image_rotary_emb,
     attention_mask = None,
 ):
-    """``Krea2TransformerBlock.forward`` with the two inline modulations
-    ``(1 + scale) * norm(x) + shift`` and the two gated residuals each fused to ``torch.addcmul``."""
+    """``Krea2TransformerBlock.forward`` with both modulations and gated residuals fused to ``torch.addcmul``.
+    Norms stay inline: a named norm output stays live through attn / ff, one extra [B, S, D]."""
     modulation = temb.unflatten(-1, (6, -1)) + self.scale_shift_table
     prescale, preshift, pregate, postscale, postshift, postgate = modulation.unbind(-2)
 
-    norm1 = self.norm1(hidden_states)
     attn_out = self.attn(
-        torch.addcmul(preshift, norm1, 1 + prescale),
+        torch.addcmul(preshift, self.norm1(hidden_states), 1 + prescale),
         attention_mask = attention_mask,
         image_rotary_emb = image_rotary_emb,
     )
     hidden_states = torch.addcmul(hidden_states, pregate, attn_out)
-    norm2 = self.norm2(hidden_states)
-    ff_out = self.ff(torch.addcmul(postshift, norm2, 1 + postscale))
+    ff_out = self.ff(torch.addcmul(postshift, self.norm2(hidden_states), 1 + postscale))
     return torch.addcmul(hidden_states, postgate, ff_out)
 
 

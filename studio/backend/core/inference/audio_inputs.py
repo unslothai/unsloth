@@ -151,8 +151,7 @@ def _write_json(path: Path, meta: dict[str, Any]) -> None:
 
 
 def _protocol_options(source) -> dict:
-    # A probed concat or HLS playlist opens the files or URLs it names: a path may read
-    # files only, a buffer nothing.
+    # Playlists open what they name: a path may read files only, a buffer nothing.
     local = isinstance(source, (str, os.PathLike))
     return {"protocol_whitelist": "file" if local else "none"}
 
@@ -171,8 +170,14 @@ def _av_open(av, source):
         return av.open(source, mode = "r", format = None, options = options)
 
 
+def default_audio_stream(container):
+    # PyAV < 13 has no streams.best, so it reads the first track.
+    best = getattr(container.streams, "best", None)
+    return best("audio") if best is not None else container.streams.audio[0]
+
+
 def _decoded_frames(av, container):
-    for packet in container.demux(container.streams.audio[0]):
+    for packet in container.demux(default_audio_stream(container)):
         try:
             frames = packet.decode()
         except av.error.InvalidDataError:
@@ -198,7 +203,7 @@ def transcode(
     max_seconds = MAX_SECONDS if max_seconds is None else max_seconds
     tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:8]}.tmp")
     frames = channels = ceiling = 0
-    out = resampler = None
+    out = resampler = source = None
 
     def write(blocks) -> bool:
         nonlocal frames
@@ -229,7 +234,7 @@ def transcode(
                 raise AudioInputError(400, "This file has no audio stream.")
             try:
                 for frame in _decoded_frames(av, container):
-                    if resampler is None:
+                    if out is None:
                         rate = rate or min(int(frame.sample_rate or 0), MAX_RATE)
                         if rate <= 0:
                             raise AudioInputError(400, "This audio has no sample rate.")
@@ -241,12 +246,16 @@ def transcode(
                             else max(1, min(_MAX_CHANNELS, len(frame.layout.channels)))
                         )
                         layout = "stereo" if channels == 2 else "mono"
-                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
                         ceiling = int(max_seconds * rate)
                         out = wave.open(str(tmp), "wb")
                         out.setnchannels(channels)
                         out.setsampwidth(2)
                         out.setframerate(rate)
+                    if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                        if resampler is not None and write(resampler.resample(None)):
+                            break
+                        source = (frame.format.name, frame.layout.name, frame.sample_rate)
+                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
                     if write(resampler.resample(frame)):
                         break
                 else:
@@ -499,8 +508,7 @@ def _has_inputs() -> bool:
 
 
 def sweep_all_accounts() -> int:
-    """``sweep`` for the owner and every account with inputs; otherwise an account's expired
-    inputs would wait on disk for its next upload."""
+    """Sweeps owner and every account with inputs, else expired inputs wait until next upload."""
     from auth.storage import list_accounts
 
     accounts = [OWNER] + [
@@ -599,9 +607,7 @@ def sweep(
     ttl: Optional[float] = None,
     byte_cap: Optional[int] = None,
 ) -> int:
-    """Remove expired inputs, then the oldest beyond the byte cap; prepared copies of clips and
-    voices past the TTL; stale partial uploads. ``keep`` (the input just saved) is never removed.
-    Best-effort; returns the number of inputs removed."""
+    """Best-effort: removes expired inputs and the oldest over the byte cap, never the one just saved."""
     ttl = TTL_SECONDS if ttl is None else ttl
     byte_cap = BYTE_CAP if byte_cap is None else byte_cap
     try:
@@ -704,7 +710,9 @@ def resolve_source(ref: dict[str, Any]) -> Source:
             raise AudioInputError(404, "That clip is no longer in your history.")
         meta = audio_gallery._read_meta(audio_gallery._sidecar_path(source_id, path.parent)) or {}
         prompt = " ".join(str(meta.get("prompt") or "").split())
-        return Source("clip", source_id, path, (prompt[:60] or "Clip"))
+        # A cut name ends in an ellipsis, so the title it becomes doesn't stop mid-word.
+        name = prompt if len(prompt) <= 60 else prompt[:59].rstrip() + "…"
+        return Source("clip", source_id, path, (name or "Clip"))
     from core.inference import audio_voices
 
     path = audio_voices.voice_path(source_id)

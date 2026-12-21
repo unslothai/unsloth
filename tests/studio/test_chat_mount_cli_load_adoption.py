@@ -28,6 +28,7 @@ HOOK = _source_path("studio/frontend/src/features/chat/hooks/use-chat-model-runt
 CHAT_PAGE = _source_path("studio/frontend/src/features/chat/chat-page.tsx")
 # Inlined, not stubbed: the gate is shared with the send-path poll.
 WAIT_GATE = _source_path("studio/frontend/src/features/chat/lib/server-model-wait.ts")
+DISPLACED = _source_path("studio/frontend/src/features/chat/lib/displaced-chat-model.ts")
 TEMP = WORKDIR / "temp" / "chat_mount_cli_load_adoption"
 OUTGOING = "org/outgoing-A-GGUF"
 INCOMING = "org/incoming-B-GGUF"
@@ -134,6 +135,9 @@ export const toLoraSummary = (lora: any) => lora;
 export const isExternalModelId = (id: unknown) =>
   typeof id === "string" && id.startsWith("external:");
 export const isSpeechOnlyStatus = (status: any) => Boolean(status?.speechOnly);
+// No scenario serves a translation model, so both read as "not one".
+export const isTranslationOnlyRepo = (_id: any) => false;
+export const isTranslationHeldSlot = (_active: any, _selection: any) => false;
 export const isIdleUnloadedStatus = (status: any, _armed: boolean) =>
   Boolean(status?.idleUnloaded);
 export const resolveInferenceCheckpointId = (status: any) =>
@@ -145,6 +149,8 @@ export function applyActiveModelStatusToStore(status: any, _options: any): void 
 }
 export function syncModelCapabilities(_checkpoint: string, _status: any): void {}
 export function refreshContextUsage(_options: any): void {}
+// No scenario loads two quants of one repo, so a checkpoint is served under its own name.
+export const servedCheckpoint = (_loaded: any, checkpoint: string, _variant: any) => checkpoint;
 
 // Stubbed at the module boundary it really crosses, but keeping the three refusals: "a pick
 // already landed" is what a concurrent refresh produces, and adopting anyway would hide the bug.
@@ -249,6 +255,9 @@ def _build_harness(run_dir: Path) -> None:
         )
     ).replace(": PollSignal", "")
     assert "export function beginServerModelWait(" in gate
+    displaced = DISPLACED.read_text(encoding = "utf-8")
+    assert "export function isDisplacedChatSelection(" in displaced
+    assert "\nimport " not in displaced
     poll = _between(source, "const CLI_LOAD_POLL_IDLE_MS", "function parseTrailingEpoch(")
     assert "async function waitForServerModel(" in poll
     sync = _between(
@@ -272,7 +281,18 @@ def _build_harness(run_dir: Path) -> None:
     assert "syncInferenceStatusToStore(options)" in refresh
     assert "async function refreshAndWaitForServerModel(" in sync
     (run_dir / "harness.ts").write_text(
-        "// @ts-nocheck\n" + PREAMBLE + "\n" + gate + "\n" + poll + "\n" + sync + "\n" + refresh,
+        "// @ts-nocheck\n"
+        + PREAMBLE
+        + "\n"
+        + displaced
+        + "\n"
+        + gate
+        + "\n"
+        + poll
+        + "\n"
+        + sync
+        + "\n"
+        + refresh,
         encoding = "utf-8",
     )
 

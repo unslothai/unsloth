@@ -47,7 +47,6 @@ def _account_id() -> Optional[str]:
 
 
 def saving_progress(media: str) -> Optional[dict]:
-    """The load-progress answer while the caller's own save runs, else None."""
     with _lock:
         if _saving.get((media, _account_id())):
             return {"phase": SAVING_CHAT_CONTEXT}
@@ -112,10 +111,8 @@ def cancel_preparing_loads(
     any_account: bool = False,
     load_token: Optional[str] = None,
 ) -> int:
-    """Cancel ``media`` load POSTs in preflight: ``account``'s own, or all when the unload is not account scoped.
-
-    With ``load_token``, only ``account``'s POSTs that carry that token (an unload naming its load).
-    Returns once each one either stopped or registered, as the token's lock is held until then."""
+    """Cancels media load POSTs in preflight: the account's, or all when unscoped; with load_token
+    only those carrying it; returns once each has stopped or registered."""
     with _lock:
         tokens = [
             t
@@ -143,9 +140,6 @@ def raise_if_load_cancelled(message: str) -> None:
 
 
 def run_unless_load_cancelled(message: str, fn, *args, **kwargs):
-    """``fn(*args, **kwargs)`` under this POST's preflight lock once no unload has cancelled it, so a
-    destructive step (an engine switch, another resident's unload) never runs for a cancelled load:
-    a cancel lands before the check, or waits for ``fn`` to finish."""
     token = _current_preparing.get()
     if token is None:
         return fn(*args, **kwargs)
@@ -253,8 +247,7 @@ class SwapSave:
 
 
 async def acquire_then_close(swap: SwapSave, acquire):
-    """Run the blocking acquire on a thread and close ``swap`` only once that thread is done. A
-    cancelled request leaves the thread running, and it may still evict chat and commit the save."""
+    """Closes swap once the acquire thread ends; cancelled, it may still evict chat and commit."""
     task = asyncio.ensure_future(asyncio.to_thread(acquire))
 
     def _done(finished) -> None:
@@ -275,8 +268,7 @@ def _keep_kv() -> bool:
 
 
 def _request_counted() -> bool:
-    """Whether the middleware counts this request as chat inference: a /v1 image or video call
-    loading through the media auto-switch. Read it on the request's context, not the save thread."""
+    """Whether the request counts as chat; read on the request's context, not the save thread."""
     from core.inference import llama_keepwarm
 
     scope = llama_keepwarm._current_response_scope.get()
@@ -418,10 +410,7 @@ async def save_chat_kv_before_swap(
     gpu_ids: Optional[list] = None,
     **_ignored,
 ) -> SwapSave:
-    """Save the chat KV if acquiring ``owner`` will evict the chat model; never raises.
-
-    ``policy``, ``need_mib`` and ``gpu_ids`` are the keywords the route passes to the acquire, so the peek
-    predicts that exact acquire. Off passes none, and the acquire then runs as Off too."""
+    """Save chat KV if acquiring owner evicts the chat model; never raises; keywords match the acquire."""
     global _pending
     try:
         from core.inference import gpu_arbiter
@@ -474,8 +463,7 @@ async def save_chat_kv_before_swap(
             manifest = await asyncio.wait_for(asyncio.shield(future), budget)
         except BaseException as exc:  # noqa: BLE001 - timeout, client gone, a failed save
             abort.set()
-            # Both this and the thread's delivery run on the loop: a result that just landed
-            # is deleted here, and one still to come finds the future cancelled and deletes itself.
+            # Both run on the loop: a landed result is deleted here; a later one self-deletes.
             if future.done() and not future.cancelled() and future.exception() is None:
                 _delete(future.result())
             future.cancel()

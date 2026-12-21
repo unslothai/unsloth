@@ -37,6 +37,7 @@ EXPECTED = {
         12: ("model", _W8),
         16: ("model", _W8),
         24: ("dit", _AO),
+        # bf16 where it stays resident: INT8 failed the 0.05 video bar (0.213 LPIPS vs bf16, see video_families).
         32: ("dit", _BF),
         48: ("none", _BF),
         80: ("none", _BF),
@@ -47,7 +48,9 @@ EXPECTED = {
         16: ("both", _W8),
         24: ("model", _W8),
         32: ("model", _W8),
+        # Hosted INT8 where bf16 does not stay resident (the 57 GB bf16 pair).
         48: ("dit", _AO),
+        # bf16 where it stays resident: INT8 failed the 0.05 video bar (see video_families), text encoder streamed.
         80: ("dit", _BF),
     },
     "hv15-480p": {
@@ -122,12 +125,17 @@ def _spoof(
     monkeypatch.setattr(tq, "native_quant_host", lambda t: False)
     monkeypatch.setattr(tq, "native_offload_host", lambda t: True)
     monkeypatch.setattr(V, "stored_denoiser_precision", lambda *a, **k: None)
-    spy = types.SimpleNamespace(plans = [], quant = [], speed = [], seeded = [])
+    # A roomy host unless a test pins one: Auto reads host RAM before keeping the dense A14B pair (CI runners are small).
+    import core.inference.diffusion_small_host as small_host
+
+    monkeypatch.setattr(small_host, "host_ram_mib", lambda: (1 << 30, 1 << 30))
+    spy = types.SimpleNamespace(plans = [], quant = [], speed = [], seeded = [], seed_kw = [])
 
     import core.inference.video_denoiser_prequant as vdp
 
     def _seed(fam, base, *, scheme, **kw):
         spy.seeded.append(scheme)
+        spy.seed_kw.append(kw)
         return {"transformer": object()}
 
     monkeypatch.setattr(vdp, "denoiser_prequant_pipe_kwargs", _seed)
@@ -197,7 +205,7 @@ def test_auto_planner_table(fake_runtime, monkeypatch, family, tier_gib, cap_nam
         assert spy.quant[0]["mode"] == "int8"
 
 
-@pytest.mark.parametrize("family", ["wan2.2-t2v-a14b", "ltx-2"])
+@pytest.mark.parametrize("family", ["ltx-2"])
 def test_auto_keeps_bf16_where_the_dit_stays_resident_at_80(fake_runtime, monkeypatch, family):
     """80 GiB: bf16 DiT stays resident with the text encoder streamed, so auto keeps bf16."""
     spy = _spoof(monkeypatch, tier_gib = 80)
@@ -245,10 +253,93 @@ def test_auto_seeds_the_hosted_artifact_only_where_it_would_quantise(
         assert status["transformer_quant"] == "int8"
 
 
+def test_explicit_int8_still_seeds_the_hosted_a14b_pair_where_bf16_fits(fake_runtime, monkeypatch):
+    """Auto keeps bf16 on an 80 GiB card, but an explicit INT8 pick still loads the hosted INT8 expert pair."""
+    spy = _spoof(monkeypatch, tier_gib = 80)
+    status = VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"], transformer_quant = "int8")
+    assert status["transformer_quant"] == "int8"
+    assert spy.seeded == ["int8"] and not spy.quant
+
+
+@pytest.mark.parametrize(
+    "host_gib, precision", [(32, _AO), (64, _AO), (72, _AO), (83, _BF), (128, _BF)]
+)
+def test_a14b_auto_at_80_keeps_the_hosted_int8_pair_where_dense_bf16_misses_host_ram(
+    fake_runtime, monkeypatch, host_gib, precision
+):
+    """80 GiB card: Auto keeps the bf16 pair only where its dense load (57.2 + 11.4 + 0.5 GB bf16 plus the small-host
+    reserve) fits available host RAM; a smaller host keeps the hosted INT8 pair (14.7 GiB peak RSS measured on A100
+    against 133 GiB for bf16) instead of risking an OOM kill."""
+    import core.inference.diffusion_small_host as small_host
+
+    spy = _spoof(monkeypatch, tier_gib = 80)
+    monkeypatch.setattr(
+        small_host, "host_ram_mib", lambda: (host_gib * GIB, host_gib * GIB - 4 * GIB)
+    )
+    status = VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
+    assert _precision_code(spy, status) == precision
+    if precision == _AO:
+        assert spy.seeded == ["int8"] and _tier_code(spy.plans[-1]) == "none"
+    else:
+        assert not spy.seeded and _tier_code(spy.plans[-1]) == "dit"
+
+
+def test_a14b_host_ram_check_opt_out_keeps_bf16(fake_runtime, monkeypatch):
+    import core.inference.diffusion_small_host as small_host
+
+    monkeypatch.setenv(small_host.HOST_RAM_CHECK_ENV, "0")
+    spy = _spoof(monkeypatch, tier_gib = 80)
+    monkeypatch.setattr(small_host, "host_ram_mib", lambda: (64 * GIB, 60 * GIB))
+    status = VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
+    assert _precision_code(spy, status) == _BF and not spy.seeded
+
+
+def _streaming_supported(monkeypatch):
+    """torchao / diffusers versions and host RAM decide streaming; pin them so the host's install does not."""
+    import core.inference.diffusion_memory as dm
+
+    monkeypatch.setattr(dm, "torchao_scheme_streams", lambda scheme, **kw: True)
+    monkeypatch.setattr(dm, "_torchao_stream_pinnable", lambda plan, reclaimable_host_mib = 0: True)
+
+
 def test_explicit_fp8_refused_with_reason_when_the_dit_must_move(fake_runtime, monkeypatch):
+    """UNSLOTH_VIDEO_FP8_STREAM=0 restores the refusal of an fp8 DiT the plan moves."""
+    _streaming_supported(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_VIDEO_FP8_STREAM", "0")
     _spoof(monkeypatch, tier_gib = 16)
     with pytest.raises(RuntimeError, match = r"moves the DiT .*int8 runs torchao-free"):
         VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "fp8")
+
+
+def test_explicit_fp8_refused_where_the_card_has_no_fp8_gemm(fake_runtime, monkeypatch):
+    """Without Studio's fp8 GEMM (sm_80) a moved DiT cannot stream torchao fp8 weights: still refused."""
+    _streaming_supported(monkeypatch)
+    monkeypatch.setitem(SUPPORTED, (8, 0), {"int8"})
+    _spoof(monkeypatch, tier_gib = 16, cap = (8, 0))
+    with pytest.raises(RuntimeError):
+        VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "fp8")
+
+
+def test_explicit_fp8_streams_the_hosted_torchao_dit_when_the_dit_must_move(
+    fake_runtime, monkeypatch
+):
+    """sm_89+: the hosted fp8 checkpoint is seeded and streamed (torchao_offload_plan), not refused, and the dense
+    shards are not quantised at load."""
+    _streaming_supported(monkeypatch)
+    spy = _spoof(monkeypatch, tier_gib = 16, cap = (8, 9))
+    status = VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "fp8")
+    assert status["transformer_quant"] == "fp8"
+    assert spy.seeded == ["fp8"]
+    assert not spy.quant
+    assert spy.plans[-1].offload_policy in ("group", "streaming")
+    # built on the host: the offload hooks move it block by block (on the card first it OOMed a 16 GiB budget)
+    assert spy.seed_kw[0]["placement_device"] == "cpu"
+
+
+def test_resident_fp8_seed_is_built_on_the_card(fake_runtime, monkeypatch):
+    spy = _spoof(monkeypatch, tier_gib = 24)
+    VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "fp8")
+    assert spy.seed_kw[0]["placement_device"] is None
 
 
 def test_explicit_int8_under_streamed_dit_is_torchao_free(fake_runtime, monkeypatch):

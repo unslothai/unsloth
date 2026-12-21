@@ -92,7 +92,7 @@ function harness(name = "ThreadContextUsageRecount") {
     toolsEnabled: false,
     supportsTools: true,
     supportsBuiltinImageGeneration: false,
-    imageToolsEnabled: false,
+    createImageEnabled: false,
     localImageModelReady: false,
     localVideoModelReady: false,
     reasoningKey: undefined as string | undefined,
@@ -118,6 +118,7 @@ function harness(name = "ThreadContextUsageRecount") {
       scriptAccess: "ask" as "ask" | "never",
     },
     browserToolSelections: [] as unknown[],
+    globalPrompt: { systemPrompt: "", systemVariables: "" },
   };
   const writes: Array<savedUsage.BranchContextUsage | null> = [];
   const refs: Array<{ current: unknown }> = [];
@@ -161,6 +162,10 @@ function harness(name = "ThreadContextUsageRecount") {
       }, storeSource),
     }, refreshSource),
     useChatRuntimeStore,
+    useCreateImageStore: (selector: (snapshot: { enabled: boolean }) => unknown) =>
+      selector({ enabled: state.createImageEnabled }),
+    useGlobalSystemPromptStore: (selector: (snapshot: typeof world.globalPrompt) => unknown) =>
+      selector(world.globalPrompt),
     useBrowserAgentStore,
     browserAgentToolsForTurn,
     useAui: () => aui,
@@ -182,8 +187,8 @@ function harness(name = "ThreadContextUsageRecount") {
     },
     setActiveBranchReader: (reader: typeof branchReader) => { branchReader = reader; },
     messagesContainImage: () => world.image,
-    findLatestUserAudioBase64: () => world.audio ? "audio" : null,
-    findLatestUserVideoBase64: () => world.video ? "video" : null,
+    hasUncountableChatAudio: () => world.audio,
+    hasUncountableChatVideo: () => world.video,
   });
   const render = () => {
     hookIndex = 0;
@@ -281,7 +286,7 @@ test("changing reasoning after opening a legacy chat estimates and recounts its 
   assert.equal(h.world.recounts.length, 1);
 });
 
-for (const setting of ["systemPrompt", "chatTemplate", "tools"] as const) {
+for (const setting of ["systemPrompt", "globalSystemPrompt", "chatTemplate", "tools"] as const) {
   test(`returning to a saved reasoning mode recounts after ${setting} changes`, () => {
     const h = harness();
     const enabled = contextUsageReasoningKey({ enable_thinking: true });
@@ -295,6 +300,8 @@ for (const setting of ["systemPrompt", "chatTemplate", "tools"] as const) {
     h.render();
     if (setting === "systemPrompt") {
       h.state.params.systemPrompt = "Updated instructions";
+    } else if (setting === "globalSystemPrompt") {
+      h.world.globalPrompt = { ...h.world.globalPrompt, systemPrompt: "Answer in English." };
     } else if (setting === "chatTemplate") {
       h.state.loadedChatTemplateOverride = "updated-template";
     } else {
@@ -390,7 +397,7 @@ for (const browserEnabled of [false, true]) {
   });
 }
 
-for (const setting of ["imageToolsEnabled", "localImageModelReady", "localVideoModelReady"] as const) {
+for (const setting of ["createImageEnabled", "localImageModelReady", "localVideoModelReady"] as const) {
   test(`local media ${setting} changes invalidate saved usage when thinking changes`, () => {
     const h = harness();
     const enabled = contextUsageReasoningKey({ enable_thinking: true });
@@ -398,7 +405,7 @@ for (const setting of ["imageToolsEnabled", "localImageModelReady", "localVideoM
     h.state.reasoningKey = enabled;
     h.state.contextUsage = usage(84, enabled);
     h.world.thread.messages = [reply(h.state.contextUsage)];
-    h.state.imageToolsEnabled = true;
+    h.state.createImageEnabled = true;
     h.state.localImageModelReady = true;
     h.render();
     const saved = h.state.contextUsage;
@@ -427,7 +434,7 @@ for (const unavailable of ["disabled", "unsupported", "hosted"] as const) {
     h.state.reasoningKey = enabled;
     h.state.contextUsage = usage(84, enabled);
     h.world.thread.messages = [reply(h.state.contextUsage)];
-    h.state.imageToolsEnabled = unavailable !== "disabled";
+    h.state.createImageEnabled = unavailable !== "disabled";
     h.state.supportsTools = unavailable !== "unsupported";
     h.state.supportsBuiltinImageGeneration = unavailable === "hosted";
     h.render();

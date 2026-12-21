@@ -5,14 +5,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  isMaterializedOllamaLink,
   isOllamaLinkPath,
+  isOllamaMlxModelId,
   isOllamaModelId,
   isStandaloneGgufPath,
+  keepRecoveringCopies,
+  loadingModelId,
   modelDisplayName,
   modelIdsMatch,
   normalizeModelIdentity,
   publicModelId,
   residentModelIdMatches,
+  servedCheckpoint,
 } from "../src/features/hub/lib/model-identity.ts";
 import {
   installLocalStorageFake,
@@ -204,6 +209,18 @@ test("Ollama link paths are recognised the way the resolver excludes them", () =
   assert.equal(isOllamaLinkPath(null), false);
   assert.equal(isOllamaLinkPath("ollama-manifest:%2Fh%2Fllama3"), false);
   assert.equal(isOllamaModelId("ollama-manifest:%2Fh%2Fllama3"), true);
+});
+
+test("an Ollama MLX tag is an Ollama id but never a .gguf link", () => {
+  const dir = "/h/.ollama/models/.studio_links/0c918e29a9/mlx/qwen3.5-4b-mlx";
+  assert.equal(isOllamaModelId(dir), true);
+  assert.equal(isOllamaMlxModelId(dir), true);
+  assert.equal(isOllamaMlxModelId("/h/.ollama/models/.studio_links/q/qwen3-Q4_K_M.gguf"), false);
+  assert.equal(isOllamaMlxModelId("/srv/models/0c918e29a9/mlx/qwen3.5-4b-mlx"), false);
+  assert.equal(modelDisplayName(dir), "qwen3.5-4b-mlx");
+  // The API resolves the checkpoint, so its settings sync; a .gguf link's never do.
+  assert.equal(isMaterializedOllamaLink(dir), false);
+  assert.equal(isMaterializedOllamaLink("/h/.ollama/models/.studio_links/q/qwen3-Q4_K_M.gguf"), true);
 });
 
 // The backfill matches on the folded identity, unambiguous only because storage holds one record per model.
@@ -474,4 +491,32 @@ test("an audio.cpp umbrella folder id is a Hub id, not a path", () => {
     "kokoro-Q8_0",
   );
   assert.equal(publicModelId("audio-cpp/audio.cpp-gguf/../x"), "x");
+});
+
+test("loading status keeps a native GGUF label but shortens a local path", () => {
+  const label = "Qwen3-Q4_K_M.gguf";
+  assert.equal(loadingModelId(label), label);
+  assert.equal(loadingModelId("/models/" + label), "Qwen3-Q4_K_M");
+  assert.equal(
+    loadingModelId("/cache/models--org--repo/snapshots/abc/" + label),
+    "org/repo",
+  );
+});
+
+test("a recovering quant keeps its qualified id, so a sibling quant does not serve it", () => {
+  const q4 = { id: "unsloth/repo-GGUF:Q4_K_M", quant: "Q4_K_M", checkpoint: "unsloth/repo-GGUF:Q4_K_M" };
+  const q8 = { id: "unsloth/repo-GGUF:Q8_0", quant: "Q8_0", checkpoint: "unsloth/repo-GGUF:Q8_0" };
+  const during = [q8];
+  assert.equal(servedCheckpoint(during, "unsloth/repo-GGUF", "Q4_K_M"), "unsloth/repo-GGUF");
+  const kept = keepRecoveringCopies([q4, q8], during, "unsloth/repo-GGUF", "Q4_K_M");
+  assert.equal(servedCheckpoint(kept, "unsloth/repo-GGUF", "Q4_K_M"), q4.checkpoint);
+  assert.equal(keepRecoveringCopies([q4, q8], [q4, q8], "unsloth/repo-GGUF", "Q4_K_M").length, 2);
+  assert.equal(keepRecoveringCopies([q4, q8], during, "unsloth/other-GGUF", "Q4_K_M"), during);
+});
+
+test("a recovering quant that was bare is pinned, so a sibling loaded mid-reload does not serve it", () => {
+  const q4 = { id: "unsloth/repo-GGUF", quant: "Q4_K_M", checkpoint: "unsloth/repo-GGUF" };
+  const q8 = { id: "unsloth/repo-GGUF:Q8_0", quant: "Q8_0", checkpoint: "unsloth/repo-GGUF:Q8_0" };
+  const kept = keepRecoveringCopies([q4], [q8], "unsloth/repo-GGUF", "Q4_K_M");
+  assert.equal(servedCheckpoint(kept, "unsloth/repo-GGUF", "Q4_K_M"), "unsloth/repo-GGUF:Q4_K_M");
 });

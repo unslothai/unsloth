@@ -36,6 +36,11 @@ test("Qwen3.8 reuses the Qwen3.6 sampling table in both modes", () => {
   }
 });
 
+test("an Ollama Qwen3.5 MLX tag gets the table by its checkpoint", () => {
+  const checkpoint = "/h/.studio_links/0c918e29a9/mlx/qwen3.5-4b-mlx";
+  assert.equal(resolveQwenThinkingParams(checkpoint, true)?.presencePenalty, 1.5);
+});
+
 test("the Qwen3.8 Think toggle puts 1.5 in the live chat settings", () => {
   for (const thinkingOn of [true, false]) {
     const store = useChatRuntimeStore.getState();
@@ -60,8 +65,17 @@ test("every status merge is wired to the active Qwen thinking table", () => {
   );
   assert.match(
     source,
-    /if \(status\.inference && supportsReasoning\) \{[\s\S]*?resolveQwenThinkingParams\(\s*checkpointId,\s*reasoningAlwaysOn \|\| current\.reasoningEnabled,\s*\)/,
+    /if \(status\.inference && supportsReasoning\) \{[\s\S]*?resolveQwenThinkingParams\(\s*checkpointId,\s*reasoningAlwaysOn \|\| current\.reasoningEnabled,\s*status\.gguf_variant,\s*\)/,
   );
+});
+
+test("picker samples for the loaded quant and auto-load keeps the requested checkpoint", () => {
+  assert.match(readSrc("features/chat/hooks/use-chat-model-runtime.ts"),
+    /resolveQwenThinkingParams\(\s*modelId,\s*nextReasoningEnabled,\s*loadResponse\.gguf_variant \?\? ggufVariant\s*\)/,
+  );
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /\.setCheckpoint\(loadedModelId, candidate\.ggufVariant \?\? undefined,/);
+  assert.match(adapter, /\.setCheckpoint\(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT,/);
 });
 
 test("Qwen3.8 does not change the generic Qwen3 presence penalty", () => {
@@ -69,4 +83,23 @@ test("Qwen3.8 does not change the generic Qwen3 presence penalty", () => {
     resolveQwenThinkingParams("unsloth/Qwen3-8B-GGUF", true)?.presencePenalty,
     undefined,
   );
+});
+
+test("Qwen4 toggles live sampling and retains small-quant overrides", () => {
+  for (const variant of ["UD-Q4_K_XL", "UD-IQ1_S"]) {
+    useChatRuntimeStore.setState({
+      params: { ...useChatRuntimeStore.getState().params, checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" },
+      activeGgufVariant: variant,
+      activePresetSource: "builtin-default",
+      presetEditedKeys: [],
+    });
+    for (const thinking of [false, true]) {
+      applyQwenThinkingParams(thinking);
+      const { temperature, topP, minP, presencePenalty } = useChatRuntimeStore.getState().params;
+      assert.deepEqual([temperature, topP, minP, presencePenalty], [
+        thinking ? 1 : 0.7, thinking ? 0.95 : 0.8,
+        variant === "UD-IQ1_S" ? 0.01 : 0, thinking && variant === "UD-Q4_K_XL" ? 0 : 1.5,
+      ]);
+    }
+  }
 });

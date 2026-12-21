@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
-import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { PinSolidIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 
@@ -91,6 +91,7 @@ export function GalleryItemMenu({
         <Button
           size={overlay || row ? "icon-xs" : "icon-sm"}
           variant="ghost"
+          title="More"
           aria-label={`More actions for this ${noun}`}
           className={cn(
             // Circular hover, no border: focus returning on close would draw one. Keyboard focus tints instead.
@@ -190,6 +191,7 @@ export function GalleryPinBadge({
       <TooltipTrigger asChild={true}>
         <button
           type="button"
+          title="Unpin"
           aria-label={`Unpin this ${noun}`}
           onClick={onUnpin}
           className={cn(
@@ -198,7 +200,7 @@ export function GalleryPinBadge({
           )}
         >
           <HugeiconsIcon
-            icon={PinIcon}
+            icon={PinSolidIcon}
             className="size-3 group-hover/pin:hidden group-focus-visible/pin:hidden"
           />
           <HugeiconsIcon

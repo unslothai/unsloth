@@ -88,8 +88,7 @@ def test_w8a8_and_weight_only_key_apart():
 
 
 def test_runtime_quantise_and_prequant_scale_dtype_key_apart():
-    # A v2 hosted checkpoint stores fp32 scales; a runtime quantise or a v1 file carries bf16 ones. Different
-    # epilogue graph, so different key.
+    # v2 hosted stores fp32 scales; runtime quantise or v1 bf16 scales need a different key.
     a, b = _int8(), _int8()
     w = b[0].weight
     if type(w).__name__ != "Int8Tensor":
@@ -148,6 +147,9 @@ def test_graph_switches_key_apart_only_off_their_default(monkeypatch, name, defa
         flipped = {
             "on": "0",
             "off": "1",
+            "flag:on": "0",
+            "flag:off": "1",
+            "tri:auto": "0",
             "auto": "0",
             "raw": "torchao",
             "raw:auto": "torchao",

@@ -96,7 +96,14 @@ def _patched_writer(module):
 
 @pytest.mark.parametrize(
     "version, expected",
-    [("0.36.2", False), ("1.17.0", False), ("1.18.0", True), ("1.28.0", True), ("2.0.0", False)],
+    [
+        ("0.36.2", False),
+        ("1.17.0", False),
+        ("1.18.0", True),
+        ("1.28.0", True),
+        ("2.7.0", True),
+        ("3.0.0", False),
+    ],
 )
 def test_only_the_versions_that_need_it_and_that_it_has_been_read_against(
     monkeypatch, version, expected
@@ -458,8 +465,7 @@ def test_a_partial_left_by_another_user_is_not_built_on(monkeypatch, tmp_path):
 
 
 def test_an_unopenable_partial_defers_instead_of_failing_the_download(monkeypatch, tmp_path):
-    """EACCES on another account's partial must defer to the stock writer, not fail the download for
-    good."""
+    """EACCES on another user's partial defers to the stock writer, not a failed download."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
     partial.write_bytes(b"someone else's")
     real_open = os.open

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Known audio.cpp failures, named so clients can offer a fix; raw runtime text is only classified,
-never returned, and details go through sanitize_runtime_tail."""
+"""Known audio.cpp failures; raw text is classified, never returned; see sanitize_runtime_tail."""
 
 from __future__ import annotations
 
@@ -23,6 +22,8 @@ _PATTERNS = tuple(
             r"|cannot (?:read|open) espeak data|needs an audio runtime built with espeak",
         ),
         ("runtime_missing", r"the audio runtime is not installed"),
+        # Unsloth's audio.cpp builds drop cuFFT, so NeuTTS / MioTTS / Plapre codecs refuse CUDA.
+        ("cufft_unsupported", r"cufft is not supported"),
         (
             "family_unknown_to_runtime",
             r"unsupported model family hint:|no registered model loader can load"
@@ -49,10 +50,12 @@ _PATTERNS = tuple(
     )
 )
 _CODES = frozenset(code for code, _ in _PATTERNS) | {"runtime_stopped"}
-_STATUS = {"file_incomplete": 422}  # else 503
+_STATUS = {"file_incomplete": 422, "cufft_unsupported": 400}  # else 503
 
 # Messages that already come from Unsloth Studio, so no runtime line is appended.
-_STUDIO_CODES = frozenset({"runtime_missing", "family_unknown_to_runtime", "espeak_missing"})
+_STUDIO_CODES = frozenset(
+    {"runtime_missing", "family_unknown_to_runtime", "espeak_missing", "cufft_unsupported"}
+)
 
 _UPDATE = "Update it from the update banner in Unsloth Studio, or run `unsloth studio update`."
 _MESSAGES = {
@@ -61,6 +64,9 @@ _MESSAGES = {
     "family_unknown_to_runtime": "{name} needs a newer audio runtime than the one installed. "
     + _UPDATE,
     "espeak_missing": "{name} needs an audio runtime built with eSpeak-ng. " + _UPDATE,
+    "cufft_unsupported": "{name} can't run on an NVIDIA GPU in Unsloth's audio runtime: its audio "
+    "codec needs cuFFT, which isn't included. Set the audio device to CPU in Unsloth Studio, or set "
+    "UNSLOTH_AUDIO_CPP_BACKEND=cpu.",
     "gpu_unavailable": "The audio runtime could not use the GPU. Set the audio device to CPU in "
     "Unsloth Studio, or set UNSLOTH_AUDIO_CPP_BACKEND=cpu.",
     "out_of_memory": "{name} ran out of memory. Free GPU memory, choose a smaller variant, or set "
@@ -134,29 +140,70 @@ def attach_failure(exc: BaseException, failure: Optional[AudioCppFailure]) -> Ba
     return exc
 
 
-# GiB; resident = weights * per_weight + fixed. Generic matches Qwen3-TTS at its 8192-token cap.
+# Generic lines serve unmeasured families; a lower CUDA line would OOM a held-out measured one.
 _GENERIC_PROFILE = (2.5, 1.5)
-# family -> (per_weight, fixed, largest package measured): audio.cpp v0.9.3 peak plus at least
-# 0.9 GiB. Families whose peak grows with the input (VibeVoice) must stay on the generic formula.
+_VULKAN_GENERIC_PROFILE = (1.85, 4.5)
+# Peak keeps growing with the input: past its measured sizes, the CUDA fallback everywhere.
+_UNBOUNDED_FAMILIES = frozenset({"vibevoice"})
+# family -> (per_weight, fixed, largest package GiB), or several such lines by ascending size.
+# Each covers CUDA peak (v0.9.3 unless noted) + 0.9 GiB at default options; a raised token cap can exceed it.
 _MEASURED_PROFILES = {
-    # Peak is a 240 s cover (the longest edit), above a 240 s song; BF16 highest on Vulkan.
+    "ace_step": (0.98, 6.46, 9.4),
+    "breeze_tts": (0.55, 5.18, 6.9),
+    # Covers convert sources up to 30 s; a 60 s source peaks at 12.7 GiB.
+    "chatterbox": (0.05, 5.98, 3.5),
+    "cosyvoice3": (0.6, 2.82, 6.6),
+    # v0.9.6 peaks; flat from 1,000 to 6,000 characters.
+    "fish_audio": (0.7, 6.19, 9.6),
+    "heartmula": (2.5, 1.48, 7.2),
+    # Measured at the default 2048-token chunk cap; a higher max_tokens grows the cache.
+    "higgs_audio_tts": (1.0, 2.4, 8.0),
+    # Also covers the 2.74 GiB #16514 measured for Q8_0 (whole device).
+    "kokoro_tts": (0.0, 3.65, 0.9),
+    "midashenglm_gen": (1.0, 1.69, 3.2),
+    "minimax_music3": (0.7, 8.49, 12.7),
+    "moss_tts_v15": (0.95, 0.74, 19.2),
+    "omnivoice": (0.05, 5.29, 1.6),
+    # 0.6B gets its own line (v0.9.6 peaks); one through 1.7B put 0.6B Q8_0 past a used 8 GB card.
+    "qwen3_tts": ((0.98, 5.16, 2.35), (1.5, 4.44, 4.3)),
+    "stable_audio": (1.5, 1.17, 5.5),
+    # Covers a 600-word script (about 3 min of audio, v0.9.6) on CUDA and Vulkan; longer can OOM.
+    "vibevoice": (1.84, 3.2, 9.86),
+    # Kept from #16514 (whole-device peaks above these runs); also covers Vulkan, so no entry there.
+    "voxcpm2": (2.2, 4.7, 8.9),
+    "voxtral_tts": (1.0, 2.0, 7.5),
+    "yue2": (1.03, 4.88, 7.1),
+}
+# The same inputs on audio.cpp's Vulkan build (AMD hosts); a family absent here uses its CUDA line.
+_VULKAN_PROFILES = {
     "ace_step": (1.15, 5.55, 9.4),
-    "chatterbox": (1.0, 3.5, 3.5),
-    # Peak is a 240 s song with 20,000 characters of lyrics, above the generic formula on Vulkan.
+    "breeze_tts": (0.0, 12.1, 6.9),
+    "chatterbox": (0.25, 5.25, 3.5),
+    "cosyvoice3": (0.6, 4.38, 6.6),
+    # Not measured on Vulkan: the Vulkan fallback.
+    "fish_audio": (1.85, 4.5, 9.6),
     "heartmula": (2.5, 2.7, 7.2),
-    "higgs_audio_tts": (1.0, 2.0, 4.8),
-    "kokoro_tts": (1.0, 3.5, 0.2),
-    # Flat in length: 10 s and the 80 s cap peak the same.
+    "higgs_audio_tts": (0.95, 2.94, 8.0),
+    "kokoro_tts": (0.1, 3.89, 0.9),
     "midashenglm_gen": (1.0, 2.25, 3.2),
-    # Peak is 4 batched takes at the cap (Small 120 s, Medium 240 s); F16 highest on Vulkan.
+    "minimax_music3": (0.7, 9.41, 12.7),
+    "moss_tts_v15": (1.0, 2.63, 19.2),
+    "omnivoice": (0.05, 7.67, 1.6),
+    "qwen3_tts": (1.1, 8.87, 4.3),
     "stable_audio": (1.8, 0.65, 5.5),
-    "voxcpm2": (2.2, 4.7, 4.5),
-    "voxtral_tts": (1.0, 2.0, 4.4),
-    # Peak is 20,000 characters of lyrics run to the 9000-token (360 s) cap, highest on Vulkan.
+    "voxtral_tts": (1.7, -0.64, 7.5),
     "yue2": (1.2, 4.45, 7.1),
 }
 # Families measured far higher on pre-Ampere NVIDIA cards (YuE2 on a T4): the generic formula there.
 _NOT_BEFORE_AMPERE = frozenset({"yue2"})
+
+
+def _runtime_backend() -> Optional[str]:
+    """The installed audio.cpp's backend ("cuda", "vulkan", ...), or None when none is installed."""
+    from core.inference.audio_cpp_server import find_audio_cpp_server_binary, select_backend
+
+    binary = find_audio_cpp_server_binary()
+    return select_backend(binary, False) if binary else None
 
 
 def _may_have_pre_ampere_nvidia_card() -> bool:
@@ -170,7 +217,6 @@ def _may_have_pre_ampere_nvidia_card() -> bool:
 
 
 def gpu_estimate_applies(audio_type: Optional[str]) -> bool:
-    """Whether the placement check sizes an Auto load of ``audio_type`` with its estimate."""
     import utils.hardware as hardware
     from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES
     from core.inference.audio_device import audio_load_runs_on_cpu
@@ -183,17 +229,38 @@ def gpu_estimate_applies(audio_type: Optional[str]) -> bool:
 
 
 def estimate_resident_gb(size_bytes: int, family: Optional[str] = None) -> float:
-    """Resident GPU memory for an audio.cpp package: weights plus graph and cache buffers.
-    A measured family uses its own profile; a package past the sizes measured for it gets the
-    larger of that profile and the generic one."""
+    """Resident GPU memory; a package past its measured sizes gets the larger of its profile and generic."""
     weights_gb = size_bytes / (1024**3)
-    generic = weights_gb * _GENERIC_PROFILE[0] + _GENERIC_PROFILE[1]
+    backend = _runtime_backend()
+
+    def pick(cuda, vulkan):
+        # Not installed yet, or a build measured on neither (HIP, CPU): both, and the larger wins.
+        return {"cuda": [cuda], "vulkan": [vulkan]}.get(backend, [cuda, vulkan])
+
+    generics = (
+        [_GENERIC_PROFILE]
+        if family in _UNBOUNDED_FAMILIES
+        else pick(_GENERIC_PROFILE, _VULKAN_GENERIC_PROFILE)
+    )
+    generic = max(weights_gb * per_weight + fixed for per_weight, fixed in generics)
     profile = _MEASURED_PROFILES.get(family or "")
     if profile is None or (family in _NOT_BEFORE_AMPERE and _may_have_pre_ampere_nvidia_card()):
         return round(generic, 2)
-    per_weight, fixed, measured_up_to_gb = profile
-    measured = weights_gb * per_weight + fixed
+    profiles = pick(profile, _VULKAN_PROFILES[family]) if family in _VULKAN_PROFILES else [profile]
+    lines = [_profile_line(profile, weights_gb) for profile in profiles]
+    measured = max(weights_gb * per_weight + fixed for per_weight, fixed, _largest in lines)
+    measured_up_to_gb = min(_profile_lines(profile)[-1][2] for profile in profiles)
     return round(measured if weights_gb <= measured_up_to_gb else max(measured, generic), 2)
+
+
+def _profile_lines(profile: tuple) -> tuple:
+    return profile if isinstance(profile[0], tuple) else (profile,)
+
+
+def _profile_line(profile: tuple, weights_gb: float) -> tuple:
+    """The first line measured up to this size; past them all, the last."""
+    lines = _profile_lines(profile)
+    return next((line for line in lines if weights_gb <= line[2]), lines[-1])
 
 
 def smaller_variants(
@@ -202,8 +269,7 @@ def smaller_variants(
     free_gb: Optional[float] = None,
     limit: int = 3,
 ) -> list[dict]:
-    """Variants with a lower estimate than the loaded one, largest first; only those that fit
-    ``free_gb``. Byte size alone is not enough: ACE-Step base is a few bytes under turbo."""
+    """Lower-estimate variants fitting free_gb, largest first; byte size misorders (ACE-Step)."""
     if model is None:
         return []
     from core.inference.audio_cpp_models import quant_label, resolve

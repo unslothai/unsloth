@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turn-end stop tokens for chat models: some checkpoints set eos to a bare document terminator
-while chat turns end with <|im_end|>, so generation runs on. Markers come from the chat_template,
-not vocab membership, since base models may carry unused ChatML tokens. Dependency-light for unit
-tests."""
+"""Turn-end stop tokens for chat models; eos may be a bare document terminator, so generation runs
+past <|im_end|>; markers from chat_template, not vocab (base models may carry unused ChatML)."""
 
 from typing import Optional
 
-# Canonical assistant-turn-end markers per chat family.
 _CHAT_TURN_END_TOKENS = (
     "<|im_end|>",
     "<|eot_id|>",
@@ -63,10 +60,33 @@ def resolve_chat_turn_end_eos_ids_using(template_tokenizer, id_tokenizer) -> lis
 
 
 def resolve_chat_turn_end_eos_ids(tokenizer) -> list:
-    """tokenizer.eos plus any canonical turn-end marker the model's chat_template
-    actually uses. Cheap (convert_tokens_to_ids per marker, no get_vocab); intended
-    to be resolved once at load. Returns eos unchanged for harmony templates."""
+    """tokenizer.eos plus turn-end markers the chat_template uses; resolve at load, harmony keeps eos."""
     return resolve_chat_turn_end_eos_ids_using(tokenizer, tokenizer)
+
+
+def merge_chat_eos_ids(checkpoint_eos, turn_end_ids) -> list:
+    """Checkpoint stops plus turn-end ids. Passed to ``generate()`` this replaces the checkpoint's own list,
+    which may hold stops no template marker names: a tool handoff, or GLM's next-role tokens."""
+    return sorted(_eos_id_set(checkpoint_eos) | set(turn_end_ids or ()))
+
+
+# Gemma 4 sometimes reopens the handoff right after a tool result; as a stop token it ends the reply empty.
+_TOOL_RESULT_END = "<tool_response|>"
+_TOOL_RESULT_START = "<|tool_response>"
+
+
+def post_tool_suppress_ids(tokenizer, prompt, stop_token_ids) -> list:
+    """Ids that may not begin the reply to a tool result: the tool-handoff stop, when ``prompt`` ends with one."""
+    if not isinstance(prompt, str) or not prompt.endswith(_TOOL_RESULT_END):
+        return []
+    try:
+        tid = tokenizer.convert_tokens_to_ids(_TOOL_RESULT_START)
+    except Exception:
+        return []
+    # unk can share an id with eos, which must stay available.
+    if tid is None or tid == getattr(tokenizer, "unk_token_id", None):
+        return []
+    return [int(tid)] if int(tid) in _eos_id_set(stop_token_ids) else []
 
 
 def chat_eos_repair(current_eos, turn_end_ids) -> Optional[list]:

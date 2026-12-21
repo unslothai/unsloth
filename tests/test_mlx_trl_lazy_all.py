@@ -275,6 +275,14 @@ for stem in ("DPO", "ORPO", "KTO", "GRPO", "CPO"):
     assert type(pickle.loads(pickle.dumps(cfg))) is config, stem
 for name in ("PatchDPOTrainer", "PatchKTOTrainer", "PatchFastRL"):
     assert getattr(unsloth, name)() is None
+import unsloth_zoo.rl_environments as rl_env
+for name in ("check_python_modules", "create_locked_down_function", "execute_with_time_limit", "Benchmarker", "is_port_open", "launch_openenv"):
+    assert getattr(unsloth, name) is getattr(rl_env, name), name
+for name in ("FastLlamaModel", "FastMistralModel", "FastQwen2Model", "FastQwen3Model", "FastFalconH1Model"):
+    assert getattr(unsloth, name) is unsloth.FastLanguageModel, name
+from datasets import Dataset
+rows = unsloth.to_sharegpt(Dataset.from_list([{"q": "a", "a": "b"}] * 2), merged_prompt="{q}", output_column_name="a")
+assert rows[0]["conversations"] == [{"from": "human", "value": "a"}, {"from": "gpt", "value": "b"}]
 
 # TRL's own positional order, ref_model and a trainer-level config field.
 cfg = trl.DPOConfig(max_steps=1, max_length=512, max_prompt_length=64)
@@ -340,6 +348,46 @@ assert trl.DPOTrainer(model=model, args=raw, train_dataset=[]).args.max_seq_leng
 for length, expected in ((64, 64), (512, 96)):
     raw = zoo.MLXDPOConfig(max_steps=1, max_seq_length=length)
     assert trl.DPOTrainer(model=model, args=raw, train_dataset=[]).args.max_seq_length == expected
+""")
+
+
+@_needs_real_mlx
+def test_sft_ends_only_plain_completions_with_eos():
+    _run_shim_probe("""
+from datasets import Dataset
+def append_eos(rows, config = None, **kwargs):
+    config = config or trl.SFTConfig(output_dir = "o")
+    trainer = trl.SFTTrainer(model = model, args = config, train_dataset = rows, **kwargs)
+    return trainer.args.append_eos
+plain = [{"prompt": "q", "completion": "a"}]
+turn = lambda role: [{"role": role, "content": "hi"}]
+chat = [{"prompt": turn("user"), "completion": turn("assistant")}]
+text = [{"text": "<|im_start|>user"}]
+for rows in (plain, Dataset.from_list(plain), Dataset.from_list(plain).to_iterable_dataset()):
+    assert append_eos(rows) is True, type(rows)
+# Chat templates and formatted text end their own turns.
+for rows in (chat, text, []):
+    assert append_eos(rows) is False, rows
+assert append_eos(plain, formatting_func = lambda row: row["completion"]) is False
+assert append_eos(plain, trl.SFTConfig(output_dir = "o", append_eos = False)) is False
+assert append_eos(text, trl.SFTConfig(output_dir = "o", append_eos = True)) is True
+# A reused config follows each trainer's own rows.
+config = trl.SFTConfig(output_dir = "o")
+assert (append_eos(plain, config), append_eos(text, config)) == (True, False)
+""")
+
+
+@_needs_real_mlx
+def test_sft_full_sequence_loss_does_not_end_a_text_column_twice():
+    _run_shim_probe("""
+rows = [{"prompt": "q", "completion": "a", "text": "<|im_start|>user"}]
+def append_eos(**kwargs):
+    config = trl.SFTConfig(output_dir = "o", **kwargs)
+    return trl.SFTTrainer(model = model, args = config, train_dataset = rows).args.append_eos
+# Full-sequence loss renders "text", which ends its own turns.
+assert append_eos(completion_only_loss = False) is False
+# The default loss renders prompt + completion.
+assert append_eos() is True
 """)
 
 
@@ -410,6 +458,10 @@ assert trl.DPOConfig(output_dir="o").max_prompt_length == (None if modern else 5
 assert trl.DPOConfig(output_dir="o", max_prompt_length=64).max_prompt_length == 64
 grpo = trl.GRPOConfig(output_dir="o", num_generations=2, per_device_train_batch_size=2)
 assert grpo.max_completion_length == (512 if Version(trl.__version__) >= Version("1.10.0") else 256)
+assert grpo.loss_type == "dapo"
+assert trl.KTOConfig(output_dir="o").loss_type == "kto"
+assert trl.CPOConfig(output_dir="o").loss_type == "sigmoid"
+assert trl.SFTConfig(output_dir="o").loss_type == "nll"
 
 over = trl.DPOTrainer(model=model, args=trl.DPOConfig(output_dir="o"), train_dataset=[], max_grad_norm=0, dataset_order="default").args
 assert (over.max_grad_norm, over.dataset_order) == (0, "default")

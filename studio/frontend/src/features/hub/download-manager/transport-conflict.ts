@@ -105,7 +105,15 @@ export type DownloadStartOutcome = "started" | "conflict" | "busy" | "error";
 function isJobActiveFor(req: DownloadRequest): boolean {
   const job = getState().jobs[jobKeyOf(req.kind, req.repoId, req.variant)];
   if (!job || !ACTIVE_STATES.has(job.state)) return false;
-  return !scopedFileSetDiffers(job, req);
+  return !scopedFileSetDiffers(job, req) && !engramTableDiffers(job, req);
+}
+
+// One quant fetched with another Engram table is a different set of files, so not this start.
+function engramTableDiffers(job: ManagedDownload, req: DownloadRequest): boolean {
+  return (
+    (job.engramPrecision ?? "").toUpperCase() !==
+    (req.engramPrecision ?? "").toUpperCase()
+  );
 }
 
 // A shared scope slot counts as this transfer only if it fetches the same files; a job with
@@ -123,13 +131,18 @@ function scopedFileSetDiffers(
   );
 }
 
+/** The guard below refuses this start as "busy" without a toast: another job owns the repo. */
+export function startRefusedAsBusy(req: DownloadRequest): boolean {
+  return hasActiveOrPendingStart(req) && !isJobActiveFor(req);
+}
+
 async function runWithPendingStartGuard(
   req: DownloadRequest,
   action: () => Promise<DownloadStartOutcome>,
 ): Promise<DownloadStartOutcome> {
   const startKey = pendingStartKey(req);
   if (hasActiveOrPendingStart(req)) {
-    if (!isJobActiveFor(req)) return "busy";
+    if (startRefusedAsBusy(req)) return "busy";
     // Returns "started" without running the action, so this is the only feedback.
     showCallerToast(
       jobKeyOf(req.kind, req.repoId, req.variant),
@@ -152,10 +165,15 @@ async function runWithPendingStartGuard(
 
 /** Pin the destination before the preflight awaits, and resume a stopped job where it started. */
 export function withDownloadDir(req: DownloadRequest): DownloadRequest {
-  if (req.kind !== DOWNLOAD_KIND.MODEL || req.downloadDir !== undefined) {
-    return req;
-  }
-  const previous = getState().jobs[jobKeyOf(req.kind, req.repoId, req.variant)];
+  if (req.kind !== DOWNLOAD_KIND.MODEL) return req;
+  if (req.downloadDir !== undefined || req.updateCachePath) return req;
+  const key = jobKeyOf(req.kind, req.repoId, req.variant);
+  const previous = getState().jobs[key];
+  const stopped = previous?.state === "cancelled" || previous?.state === "error";
+  const updateCachePath =
+    (stopped ? previous.updateCachePath : undefined) ??
+    runtimeRegistry.updateTargets.get(key);
+  if (updateCachePath) return { ...req, updateCachePath };
   // Only a cancel leaves a partial worth resuming; a failed start may have been the folder itself.
   return {
     ...req,

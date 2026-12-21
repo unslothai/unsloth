@@ -37,6 +37,7 @@ from .selectors import (
     num_experts_of,
 )
 from .engage import EngagementError, count_lowp_gemms, engaged, record, require, strict_engage
+from .availability import fp8_lora_available, int8_lora_available
 
 __all__ = [
     "FLOAT8_TRAINING_NAMES",
@@ -69,4 +70,6 @@ __all__ = [
     "record",
     "require",
     "strict_engage",
+    "fp8_lora_available",
+    "int8_lora_available",
 ]

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import {
   Dialog,
   DialogContent,
@@ -83,7 +85,8 @@ import {
 import { isModEnter, modEnterLabel } from "../lib/keyboard-shortcuts";
 import type { ExampleOs } from "./api-example-parts";
 import { buildDecisionCurl } from "./decision-api-snippets";
-import { type LucideIcon, PlayIcon } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SHORTCUT = modEnterLabel();
 
@@ -1236,7 +1239,7 @@ export function DecisionTryDialog({
               )}
             </div>
 
-            <div className="z-10 flex shrink-0 items-center justify-between gap-3 border-t border-border/70 bg-card px-4 py-3 max-lg:sticky max-lg:bottom-0 sm:px-6">
+            <div data-sticky-bar="" className="z-10 flex shrink-0 items-center justify-between gap-3 border-t border-border/70 bg-card px-4 py-3 max-lg:sticky max-lg:bottom-0 sm:px-6">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild={true}>
                   <Button
@@ -1288,9 +1291,9 @@ export function DecisionTryDialog({
                   <PlayIcon strokeWidth={1.75} className="size-4" />
                 )}
                 {t("decisions.run")}
-                <kbd className="rounded-full bg-background/20 px-1.5 py-0.5 font-mono text-ui-10 text-background/90">
+                <ShortcutKbd className="bg-background/20 text-background/90">
                   {SHORTCUT}
-                </kbd>
+                </ShortcutKbd>
               </Button>
             </div>
           </div>

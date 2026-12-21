@@ -1,5 +1,243 @@
 # MCP in Unsloth Studio
 
+## Connectors
+
+Open **Settings → Connectors** to add a catalog service such as Notion or GitHub, or
+**Custom connector** for any remote MCP endpoint. Use **Manage MCP servers** in chat for
+local commands, multiple HTTP headers and JSON import.
+
+The switch in **Settings → Connectors** controls whether the service is available
+across chats. Use the composer's **MCP** menu to choose apps for the current chat.
+Choosing one app while MCP is off starts with that app alone. The project and
+assistant can further restrict the selection. Apps excluded by those settings appear
+as **Outside this chat**. Type an app name to search the full connector catalog.
+
+**From your other apps** lists remote servers already set up in Claude Code, Claude, Cursor
+or Codex on the computer running Studio. The list appears only to the owner in a local
+Studio session with Remote and LAN access off. Studio respects the Codex profile in
+`CODEX_HOME` and the Claude Code profile in `CLAUDE_CONFIG_DIR` when configured.
+Claude Code entries show their source project and start disabled when scoped to one.
+Enabling one in Settings makes it available across chats. Studio does not link an
+external project to a Studio project automatically.
+
+**Connect** checks that the entry still matches the card and tests token-based connections
+before saving. If the source changed, review the refreshed card and connect again. A
+warning about one entry can appear alongside other usable entries. A pasted config may
+use `${NAME}`, `${NAME:-default}` or `${env:NAME}` under the same local conditions.
+The values come from the environment Studio was started in.
+
+Local API clients must pass the card's `revision` from `GET /api/mcp/servers/import/local/scan`
+with `source` and `names` to `POST /api/mcp/servers/import/local`. For a batch, send
+`revisions` instead, mapping each selected name to its revision from the same source.
+A missing or stale revision returns HTTP 409. Scan again before retrying.
+
+For detected OAuth services, review **OAuth client settings** to register the callback
+and supply a client secret if needed. Studio can use a detected client ID and leaves
+the source application's secret in place. **Back** cancels a pending sign-in from
+a detected app. You can close the provider window if it remains open.
+
+Studio re-reads a remote server's tool list in the background once it is ten minutes old,
+so a tool added on the provider's side shows up on the following message. A chat keeps one
+connection per signed-in connector instead of reconnecting for every tool call (Slack and
+Google Workspace still reconnect, to check the granted permissions each time). An older
+server that only speaks SSE is detected on the first connection, whatever its address.
+When a tool call fails because a connector needs a sign-in, the chat shows a **Sign in**
+button at that call.
+
+Open a connector to choose its tools. A disabled tool is unavailable to the model and to
+embedded MCP apps. **Select none** and **Select all** cover the current list, including
+app-only tools and, when available, the resource reader. Restrictions on temporarily
+missing tools are kept. Codex imports preserve disabled tools and any explicit tool
+allowlist. Newly discovered tools outside that allowlist remain unavailable.
+
+For a custom connector with one saved header, choosing **None** removes the header on
+save. To keep a routing header while changing authentication, use **Manage MCP servers**.
+
+Checking a connection lists capabilities without running a tool. GitHub uses a
+fine-grained personal access token. **Replace token** checks the new token before updating
+the server, keeping its project references and tool settings.
+
+### Sign in
+
+**Sign in** opens the provider in a new window, which returns to
+`/api/mcp/servers/oauth/callback` at the Studio address you opened. If the provider needs
+an OAuth client, register the exact redirect URL Studio shows; a new Studio address may
+need another redirect URL. Wait for Studio to exchange the code and list the tools.
+**Copy link** gives the same sign-in page for another browser or device.
+
+A custom connector left on **OAuth 2.0** whose server asks for no sign-in is saved without
+one. When a provider does not register apps automatically, Studio opens **Advanced** so you
+can enter the client ID and secret of an OAuth app you created with that provider.
+
+Each connector's web sign-in is stored separately on the backend, even when two servers
+share a URL. Cancelling an account switch keeps the previous sign-in. A migrated legacy
+login's old credentials are removed once the last legacy server at that URL has switched
+or been removed. If the provider revokes access, choose **Sign in** again. Web sign-ins
+saved by earlier development builds may need a new sign-in.
+
+### Google Workspace
+
+Open **Settings → Connectors → Google Workspace**. If your operator has supplied
+a client, click **Connect** beside an app. Otherwise, set up one client for all
+six services. Studio requests access separately for each app.
+
+1. Choose **Google Cloud** to open [Google's personal setup](https://developers.google.com/workspace/guides/configure-mcp-servers).
+   Leave **Use this client for an AI-powered agent** enabled.
+2. On desktop or when Studio is open at HTTP localhost or a loopback IP,
+   select **Desktop app**. Google handles the local return address. For a remote
+   HTTPS installation, choose **Web application** and register the exact redirect
+   URL Studio displays. A changed hostname requires an updated URL.
+3. Paste the client JSON in Studio, drop the file onto the setup panel or choose
+   **Import client JSON**. Studio extracts the client ID and secret. Select **Connect**
+   beside an app and sign in with the account that created the personal client.
+
+For a shared installation, use a web client with your own stable HTTPS domain
+and configure the Google Cloud audience and consent screen. The **Advanced**
+section links to project creation and API settings. For an app in testing, add
+the users as test users.
+
+Studio requests Gmail read and draft access, read-only Drive and Calendar access, and
+editing access for Sheets, Docs and Slides, plus offline access so the backend can refresh
+tokens without a browser.
+
+Use each app’s switch to turn it on or off in chat. Select the app to manage its tools.
+**Change → Save** replaces the shared client and signs out every service using it. Operators can set both `UNSLOTH_GOOGLE_MCP_CLIENT_ID` and
+`UNSLOTH_GOOGLE_MCP_CLIENT_SECRET` on the backend to provide a client for all users. These
+credentials apply only to the catalog's Google endpoints.
+
+### Slack
+
+Open **Settings → Connectors → Slack**. Studio uses Slack's hosted MCP server. Each
+Studio account signs in to Slack separately. The OAuth exchange runs on your Studio
+backend, with no Unsloth-hosted OAuth service.
+
+**Personal setup**
+
+1. Choose **Create Slack app**. Slack opens in a new tab. Pick a workspace and
+   create the prefilled internal app. It enables MCP and requests only public channel
+   search and read access. Your workspace may require administrator approval.
+2. Copy the client ID and secret from Slack's **Basic Information** into Studio.
+   You can paste both into **Client ID** if you include their labels.
+   Choose **Connect Slack** and approve the request in Slack.
+
+To reuse an internal app, use its credentials in step 2 and skip creating the app
+in Slack. Enable MCP under **Agents** and register the Studio address followed by
+`/api/mcp/servers/oauth/callback` under **OAuth & Permissions**. Add the user token
+scopes `channels:read`, `channels:history` and `search:read.public`.
+[Slack's setup guide](https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/)
+explains which apps can use MCP. Use a stable HTTPS address for remote Studio. Update
+Slack's redirect URL when a temporary tunnel changes.
+
+**Team setup**
+
+When an operator has configured Slack, selecting its tile opens sign-in directly.
+To share an internal Slack app across a workspace, include the user
+scopes the team may need and register each Studio callback address. Set both
+`UNSLOTH_SLACK_MCP_CLIENT_ID` and `UNSLOTH_SLACK_MCP_CLIENT_SECRET` in the
+Studio backend environment and restart Studio. Users choose **Connect Slack**
+to sign in without entering the app credentials. Existing personal clients take precedence.
+These environment settings apply only to the Slack catalog connector.
+
+**Changing permissions**
+
+Open the saved connector and choose **Slack permissions** to opt into private
+channels, direct messages (including group messages), sending and scheduling messages,
+or file uploads. Add any new scopes to the Slack app first. Saving a different
+selection clears the old Studio login and tool list and starts sign-in again.
+If Slack returns a different set of permissions,
+including an older, broader grant, revoke the prior authorization in Slack and reconnect.
+Per-tool switches can further limit access in Studio. They don't change the Slack grant.
+
+### Dropbox, Discord and Telegram
+
+These connectors run MCP tools inside Studio, read-only except Telegram's send. You don't need a
+separate MCP server. Studio contacts the provider directly and passes the tool
+results to the model selected for the chat. A remote model can therefore receive
+the content you ask it to read. Connect only accounts and channels you have
+permission to use. Treat text in messages and documents as untrusted content.
+
+#### Dropbox
+
+Choose **Settings → Connectors → Dropbox**. With an operator-supplied app,
+this opens Dropbox consent directly. If Studio asks for an app key, set it up
+once for your account.
+
+1. Create a [scoped app](https://www.dropbox.com/developers/apps/create). Use
+   **App folder** for a dedicated folder or **Full Dropbox** to read existing files.
+2. Enable `account_info.read`, `files.metadata.read` and `files.content.read`
+   under **Permissions** and submit the changes. Copy **App key** from **Settings**.
+3. Enter the key in Studio and choose **Sign in**. Approve access in Dropbox,
+   paste the one-time code back into Studio and choose **Connect**.
+
+This uses [Dropbox's no-redirect PKCE flow](https://dropbox-sdk-python.readthedocs.io/en/latest/api/oauth.html).
+The personal setup needs no app secret, registered callback or public address.
+Try “Find my project notes and summarize the latest file.”
+
+Operators can set `UNSLOTH_DROPBOX_MCP_CLIENT_ID` to the app key. To skip
+copying a code, add the Studio URL ending in `/api/mcp/servers/oauth/callback`
+to the Dropbox app's **Redirect URIs** and set `UNSLOTH_DROPBOX_MCP_REDIRECT_URI`
+to that exact value. For example, use
+`http://localhost:8888/api/mcp/servers/oauth/callback` for a local server
+on port 8888. Studio uses the code flow on other addresses. Existing clients
+configured with `UNSLOTH_DROPBOX_MCP_CLIENT_SECRET` and no explicit redirect
+setting retain browser redirects. Restart Studio after changing environment
+variables. Each Studio user still authorizes their own account.
+
+Dropbox supports UTF-8 text (including CSV), text-based
+PDF, DOCX and XLSX previews up to 8 MiB per file. XLSX previews read stored cell
+values without running formulas or macros. A formula without a cached value appears
+with its expression and a warning. Results are paged by character offset.
+Large documents may be truncated.
+
+#### Discord
+
+1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
+   Enable **Message Content Intent** on the Bot page. Discord may require approval.
+2. Open **Settings → Connectors → Discord** and enter the bot token. Studio verifies
+   the bot and retrieves its public application ID. Use **Replace token** if you rotate it.
+3. Choose **Add to server** if the bot is not installed yet. Studio preselects
+   **View Channels** and **Read Message History**. Choose a server and review
+   access in Discord. Limit permissions to the intended channels. Anyone using
+   this connection can read what the bot can read.
+
+Try “List my Discord servers, then summarize recent posts in #general.” The tools
+list servers, channels and active threads and read recent messages in server
+channels and threads. Personal DMs, message posting and training on Discord messages
+are outside this connector. Follow the [Discord Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy).
+
+#### Telegram
+
+1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot` and copy the
+   token it returns.
+2. Open **Settings → Connectors → Telegram** and paste the token. Studio checks it with
+   Telegram and stores it on the backend. Use **Replace token** if you revoke it.
+3. Message the bot, or add it to a group. It sees only what is sent after that.
+
+Try “What did people send my Telegram bot today?” or “Reply to Ada on Telegram that I'm
+on it.” The tools list chats, read recent messages and send a message as the bot. Telegram
+keeps a bot's incoming messages for 24 hours and has no older history. In a group the bot
+sees only commands and replies to it unless you turn privacy mode off in BotFather or make
+it an admin. A bot that delivers to a webhook offers only **Send Message**. After
+removing a webhook, use **Check connection** to restore the read tools. Turn **Send Message**
+off under the connector's tools for a read-only setup. Your personal chats are never
+reachable: this is a bot, not your account.
+
+### GitHub
+
+Open **Settings → Connectors → GitHub** and follow the link to GitHub's
+[fine-grained token form](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
+Studio fills in the name, description and read permissions for repository contents,
+metadata, issues and pull requests. Choose the owner, repositories and expiration.
+Review the permissions, generate a token and paste it into Studio. An organization
+may require approval. You can also use an existing token. Its permissions determine
+which actions GitHub allows.
+
+### HubSpot
+
+Under **Development → MCP Connectors**, create an MCP connector and add Studio's
+redirect URL. HubSpot picks the scopes. Paste the client ID and secret on the
+connector's sign-in form.
+
 ## Connect Blender MCP
 
 Blender MCP is **disabled by default**. Unsloth Studio downloads a pinned, checksum-verified
@@ -17,6 +255,14 @@ in Unsloth Studio's Python package or desktop build.
    Lab repository, then to install MCP. Alternatively, search **MCP** in
    **Get Extensions** after adding the repository.
 4. Enable and start the add-on bridge, keep Blender open, then **Test connection**.
+   A Blender that is not on `PATH` (an unpacked Linux tarball) shows as not found
+   until this test reaches it.
+
+**Enable Blender MCP** also turns MCP on in the current chat. Every chat keeps its
+own MCP setting, so in another chat turn MCP on from the **+** menu. If the model
+looks for Blender or runs `pip install bpy` in its sandbox, that chat has no
+Blender tools: MCP is off there, or its project limits the MCP servers. The
+**Editor preview** panel below is a separate add-on; scene edits do not need it.
 
 A green dot means Blender is connected; amber means only the MCP server is connected.
 Setup help stays in the same Blender entry. Advanced settings configure the bridge
@@ -35,12 +281,101 @@ Downloads are staged and verified before activation; failures leave the server
 disabled and can be retried with **Enable Blender MCP**. Merely opening the dialog
 or launching Unsloth Studio does not download anything.
 
+On a Studio host using its managed HTTPS tunnel, the operator can set
+`UNSLOTH_STUDIO_HOSTED_BLENDER_MCP=1` to offer scene inspection and mesh
+editing from the built-in **Blender** entry. Start the Blender Lab add-on on the
+same host at `127.0.0.1:9876`. The Studio owner enables it and approves scene
+access in chat. This mode offers typed scene tools while the local-command
+policy continues to govern Python execution and background Blender processes.
+
+## Connect Unity, Unreal Engine, Godot, Figma or Roblox Studio
+
+These are **disabled by default** and work like Blender: open the chat's MCP menu, pick
+**Unity** or **Unreal Engine** (Godot, Figma and Roblox Studio are under **More**), approve the
+execution warning and choose **Enable**. Each app runs its own MCP server, so Unsloth Studio downloads
+nothing: it connects to `http://127.0.0.1:<port>/mcp` on the backend machine, or for Roblox Studio
+starts the launcher Studio ships.
+
+Unity, Unreal Engine, Godot and Blender MCP run code outside Unsloth's sandbox, even with **Sandbox High**
+on. That code can access any file the app can, including files outside your project. In **Run
+automatically** mode, enabled MCP tools can run without asking.
+
+| App | MCP server | Default | Notes |
+|---|---|---|---|
+| Unity | [MCP for Unity](https://github.com/CoplayDev/unity-mcp) | 8080 | Start the server in **Window → MCP for Unity** with the HTTP transport. **Test connection** turns green once an Editor has joined (`/api/instances`). |
+| Unreal Engine | Epic's [Unreal MCP](https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor) plugin (UE 5.8+) | 8000 | Turn on **Unreal MCP** and **All Toolsets** in Edit > Plugins (off by default in 5.8); no auth. For the community [EngineWire](https://github.com/ChiR24/Unreal_mcp) plugin set port 3000 and the project folder in Advanced settings: Unsloth reads `Saved/MCP/capability-token` on every connection and sends it as `X-MCP-Capability-Token`. |
+| Godot 4 | [Godot MCP Native](https://github.com/yurineko73/Godot-MCP-Native) | 9080 | Install from AssetLib (Asset Store in 4.7), enable the plugin, then click **Start Server** in its **MCP** tab (or tick **Auto Start**). It listens on every network interface, so turn on its auth token on a shared network and add it as a custom server with an `Authorization: Bearer <token>` header instead. |
+| Figma | Figma desktop app, Dev Mode **Enable desktop MCP server** | 3845 | Read-only (no canvas writes); needs a Dev or Full seat. Windows and macOS. |
+| Roblox Studio | Built into Studio: **Assistant → Manage MCP Servers → Enable Studio as MCP server** | stdio | Unsloth runs `%LOCALAPPDATA%\Roblox\mcp.bat` (Windows) or `RobloxStudio.app/Contents/MacOS/StudioMCP` (macOS). |
+
+These rows are always listed. When Unsloth Studio cannot find an editor on the backend machine (PATH, the standard app folders, Unity Hub editors, Epic launcher installs), its row reads **Not installed**; it still opens and works once the editor is installed elsewhere.
+
+Like Blender, these tools run code in the editor on this computer, so they follow the same
+gate as local commands: owner only, and off while Remote access or LAN access is on.
+Advanced settings change the port. Tools are named `mcp__<id>__*` (`unity`, `unreal`, `godot`, `figma`, `roblox`).
+
+## Live 3D editor preview
+
+In a single chat on your local Studio installation, select **Editor preview**,
+choose Blender, Godot, Unity, Unreal Engine, or Roblox Studio, then download
+the adapter. Each zip contains editor-specific installation instructions.
+Start a preview in Studio and paste the pairing code into the adapter.
+
+Drag to orbit, Shift-drag to pan, or scroll to zoom. With focus on the
+viewport, use the arrow keys, Shift with the arrow keys, or **+** and **−**.
+The adapter moves the editor viewport camera. Chat scene edits continue to
+use the editor's MCP server.
+
+Local preview sessions use Studio with Remote Access off. Closing the panel
+ends the session. If you restart the editor, start a new preview and copy its
+new pairing code.
+
+For an editor running on a Studio host, start Studio with
+`UNSLOTH_STUDIO_HOSTED_EDITOR_PREVIEW=1` and its managed HTTPS tunnel. From
+loopback, the signed-in owner can create a hosted session with
+`POST /api/editor-preview/host/sessions/{editor}` and pair the returned code
+in the editor on that host. The same owner can then open **Editor preview**
+through the managed link. The adapter connects over loopback. Closing the
+remote viewport leaves the editor paired so it can be reopened.
+Hosted previews use a WebSocket for frames and camera controls, with HTTP
+polling available when the socket cannot connect. The panel follows the
+Blender, Godot, or Unity scene or the Unreal level bound to the current chat.
+
+For hosted Godot, enable **Godot MCP Native** and the Unsloth Preview adapter
+in the project. Start Godot with `UNSLOTH_GODOT_HOSTED_SCENES=1`. Bind its MCP
+server to `127.0.0.1:9080`, enable bearer-token authentication, and give
+Studio that same 64-character hexadecimal token in
+`UNSLOTH_STUDIO_HOSTED_GODOT_MCP_TOKEN`. The hosted tools inspect and create
+native meshes, then save and open the current chat's scene.
+
+For hosted Unity, open a licensed project with Unity Pipeline installed. Copy
+`integrations/unity/UnslothHostedScene.cs` from the Studio backend into the
+project's `Assets/Editor` folder with the Unsloth Preview adapter. Give
+Studio the absolute Unity CLI and project paths in
+`UNSLOTH_STUDIO_HOSTED_UNITY_CLI` and `UNSLOTH_STUDIO_HOSTED_UNITY_PROJECT`.
+When starting the Editor on the host, give it the local pairing file in
+`UNSLOTH_UNITY_PAIRING_FILE`. The hosted integration uses Unity's MCP server
+for the scene command while the preview streams the active Unity Scene view.
+
+For hosted Unreal, enable **Unreal MCP** and **Python Editor Script Plugin**
+in the editor project. Install `integrations/unreal/unsloth_hosted_scene.py`
+from the Studio backend into the project's `Content/Python` folder and call
+`unsloth_hosted_scene.register_when_ready()` from `init_unreal.py`. Set Unreal
+MCP to listen on `127.0.0.1:8000` with a dedicated private `ServerUrlPath` in
+the form `/mcp-` followed by 48 random hexadecimal characters. Give Studio
+that same path in `UNSLOTH_STUDIO_HOSTED_UNREAL_MCP_ROUTE` and set
+`UNSLOTH_STUDIO_HOSTED_UNREAL_MCP=1`. A signed-in Studio owner can then enable
+Unreal MCP under the chat's MCP menu. The hosted tools inspect, create, and
+move actors and save a separate level for each chat.
+
 ## Large tool catalogs
 
 A server can expose dozens of tools with long descriptions and deeply nested
 parameter schemas: Notion's catalog alone is about 65,000 tokens. Every tool is
-listed in full while the catalog takes at most a tenth of the loaded local model's
-context window. External providers always get the full listing.
+listed in full while the catalog takes at most a tenth of the model's context
+window. An external connection is sized against the smaller of its configured and
+served windows, or its provider catalog's; with no known window, and on a ChatGPT
+subscription, it gets the full listing.
 
 Past that, Unsloth searches tools the way Claude Code and Codex do. The model gets
 `mcp_tool_search`, whose description names every tool with a one-line summary,
@@ -55,6 +390,21 @@ ran on earlier turns (so the prompt prefix the model server caches holds) and up
 to five tools ranked against the user's message. Tools a turn loads stay within
 half of the window, the oldest leaving first; a tool too large for that is refused
 with a message naming it.
+
+To help a local model reuse its prompt cache when a follow-up mentions a new
+topic, start Studio with `UNSLOTH_STUDIO_MCP_SEARCH_ONLY=1`. For oversized
+catalogs, Studio advertises only `mcp_tool_search`, forced tools and tools
+mapped to an attached image. The model may need extra search calls to find a
+tool, and smaller models may miss tools they need. Only the value `1` turns it
+on, and it is an environment variable only, with no toggle in Settings.
+
+```sh
+UNSLOTH_STUDIO_MCP_SEARCH_ONLY=1 unsloth studio
+```
+
+```powershell
+$env:UNSLOTH_STUDIO_MCP_SEARCH_ONLY = "1"; unsloth studio
+```
 
 ## Unsloth Decisions MCP
 
@@ -78,8 +428,10 @@ your API key, so it sees what that key may see and nothing more.
 
 ### Turn it on
 
-The server is off by default. While it is off, `/mcp/` answers 404. The Unsloth
-Unsloth owner turns it on in Settings > API with **Allow agent connections**.
+The server is off by default. While it is off, `/mcp/` answers 404. A request
+with a valid full access API key gets a 404 that says the server is off and how
+to turn it on; every other request gets a plain 404. The Unsloth
+Studio owner turns it on in Settings > Agents with **Allow agent connections**.
 Starting Unsloth Studio with `UNSLOTH_STUDIO_ENABLE_MCP=1` also turns it on and
 locks the switch, which then reads "Set by UNSLOTH_STUDIO_ENABLE_MCP."
 
@@ -276,10 +628,10 @@ api_key_format = "Bearer {token}"
 |---|---|
 | `studio_status` | What is loaded, loading and running: chat, image, video, speech-to-text and embedding models, training, export and GPUs. |
 | `list_models` | Models Unsloth Studio can serve, by kind or by Audio page `workflow`. With `model`, its training defaults. With `source="catalog"`, the image, video and audio models it can download, with their size and whether they fit on the GPU now. |
-| `load_model` | Load a chat, image, video or speech-to-text model, downloading it first if needed. Reports progress, waits up to `wait_s` (240 s by default) and lists what it unloaded. |
+| `load_model` | Load a chat, image, video or speech-to-text model, downloading it first if needed. Leave `kind` out and it is read from the catalog or the model's task. Reports progress, waits up to `wait_s` (240 s by default) and lists what it unloaded. |
 | `unload_model` | Unload a model, or every chat, speech, image, video and speech-to-text model with `kind="all"`. The embedding model stays. |
-| `plan_load` | Preview a load without loading anything: GGUF variants and sizes, bytes to download, and the models it would unload. |
-| `download_model` | Download a model ahead of time without loading it. Follow it with `get_job`; `load_model` waits for it. |
+| `plan_load` | Preview a load without loading anything: GGUF variants and sizes, bytes to download, and the models it would unload. `kind` is inferred as for `load_model`. |
+| `download_model` | Download a model ahead of time without loading it. Follow it with `get_job`; `load_model` waits for it. `kind` is inferred as for `load_model`. |
 | `chat` | Ask the loaded model, with optional images, thinking controls and a `response_format`. Reports progress and returns a `cancel_id`. |
 | `embed` | Embed up to 2048 texts, or rank them against a `query` and return the `top_k` best matches. |
 | `system_one` | Ask the Decision API typed questions. The Decision API must be on. |
@@ -304,6 +656,52 @@ Follow every long job with `get_job(kind=…, id=…, wait_s=…)`: it checks ev
 `load_model` waits up to `wait_s` too (240 s when unset), then returns `status: "loading"` and a `job_id` for `get_job(kind="load")`.
 Stop work with `cancel`.
 Unsloth Studio runs one export at a time, so `export_model` is refused while another export runs, and cancelling an export job stops only that job's own step.
+
+### Choose tools
+
+Every tool is on by default, including tools added by a later update. The
+Unsloth Studio owner turns single tools off in Settings > Agents with **Choose tools**.
+The choice covers the whole installation and every API key. A tool that is off
+is left out of `tools/list`, and a call to it fails with
+`[tool_disabled] <tool> is turned off in Unsloth Studio. The owner can turn it on in Settings > Agents.`
+A prompt is hidden while a tool it reads (`studio_status` or `list_models`) is
+off. The forced switch from `UNSLOTH_STUDIO_ENABLE_MCP=1` does not lock the tool
+choices.
+
+Agents read the tool list when they connect, so an agent that is already
+connected keeps showing a tool you turned off until it reconnects. Its calls to
+that tool are refused at once.
+
+### Kind inference
+
+`load_model`, `plan_load` and `download_model` take an optional `kind`. Left
+out, it is the kind of the matching catalog row (`list_models(source="catalog")`),
+else the kind `list_models` reports for a downloaded model, else `"llm"`. So
+`load_model(model="unsloth/FLUX.2-klein-4B")` loads the image model. A name with
+no organization that matches one catalog row, such as `"FLUX.2-klein-4B"`, means
+that row. A load of a repo the chat route cannot read says which `kind` to pass.
+
+### Models from Unsloth Studio chat
+
+The chat's **Unsloth Studio** tools row can load and unload image, video and
+speech-to-text models, so a chat can load an image model and then draw with it.
+It works only within these limits:
+
+- It never unloads the model serving the chat. It downloads an image or video
+  model first, so Unsloth Studio can check it fits beside the chat model, then
+  loads it. A load that would need the chat model's memory is refused, and the
+  message says what the user can change. Under Keep multiple models loaded set
+  to Off, an image or video load or download is refused, before anything
+  downloads, while a chat model is loaded on this computer; set it to When they fit.
+- It loads and downloads only models in the Unsloth Studio catalog, never another
+  Hugging Face repo, a local folder, a checkpoint or an export, and never with a
+  Hugging Face token.
+- It cannot load or unload chat, text-to-speech or music models, or use
+  `kind="all"`. `plan_load` stays agent only.
+- A chat started with an inference only API key gets no server-side tools, so it
+  has no Unsloth Studio row and cannot load, unload or download.
+- A load is followed to the end inside the tool call. When the call ends first,
+  Unsloth Studio still finishes a load it has started.
 
 ### Media and files
 

@@ -74,8 +74,23 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
+/** A hostname never earns a grant through DNS: IP literals only. */
+export function isPrivateLanUrl(url: string): boolean {
+  try {
+    const { hostname, protocol, username, password } = new URL(url);
+    if (!/^https?:$/.test(protocol) || username || password) return false;
+    if (hostname.startsWith("[")) return /^\[f[cd][0-9a-f]{2}:/.test(hostname);
+    if (!/^\d+(?:\.\d+){3}$/.test(hostname)) return false;
+    const [first, second] = hostname.split(".").map(Number);
+    return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
+  } catch {
+    return false;
+  }
+}
+
 export function localOriginOf(url: string): string | null {
-  return isLoopbackUrl(url) ? new URL(url).origin : null;
+  if (isLoopbackUrl(url) || isPrivateLanUrl(url)) return new URL(url).origin;
+  return null;
 }
 
 export function isWebUrl(url: string): boolean {

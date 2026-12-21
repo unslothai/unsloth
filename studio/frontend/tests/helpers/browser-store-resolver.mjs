@@ -11,6 +11,7 @@ const CHAT_STUB =
       " export const useChatNavigationStore = { getState: () => ({}) };" +
       " export const onChatThreadsDeleted = (listener) => void (globalThis.__chatDeleted = listener);" +
       " export const visibleChatItems = () => globalThis.__chatItems ?? [];" +
+      " export const getStoredChatThread = async (id) => (globalThis.__storedThreads?.has(id) ? { id } : undefined);" +
       " export const openChatItemById = (item) => void (globalThis.__openedChats ??= []).push(item);",
   );
 
@@ -38,6 +39,7 @@ const CHAT_SPECIFIERS = new Set([
   "@/features/chat",
   "@/features/chat/stores/chat-runtime-store",
   "@/features/chat/utils/chat-thread-tombstones",
+  "@/features/chat/utils/chat-history-storage",
 ]);
 
 export function resolve(specifier, context, next) {
@@ -45,8 +47,8 @@ export function resolve(specifier, context, next) {
   if (specifier === "@/lib/toast") return { url: TOAST_STUB, shortCircuit: true };
   if (CHAT_SPECIFIERS.has(specifier)) return { url: CHAT_STUB, shortCircuit: true };
   if (specifier === "@/i18n") return { url: I18N_STUB, shortCircuit: true };
-  if (specifier.startsWith("@/lib/")) {
-    return next(new URL(`../../src/lib/${specifier.slice(6)}.ts`, import.meta.url).href, context);
+  if (specifier.startsWith("@/lib/") || specifier.startsWith("@/components/")) {
+    return next(new URL(`../../src/${specifier.slice(2)}.ts`, import.meta.url).href, context);
   }
   if (specifier.startsWith("./") && context.parentURL?.includes("/src/features/browser/") && !/\.\w+$/.test(specifier)) {
     return next(`${specifier}.ts`, context);

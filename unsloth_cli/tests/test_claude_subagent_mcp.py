@@ -264,6 +264,47 @@ def test_protocol_exposes_read_only_agent_for_claude_plan_mode():
     }
 
 
+@pytest.mark.parametrize("failed", [False, True])
+def test_worker_reports_observed_tool_results(failed):
+    events = [
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "a",
+                        "name": "Read",
+                        "input": {"file_path": "notes.txt"},
+                    }
+                ]
+            },
+        },
+        {
+            "type": "user",
+            "message": {
+                "content": [{"type": "tool_result", "tool_use_id": "a", "is_error": failed}]
+            },
+        },
+        {"type": "result", "result": "Read notes", "usage": {"input_tokens": 42}},
+    ]
+    response = bridge._response(
+        {
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "unsloth_agent", "arguments": {"task": "inspect"}},
+        },
+        run_agent = lambda _: bridge._result_text("\n".join(map(json.dumps, events))),
+    )["result"]
+    assert response["isError"] == failed
+    evidence = response["structuredContent"]
+    if failed:
+        assert evidence["status"] == "failed"
+    else:
+        assert evidence["reads"] == ["notes.txt"]
+        assert evidence["usage"] == {"input_tokens": 42}
+
+
 def test_protocol_returns_tool_errors_to_parent():
     response = bridge._response(
         {
@@ -376,7 +417,7 @@ def test_stdio_sigint_stops_the_running_local_agent(monkeypatch):
 
 @pytest.mark.parametrize(
     ("bypass", "permission"),
-    [("0", "acceptEdits"), ("1", "bypassPermissions")],
+    [("0", "plan"), ("1", "bypassPermissions")],
 )
 def test_local_child_uses_unsloth_without_overwriting_parent_auth(
     monkeypatch, tmp_path, bypass, permission
@@ -390,6 +431,7 @@ def test_local_child_uses_unsloth_without_overwriting_parent_auth(
     settings_path = tmp_path / "settings-private.json"
     monkeypatch.setenv(bridge._CLAUDE_SUBAGENT_SETTINGS_ENV, str(settings_path))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "cloud-key")
+    monkeypatch.setenv("GH_TOKEN", "parent-only")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "cloud-oauth")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     monkeypatch.setattr(bridge.shutil, "which", lambda _: "/usr/local/bin/claude")
@@ -426,8 +468,9 @@ def test_local_child_uses_unsloth_without_overwriting_parent_auth(
     assert command[command.index("--settings") + 1] == str(settings_path)
     assert command[command.index("--permission-mode") + 1] == permission
     assert "--no-session-persistence" in command
-    assert command[command.index("--tools") + 1] == "Bash,Read,Edit,Write,Grep,Glob,NotebookEdit"
-    assert "--disallowedTools" not in command
+    tools = command[command.index("--tools") + 1].split(",")
+    assert ("Edit" in tools) == (permission != "plan")
+    assert "GH_TOKEN" not in captured["env"]
     assert captured["cwd"] == str(tmp_path)
     assert captured["stdin"] is bridge.subprocess.PIPE
     assert captured["stdout"] is bridge.subprocess.PIPE
@@ -535,8 +578,7 @@ def test_read_only_local_child_uses_plan_mode(monkeypatch, tmp_path):
     command = captured["command"]
     assert command[command.index("--permission-mode") + 1] == "plan"
     assert command[command.index("--tools") + 1] == "Read,Grep,Glob,ExitPlanMode"
-    # No Bash: plan mode routes it through a classifier served by this same local model, so a
-    # "read-only" child with Bash can still write files.
+    # No Bash: plan-mode classifier runs on this same local model, so Bash could still write.
     prompt = command[command.index("--append-system-prompt") + 1]
     assert "read-only local coding subagent" in prompt
 

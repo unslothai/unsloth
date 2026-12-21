@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 const SRC = fileURLToPath(new URL("../src/", import.meta.url));
 
 const LAZY_FEATURE_INDEXES = [
+  "browser",
   "chat",
   "hub",
   "library",
@@ -84,6 +85,17 @@ test("the markdown renderer (Streamdown, KaTeX, Shiki) is not in the startup gra
     parent.has(file) ? [chain(parent, file)] : [],
   );
   assert.deepEqual(reached, []);
+});
+
+test("the project dialogs load on first open, not in the startup graph", () => {
+  const parent = startupGraph();
+  const reached = [
+    "features/chat/components/new-project-dialog.tsx",
+    "features/chat/components/edit-project-dialog.tsx",
+    "features/chat/components/project-memory.tsx",
+  ].flatMap((file) => (parent.has(join(SRC, file)) ? [chain(parent, join(SRC, file))] : []));
+  assert.deepEqual(reached, []);
+  assert.ok(parent.has(join(SRC, "features/chat/components/lazy-project-dialogs.tsx")));
 });
 
 test("the startup graph walk sees the shell", () => {

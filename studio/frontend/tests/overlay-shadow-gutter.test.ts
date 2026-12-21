@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The rail clips at its padding box, so it reserves a shadow gutter that its bottom padding
-// and cap pay for, rather than shrinking the cards.
+// The rail clips at its padding box, so a shadow gutter costs bottom padding, not the cards.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -35,7 +34,7 @@ test("the gutters clear the shadows the rail carries", () => {
 test("the rail's edge drops by the gutter, so the cards keep their inset", () => {
   // Bottom/right padding are the cards' insets: no gutter there, the screen edge clips.
   const rails = PROVIDER.match(
-    /pointer-events-none fixed bottom-(\d+) right-(\d+)/g,
+    /pointer-events-none modal-pe-live fixed bottom-(\d+) right-(\d+)/g,
   );
   assert.equal(rails?.length, 2, "a rail left its bottom-right corner");
   for (const rail of rails ?? []) {

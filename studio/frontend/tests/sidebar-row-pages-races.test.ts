@@ -7,6 +7,7 @@ import type * as RowPagesModule from "../src/features/chat/hooks/use-sidebar-row
 import { RowPager } from "../src/features/chat/utils/sidebar-row-pager.ts";
 import * as rowQuery from "../src/features/chat/utils/sidebar-row-query.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 type Row = { id: string; projectId?: string | null; updatedAt: number };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -108,6 +109,7 @@ function hookHarness(fetchSidebarRows: (request: { limit: number; cursor: string
       },
       "../utils/repair-legacy-chat-titles": { repairLegacyChatTitles: async () => 0 },
       "../utils/chat-thread-tombstones": { isChatThreadDeleted: () => false },
+      "../utils/remote-history-watch": { watchRemoteHistory: () => () => {} },
       "../utils/sidebar-row-pager": { RowPager },
       "../utils/sidebar-row-query": rowQuery,
       "./use-chat-sidebar-items": { groupThreads: () => [] },
@@ -131,6 +133,26 @@ function sidebarRows(ids: string[]) {
     updatedAt: 0,
   }));
 }
+
+test("an empty first page can recover from the sidebar without a history event", async () => {
+  let attempts = 0;
+  const { render } = hookHarness(async () => {
+    if (++attempts === 1) throw new TypeError("Failed to fetch");
+    return offsetPage(sidebarRows(["saved"]), 20, null);
+  });
+  render();
+  await tick();
+  const failed = render();
+  assert.ok(failed.error);
+  assert.equal(failed.hasMore, false);
+  await failed.retry();
+  assert.equal(render().error, null);
+  assert.deepEqual(render().rows.map((row) => row.id), ["saved"]);
+  const sidebar = readSrc("components/app-sidebar.tsx");
+  assert.ok(sidebar.includes("renderChatListStatus(recentsPages)"));
+  assert.ok(sidebar.includes("onClick={pages.retry}"));
+  assert.ok(sidebar.includes("onClick={retryProjects}"));
+});
 
 test("a history change during a list's first load is not lost", async () => {
   let server = ["old"];

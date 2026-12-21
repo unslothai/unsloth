@@ -231,6 +231,17 @@ def fp8_to_nf4_armed(config) -> bool:
     return config is not None and getattr(config, UNSLOTH_FP8_TO_NF4_ATTR, None) is not None
 
 
+def _checkpoint_expert_dtype(config, quant: dict) -> str:
+    """DeepSeek-V4 keeps expert_dtype at the top level, not in quantization_config."""
+    value = quant.get("expert_dtype")
+    if not value:
+        for holder in [config, *_configs_with_quantization(config)]:
+            value = getattr(holder, "expert_dtype", None)
+            if value:
+                break
+    return str(value or "").lower()
+
+
 def maybe_arm_fp8_to_nf4(
     config,
     load_in_4bit,
@@ -256,12 +267,17 @@ def maybe_arm_fp8_to_nf4(
                 "Loading the fp8 weights instead."
             )
         return False
-    if str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES:
-        # DeepSeek-V4-Flash: fp8 attention, packed FP4 experts. Not handled here.
+    expert_dtype = _checkpoint_expert_dtype(config, quant)
+    if expert_dtype in _PACKED_EXPERT_DTYPES:
+        # DeepSeek-V4 / V4.1 releases: fp8 linears, experts already packed to 4 bits. The release stays the frozen
+        # base (published formats are kept: FP4 -> NF4 would round the experts twice).
         if verbose and explicit_4bit_requested():
+            expert_dtype = expert_dtype.upper()
             print(
-                "Unsloth: this fp8 checkpoint packs its experts in FP4, which the fp8 -> 4bit load does "
-                "not handle. Loading it as it is."
+                f"Unsloth: this checkpoint already stores its experts in {expert_dtype} (4-bit) and its other "
+                "Linear layers in fp8. `load_in_4bit = True` keeps the release's own fp8 / "
+                f"{expert_dtype} formats and does not re-quantize the experts to NF4; LoRA trains on top of the "
+                "frozen base."
             )
         return False
     mode = os.environ.get(_ENV, "").strip().lower()

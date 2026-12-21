@@ -23,7 +23,7 @@ interface UpdateBannerProps {
   info: UpdateInfo | null;
   dismissed: boolean;
   lastFailure: RetainedUpdateFailure | null;
-  // Set while attached to a server this app did not start, which blocks the update.
+  // Set while attached to a server this app did not start; updating stops it first.
   externalServerPort?: number | null;
   updatePolicyMode: DesktopUpdatePolicyMode;
   manualReleaseUrl: string | null;
@@ -74,9 +74,7 @@ export function UpdateBanner({
   const show = showFailure || offerOpen;
   const isManualLinuxPackage = updatePolicyMode === "manual_linux_package";
   const isExternalServer = externalServerPort !== null;
-  const installDisabled = isManualLinuxPackage
-    ? manualReleaseUrl === null
-    : isExternalServer;
+  const installDisabled = isManualLinuxPackage && manualReleaseUrl === null;
   const currentVersion = formatVersion(info?.currentVersion);
   const latestVersion = formatVersion(info?.version);
   const icon = showFailure ? Alert02Icon : Download01Icon;
@@ -125,7 +123,7 @@ export function UpdateBanner({
           data-testid="tauri-update-banner"
         >
           {/* Paint the full floor even when the notes are short. */}
-          <div className="relative flex max-h-[calc(100dvh_-_2rem_-_var(--studio-window-chrome-top,0px))] min-h-0 grow flex-col overflow-hidden rounded-2xl bg-white px-5 pb-4 pt-5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
+          <div className="toast-surface relative flex max-h-[calc(100dvh_-_2rem_-_var(--studio-window-chrome-top,0px))] min-h-0 grow flex-col overflow-hidden rounded-2xl bg-white px-5 pb-4 pt-5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
             <button
               type="button"
               onClick={onDismiss}
@@ -251,7 +249,7 @@ export function UpdateBanner({
                   </Button>
                 </>
               ) : (
-                <div className="flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
                   <Button
                     size="sm"
                     variant="ghost"
@@ -268,7 +266,11 @@ export function UpdateBanner({
                     disabled={installDisabled}
                     data-testid="tauri-update-install"
                   >
-                    {isManualLinuxPackage ? t("desktopUpdate.banner.openReleasePage") : t("desktopUpdate.banner.update")}
+                    {isManualLinuxPackage
+                      ? t("desktopUpdate.banner.openReleasePage")
+                      : isExternalServer
+                        ? t("settings.about.update.stopServerAndUpdate")
+                        : t("desktopUpdate.banner.update")}
                   </Button>
                 </div>
               )}

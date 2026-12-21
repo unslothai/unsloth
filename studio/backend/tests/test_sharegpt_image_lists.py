@@ -4,6 +4,7 @@
 """Separate image lists follow ShareGPT placeholders in conversation order."""
 
 from io import BytesIO
+import math
 from pathlib import Path
 import sys
 
@@ -40,13 +41,15 @@ def _pixels(messages):
     ]
 
 
+# `images` is the image list column of LLaMA-Factory's multimodal ShareGPT / OpenAI format.
+@pytest.mark.parametrize("image_column", ["image", "images"])
 @pytest.mark.parametrize("chatml", [False, True], ids = ["sharegpt", "chatml"])
-def test_detected_image_lists_convert_through_public_formatting(chatml):
+def test_detected_image_lists_convert_through_public_formatting(chatml, image_column):
     messages_column = "messages" if chatml else "conversations"
     role_key, text_key = ("role", "content") if chatml else ("from", "value")
     rows = [
         {
-            "image": _images(),
+            image_column: _images(),
             messages_column: [
                 {
                     role_key: "user" if chatml else "human",
@@ -62,12 +65,34 @@ def test_detected_image_lists_convert_through_public_formatting(chatml):
 
     assert detected["detected_format"] == "sharegpt_with_images"
     assert detected["requires_manual_mapping"] is False
+    assert detected["is_image"] is True
     assert result["success"], result["errors"]
     assert result["final_format"] == "vlm_messages"
     messages = result["dataset"][0]["messages"]
     assert _pixels(messages) == [(255, 0, 0), (0, 0, 255)]
     assert [message["role"] for message in messages] == ["user", "assistant"]
     assert messages[1]["content"] == [{"type": "text", "text": "Red became blue."}]
+
+
+# Values the value probe cannot read as images: only the column name marks the dataset as vision.
+@pytest.mark.parametrize("image_column", ["image", "images"])
+@pytest.mark.parametrize(
+    "first_value",
+    [["https://example.com/a.png"], [{"bytes": None, "path": "a.png"}], []],
+    ids = ["url", "undecoded", "empty"],
+)
+def test_image_list_column_name_marks_the_dataset_as_vision(image_column, first_value):
+    rows = [
+        {
+            image_column: first_value,
+            "conversations": [
+                {"from": "human", "value": "<image>Describe."},
+                {"from": "gpt", "value": "A picture."},
+            ],
+        }
+    ]
+
+    assert check_dataset_format(rows, is_vlm = True)["is_image"] is True
 
 
 def test_encoded_image_lists_follow_markers_across_turns():
@@ -232,3 +257,80 @@ def test_repo_filename_lists_resolve_each_image(monkeypatch, tmp_path, bad_first
     assert listed == [("org/vision", "dataset")]
     expected_files = filenames[:1] if scalar_image else filenames
     assert downloaded == [("org/vision", filename, "dataset") for filename in expected_files]
+
+
+@pytest.mark.parametrize(
+    "value, content, text",
+    [
+        (0, None, "0"),
+        (5, None, "5"),
+        (0, "Blue", "Blue"),
+        (5, "Blue", "Blue"),
+        ("Red", "Blue", "Red"),
+        (0, 5, "0"),
+        (math.nan, 0, "0"),
+        (False, None, "False"),
+        (2, "", "2"),
+        ([], "Blue", "Blue"),
+        (None, [], ""),
+        (None, 0, "0"),
+        (["a literal <image> tag"], None, ["a literal <image> tag"]),
+    ],
+)
+def test_replies_keep_numbers_and_structured_text(value, content, text):
+    rows = [
+        {
+            "image": _images()[:1],
+            "conversations": [
+                {"from": "human", "value": "<image> How many?"},
+                {"from": "gpt", "value": value, "content": content},
+            ],
+        }
+    ]
+
+    converted = convert_sharegpt_with_images_to_vlm_format(rows)
+
+    assert converted[0]["messages"][1]["content"] == [{"type": "text", "text": text}]
+
+
+@pytest.mark.parametrize("image_list", [False, True], ids = ["scalar", "list"])
+def test_a_falsy_score_field_keeps_the_image_prompt(image_list):
+    image = _images()[0]
+    rows = Dataset.from_list(
+        [
+            {
+                "image": [image] if image_list else image,
+                "messages": [
+                    {"role": "user", "content": "<image> Is it blue?", "value": False},
+                    {"role": "assistant", "content": "No.", "value": False},
+                ],
+            }
+        ]
+    )
+
+    result = format_and_template_dataset(rows, model_name = "test", tokenizer = None, is_vlm = True)
+
+    assert result["success"], result["errors"]
+    user, assistant = result["dataset"][0]["messages"]
+    assert [part["type"] for part in user["content"]] == ["image", "text"]
+    assert user["content"][1]["text"] == "Is it blue?"
+    assert assistant["content"] == [{"type": "text", "text": "No."}]
+
+
+@pytest.mark.parametrize(
+    "content, value, text", [("", False, ""), (0, None, "0"), (False, 1, "False")]
+)
+def test_chatml_replies_use_content_and_treat_a_score_beside_it_as_metadata(content, value, text):
+    rows = [
+        {
+            "image": _images()[:1],
+            "messages": [
+                {"role": "user", "content": "<image> Is it blue?", "value": 1},
+                {"role": "assistant", "content": content, "value": value},
+            ],
+        }
+    ]
+
+    converted = convert_sharegpt_with_images_to_vlm_format(rows, messages_column = "messages")
+
+    assert converted[0]["messages"][1]["content"] == [{"type": "text", "text": text}]

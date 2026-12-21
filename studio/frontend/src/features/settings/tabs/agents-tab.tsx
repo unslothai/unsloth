@@ -37,6 +37,7 @@ import {
 import {
   EMBEDDING_TAGS,
   type HfModelResult,
+  formatBytes,
   ggufVariantDisplayLabel,
   hfApiToken,
   useHfTokenStore,
@@ -65,6 +66,7 @@ import {
   buildAgentShellCommands,
   isLoopbackHost,
   normalizeHost,
+  pickAgentVariant,
   quoteShellArg,
 } from "../components/agent-command";
 import {
@@ -79,12 +81,16 @@ import {
   UNSLOTH_START_DOCS_URL,
   detailsFor,
 } from "../components/coding-agent-list";
+import { AgentHealthCard } from "../components/agent-health-card";
+import { ClaudeDesktopCard } from "../components/claude-desktop-card";
+import { McpAccessSection } from "../components/mcp-access-section";
 import { SettingsSection } from "../components/settings-section";
 import {
   isChatGenerativeHubModel,
   isClassifierOrRerankerHubModel,
   isSpeechOnlyHubModel,
 } from "../lib/agent-hub-model.ts";
+import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import {
   type ExampleOs,
   useSettingsPanelPrefsStore,
@@ -101,7 +107,16 @@ const MODEL_RESULT_LIMIT = 7;
 const STATUS_POLL_MS = 5000;
 const HUGGING_FACE_REPO_PATTERN = /^[^/\\:\s]+\/[^/\\:\s]+$/;
 const SEARCH_TOKEN_PATTERN = /\s+/;
-const SUBAGENT_AGENT_IDS = new Set(["claude", "codex", "opencode", "pi"]);
+const SUBAGENT_AGENT_IDS = new Set([
+  "claude",
+  "codex",
+  "hermes",
+  "openclaw",
+  "opencode",
+  "pi",
+  "dsh",
+  "vibe",
+]);
 
 function isLoopbackBase(base: string): boolean {
   try {
@@ -191,19 +206,6 @@ function isEmbeddingHubModel(
   );
 }
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return "";
-  }
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const unitIndex = Math.min(
-    Math.floor(Math.log(bytes) / Math.log(1024)),
-    units.length - 1,
-  );
-  const value = bytes / 1024 ** unitIndex;
-  return `${value >= 10 || unitIndex === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
-}
-
 function discoverGgufModels(
   items: BackendModelDetails[],
   cachedRepos: string[],
@@ -267,22 +269,10 @@ function localGgufEntries(
   return entries;
 }
 
-function pickVariant(
-  available: Set<string>,
-  candidates: (string | null | undefined)[],
-): string | null {
-  for (const candidate of candidates) {
-    if (candidate && available.has(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-function activeGgufSelection(
+function activeAgentModelSelection(
   status: InferenceStatusResponse | null,
 ): { model: string; variant: string | null; named: boolean } | null {
-  if (!status?.is_gguf) {
+  if (!(status?.is_gguf || status?.is_mlx)) {
     return null;
   }
   if (!status.model_identifier) {
@@ -512,6 +502,8 @@ export function AgentsTab() {
   // a restored pick counts as explicit, or detection would overwrite it.
   const agentSelectionChanged = useRef(storedPrefs.agentsAgent != null);
   const [detectedAgents, setDetectedAgents] = useState<Set<string>>(new Set());
+  const [detectionAvailable, setDetectionAvailable] = useState(false);
+  const [checkCount, setCheckCount] = useState(0);
   const [loaded, setLoaded] = useState(false);
   // list the restored model until the discovery scan confirms or retires it.
   const [models, setModels] = useState<string[]>(
@@ -539,6 +531,8 @@ export function AgentsTab() {
     null,
   );
   const [statusSettled, setStatusSettled] = useState(false);
+  // State, not the ref: status can land after the variants listing and must re-pick then.
+  const [rootMlxResident, setRootMlxResident] = useState<string | null>(null);
   const activeModelRef = useRef<{
     model: string;
     variant: string | null;
@@ -674,6 +668,7 @@ export function AgentsTab() {
       return;
     }
     let cancelled = false;
+    setDetectionAvailable(false);
     loadCodingAgents()
       .then((next) => {
         if (cancelled) {
@@ -682,7 +677,7 @@ export function AgentsTab() {
         if (next.agents.length > 0) {
           setAgents(next.agents);
           setSelectedAgent((current) => {
-            if (agentSelectionChanged.current) {
+            if (checkCount > 0 || agentSelectionChanged.current) {
               return current;
             }
             const detected = next.detected.find(
@@ -697,6 +692,7 @@ export function AgentsTab() {
           });
         }
         setDetectedAgents(new Set(next.detected));
+        setDetectionAvailable(true);
       })
       .catch(() => {
         // Best-effort; the tab still works without PATH detection.
@@ -709,7 +705,7 @@ export function AgentsTab() {
     return () => {
       cancelled = true;
     };
-  }, [localDetection]);
+  }, [localDetection, checkCount]);
 
   useEffect(() => {
     if (!agentSelectionChanged.current) return;
@@ -838,7 +834,7 @@ export function AgentsTab() {
     });
   }, []);
 
-  // Follow the resident GGUF away too, or the command would switch the shared server back.
+  // Follow the resident model away too, or the command would switch the shared server back.
   // An explicit pick wins, except a native-grant label, which is not loadable.
   const dropActiveModel = useCallback(
     (attachOnly: string | null, wasActive: string | null) => {
@@ -861,10 +857,15 @@ export function AgentsTab() {
 
   const applyStatus = useCallback(
     (status: InferenceStatusResponse) => {
-      const active = activeGgufSelection(status);
+      const active = activeAgentModelSelection(status);
       activeModelRef.current = active
         ? { model: active.model, variant: active.variant }
         : null;
+      setRootMlxResident(
+        active && status.is_mlx && active.variant === null
+          ? modelKey(active.model)
+          : null,
+      );
       const wasAttachOnly = attachOnlyModel;
       setActiveStatusModel(active?.model ?? null);
       setAttachOnlyModel(active && !active.named ? active.model : null);
@@ -887,30 +888,29 @@ export function AgentsTab() {
   );
 
   // Keep tracking the shared server's resident model, or the command would switch it back.
+  const [health, setHealth] = useState<InferenceStatusResponse | null>();
+  const syncStatus = useCallback(async () => {
+    const seq = ++statusSeq.current;
+    try {
+      const status = await getInferenceStatus();
+      if (seq !== statusSeq.current) return;
+      setHealth(status);
+      applyStatus(status);
+      setStatusSettled(true);
+    } catch {
+      // An unanswered poll cannot retire a restored model selection.
+      if (seq === statusSeq.current) setHealth(null);
+    }
+  }, [applyStatus]);
+
   useEffect(() => {
-    let cancelled = false;
-    const sync = () => {
-      const seq = ++statusSeq.current;
-      getInferenceStatus()
-        .then((status) => {
-          if (!cancelled && seq === statusSeq.current) {
-            applyStatus(status);
-            // Only a current, answered poll is evidence for the retire.
-            setStatusSettled(true);
-          }
-        })
-        .catch(() => {
-          // Not settled: a request that never answered proves nothing about
-          // what is resident, so the retire below must keep waiting.
-        });
-    };
-    sync();
-    const timer = window.setInterval(sync, STATUS_POLL_MS);
+    void syncStatus();
+    const timer = window.setInterval(syncStatus, STATUS_POLL_MS);
     return () => {
-      cancelled = true;
+      ++statusSeq.current;
       window.clearInterval(timer);
     };
-  }, [applyStatus]);
+  }, [syncStatus]);
 
   // Retiring a restored pick needs both reads; either alone can miss a model.
   useEffect(() => {
@@ -942,6 +942,7 @@ export function AgentsTab() {
 
   useEffect(() => {
     let cancelled = false;
+    const keepRoot = rootMlxResident === modelKey(selectedModel);
 
     // After discovery a scanned directory's path is its identity; only a loose .gguf is variantless.
     const localDir =
@@ -997,14 +998,13 @@ export function AgentsTab() {
         if (remembered && !available.has(remembered)) {
           chosenVariant.current = null;
         }
-        const nextVariant =
-          pickVariant(available, [
-            rememberedVariant(selectedModel),
-            preferredVariant,
-            info.default_variant,
-          ]) ??
-          uniqueVariants[0]?.quant ??
-          null;
+        const nextVariant = pickAgentVariant(available, {
+          remembered: rememberedVariant(selectedModel),
+          preferred: preferredVariant,
+          defaultVariant: info.default_variant,
+          first: uniqueVariants[0]?.quant ?? null,
+          keepRoot,
+        });
         setSelectedVariant(nextVariant);
       })
       .catch(() => {
@@ -1013,12 +1013,13 @@ export function AgentsTab() {
         }
         setVariantsFailed(true);
         setVariants([]);
-        setSelectedVariant(preferredVariant);
-        if (preferredVariant) {
+        const fallback = keepRoot ? null : preferredVariant;
+        setSelectedVariant(fallback);
+        if (fallback) {
           setVariants([
             {
               filename: "",
-              quant: preferredVariant,
+              quant: fallback,
               // biome-ignore lint/style/useNamingConvention: API response field
               size_bytes: 0,
             },
@@ -1039,10 +1040,11 @@ export function AgentsTab() {
     hfToken,
     preferredVariant,
     rememberedVariant,
+    rootMlxResident,
     selectedModel,
   ]);
 
-  // No GGUF warning for `codex`/`claude`: the picker only offers GGUF models.
+  // No GGUF warning for `codex`/`claude`: the picker only offers GGUF models and a resident MLX one.
 
   return (
     <div className="settings-page">
@@ -1223,7 +1225,7 @@ export function AgentsTab() {
                           />
                           <span className="truncate">{agent.name}</span>
                           {localDetection &&
-                          loaded &&
+                          detectionAvailable &&
                           detectedAgents.has(agent.id) ? (
                             <span className="shrink-0 rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
                               {t("settings.agents.quickstart.installed")}
@@ -1384,9 +1386,8 @@ export function AgentsTab() {
                 </SelectTrigger>
                 <SelectContent align="start" className="min-w-[min(calc(16rem*var(--ui-space-scale,1)),calc(100vw-32px))]">
                   {variants.map((variant) => {
-                    const size = formatBytes(
-                      variant.download_size_bytes ?? variant.size_bytes,
-                    );
+                    const bytes = variant.download_size_bytes ?? variant.size_bytes;
+                    const size = bytes > 0 ? formatBytes(bytes) : "";
                     return (
                       <SelectItem
                         key={variant.quant}
@@ -1451,6 +1452,22 @@ export function AgentsTab() {
           </p>
         </div>
 
+        <AgentHealthCard
+          agent={selectedAgentDetails}
+          installed={
+            localDetection && detectionAvailable
+              ? detectedAgents.has(selectedAgent)
+              : undefined
+          }
+          status={health}
+          onCheck={() => {
+            setCheckCount((count) => count + 1);
+            setHealth(undefined);
+            void syncStatus();
+          }}
+          doctor={shellCommands.doctor}
+        />
+
         <SubagentSection
           key={`${selectedAgent}:${commandModel}`}
           command={shellCommands.subagent}
@@ -1462,6 +1479,8 @@ export function AgentsTab() {
           {t("settings.agents.modelNote")}
         </p>
       </section>
+
+      <ClaudeDesktopCard />
 
       <SettingsSection
         title={t("settings.agents.options.title")}
@@ -1514,6 +1533,22 @@ export function AgentsTab() {
         <div className="pt-3">
           <CommandBlock command={shellCommands.dryRun} />
         </div>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.mcp.title")}>
+        <McpAccessSection apiKey={freshApiKey} />
+        <p className="pt-1 text-xs leading-snug text-muted-foreground">
+          {t("settings.mcp.keyHint")}{" "}
+          <button
+            type="button"
+            className="rounded-sm font-medium text-foreground underline underline-offset-2 transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            onClick={() =>
+              useSettingsDialogStore.getState().setActiveTab("api-keys")
+            }
+          >
+            {t("settings.mcp.createKey")}
+          </button>
+        </p>
       </SettingsSection>
     </div>
   );

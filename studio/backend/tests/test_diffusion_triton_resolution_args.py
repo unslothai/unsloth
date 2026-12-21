@@ -13,7 +13,11 @@ INF = pathlib.Path(__file__).resolve().parents[1] / "core" / "inference"
 
 CASES = {
     "diffusion_int8_gemm.py": {"i8mm_dq": ("M",), "i8mm_dq_tma": ("M",)},
-    "diffusion_convrot_quant.py": {"rotq_i8": ("M",), "rotq_h16": ("M",)},
+    "diffusion_convrot_quant.py": {
+        "rotq_i8": ("M",),
+        "rotq_h16": ("M",),
+        "rotq_h16x": ("M", "SEQ"),
+    },
     "diffusion_flux2_rope.py": {"_rope_fwd": ("S",)},
     "diffusion_rocm_fused.py": {"_adaln_fwd": ("S",)},
     "diffusion_moss_fused.py": {"kernel": ("S",)},
@@ -25,7 +29,10 @@ CASES = {
         "_add_residual": ("P", "T", "H", "W"),
         "_qk_norm_rope": ("n_head_rows",),
     },
-    "video_minimax_h3_qknorm.py": {"_qk_norm_rope_kernel": ("n_rows",)},
+    "video_minimax_h3_qknorm.py": {
+        "_qk_norm_rope_kernel": ("n_rows",),
+        "_qk_norm_rope_batched_kernel": ("n_rows",),
+    },
 }
 VAE_SHAPE_ARGS = {
     "_gn_partials": ("T", "HW", "W", "n_chunks"),

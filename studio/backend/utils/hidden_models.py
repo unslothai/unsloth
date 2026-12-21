@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -42,6 +43,15 @@ _HIDDEN_STT_REPO_IDS = frozenset(
     }
 )
 _HIDDEN_STT_REPO_IDS_LOWER = frozenset(repo_id.lower() for repo_id in _HIDDEN_STT_REPO_IDS)
+# stt_mtmd_sidecar.MTMD_STT_MODELS file names: a loose pair in a custom folder has no repo id.
+_HIDDEN_STT_FILENAMES_LOWER = frozenset(
+    {
+        "qwen3-asr-0.6b-q8_0.gguf",
+        "mmproj-qwen3-asr-0.6b-q8_0.gguf",
+        "qwen3-asr-1.7b-q8_0.gguf",
+        "mmproj-qwen3-asr-1.7b-q8_0.gguf",
+    }
+)
 
 # audio.cpp umbrella repo: its subfolder GGUFs would show as chat models, so the Audio page and Voice settings reach them through the audio.cpp catalog.
 _HIDDEN_AUDIO_CPP_REPO_IDS_LOWER = frozenset({"audio-cpp/audio.cpp-gguf"})
@@ -69,8 +79,7 @@ def is_curated_tts_repo_id(value: str | None) -> bool:
 
 
 def is_audio_cpp_repo_id(value: str | None) -> bool:
-    """True for audio.cpp's umbrella repo. Hidden from chat like a curated STT repo, and like one still
-    emitted as a Model Hub management row, since that row is where its downloaded packages are deleted."""
+    """Hidden from chat like STT repos; listed in Model Hub, where its packages get deleted."""
     return bool(value and value.strip().lower() in _HIDDEN_AUDIO_CPP_REPO_IDS_LOWER)
 
 
@@ -136,6 +145,41 @@ def _path_is_whisper_model(value: str) -> bool:
     except OSError:
         return False
     return any(_config_is_whisper(candidate) for candidate in candidates)
+
+
+# local_inventory._PAYLOAD_SUFFIXES, plus configs that make a folder a model on their own.
+_MODEL_PAYLOAD_SUFFIXES = (
+    ".safetensors",
+    ".gguf",
+    ".bin",
+    ".pt",
+    ".pth",
+    ".ckpt",
+    ".h5",
+    ".msgpack",
+    ".npz",
+)
+_MODEL_CONFIG_NAMES = frozenset({"config.json", "adapter_config.json", "model_index.json"})
+
+
+def _path_is_curated_stt_gguf_dir(value: str) -> bool:
+    """A local folder whose only model is the curated Qwen3-ASR pair. Other weights or a model config keep it listed."""
+    path = Path(value).expanduser()
+    # Absolute only: a bare id must not be listed against the working directory.
+    if not path.is_absolute():
+        return False
+    found = False
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                name = entry.name.lower()
+                if name in _HIDDEN_STT_FILENAMES_LOWER:
+                    found = True
+                elif name in _MODEL_CONFIG_NAMES or name.endswith(_MODEL_PAYLOAD_SUFFIXES):
+                    return False
+    except OSError:
+        return False
+    return found
 
 
 def _safe_resolve(path: Path) -> Optional[str]:
@@ -235,12 +279,12 @@ def is_hidden_model(*values: str | None) -> bool:
             continue
         low = v.lower()
         if _HF_REPO_ID_RE.match(v):
-            # A repo id ("owner/name"): match the hidden set exactly.
             if low in hidden_repo_ids:
                 return True
             continue
         # Split on both separators so a Windows-style path is matched on a POSIX interpreter and vice versa. Anything else is a filesystem path: the probe is matched by its exact filename (stories260K.gguf) and a configured local-path embedder by exact resolved path.
-        if low.replace("\\", "/").rsplit("/", 1)[-1] == _PROBE_FILENAME:
+        basename = low.replace("\\", "/").rsplit("/", 1)[-1]
+        if basename == _PROBE_FILENAME or basename in _HIDDEN_STT_FILENAMES_LOWER:
             return True
         if _path_basename_is_default_embedder(v):
             return True
@@ -248,6 +292,8 @@ def is_hidden_model(*values: str | None) -> bool:
             return True
         # Custom Whisper checkpoints keep no curated repo id, so match by config.
         if _path_is_whisper_model(v):
+            return True
+        if _path_is_curated_stt_gguf_dir(v):
             return True
         if exact_paths:
             resolved = _safe_resolve(Path(v).expanduser())

@@ -9,7 +9,7 @@ import { useIsAccountOwner } from "@/features/auth";
 import { useT } from "@/i18n";
 import { DEFAULT_HF_ENDPOINT, type HubSource } from "@/lib/hf-endpoint";
 import { cn } from "@/lib/utils";
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   type HubEndpointSettings,
   type HubSettings,
@@ -27,7 +27,7 @@ const SOURCES: { value: HubSource; label: string }[] = [
   { value: "modelscope", label: "ModelScope" },
 ];
 
-export function HubSettingsSection() {
+export function HubSettingsSection({ children }: { children?: ReactNode } = {}) {
   const t = useT();
   const pillId = useId();
   const isOwner = useIsAccountOwner();
@@ -122,7 +122,7 @@ export function HubSettingsSection() {
     });
 
   return (
-    <SettingsSection ref={sectionRef} title={t("settings.general.hub.sectionTitle")}>
+    <SettingsSection ref={sectionRef} title={t("settings.general.transfers.sectionTitle")}>
       <SettingsRow
         label={t("settings.general.hub.source")}
         description={t("settings.general.hub.sourceDescription")}
@@ -221,6 +221,7 @@ export function HubSettingsSection() {
           </SettingsRow>
         </>
       ) : null}
+      {children}
     </SettingsSection>
   );
 }

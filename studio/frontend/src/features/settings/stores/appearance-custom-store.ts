@@ -94,8 +94,14 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "recipes",
   "export",
   "api",
-  // Last and under "More", so it joins every saved layout without moving anything.
+  // Last and under "More", so they join every saved layout without moving anything.
   "tasks",
+  "translate",
+  // Same: appended unpinned, so assistant-only users see no change.
+  "characters",
+  "monitor",
+  // Appended unpinned like the rows above, so saved layouts keep their order.
+  "assistants",
 ] as const;
 
 export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number];
@@ -141,6 +147,10 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   export: false,
   api: false,
   tasks: false,
+  translate: false,
+  characters: false,
+  monitor: false,
+  assistants: false,
 };
 
 /** Every previously shipped layout, so a migration can tell an untouched install from an
@@ -232,6 +242,8 @@ export type AppearanceCustomization = {
   contrast: number;
   /** 0–100; null = the background image's own outline, or none without one. */
   composerOutline: number | null;
+  /** 0–100; null = each theme's own borders. */
+  elementOutline: number | null;
   pointerCursors: boolean;
   reduceMotion: ReduceMotionSetting;
   /** true = the app default (antialiased). */
@@ -264,8 +276,9 @@ export const DEFAULT_CUSTOMIZATION: AppearanceCustomization = {
   codeFontSize: null,
   contrast: 50,
   composerOutline: null,
+  elementOutline: null,
   pointerCursors: false,
-  reduceMotion: "off",
+  reduceMotion: "on",
   fontSmoothing: true,
   codeLineNumbers: false,
   codeWordWrap: false,
@@ -334,6 +347,9 @@ function sanitizeSize(
   }
   return rounded;
 }
+
+const sanitizePercent = (value: unknown) =>
+  sanitizeSize(value, { min: 0, max: 100 });
 
 function sanitizeModeColors(value: unknown): CustomModeColors {
   const source = (value ?? {}) as Partial<CustomModeColors>;
@@ -468,16 +484,13 @@ export function sanitizeCustomization(value: unknown): AppearanceCustomization {
     uiFontSize: sanitizeSize(source.uiFontSize, UI_FONT_SIZE_RANGE),
     codeFontSize: sanitizeSize(source.codeFontSize, CODE_FONT_SIZE_RANGE),
     contrast,
-    composerOutline:
-      typeof source.composerOutline === "number" &&
-      Number.isFinite(source.composerOutline)
-        ? Math.min(100, Math.max(0, Math.round(source.composerOutline)))
-        : null,
+    composerOutline: sanitizePercent(source.composerOutline),
+    elementOutline: sanitizePercent(source.elementOutline),
     pointerCursors: source.pointerCursors === true,
     reduceMotion:
-      source.reduceMotion === "on" || source.reduceMotion === "system"
+      source.reduceMotion === "off" || source.reduceMotion === "system"
         ? source.reduceMotion
-        : "off",
+        : "on",
     fontSmoothing: source.fontSmoothing !== false,
     codeLineNumbers: source.codeLineNumbers === true,
     codeWordWrap: source.codeWordWrap === true,
@@ -533,6 +546,7 @@ export function isDefaultCustomization(c: AppearanceCustomization): boolean {
 
 interface AppearanceCustomState {
   customization: AppearanceCustomization;
+  replacedRevision: number;
   setColor: (
     mode: ResolvedTheme,
     key: keyof CustomModeColors,
@@ -549,6 +563,7 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
   persist(
     (set) => ({
       customization: DEFAULT_CUSTOMIZATION,
+      replacedRevision: 0,
       setColor: (mode, key, value) =>
         set((state) => ({
           customization: {
@@ -595,13 +610,18 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
             }),
           };
         }),
-      replaceAll: (next) => set({ customization: sanitizeCustomization(next) }),
+      replaceAll: (next) =>
+        set((state) => ({
+          customization: sanitizeCustomization(next),
+          replacedRevision: state.replacedRevision + 1,
+        })),
       resetAll: () => set({ customization: DEFAULT_CUSTOMIZATION }),
     }),
     {
       name: "unsloth_appearance_customization",
       version: 9,
       storage: createJSONStorage(() => guardedLocalStorage),
+      partialize: (state) => ({ customization: state.customization }),
       migrate: (persisted, version) => {
         const state = (persisted ?? {}) as Partial<AppearanceCustomState>;
         const customization = migrateAppearanceMenuDefault(
@@ -846,10 +866,9 @@ const ACCENT_FG_VARS = [
 let appliedTypography: string | null = null;
 
 /**
- * Push the customization onto <html> as inline CSS variables, attributes, and
- * classes. Everything is keyed off explicit hooks (inline vars beat every
- * palette block; the classes/attributes gate rules in index.css), so the
- * default customization leaves the document byte-identical to stock.
+ * Applies the customization to html as inline CSS vars, attributes and classes; inline vars beat
+ * every palette block and classes gate index.css rules, so default leaves the document
+ * byte-identical to stock.
  */
 export function applyCustomizationToDocument(
   c: AppearanceCustomization,
@@ -1047,6 +1066,16 @@ export function applyCustomizationToDocument(
     "--composer-outline",
     c.composerOutline === null ? null : `${c.composerOutline}%`,
   );
+  setVar(
+    "--element-outline",
+    c.elementOutline === null ? null : `${c.elementOutline}%`,
+  );
+  // "off" also drops the glass edge, which a 0% ring alone would leave in place.
+  if (c.composerOutline === null) {
+    el.removeAttribute("data-composer-outline");
+  } else {
+    el.setAttribute("data-composer-outline", c.composerOutline > 0 ? "on" : "off");
+  }
   el.classList.toggle("pointer-cursors", c.pointerCursors);
   el.classList.toggle("force-reduced-motion", c.reduceMotion === "on");
   // "off" overrides OS reduced motion; index.css media rules skip html.force-motion.
@@ -1056,7 +1085,7 @@ export function applyCustomizationToDocument(
     ["data-code-line-numbers", c.codeLineNumbers],
     ["data-code-wrap", c.codeWordWrap],
     ["data-code-no-ligatures", !c.codeLigatures],
-    ["data-composer-outline", (c.composerOutline ?? 0) > 0],
+    ["data-element-outline", c.elementOutline !== null],
   ] as const) {
     if (on) el.setAttribute(name, "");
     else el.removeAttribute(name);

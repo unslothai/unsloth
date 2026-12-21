@@ -37,8 +37,9 @@ import json
 import os
 import shutil
 import re
-from .ollama_template_mappers import OLLAMA_TEMPLATES
+from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line
 from .tokenizers_v1 import enable_tokenizers_v1
+from .tokenizers_compat import has_rust_backend
 try:
     from unsloth_zoo.dataset_utils import (
         train_on_responses_only as _zoo_train_on_responses_only,
@@ -86,8 +87,8 @@ else:
         trainer = arguments.pop("trainer", None)
         return _zoo_train_on_responses_only(trainer, **arguments)
 
-# TRL trains on "messages" when present, else on "text"; "conversations" is only read without "text".
-_DATASET_CHECK_COLUMNS = ("messages", "text", "conversations")
+# Order of unsloth_zoo sft_prepare_dataset: prompt/completion, then "text", then "messages".
+_DATASET_CHECK_COLUMNS = ("text", "messages", "conversations")
 _MEDIA_TYPES = ("image", "image_url", "video", "audio", "input_audio")
 
 
@@ -129,16 +130,20 @@ def _render_dataset_row(row, tokenizer):
     if not isinstance(row, dict):
         raise _MalformedRow("row is not a dict")
     column = next((c for c in _DATASET_CHECK_COLUMNS if c in row), None)
-    if column is not None:
-        value = row[column]
-    elif "prompt" in row and "completion" in row:
+    if "prompt" in row and "completion" in row:
         prompt, completion = row["prompt"], row["completion"]
         if isinstance(prompt, str) and isinstance(completion, str):
-            text = prompt + completion
-            return text, text.strip() == "", True, _has_media(row, ())
+            empty = (prompt + completion).strip() == ""
+            text_tokenizer = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
+            eos = getattr(text_tokenizer, "eos_token", None)
+            if eos and not completion.endswith(eos):
+                completion += eos
+            return prompt + completion, empty, True, _has_media(row, ())
         if not isinstance(prompt, list) or not isinstance(completion, list):
             raise _MalformedRow("prompt and completion are not both strings or both message lists")
         column, value = "prompt/completion", prompt + completion
+    elif column is not None:
+        value = row[column]
     elif "instruction" in row and "output" in row:
         instruction, extra, output = row["instruction"], row.get("input"), row["output"]
         extra = "" if extra is None else extra
@@ -361,10 +366,10 @@ mistral_template = \
     "{{ bos_token }}"\
     "{% if messages[0]['role'] == 'system' %}"\
         "{% if messages[1]['role'] == 'user' %}"\
-            "{{ '[INST] ' + messages[0]['content'] + ' ' + messages[1]['content'] + ' [/INST]' }}"\
+            "{{ ' [INST] ' + messages[0]['content'] + '\n\n' + messages[1]['content'] + ' [/INST]' }}"\
             "{% set loop_messages = messages[2:] %}"\
         "{% else %}"\
-            "{{ '[INST] ' + messages[0]['content'] + ' [/INST]' }}"\
+            "{{ ' [INST] ' + messages[0]['content'] + ' [/INST]' }}"\
             "{% set loop_messages = messages[1:] %}"\
         "{% endif %}"\
     "{% else %}"\
@@ -372,9 +377,9 @@ mistral_template = \
     "{% endif %}"\
     "{% for message in loop_messages %}"\
         "{% if message['role'] == 'user' %}"\
-            "{{ '[INST] ' + message['content'] + ' [/INST]' }}"\
+            "{{ ' [INST] ' + message['content'] + ' [/INST]' }}"\
         "{% elif message['role'] == 'assistant' %}"\
-            "{{ message['content'] + eos_token }}"\
+            "{{ ' ' + message['content'] + eos_token }}"\
         "{% else %}"\
             "{{ raise_exception('Only user and assistant roles are supported!') }}"\
         "{% endif %}"\
@@ -613,6 +618,8 @@ phi3_template = \
     "{% endfor %}"\
     "{% if add_generation_prompt %}"\
         "{{ '<|assistant|>\n' }}"\
+    "{% else %}"\
+        "{{ eos_token }}"\
     "{% endif %}"
 
 # Ollama from https://www.ollama.com/library/phi3
@@ -711,9 +718,9 @@ llama31_template = \
 {%- endif %}
 
 {%- for message in messages %}
-    {%- if not (message.role == 'ipython' or message.role == 'tool' or 'tool_calls' in message) %}
+    {%- if not (message.role == 'ipython' or message.role == 'tool' or message.tool_calls) %}
         {{- '<|start_header_id|>' + message['role'] + '<|end_header_id|>\n\n'+ message['content'] + '<|eot_id|>' }}
-    {%- elif 'tool_calls' in message %}
+    {%- elif message.tool_calls %}
         {%- if not message.tool_calls|length == 1 %}
             {{- raise_exception("This model only supports single tool-calls at once!") }}
         {%- endif %}
@@ -778,7 +785,7 @@ qwen25_template = \
     {%- if messages[0][\'role\'] == \'system\' %}
         {{- messages[0][\'content\'] }}
     {%- else %}
-        {{- \'You are Qwen, created by Alibaba Cloud. You are a helpful assistant.\' }}
+        {{- \'{system_message}\' }}
     {%- endif %}
     {{- "\\n\\n# Tools\\n\\nYou may call one or more functions to assist with the user query.\\n\\nYou are provided with function signatures within <tools></tools> XML tags:\\n<tools>" }}
     {%- for tool in tools %}
@@ -870,11 +877,6 @@ phi4_template = \
         "{{ '<|im_start|>assistant<|im_sep|>' }}"\
     "{% endif %}"
 
-_phi4_ollama_template = \
-    "{{ if .System }}<|im_start|><|system|><|im_sep|>{{ .System }}<|im_end|>{{ end }}"\
-    "{{ if .Prompt }}<|im_start|><|user|><|im_sep|>{{ .Prompt }}<|im_end|>{{ end }}"\
-    "<|im_start|><|assistant|><|im_sep|>{{ .Response }}<|im_end|>"
-
 # Ollama from https://www.ollama.com/library/phi4 is different
 phi4_ollama = _ollama_template("phi-4")
 
@@ -962,7 +964,7 @@ qwen3_template = \
 {%- for forward_message in messages %}
     {%- set index = (messages|length - 1) - loop.index0 %}
     {%- set message = messages[index] %}
-    {%- set current_content = message.content if message.content is not none else '' %}
+    {%- set current_content = message.content if message.content is string else '' %}
     {%- set tool_start = '<tool_response>' %}
     {%- set tool_start_length = tool_start|length %}
     {%- set start_of_message = current_content[:tool_start_length] %}
@@ -982,12 +984,12 @@ qwen3_template = \
     {%- if (message.role == "user") or (message.role == "system" and not loop.first) %}
         {{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>' + '\n' }}
     {%- elif message.role == "assistant" %}
-        {%- set content = message.content %}
+        {%- set content = message.content if message.content is string else '' %}
         {%- set reasoning_content = '' %}
         {%- if message.reasoning_content is defined and message.reasoning_content is not none %}
             {%- set reasoning_content = message.reasoning_content %}
         {%- else %}
-            {%- if '</think>' in message.content %}
+            {%- if '</think>' in content %}
                 {%- set content = (message.content.split('</think>')|last).lstrip('\n') %}
                 {%- set reasoning_content = (message.content.split('</think>')|first).rstrip('\n') %}
                 {%- set reasoning_content = (reasoning_content.split('<think>')|last).lstrip('\n') %}
@@ -1291,7 +1293,13 @@ gemma4_template = \
         {{ '<|think|>\n' }}
     {%- endif -%}
     {%- if messages[0]['role'] in ['system', 'developer'] -%}
-        {{ messages[0]['content'] | trim }}
+        {%- if messages[0]['content'] is string -%}
+            {{ messages[0]['content'] | trim }}
+        {%- elif messages[0]['content'] is sequence -%}
+            {%- for item in messages[0]['content'] -%}
+                {{ item['text'] | trim + ' ' }}
+            {%- endfor -%}
+        {%- endif -%}
         {%- set loop_messages = messages[1:] -%}
     {%- endif -%}
     {%- if tools is defined and tools -%}
@@ -1633,7 +1641,13 @@ gemma4_thinking_template = \
         {{ '<|think|>\n' }}
     {%- endif -%}
     {%- if messages[0]['role'] in ['system', 'developer'] -%}
-        {{ messages[0]['content'] | trim }}
+        {%- if messages[0]['content'] is string -%}
+            {{ messages[0]['content'] | trim }}
+        {%- elif messages[0]['content'] is sequence -%}
+            {%- for item in messages[0]['content'] -%}
+                {{ item['text'] | trim + ' ' }}
+            {%- endfor -%}
+        {%- endif -%}
         {%- set loop_messages = messages[1:] -%}
     {%- endif -%}
     {%- if tools is defined and tools -%}
@@ -2112,13 +2126,13 @@ gptoss_template = \
                 {{- raise_exception("You have passed a message containing <|channel|> tags in the thinking field. Instead of doing this, you should pass analysis messages (the string between '<|message|>' and '<|end|>') in the 'thinking' field, and final messages (the string between '<|message|>' and '<|end|>') in the 'content' field.") }}
             {%- endif %}
         {%- endif %}
-        {%- if "tool_calls" in message %}
+        {%- if message.tool_calls %}
             {#- We need very careful handling here - we want to drop the tool call analysis message if the model #}
             {#- has output a later <|final|> message, but otherwise we want to retain it. This is the only case #}
             {#- when we render CoT/analysis messages in inference. #}
             {%- set future_final_message = namespace(found=false) %}
             {%- for future_message in loop_messages[loop.index:] %}
-                {%- if future_message.role == 'assistant' and "tool_calls" not in future_message %}
+                {%- if future_message.role == 'assistant' and not future_message.tool_calls %}
                     {%- set future_final_message.found = true %}
                 {%- endif %}
             {%- endfor %}
@@ -2391,14 +2405,6 @@ qwen3_instruct_template = \
         {{- '<|im_start|>system\\n' + messages[0].content + '<|im_end|>\\n' }}
     {%- endif %}
 {%- endif %}
-{%- set ns = namespace(multi_step_tool=true, last_query_index=messages|length - 1) %}
-{%- for message in messages[::-1] %}
-    {%- set index = (messages|length - 1) - loop.index0 %}
-    {%- if ns.multi_step_tool and message.role == "user" and message.content is string and not(message.content.startswith('<tool_response>') and message.content.endswith('</tool_response>')) %}
-        {%- set ns.multi_step_tool = false %}
-        {%- set ns.last_query_index = index %}
-    {%- endif %}
-{%- endfor %}
 {%- for message in messages %}
     {%- if message.content is string %}
         {%- set content = message.content %}
@@ -2408,24 +2414,7 @@ qwen3_instruct_template = \
     {%- if (message.role == "user") or (message.role == "system" and not loop.first) %}
         {{- '<|im_start|>' + message.role + '\\n' + content + '<|im_end|>' + '\\n' }}
     {%- elif message.role == "assistant" %}
-        {%- set reasoning_content = '' %}
-        {%- if message.reasoning_content is string %}
-            {%- set reasoning_content = message.reasoning_content %}
-        {%- else %}
-            {%- if '</think>' in content %}
-                {%- set reasoning_content = content.split('</think>')[0].rstrip('\\n').split('<think>')[-1].lstrip('\\n') %}
-                {%- set content = content.split('</think>')[-1].lstrip('\\n') %}
-            {%- endif %}
-        {%- endif %}
-        {%- if loop.index0 > ns.last_query_index %}
-            {%- if reasoning_content %}
-                {{- '<|im_start|>' + message.role + '\\n<think>\\n' + reasoning_content.strip('\\n') + '\\n</think>\\n\\n' + content.lstrip('\\n') }}
-            {%- else %}
-                {{- '<|im_start|>' + message.role + '\\n' + content }}
-            {%- endif %}
-        {%- else %}
-            {{- '<|im_start|>' + message.role + '\\n' + content }}
-        {%- endif %}
+        {{- '<|im_start|>' + message.role + '\\n' + content }}
         {%- if message.tool_calls %}
             {%- for tool_call in message.tool_calls %}
                 {%- if (loop.first and content) or (not loop.first) %}
@@ -2615,6 +2604,84 @@ yi_chat_template_eos_token = "<|endoftext|>"
 CHAT_TEMPLATES["yi-chat"] = (yi_chat_template, yi_chat_template_eos_token, False, yi_chat_ollama)
 DEFAULT_SYSTEM_MESSAGE["yi-chat"] = None
 
+# Same format as the hermes-3 Ollama template, so a fine-tune is trained in the format its Modelfile serves.
+hermes3_template = \
+"""{%- if tools %}
+    {{- '<|im_start|>system\nYou are a function calling AI model. You are provided with function signatures within <tools></tools> XML tags. You may call one or more functions to assist with the user query. Don\\'t make assumptions about what values to plug into functions. Here are the available tools: <tools>' }}
+    {%- for tool in tools %}
+        {%- set fn = tool.function if tool.function is defined else tool %}
+        {{- '\n{"type": "function", "function": ' }}
+        {{- fn | tojson }}
+        {{- '}' }}
+    {%- endfor %}
+    {{- '  </tools> Use the following pydantic model json schema for each tool call you will make: {"properties": {"arguments": {"title": "Arguments", "type": "object"}, "name": {"title": "Name", "type": "string"}}, "required": ["arguments", "name"], "title": "FunctionCall", "type": "object"} For each function call return a json object with function name and arguments within <tool_call></tool_call> XML tags as follows:\n<tool_call>\n{"arguments": <args-dict>, "name": <function-name>}\n</tool_call><|im_end|>\n' }}
+{%- endif %}
+{%- for message in messages %}
+    {%- if message['role'] == 'assistant' %}
+        {{- '<|im_start|>assistant\n' }}
+        {%- if message['content'] %}
+            {{- message['content'] }}
+        {%- endif %}
+        {%- if message['tool_calls'] %}
+            {%- if message['content'] %}
+                {{- '\n' }}
+            {%- endif %}
+            {%- for tool_call in message['tool_calls'] %}
+                {%- set call = tool_call.function if tool_call.function is defined else tool_call %}
+                {%- if not loop.first %}
+                    {{- '\n' }}
+                {%- endif %}
+                {{- '<tool_call>\n{"name": "' + call.name + '", "arguments": ' }}
+                {%- if call.arguments is string %}
+                    {{- call.arguments }}
+                {%- else %}
+                    {{- call.arguments | tojson }}
+                {%- endif %}
+                {{- '}\n</tool_call>' }}
+            {%- endfor %}
+        {%- endif %}
+        {{- '<|im_end|>\n' }}
+    {%- elif message['role'] == 'tool' %}
+        {{- '<|im_start|>user\n<tool_response>\n' + message['content'] + '\n</tool_response><|im_end|>\n' }}
+    {%- else %}
+        {{- '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>\n' }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+{%- endif %}"""
+
+hermes3_ollama = _ollama_template("hermes-3")
+
+hermes3_template_eos_token = "<|im_end|>"
+CHAT_TEMPLATES["hermes-3"] = (hermes3_template, hermes3_template_eos_token, True, hermes3_ollama)
+DEFAULT_SYSTEM_MESSAGE["hermes-3"] = None
+
+
+def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
+    """Text between a template-emitted BOS and `text` that reproduces the tokenizer's own automatic BOS
+    encode: "" for most, " " for Metaspace prepend_scheme "first" (Mistral v0.3 encodes `<s> ▁<`, but
+    `<s><` without special tokens), None if plain encodes add no BOS or neither gap reproduces it."""
+    bos_token = getattr(tokenizer, "bos_token", None)
+    bos_token_id = getattr(tokenizer, "bos_token_id", None)
+    if not bos_token or bos_token_id is None:
+        return None
+    try:
+        auto = tokenizer(text)["input_ids"]
+        plain = tokenizer(text, add_special_tokens = False)["input_ids"]
+        # SmolLM2 declares <|im_start|> as BOS: the text itself starts with it, nothing is added.
+        if not auto or auto[0] != bos_token_id or plain[:1] == [bos_token_id]:
+            return None
+        for gap in ("", " "):
+            ids = tokenizer(bos_token + gap + text, add_special_tokens = False)["input_ids"]
+            # Prefix: a `<s> $A </s>` post-processor also appends EOS.
+            if auto[: len(ids)] == ids:
+                return gap
+    except Exception:
+        pass
+    return None
+
+
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
 # backslash reads as an escape, and \r becomes \n before unescaping.
 def _escape_jinja_literal(text):
@@ -2678,12 +2745,9 @@ def get_chat_template(
             _mlx_tokenizer_wrapper = tokenizer
             tokenizer = _inner_tokenizer
 
-    # Multimodal checkpoints (gemma-4-E2B, Llava, Qwen-VL, ...) load as a processor,
-    # which carries the text tokenizer in `.tokenizer` -- the same unwrap the save and
-    # loader paths do. Everything below needs the tokenizer itself: the processor never
-    # has the Rust backend the vocab edits use, nor, on MLX, a padding_side of its own.
-    # Match the processor type rather than the attribute: MistralCommonBackend is itself
-    # a tokenizer but also exposes its non-HF backend as `.tokenizer`.
+    # Multimodal processors carry the text tokenizer in .tokenizer, but everything below needs it
+    # directly (no Rust backend, and on MLX no padding_side); match the ProcessorMixin type, since
+    # MistralCommonBackend is itself a tokenizer that also exposes .tokenizer.
     _processor = None
     if isinstance(tokenizer, ProcessorMixin):
         _processor = tokenizer
@@ -2700,7 +2764,7 @@ def get_chat_template(
 
 
     # We first check if the tokenizer is a fast one. If not, we cannot convert this!
-    is_fast_tokenizer = getattr(tokenizer, "is_fast", False)
+    is_fast_tokenizer = has_rust_backend(tokenizer)
     old_padding_side = tokenizer.padding_side
 
     same_padding_token = False
@@ -2743,10 +2807,9 @@ def get_chat_template(
 
         assert(type(stop_word) is str)
 
-        # gemma_chatml / gemma2_chatml build <|im_end|> by renaming <eos> whether or not the caller opts
-        # out, while the rebuilt tokenizer carries eos_token = stop_word only when the mapping is on, so
-        # honouring the opt-out lets the class default re-add <eos> past the end of the embeddings. Key on
-        # the mapping, or a Gemma checkpoint whose eos_token is <end_of_turn> slips through.
+        # gemma_chatml and gemma2_chatml build <|im_end|> by renaming <eos> even when opted out;
+        # honouring the opt-out lets the class default re-add <eos> past the embeddings. Key on the
+        # mapping, or a Gemma checkpoint whose eos_token is <end_of_turn> slips through.
         if not map_eos_token and yes_map_eos_token and token_mapping is not None:
             logger.warning_once(
                 f"Unsloth: {type_chat_template} builds {stop_word} by renaming existing "\
@@ -2786,7 +2849,10 @@ def get_chat_template(
             pass
 
             if skipped != len(token_mapping):
-                new_tokenizer = tokenizer._tokenizer.from_str(string_vocab)
+                # tokenizers' own from_str: transformers may wrap _tokenizer in an object without one.
+                from tokenizers import Tokenizer as RustTokenizer
+
+                new_tokenizer = RustTokenizer.from_str(string_vocab)
 
                 # Careful on pad_token
                 old_pad_token = tokenizer.pad_token
@@ -2839,7 +2905,9 @@ def get_chat_template(
                 string_vocab = string_vocab.replace(old_eos_token, stop_word)
                 sentencepiece_mapping = { old_eos_token : stop_word, }
             pass
-            new_tokenizer = tokenizer._tokenizer.from_str(string_vocab)
+            from tokenizers import Tokenizer as RustTokenizer
+
+            new_tokenizer = RustTokenizer.from_str(string_vocab)
 
             # Careful on pad_token
             if old_pad_token == old_eos_token:
@@ -2870,40 +2938,7 @@ def get_chat_template(
     if IS_GEMMA and not chat_template.startswith(("{{ bos_token }}", "{{- bos_token }}")):
         chat_template = "{{ bos_token }}" + chat_template
 
-    if use_zoo_tokenizer_patch:
-        # Unsloth MLX avoids the model-utils tokenizer wrapper: that import path pulls Torch/GPU-specific
-        # modules in before MLX training.
-        from unsloth_zoo.tokenizer_utils import patch_tokenizer
-    else:
-        from .models._utils import patch_tokenizer
-    _, tokenizer = patch_tokenizer(model = None, tokenizer = tokenizer)
-    tokenizer.padding_side = old_padding_side
-
-    # If not normal HF, we add a check to make old templates work
-    if mapping != {"role" : "role", "content" : "content", "user" : "user", "assistant" : "assistant"}:
-        role, content, user, assistant = (
-            "'" + _escape_jinja_literal(mapping[key]) + "'"
-            for key in ("role", "content", "user", "assistant")
-        )
-        chat_template = \
-            "{%- if " + role + " in messages[0] -%}" + \
-            "{%- set sharegpt = namespace(messages = []) -%}" + \
-            "{%- for message in messages -%}" + \
-            "{%- set role = {" + user + " : 'user', " + assistant + " : 'assistant'}" + \
-            ".get(message[" + role + "], message[" + role + "]) -%}" + \
-            "{%- set sharegpt.messages = sharegpt.messages + " + \
-            "[dict(message, role = role, content = message[" + content + "]) if " + content + " in message " + \
-            "else dict(message, role = role)] -%}" + \
-            "{%- endfor -%}" + \
-            "{%- set messages = sharegpt.messages -%}" + \
-            "{%- endif %}" + \
-            chat_template
-
-    chat_template, system_message = _change_system_message(chat_template, type_chat_template, system_message)
-
-    tokenizer.chat_template = chat_template
-
-    # Also fix up other tokens
+    # Restore tokens the vocab rebuild dropped before patch_tokenizer heals pad, or this undoes its fix.
     old_pad_token = getattr(old_tokenizer, "pad_token", None)
     old_bos_token = getattr(old_tokenizer, "bos_token", None)
     old_unk_token = getattr(old_tokenizer, "unk_token", None)
@@ -2915,14 +2950,66 @@ def get_chat_template(
     if not same_padding_token:
         if old_pad_token != new_pad_token: tokenizer.pad_token = old_pad_token
 
+    if use_zoo_tokenizer_patch:
+        # Unsloth MLX avoids the model-utils tokenizer wrapper: that import path pulls Torch/GPU-specific
+        # modules in before MLX training.
+        from unsloth_zoo.tokenizer_utils import patch_tokenizer
+    else:
+        from .models._utils import patch_tokenizer
+    _, tokenizer = patch_tokenizer(model = None, tokenizer = tokenizer)
+    tokenizer.padding_side = old_padding_side
 
-    # Hand the processor back, not the tokenizer it was carrying: it renders chat
-    # templates off its own attribute, and the vocab edits above may have rebuilt the
-    # tokenizer and remapped eos. The loader mirrors these onto the processor
-    # (models/vision.py), so refresh them here or that copy goes stale.
+    # ChatML has no BOS, so where plain encodes prepend one (Mistral v0.3) SFT rows got it but
+    # apply_chat_template(tokenize = True) and vLLM, which encode without special tokens, did not (#23522).
+    if type_chat_template == "chatml":
+        gap = _auto_bos_gap(tokenizer)
+        if gap is not None:
+            chat_template = "{{ bos_token }}" + gap + chat_template
+
+    # If not normal HF, we add a check to make old templates work
+    if mapping != {"role" : "role", "content" : "content", "user" : "user", "assistant" : "assistant"}:
+        role, content, user, assistant = (
+            "'" + _escape_jinja_literal(mapping[key]) + "'"
+            for key in ("role", "content", "user", "assistant")
+        )
+        # Per turn, not from messages[0]: datasets rows carry None for the other schema's columns.
+        chat_template = \
+            "{%- set unsloth_roles = {" + user + " : 'user', " + assistant + " : 'assistant'} -%}" + \
+            "{%- set sharegpt = namespace(messages = []) -%}" + \
+            "{%- for message in messages -%}" + \
+            "{%- set mapped_role = message.get(" + role + ") -%}" + \
+            "{%- set mapped_content = message.get(" + content + ") -%}" + \
+            "{%- if mapped_role is not none and mapped_content is not none -%}" + \
+            "{%- set message = dict(message, role = unsloth_roles.get(mapped_role, mapped_role), content = mapped_content) -%}" + \
+            "{%- else -%}" + \
+            "{%- if mapped_role is not none -%}" + \
+            "{%- set message = dict(message, role = unsloth_roles.get(mapped_role, mapped_role)) -%}" + \
+            "{%- endif -%}" + \
+            "{%- if mapped_content is not none -%}" + \
+            "{%- set message = dict(message, content = mapped_content) -%}" + \
+            "{%- elif " + content + " in message and message.get('content') is none -%}" + \
+            "{%- set message = dict(message, content = none) -%}" + \
+            "{%- endif -%}" + \
+            "{%- endif -%}" + \
+            "{%- set sharegpt.messages = sharegpt.messages + [message] -%}" + \
+            "{%- endfor -%}" + \
+            "{%- set messages = sharegpt.messages %}" + \
+            chat_template
+
+    # Only templates that bake the message in pass it on; applied after create_ollama_modelfile picks the template.
+    ollama_system_message = system_message if "{system_message}" in chat_template else None
+    chat_template, system_message = _change_system_message(chat_template, type_chat_template, system_message)
+
+    tokenizer.chat_template = chat_template
+
+
+    # Hand back the processor, not the tokenizer it carried: it renders chat templates off its own
+    # attribute, and vocab edits may have rebuilt the tokenizer and remapped eos; models/vision.py
+    # mirrors these onto the processor, so refresh them here or that copy goes stale.
     if _processor is not None:
         # GGUF export unwraps the processor before it builds the Ollama Modelfile.
         tokenizer._ollama_modelfile = ollama_modelfile
+        tokenizer._ollama_system_message = ollama_system_message
         _processor.tokenizer = tokenizer
         _processor.chat_template = chat_template
         for _token in ("bos_token", "eos_token", "pad_token",):
@@ -2936,6 +3023,7 @@ def get_chat_template(
         tokenizer = patch_saving_functions(tokenizer, vision = _processor is not None)
 
     tokenizer._ollama_modelfile = ollama_modelfile
+    tokenizer._ollama_system_message = ollama_system_message
     tokenizer._system_message   = system_message
     tokenizer._unsloth_chat_template_name = (
         (template_name, chat_template) if template_name is not None else None
@@ -2963,9 +3051,9 @@ def remove_special_tokens(tokenizer, prompt):
     return prompt
 
 
-# The prompt is rendered with str.format, so `{{` / `}}` are literal braces, not columns.
+# Prompts go through str.format, so `{{` / `}}` are literal braces, not columns.
 _ESCAPED_BRACES_RE = re.compile(r"\{\{|\}\}")
-_COLUMN_RE = re.compile(r"\{(.+?)\}")
+_COLUMN_RE = re.compile(r"\{([^!:.\[}\n]+?)(?:[!:.\[][^}\n]*)?\}")
 
 
 def _column_names_in(text):
@@ -3168,8 +3256,22 @@ def to_sharegpt(
 
 
 def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
-    added_tokens_decoder = tokenizer.added_tokens_decoder.values()
-    added_tokens_decoder = [str(x) for x in added_tokens_decoder]
+    # Non-special added tokens stop only if markup-shaped (`<think>`, `[INST]`); LFM2's `python`, Gemma's `<b>` are answer text.
+    html_tags = {
+        "a", "abbr", "article", "b", "blockquote", "body", "br", "button", "caption", "cite",
+        "code", "dd", "del", "div", "dl", "dt", "em", "figcaption", "figure", "footer", "form",
+        "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "i", "iframe", "img",
+        "input", "ins", "label", "li", "link", "main", "mark", "meta", "nav", "ol", "p", "pre",
+        "q", "script", "section", "small", "span", "strong", "style", "sub", "sup", "table",
+        "tbody", "td", "tfoot", "th", "thead", "title", "tr", "u", "ul",
+    }
+    def is_turn_delimiter(token):
+        text = str(token)
+        if getattr(token, "special", True): return True
+        if text.startswith("[") and text.endswith("]"): return True
+        return text.startswith("<") and text.endswith(">") and text[1:-1].lstrip("/") not in html_tags
+
+    added_tokens_decoder = [str(x) for x in tokenizer.added_tokens_decoder.values() if is_turn_delimiter(x)]
 
     # Longest first, never through a set: the collapse below rewrites joined_text as it goes,
     # so a family member must be seen before any shorter token sharing its prefix (`<unused0>`
@@ -3195,9 +3297,10 @@ def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
             for j in range(n//2+1, n):
                 if joined_text.count(token[:j]) < repeated_counts:
                     j -= 1
-                    # Remove repeated tokens to reduce search space
-                    joined_text = joined_text.replace(token[:j], "")
-                    repeated_tokens.append(token[:j])
+                    # A run ending at n//2 ("<", "</", "e") sits inside unrelated tokens: removing it rewrites them all.
+                    if j > n // 2:
+                        joined_text = joined_text.replace(token[:j], "")
+                        repeated_tokens.append(token[:j])
                     break
 
     split = joined_text.split("\x01\x00")
@@ -3207,8 +3310,8 @@ def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
 
     filtered_eos_tokens = []
     for token in final_eos_tokens:
-        if   token.count("\n") == len(token): continue
-        elif token.count("▁") == len(token): continue
+        # Whitespace-only stops ("\t", "\n\n", "▁▁") end generation at the first indent.
+        if   not token.replace("▁", "").strip(): continue
         elif token.startswith("<") and len(token) <= 2: continue
         elif token.startswith("</") and len(token) == 3: continue
         filtered_eos_tokens.append(token)
@@ -3501,7 +3604,11 @@ extra_eos_tokens = None,
         if default_system_message is not None:
             full_system = _escape_jinja_literal(system_part.replace("{SYSTEM}", default_system_message))
             if "{SYSTEM}" in system_part:
-                modelfile += '\nSYSTEM "' + default_system_message + '"'
+                try:
+                    modelfile += "\n" + _format_ollama_system_line(default_system_message)
+                except ValueError as error:
+                    # Only the Ollama export loses the message; training with the Jinja template still works.
+                    logger.warning(f"{error} The Ollama Modelfile will not include it.")
             partial_system += "{% else %}"\
                 "{{ '" + full_system + "' }}"\
                 "{% set loop_messages = messages %}"\
@@ -3651,11 +3758,14 @@ extra_eos_tokens = None,
 
     tokenizer.chat_template = jinja_template
     tokenizer._ollama_modelfile = modelfile
+    # This Modelfile already holds default_system_message; drop one left by an earlier get_chat_template.
+    tokenizer._ollama_system_message = None
     tokenizer._unsloth_input_part  = input_part
     tokenizer._unsloth_output_part = output_part
     if hasattr(tokenizer, "tokenizer"):
         tokenizer.tokenizer.chat_template = jinja_template
         tokenizer.tokenizer._ollama_modelfile = modelfile
+        tokenizer.tokenizer._ollama_system_message = None
         tokenizer.tokenizer._unsloth_input_part  = input_part
         tokenizer.tokenizer._unsloth_output_part = output_part
 

@@ -63,14 +63,12 @@ def unsloth_fsdp2_native_requested():
     if backend == "" and _env_flag("ACCELERATE_USE_FSDP"):
         return False
     if _non_cuda_accelerate_route() is not None:
-        # Native FSDP2 is CUDA / ROCm / CPU only: an XPU / NPU / ... install keeps accelerate's FSDP2
-        # (pre-native behaviour); an explicit native pick stays native and is refused there.
+        # Native FSDP2 is CUDA/ROCm/CPU only; XPU/NPU keep accelerate's FSDP2, refuse native.
         return False
     return True
 
 
-# {key: value before} of the accelerate env exported only because this is a non-CUDA install, so a
-# CPU Trainer can be handed back to native FSDP2.
+# Accelerate env values saved for non-CUDA installs so CPU Trainer can revert to native FSDP2.
 _NON_CUDA_EXPORT = None
 _CPU_TRAINER = False
 
@@ -116,9 +114,8 @@ def reclaim_native_fsdp2_for_cpu_trainer(training_args):
 
 
 def _torch_build():
-    """{"cuda", "hip", "xpu"}: the torch build's `torch.version` strings (None when absent), read from
-    torch/version.py without importing torch (the launch step runs before torch is imported), or None
-    when torch is not found. Same answer at the launch step and at Trainer setup."""
+    """Reads cuda/hip/xpu version strings from torch/version.py without importing torch (launch runs
+    first); None if absent or torch is missing, same answer at Trainer setup."""
     torch = sys.modules.get("torch")
     version = getattr(torch, "version", None) if torch is not None else None
     if version is not None:
@@ -147,8 +144,7 @@ def _torch_build():
 
 
 def _xpu_from_label(build, label):
-    """A `+xpu` wheel can ship torch.version.xpu = None (and torch < 2.7 has no xpu attribute at all):
-    the version label is then the only build marker, read the same way with and without torch."""
+    """+xpu wheel: xpu may be None (or missing before torch 2.7), so the label is the marker."""
     if not build.get("xpu") and "+xpu" in str(label or "").lower():
         build["xpu"] = str(label)
     return build
@@ -261,8 +257,7 @@ NATIVE_BACKEND_TABLE = (
         "type": "XLA",
         "action": "refuse",
         "label": "torch_xla (TPU / XLA)",
-        # accelerate/utils/imports.py:30-41 (USE_TORCH_XLA, default on), state.py:766-767: XLA wins
-        # whenever torch_xla imports.
+        # XLA wins whenever torch_xla imports; USE_TORCH_XLA defaults on.
         "package": "torch_xla",
         "unless_env_false": "USE_TORCH_XLA",
     },
@@ -323,8 +318,7 @@ def _set_arg(training_args, name):
 
 
 def _import_vendor(package):
-    """The vendor extension that registers its device with torch, as accelerate imports it
-    (accelerate/utils/imports.py is_*_available). Written-out names only."""
+    """Imports the vendor torch extension as accelerate does; package names are written out."""
     if package == "torch_mlu":
         import torch_mlu  # noqa: F401
     elif package == "torch_sdaa":
@@ -607,15 +601,26 @@ def install_raw_accelerator_fsdp2_fallback():
     return True
 
 
+def _parallel_auto_pending():
+    """UNSLOTH_PARALLEL=auto under WORLD_SIZE > 1 not yet resolved: the Trainer wrapper resolves it for a model
+    no Unsloth load built (parallel_auto.resolve_for_trainer)."""
+    if _env_value("UNSLOTH_PARALLEL") != "auto" or _env_world_size() <= 1:
+        return False
+    from .parallel_auto import resolved_choice
+
+    return resolved_choice() is None
+
+
 def install_native_fsdp2_trainer_init():
     """UNSLOTH_FSDP2=1 under WORLD_SIZE > 1 shards natively inside Unsloth's Trainer.__init__ wrapper
     (installed by `_utils.patch_gradient_accumulation_fix`). FastLanguageModel / FastModel loads and
     DecisionTrainer install it; a model built without them (a FastSentenceTransformer encoder) left the
     Trainer unwrapped, so it trained under DDP with nothing sharded and no message. Installs the wrapper
-    once the flag selects native FSDP2, or while a non-CUDA accelerate route is pending (a use_cpu
-    Trainer reclaims native FSDP2 inside the wrapper). Returns whether it applies."""
+    once the flag selects native FSDP2, while a non-CUDA accelerate route is pending (a use_cpu
+    Trainer reclaims native FSDP2 inside the wrapper), or while UNSLOTH_PARALLEL=auto is unresolved.
+    Returns whether native FSDP2 applies now."""
     if not unsloth_fsdp2_native_requested():
-        if _NON_CUDA_EXPORT is None:
+        if _NON_CUDA_EXPORT is None and not _parallel_auto_pending():
             return False
         from transformers import Trainer
 

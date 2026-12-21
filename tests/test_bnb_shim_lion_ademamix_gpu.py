@@ -1,0 +1,409 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""The bitsandbytes stand-in's Lion and AdEMAMix on a GPU: the Triton kernels against the torch path
+and a float64 oracle (fast-math PTX and IEEE routes), against an installed bitsandbytes bit for bit
+(optimizer classes, checkpoints handed over in both directions), compiled variants and
+torch.compile. Fresh interpreters, installer by path."""
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA or ROCm GPU")
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
+NVIDIA = torch.version.hip is None
+# Triton has no bfloat16 below sm80 (T4): such weights take the torch path, so test float16 there.
+_SM75 = NVIDIA and torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8
+BF16 = "torch.bfloat16"
+HALF = "torch.float16" if _SM75 else BF16
+
+
+def run(
+    body,
+    shim = True,
+    argv = (),
+    extra_env = None,
+):
+    env = dict(os.environ)
+    env["UNSLOTH_BNB_SHIM"] = "1" if shim else "0"
+    env["UNSLOTH_BNB_SHIM_QUIET"] = "1"
+    env.pop("PYTHONPATH", None)
+    env.update(extra_env or {})
+    prelude = ""
+    if shim:
+        prelude = textwrap.dedent(
+            f"""
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("_unsloth_bnb_shim", {SHIM_INIT!r})
+            shim = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(shim)
+            assert shim.install()
+            """
+        )
+    proc = subprocess.run(
+        [sys.executable, "-c", prelude + textwrap.dedent(body).replace(BF16, HALF), *argv],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 900,
+        cwd = REPO,
+    )
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-8000:]
+    lines = [l for l in proc.stdout.splitlines() if l.startswith("OUT ")]
+    assert lines, proc.stdout + proc.stderr
+    return json.loads(lines[-1][4:])
+
+
+# One training run: 8-bit state (Lion: a block tail too), 32-bit state under min_8bit_size, three
+# weight dtypes, two param groups (one without weight decay), weight-dependent gradients, an lr
+# schedule; optional checkpoint save / resume. AdEMAMix 8-bit weights are multiples of 256
+# elements (bitsandbytes' own m2 absmax slot is shared and racy for other sizes).
+TRAIN = """
+import json, sys, torch
+import bitsandbytes as bnb
+cls_name, kwargs, out_path, save_path, resume_path, steps, save_at = sys.argv[1:8]
+kwargs, steps, save_at = json.loads(kwargs), int(steps), int(save_at)
+dev = "cuda"
+lion = "Lion" in cls_name
+SPECS = [("w1", (300, 256), torch.bfloat16), ("w2", (4097,) if lion else (4352,), torch.float16),
+         ("w3", (64, 128), torch.float32), ("b1", (300,), torch.bfloat16), ("b2", (77,), torch.float32)]
+gen = torch.Generator(device = dev).manual_seed(1234)
+params = {n: torch.nn.Parameter((torch.randn(s, generator = gen, device = dev) * 0.1).to(d)) for n, s, d in SPECS}
+groups = [{"params": [params[n] for n in ("w1", "w2", "w3", "b2")], "weight_decay": 0.01},
+          {"params": [params["b1"]], "weight_decay": 0.0, "lr": 3e-4}]
+opt = getattr(bnb.optim, cls_name)(groups, **kwargs)
+base = [g["lr"] for g in opt.param_groups]
+start = 1
+if resume_path != "-":
+    ck = torch.load(resume_path, weights_only = False)
+    with torch.no_grad():
+        for n, p in params.items():
+            p.copy_(ck["params"][n])
+    opt.load_state_dict(ck["opt"])
+    start = save_at + 1
+for t in range(start, steps + 1):
+    for gi, group in enumerate(opt.param_groups):
+        group["lr"] = base[gi] * min(1.0, t / 5) * (1 - t / (steps + 1))
+    g = torch.Generator(device = dev).manual_seed(10_000 + t)
+    for n, s, d in SPECS:
+        p = params[n]
+        p.grad = (torch.sin(3.0 * p.detach().float()) + 0.3 * torch.randn(s, generator = g, device = dev)).to(d)
+    opt.step()
+    if save_path != "-" and t == save_at:
+        torch.save({"params": {n: p.detach().cpu() for n, p in params.items()}, "opt": opt.state_dict()}, save_path)
+state = {n: {k: (v.cpu() if torch.is_tensor(v) else v) for k, v in opt.state[p].items()} for n, p in params.items()}
+torch.save({"params": {n: p.detach().cpu() for n, p in params.items()}, "state": state}, out_path)
+print("OUT " + json.dumps({
+    "shim": bool(getattr(bnb, "__unsloth_shim__", False)),
+    "kinds": {n: str(state[n]["state1"].dtype) for n in state},
+}))
+"""
+
+# (class, constructor kwargs): bitsandbytes' defaults plus lr, schedules, paged
+CASES = [
+    ("Lion8bit", {"lr": 1e-4, "weight_decay": 0.1}),
+    ("PagedLion8bit", {"lr": 1e-4}),
+    ("Lion32bit", {"lr": 1e-4, "weight_decay": 0.1}),
+    ("AdEMAMix8bit", {"lr": 1e-3}),
+    ("AdEMAMix8bit", {"lr": 1e-3, "t_alpha": 40, "t_beta3": 40}),
+    ("PagedAdEMAMix8bit", {"lr": 1e-3, "betas": [0.9, 0.99, 0.999], "alpha": 8.0, "t_alpha": 30}),
+    ("AdEMAMix", {"lr": 1e-3, "optim_bits": 32, "t_beta3": 25}),
+]
+
+
+def _bnb_usable():
+    probe = (
+        "import bitsandbytes, torch;"
+        "p = torch.nn.Parameter(torch.zeros(4096, device='cuda')); p.grad = torch.ones_like(p);"
+        "bitsandbytes.optim.Lion8bit([p]).step(); torch.cuda.synchronize(); print('OK')"
+    )
+    env = dict(os.environ, UNSLOTH_BNB_SHIM = "0")
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output = True, text = True, env = env)
+    return proc.returncode == 0 and "OK" in proc.stdout
+
+
+def _bnb_decays_after_step():
+    """bitsandbytes <= 0.50 decays the weight after the Adam / AdEMAMix step; the stand-in then
+    runs with UNSLOTH_BNB_DECAY_AFTER_STEP=1 so the two compare bit for bit (0.375 after, 0.25 first)."""
+    probe = (
+        "import torch, bitsandbytes.functional as F; d = 'cuda';"
+        "p, g = torch.ones(1, device = d), torch.ones(1, device = d);"
+        "s1, s2 = torch.zeros(1, device = d), torch.zeros(1, device = d);"
+        "F.optimizer_update_32bit('adam', g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5);"
+        "print('ORDER', 'after' if p.item() > 0.3125 else 'first')"
+    )
+    env = dict(os.environ, UNSLOTH_BNB_SHIM = "0")
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output = True, text = True, env = env)
+    assert "ORDER" in proc.stdout, proc.stdout + proc.stderr
+    return "ORDER after" in proc.stdout
+
+
+def _order_env():
+    return {"UNSLOTH_BNB_DECAY_AFTER_STEP": "1"} if _bnb_decays_after_step() else {}
+
+
+def _bits(x):
+    if x.dtype.is_floating_point:
+        return x.view({2: torch.int16, 4: torch.int32}[x.element_size()])
+    return x
+
+
+def _assert_same(a, b, label):
+    for n in a["params"]:
+        assert torch.equal(_bits(a["params"][n]), _bits(b["params"][n])), (label, n)
+        for k, v in a["state"][n].items():
+            w = b["state"][n][k]
+            if torch.is_tensor(v):
+                assert torch.equal(_bits(v), _bits(w)), (label, n, k)
+            else:
+                assert int(v) == int(w), (label, n, k)
+
+
+def test_stand_in_state_kinds():
+    out = run(TRAIN, argv = ("AdEMAMix8bit", "{}", os.devnull, "-", "-", "3", "0"))
+    assert out["shim"] is True
+    assert out["kinds"] == {
+        "w1": "torch.uint8",
+        "w2": "torch.uint8",
+        "w3": "torch.uint8",
+        "b1": "torch.float32",
+        "b2": "torch.float32",
+    }
+
+
+@pytest.mark.skipif(not NVIDIA, reason = "bit-exactness is the NVIDIA PTX path")
+@pytest.mark.parametrize("case", range(len(CASES)), ids = [c[0] for c in CASES])
+def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path, case):
+    if not _bnb_usable():
+        pytest.skip("no working bitsandbytes installed")
+    cls, kwargs = CASES[case]
+    kw = json.dumps(kwargs)
+    load = lambda p: torch.load(p, weights_only = False)
+    real, mine = tmp_path / "real.pt", tmp_path / "shim.pt"
+    real_ck, mine_ck = tmp_path / "real_ck.pt", tmp_path / "shim_ck.pt"
+    order = (
+        _order_env()
+    )  # the stand-in's AdEMAMix decays on the installed bitsandbytes' side of the step
+    assert not run(TRAIN, shim = False, argv = (cls, kw, str(real), str(real_ck), "-", "100", "50"))[
+        "shim"
+    ]
+    assert run(TRAIN, argv = (cls, kw, str(mine), str(mine_ck), "-", "100", "50"), extra_env = order)[
+        "shim"
+    ]
+    _assert_same(load(real), load(mine), "uninterrupted")
+    # a stand-in checkpoint resumed by bitsandbytes, and the other way round, at step 50 of 100
+    a, b = tmp_path / "a.pt", tmp_path / "b.pt"
+    run(TRAIN, shim = False, argv = (cls, kw, str(a), "-", str(mine_ck), "100", "50"))
+    run(TRAIN, argv = (cls, kw, str(b), "-", str(real_ck), "100", "50"), extra_env = order)
+    _assert_same(load(real), load(a), "stand-in checkpoint -> bitsandbytes")
+    _assert_same(load(real), load(b), "bitsandbytes checkpoint -> stand-in")
+
+
+KERNEL_VS_TORCH = """
+import json, torch
+import bitsandbytes as bnb
+from bitsandbytes.optim import _lion_ademamix_torch as T
+from unsloth.kernels import lion_ademamix_8bit as K
+dev = "cuda"
+out = {}
+code1 = bnb.functional.create_dynamic_map(signed = True).to(dev)
+code2 = bnb.functional.create_dynamic_map(signed = False).to(dev)
+def ulps(a, b, prev, tol = 5e-4):
+    # |a - b| beyond tol of the step, in units of b's spacing in the weight dtype (fast-math powf
+    # in 1 - beta**t moves AdEMAMix's step by about 1e-4 of itself; Lion's step is exact)
+    ity = torch.int32 if a.dtype == torch.float32 else torch.int16
+    mag = b.abs()
+    up = (mag.view(ity) + 1).view(a.dtype)
+    spacing = (up.float() - mag.float()).clamp_min(torch.finfo(a.dtype).tiny)
+    excess = ((a.float() - b.float()).abs() - tol * (b.float() - prev.float()).abs()).clamp_min(0)
+    return excess / spacing
+def states(kind, n, eight):
+    blocks = -(n // -256)
+    if kind == "lion":
+        return dict(s1 = torch.zeros(n, dtype = torch.uint8, device = dev), a1 = torch.zeros(blocks, device = dev)) if eight \\
+            else dict(s1 = torch.zeros(n, device = dev))
+    if eight:
+        return dict(s1 = torch.zeros(2 * n, dtype = torch.uint8, device = dev), s2 = torch.zeros(n, dtype = torch.uint8, device = dev),
+                    a1 = torch.zeros(2 * blocks, device = dev), a2 = torch.zeros(blocks, device = dev))
+    return dict(s1 = torch.zeros(2 * n, device = dev), s2 = torch.zeros(n, device = dev))
+def step(kind, eight, fn_kind, p, g, st, t, cd):
+    kw = {} if fn_kind == "triton" else {"compute_dtype": cd}
+    if kind == "lion":
+        if eight:
+            f = K.lion_8bit_blockwise_step if fn_kind == "triton" else T.lion_8bit_blockwise_torch
+            f(p, g, st["s1"], code1, st["a1"], t, 1e-3, 0.9, 0.99, 0.1, **kw)
+        else:
+            f = K.lion_32bit_step if fn_kind == "triton" else T.lion_32bit_torch
+            f(p, g, st["s1"], t, 1e-3, 0.9, 0.99, 0.1, **kw)
+    elif eight:
+        f = K.ademamix_8bit_blockwise_step if fn_kind == "triton" else T.ademamix_8bit_blockwise_torch
+        f(p, g, st["s1"], st["s2"], code1, code2, st["a1"], st["a2"], t, 1e-3, 0.9, 0.999, 0.9999, 5.0, 1e-8, 0.01, **kw)
+    else:
+        f = K.ademamix_32bit_step if fn_kind == "triton" else T.ademamix_32bit_torch
+        f(p, g, st["s1"], st["s2"], t, 1e-3, 0.9, 0.999, 0.9999, 5.0, 1e-8, 0.01, **kw)
+for kind in ("lion", "ademamix"):
+    for eight in (True, False):
+        for dtype in (torch.float32, torch.bfloat16, torch.float16):
+            for n in (1, 255, 257, 4097, 65549):
+                gen = torch.Generator(device = dev).manual_seed(n)
+                p = torch.randn(n, generator = gen, device = dev).to(dtype)
+                st = states(kind, n, eight)
+                worst = dict(p_ulps = 0.0, oracle_ulps = 0.0, flips = 0, code = 0, absmax = 0.0, state = 0.0)
+                for t in range(1, 9):
+                    g = (torch.randn(n, generator = gen, device = dev) * 0.01).to(dtype)
+                    if n > 8 and t == 4:
+                        g[3] = float("nan")
+                    # every arm steps from the Triton state, so each step is checked on its own
+                    arms = {}
+                    for name, cd in (("triton", None), ("torch", torch.float32), ("f64", torch.float64)):
+                        q, s = p.clone(), {k: v.clone() for k, v in st.items()}
+                        step(kind, eight, name, q, g, s, t, cd)
+                        arms[name] = (q, s)
+                    (q, s), (qr, sr), (qo, so) = arms["triton"], arms["torch"], arms["f64"]
+                    for other, key in ((qr, "p_ulps"), (qo, "oracle_ulps")):
+                        u = ulps(q, other, p)
+                        u = torch.where(torch.isnan(q) & torch.isnan(other), 0.0, u)
+                        if kind == "lion":
+                            # a sign decided differently moves the weight by 2 * lr: counted apart
+                            flip = (q.float() - other.float()).abs() > 1e-3
+                            worst["flips"] += int(flip.sum())
+                            u = torch.where(flip, 0.0, u)
+                        worst[key] = max(worst[key], u.max().item())
+                    for k in s:
+                        if s[k].dtype == torch.uint8:
+                            worst["code"] = max(worst["code"], (s[k].int() - sr[k].int()).abs().max().item())
+                        elif k.startswith("a"):
+                            worst["absmax"] = max(worst["absmax"], ((s[k] - sr[k]).abs() / sr[k].abs().clamp_min(1e-30)).max().item())
+                        else:
+                            # relative to the moment's scale: an element can cancel to near zero
+                            ref = so[k].float().nan_to_num(0)
+                            d = (s[k].nan_to_num(0) - ref).abs().max() / ref.abs().max().clamp_min(1e-30)
+                            worst["state"] = max(worst["state"], d.item())
+                    p, st = q, s
+                out[f"{kind}-{8 if eight else 32}-{dtype}-{n}"] = worst
+print("OUT " + json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("exact", [True, False], ids = ["ptx_fast_math", "ieee_rocm_path"])
+def test_triton_matches_torch_path_and_float64_oracle(exact):
+    body = KERNEL_VS_TORCH
+    if not exact:
+        # the IEEE operations ROCm (and the Triton interpreter) run, forced on this GPU
+        body = body.replace('dev = "cuda"\n', 'dev = "cuda"\nK._EXACT = False\n', 1)
+    out = run(body)
+    for case, w in out.items():
+        # fast-math vs IEEE float32: the step agrees to 5e-4 of itself, the weight (rounded after
+        # the step and after the decay) at most two representable values further; codes one step
+        assert w["p_ulps"] <= 2 and w["oracle_ulps"] <= 2, (case, w)
+        assert w["code"] <= 1 and w["absmax"] <= 1e-5, (case, w)
+        assert w["state"] <= 1e-5, (case, w)
+        assert w["flips"] <= 2, (case, w)
+
+
+VARIANTS_COMPILE = """
+import json, os, torch
+import bitsandbytes as bnb
+from unsloth.kernels import lion_ademamix_8bit as K
+dev = "cuda"
+out = {}
+for dtype in (torch.bfloat16, torch.float32):
+    for n in (4096, 65536, 300032, 1 << 20):
+        for cls in (bnb.optim.Lion8bit, bnb.optim.AdEMAMix8bit):
+            p = torch.nn.Parameter(torch.randn(n, device = dev).to(dtype))
+            opt = cls([p], lr = 1e-4)
+            for t in range(3):
+                p.grad = torch.randn_like(p)
+                opt.step()
+cache = lambda k: sum(len(c[0]) for c in k.device_caches.values())
+out["variants"] = [cache(K._lion8bit_blockwise_kernel), cache(K._ademamix8bit_blockwise_kernel)]
+# torch.compile: each step is one opaque op, no graph break, the same bits as eager
+n = 4096
+code1 = bnb.functional.create_dynamic_map(signed = True).to(dev)
+code2 = bnb.functional.create_dynamic_map(signed = False).to(dev)
+def fresh():
+    g = torch.Generator(device = dev).manual_seed(7)
+    p = torch.randn(n, generator = g, device = dev)
+    return dict(p = p, g = torch.randn(n, generator = g, device = dev), m = torch.zeros(2 * n, dtype = torch.uint8, device = dev),
+                v = torch.zeros(n, dtype = torch.uint8, device = dev), am = torch.zeros(32, device = dev),
+                av = torch.zeros(16, device = dev), l = torch.zeros(n, dtype = torch.uint8, device = dev),
+                al = torch.zeros(16, device = dev))
+def stepper(d, t):
+    K.compiled_safe_ademamix_8bit_step(d["p"], d["g"], d["m"], d["v"], code1, code2, d["am"], d["av"], t, 1e-3,
+                                       0.9, 0.999, 0.9999, 5.0, 1e-8, 0.01)
+    K.compiled_safe_lion_8bit_step(d["p"], d["g"], d["l"], code1, d["al"], t, 1e-4, 0.9, 0.99, 0.1)
+    return d["p"].sum()
+eager, comp = fresh(), fresh()
+torch._dynamo.reset()
+compiled = torch.compile(stepper, fullgraph = True)
+for t in range(1, 4):
+    stepper(eager, t)
+    compiled(comp, t)
+out["compiled_equal"] = all(torch.equal(eager[k], comp[k]) for k in eager)
+# wrong operands: another device refuses, an unsupported dtype asks for the torch path
+p = torch.randn(4096, device = dev)
+try:
+    K.lion_32bit_step(p, p.cpu(), torch.zeros(4096, device = dev), 1, 1e-4, 0.9, 0.99, 0.0)
+    out["device"] = "ran"
+except Exception as e:
+    out["device"] = type(e).__name__
+try:
+    K.lion_32bit_step(p.double(), p.double(), torch.zeros(4096, device = dev), 1, 1e-4, 0.9, 0.99, 0.0)
+    out["dtype"] = "ran"
+except Exception as e:
+    out["dtype"] = type(e).__name__
+print("OUT " + json.dumps(out))
+"""
+
+
+def test_one_variant_per_dtype_and_compile():
+    out = run(VARIANTS_COMPILE)
+    # one compiled kernel per weight dtype across sizes (bf16, fp32 here), weight decay off / on
+    assert out["variants"] == [2, 2], out
+    assert out["compiled_equal"], out
+    assert out["device"] == "Adam8bitUsageError" and out["dtype"] == "Adam8bitUnsupported", out
+
+
+INT64 = """
+import json, torch
+import bitsandbytes as bnb
+from unsloth.kernels import lion_ademamix_8bit as K
+dev = "cuda"
+n = (1 << 31) + 1000
+code1 = bnb.functional.create_dynamic_map(signed = True).to(dev)
+small = 4096 + 1000
+torch.manual_seed(0)
+tail = torch.randn(small, device = dev).to(torch.bfloat16)
+gt = torch.randn(small, device = dev).to(torch.bfloat16)
+p = torch.zeros(n, dtype = torch.bfloat16, device = dev)
+g = torch.zeros(n, dtype = torch.bfloat16, device = dev)
+p[-small:] = tail
+g[-small:] = gt
+s1 = torch.zeros(n, dtype = torch.uint8, device = dev)
+a1 = torch.zeros(-(n // -256), device = dev)
+K.lion_8bit_blockwise_step(p, g, s1, code1, a1, 1, 1e-3, 0.9, 0.99, 0.0)
+ps, ss, aa = tail.clone(), torch.zeros(small, dtype = torch.uint8, device = dev), torch.zeros(-(small // -256), device = dev)
+# the same values in a small weight, aligned to the same block boundary
+off = n - small
+assert off % 256 == 0
+K.lion_8bit_blockwise_step(ps, gt, ss, code1, aa, 1, 1e-3, 0.9, 0.99, 0.0)
+print("OUT " + json.dumps({"p": torch.equal(p[-small:], ps), "s1": torch.equal(s1[-small:], ss),
+                           "a1": torch.equal(a1[-aa.numel():], aa)}))
+"""
+
+
+def test_offsets_past_int32():
+    free, _ = torch.cuda.mem_get_info()
+    if free < 12 * (1 << 30):
+        pytest.skip("needs about 11 GB of free GPU memory")
+    out = run(INT64)
+    assert out == {"p": True, "s1": True, "a1": True}, out

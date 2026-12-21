@@ -115,13 +115,13 @@ test("the picker resolves the loaded quant from the task override first", async 
   );
   assert.match(
     pickers,
-    /useModelLoadTimes\(loadStampId\(value, valueLoaded\)\)/,
+    /useModelLoadTimes\(\s*loadStampId\(value, isExternalModelId\(value\) \|\| valueLoaded\),?\s*\)/,
   );
   const selector = readSrc(
     "features/model-picker/components/model-selector.tsx",
   );
   assert.match(
     selector,
-    /loadedGgufVariantOverride=\{loadedGgufVariantOverride\}\s*loraModels=\{fineTunedModels\}[\s\S]{0,200}?valueLoaded=\{loaded\}/,
+    /loadedGgufVariantOverride=\{loadedGgufVariantOverride\}[\s\S]{0,200}?valueLoaded=\{loaded\}/,
   );
 });

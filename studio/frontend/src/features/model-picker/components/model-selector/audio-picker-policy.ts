@@ -250,6 +250,22 @@ export function audioPickIsRoutable({
   });
 }
 
+export function mlxSpeechRow(
+  row: {
+    audio_type?: string | null;
+    audio_workflows?: readonly string[] | null;
+    partial?: boolean;
+  },
+  servesMlx: boolean,
+): boolean {
+  return (
+    servesMlx &&
+    !row.partial &&
+    row.audio_type === "audio_vlm" &&
+    row.audio_workflows?.includes("speak") === true
+  );
+}
+
 /** The backend names on-device speech checkpoints it runs through mlx-audio by that library, Mac only. */
 export function macMlxSttRowIsRunnable({
   isMac,

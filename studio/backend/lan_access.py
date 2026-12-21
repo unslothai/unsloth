@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Extra LAN listener on each detected address, not 0.0.0.0 (collides with loopback); lifespan=off
-so startup and shutdown stay with primary and never fire twice; settings listener IPv4 only;
-link-local IPv6 omitted."""
+"""Extra LAN listener per detected address, not 0.0.0.0 (collides with loopback); lifespan=off so
+startup/shutdown never fire twice; settings listener IPv4 only; link-local IPv6 omitted."""
 
 from __future__ import annotations
 
@@ -56,8 +55,7 @@ _bound_addresses: tuple[str, ...] = ()
 
 
 def detect_lan_addresses(ip_version: int = 4) -> list[str]:
-    """Loopback, link-local and multicast are dropped; public addresses are kept for the caller to
-    decide."""
+    """Drops loopback, link-local and multicast addresses; public ones are kept for the caller."""
     # WSL NAT addresses sit on a private Hyper-V network other devices cannot reach
     if _wsl_networking_mode() not in (None, "mirrored"):
         return []
@@ -71,30 +69,13 @@ def detect_lan_addresses(ip_version: int = 4) -> list[str]:
     else:
         raise ValueError("ip_version must be 4 or 6")
 
-    addresses: list[str] = []
-
-    def _add(candidate: str) -> None:
-        candidate = candidate.split("%", 1)[0]
-        try:
-            parsed = ipaddress.ip_address(candidate)
-        except ValueError:
-            return
-        if parsed.version != ip_version:
-            return
-        if parsed.is_loopback or parsed.is_link_local or parsed.is_multicast:
-            return
-        if parsed.is_unspecified or parsed.is_reserved:
-            return
-        normalized = str(parsed)
-        if normalized not in addresses:
-            addresses.append(normalized)
-
+    found: list[str] = []
     # a UDP connect only fixes the local end of the socket; nothing is sent to the target
     probe = None
     try:
         probe = socket.socket(socket_family, socket.SOCK_DGRAM)
         probe.connect(route_probe)
-        _add(probe.getsockname()[0])
+        found.append(probe.getsockname()[0])
     except OSError:
         pass
     finally:
@@ -102,15 +83,41 @@ def detect_lan_addresses(ip_version: int = 4) -> list[str]:
             probe.close()
 
     # Route probes and hostname lookup miss other adapters; an isolated LAN has no route at all.
-    for address in _interface_addresses(ip_version):
-        _add(address)
+    found.extend(_interface_addresses(ip_version))
+    return _usable_addresses(found, ip_version)
+
+
+def detect_host_only_addresses(ip_version: int = 4, carrier: bool = True) -> list[str]:
+    """Virtual-switch addresses skipped by detection: explicit choice only, never by Automatic (VMs
+    on virbr0, #17017); carrier=False adds guest-less bridges, whose address still binds."""
+    if _wsl_networking_mode() not in (None, "mirrored"):
+        return []
+    return _usable_addresses(
+        _interface_addresses(ip_version, host_only = True, carrier = carrier), ip_version
+    )
+
+
+def _usable_addresses(found, ip_version: int) -> list[str]:
+    addresses: list[str] = []
+    for candidate in found:
+        try:
+            parsed = ipaddress.ip_address(candidate.split("%", 1)[0])
+        except ValueError:
+            continue
+        if parsed.version != ip_version:
+            continue
+        if parsed.is_loopback or parsed.is_link_local or parsed.is_multicast:
+            continue
+        if parsed.is_unspecified or parsed.is_reserved:
+            continue
+        normalized = str(parsed)
+        if normalized not in addresses:
+            addresses.append(normalized)
     return addresses
 
 
 def _wsl_networking_mode() -> Optional[str]:
-    """The active WSL networking mode, or ``None`` outside WSL. An older WSL without ``wslinfo`` is
-    treated as unknown and therefore not advertised. Older releases use NAT, so failing closed
-    avoids handing a phone an address that only the Windows host can route to."""
+    """Older WSL without wslinfo is unknown and not advertised, since older releases use NAT."""
     global _wsl_mode_cache
 
     if sys.platform != "linux" or "microsoft" not in platform.release().casefold():
@@ -154,13 +161,18 @@ def _is_host_only_interface(name: str) -> bool:
     )
 
 
-def _interface_addresses(ip_version: int = 4) -> list[str]:
-    """Addresses for one IP version on every interface that is up. Falls back to resolving the hostname
-    where psutil is unavailable. That fallback is not an enumeration: a Linux host mapping its name
-    to 127.0.1.1 reports nothing, which is why it is the last resort rather than the source."""
+def _interface_addresses(
+    ip_version: int = 4,
+    host_only: bool = False,
+    carrier: bool = True,
+) -> list[str]:
+    """Up interfaces, or every virtual switch when ``host_only``. Without psutil, hostname lookup is a
+    last resort: it misses hosts whose name maps to 127.0.1.1."""
     try:
         import psutil
     except ImportError:
+        if host_only:
+            return []
         try:
             return [
                 info[4][0]
@@ -177,10 +189,10 @@ def _interface_addresses(ip_version: int = 4) -> list[str]:
         family = socket.AF_INET if ip_version == 4 else socket.AF_INET6
         addresses = []
         for name, entries in psutil.net_if_addrs().items():
-            if _is_host_only_interface(name):
+            if _is_host_only_interface(name) != host_only:
                 continue
             interface = stats.get(name)
-            if interface is not None and not interface.isup:
+            if carrier and interface is not None and not interface.isup:
                 continue
             addresses.extend(e.address for e in entries if e.family == family)
         return addresses
@@ -205,7 +217,6 @@ def _already_served(address: str, port: int) -> bool:
 
 
 def _bind_listener(address: str, port: int) -> socket.socket:
-    """A listening socket on exactly ``address:port``."""
     if sys.platform == "darwin" and _already_served(address, port):
         # BSD SO_REUSEADDR binds under another app's 0.0.0.0 listener and steals its LAN traffic.
         raise OSError(errno.EADDRINUSE, f"{address}:{port} is already served")
@@ -250,7 +261,6 @@ def _listener_config(app, host: str, port: int):
 
 
 def _running_on_event_loop() -> bool:
-    """True when the caller is already inside a running event loop."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -282,6 +292,11 @@ def start_lan_listener(
             return _bound_addresses
 
         candidates = detect_lan_addresses()
+        if selected_addresses is not None:
+            # a saved virbr0 must bind at launch, before any VM has started
+            candidates += [
+                a for a in detect_host_only_addresses(carrier = False) if a not in candidates
+            ]
         if not candidates:
             _error = "no_lan_address"
             raise RuntimeError(_error)
@@ -356,9 +371,7 @@ def start_lan_listener(
 
 
 def _sync_lan_trust() -> None:
-    """Publish the beyond-loopback flag from the authoritative state. Derived rather than assigned by
-    callers: a repeated stop, or a start racing a stop in another worker thread, otherwise cleared a
-    flag that a live listener or a still-draining one owned. The caller holds ``_lock``."""
+    """Derive trust from server and drain state; hold _lock so racing stops cannot clear it."""
     set_lan_connector_active(_server is not None or _pending_drains > 0)
 
 
@@ -396,9 +409,7 @@ def _arm_drain_watcher(server) -> None:
 
 
 def _clear_trust_after_drain(server) -> None:
-    """Hold the beyond-loopback flag until the stopped listener's requests finish. Closing the
-    listening sockets stops new connections, but uvicorn then drains the accepted ones, and a
-    request that started on the LAN is still a remote caller for its whole life."""
+    """Keep LAN trust until drained requests finish: a LAN request stays a remote caller its whole life."""
     global _pending_drains
 
     state = getattr(server, "server_state", None)
@@ -466,7 +477,6 @@ def stop_lan_listener() -> bool:
 
 
 def lan_listener_status() -> dict:
-    """Runtime view of the listener: whether it serves, where, and why not."""
     with _lock:
         return {
             "running": _server is not None,
@@ -484,9 +494,7 @@ def clear_lan_listener_error() -> None:
 
 
 def request_on_lan_listener(scope) -> bool:
-    """True when this request arrived on a LAN listener socket, not on loopback. ``scope["server"]`` is
-    the accepting socket's own address, so it identifies the listener a connection came in on
-    without trusting any client header."""
+    """True on a LAN listener; judged by the accepting socket address, never a client header."""
     addresses = _bound_addresses
     if not addresses:
         return False

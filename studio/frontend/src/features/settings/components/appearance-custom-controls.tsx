@@ -3,6 +3,7 @@
 
 import { resetChatBackground, useBackgroundStore } from "@/features/chat-background";
 import { Button } from "@/components/ui/button";
+import { SettingsResetButton } from "./settings-reset-button";
 import {
   Command,
   CommandEmpty,
@@ -69,6 +70,10 @@ import {
   useTheme,
 } from "../stores/theme-store";
 import { COLOR_THEMES } from "../lib/color-themes";
+import {
+  GLASS_ELEMENT_OUTLINE,
+  useThemeElementOutline,
+} from "../lib/element-outline-default";
 import { ColorPickerSwatch } from "./color-picker";
 import { normalizeSizeInputDraft } from "./size-input-value";
 
@@ -987,6 +992,41 @@ export function ContrastSliderRow() {
   );
 }
 
+export function ElementOutlineSliderRow() {
+  const t = useT();
+  const { resolved } = useTheme();
+  const outline = useAppearanceCustomStore((s) => s.customization.elementOutline);
+  const patch = useAppearanceCustomStore((s) => s.patch);
+  // Unset starts at the theme's own strength, so the first drag does not jump.
+  const themeOutline = useThemeElementOutline(outline === null);
+  const value = outline ?? themeOutline ?? GLASS_ELEMENT_OUTLINE[resolved];
+  const set = (next: number) => patch({ elementOutline: next });
+  const label = t("settings.appearance.custom.elementOutline.label");
+  return (
+    <div className="flex w-64 items-center gap-3">
+      <Slider
+        value={[value]}
+        min={0}
+        max={100}
+        step={1}
+        onValueChange={(values: number[]) => set(values[0])}
+        aria-label={label}
+      />
+      <NumericValueInput
+        value={value}
+        min={0}
+        max={100}
+        step={1}
+        onChange={set}
+        ariaLabel={label}
+        className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+        fixedWidth={true}
+        size={4}
+      />
+    </div>
+  );
+}
+
 export function ComposerOutlineSliderRow() {
   const t = useT();
   const outline = useAppearanceCustomStore((s) => s.customization.composerOutline);
@@ -1129,19 +1169,15 @@ export function ResetCustomizationButton() {
     isDefaultCustomization(customization) &&
     interfaceScale === INTERFACE_SCALE_RANGE.default;
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={pristine}
-      onClick={() => {
+    <SettingsResetButton
+      pristine={pristine}
+      label={t("settings.appearance.custom.resetAll")}
+      onReset={() => {
         void resetChatBackground();
         resetAll();
         resetInterfaceScale();
       }}
-    >
-      {t("settings.appearance.custom.resetAll")}
-    </Button>
+    />
   );
 }
 

@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export {
+  assetLabel,
+  formatDownloadBytes,
   clearDownloadTransportCapabilitiesCache,
   DOWNLOAD_KIND,
   DownloadProgressBar,
@@ -30,13 +32,17 @@ export {
   useHubModelSearch,
 } from "./hooks/use-hub-model-search";
 export { useHubInfiniteScroll } from "./hooks/use-hub-infinite-scroll";
-export type { CapabilityKey } from "./lib/model-capabilities";
+export type { Capability, CapabilityKey } from "./lib/model-capabilities";
+export { detectCapabilities as detectHubCapabilities } from "./lib/model-capabilities";
+export { CapabilityGlyph } from "./catalog/shared";
 export {
+  detectBaseModel,
   HUB_CAPABILITY_FILTERS,
   type HubCapabilityFilter,
 } from "./lib/model-capabilities";
 export { useLatestRef } from "./hooks/use-latest-ref";
 export { useHubAvailability, useOnlineStatus } from "./hooks/use-online-status";
+export { useSelectedModelMetadata } from "./hooks/use-selected-model-metadata";
 export { isHuggingFaceOffline } from "./lib/network";
 export { HubFailureHint } from "./catalog/catalog-states";
 export {
@@ -52,6 +58,7 @@ export {
   type DeviceInventoryRows,
   type DeviceInventorySource,
   type DeviceInventorySourceState,
+  type EngramTableDetail,
   type GgufVariantDetail,
   type GgufVariantsResponse,
   type HubInventory,
@@ -73,12 +80,15 @@ export {
   addScanFolder,
   buildCachedInventoryRow,
   buildLocalInventoryRows,
+  checkCheckpointUpdate,
   dedupeSameSourceHubCacheRows,
   defaultCapabilities,
   deleteCachedDataset,
   DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
+  deleteEngramTable,
   deleteLocalModel,
+  deleteUploadedDataset,
   revealLocalModel,
   epochMillisecondsToSeconds,
   fetchInventorySource,
@@ -139,6 +149,8 @@ export {
   normalizeModelIdentity,
   publicModelId,
   residentModelIdMatches,
+  servedCheckpoint,
+  withoutNamedQuant,
 } from "./lib/model-identity";
 export {
   formatBytes,
@@ -149,7 +161,13 @@ export {
 } from "./lib/format";
 export { ggufVariantDisplayLabel } from "./lib/gguf-variant-sort";
 export { EMBEDDING_TAGS, isGgufLike } from "./lib/hf-model-meta";
-export { matchTokens, tokenizeQuery } from "./lib/search-text";
+export {
+  matchTokens,
+  modelSearchQuery,
+  modelSearchTerms,
+  modelSearchTermsFor,
+  tokenizeQuery,
+} from "./lib/search-text";
 export {
   DeleteConfirmDialog,
   UpdateConfirmDialog,
@@ -163,9 +181,16 @@ export { DotTag } from "./catalog/dot-tag";
 export { TransportConflictDialog } from "./catalog/transport-conflict-dialog";
 export { TrainIcon } from "./components/train-icon";
 export { isHiddenModelId } from "./lib/hidden-models";
-export { classifyUnslothSupport, studioPageForTask } from "./lib/unsloth-support";
+export {
+  classifyUnslothSupport,
+  studioPageForTask,
+} from "./lib/unsloth-support";
 export {
   INVENTORY_FRESHNESS_WINDOW_MS,
   isInventoryStampFresh,
 } from "./inventory/inventory-freshness";
 export { withAbort } from "./lib/abort-signals";
+export { OwnerAvatar } from "./catalog/owner-avatar";
+export { resolveOwnerProviderLogo } from "./lib/provider-logos";
+export { matchesRecommendedBrowse } from "./lib/recommended-browse";
+export { formatParamCount } from "./lib/view-models";

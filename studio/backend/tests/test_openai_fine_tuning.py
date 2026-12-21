@@ -4,6 +4,7 @@
 
 import asyncio
 import json
+import threading
 
 import httpx
 import pytest
@@ -555,6 +556,7 @@ def queue(studio, monkeypatch):
     monkeypatch.setattr(openai_fine_tuning, "_RUN_ALIAS", {})
     monkeypatch.setattr(openai_fine_tuning, "_ALIAS_RUN", {})
     monkeypatch.setattr(openai_fine_tuning, "_ALIAS_CREATED", {})
+    monkeypatch.setattr(openai_fine_tuning, "_ALIAS_CREATED_NS", {})
     monkeypatch.setattr(openai_fine_tuning, "_aliases_loaded", set())
     monkeypatch.setattr(openai_fine_tuning, "_ensure_drainer", lambda: None)
 
@@ -591,7 +593,8 @@ def test_a_busy_gpu_queues_jobs_and_starts_them_in_order(queue):
 
     first, second, listed, events, (started, waiting) = _run(flow())
     assert first.status == second.status == "queued"
-    assert [j.id for j in listed.data[:2]] == [second.id, first.id]
+    newest = (second, first)
+    assert [j.id for j in listed.data[:2]] == [job.id for job in newest]
     assert events.data[0].message == "Waiting for the GPU: position 2 in the queue"
     assert [r.project_name for r in calls["start"]] == ["first", "second"]
 
@@ -665,6 +668,7 @@ def _forget_aliases(monkeypatch):
     monkeypatch.setattr(openai_fine_tuning, "_RUN_ALIAS", {})
     monkeypatch.setattr(openai_fine_tuning, "_ALIAS_RUN", {})
     monkeypatch.setattr(openai_fine_tuning, "_ALIAS_CREATED", {})
+    monkeypatch.setattr(openai_fine_tuning, "_ALIAS_CREATED_NS", {})
     monkeypatch.setattr(openai_fine_tuning, "_aliases_loaded", set())
 
 
@@ -687,6 +691,61 @@ def test_a_started_queued_job_keeps_its_id_after_a_restart(queue, monkeypatch):
     assert retrieved.id == job.id and retrieved.status == "validating_files"
     assert [j.id for j in listed.data] == [job.id]
     assert paged.data == [] and not paged.has_more
+
+
+def test_an_alias_table_from_an_older_build_loads_and_gains_the_ns_column(queue):
+    table = openai_fine_tuning._ALIAS_TABLE
+    conn = studio_db.get_connection()
+    conn.execute(
+        f"CREATE TABLE {table} "
+        "(alias TEXT PRIMARY KEY, run_id TEXT NOT NULL, account_id TEXT, created_at INTEGER)"
+    )
+    conn.execute(f"INSERT INTO {table} VALUES ('ftjob_qold', 'run_old', NULL, 100)")
+    conn.commit()
+    conn.close()
+
+    openai_fine_tuning._load_aliases()
+    openai_fine_tuning._ALIAS_CREATED_NS["ftjob_qnew"] = 7
+    openai_fine_tuning._save_alias("ftjob_qnew", "run_new", None, 100)
+    conn = studio_db.get_connection()
+    rows = conn.execute(f"SELECT alias, created_ns FROM {table} ORDER BY alias").fetchall()
+    conn.close()
+    assert openai_fine_tuning._ALIAS_RUN["ftjob_qold"] == ("run_old", None)
+    assert [tuple(r) for r in rows] == [("ftjob_qnew", 7), ("ftjob_qold", None)]
+
+
+def test_jobs_created_within_one_clock_tick_list_newest_submitted_first(queue, monkeypatch):
+    client, _calls, _live, _gpu = queue
+    monkeypatch.setattr(openai_fine_tuning, "_now", lambda: 1_700_000_000)
+    monkeypatch.setattr(openai_fine_tuning.time, "time_ns", lambda: 1_700_000_000 * 10**9)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        jobs = [await _create(client, uploaded.id, suffix = s) for s in "abc"]
+        return jobs, await client.fine_tuning.jobs.list()
+
+    jobs, listed = _run(flow())
+    assert [j.id for j in listed.data] == [j.id for j in jobs[::-1]]
+
+
+def test_a_job_started_directly_lists_ahead_of_an_older_same_second_job(queue, monkeypatch):
+    client, _calls, _live, gpu = queue
+    monkeypatch.setattr(openai_fine_tuning, "_now", lambda: 1_700_000_000)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        queued = await _create(client, uploaded.id, suffix = "queued")
+        await client.fine_tuning.jobs.cancel(queued.id)
+        gpu["busy"] = False
+        direct = await _create(client, uploaded.id, suffix = "direct")
+        first = await client.fine_tuning.jobs.list(limit = 1)
+        _forget_aliases(monkeypatch)
+        restarted = await client.fine_tuning.jobs.list(limit = 1)
+        return direct, first, restarted
+
+    direct, first, restarted = _run(flow())
+    assert not direct.id.startswith("ftjob_q")
+    assert first.data[0].id == restarted.data[0].id == direct.id
 
 
 def test_cancelling_a_job_whose_start_is_in_flight_stops_it(queue, monkeypatch):
@@ -876,6 +935,8 @@ def test_queue_ids_are_stored_and_loaded_per_account(queue, monkeypatch):
 
     monkeypatch.setattr(openai_fine_tuning, "_alias_db", spy)
     monkeypatch.setattr(openai_fine_tuning, "_save_alias", save_spy)
+    # The drainer only starts jobs of live accounts.
+    monkeypatch.setattr("core.training.account_jobs.job_accounts", lambda: [bob])
 
     async def flow():
         uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
@@ -1067,6 +1128,8 @@ def test_jobs_differing_only_in_member_fields_batch_in_queue_order(batching, tmp
         {"lora_dropout": 0.05},
         {"use_dora": True},
         {"use_loftq": True},
+        {"lora_base_precision": "fp8_lora"},
+        {"qat_scheme": "int4"},
         {"enable_wandb": True},
         {"enable_tensorboard": True},
         {"lr_scheduler_type": "reduce_lr_on_plateau"},
@@ -1076,9 +1139,14 @@ def test_jobs_differing_only_in_member_fields_batch_in_queue_order(batching, tmp
         {"training_type": "Continued Pretraining"},
         {"is_dataset_image": True},
         {"is_embedding": True},
-        {"optim": "adamw_torch_fused"},
+        {"optim": "lion_8bit"},
+        {"optim": "paged_adamw_8bit"},
         {"gpu_ids": [0, 1]},
         {"start_request_id": "retry-1"},
+        {"target_modules": ["q_proj", "embed_tokens"]},
+        {"target_modules": ["q_proj", "lm_head"]},
+        {"target_modules": ["model.embed_tokens", "v_proj"]},
+        {"target_modules": ["all-linear", "lm_head"]},
     ],
 )
 def test_an_excluded_setting_trains_alone(batching, tmp_path, fields):
@@ -1090,6 +1158,16 @@ def test_an_excluded_setting_trains_alone(batching, tmp_path, fields):
     plain = _entry(tmp_path, "c")
     batching.insert(0, plain)
     assert openai_fine_tuning._batch_for(plain) == [plain]
+
+
+@pytest.mark.parametrize(
+    "targets", [[], ["all-linear"], ["q_proj", "v_proj"], ["model.layers.0.self_attn.q_proj"]]
+)
+def test_projection_targets_still_batch(batching, tmp_path, targets):
+    head = _entry(tmp_path, "a", target_modules = targets)
+    other = _entry(tmp_path, "b", target_modules = targets)
+    batching.extend([head, other])
+    assert openai_fine_tuning._batch_for(head) == [head, other]
 
 
 @pytest.mark.parametrize(
@@ -1109,6 +1187,16 @@ def test_shared_settings_must_match(batching, tmp_path, fields):
     other = _entry(tmp_path, "b", **fields)
     batching.extend([head, other])
     assert openai_fine_tuning._batch_for(head) == [head]
+
+
+@pytest.mark.parametrize(
+    "optim", ["muon", "adamw_torch_fused", "adamw_4bit_unsloth", "adamw_bnb_8bit"]
+)
+def test_batched_optimizer_requests_batch_together(batching, tmp_path, optim):
+    head = _entry(tmp_path, "a", optim = optim)
+    other = _entry(tmp_path, "b", optim = optim)
+    batching.extend([head, other])
+    assert openai_fine_tuning._batch_for(head) == [head, other]
 
 
 def test_another_subject_or_account_is_never_batched(batching, tmp_path):
@@ -1384,12 +1472,17 @@ def test_paging_stays_complete_when_a_loading_batch_gets_its_history_rows(batch_
         "jamba",
         "lfm2",
         "ssm_keys",
+        "gpt2",
         "dense",
         "hybrid_gated_deltanet",
         "qwen3_5_moe",
         "qwen3_moe",
         "qwen3_moe_on_transformers_4",
         "qwen3_moe_without_expert_kernels",
+        "dbrx",
+        "aria",
+        "ernie4_5_moe",
+        "ernie4_5_vl_moe_remote_code",
     ],
 )
 def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
@@ -1439,6 +1532,7 @@ def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
         },
         "lfm2": {"model_type": "lfm2", "layer_types": ["conv", "full_attention"]},
         "ssm_keys": {"model_type": "custom_hybrid", "mamba_d_state": 64},
+        "gpt2": {"model_type": "gpt2", "n_layer": 12},
         "hybrid_gated_deltanet": {
             "model_type": "qwen3_5",
             "text_config": {
@@ -1457,6 +1551,19 @@ def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
         "qwen3_moe": {"model_type": "qwen3_moe", "num_experts": 128},
         "qwen3_moe_on_transformers_4": {"model_type": "qwen3_moe", "num_experts": 128},
         "qwen3_moe_without_expert_kernels": {"model_type": "qwen3_moe", "num_experts": 128},
+        "dbrx": {
+            "model_type": "dbrx",
+            "ffn_config": {"model_type": "", "moe_num_experts": 16, "moe_top_k": 4},
+        },
+        "aria": {
+            "model_type": "aria",
+            "text_config": {"model_type": "aria_text", "moe_num_experts": 64},
+        },
+        "ernie4_5_moe": {"model_type": "ernie4_5_moe", "moe_num_experts": 64},
+        "ernie4_5_vl_moe_remote_code": {
+            "model_type": "ernie4_5_moe_vl",
+            "moe_num_experts": [64, 64],
+        },
     }
     monkeypatch.setattr(
         model_config,
@@ -1857,6 +1964,48 @@ def test_a_job_cancelled_during_the_batch_model_probe_never_starts(
     assert calls["stop"] == []
 
 
+@pytest.mark.parametrize("failure", ["exception", "error"])
+def test_head_cancelled_during_failing_batch_start_never_falls_back_to_solo_start(
+    batch_queue, monkeypatch, failure
+):
+    client, calls, _live, gpu, _backend = batch_queue
+    jobs = []
+
+    async def fail_after_cancel(requests, current_subject, via_api_key):
+        calls["batch"].append(requests)
+        cancelled_job = await client.fine_tuning.jobs.cancel(jobs[0].id)
+        assert cancelled_job.status == "cancelled"
+        if failure == "exception":
+            raise RuntimeError("multi-lora batch unavailable")
+        return [
+            TrainingJobResponse(
+                job_id = "",
+                status = "error",
+                message = "Batch start failed",
+                error = "Batch unavailable",
+            )
+            for _ in requests
+        ]
+
+    monkeypatch.setattr(training_routes, "start_training_batch", fail_after_cancel)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        jobs.extend([await _create(client, uploaded.id, suffix = s) for s in "ab"])
+        gpu["busy"] = False
+        await openai_fine_tuning._drain_once()
+        after_first_drain = [await client.fine_tuning.jobs.retrieve(j.id) for j in jobs]
+        await openai_fine_tuning._drain_once()
+        after_second_drain = [await client.fine_tuning.jobs.retrieve(j.id) for j in jobs]
+        return after_first_drain, after_second_drain
+
+    after_first, after_second = _run(flow())
+    assert [j.status for j in after_first] == ["cancelled", "queued"]
+    assert [j.status for j in after_second] == ["cancelled", "validating_files"]
+    assert [r.project_name for r in calls["start"]] == ["b"]
+    assert calls["stop"] == []
+
+
 @pytest.mark.parametrize("persisted", [False, True])
 def test_a_cancelled_queued_job_is_still_listed_after_a_newer_job_starts(
     queue, monkeypatch, tmp_path, persisted
@@ -1986,8 +2135,76 @@ def test_a_batch_lists_in_the_same_order_before_and_after_its_history_rows_exist
     assert order([], live) == order(persisted, {}) == ["ftjob_qc", "ftjob_qb", "ftjob_qa"]
 
 
+def test_a_cursor_on_a_batch_member_that_starts_during_the_request_still_pages(
+    batch_queue, monkeypatch, tmp_path
+):
+    client, _calls, live, gpu, _backend = batch_queue
+    previous = _finished_run(tmp_path, tmp_path / "chats.jsonl")
+    live["status"] = _Status(previous, "completed")
+    get_run = openai_fine_tuning.get_run
+    reached, released = threading.Event(), threading.Event()
+
+    def get_run_held_once(run_id):
+        if run_id == previous and not reached.is_set():
+            reached.set()
+            released.wait(timeout = 30)
+        return get_run(run_id)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        jobs = [await _create(client, uploaded.id, suffix = s) for s in "ab"]
+        first = await client.fine_tuning.jobs.list(limit = 1)
+        monkeypatch.setattr(openai_fine_tuning, "get_run", get_run_held_once)
+        second = asyncio.ensure_future(
+            client.fine_tuning.jobs.list(after = first.data[0].id, limit = 1)
+        )
+        await asyncio.to_thread(reached.wait, 30)
+        gpu["busy"] = False
+        await openai_fine_tuning._drain_once()
+        released.set()
+        page = await second
+        seen = [j.id for j in first.data + page.data]
+        while page.has_more:
+            page = await client.fine_tuning.jobs.list(after = page.data[-1].id, limit = 1)
+            seen += [j.id for j in page.data]
+        return jobs, seen
+
+    jobs, seen = _run(flow())
+    newest = jobs[::-1]
+    assert seen == [job.id for job in newest] + ["ftjob_20261021_101500_ab12cd34"]
+
+
+def test_a_batch_lists_under_its_job_ids_while_its_start_is_being_saved(batch_queue, monkeypatch):
+    client, _calls, _live, gpu, _backend = batch_queue
+    save_alias = openai_fine_tuning._save_alias
+    saving, release = threading.Event(), threading.Event()
+
+    def save_alias_held(*args):
+        saving.set()
+        release.wait(timeout = 30)
+        save_alias(*args)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        jobs = [await _create(client, uploaded.id, suffix = s) for s in "ab"]
+        monkeypatch.setattr(openai_fine_tuning, "_save_alias", save_alias_held)
+        gpu["busy"] = False
+        drain = asyncio.ensure_future(openai_fine_tuning._drain_once())
+        await asyncio.to_thread(saving.wait, 30)
+        listed = await client.fine_tuning.jobs.list()
+        release.set()
+        await drain
+        return jobs, listed
+
+    jobs, listed = _run(flow())
+    newest = jobs[::-1]
+    assert [(j.id, j.status) for j in listed.data] == [
+        (job.id, "validating_files") for job in newest
+    ]
+
+
 @pytest.mark.parametrize("step", [10, 0])
-@pytest.mark.parametrize("persisted", [False, True])
+@pytest.mark.parametrize("persisted", [False, True, "restart"])
 def test_a_job_batched_past_keeps_its_place_when_it_starts_between_pages(
     batch_queue, monkeypatch, persisted, step
 ):
@@ -2021,6 +2238,8 @@ def test_a_job_batched_past_keeps_its_place_when_it_starts_between_pages(
         if persisted:
             history_row("job_20261021_101500_ab12cd34", "2026-11-04T01:00:00+00:00")
             live["status"] = _Status()
+        if persisted == "restart":
+            _forget_aliases(monkeypatch)
         after = first.data[0].id
         rest = [j.id async for j in client.fine_tuning.jobs.list(after = after, limit = 1)]
         return jobs, listed, [j.id for j in first.data] + rest
@@ -2028,9 +2247,7 @@ def test_a_job_batched_past_keeps_its_place_when_it_starts_between_pages(
     (a, b, c), listed, walked = _run(flow())
     assert [r.project_name for r in calls["batch"][0][0]] == ["a", "c"]
     assert [r.project_name for r in calls["start"]] == ["b"]
-    assert walked == listed and sorted(walked) == sorted([a.id, b.id, c.id])
-    if step:
-        assert walked == [c.id, b.id, a.id]
+    assert walked == listed == [c.id, b.id, a.id]
 
 
 def test_history_lists_by_creation_time_reading_only_what_a_page_needs(monkeypatch):
@@ -2085,3 +2302,36 @@ def test_a_queue_poll_reads_one_history_row_when_the_backlog_waited(monkeypatch)
     page = openai_fine_tuning._list_job_page(pending, {}, None, None, 1, False)
     assert [job["id"] for job in page["data"]] == ["ftjob_q0"]
     assert page["has_more"] and pulled == ["run300"]
+
+
+def test_job_parameters_too_large_to_keep_are_refused(queue):
+    client, _calls, _live, _gpu = queue
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        return await _create(
+            client, uploaded.id, extra_body = {"custom_format_mapping": {"x": "a" * 2_000_000}}
+        )
+
+    with pytest.raises(openai.BadRequestError, match = "too large"):
+        _run(flow())
+    assert openai_fine_tuning._QUEUE == []
+
+
+def test_an_account_can_queue_only_so_many_jobs(queue, monkeypatch):
+    client, _calls, _live, _gpu = queue
+    monkeypatch.setattr(openai_fine_tuning, "_MAX_QUEUED_PER_ACCOUNT", 3, raising = False)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        queued = [await _create(client, uploaded.id, suffix = f"job{i}") for i in range(3)]
+        try:
+            await _create(client, uploaded.id, suffix = "one too many")
+        except openai.RateLimitError as exc:
+            return queued, exc
+        return queued, None
+
+    queued, refused = _run(flow())
+    assert all(job.status == "queued" for job in queued)
+    assert refused is not None and "At most 3" in str(refused)
+    assert len(openai_fine_tuning._QUEUE) == 3

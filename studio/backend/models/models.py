@@ -37,6 +37,14 @@ class ModelCheckpoints(BaseModel):
         None,
         description = "LoRA rank (r) if applicable",
     )
+    adapter_params: Optional[int] = Field(
+        None,
+        description = "Parameter count of the adapter weights (safetensors header); None if unknown",
+    )
+    adapter_bytes: Optional[int] = Field(
+        None,
+        description = "On-disk size of the adapter weights file; None if unknown",
+    )
     is_quantized: bool = Field(
         False,
         description = "Whether the model uses BNB quantization (e.g. bnb-4bit)",
@@ -47,6 +55,16 @@ class ModelCheckpoints(BaseModel):
         "config (dora / full_state / moe_target_parameters / non_uniform); "
         "None for non-adapter runs. A None VALUE means unverified (e.g. "
         "full_state without a weight-header probe).",
+    )
+    gguf_base: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "For a run trained on a GGUF: the GGUF's repo (None outside the HF cache), file name "
+        "and quant; None otherwise.",
+    )
+    qat_scheme: Optional[str] = Field(
+        None,
+        description = "QAT scheme a Studio LoRA run trained with (e.g. 'int4'); its checkpoints can be "
+        "exported quantized in it. None otherwise.",
     )
 
 
@@ -126,6 +144,14 @@ class ModelDetails(BaseModel):
     model_size_bytes: Optional[int] = Field(
         None, description = "Total size of model weight files in bytes"
     )
+    bnb_4bit: bool = Field(
+        False, description = "Whether the checkpoint the worker loads is bitsandbytes 4-bit"
+    )
+    training_gguf_file: Optional[str] = Field(
+        None,
+        description = "For a cached GGUF repo: the .gguf (path inside the snapshot) a LoRA run would train",
+    )
+    training_gguf_quant: Optional[str] = Field(None, description = "That GGUF's quant, e.g. Q4_K_M")
 
 
 class LoRAInfo(BaseModel):
@@ -155,6 +181,22 @@ class LoRAInfo(BaseModel):
         "None when no adapter config was found. A None VALUE means "
         "unverified.",
     )
+    is_decision: bool = Field(
+        False,
+        description = "A Decision API model (Clef or Laya), served from Settings > API, not a chat model",
+    )
+    gguf_base: Optional[str] = Field(
+        None,
+        description = "Set when adapter_path is a LoRA adapter GGUF whose base GGUF was found: "
+        "that base's path. Chat loads adapter_path directly and llama.cpp applies the adapter "
+        "to this base.",
+    )
+    gguf_adapter: Optional[str] = Field(
+        None,
+        description = "Absolute path of the LoRA adapter GGUF this row holds (a GGUF training "
+        "run or a LoRA Only > GGUF export), whether or not its base was found. Chat can attach "
+        "it to a matching base GGUF with llama-server --lora.",
+    )
 
 
 class LoRAScanResponse(BaseModel):
@@ -171,9 +213,19 @@ class ModelListResponse(BaseModel):
     default_models: List[str] = Field(default_factory = list, description = "List of default model IDs")
 
 
+class EngramTableDetail(BaseModel):
+    """Mirrors hub.schemas.inventory.EngramTableDetail."""
+
+    precision: str = Field(..., description = "Precision label from the file name, e.g. 'Q8_0'")
+    filename: str = Field(..., description = "Repo path of the table file")
+    size_bytes: int = Field(0, description = "File size in bytes")
+    downloaded: bool = Field(False, description = "Whether the table is in the local HF cache")
+
+
 class GgufVariantDetail(BaseModel):
     """A single GGUF quantization variant in a HuggingFace repo."""
 
+    is_strata_ple: bool = False
     filename: str = Field(..., description = "GGUF filename (e.g., 'gemma-3-4b-it-Q4_K_M.gguf')")
     quant: str = Field(..., description = "Quantization label or internal GGUF variant key")
     cache_path: Optional[str] = Field(
@@ -225,6 +277,14 @@ class GgufVariantDetail(BaseModel):
         description = "Row exists only to offer deleting an empty leftover <quant>/ folder; "
         "the listing has no such weights, so it never proves a load would find any.",
     )
+    # Mirrors hub.schemas.inventory.GgufVariantDetail; see display_label above.
+    engram_precision: Optional[str] = Field(
+        None, description = "Precision of the Engram table this quant ships with, if swappable"
+    )
+    engram_ready: List[str] = Field(
+        default_factory = list,
+        description = "Engram table precisions this quant loads with without downloading",
+    )
 
 
 class GgufVariantsResponse(BaseModel):
@@ -270,6 +330,13 @@ class GgufVariantsResponse(BaseModel):
             "quants; None for GGUF"
         ),
     )
+    engram_tables: List[EngramTableDetail] = Field(
+        default_factory = list,
+        description = "Standalone Engram tables a load can use in place of a quant's own",
+    )
+    engram_supported: Optional[bool] = Field(
+        None, description = "Whether this server's llama.cpp loads a standalone Engram table"
+    )
 
 
 LocalModelSource = Literal[
@@ -280,6 +347,7 @@ LocalModelSource = Literal[
 class LocalModelInfo(BaseModel):
     """Discovered local model candidate."""
 
+    is_strata_ple: bool = False
     id: str = Field(..., description = "Identifier to use for loading/training")
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")
@@ -384,6 +452,14 @@ class BrowseEntry(BaseModel):
     )
 
 
+class BrowsePlace(BaseModel):
+    path: str
+    label: str
+    kind: str = Field(
+        ..., description = "`home`, `user`, `drive` or `models`: picks the icon and group"
+    )
+
+
 class BrowseFoldersResponse(BaseModel):
     """Response schema for the folder browser endpoint."""
 
@@ -409,6 +485,10 @@ class BrowseFoldersResponse(BaseModel):
             "Handy starting points (home, HF cache, already-registered "
             "scan folders). Rendered as quick-pick chips above the list."
         ),
+    )
+    places: List[BrowsePlace] = Field(
+        default_factory = list,
+        description = "The suggestions again, each with a short label and a kind.",
     )
     truncated: bool = Field(
         False,

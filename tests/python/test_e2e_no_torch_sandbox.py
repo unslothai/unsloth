@@ -382,16 +382,14 @@ class TestDataclassInstantiation:
         assert result.returncode == 0, f"Failed:\n{result.stderr.decode()}"
 
     def test_deepseek_ocr_collator_instantiate(self, no_torch_venv):
-        """DeepSeekOCRDataCollator has correct default field values."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
             loggers.get_logger = lambda n: None
             sys.modules['loggers'] = loggers
             exec(open({str(DATA_COLLATORS)!r}, encoding = "utf-8").read())
-            obj = DeepSeekOCRDataCollator(processor=None)
-            assert obj.processor is None
-            assert obj.max_length == 2048
+            obj = DeepSeekOCRDataCollator(tokenizer=None, model=None)
+            assert obj.image_size == 640 and obj.base_size == 1024 and obj.crop_mode is True
             assert obj.ignore_index == -100
             print("OK")
         """)
@@ -730,8 +728,7 @@ class TestInstallShLogic:
         assert b"ERROR" in r.stderr
 
     def test_python_version_resolution(self):
-        """Python version defaults to 3.12 on Intel Mac, 3.13 elsewhere.
-        --python overrides both."""
+        """The Python version defaults to 3.12 on Intel Mac and 3.13 elsewhere; --python overrides both."""
         script = textwrap.dedent("""\
             MAC_INTEL="$1"
             _USER_PYTHON="$2"

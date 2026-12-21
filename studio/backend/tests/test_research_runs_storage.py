@@ -1639,6 +1639,49 @@ def test_retry_route_validates_and_applies_the_sent_settings(research_home):
     assert config["websitePolicy"] == {"allowedDomains": [], "blockedDomains": ["example.com"]}
 
 
+def test_retry_route_runs_on_the_model_loaded_now(research_home):
+    _failed_run_with_saved_step()
+
+    with _retry_client() as client:
+        response = client.post(
+            "/runs/run-1/retry",
+            json = {
+                "inferenceRequest": {
+                    "model": "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+                    "temperature": 0.6,
+                    "enableThinking": False,
+                }
+            },
+        )
+    assert response.status_code == 200, response.text
+    retried = research_db.get_run("run-1")
+    assert retried["config"]["model"] == "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M"
+    assert retried["config"]["inferenceRequest"] == {
+        "model": "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+        "temperature": 0.6,
+        "enableThinking": False,
+    }
+    assert [step["title"] for step in retried["steps"]] == ["Saved"]
+
+
+def test_retry_route_refuses_a_bad_model_request_without_spending_a_retry(research_home):
+    _failed_run_with_saved_step()
+
+    with _retry_client() as client:
+        for request in (
+            {"model": "m", "apiKey": "sk-secret"},
+            {"model": "m", "baseUrl": "https://elsewhere.example"},
+            {"model": "m", "seed": 1},
+            {"model": "m", "temperature": 9},
+        ):
+            refused = client.post("/runs/run-1/retry", json = {"inferenceRequest": request})
+            assert refused.status_code == 400, request
+    run = research_db.get_run("run-1")
+    assert run["status"] == "failed"
+    assert run["retryCount"] == 0
+    assert run["config"]["inferenceRequest"] == {"model": "local-model"}
+
+
 def test_retry_after_a_timed_out_report_continues_without_redoing_research(
     research_home, monkeypatch
 ):
@@ -1732,6 +1775,41 @@ def test_thread_allows_only_one_research_run_but_original_can_retry(research_hom
     with pytest.raises(research_db.ResearchConflictError, match = "already has"):
         _create("run-2", assistant_message_id = None)
     assert research_db.retry("run-1") == "planning"
+
+
+@pytest.mark.parametrize(
+    "model,recovers,attempts,expected_status",
+    [
+        ("Marco-DeepResearch-8B", True, 2, "awaiting_approval"),
+        ("Marco-DeepResearch-8B", False, 2, "failed"),
+        ("local-model", True, 1, "failed"),
+    ],
+)
+def test_planner_retries_marco_placeholder_steps(
+    research_home, monkeypatch, model, recovers, attempts, expected_status
+):
+    supervisor, _ = _shared_setup_1()
+    planning = research_db.claim_next(supervisor.worker_id)
+    planning["config"]["inferenceRequest"]["model"] = model
+    prompts = []
+
+    async def fake_completion(run, messages, **kwargs):
+        prompts.append(messages[1]["content"])
+        if len(prompts) == 2 and recovers:
+            return json.dumps(_plan()), "", "stop", None
+        return '{"title":":","steps":[{"title":":","query":":"}]}', "", "stop", None
+
+    monkeypatch.setattr(supervisor, "_stream_completion", fake_completion)
+    asyncio.run(supervisor._process(planning))
+    planned = research_db.get_run("run-1")
+
+    assert len(prompts) == attempts
+    assert planned["status"] == expected_status
+    if attempts == 2:
+        assert prompts[1].startswith(prompts[0])
+        assert "Do not use punctuation placeholders." in prompts[1]
+    if expected_status == "awaiting_approval":
+        assert planned["plan"] == _plan()
 
 
 def test_planner_prompt_shields_untrusted_conversation(research_home, monkeypatch):
@@ -2082,8 +2160,7 @@ def _run_search_then_finish(
     retrieve = None,
     decision_payloads = None,
 ):
-    """Drive the supplied decisions (by default one search followed by finish) and return
-    the completed run plus the synthesis prompts the model was given."""
+    """Drives the decisions (default: one search, then finish); returns run and synthesis prompts."""
     from core import research_runs as worker
 
     _patch_web_rank(monkeypatch, retrieve = retrieve)
@@ -2626,9 +2703,7 @@ def test_recovered_running_research_resumes_durable_progress(research_home, monk
 def test_knowledge_base_evidence_beyond_the_source_cap_is_not_synthesized(
     research_home, monkeypatch
 ):
-    """A knowledge-base hit that the source cap refuses to persist must not reach synthesis:
-    it has no document_source_catalog entry, so any citation of it is stripped from the
-    finished report and the claim it supports would be left unattributed."""
+    """Unpersisted KB hits must not reach synthesis: their citations would be stripped as uncatalogued."""
     from core import research_runs as worker
 
     _create(
@@ -4125,8 +4200,7 @@ def test_repointing_clears_the_stopped_run_of_its_old_question(research_home):
     assert reused["steps"] == []
     assert reused["sources"] == []
     assert reused["planRevision"] > plan["planRevision"]
-    # Events replay into the activity panel, so a kept approval would claim the new question's
-    # plan was already approved.
+    # A kept approval must not survive a rebound, since events replay into the activity panel.
     types = [event["type"] for event in research_db.list_events("run-1")]
     assert "run.approved" not in types
     assert types[-1] == "run.rebound"
@@ -4494,8 +4568,7 @@ def _create_via_route(user_message_id, question = None):
 
 
 def test_an_attachment_only_turn_researches_the_handed_off_question(research_home):
-    """An attachment-only turn still researches the handed-off question, not the message's own empty
-    text."""
+    """An attachment-only turn researches the handed-off question, not the message's empty text."""
     message_id = _attachment_only_message()
 
     run = _create_via_route(message_id, question = "What does this revenue chart show for Q3?")
@@ -4679,3 +4752,214 @@ def test_worker_leaves_an_approved_run_unsearched_under_disable_tools(research_h
     run = research_db.get_run("run-1")
     assert called == []
     assert (run["status"], run["error"]) == ("failed", "Tools are disabled on this server")
+
+
+def _inventory_snapshot():
+    conn = studio_db.get_connection()
+    try:
+        state = conn.execute(
+            "SELECT dirty FROM chat_attachment_inventory_state WHERE singleton=1"
+        ).fetchone()
+        rows = conn.execute("SELECT * FROM chat_attachment_inventory ORDER BY 1, 2").fetchall()
+        return (state["dirty"] if state is not None else None), [tuple(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def test_terminal_fallback_keeps_a_clean_attachment_inventory_clean():
+    studio_db.upsert_chat_thread(
+        {
+            "id": "thread-inv",
+            "title": "T",
+            "modelType": "base",
+            "modelId": "local-model",
+            "createdAt": 1,
+        }
+    )
+    studio_db.upsert_chat_message(
+        {
+            "id": "user-inv",
+            "threadId": "thread-inv",
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "question"},
+                {"type": "image", "image": "data:image/png;base64,iVBORw0KGgo="},
+            ],
+            "createdAt": 2,
+        }
+    )
+    _create(
+        "run-inv", assistant_message_id = None, thread_id = "thread-inv", user_message_id = "user-inv"
+    )
+    research_db.set_plan("run-inv", _plan())
+    assert research_db.request_cancel("run-inv") == "cancelled"
+    before_dirty, before_rows = _inventory_snapshot()
+    assert before_dirty == 0
+
+    message_id, created = research_db.create_and_bind_terminal_fallback(
+        "run-inv",
+        text = "Research cancelled.",
+        status = "cancelled",
+        sources = [{"url": "https://example.com", "title": "Example", "snippet": "s"}],
+    )
+    assert created is True
+    dirty, rows = _inventory_snapshot()
+    assert dirty == 0
+    assert rows == before_rows
+
+    conn = studio_db.get_connection()
+    try:
+        studio_db._rebuild_chat_attachment_inventory(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    rebuilt_dirty, rebuilt_rows = _inventory_snapshot()
+    assert rebuilt_dirty == 0
+    assert rebuilt_rows == rows
+    assert any(m["id"] == message_id for m in studio_db.list_chat_messages("thread-inv"))
+
+
+def test_insert_server_chat_message_indexes_entries_like_a_rebuild():
+    studio_db.upsert_chat_thread(
+        {"id": "thread-img", "title": "T", "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    assert _inventory_snapshot()[0] == 0
+    content = [{"type": "image", "image": "data:image/png;base64,iVBORw0KGgo="}]
+    conn = studio_db.get_connection()
+    try:
+        studio_db.insert_server_chat_message(
+            conn, "server-img", "thread-img", None, json.dumps(content), "{}", 2
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    dirty, rows = _inventory_snapshot()
+    assert dirty == 0 and len(rows) == 1
+    conn = studio_db.get_connection()
+    try:
+        studio_db._rebuild_chat_attachment_inventory(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    assert _inventory_snapshot() == (0, rows)
+
+
+@pytest.mark.parametrize("generation", ["stale", None])
+def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generation):
+    _create()
+    _cancel_run()
+    assert (
+        research_db.rebind_cancelled(
+            thread_id = "thread-1",
+            user_message_id = "user-1",
+            assistant_message_id = "assistant-1",
+            recovered_generation_id = generation,
+            config = {},
+        )
+        is None
+    )
+    assert research_db.get_run("run-1")["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("started", [True, False])
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+@pytest.mark.parametrize("recovered_id", ["gen-1", None], ids = ["recovery", "live-first"])
+def test_recovered_preamble_requires_the_generations_successful_handoff(
+    research_home, started, status, recovered_id
+):
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            """INSERT INTO chat_generation_runs
+               (id, owner_subject, thread_id, user_message_id, assistant_message_id,
+                request_hash, request_json, worker_token, status, last_event_seq, created_at, updated_at)
+               VALUES ('gen-1', 'alice', 'thread-1', 'user-1', 'assistant-1',
+                       'hash', '{}', 'token', ?, 3, 4, 4)""",
+            (status,),
+        )
+        event = {
+            "type": "tool_end",
+            "tool_name": "deep_research",
+            "result": "Deep Research has started on that question." if started else "Denied",
+        }
+        conn.execute(
+            """INSERT INTO chat_generation_events (run_id, seq, event_type, payload_json, created_at)
+               VALUES ('gen-1', 2, 'chunk', ?, 4)""",
+            (json.dumps({"_toolEvent": event}),),
+        )
+        conn.execute(
+            "UPDATE chat_messages SET metadata_json=?, content_json=? WHERE id='assistant-1'",
+            (
+                json.dumps({"generationRunId": "gen-1", "generationSettled": False}),
+                json.dumps(
+                    [
+                        {"type": "text", "text": "I'll research that."},
+                        {
+                            "type": "source",
+                            "id": "https://docs.example/",
+                            "url": "https://docs.example/",
+                        },
+                    ]
+                ),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    kwargs = dict(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        recovered_generation_id = recovered_id,
+        config = {},
+    )
+    if not started or status == "cancelled":
+        with pytest.raises(research_db.ResearchConflictError):
+            research_db.create_run(**kwargs)
+        assert not research_db.has_thread_claim("thread-1")
+        return
+    research_db.create_run(**kwargs)
+    metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert metadata["generationSettled"] is True
+    assert metadata["generationStatus"] == status
+    assert metadata["generationSeq"] == 3
+    assert metadata["researchRunId"] == "run-1"
+
+
+def test_delayed_stop_does_not_cancel_a_rebound_attempt(research_home):
+    from fastapi import HTTPException
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    _cancel_run()
+    current = _rebind(_new_user_message(), assistant_message_id = "assistant-2")
+    assert current["retryCount"] == 1
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    with pytest.raises(HTTPException) as stale:
+        cancel_research_run("run-1", request, "alice", expected_attempt = 0)
+    assert stale.value.status_code == 409
+    assert research_db.get_run("run-1")["status"] == "planning"
+    assert (
+        cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
+    )
+
+
+def test_a_late_live_handoff_stop_cannot_target_an_adopted_retry(research_home):
+    from fastapi import HTTPException
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    _cancel_run()
+    research_db.retry("run-1")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    with pytest.raises(HTTPException) as stale:
+        cancel_research_run(
+            "run-1", request, "alice", expected_attempt = 1, original_attempt_only = True
+        )
+    assert stale.value.status_code == 409
+    assert research_db.get_run("run-1")["status"] == "planning"
+    assert (
+        cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
+    )
