@@ -263,6 +263,11 @@ test("memoOnArrayByKey caches per array and per key", () => {
 test("a message with search images lists its texts while it runs, so a card placed later stops an earlier part repeating it", () => {
   assert.match(
     readSrc("components/assistant-ui/markdown-text.tsx"),
+    /const precedingText = useAuiState\(\(\{ message \}\) =>\s*allowSearchImages && partsSearchImagesSignature\(message\.parts\) !== ""\s*\? partsPrecedingText\(message\.parts, partIndex \?\? 0\)\s*: "",/,
+    "a reply without search images must not join every text part on each token",
+  );
+  assert.match(
+    readSrc("components/assistant-ui/markdown-text.tsx"),
     /const messageTextKey = useAuiState\(\(\{ message \}\) =>\s*allowSearchImages && partsSearchImagesSignature\(message\.parts\) !== ""\s*\? partsTextKey\(message\.parts\)\s*: "\[\]",\s*\);/,
     "without images the texts change nothing, so only then may a running reply skip serialising them",
   );

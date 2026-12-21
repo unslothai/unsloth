@@ -1809,7 +1809,9 @@ const MarkdownTextImpl = () => {
     allowSearchImages ? partsSearchImagesSignature(message.parts) : "",
   );
   const precedingText = useAuiState(({ message }) =>
-    allowSearchImages ? partsPrecedingText(message.parts, partIndex ?? 0) : "",
+    allowSearchImages && partsSearchImagesSignature(message.parts) !== ""
+      ? partsPrecedingText(message.parts, partIndex ?? 0)
+      : "",
   );
   const messageTextKey = useAuiState(({ message }) =>
     allowSearchImages && partsSearchImagesSignature(message.parts) !== ""

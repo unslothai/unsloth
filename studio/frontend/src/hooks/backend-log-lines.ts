@@ -1,37 +1,55 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  INITIAL_STARTUP_MESSAGE,
+  startupMessageFromLog,
+  type StartupMessage,
+} from "../components/tauri/startup-messages.ts";
+
 export const BACKEND_LOG_LINE_LIMIT = 500;
 
 export function appendLogLines(kept: readonly string[], lines: readonly string[]): string[] {
-  return [...kept, ...lines].slice(-BACKEND_LOG_LINE_LIMIT);
+  const remaining = BACKEND_LOG_LINE_LIMIT - lines.length;
+  if (remaining <= 0) return lines.slice(-BACKEND_LOG_LINE_LIMIT);
+  return (kept.length > remaining ? kept.slice(-remaining) : kept).concat(lines);
 }
 
-/**
- * Backend and installer lines, queued until the next flush. `kept` moves on the flush itself, not
- * when React commits it, so a diagnostics copy in between still sees every line.
- */
 export class BackendLogBuffer {
   private tail: string[] = [];
-  private queued: { line: string; startup: boolean }[] = [];
+  private queued: string[] = [];
+  private oldest = 0;
+  private startup: StartupMessage = INITIAL_STARTUP_MESSAGE;
+  private startupLines: string[] = [];
 
   get kept(): string[] {
     return this.tail;
   }
 
   push(line: string, startup: boolean): void {
-    this.queued.push({ line, startup });
+    if (this.queued.length < BACKEND_LOG_LINE_LIMIT) {
+      this.queued.push(line);
+    } else {
+      this.queued[this.oldest] = line;
+      this.oldest = (this.oldest + 1) % BACKEND_LOG_LINE_LIMIT;
+    }
+    // Keep startup transitions even after their log lines leave the ring.
+    if (startup) {
+      const next = startupMessageFromLog(this.startup, line);
+      if (next !== this.startup) this.startupLines.push(line);
+      this.startup = next;
+    }
   }
 
   flush(): { kept: string[]; startupLines: string[] } | null {
     if (this.queued.length === 0) return null;
-    const queued = this.queued;
-    this.queued = [];
-    this.tail = appendLogLines(this.tail, queued.map((entry) => entry.line));
-    return {
-      kept: this.tail,
-      startupLines: queued.filter((entry) => entry.startup).map((entry) => entry.line),
-    };
+    this.tail = this.snapshot();
+    this.queued.length = 0;
+    this.oldest = 0;
+    const startupLines = this.startupLines;
+    this.startupLines = [];
+    this.startup = INITIAL_STARTUP_MESSAGE;
+    return { kept: this.tail, startupLines };
   }
 
   replace(kept: string[]): void {
@@ -39,6 +57,7 @@ export class BackendLogBuffer {
   }
 
   snapshot(): string[] {
-    return appendLogLines(this.tail, this.queued.map((entry) => entry.line));
+    if (this.oldest === 0) return appendLogLines(this.tail, this.queued);
+    return this.queued.slice(this.oldest).concat(this.queued.slice(0, this.oldest));
   }
 }

@@ -7,6 +7,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  INITIAL_STARTUP_MESSAGE, MODELS_STARTUP_MESSAGE, SERVER_STARTUP_MESSAGE,
+  UPDATE_STARTUP_MESSAGE, startupMessageFromLog,
+} from "../src/components/tauri/startup-messages.ts";
+import {
   BACKEND_LOG_LINE_LIMIT,
   BackendLogBuffer,
   appendLogLines,
@@ -41,6 +45,26 @@ test("a copy between a flush and React's commit misses no line", () => {
   buffer.push("line 63", false);
   assert.deepEqual(committed, lines(56, 5));
   assert.deepEqual(buffer.snapshot(), lines(56, 8));
+});
+
+test("wrapped bursts preserve startup transitions even after their lines leave the tail", () => {
+  const buffer = new BackendLogBuffer();
+  for (const marker of ["- loading PyTorch, Unsloth and Transformers...", "- Starting server..."]) {
+    buffer.push(marker, true);
+    const burst = lines(0, 1503);
+    for (const line of burst) buffer.push(line, true);
+    const copy = buffer.snapshot();
+    assert.deepEqual(copy, burst.slice(-500));
+    buffer.push("last", false);
+    const flushed = buffer.flush()!;
+    assert.deepEqual(flushed.kept, [...burst.slice(-499), "last"]);
+    assert.deepEqual(flushed.startupLines, [marker]);
+    assert.deepEqual(copy, burst.slice(-500));
+    for (const state of [INITIAL_STARTUP_MESSAGE, MODELS_STARTUP_MESSAGE,
+      SERVER_STARTUP_MESSAGE, UPDATE_STARTUP_MESSAGE] as const) {
+      assert.equal(flushed.startupLines.reduce(startupMessageFromLog, state), startupMessageFromLog(state, marker));
+    }
+  }
 });
 
 test("only server lines move the startup message, and resets drop what was kept", () => {
