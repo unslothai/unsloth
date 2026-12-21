@@ -14372,6 +14372,9 @@ class _PinOptIn:
     gpu_only: bool = False
     # (low, high] planned free MiB of the launch's single GPU; unknown = off
     free_mib: Optional[tuple] = None
+    # (name, value) env pairs the switch does not work with: one Studio set is removed when the row is set; one the user set
+    # (present in Studio's own environment) wins and keeps the row off
+    drops: tuple = ()
 
 
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
@@ -14678,7 +14681,9 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,  # layer-major prompts need the experts' GPU copies
     ),
-    # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only
+    # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only.
+    # llama.cpp turns lending off when a draft shares the target's compute buffers (the lent compute assumes separate
+    # buffers), and with a drafter ubatch of 2 the sharing saves ~5 MiB, so a lending launch does not share.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -14687,6 +14692,7 @@ _PIN_OPT_INS = (
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
     ),
 )
 
@@ -14765,6 +14771,12 @@ def _pin_opt_in_env(
         except Exception as exc:  # noqa: BLE001 -- unknown build or argv: leave llama.cpp's default
             logger.debug("pin opt-in %s probe failed: %s", row.env, exc)
             continue
+        clash = [name for name, value in row.drops if env.get(name) == value]
+        if any(os.environ.get(name) == env[name] for name in clash):
+            continue
+        for name in clash:
+            del env[name]
+            logger.info("Launching without %s: %s does not work with it.", name, row.env)
         env[row.env] = row.value
         done.append(row.env)
     if done:

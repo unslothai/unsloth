@@ -213,3 +213,60 @@ def test_row_reads_the_switch_in_libllama():
     row = next(r for r in lc._PIN_OPT_INS if r.env == ENV)
     assert row.globs == lc._LLAMA_LIB_GLOBS and row.value == "20480" and row.switch == SWITCH
     assert int(row.value) == lc._KV_LEND_CELLS
+
+
+SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
+
+
+def test_lending_launch_drops_studios_shared_compute_buffers(tmp_path, monkeypatch):
+    # llama.cpp turns lending off under LLAMA_SHARE_COMPUTE_BUFFERS=1 ("shared compute buffers ... are not audited").
+    monkeypatch.delenv(SHARE, raising = False)
+    done, env = _run(_build(tmp_path), G12, env = {SHARE: "1", "PATH": "/usr/bin"})
+    assert done == [ENV] and env == {ENV: "20480", "PATH": "/usr/bin"}
+
+
+def test_users_shared_compute_buffers_keep_lending_off(tmp_path, monkeypatch):
+    monkeypatch.setenv(SHARE, "1")
+    done, env = _run(_build(tmp_path), G12, env = {SHARE: "1"})
+    assert done == [] and env == {SHARE: "1"}
+    # =on lifts the card gates, never the user's own value.
+    monkeypatch.setenv(SWITCH, "on")
+    _clear()
+    done, env = _run(
+        _build(tmp_path / "on" if (tmp_path / "on").mkdir() is None else tmp_path),
+        G12,
+        env = {SHARE: "1"},
+    )
+    assert done == [] and env == {SHARE: "1"}
+
+
+@pytest.mark.parametrize("value", ["0", "", "2"])
+def test_other_shared_buffer_values_are_kept(tmp_path, monkeypatch, value):
+    monkeypatch.delenv(SHARE, raising = False)
+    done, env = _run(_build(tmp_path), G12, env = {SHARE: value})
+    assert done == [ENV] and env == {ENV: "20480", SHARE: value}
+
+
+@pytest.mark.parametrize(
+    "kw", [{"backend": "rocm"}, {"free": (15800,)}, {"arch": "qwen4exp"}, {"n_gpus": 2}]
+)
+def test_shared_buffers_stay_when_lending_is_not_set(tmp_path, monkeypatch, kw):
+    # The Gemma ROCm 16 GB Auto launch shares the buffers; while that plan is not a lending one, it keeps them.
+    monkeypatch.delenv(SHARE, raising = False)
+    done, env = _run(_build(tmp_path), G12, env = {SHARE: "1"}, **kw)
+    assert done == [] and env == {SHARE: "1"}
+
+
+def test_spawn_env_drops_shared_buffers_on_a_copy(tmp_path, monkeypatch):
+    monkeypatch.delenv(SHARE, raising = False)
+    base = {"PATH": "/usr/bin", SHARE: "1"}
+    cmd = [_build(tmp_path), "-m", "m.gguf", *G12]
+    out = _backend()._pin_opt_in_spawn_env(cmd, base, (0,))
+    assert base == {"PATH": "/usr/bin", SHARE: "1"}
+    assert out is not None and out[ENV] == "20480" and SHARE not in out
+
+
+def test_row_drops_only_the_shared_buffers_switch():
+    row = next(r for r in lc._PIN_OPT_INS if r.env == ENV)
+    assert row.drops == ((SHARE, "1"),) and lc._SHARE_COMPUTE_BUFFERS_ENV == SHARE
+    assert all(r.drops == () for r in lc._PIN_OPT_INS if r.env != ENV)
