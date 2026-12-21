@@ -672,6 +672,12 @@ export const sv = {
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
   },
+  askUser: {
+    label: "Fråga",
+    typeOwn: "Eller skriv ditt eget svar",
+    skip: "Hoppa över",
+    skipMessage: "Hoppa över, bestäm du",
+  },
   computerUse: {
     label: "Datoranvändning",
     pill: "Dator",
@@ -2949,7 +2955,7 @@ export const sv = {
         speedLimitDescription:
           "Ingen gräns om inget värde anges. En begränsad nedladdning använder HTTPS.",
         speedLimitNoLimit: "Ingen gräns",
-        speedLimitInvalid: "Ange ett tal i Mbit/s eller lämna fältet tomt.",
+        speedLimitInvalid: "Ange ett tal i {unit} eller lämna fältet tomt.",
         speedLimitUsesHttps: "Så länge en hastighetsgräns är satt använder nedladdningar HTTPS. Filer över 50 GB använder fortfarande Xet, utan gränsen.",
       },
       uploads: {
@@ -3845,6 +3851,10 @@ export const sv = {
       configurationFlagsSuffix: "för flaggor.",
       modelNote:
         "Claude Code och Codex kräver en GGUF-modell som körs av llama-server, eller en MLX-modell. Andra agenter kan även använda transformerbaserade modeller; ta bort --model för att använda modellen som redan är inläst i Unsloth.",
+      health: {
+        notDetected: "Hittades inte",
+        terminal: "Kontrollera inställningarna för {agent} i terminalen.",
+      },
       subagent: {
         title: "Använd en lokal modell som underagent",
         description:
@@ -3854,7 +3864,7 @@ export const sv = {
         usagePrompt: "Skriv sedan i {agent}:",
         copyUsagePrompt: "Kopiera uppmaning för underagent",
         defaultPrompt:
-          "Starta en lokal agent för att implementera denna funktion.",
+          "Be en lokal agent förklara hur funktionen fungerar.",
         opencodePrompt: "@unsloth hitta orsaken till det här testfelet",
       },
       quickstart: {
@@ -3892,7 +3902,7 @@ export const sv = {
         launch: "Starta agenten eller skriv bara ut kommandot och miljön.",
         persist: "Behåll Unsloth-hanterad agentlagring mellan körningar.",
         asSubagent:
-          "Låt föräldraagenten behålla sin nuvarande modell och registrera Unsloth som en lokal underagent (Claude Code, Codex, OpenCode och Pi).",
+          "Låt föräldraagenten behålla sin nuvarande modell och registrera Unsloth som en lokal underagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode och Pi).",
         apiKey: "Ange din Unsloth-API-nyckel (eller ställ in UNSLOTH_API_KEY).",
         reasoning:
           "Använd resonemang i chatten: på, av eller automatiskt. Automatiskt följer modellens chattmall, vilket vanligtvis innebär på.",
@@ -4180,6 +4190,9 @@ export const sv = {
         visibility: "Verktygsanrop",
         visibilityDescription:
           "Hur verktygsaktivitet öppnas. Du kan fortfarande fälla ut eller ihop valfritt anrop själv.",
+        followUpQuestions: "Följdfrågor",
+        followUpQuestionsDescription:
+          "Låt modellen ställa en kort flervalsfråga när en förfrågan är otydlig.",
         foldIntoThinking: "Gruppera verktygsanrop under Resonemang",
         foldIntoThinkingDescription:
           "Visa en turs verktygsanrop i dess Resonemang-block i stället för på egna rader.",

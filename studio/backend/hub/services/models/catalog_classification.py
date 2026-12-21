@@ -10,11 +10,13 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from core.inference.lfm3_speech import has_lfm3_codec
 from hub.services.models.common import (
     _is_diffusers_pipeline_dir,
     _is_mmproj_filename,
     _iter_gguf_paths,
     _local_path_can_chat,
+    _read_local_json_object,
 )
 from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
@@ -642,6 +644,12 @@ def _local_model_audio_type(model) -> Optional[str]:
         pass
     try:
         from utils.audio_tokens import detect_local_tts_audio_type
+
+        root = Path(path)
+        if any((root / name).is_dir() for name in ("audio_tokenizer", "audio_detokenizer")):
+            config = _read_local_json_object(root / "config.json")
+            if has_lfm3_codec(root, config.get("model_type")):
+                return "audio_vlm"
         return detect_local_tts_audio_type(path)
     except Exception:
         return None
@@ -664,7 +672,8 @@ def _local_model_classification_for_task(
 
 
 def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str]]:
-    """audio.cpp family's workflows; clone-only is not Speak; None keeps the task default."""
+    if audio_type == "audio_vlm":
+        return ["speak"]
     if audio_type != "audiocpp_tts":
         return None
     model = _local_probe_model(model)

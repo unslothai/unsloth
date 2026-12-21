@@ -646,6 +646,12 @@ export const hi = {
     readOnly: "{path} (केवल पढ़ने के लिए)",
     writable: "{path} (लिखने योग्य)",
   },
+  askUser: {
+    label: "प्रश्न",
+    typeOwn: "या अपना उत्तर लिखें",
+    skip: "छोड़ें",
+    skipMessage: "छोड़ें, आप तय करें",
+  },
   computerUse: {
     label: "कंप्यूटर उपयोग",
     pill: "कंप्यूटर",
@@ -2809,7 +2815,7 @@ export const hi = {
         speedLimitDescription:
           "कोई सीमा नहीं जब तक कोई मान सेट न हो। सीमित डाउनलोड HTTPS का उपयोग करता है।",
         speedLimitNoLimit: "कोई सीमा नहीं",
-        speedLimitInvalid: "Mbit/s में कोई संख्या दर्ज करें या फ़ील्ड खाली छोड़ दें।",
+        speedLimitInvalid: "{unit} में कोई संख्या दर्ज करें या फ़ील्ड खाली छोड़ दें।",
         speedLimitUsesHttps: "जब तक गति सीमा सेट है, डाउनलोड HTTPS का उपयोग करते हैं। 50 GB से बड़ी फ़ाइलें अब भी बिना सीमा के Xet का उपयोग करती हैं।",
       },
       uploads: {
@@ -3702,6 +3708,10 @@ export const hi = {
       configurationFlagsSuffix: "देखें।",
       modelNote:
         "Claude Code और Codex को llama-server द्वारा सर्व किया गया GGUF मॉडल या MLX मॉडल चाहिए। दूसरे एजेंट Transformers-आधारित मॉडल भी उपयोग कर सकते हैं; Unsloth में पहले से लोड किए गए मॉडल का उपयोग करने के लिए --model हटा दें।",
+      health: {
+        notDetected: "नहीं मिला",
+        terminal: "टर्मिनल में {agent} का सेटअप जाँचें।",
+      },
       subagent: {
         title: "लोकल मॉडल को सबएजेंट के रूप में उपयोग करें",
         description:
@@ -3710,7 +3720,7 @@ export const hi = {
         copySetupCommand: "सबएजेंट सेटअप कमांड कॉपी करें",
         usagePrompt: "फिर {agent} में यह टाइप करें:",
         copyUsagePrompt: "सबएजेंट उपयोग प्रॉम्प्ट कॉपी करें",
-        defaultPrompt: "इस फ़ंक्शन को लागू करने के लिए एक लोकल एजेंट चलाओ।",
+        defaultPrompt: "किसी स्थानीय एजेंट से इस फ़ंक्शन का काम समझाने के लिए कहें।",
         opencodePrompt: "@unsloth इस टेस्ट के फेल होने की वजह ढूंढो",
       },
       quickstart: {
@@ -3749,7 +3759,7 @@ export const hi = {
         persist:
           "Unsloth द्वारा प्रबंधित एजेंट स्टोरेज को रनों के बीच बनाए रखता है।",
         asSubagent:
-          "मूल एजेंट को उसके मौजूदा मॉडल पर रखता है और Unsloth को लोकल सबएजेंट के रूप में दर्ज करता है (Claude Code, Codex, OpenCode और Pi)।",
+          "मूल एजेंट को उसके मौजूदा मॉडल पर रखता है और Unsloth को लोकल सबएजेंट के रूप में दर्ज करता है (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode और Pi)।",
         apiKey:
           "आपकी Unsloth API key लेता है (या UNSLOTH_API_KEY सेट करें)।",
         reasoning:
@@ -4024,6 +4034,9 @@ export const hi = {
         visibility: "टूल कॉल",
         visibilityDescription:
           "टूल गतिविधि कैसे खुलती है। आप किसी भी कॉल को खुद विस्तृत या संक्षिप्त कर सकते हैं।",
+        followUpQuestions: "अनुवर्ती प्रश्न",
+        followUpQuestionsDescription:
+          "अनुरोध अस्पष्ट होने पर मॉडल को एक छोटा बहुविकल्पीय प्रश्न पूछने दें।",
         foldIntoThinking: "टूल कॉल को थिंकिंग के अंतर्गत समूहित करें",
         foldIntoThinkingDescription:
           "किसी टर्न के टूल कॉल अलग पंक्तियों के बजाय उसके थिंकिंग ब्लॉक के भीतर दिखाएँ।",

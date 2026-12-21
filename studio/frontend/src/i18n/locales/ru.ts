@@ -646,6 +646,12 @@ export const ru = {
     readOnly: "{path} (только чтение)",
     writable: "{path} (запись)",
   },
+  askUser: {
+    label: "Вопрос",
+    typeOwn: "Или введите свой ответ",
+    skip: "Пропустить",
+    skipMessage: "Пропусти, реши сам",
+  },
   computerUse: {
     label: "Работа с компьютером",
     pill: "Компьютер",
@@ -2815,7 +2821,7 @@ export const ru = {
         speedLimitDescription:
           "Без ограничения, пока не задано значение. Ограниченная загрузка идёт по HTTPS.",
         speedLimitNoLimit: "Без ограничения",
-        speedLimitInvalid: "Введите число в Мбит/с или оставьте поле пустым.",
+        speedLimitInvalid: "Введите число в {unit} или оставьте поле пустым.",
         speedLimitUsesHttps: "Пока задано ограничение скорости, загрузки используют HTTPS. Файлы больше 50 ГБ по-прежнему загружаются через Xet без ограничения.",
       },
       uploads: {
@@ -3708,6 +3714,10 @@ export const ru = {
       configurationFlagsSuffix: "о флагах.",
       modelNote:
         "Claude Code и Codex требуют модель GGUF, обслуживаемую llama-server, или модель MLX. Другие агенты могут работать и с моделями на основе transformers; уберите --model, чтобы использовать модель, уже загруженную в Unsloth.",
+      health: {
+        notDetected: "Не обнаружено",
+        terminal: "Проверьте настройки {agent} в терминале.",
+      },
       subagent: {
         title: "Использовать локальную модель в качестве субагента",
         description:
@@ -3717,7 +3727,7 @@ export const ru = {
         usagePrompt: "Затем в {agent} введите:",
         copyUsagePrompt: "Копировать промпт для вызова субагента",
         defaultPrompt:
-          "Запусти локального агента, чтобы реализовать эту функцию.",
+          "Попроси локального агента объяснить, как работает эта функция.",
         opencodePrompt: "@unsloth найди причину этого падения теста",
       },
       quickstart: {
@@ -3758,7 +3768,7 @@ export const ru = {
         persist:
           "Сохраняет между запусками хранилище агента, управляемое Unsloth.",
         asSubagent:
-          "Оставляет родительского агента на текущей модели и регистрирует Unsloth как локального субагента (Claude Code, Codex, OpenCode и Pi).",
+          "Оставляет родительского агента на текущей модели и регистрирует Unsloth как локального субагента (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode и Pi).",
         apiKey:
           "Передаёт ваш ключ API Unsloth (альтернатива: переменная UNSLOTH_API_KEY).",
         reasoning:
@@ -4030,6 +4040,9 @@ export const ru = {
         visibility: "Вызовы инструментов",
         visibilityDescription:
           "Как открываются действия инструментов. Любой вызов по-прежнему можно развернуть или свернуть вручную.",
+        followUpQuestions: "Уточняющие вопросы",
+        followUpQuestionsDescription:
+          "Разрешить модели задать короткий вопрос с вариантами ответа, когда запрос неясен.",
         foldIntoThinking: "Группировать вызовы инструментов в Размышлениях",
         foldIntoThinkingDescription:
           "Показывать вызовы инструментов хода внутри блока размышлений, а не отдельными строками.",

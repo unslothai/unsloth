@@ -205,6 +205,7 @@ import {
   localAudioRowIsUndecodableGguf,
   macMlxSttRowIsRunnable,
   macTtsHubRowIsRunnable,
+  mlxSpeechRow,
   nativeAudioCheckpointIsLoadable,
   shouldDiscoverCommunityModels,
   shouldRecommendCommunityModels,
@@ -3605,9 +3606,15 @@ function passesTaskGate(
   filter: HfTaskFilter,
   catalog?: CatalogGroup[],
   activeCatalogArtifactIds?: ReadonlySet<string>,
-  localModel?: { opaque?: boolean },
+  localModel?: CachedModelRepo | LocalModelInfo,
+  servesMlx = false,
 ): boolean {
   if (filter) {
+    if (
+      localModel &&
+      taskMatchesFilter("text-to-speech", filter) &&
+      mlxSpeechRow(localModel, servesMlx)
+    ) return true;
     const exactArtifact =
       repoId && catalog ? artifactForRepoId(repoId, catalog) : null;
     return (
@@ -5354,10 +5361,12 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               c,
+              servesMlx,
             ) &&
             // Gate on a curated artifact, not a group-key match (base siblings fail the trust gate); unsloth
             // repos must be full pipelines, since from_pretrained fails on single-file repos.
             (!task ||
+              mlxSpeechRow(c, servesMlx) ||
               (isUnslothRepoId(c.repo_id) && !c.single_file) ||
               ((c.task === "automatic-speech-recognition" ||
                 c.task === "text-to-speech") &&
@@ -5405,6 +5414,7 @@ export function HubModelPicker({
         loadTimes,
       ),
     [
+      servesMlx,
       cachedModels,
       downloadedSort,
       loadTimes,
@@ -5464,6 +5474,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
@@ -5481,6 +5492,7 @@ export function HubModelPicker({
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      servesMlx,
       lmStudioModels,
       downloadedSort,
       formatFilter,
@@ -5516,6 +5528,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             (!chatOnly ||
               Boolean(task) ||
@@ -5572,6 +5585,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
@@ -5588,6 +5602,7 @@ export function HubModelPicker({
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      servesMlx,
       customFolderModels,
       customSort,
       formatFilter,

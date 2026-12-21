@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1254,11 +1255,14 @@ def test_vscode_warns_when_the_context_is_too_small_for_agent_mode(
     assert ("--context-length 32768" in result.output) is warned
 
 
+def _claude_app(*args, **kwargs):
+    return CliRunner().invoke(start.start_app, ["claude", "--app", *args], **kwargs)
+
+
 @pytest.fixture
 def claude_desktop(studio, monkeypatch):
     studio["desktop_keys"] = [{"id": 7, "key_prefix": APP_KEY[11:19]}]
     desktop = start._claude_desktop
-    from types import SimpleNamespace
 
     monkeypatch.setattr(
         start,
@@ -1291,7 +1295,7 @@ def test_claude_app_releases_its_key_after_studio_stops(studio, claude_desktop, 
     storage.revoke_matching_api_key = revoke
     monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
     monkeypatch.setattr(start.time, "sleep", stop)
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
     assert result.exit_code == 0 and studio["minted"] == 1, result.output
     assert APP_KEY not in studio["keys"]
     assert not start._claude_desktop.state()
@@ -1302,7 +1306,7 @@ def test_claude_app_switches_the_app_while_running_and_back_on_exit(studio, clau
     seen = {}
     studio["while_running"] = lambda: seen.update(json.loads(profile.read_text()))
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
 
     assert result.exit_code == 0, result.output
     assert seen["inferenceGatewayBaseUrl"] == BASE
@@ -1324,7 +1328,7 @@ def test_claude_app_stays_switched_while_the_app_will_not_quit(studio, claude_de
     spawned = []
     monkeypatch.setattr(desktop.subprocess, "Popen", lambda command, **kw: spawned.append(command))
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
 
     assert "still open" in result.output
     assert len(spawned) == 1
@@ -1343,7 +1347,7 @@ def test_claude_app_preserves_a_concurrent_studio_connection(studio, claude_desk
         return True
 
     monkeypatch.setattr(start, "_release_desktop_key", interleave)
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
     assert result.exit_code != 0 and "session changed" in result.output
     assert desktop.profile_key() == "other"
     assert desktop.state()["key_id"] == 9
@@ -1356,7 +1360,7 @@ def test_claude_app_takes_over_a_switch_that_never_switched_back(studio, claude_
         BASE, "sk-unsloth-12345678", "old", key_id = 3, owner = {"pid": 2**22 + 7, "started": 1.0}
     )
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
 
     assert result.exit_code == 0, result.output
     assert ("DELETE", f"{BASE}/api/auth/api-keys/3", None) in studio["calls"]
@@ -1367,7 +1371,7 @@ def test_claude_app_stops_at_a_profile_list_it_cannot_read(studio, claude_deskto
     claude_desktop.mkdir(parents = True)
     (claude_desktop / "_meta.json").write_text("{ not json", encoding = "utf-8")
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
 
     assert result.exit_code != 0
     assert "couldn't be read" in result.output
@@ -1378,7 +1382,7 @@ def test_claude_app_stops_at_a_profile_list_it_cannot_read(studio, claude_deskto
 def test_claude_app_needs_a_known_context(studio, claude_desktop, monkeypatch):
     monkeypatch.delitem(MODEL, "context_length")
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
 
     assert result.exit_code != 0
     assert "context length" in result.output
@@ -1388,7 +1392,7 @@ def test_claude_app_needs_a_known_context(studio, claude_desktop, monkeypatch):
 
 @pytest.mark.parametrize("flags", [["--yolo"], ["--lean"], ["--no-launch"], ["--as-subagent"]])
 def test_claude_app_rejects_flags_for_the_cli(studio, claude_desktop, flags):
-    result = CliRunner().invoke(start.start_app, ["claude", "--app", *flags])
+    result = _claude_app(*flags)
     assert result.exit_code != 0
     assert studio["minted"] == 0
 
@@ -1399,9 +1403,9 @@ def test_claude_app_needs_the_desktop_app_and_no_managed_policy(
     monkeypatch.setattr(
         start._claude_desktop, "policy_error", lambda: "managed by your organization"
     )
-    assert "managed" in CliRunner().invoke(start.start_app, ["claude", "--app"]).output
+    assert "managed" in _claude_app().output
     monkeypatch.setattr(start._claude_desktop, "installed", lambda: False)
-    assert "wasn't found" in CliRunner().invoke(start.start_app, ["claude", "--app"]).output
+    assert "wasn't found" in _claude_app().output
 
 
 def test_claude_app_refuses_a_model_kept_next_to_the_main_one(studio, claude_desktop, monkeypatch):
@@ -1414,7 +1418,7 @@ def test_claude_app_refuses_a_model_kept_next_to_the_main_one(studio, claude_des
 
     monkeypatch.setattr(start, "_http_json", http_json)
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
 
     assert result.exit_code != 0
     assert "main model" in result.output
@@ -1437,7 +1441,7 @@ def test_claude_app_leaves_the_app_alone_once_studio_took_it(
 
     studio["while_running"] = studio_agents_tab
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
 
     assert result.exit_code == 0, result.output
     assert quits == []
@@ -1455,7 +1459,7 @@ def test_claude_app_saves_the_key_the_auto_started_server_accepted(
     seen = {}
     studio["while_running"] = lambda: seen.update(json.loads(profile.read_text()))
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
 
     assert result.exit_code == 0, result.output
     assert seen["inferenceGatewayApiKey"] == APP_KEY
@@ -1487,21 +1491,21 @@ def test_claude_app_uses_the_served_context(studio, claude_desktop, monkeypatch,
     monkeypatch.setitem(MODEL, "max_context_length", 524288)
     loads = _record_loads(monkeypatch)
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app", "--model", MODEL["id"]])
+    result = _claude_app("--model", MODEL["id"])
 
     assert result.exit_code == 0, result.output
     assert loads == []
     assert studio["opened"] == resident
 
 
-def test_claude_app_keeps_an_explicit_context(studio, claude_desktop, monkeypatch):
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [(["--context-length", "32768"], 32768), (["--gpu-memory-mode", "auto"], 0)],
+)
+def test_claude_app_reload_context(studio, claude_desktop, monkeypatch, flags, expected):
     loads = _record_loads(monkeypatch)
-
-    CliRunner().invoke(
-        start.start_app, ["claude", "--app", "--model", MODEL["id"], "--context-length", "32768"]
-    )
-
-    assert [load.get("max_seq_length") for load in loads] == [32768]
+    _claude_app("--model", MODEL["id"], *flags)
+    assert [load.get("max_seq_length") or 0 for load in loads] == [expected]
 
 
 def test_claude_app_loads_a_picked_model_with_auto_context(studio, claude_desktop, monkeypatch):
@@ -1518,7 +1522,7 @@ def test_claude_app_loads_a_picked_model_with_auto_context(studio, claude_deskto
 
     monkeypatch.setattr(start, "_resolve_model", resolve)
 
-    CliRunner().invoke(start.start_app, ["claude", "--app"])
+    _claude_app()
 
     assert loads == [("org/picked", 0)]
 
@@ -1541,9 +1545,7 @@ def test_claude_app_quant_changes_keep_auto_context(studio, claude_desktop, monk
         return serve(method, url, token, *args, **kwargs)
 
     monkeypatch.setattr(start, "_http_json", http_json)
-    CliRunner().invoke(
-        start.start_app, ["claude", "--app", "--model", MODEL["id"], "--gguf-variant", variant]
-    )
+    _claude_app("--model", MODEL["id"], "--gguf-variant", variant)
 
     assert [load["gguf_variant"] for load in loads] == [variant]
     assert all(not load.get("max_seq_length") for load in loads)
@@ -1567,7 +1569,7 @@ def test_claude_app_requires_primary_evidence_when_the_key_cannot_read_status(
 
     monkeypatch.setattr(start, "_http_json", http_json)
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app", "--model", MODEL["id"]])
+    result = _claude_app("--model", MODEL["id"])
 
     if primary:
         assert result.exit_code == 0, result.output
@@ -1576,27 +1578,13 @@ def test_claude_app_requires_primary_evidence_when_the_key_cannot_read_status(
         assert studio["minted"] == 0
 
 
-def test_claude_app_keeps_a_large_resident_when_other_load_flags_are_given(
-    studio, claude_desktop, monkeypatch
-):
-    monkeypatch.setitem(MODEL, "context_length", 131072)
-    loads = _record_loads(monkeypatch)
-
-    CliRunner().invoke(
-        start.start_app,
-        ["claude", "--app", "--model", MODEL["id"], "--gpu-memory-mode", "auto"],
-    )
-
-    assert loads and all(not load.get("max_seq_length") for load in loads)
-
-
 def test_claude_app_refuses_a_second_session_before_loading(studio, claude_desktop, monkeypatch):
     start._claude_desktop.connect(
         BASE, "key", MODEL["id"], key_id = 3, owner = start._codex_app_owner()
     )
     loads = _record_loads(monkeypatch)
 
-    result = CliRunner().invoke(start.start_app, ["claude", "--app", "--model", "org/other-GGUF"])
+    result = _claude_app("--model", "org/other-GGUF")
 
     assert "Stop that one first" in result.output
     assert loads == []
@@ -1616,7 +1604,7 @@ def test_claude_app_rolls_the_profile_back_when_setup_is_interrupted(
 
     monkeypatch.setattr(desktop, "_write", interrupted)
 
-    CliRunner().invoke(start.start_app, ["claude", "--app"])
+    _claude_app()
 
     assert not desktop.connected()
     assert desktop.state() == {}
@@ -1636,7 +1624,7 @@ def test_claude_app_revokes_its_key_even_when_the_profile_cannot_be_restored(
 
     monkeypatch.setattr(desktop, "disconnect", locked)
 
-    CliRunner().invoke(start.start_app, ["claude", "--app"])
+    _claude_app()
 
     assert revoked == [7]
 
@@ -1645,7 +1633,7 @@ def test_claude_app_refuses_noninteractive_quit(studio, claude_desktop, monkeypa
     desktop = start._claude_desktop
     monkeypatch.setattr(desktop, "pids", lambda: [123])
     monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("quit without consent"))
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"], input = "n\n")
+    result = _claude_app(input = "n\n")
     assert result.exit_code != 0
     assert "Quit it" in result.output
     assert APP_KEY not in studio["keys"]
@@ -1657,7 +1645,7 @@ def test_claude_app_launch_error_rolls_back(studio, claude_desktop, monkeypatch)
 
     desktop = start._claude_desktop
     monkeypatch.setattr(desktop, "open_app", fail)
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
     assert result.exit_code != 0
     assert "launch failed" in result.output
     assert not desktop.connected()
@@ -1675,7 +1663,7 @@ def test_claude_app_does_not_delete_a_reused_id(studio, claude_desktop, prefix):
         key_created_at = "old",
         owner = {"pid": 2**22 + 7, "started": 1.0},
     )
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
     assert result.exit_code != 0
     assert ("DELETE", f"{BASE}/api/auth/api-keys/3", None) not in studio["calls"]
     assert start._claude_desktop.state()["key_id"] == 3
@@ -1688,8 +1676,6 @@ def test_claude_app_rejects_a_primary_embedding_model(monkeypatch):
 
 
 def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_desktop, monkeypatch):
-    from types import SimpleNamespace
-
     checked = []
     storage = SimpleNamespace(
         desktop_key_proof = lambda *args: "new-proof",
@@ -1699,7 +1685,7 @@ def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_de
     start._claude_desktop.connect(
         BASE, "old-key", "old", key_id = 3, key_proof = "old-proof", studio = {"pid": 42}
     )
-    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    result = _claude_app()
     assert result.exit_code == 0, result.output
     assert checked == [(3, "old-key", "old-proof")]
     assert studio["opened"] == MODEL["context_length"]

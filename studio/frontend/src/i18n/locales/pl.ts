@@ -711,6 +711,12 @@ export const pl = {
     readOnly: "{path} (tylko odczyt)",
     writable: "{path} (zapis)",
   },
+  askUser: {
+    label: "Pytanie",
+    typeOwn: "Lub wpisz własną odpowiedź",
+    skip: "Pomiń",
+    skipMessage: "Pomiń, ty zdecyduj",
+  },
   computerUse: {
     label: "Korzystanie z komputera",
     pill: "Komputer",
@@ -3038,7 +3044,7 @@ export const pl = {
         speedLimitDescription:
           "Brak limitu, dopóki nie ustawisz wartości. Ograniczone pobieranie używa HTTPS.",
         speedLimitNoLimit: "Brak limitu",
-        speedLimitInvalid: "Wpisz liczbę w Mbit/s albo zostaw pole puste.",
+        speedLimitInvalid: "Wpisz liczbę w {unit} albo zostaw pole puste.",
         speedLimitUsesHttps: "Gdy ustawiony jest limit prędkości, pobieranie używa HTTPS. Pliki większe niż 50 GB nadal używają Xet, bez limitu.",
       },
       uploads: {
@@ -3963,6 +3969,10 @@ export const pl = {
       configurationFlagsSuffix: "na temat flag.",
       modelNote:
         "Claude Code i Codex wymagają modelu GGUF udostępnianego przez llama-server lub modelu MLX. Inni agenci mogą też używać modeli opartych na transformers; usuń --model, aby użyć modelu już wczytanego w Unsloth.",
+      health: {
+        notDetected: "Nie wykryto",
+        terminal: "Sprawdź konfigurację {agent} w terminalu.",
+      },
       subagent: {
         title: "Użyj modelu lokalnego jako podagenta",
         description:
@@ -3972,7 +3982,7 @@ export const pl = {
         usagePrompt: "Następnie w {agent} wpisz:",
         copyUsagePrompt: "Kopiuj prompt użycia podagenta",
         defaultPrompt:
-          "Uruchom lokalnego agenta, aby zaimplementował tę funkcję.",
+          "Poproś lokalnego agenta o wyjaśnienie działania tej funkcji.",
         opencodePrompt: "@unsloth znajdź przyczynę niepowodzenia tego testu",
       },
       quickstart: {
@@ -4012,7 +4022,7 @@ export const pl = {
         persist:
           "Zachowuj magazyn agenta zarządzany przez Unsloth między uruchomieniami.",
         asSubagent:
-          "Pozostaw agenta nadrzędnego przy bieżącym modelu i zarejestruj Unsloth jako lokalnego podagenta (Claude Code, Codex, OpenCode i Pi).",
+          "Pozostaw agenta nadrzędnego przy bieżącym modelu i zarejestruj Unsloth jako lokalnego podagenta (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode i Pi).",
         apiKey: "Podaj klucz API Unsloth (lub ustaw UNSLOTH_API_KEY).",
         reasoning:
           "Używaj rozumowania w czacie: on, off lub auto. Auto stosuje szablon czatu modelu, co zwykle oznacza on.",
@@ -4311,6 +4321,9 @@ export const pl = {
         visibility: "Wywołania narzędzi",
         visibilityDescription:
           "Jak otwiera się aktywność narzędzi. Nadal możesz samodzielnie rozwinąć lub zwinąć dowolne wywołanie.",
+        followUpQuestions: "Pytania uzupełniające",
+        followUpQuestionsDescription:
+          "Pozwól modelowi zadać krótkie pytanie wielokrotnego wyboru, gdy prośba jest niejasna.",
         foldIntoThinking: "Grupuj wywołania narzędzi w sekcji Myślenie",
         foldIntoThinkingDescription:
           "Pokazuj wywołania narzędzi danej tury w jej bloku Myślenie zamiast w osobnych wierszach.",

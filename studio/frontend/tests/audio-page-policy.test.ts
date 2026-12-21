@@ -14,6 +14,7 @@ import {
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
+  chatModelReadsAloud,
   describeAudioSlot,
   exactGgufLoadSelector,
   expectedGgufDownloadBytes,
@@ -1451,4 +1452,65 @@ test("a kept speech model sharing the chat model's short name is still found", a
   });
   assert.deepEqual(probed, ["/models/tts/Voice.gguf"]);
   assert.equal(view.slotModel, "/models/tts/Voice.gguf");
+});
+
+test("Speak can use an MLX chat decoder without replacing the chat or a dedicated voice", async () => {
+  const chat = {
+    ...chatPrimary,
+    active_model: "LiquidAI/LFM3-Audio-2B-MLX-4bit",
+    model_identifier: "LiquidAI/LFM3-Audio-2B-MLX-4bit",
+    is_mlx: true,
+    audio_type: "audio_vlm",
+    speaks: true,
+    audio_workflows: ["speak"],
+    serving: [],
+    serving_checkpoints: [],
+  };
+  assert.equal(chatModelReadsAloud(chat), true);
+  assert.equal(chatModelReadsAloud({ ...chat, audio_workflows: [] }), false);
+  assert.equal(chatModelReadsAloud({ ...chat, speaks: false }), false);
+  assert.equal(audioModelToReplace(chat, "another voice"), null);
+  const primary = await describeAudioSlot(chat, async () => assert.fail());
+  assert.equal(primary.status.active_model, chat.active_model);
+  assert.equal(primary.slotModel, null);
+  const kept = await describeAudioSlot(
+    { ...chatPrimary, serving: [chat.active_model], serving_checkpoints: [] },
+    async () => chat,
+  );
+  assert.equal(kept.slotModel, chat.active_model);
+  const dedicated = await describeAudioSlot(
+    { ...chat, serving: [kokoroSlot.active_model] },
+    async () => kokoroSlot,
+  );
+  assert.equal(dedicated.slotModel, kokoroSlot.active_model);
+  const pick = { isMac: true, isGguf: false, ggufSibling: null };
+  assert.equal(macTtsPickAction({ ...pick, mlxSpeech: true }), "allow");
+  assert.equal(macTtsPickAction(pick), "reject");
+});
+
+test("Speak routes to the selected chat decoder even when the primary also speaks", async () => {
+  const primary = {
+    ...chatPrimary,
+    active_model: "LFM3-Audio",
+    model_identifier: "LFM3-Audio",
+    audio_type: "audio_vlm",
+    speaks: true,
+    audio_workflows: ["speak"],
+    serving: ["LFM3-Audio", "LFM3-Omni"],
+    serving_checkpoints: ["LFM3-Audio", "/models/LFM3-Omni"],
+  };
+  const omni = {
+    ...primary,
+    active_model: "LFM3-Omni",
+    model_identifier: "/models/LFM3-Omni",
+  };
+  const selected = await describeAudioSlot(primary, async () => omni, omni.model_identifier);
+  assert.equal(selected.status, omni);
+  assert.equal(selected.slotModel, omni.model_identifier);
+  assert.equal(selected.slotLabel, omni.active_model);
+  const switchedBack = await describeAudioSlot(primary, async () => omni, primary.model_identifier);
+  assert.equal(switchedBack.slotModel, null);
+  assert.equal(switchedBack.status, primary);
+  const gone = await describeAudioSlot(primary, async () => primary, omni.model_identifier);
+  assert.equal(gone.slotModel, null);
 });

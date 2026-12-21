@@ -707,6 +707,12 @@ export const fa = {
     readOnly: "{path} (فقط خواندنی)",
     writable: "{path} (قابل نوشتن)",
   },
+  askUser: {
+    label: "پرسش",
+    typeOwn: "یا پاسخ خودتان را بنویسید",
+    skip: "رد کردن",
+    skipMessage: "رد کن، خودت تصمیم بگیر",
+  },
   computerUse: {
     label: "استفاده از رایانه",
     pill: "رایانه",
@@ -2993,7 +2999,7 @@ export const fa = {
         speedLimitDescription:
           "بدون محدودیت مگر اینکه عددی تعیین شود. دانلود محدودشده از HTTPS استفاده می‌کند.",
         speedLimitNoLimit: "بدون محدودیت",
-        speedLimitInvalid: "عددی بر حسب Mbit/s وارد کنید یا فیلد را خالی بگذارید.",
+        speedLimitInvalid: "عددی بر حسب {unit} وارد کنید یا فیلد را خالی بگذارید.",
         speedLimitUsesHttps: "تا زمانی که محدودیت سرعت تنظیم شده باشد، دانلودها از HTTPS استفاده می‌کنند. فایل‌های بزرگ‌تر از ۵۰ گیگابایت همچنان بدون محدودیت از Xet استفاده می‌کنند.",
       },
       uploads: {
@@ -3910,6 +3916,10 @@ export const fa = {
       configurationFlagsSuffix: "مراجعه کنید.",
       modelNote:
         "Claude Code و Codex به یک مدل GGUF که با llama-server ارائه شود یا یک مدل MLX نیاز دارند. عامل‌های دیگر می‌توانند از مدل‌های مبتنی بر transformers نیز استفاده کنند؛ برای استفاده از مدلی که از قبل در Unsloth بارگذاری شده است، --model را حذف کنید.",
+      health: {
+        notDetected: "شناسایی نشد",
+        terminal: "تنظیمات {agent} را در ترمینال بررسی کنید.",
+      },
       subagent: {
         title: "استفاده از مدل محلی به‌عنوان زیرعامل",
         description:
@@ -3918,7 +3928,7 @@ export const fa = {
         copySetupCommand: "کپی فرمان راه‌اندازی زیرعامل",
         usagePrompt: "سپس در {agent} تایپ کنید:",
         copyUsagePrompt: "کپی پرامپت استفاده از زیرعامل",
-        defaultPrompt: "یک عامل محلی ایجاد کن تا این تابع را پیاده‌سازی کند.",
+        defaultPrompt: "از یک عامل محلی بخواه نحوه کار این تابع را توضیح دهد.",
         opencodePrompt: "@unsloth علت شکست این تست را پیدا کن",
       },
       quickstart: {
@@ -3957,7 +3967,7 @@ export const fa = {
         persist:
           "فضای ذخیره‌سازی عامل را که Unsloth مدیریت می‌کند بین اجراها نگه دارید.",
         asSubagent:
-          "والد را روی مدل فعلی‌اش نگه دارید و Unsloth را به‌عنوان زیرعامل محلی ثبت کنید (Claude Code، Codex، OpenCode و Pi).",
+          "والد را روی مدل فعلی‌اش نگه دارید و Unsloth را به‌عنوان زیرعامل محلی ثبت کنید (Claude Code، Codex، OpenClaw، Hermes، DeepSeek Harness، Mistral Vibe، OpenCode و Pi).",
         apiKey:
           "کلید API مربوط به Unsloth را وارد کنید (یا UNSLOTH_API_KEY را تنظیم کنید).",
         reasoning:
@@ -4254,6 +4264,9 @@ export const fa = {
         visibility: "فراخوانی‌های ابزار",
         visibilityDescription:
           "نحوهٔ باز شدن فعالیت ابزار. همچنان می‌توانید هر فراخوانی را خودتان باز یا جمع کنید.",
+        followUpQuestions: "پرسش‌های تکمیلی",
+        followUpQuestionsDescription:
+          "به مدل اجازه دهید وقتی درخواست روشن نیست یک پرسش چندگزینه‌ای کوتاه بپرسد.",
         foldIntoThinking: "گروه‌بندی فراخوانی‌های ابزار زیر «تفکر»",
         foldIntoThinkingDescription:
           "فراخوانی‌های ابزار هر نوبت داخل بلوک «تفکر» همان نوبت نمایش داده شوند، نه در ردیف‌های جداگانه.",

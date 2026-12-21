@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 from typing import Any, AsyncGenerator, Optional
 
@@ -94,7 +95,6 @@ def find_cli() -> Optional[str]:
         return str(native) if native.is_file() and os.access(native, os.X_OK) else None
     if sys.platform != "win32" or not cli.lower().endswith((".cmd", ".bat")):
         return cli
-    # The SDK rejects .cmd/.bat shims.
     for exe in (
         Path(cli).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe",
         Path.home() / ".local" / "bin" / "claude.exe",
@@ -401,23 +401,20 @@ def _history_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
     blocks = [b for b in blocks if b["type"] != "text" or b["text"].strip()]
     if not blocks:
         return []
+    opening = f"<{role}>"
     if role == "tool":
         opening = f'<tool_result name="{message.get("name") or "tool"}">'
-        return [
-            {"type": "text", "text": opening},
-            *blocks,
-            {"type": "text", "text": "</tool_result>"},
-        ]
-    return [{"type": "text", "text": f"<{role}>"}, *blocks, {"type": "text", "text": f"</{role}>"}]
+        role = "tool_result"
+    return [{"type": "text", "text": opening}, *blocks, {"type": "text", "text": f"</{role}>"}]
 
 
 def _merged(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for block in blocks:
-        if block["type"] == "text" and out and out[-1]["type"] == "text":
-            out[-1] = {"type": "text", "text": out[-1]["text"] + "\n" + block["text"]}
+    out = []
+    for kind, group in groupby(blocks, key = lambda block: block["type"]):
+        if kind == "text":
+            out.append({"type": "text", "text": "\n".join(block["text"] for block in group)})
         else:
-            out.append(block)
+            out.extend(group)
     return out
 
 

@@ -99,7 +99,12 @@ def plans(tmp_path_factory):
         capture_output = True,
         text = True,
         timeout = 900,
-        env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
+        env = {
+            **os.environ,
+            "LAUNCH_PLAN_FILTER": pat,
+            # These rules read "no draft ubatch" as "stood down"; the slot-sized one has its own tests.
+            "LAUNCH_PLAN_ENV": json.dumps({"UNSLOTH_GEMMA_SHARED_MTP_UBATCH": "0"}),
+        },
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:

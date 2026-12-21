@@ -643,6 +643,12 @@ export const en = {
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
   },
+  askUser: {
+    label: "Question",
+    typeOwn: "Or type your own answer",
+    skip: "Skip",
+    skipMessage: "Skip, you decide",
+  },
   computerUse: {
     label: "Computer use",
     pill: "Computer",
@@ -2841,7 +2847,7 @@ export const en = {
         speedLimitDescription:
           "No limit unless a figure is set. A limited download uses HTTPS.",
         speedLimitNoLimit: "No limit",
-        speedLimitInvalid: "Enter a number of Mbit/s, or leave the field empty.",
+        speedLimitInvalid: "Enter a number in {unit} or leave the field empty.",
         speedLimitUsesHttps: "Downloads use HTTPS while a speed limit is set. Files over 50 GB still use Xet, without the limit.",
       },
       uploads: {
@@ -3717,6 +3723,10 @@ export const en = {
       configurationFlagsSuffix: "for flags.",
       modelNote:
         "Claude Code and Codex need a GGUF model served by llama-server, or an MLX model. Other agents can also use transformer-backed models; remove --model to use the model already loaded in Unsloth.",
+      health: {
+        notDetected: "Not detected",
+        terminal: "Check your {agent} setup in the terminal.",
+      },
       subagent: {
         title: "Use a local model as a subagent",
         description:
@@ -3725,7 +3735,7 @@ export const en = {
         copySetupCommand: "Copy subagent setup command",
         usagePrompt: "Then in {agent}, type:",
         copyUsagePrompt: "Copy subagent usage prompt",
-        defaultPrompt: "Spawn a local agent to implement this function.",
+        defaultPrompt: "Ask a local agent to explain how this function works.",
         opencodePrompt: "@unsloth find the cause of this test failure",
       },
       quickstart: {
@@ -3762,7 +3772,7 @@ export const en = {
         launch: "Launch the agent, or just print the command and environment.",
         persist: "Keep Unsloth-managed agent storage between runs.",
         asSubagent:
-          "Keep the parent on its current model and register Unsloth as a local subagent (Claude Code, Codex, OpenCode, and Pi).",
+          "Keep the parent on its current model and register Unsloth as a local subagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, and Pi).",
         apiKey: "Provide your Unsloth API key (or set UNSLOTH_API_KEY).",
         reasoning:
           "Use reasoning in the chat: on, off, or auto. Auto follows the model's chat template, which usually means on.",
@@ -4035,6 +4045,9 @@ export const en = {
         visibility: "Tool calls",
         visibilityDescription:
           "How tool activity opens. You can still expand or collapse any call yourself.",
+        followUpQuestions: "Follow-up questions",
+        followUpQuestionsDescription:
+          "Let the model ask a quick multiple-choice question when a request is unclear.",
         foldIntoThinking: "Group tool calls under Thinking",
         foldIntoThinkingDescription:
           "Show a turn's tool calls inside its Thinking block instead of on their own rows.",

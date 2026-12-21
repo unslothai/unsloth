@@ -646,6 +646,12 @@ export const fr = {
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
   },
+  askUser: {
+    label: "Question",
+    typeOwn: "Ou saisissez votre propre réponse",
+    skip: "Passer",
+    skipMessage: "Passer, à toi de décider",
+  },
   computerUse: {
     label: "Utilisation de l'ordinateur",
     pill: "Ordinateur",
@@ -2835,7 +2841,7 @@ export const fr = {
         speedLimitDescription:
           "Aucune limite tant qu'aucune valeur n'est définie. Un téléchargement limité utilise HTTPS.",
         speedLimitNoLimit: "Aucune limite",
-        speedLimitInvalid: "Saisissez un nombre en Mbit/s ou laissez le champ vide.",
+        speedLimitInvalid: "Saisissez un nombre en {unit} ou laissez le champ vide.",
         speedLimitUsesHttps: "Les téléchargements utilisent HTTPS tant qu'une limite de vitesse est définie. Les fichiers de plus de 50 Go utilisent toujours Xet, sans la limite.",
       },
       uploads: {
@@ -3734,6 +3740,10 @@ export const fr = {
       configurationFlagsSuffix: "pour les flags.",
       modelNote:
         "Claude Code et Codex nécessitent un modèle GGUF servi par llama-server, ou un modèle MLX. Les autres agents peuvent aussi utiliser des modèles basés sur transformers ; retirez --model pour utiliser le modèle déjà chargé dans Unsloth.",
+      health: {
+        notDetected: "Non détecté",
+        terminal: "Vérifiez la configuration de {agent} dans le terminal.",
+      },
       subagent: {
         title: "Utiliser un modèle local comme sous-agent",
         description:
@@ -3742,7 +3752,7 @@ export const fr = {
         copySetupCommand: "Copier la commande de configuration du sous-agent",
         usagePrompt: "Ensuite, dans {agent}, tapez :",
         copyUsagePrompt: "Copier le prompt d'utilisation du sous-agent",
-        defaultPrompt: "Lance un agent local pour implémenter cette fonction.",
+        defaultPrompt: "Demande à un agent local d’expliquer cette fonction.",
         opencodePrompt: "@unsloth trouve la cause de cet échec de test",
       },
       quickstart: {
@@ -3784,7 +3794,7 @@ export const fr = {
         persist:
           "Conserve d'une exécution à l'autre les données d'agent gérées par Unsloth.",
         asSubagent:
-          "Garde l'agent parent sur son modèle actuel et enregistre Unsloth comme sous-agent local (Claude Code, Codex, OpenCode et Pi).",
+          "Garde l'agent parent sur son modèle actuel et enregistre Unsloth comme sous-agent local (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode et Pi).",
         apiKey:
           "Fournit votre clé API Unsloth, ou lit la variable UNSLOTH_API_KEY.",
         reasoning:
@@ -4059,6 +4069,9 @@ export const fr = {
         visibility: "Appels d’outils",
         visibilityDescription:
           "Comment l’activité des outils s’ouvre. Vous pouvez toujours déplier ou replier un appel vous-même.",
+        followUpQuestions: "Questions de suivi",
+        followUpQuestionsDescription:
+          "Autoriser le modèle à poser une courte question à choix multiples lorsqu'une demande n'est pas claire.",
         foldIntoThinking: "Regrouper les appels d’outils dans la Réflexion",
         foldIntoThinkingDescription:
           "Affiche les appels d’outils d’un tour dans son bloc de Réflexion plutôt que sur leurs propres lignes.",

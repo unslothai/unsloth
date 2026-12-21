@@ -646,6 +646,12 @@ export const ar = {
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
   },
+  askUser: {
+    label: "سؤال",
+    typeOwn: "أو اكتب إجابتك الخاصة",
+    skip: "تخطي",
+    skipMessage: "تخطَّ، قرّر أنت",
+  },
   computerUse: {
     label: "استخدام الحاسوب",
     pill: "الحاسوب",
@@ -2806,7 +2812,7 @@ export const ar = {
         speedLimitDescription:
           "لا حد ما لم يُحدَّد رقم. يستخدم التنزيل المحدود HTTPS.",
         speedLimitNoLimit: "بلا حد",
-        speedLimitInvalid: "أدخل عددًا بوحدة Mbit/s أو اترك الحقل فارغًا.",
+        speedLimitInvalid: "أدخل عددًا بوحدة {unit} أو اترك الحقل فارغًا.",
         speedLimitUsesHttps: "تستخدم التنزيلات HTTPS ما دام حد السرعة مضبوطًا. لا تزال الملفات التي يتجاوز حجمها 50 غيغابايت تستخدم Xet من دون الحد.",
       },
       uploads: {
@@ -3697,6 +3703,10 @@ export const ar = {
       configurationFlagsSuffix: "لمعرفة الخيارات (flags).",
       modelNote:
         "يتطلب Claude Code وCodex نموذج GGUF يقدّمه llama-server أو نموذج MLX. أما الوكلاء الآخرون فيمكنهم استخدام النماذج المبنية على transformers أيضًا؛ احذف ‎--model لاستخدام النموذج المُحمَّل بالفعل في Unsloth.",
+      health: {
+        notDetected: "لم يُكتشف",
+        terminal: "تحقّق من إعداد {agent} في الطرفية.",
+      },
       subagent: {
         title: "استخدام نموذج محلي كوكيل فرعي",
         description:
@@ -3705,7 +3715,7 @@ export const ar = {
         copySetupCommand: "نسخ أمر إعداد الوكيل الفرعي",
         usagePrompt: "ثم اكتب في {agent}:",
         copyUsagePrompt: "نسخ موجّه استخدام الوكيل الفرعي",
-        defaultPrompt: "شغّل وكيلًا محليًا لتنفيذ هذه الدالة.",
+        defaultPrompt: "اطلب من وكيل محلي شرح كيفية عمل هذه الدالة.",
         opencodePrompt: "@unsloth ابحث عن سبب فشل هذا الاختبار",
       },
       quickstart: {
@@ -3743,7 +3753,7 @@ export const ar = {
         launch: "يشغّل الوكيل، أو يكتفي بطباعة الأمر والبيئة.",
         persist: "يحتفظ بمساحة تخزين الوكيل التي يديرها Unsloth بين عمليات التشغيل.",
         asSubagent:
-          "يبقي الوكيل الأصلي على نموذجه الحالي ويسجّل Unsloth كوكيل فرعي محلي (Claude Code وCodex وOpenCode وPi).",
+          "يبقي الوكيل الأصلي على نموذجه الحالي ويسجّل Unsloth كوكيل فرعي محلي (Claude Code وCodex وOpenClaw، Hermes، DeepSeek Harness، Mistral Vibe، OpenCode وPi).",
         apiKey: "يمرّر مفتاح API الخاص بـ Unsloth (أو اضبط UNSLOTH_API_KEY).",
         reasoning:
           "استخدام الاستدلال في المحادثة: on أو off أو auto. ويتبع auto قالب المحادثة الخاص بالنموذج، وهو غالبًا on.",
@@ -4016,6 +4026,9 @@ export const ar = {
         visibility: "استدعاءات الأدوات",
         visibilityDescription:
           "كيفية فتح نشاط الأدوات. لا يزال بإمكانك توسيع أو طي أي استدعاء بنفسك.",
+        followUpQuestions: "أسئلة المتابعة",
+        followUpQuestionsDescription:
+          "اسمح للنموذج بطرح سؤال سريع متعدد الخيارات عندما يكون الطلب غير واضح.",
         foldIntoThinking: "تجميع استدعاءات الأدوات ضمن التفكير",
         foldIntoThinkingDescription:
           "عرض استدعاءات الأدوات في الدور داخل كتلة التفكير بدلًا من صفوف مستقلة.",

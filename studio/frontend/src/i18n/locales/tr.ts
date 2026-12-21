@@ -708,6 +708,12 @@ export const tr = {
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
   },
+  askUser: {
+    label: "Soru",
+    typeOwn: "Ya da kendi yanıtınızı yazın",
+    skip: "Atla",
+    skipMessage: "Atla, sen karar ver",
+  },
   computerUse: {
     label: "Bilgisayar kullanımı",
     pill: "Bilgisayar",
@@ -3001,7 +3007,7 @@ export const tr = {
         speedLimitDescription:
           "Bir değer girilmedikçe sınır yoktur. Sınırlı indirme HTTPS kullanır.",
         speedLimitNoLimit: "Sınır yok",
-        speedLimitInvalid: "Mbit/s cinsinden bir sayı girin veya alanı boş bırakın.",
+        speedLimitInvalid: "{unit} cinsinden bir sayı girin veya alanı boş bırakın.",
         speedLimitUsesHttps: "Hız sınırı ayarlıyken indirmeler HTTPS kullanır. 50 GB'tan büyük dosyalar sınırsız olarak Xet kullanmaya devam eder.",
       },
       uploads: {
@@ -3923,6 +3929,10 @@ export const tr = {
       configurationFlagsSuffix: "göz atın.",
       modelNote:
         "Claude Code ve Codex, llama-server tarafından sunulan bir GGUF modeli veya bir MLX modeli gerektirir. Diğer ajanlar transformer tabanlı modelleri de kullanabilir; Unsloth'ta zaten yüklü olan modeli kullanmak için --model seçeneğini kaldırın.",
+      health: {
+        notDetected: "Algılanmadı",
+        terminal: "Terminalde {agent} kurulumunu kontrol edin.",
+      },
       subagent: {
         title: "Yerel bir modeli alt ajan olarak kullanın",
         description:
@@ -3931,7 +3941,7 @@ export const tr = {
         copySetupCommand: "Alt ajan kurulum komutunu kopyala",
         usagePrompt: "Ardından {agent} içinde şunu yazın:",
         copyUsagePrompt: "Alt ajan kullanım istemini kopyala",
-        defaultPrompt: "Bu fonksiyonu uygulamak için yerel bir ajan başlat.",
+        defaultPrompt: "Yerel bir ajandan bu fonksiyonun nasıl çalıştığını açıklamasını iste.",
         opencodePrompt: "@unsloth bu test hatasının nedenini bul",
       },
       quickstart: {
@@ -3971,7 +3981,7 @@ export const tr = {
         persist:
           "Unsloth tarafından yönetilen ajan depolamasını çalıştırmalar arasında koruyun.",
         asSubagent:
-          "Üst ajanı mevcut modelinde tutun ve Unsloth'u yerel bir alt ajan olarak kaydedin (Claude Code, Codex, OpenCode ve Pi).",
+          "Üst ajanı mevcut modelinde tutun ve Unsloth'u yerel bir alt ajan olarak kaydedin (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode ve Pi).",
         apiKey:
           "Unsloth API anahtarınızı girin (veya UNSLOTH_API_KEY değişkenini ayarlayın).",
         reasoning:
@@ -4270,6 +4280,9 @@ export const tr = {
         visibility: "Araç çağrıları",
         visibilityDescription:
           "Araç etkinliğinin nasıl açılacağı. Herhangi bir çağrıyı yine kendiniz genişletebilir veya daraltabilirsiniz.",
+        followUpQuestions: "Takip soruları",
+        followUpQuestionsDescription:
+          "İstek belirsiz olduğunda modelin kısa bir çoktan seçmeli soru sormasına izin ver.",
         foldIntoThinking: "Araç çağrılarını Düşünme altında grupla",
         foldIntoThinkingDescription:
           "Bir turun araç çağrılarını ayrı satırlar yerine o turun Düşünme bloğunun içinde gösterin.",

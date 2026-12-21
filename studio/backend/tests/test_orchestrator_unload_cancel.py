@@ -700,7 +700,8 @@ def test_worker_generate_branches_check_drain_before_clearing_cancel():
     # Each guarded branch checks twice: before and after clearing cancel_event.
     src = inspect.getsource(worker.run_inference_process)
     audio_prepare = inspect.getsource(worker._prepare_generate_audio)
-    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event") == 6
+    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event)") == 6
+    assert src.count("_drain_skip_generate(cmd, resp_queue, drain_event, audio = True)") == 1
     assert audio_prepare.count("_drain_skip_generate(cmd, resp_queue, drain_event") == 2
 
 

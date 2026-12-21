@@ -709,6 +709,12 @@ export const uk = {
     readOnly: "{path} (лише читання)",
     writable: "{path} (запис)",
   },
+  askUser: {
+    label: "Питання",
+    typeOwn: "Або введіть власну відповідь",
+    skip: "Пропустити",
+    skipMessage: "Пропусти, виріши сам",
+  },
   computerUse: {
     label: "Використання комп'ютера",
     pill: "Комп'ютер",
@@ -3029,7 +3035,7 @@ export const uk = {
         speedLimitDescription:
           "Без обмеження, доки не задано значення. Обмежене завантаження йде через HTTPS.",
         speedLimitNoLimit: "Без обмеження",
-        speedLimitInvalid: "Введіть число в Мбіт/с або залиште поле порожнім.",
+        speedLimitInvalid: "Введіть число в {unit} або залиште поле порожнім.",
         speedLimitUsesHttps: "Поки встановлено обмеження швидкості, завантаження використовують HTTPS. Файли понад 50 ГБ і далі завантажуються через Xet без обмеження.",
       },
       uploads: {
@@ -3950,6 +3956,10 @@ export const uk = {
       configurationFlagsSuffix: "щодо прапорців.",
       modelNote:
         "Claude Code і Codex потребують моделі GGUF, яку обслуговує llama-server, або моделі MLX. Інші агенти можуть також використовувати моделі на основі transformers; вилучіть --model, щоб використати модель, уже завантажену в Unsloth.",
+      health: {
+        notDetected: "Не виявлено",
+        terminal: "Перевірте налаштування {agent} у терміналі.",
+      },
       subagent: {
         title: "Використовувати локальну модель як субагента",
         description:
@@ -3958,7 +3968,7 @@ export const uk = {
         copySetupCommand: "Копіювати команду налаштування субагента",
         usagePrompt: "Потім введіть в агенті {agent}:",
         copyUsagePrompt: "Копіювати запит для використання субагента",
-        defaultPrompt: "Запусти локального агента, щоб реалізувати цю функцію.",
+        defaultPrompt: "Попроси локального агента пояснити, як працює ця функція.",
         opencodePrompt: "@unsloth знайди причину збою цього тесту",
       },
       quickstart: {
@@ -3999,7 +4009,7 @@ export const uk = {
           "Запустити агента або лише вивести команду й змінні середовища.",
         persist: "Зберігати сховище агента, кероване Unsloth, між запусками.",
         asSubagent:
-          "Залишити батьківського агента на поточній моделі й зареєструвати Unsloth як локального субагента (Claude Code, Codex, OpenCode і Pi).",
+          "Залишити батьківського агента на поточній моделі й зареєструвати Unsloth як локального субагента (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode і Pi).",
         apiKey: "Указати ваш ключ API Unsloth (або задати UNSLOTH_API_KEY).",
         reasoning:
           "Використовувати міркування в чаті: on, off або auto. Режим auto відповідає шаблону чату моделі, що зазвичай означає «увімкнено».",
@@ -4300,6 +4310,9 @@ export const uk = {
         visibility: "Виклики інструментів",
         visibilityDescription:
           "Як відкривається активність інструментів. Ви однаково можете самостійно розгорнути або згорнути будь-який виклик.",
+        followUpQuestions: "Уточнювальні запитання",
+        followUpQuestionsDescription:
+          "Дозволити моделі поставити коротке запитання з варіантами відповіді, коли запит незрозумілий.",
         foldIntoThinking: "Групувати виклики інструментів у «Мисленні»",
         foldIntoThinkingDescription:
           "Показувати виклики інструментів репліки всередині її блоку «Мислення», а не окремими рядками.",
