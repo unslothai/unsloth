@@ -8848,20 +8848,13 @@ _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7}
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
-# Resident single-GPU dense DFlash + ngram-mod chain: llama-server runs the n-gram drafter first and DFlash2 only when it
-# offers nothing, so ngram-mod (n_min 48) drafts the long verbatim copies and DFlash2 the rest. DFlash2 alone gives up
-# ngram-mod's copy speed. Muse Glimmer 1.5 30B, RTX 5090 (WSL2, r14.2, Studio's 4-slot v32 argv, 3 rounds, 12-21):
-# chain vs DFlash2 alone d16k copy +142%, code edits +46%, 4-user copy slot +707%, 4-user aggregate +12%; d0 / chat /
-# long / 4-user fresh inside the A/A band (long -1.8%, band 2.2%); 0 hard text divergences vs spec off.
-# Default on only where that was measured: Auto picks DFlash2 for Muse on a discrete CUDA card. ROCm / Vulkan / Metal /
-# unified are unmeasured and stay on DFlash2 alone. UNSLOTH_DFLASH_NGRAM_CHAIN=0 turns it off, =1 opts any resident
-# single-GPU dense DFlash target in. The planner prices the ngram-mod verify rows (64 per slot) on top of the DFlash
-# reserve.
+# ngram-mod chained before a resident single-GPU dense DFlash2: llama-server tries ngram-mod first (long verbatim copies),
+# DFlash2 when it offers nothing. Default on only where measured (Muse Glimmer, Auto, discrete CUDA; RTX 5090: copy-heavy
+# turns 1.5-8x, fresh text inside the A/A band). =0 off, =1 opts any resident single-GPU dense DFlash target in.
 _DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
 _DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda"})
-# The chain is taken only when it leaves the plan without it alone: the same projector placement and drafter decisions,
-# and an Auto context cut no deeper than this (its 64 verify rows cost 2.7-7.7% on the 24-32 GB cards measured).
+# Taken only if the plan without it keeps its projector placement and loses at most this much Auto context.
 _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
 
 
@@ -41460,9 +41453,20 @@ class LlamaCppBackend:
 
                     # ngram-mod chained before DFlash2: decided with the chain unpriced ("pre": the plan without it),
                     # then "on" (priced from there) or "off" (stood down: the plan without it, unchanged).
-                    _chain_gate: dict = {"phase": "pre", "force": None, "accept": False}
+                    _chain_gate: dict = {
+                        "phase": "pre",
+                        "force": None,
+                        "accept": False,
+                        "wanted": None,
+                    }
 
                     def _dflash_chain_wanted_here() -> bool:
+                        # Read per _cc_bytes call inside the context fitter: memoize (inputs fixed per plan).
+                        if _chain_gate["wanted"] is None:
+                            _chain_gate["wanted"] = _dflash_chain_wanted_uncached()
+                        return _chain_gate["wanted"]
+
+                    def _dflash_chain_wanted_uncached() -> bool:
                         _caps = self.probe_server_capabilities(binary) or {}
                         if not (
                             _caps.get("supports_ngram_mod")
