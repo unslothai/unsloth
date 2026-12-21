@@ -83,7 +83,8 @@ _CUMULATIVE_RULE = re.compile(
 )
 
 _TASK_UPDATE = re.compile(
-    r"^(?:correction|change of plan|actually|pending|todo|blocked|constraint|error)\b",
+    r"^(?:correction|change of plan|actually|pending|todo|blocked|constraint|error)\b"
+    r"|\sinstead[.!?]?$",
     re.IGNORECASE,
 )
 _OPEN = "<carried_forward>"
@@ -274,7 +275,7 @@ def _pick(
         # The newest fresh request can complete a series in the prior block.
         spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
     # Preserve explicit changes and open work through unrelated follow-ups.
-    updates = [i for i in recent[1:] if _TASK_UPDATE.match(entries[i][0])]
+    updates = [i for i in recent[1:] if _TASK_UPDATE.search(entries[i][0])]
     chosen = _walk(recent[:1] + spend + updates + recent[1:])
     if len(unit) < 2:
         return chosen
@@ -746,6 +747,14 @@ def fit_checkpoint_context(
         prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
     )
 
+    # Both adding and stripping a block would rewrite a pinned instruction.
+    pinned_instruction = (
+        client_history
+        and protected_message_ids
+        and next((id(m) for m in messages if m.get("role") in ("system", "developer")), None)
+        in protected_message_ids
+    )
+
     def _project(
         kept: list[dict],
         spans: list[tuple[int, ...]] = (),
@@ -753,6 +762,8 @@ def fit_checkpoint_context(
     ) -> tuple[list[dict], str]:
         if spans:
             kept = _with_turns(messages, kept, spans)
+        if pinned_instruction:
+            return kept, ""
         if not with_block:
             return _without_block(kept), ""
         alive = {id(message) for message in kept}

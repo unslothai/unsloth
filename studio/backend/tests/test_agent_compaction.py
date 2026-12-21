@@ -136,6 +136,37 @@ def test_compact_route_is_explicit_bounded_and_references_client_history(monkeyp
         assert compact(rows, [4]).status_code == 422
 
 
+def test_later_override_outranks_an_older_correction():
+    requests = [
+        "Design the app",
+        "Make the UI polished",
+        "Correction: use port 9000",
+        "Use port 9001 instead",
+        "Build the scheduler",
+        "Write unit tests",
+        "Generate a report",
+        "Prepare release notes",
+        "Draft a changelog",
+    ]
+    items = checkpoint.carried_forward_items(
+        [{"role": "user", "content": text} for text in requests]
+    )
+    assert requests[3] in items
+
+
+@pytest.mark.parametrize("role", ["system", "developer"])
+def test_pinned_instruction_survives_compaction_verbatim(role):
+    messages = [
+        {"role": role, "content": "Always reply in English.  "},
+        {"role": "user", "content": "Summarize this."},
+        {"role": "assistant", "content": "example " * 5000},
+        {"role": "user", "content": "Continue."},
+    ]
+    result = checkpoint.compact_client_history(messages, 4096, 512, [0])
+    assert result["messages"] == [messages[0], messages[-1]]
+    assert result["source_indices"] == [0, 3]
+
+
 def test_shortened_tool_result_keeps_error_in_tool_role_and_points_to_original():
     messages = history(1)
     error = "src/index.py:9 ValueError: missing key"
