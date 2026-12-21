@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,18 @@ except ImportError:  # Python < 3.11: Codex servers need tomli, else they are sk
     except ImportError:
         tomllib = None
 _MAX_CONFIG_BYTES = 4 << 20
+_ADDRESS_FIELDS = (
+    "url",
+    "httpUrl",
+    "serverUrl",
+    "command",
+    "args",
+    "env",
+    "environment",
+    "headers",
+)
+_GEMINI_REFERENCE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+_OPENCODE_REFERENCE = re.compile(r"(?<!\$)\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 @dataclass
@@ -31,6 +44,9 @@ class McpServer:
     name: str
     address: str
     headers: dict[str, str] = field(default_factory = dict)
+    allowed_tools: Optional[list[str]] = None
+    disabled_tools: list[str] = field(default_factory = list)
+    problem: Optional[str] = None
 
     @property
     def local(self) -> bool:
@@ -52,7 +68,50 @@ def _strings(value) -> dict[str, str]:
     return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
 
 
-def _server(name: str, spec: dict) -> Optional[McpServer]:
+def _respell(value, reference: re.Pattern):
+    if isinstance(value, str):
+        return reference.sub(r"${\1}", value)
+    if isinstance(value, list):
+        return [_respell(item, reference) for item in value]
+    if isinstance(value, dict):
+        return {key: _respell(item, reference) for key, item in value.items()}
+    return value
+
+
+def _tool_names(spec: dict, key: str, alias: str) -> Optional[list[str]]:
+    names = spec.get(key, spec.get(alias))
+    if names is not None and (
+        not isinstance(names, list) or not all(isinstance(n, str) and n for n in names)
+    ):
+        raise ValueError("invalid tool filter.")
+    return names
+
+
+def _server(
+    name: str,
+    spec: dict,
+    reference: Optional[re.Pattern] = None,
+) -> Optional[McpServer]:
+    from core.inference.mcp_config_import import _expand
+
+    try:
+        fields = {k: spec[k] for k in _ADDRESS_FIELDS if k in spec}
+        resolved = {
+            **spec,
+            **_expand(_respell(fields, reference) if reference else fields, os.environ),
+        }
+        allowed = _tool_names(resolved, "enabled_tools", "includeTools")
+        disabled = _tool_names(resolved, "disabled_tools", "excludeTools") or []
+    except ValueError as exc:
+        if server := _address(name, spec):
+            server.problem = str(exc)
+        return server
+    if server := _address(name, resolved):
+        server.allowed_tools, server.disabled_tools = allowed, disabled
+    return server
+
+
+def _address(name: str, spec: dict) -> Optional[McpServer]:
     from core.inference.mcp_client import join_stdio_command
     from core.inference.mcp_config_import import stdio_argv
 
@@ -74,10 +133,10 @@ def _server(name: str, spec: dict) -> Optional[McpServer]:
     )
 
 
-def _from_map(servers) -> list[McpServer]:
+def _from_map(servers, reference: Optional[re.Pattern] = None) -> list[McpServer]:
     found = []
     for name, spec in servers.items() if isinstance(servers, dict) else []:
-        if isinstance(spec, dict) and (server := _server(str(name), spec)):
+        if isinstance(spec, dict) and (server := _server(str(name), spec, reference)):
             found.append(server)
     return found
 
@@ -92,21 +151,17 @@ def _claude_servers() -> list[McpServer]:
 
 
 def _codex_servers() -> list[McpServer]:
+    from core.inference import mcp_local_configs
+
     if tomllib is None:
         return []
     try:
         with (sources()["codex"].home() / "config.toml").open("rb") as handle:
-            servers = tomllib.load(handle).get("mcp_servers")
+            config = tomllib.load(handle)
     except (OSError, tomllib.TOMLDecodeError):
         return []
-    found = []
-    for name, spec in servers.items() if isinstance(servers, dict) else []:
-        if not isinstance(spec, dict) or spec.get("enabled") is False:
-            continue
-        spec = {**spec, "headers": spec.get("http_headers")}
-        if server := _server(str(name), spec):
-            found.append(server)
-    return found
+    servers = mcp_local_configs._codex_servers(config, [])["mcpServers"]
+    return _from_map({k: v for k, v in servers.items() if not v.get("disabled")})
 
 
 def _opencode_config() -> Path:
@@ -121,12 +176,16 @@ def _opencode_servers() -> list[McpServer]:
             continue
         if spec.get("type") == "remote":
             spec = {"url": spec.get("url"), "headers": spec.get("headers")}
-        if server := _server(str(name), spec):
+        if server := _server(str(name), spec, _OPENCODE_REFERENCE):
             found.append(server)
     return found
 
 
-def _json_servers(source: str, *relative: str) -> Callable[[], list[McpServer]]:
+def _json_servers(
+    source: str,
+    *relative: str,
+    reference: Optional[re.Pattern] = None,
+) -> Callable[[], list[McpServer]]:
     def read() -> list[McpServer]:
         servers = _read_json(sources()[source].home().joinpath(*relative)).get("mcpServers")
         if isinstance(servers, dict):
@@ -135,9 +194,18 @@ def _json_servers(source: str, *relative: str) -> Callable[[], list[McpServer]]:
                 for k, v in servers.items()
                 if not (isinstance(v, dict) and v.get("active") is False)
             }
-        return _from_map(servers)
+        return _from_map(servers, reference)
 
     return read
+
+
+def _hermes_tools(spec: dict) -> dict:
+    tools = spec.get("tools")
+    if not isinstance(tools, dict):
+        return spec
+    # Hermes ignores exclude when include is set.
+    exclude = None if tools.get("include") is not None else tools.get("exclude")
+    return {**spec, "includeTools": tools.get("include"), "excludeTools": exclude}
 
 
 def _hermes_servers() -> list[McpServer]:
@@ -153,7 +221,7 @@ def _hermes_servers() -> list[McpServer]:
     servers = config.get("mcp_servers") if isinstance(config, dict) else None
     return _from_map(
         {
-            k: v
+            k: _hermes_tools(v)
             for k, v in servers.items()
             if isinstance(v, dict) and v.get("enabled", True) is not False and not v.get("disabled")
         }
@@ -166,7 +234,7 @@ MCP_READERS: dict[str, Callable[[], list[McpServer]]] = {
     "claude": _claude_servers,
     "codex": _codex_servers,
     "cursor": _json_servers("cursor", "mcp.json"),
-    "gemini": _json_servers("gemini", "settings.json"),
+    "gemini": _json_servers("gemini", "settings.json", reference = _GEMINI_REFERENCE),
     "lmstudio": _json_servers("lmstudio", "mcp.json"),
     "jan": _json_servers("jan", "mcp_config.json"),
     "opencode": _opencode_servers,
@@ -277,6 +345,9 @@ def import_setup(
     for server in reader() if reader and wanted else []:
         if server.name not in wanted or _identity(server.address, server.headers) in known:
             continue
+        if server.problem:
+            warnings.append(f"MCP server {server.name}: {server.problem}")
+            continue
         try:
             # Off until the user checks it: a local server runs a command on this machine.
             mcp_servers_db.create_server(
@@ -285,6 +356,12 @@ def import_setup(
                 url = server.address,
                 headers_json = json.dumps(server.headers) if server.headers else None,
                 is_enabled = False,
+                allowed_tools_json = json.dumps(server.allowed_tools)
+                if server.allowed_tools is not None
+                else None,
+                disabled_tools_json = json.dumps(sorted(set(server.disabled_tools)))
+                if server.disabled_tools
+                else None,
             )
         except Exception as exc:
             warnings.append(f"MCP server {server.name}: {getattr(exc, 'detail', None) or exc}")

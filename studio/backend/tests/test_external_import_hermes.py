@@ -787,6 +787,16 @@ def test_hermes_mcp_servers_from_config(home):
     assert servers["time"].local
 
 
+def test_hermes_mcp_servers_keep_their_tool_limits(home):
+    (home / "config.yaml").write_text(
+        "mcp_servers: {gh: {command: gh-mcp, tools: {include: [read], exclude: [read]}},"
+        " db: {command: db-mcp, tools: {exclude: [drop_table]}}}"
+    )
+    servers = {s.name: s for s in MCP_READERS["hermes"]()}
+    assert (servers["gh"].allowed_tools, servers["gh"].disabled_tools) == (["read"], [])
+    assert (servers["db"].allowed_tools, servers["db"].disabled_tools) == (None, ["drop_table"])
+
+
 def test_hermes_legacy_multi_undo_migration_does_not_resurrect_deleted_turn(home):
     conn = _db(home / "state.db")
     _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy multi undo delete")
