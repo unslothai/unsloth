@@ -169,6 +169,14 @@ def test_no_pin_with_the_igpu_kill_switch(host, monkeypatch):
         assert LlamaCppBackend._arch_gate_survivors(BINARY) == []
 
 
+def test_a_named_apu_beside_a_card_keeps_its_unpinned_launch(host):
+    host["rows"] = [R9700, ("ROCm1", "AMD Radeon(TM) 8060S Graphics (65536 MiB, 65000 MiB free)")]
+    host["kfd"] = ["gfx1201", "gfx1151"]
+    with llama_cpp._load_probe_memo_scope():
+        assert _sizes() == [(0, 32556, 32624)]
+        assert LlamaCppBackend._arch_gate_survivors(BINARY) == []
+
+
 def test_the_child_pin_masks_hip_not_only_cuda_visible_devices(host):
     """HIP reads HIP_VISIBLE_DEVICES before CUDA_VISIBLE_DEVICES: an inherited "0,1" would keep the iGPU."""
     env = {"HIP_VISIBLE_DEVICES": "0,1"}

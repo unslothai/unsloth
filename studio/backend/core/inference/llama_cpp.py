@@ -25662,11 +25662,21 @@ class LlamaCppBackend:
         rows = LlamaCppBackend._hip_listed_discrete_rows(
             listed, _hip_gfx_by_ordinal(listed_ordinals, physical_ids) if listed else None
         )
-        listed_discrete = sum(
-            1
-            for ident, desc in listed or ()
-            if _LISTED_ROCM_ID_RE.match(ident) and _LISTED_DEVICE_MEMORY_RE.match(desc)
-        )
+        from types import SimpleNamespace
+
+        from core.training.worker import _rocm_classify_unified_memory
+
+        # Only the iGPU filter's drops pin the child: a named APU keeps its old, unpinned launch.
+        listed_discrete = 0
+        for ident, desc in listed or ():
+            mem = _LISTED_DEVICE_MEMORY_RE.match(desc)
+            if (
+                _LISTED_ROCM_ID_RE.match(ident)
+                and mem
+                and int(mem.group(2)) > 0
+                and not _rocm_classify_unified_memory(SimpleNamespace(name = mem.group(1).strip()))[1]
+            ):
+                listed_discrete += 1
         igpu_hidden = bool(rows) and len(rows) < listed_discrete
         if physical_ids is not None:
             # Physical ids, as the torch arm reports them, so a child pin names the same cards.
