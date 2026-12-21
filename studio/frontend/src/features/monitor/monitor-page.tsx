@@ -47,6 +47,7 @@ import {
   type ContextFill,
   type ModelPhase,
   type MonitorSample,
+  sampleGpu,
   type RequestStatus,
   contextFill,
   formatRate,
@@ -719,7 +720,7 @@ function GpuCard({
     pick: (gpu: MonitorSample["gpus"][number]) => number | null,
   ) =>
     samples.map((sample) => {
-      const gpu = sample.gpus.find((entry) => entry.key === sampleKey);
+      const gpu = sampleGpu(sample, sampleKey);
       return gpu ? pick(gpu) : null;
     });
   const showsLoad = load != null;

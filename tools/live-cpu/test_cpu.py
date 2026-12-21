@@ -7,6 +7,7 @@ import re
 import struct
 import sys
 import time
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
@@ -36,7 +37,16 @@ exec(
 )
 
 
+_temperature_lock = threading.RLock()
+_temperature = _windows_snapshot = None
+
+
 class Samples(unittest.TestCase):
+    def setUp(self):
+        self.cache = patch.dict(globals(), _temperature = None, _windows_snapshot = None)
+        self.cache.start()
+        self.addCleanup(self.cache.stop)
+
     def test_missing_mapping(self):
         api = Mock()
         api.OpenFileMappingW.return_value = None
@@ -62,9 +72,13 @@ class Samples(unittest.TestCase):
     @patch.object(sys, "platform", "win32")
     @patch.object(time, "time", return_value = 100)
     def test_windows_freshness(self, clock):
-        with patch.dict(globals(), _read_cpu_map = lambda v, n: data):
-            for age, expected in [(0, 47), (8, 47), (8.001, None), (-1, None)]:
+        with (
+            patch.dict(globals(), _read_cpu_map = lambda v, n: data),
+            patch.object(time, "monotonic") as timer,
+        ):
+            for index, (age, expected) in enumerate([(0, 47), (8, 47), (8.001, None), (-1, None)]):
                 data = struct.pack("<qddddii", round((100 - age) * 1000), 47, 100, 142, 105, 1, 1)
+                timer.return_value = index * 2
                 self.assertEqual(_cached_cpu_temperature(), expected)
                 self.assertEqual(cpu_telemetry()["power_draw_w"], 100 if expected else None)
 

@@ -283,8 +283,15 @@ def _lhm_sample(with_age: bool = False):
 
 def cpu_telemetry() -> dict:
     if sys.platform == "win32":
-        temp, watts, age, sampled_at = _lhm_sample(True) or (None,) * 4
-        if age is not None:
+        with _temperature_lock:
+            temp = _cached_cpu_temperature()
+            snapshot = _windows_snapshot
+        watts = None
+        if snapshot is not None:
+            temp, watts, _, sampled_at = snapshot
+            age = round(time.time() * 1000) - sampled_at
+            if not 0 <= age <= 8000:
+                return {"temperature_c": None, "power_draw_w": None}
             return {
                 "temperature_c": temp,
                 "power_draw_w": watts,
@@ -298,8 +305,9 @@ def cpu_telemetry() -> dict:
 
 def cpu_temperature_c() -> Optional[float]:
     if sys.platform == "win32":
-        sample = _lhm_sample()
-        return sample[0] if sample else None
+        global _windows_snapshot
+        _windows_snapshot = _lhm_sample(True)
+        return _windows_snapshot[0] if _windows_snapshot else None
     try:
         if sys.platform == "darwin":
             from utils.hardware import apple
@@ -313,16 +321,26 @@ def cpu_temperature_c() -> Optional[float]:
 
 
 _temperature: Optional[tuple[float, Optional[float]]] = None
+_temperature_lock = threading.RLock()
+_windows_snapshot = None
 
 
 def _cached_cpu_temperature() -> Optional[float]:
     global _temperature
-    if sys.platform == "win32":
-        return cpu_temperature_c()
-    now = time.monotonic()
-    if _temperature is None or now - _temperature[0] >= TEMPERATURE_TTL_S:
-        _temperature = (now, cpu_temperature_c())
-    return _temperature[1]
+    with _temperature_lock:
+        now = time.monotonic()
+        # LHM publishes every two seconds. Share one read between both routes,
+        # without extending the eight-second lifetime of the hardware reading.
+        windows = sys.platform == "win32"
+        ttl = 2.0 if windows else TEMPERATURE_TTL_S
+        expired = (
+            windows
+            and _windows_snapshot is not None
+            and not (0 <= time.time() * 1000 - _windows_snapshot[3] <= 8000)
+        )
+        if _temperature is None or expired or not 0 <= now - _temperature[0] < ttl:
+            _temperature = (now, cpu_temperature_c())
+        return _temperature[1]
 
 
 @functools.cache

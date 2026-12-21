@@ -93,9 +93,9 @@ export function appendSample(
   retainMs: number = RETAIN_MS,
 ): MonitorSample[] {
   const cutoff = sample.t - retainMs;
-  const kept = samples.filter(
-    (entry) => entry.t >= cutoff && entry.t < sample.t,
-  );
+  const end = samples.length && samples[samples.length-1].t >= sample.t
+    ? firstIndex(samples, sample.t) : samples.length;
+  const kept = samples.slice(firstIndex(samples, cutoff), end);
   kept.push(sample);
   return kept;
 }
@@ -130,22 +130,41 @@ export function chartGapMs(times: readonly number[]): number {
   return 3 * steps[Math.floor(steps.length / 2)];
 }
 
+// Arrays are immutable once published. Reuse an index across all charts in a row.
+const gpuIndices = new WeakMap<readonly GpuSample[], Map<string, GpuSample>>();
+export function sampleGpu(row: MonitorSample, key: string) {
+  const devices = row.gpus;
+  // Ordinals normally match array slots. Index only sparse/reordered lists.
+  const direct = devices[Number(key)];
+  if (direct?.key === key) return direct;
+  if (devices.length <= 1) return devices[0]?.key === key ? devices[0] : undefined;
+  let index = gpuIndices.get(devices);
+  if (!index) {
+    index = new Map(devices.map(device => [device.key, device]));
+    gpuIndices.set(devices, index);
+  }
+  return index.get(key);
+}
+
 /** Keep real timestamps for extrema. Gaps affect only the interrupted sensor. */
 export function thinSamples(samples: readonly MonitorSample[], limit: number): MonitorSample[] {
   if (limit <= 0) return [];
   if (samples.length <= limit) return [...samples];
-  const metrics = ["cpuPowerW", "cpuTempC"];
+  const metrics = ["cpuPowerW", "cpuTempC", "cpu", "ramUsedGb"];
   const devices = new Map<string, number>();
+  const ordered: string[] = [];
   for (const sample of samples) {
-    for (const { key } of sample.gpus) {
-      if (!devices.has(key)) {
+    for (let j = 0; j < sample.gpus.length; j++) {
+      const key = sample.gpus[j].key;
+      if (key !== ordered[j] && !devices.has(key)) {
+        ordered.push(key);
         devices.set(key, metrics.length);
-        metrics.push("powerW:" + key, "temperatureC:" + key);
+        metrics.push("powerW:" + key, "temperatureC:" + key, "load:" + key, "vramUsedGb:" + key);
       }
     }
   }
   const capacity = 1 + metrics.length * 2;
-  const groups = limit <= capacity ? limit : Math.floor(limit / capacity);
+  const groups = Math.max(1, Math.floor(limit / capacity));
   const size = Math.ceil(samples.length / groups);
   const result: MonitorSample[] = [];
   const last = metrics.map(() => -1);
@@ -159,7 +178,15 @@ export function thinSamples(samples: readonly MonitorSample[], limit: number): M
     if (value < low[id]) { low[id] = value; min[id] = i; }
     if (value > high[id]) { high[id] = value; max[id] = i; }
   }
-  let cursor = 0, gap = 0;
+  const selected = new Uint8Array(samples.length);
+  let remaining = limit;
+  function keep(i: number) {
+    if (remaining && !selected[i]) {
+      selected[i] = 1;
+      remaining--;
+    }
+  }
+  keep(samples.length - 1);
   for (let offset = 0; offset < samples.length; offset += size) {
     const end = Math.min(offset + size, samples.length);
     low.fill(Infinity);
@@ -168,31 +195,46 @@ export function thinSamples(samples: readonly MonitorSample[], limit: number): M
       const row = samples[i];
       track(0, row.cpuPowerW, i);
       track(1, row.cpuTempC, i);
-      for (const gpu of row.gpus) {
-        const id = devices.get(gpu.key)!;
+      track(2, row.cpu, i);
+      track(3, row.ramUsedGb, i);
+      for (let j = 0; j < row.gpus.length; j++) {
+        const gpu = row.gpus[j];
+        const id = ordered[j] === gpu.key ? 4 + 4*j : devices.get(gpu.key)!;
         track(id, gpu.powerW, i);
         track(id + 1, gpu.temperatureC, i);
+        track(id + 2, gpu.load, i);
+        track(id + 3, gpu.vramUsedGb, i);
       }
     }
-    const keep = new Set([end - 1]);
-    if (limit > capacity) {
-      for (let id = 0; id < metrics.length; id++) {
-        if (low[id] !== Infinity) { keep.add(min[id]); keep.add(max[id]); }
-      }
+    keep(end - 1);
+    for (let id = 0; id < metrics.length; id++) {
+      if (low[id] !== Infinity) { keep(max[id]); keep(min[id]); }
     }
-    for (const index of [...keep].sort((a,b) => a-b)) {
-      let decode: number | null = null, prefill: number | null = null, pause = false;
-      for (; cursor <= index; cursor++) {
-        const row = samples[cursor];
-        if (row.breakBefore || (cursor && row.t - samples[cursor - 1].t > 15000)) pause = true;
-        if (row.decode != null && (decode == null || row.decode > decode)) decode = row.decode;
-        if (row.prefill != null && (prefill == null || row.prefill > prefill)) prefill = row.prefill;
-      }
-      const seriesBreaks = new Set<string>();
-      while (gap < gaps.length && gaps[gap].at <= index) seriesBreaks.add(gaps[gap++].name);
-      result.push({ ...samples[index], breakBefore: pause, decode, prefill,
-        seriesBreaks: [...seriesBreaks] });
+  }
+  // Coincident extrema should not leave large blank stretches in flat series.
+  const available = samples.length - limit + remaining;
+  let credit = 0;
+  let decode: number | null = null, prefill: number | null = null, pause = false;
+  let gap = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const row = samples[i];
+    if (row.breakBefore || (i && row.t - samples[i-1].t > 15000)) pause = true;
+    if (row.decode != null && (decode == null || row.decode > decode)) decode = row.decode;
+    if (row.prefill != null && (prefill == null || row.prefill > prefill)) prefill = row.prefill;
+    if (!selected[i]) {
+      credit += remaining;
+      if (credit < available) continue;
+      credit -= available;
     }
+    let seriesBreaks: string[] | undefined;
+    while (gap < gaps.length && gaps[gap].at <= i) {
+      const name = gaps[gap++].name;
+      if (!seriesBreaks?.includes(name)) (seriesBreaks ??= []).push(name);
+    }
+    result.push(!pause && !seriesBreaks && row.decode === decode && row.prefill === prefill
+      ? row : { ...row, breakBefore: pause, decode, prefill, seriesBreaks });
+    pause = false;
+    decode = prefill = null;
   }
   return result;
 }
@@ -589,6 +631,7 @@ export function windowCpuWh(samples: readonly MonitorSample[]): number | null {
 export function windowEnergy(raw: readonly MonitorSample[], start: number) {
   let cpuWh: number | null = null;
   const energyTotals: Record<string, number> = {};
+  const end = raw.at(-1)?.t ?? start;
   // Keep the leading trapezoid, including any repeated sensor readings.
   const first = Math.max(0, firstIndex(raw, start - 15000) - 1);
   let prior = raw[first];
@@ -606,7 +649,7 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
       prior = b;
       floor = Math.max(start, b.t);
     } else if (at > pt) {
-      const wh = clippedWh(pt, at, prior.cpuPowerW, b.cpuPowerW, floor);
+      const wh = clippedWh(pt, at, prior.cpuPowerW, b.cpuPowerW, floor, end);
       if (wh != null) cpuWh = (cpuWh ?? 0) + wh;
       prior = b;
     }
@@ -624,10 +667,13 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
 }
 
 function clippedWh(a: number, b: number, x: number | null | undefined,
-  y: number | null | undefined, start: number) {
+  y: number | null | undefined, start: number, end = b) {
   if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y) ||
       x < 0 || y < 0 || b <= a || b <= start || b - a > 15000) return null;
   const left = Math.max(a, start);
+  const right = Math.min(b, end);
+  if (right <= left) return null;
   const w = x + (y - x) * ((left - a) / (b - a));
-  return ((w + y) / 2) * (b - left) / 3600000;
+  const last = right === b ? y : x + (y - x) * ((right - a) / (b - a));
+  return ((w + last) / 2) * (right - left) / 3600000;
 }

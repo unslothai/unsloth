@@ -13,6 +13,7 @@ import {
   samplesInWindow,
   windowCpuWh,
   windowEnergy,
+  sampleGpu,
   thinSamples,
   appendSample,
   chartGapMs,
@@ -545,4 +546,47 @@ test("a GPU can change position without borrowing another card's reading", () =>
   x.gpus.push({...x.gpus[0],key:"1",powerW:200});
   y.gpus.unshift({...y.gpus[0],key:"1",powerW:200});
   assert.deepEqual(windowEnergy([x,y],0).energyTotals,{"0":0.1,"1":0.2});
+});
+
+test("sensor time cannot extend a measurement past the right edge of a window", () => {
+  const values = Array.from({length: 37}, (_, i) => ({
+    ...sample(i ? 10000 + 2000 * i : 11000), cpuTime: 11000 + 2000 * i,
+    cpuPowerW: 100, breakBefore: !i,
+  }));
+  assert.equal(windowCpuWh(values.slice(0, 2)), 100 / 3600);
+  assert.ok(Math.abs(windowEnergy(values, 22000).cpuWh! - 100 / 60) < 1e-10);
+  // Interpolate at both boundaries when the last sensor stamp is ahead.
+  assert.equal(windowEnergy([
+    {...sample(0), cpuTime: 0, cpuPowerW: 0},
+    {...sample(2000), cpuTime: 4000, cpuPowerW: 200},
+  ], 1000).cpuWh, 75 / 3600);
+});
+
+test("flat thermal readings leave room for load and memory peaks on every GPU", () => {
+  for (const n of [1, 8, 16]) {
+    const raw = Array.from({length:7200}, (_,i) => ({
+      ...sample(i*1000), cpu:i===40?100:10, ramUsedGb:i===67?60:4, cpuPowerW:70, cpuTempC:40,
+      gpus:Array.from({length:n}, (_,j) => ({key:String(j), powerW:50, temperatureC:50,
+        load:i===41+j ? 100:10, vramUsedGb:i===80+j?12:2})),
+    }));
+    const reduced = thinSamples(raw,900);
+    assert.ok(reduced.some(s=>s.cpu===100));
+    assert.ok(reduced.some(s=>s.ramUsedGb===60));
+    for (let j=0; j<n; j++) {
+      assert.ok(reduced.some(s=>s.gpus[j].load===100));
+      assert.ok(reduced.some(s=>s.gpus[j].vramUsedGb===12));
+    }
+    assert.equal(reduced.length,900);
+    assert.ok(reduced.every((s,i)=>!i || (s.t>reduced[i-1].t && s.t-reduced[i-1].t<=20000)));
+    assert.equal(reduced.at(-1)?.t,raw.at(-1)?.t);
+  }
+});
+
+test("chart lookups follow device keys across sparse and changing GPU lists", () => {
+  const row=sample(0,30);
+  const a={...row.gpus[0],key:"3"}, b={...row.gpus[0],key:"0",powerW:200};
+  assert.equal(sampleGpu({...row,gpus:[a,b]},"0")?.powerW,200);
+  assert.equal(sampleGpu({...row,gpus:[b,a]},"3")?.powerW,30);
+  assert.equal(sampleGpu({...row,gpus:[a]},"0"),undefined);
+  assert.equal(sampleGpu({...row,gpus:[]},"3"),undefined);
 });

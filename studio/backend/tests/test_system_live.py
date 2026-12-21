@@ -321,3 +321,26 @@ def test_cpu_temperature_is_read_at_most_every_few_seconds(monkeypatch):
     clock["now"] += system_live.TEMPERATURE_TTL_S
     assert system_live._cached_cpu_temperature() == 42.0
     assert len(reads) == 2
+
+
+def test_windows_temperature_and_power_share_a_fresh_snapshot(monkeypatch):
+    stamp = [100.0]
+    calls = []
+
+    def sensor(with_age = False):
+        calls.append(True)
+        return (45, 80, 6500, 93500) if with_age else (45, 80)
+
+    monkeypatch.setattr(system_live.sys, "platform", "win32")
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: stamp[0])
+    monkeypatch.setattr(system_live.time, "time", lambda: stamp[0])
+    monkeypatch.setattr(system_live, "_temperature", None)
+    monkeypatch.setattr(system_live, "_lhm_sample", sensor)
+    assert system_live._cached_cpu_temperature() == 45
+    stamp[0] += 1
+    assert system_live.cpu_telemetry()["sample_age_ms"] == 7500
+    assert len(calls) == 1
+    stamp[0] += 0.6
+    monkeypatch.setattr(system_live, "_lhm_sample", lambda with_age = False: None)
+    assert system_live._cached_cpu_temperature() is None
+    assert system_live.cpu_telemetry()["power_draw_w"] is None

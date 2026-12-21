@@ -21,6 +21,7 @@ import {
   type LiveCounters,
   type ModelRow,
   type MonitorSample,
+  sampleGpu,
   type RequestTotals,
   formatTokens,
   gpuLabel,
@@ -42,7 +43,7 @@ function gpuSeries(
   pick: (gpu: MonitorSample["gpus"][number]) => number | null,
 ): (number | null)[] {
   return samples.map((sample) => {
-    const gpu = sample.gpus.find((entry) => entry.key === key);
+    const gpu = sampleGpu(sample, key);
     return gpu ? pick(gpu) : null;
   });
 }
