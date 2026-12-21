@@ -8512,8 +8512,7 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
-# The default covers GeForce cards only, the class it was measured on (RTX 5090: decode +1.5-5.6%). On an RTX PRO 6000
-# Blackwell it cut Qwen4 MTP decode 3-4x (#24671), which the 5090 does not show in the same launch shape.
+# Default only for GeForce (measured on RTX 5090); an RTX PRO 6000 Blackwell cut Qwen4 MTP decode 3-4x (#24671).
 _WIN_CUDA_KEEPALIVE_GPU_RE = re.compile(r"\bgeforce\b")
 # On by default: +16-29% pp8k on a Windows RTX 5090, decode within ~1%.
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE"
@@ -8545,8 +8544,7 @@ def _win_cuda_keepalive_value(
     n_gpus: int,
     geforce: bool,
 ) -> Optional[str]:
-    """GGML_CUDA_KEEPALIVE value to give llama-server, or None to leave its env as it is. ``geforce``: every selected
-    GPU is a GeForce card; the default skips other cards, an explicit UNSLOTH_WIN_CUDA_KEEPALIVE=1 does not."""
+    """GGML_CUDA_KEEPALIVE value for llama-server, or None to leave its env as is."""
     if platform != "win32" or backend != "cuda" or not full_offload or n_gpus != 1:
         return None
     if _GGML_CUDA_KEEPALIVE_ENV in env:
@@ -22495,8 +22493,7 @@ class LlamaCppBackend:
         *,
         need_torch = True,
     ) -> bool:
-        """True iff every selected NVIDIA GPU name matches pattern (mixed, consumer, ROCm or CPU is False); maps physical ids to mask-relative ordinals for lookup.
-        need_torch=False also answers on chat-only installs (no CUDA torch) from the driver-API names."""
+        """True iff every selected NVIDIA GPU name matches pattern; need_torch=False also answers without CUDA torch (chat-only)."""
         try:
             if need_torch:
                 import torch

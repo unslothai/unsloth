@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#24671: Studio's Windows CUDA keep-alive (GGML_CUDA_KEEPALIVE=1) is on by default only for GeForce cards, the class it
-was measured on. A Windows RTX PRO 6000 / RTX 6000 Ada launch leaves it unset unless UNSLOTH_WIN_CUDA_KEEPALIVE=1 asks
-for it; the RTX 5090 plan, the argv of every cell and the Linux plans do not change."""
-
 from __future__ import annotations
 
 import json
@@ -103,22 +99,18 @@ def test_windows_keepalive_default_only_on_geforce(tmp_path):
     forced = _run(tmp_path, cids, {"UNSLOTH_WIN_CUDA_KEEPALIVE": "1"})
     off = _run(tmp_path, cids, {"UNSLOTH_WIN_CUDA_KEEPALIVE": "0"})
 
-    # The reporter's shape: one 96 GB RTX PRO 6000, full offload, MTP, 4 slots, the vision projector.
     row, summ, argv = dflt[WIN_PRO6000]
     assert H.flag(argv, "--spec-type") == "draft-mtp" and H.flag(argv, "--parallel") == "4", summ
     assert H.flag(argv, "-ngl") == "-1" and "--mmproj" in argv, summ
     assert KA not in row["env_added"], summ
     assert KA not in dflt[WIN_6000ADA][0]["env_added"], dflt[WIN_6000ADA][1]
 
-    # The class it was measured on keeps it.
     assert dflt[WIN_5090][0]["env_added"].get(KA) == "1", dflt[WIN_5090][1]
 
-    # An explicit opt-in turns it on for any single-GPU Windows card; =0 turns it off everywhere.
     for cid in (WIN_5090, WIN_PRO6000, WIN_6000ADA):
         assert forced[cid][0]["env_added"].get(KA) == "1", (cid, forced[cid][1])
         assert KA not in off[cid][0]["env_added"], (cid, off[cid][1])
 
-    # Linux never gets it; the argv of every cell is the same under all three settings.
     for res in (dflt, forced, off):
         assert KA not in res[LINUX_PRO6000][0]["env_added"]
     for cid in cids:

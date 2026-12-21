@@ -62,7 +62,6 @@ def test_keepalive_opt_in_keeps_the_other_gates(over, geforce):
 
 
 def test_keepalive_default_skips_non_geforce_cards():
-    # #24671: an RTX PRO 6000 Blackwell decoded Qwen4 MTP 3-4x slower with it; it was only measured on an RTX 5090.
     assert keepalive({}, geforce = False) is None
     assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "auto"}, geforce = False) is None
 
@@ -104,7 +103,6 @@ def test_keepalive_card_class(name, geforce):
     ],
 )
 def test_keepalive_card_class_without_torch(monkeypatch, name, geforce):
-    # Chat-only installs have no torch; the card class must still come from the driver-API names.
     monkeypatch.setitem(sys.modules, "torch", None)
     B = L.LlamaCppBackend
     monkeypatch.setattr(B, "_cuda_device_info", staticmethod(lambda: [("", False, 32 << 30, name)]))
