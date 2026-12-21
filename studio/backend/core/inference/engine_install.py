@@ -1381,9 +1381,7 @@ def driver_library_path(env: dict[str, str]) -> list[str]:
     Colab keep libcuda outside the loader cache and reach it only this way; every other entry is
     dropped, so a CUDA runtime Studio's environment points at never shadows the engine's own."""
     return [
-        entry
-        for entry in _inherited_library_dirs(env)
-        if (Path(entry) / "libcuda.so.1").exists()
+        entry for entry in _inherited_library_dirs(env) if (Path(entry) / "libcuda.so.1").exists()
     ]
 
 

@@ -1981,7 +1981,9 @@ def test_only_engines_that_mask_themselves_get_card_numbers(
         assert env["CUDA_VISIBLE_DEVICES"] == "1"
 
 
-def test_a_launch_carries_the_driver_and_amd_runtime_directories_in_loader_order(tmp_path, monkeypatch):
+def test_a_launch_carries_the_driver_and_amd_runtime_directories_in_loader_order(
+    tmp_path, monkeypatch
+):
     from core.inference import engine_strata, managed_engine
     from core.inference.managed_engine import ManagedEngine
     from utils import hf_cache_settings
