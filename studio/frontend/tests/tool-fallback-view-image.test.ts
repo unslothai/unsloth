@@ -66,3 +66,34 @@ test("the pane shows only the text of a picture that moved out", () => {
     /<ToolFallbackResult result=\{picture \? picture\.text : shown\} \/>/,
   );
 });
+
+// A stretched flex child is enlarged to the chat width, and with a height cap it is also distorted.
+test("a tool picture keeps its own size, capped, and opens in the image viewer", () => {
+  let images: ts.FunctionDeclaration | undefined;
+  source.forEachChild((node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "ToolFallbackImages")
+      images = node;
+  });
+  assert.ok(images);
+  const classes = new Map<string, string>();
+  let onClick = "";
+  (function visit(node: ts.Node) {
+    const tag = openingTag(node);
+    for (const attr of tag?.attributes.properties ?? []) {
+      if (!ts.isJsxAttribute(attr)) continue;
+      const name = attr.name.getText(source);
+      const value = attr.initializer?.getText(source) ?? "";
+      if (name === "className") classes.set(tag!.tagName.getText(source), value);
+      if (name === "onClick") onClick = value;
+    }
+    ts.forEachChild(node, visit);
+  })(images);
+  assert.match(classes.get("div") ?? "", /\bitems-start\b/);
+  assert.match(classes.get("button") ?? "", /\bmax-w-full\b/);
+  assert.match(
+    classes.get("img") ?? "",
+    /\bh-auto\b.*max-h-\[min\(70dvh,620px\)\].*\bmax-w-full\b/,
+  );
+  assert.equal(onClick, "{() => open(i)}");
+  assert.match(images.getText(source), /openImageViewer\(/);
+});

@@ -39,9 +39,12 @@ import {
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
+import { extensionForMimeType } from "@/components/assistant-ui/image";
+import { openImageViewer } from "@/components/image-viewer";
 import { useChatProjectScope } from "@/features/chat/chat-project-scope";
 // eslint-disable-next-line no-restricted-imports -- the feature barrel imports this component
 import { useToolAwaitingApproval } from "@/features/chat/tool-approval";
+import { urlToBlob } from "@/lib/native-files";
 import { stripAnsi, stringifyToolResult } from "@/lib/strip-ansi";
 import { cn } from "@/lib/utils";
 import {
@@ -467,6 +470,9 @@ function ToolFallbackMcpSignIn({
   );
 }
 
+const toolImageSrc = (img: McpImageResult["images"][number]): string =>
+  `data:${img.mimeType};base64,${img.data}`;
+
 function ToolFallbackImages({
   images,
   className,
@@ -474,16 +480,35 @@ function ToolFallbackImages({
   images: McpImageResult["images"];
   className?: string;
 }) {
+  const t = useT();
+  const open = (index: number) =>
+    openImageViewer(
+      images.map((img, i) => ({
+        key: String(i),
+        title: `Tool result ${i + 1}`,
+        fileName: `tool-result-${i + 1}.${extensionForMimeType(img.mimeType)}`,
+        load: () => urlToBlob(toolImageSrc(img)),
+      })),
+      index,
+    );
   return (
-    <div className={cn("flex flex-col gap-2", className)}>
+    // items-start: a stretched flex child is enlarged to the full chat width.
+    <div className={cn("flex flex-col items-start gap-2", className)}>
       {images.map((img, i) => (
-        <img
+        <button
           key={i}
-          src={`data:${img.mimeType};base64,${img.data}`}
-          alt={`Tool result ${i + 1}`}
-          loading="lazy"
-          className="max-w-full rounded-lg border border-border"
-        />
+          type="button"
+          aria-label={t("library.viewer.openImageNamed", { prompt: `Tool result ${i + 1}` })}
+          onClick={() => open(i)}
+          className="max-w-full cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <img
+            src={toolImageSrc(img)}
+            alt={`Tool result ${i + 1}`}
+            loading="lazy"
+            className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-lg border border-border"
+          />
+        </button>
       ))}
     </div>
   );
