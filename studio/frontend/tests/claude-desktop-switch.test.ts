@@ -7,21 +7,39 @@ import { desktopAction } from "../src/features/settings/components/claude-deskto
 
 const app = { installed: true, local: true, running: true, model: "Qwen" };
 
-for (const connected of [false, true]) {
-  const action = connected ? "/disconnect" : "/connect";
-  test(`${action} stops if another client already switched profiles`, () => {
-    const changed = { ...app, connected: !connected };
-    assert.equal(desktopAction(connected, changed, false), null);
-    assert.equal(desktopAction(connected, changed, true), null);
-  });
+test("connect is offered when disconnected and the app is closed", () => {
+  const current = { ...app, connected: false, running: false };
+  assert.equal(desktopAction(false, current, false), "/connect");
+});
 
-  test(`${action} asks before quitting an open app`, () => {
-    const current = { ...app, connected };
-    assert.equal(desktopAction(connected, current, false), "confirm");
-    assert.equal(desktopAction(connected, current, true), action);
-    assert.equal(
-      desktopAction(connected, { ...current, running: false }, false),
-      action,
-    );
+test("connecting asks before quitting an open app", () => {
+  const current = { ...app, connected: false };
+  assert.equal(desktopAction(false, current, false), "confirm");
+  assert.equal(desktopAction(false, current, true), "/connect");
+});
+
+test("a connected but closed app is relaunched, not disconnected", () => {
+  const current = { ...app, connected: true, running: false };
+  assert.equal(desktopAction(true, current, false), "/open");
+  assert.equal(desktopAction(true, current, true), "/open");
+});
+
+test("disconnecting an open app asks before quitting", () => {
+  const current = { ...app, connected: true };
+  assert.equal(desktopAction(true, current, false), "confirm");
+  assert.equal(desktopAction(true, current, true), "/disconnect");
+});
+
+for (const wasConnected of [false, true]) {
+  test(`${wasConnected ? "disconnect" : "connect"} reports drift instead of silently doing nothing`, () => {
+    const changed = { ...app, connected: !wasConnected };
+    assert.equal(desktopAction(wasConnected, changed, false), "stale");
+    assert.equal(desktopAction(wasConnected, changed, true), "stale");
   });
 }
+
+test("no action when the app is missing or the request is not local", () => {
+  const current = { ...app, connected: true };
+  assert.equal(desktopAction(true, { ...current, installed: false }, false), null);
+  assert.equal(desktopAction(true, { ...current, local: false }, false), null);
+});

@@ -9,19 +9,34 @@ export type ClaudeDesktopStatus = {
   local: boolean;
 };
 
+export type DesktopActionResult =
+  | "/connect"
+  | "/disconnect"
+  | "/open"
+  | "confirm"
+  | "stale";
+
 export function desktopAction(
   wasConnected: boolean,
   current: ClaudeDesktopStatus,
   quitConfirmed: boolean,
-) {
-  if (
-    !(current.local && current.installed) ||
-    current.connected !== wasConnected
-  ) {
+): DesktopActionResult | null {
+  if (!(current.local && current.installed)) {
     return null;
   }
-  if (current.running && !quitConfirmed) {
-    return "confirm";
+  // The status was re-read at click time and disagrees with what the card
+  // showed. Never guess which action the user meant — say so instead of
+  // silently doing nothing.
+  if (current.connected !== wasConnected) {
+    return "stale";
   }
-  return current.connected ? "/disconnect" : "/connect";
+  if (!current.connected) {
+    return current.running && !quitConfirmed ? "confirm" : "/connect";
+  }
+  // Connected but closed: relaunching is the useful action. Disconnecting
+  // stays available as a secondary button on the card.
+  if (!current.running) {
+    return "/open";
+  }
+  return quitConfirmed ? "/disconnect" : "confirm";
 }

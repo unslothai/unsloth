@@ -225,6 +225,23 @@ def _disconnect(quit: bool) -> None:
         _fail(f"Could not restore Claude Desktop. Retry disconnect: {exc}")
 
 
+def _open() -> None:
+    if not desktop.installed():
+        _fail(
+            "Claude Desktop wasn't found on this computer. Install it from https://claude.ai/download."
+        )
+    if not desktop.connected() or not desktop.state().get("base"):
+        _fail("Connect Claude Desktop first.")
+    model = _model()
+    window = int(
+        (model or {}).get("context_length") or (model or {}).get("max_context_length") or 0
+    )
+    try:
+        desktop.open_app(window)
+    except OSError as exc:
+        _fail(f"Couldn't open Claude Desktop: {exc}")
+
+
 def _locked(operation, *args) -> None:
     with _lock:
         operation(*args)
@@ -252,6 +269,13 @@ async def connect_claude_desktop(
     _require_local(request)
     quit = bool(switch and switch.quit)
     await asyncio.to_thread(_locked, _connect, _base(request), *credential, quit)
+    return await asyncio.to_thread(_status, request)
+
+
+@router.post("/open", response_model = ClaudeDesktopStatus)
+async def open_claude_desktop(request: Request) -> ClaudeDesktopStatus:
+    _require_local(request)
+    await asyncio.to_thread(_locked, _open)
     return await asyncio.to_thread(_status, request)
 
 

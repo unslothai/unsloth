@@ -376,7 +376,7 @@ def context_env(window: int) -> dict:
 
 
 def open_app(window: int) -> None:
-    settings = {**CACHE_ENV, **context_env(window)}
+    settings = {**CACHE_ENV, **context_env(window)} if window > 0 else {**CACHE_ENV}
     if sys.platform == "darwin":
         command = ["open", "-b", _BUNDLE]
         for key, value in settings.items():

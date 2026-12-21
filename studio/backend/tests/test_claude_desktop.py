@@ -748,3 +748,51 @@ def test_kept_only_listing_has_no_primary(monkeypatch):
     )
     assert inference._openai_model_objects(include_slot = True) == [{"id": "other", "primary": False}]
     assert inference._openai_model_objects() == [{"id": "other"}]
+
+
+def test_open_relaunches_the_app_without_touching_the_key(client, monkeypatch):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    calls["opened"].clear()
+
+    def no_new_key(*args, **kwargs):
+        raise AssertionError("open must not rotate the key")
+
+    monkeypatch.setattr(route.storage, "create_api_key", no_new_key)
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 200, response.text
+    assert calls["opened"] == [131072]
+    assert calls["revoked"] == []
+    assert desktop.state()["key_id"] == 9
+
+
+def test_open_needs_a_connection(client):
+    http, calls = client
+    response = http.post("/claude-desktop/open")
+    assert response.status_code == 409
+    assert "Connect Claude Desktop first" in response.json()["detail"]
+    assert calls["opened"] == []
+
+
+def test_open_works_without_a_loaded_model(client):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    calls["model"] = None
+    calls["opened"].clear()
+
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 200
+    assert calls["opened"] == [0]
+
+
+def test_open_app_without_a_window_skips_the_context_env(monkeypatch):
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "darwin"))
+    calls = []
+    monkeypatch.setattr(
+        desktop.subprocess, "Popen", lambda cmd, **kw: calls.append(cmd)
+    )
+    desktop.open_app(0)
+    assert calls, "the app should still launch"
+    assert not any("CLAUDE_CODE_MAX_CONTEXT_TOKENS" in arg for arg in calls[0])

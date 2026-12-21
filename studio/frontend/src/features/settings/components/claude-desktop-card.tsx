@@ -60,9 +60,12 @@ export function ClaudeDesktopCard() {
   if (!(status?.installed && status.local)) {
     return null;
   }
-  const label = status.connected
-    ? t("settings.agents.claudeDesktop.disconnect")
-    : t("onboarding.connect.connect");
+  const closed = status.connected && !status.running;
+  const label = closed
+    ? t("settings.agents.claudeDesktop.open")
+    : status.connected
+      ? t("settings.agents.claudeDesktop.disconnect")
+      : t("onboarding.connect.connect");
   const toggle = async (quit: boolean) => {
     setBusy(true);
     setError(null);
@@ -71,11 +74,29 @@ export function ClaudeDesktopCard() {
       if (!action) {
         return;
       }
+      if (action === "stale") {
+        setError(t("settings.agents.claudeDesktop.stateChanged"));
+        return;
+      }
       if (action === "confirm") {
         setConfirming(true);
         return;
       }
       await call(action, quit);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const disconnectWhileClosed = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const fresh = await call("");
+      if (fresh.connected && !fresh.running) {
+        await call("/disconnect", false);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -101,14 +122,30 @@ export function ClaudeDesktopCard() {
           {error ?? t("settings.agents.claudeDesktop.description")}
         </span>
       </div>
-      <Button
-        size="sm"
-        variant={status.connected ? "outline" : "default"}
-        disabled={busy}
-        onClick={() => void toggle(false)}
-      >
-        {label}
-      </Button>
+      {closed ? (
+        <div className="flex items-center gap-2">
+          <Button size="sm" disabled={busy} onClick={() => void toggle(false)}>
+            {label}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void disconnectWhileClosed()}
+          >
+            {t("settings.agents.claudeDesktop.disconnect")}
+          </Button>
+        </div>
+      ) : (
+        <Button
+          size="sm"
+          variant={status.connected ? "outline" : "default"}
+          disabled={busy}
+          onClick={() => void toggle(false)}
+        >
+          {label}
+        </Button>
+      )}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -3801,9 +3801,11 @@ export const en = {
         description:
           "Use your loaded model in the Claude Desktop app. Connecting restarts Claude.",
         disconnect: "Disconnect",
+        open: "Open Claude Desktop",
         quitBody:
           "It has to quit to switch. Anything you haven't sent will be lost.",
         quitTitle: "Claude Desktop is open",
+        stateChanged: "The connection state changed. Press again.",
       },
       dryRun: {
         title: "Preview without launching",
