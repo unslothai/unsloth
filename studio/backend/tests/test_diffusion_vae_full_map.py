@@ -169,6 +169,189 @@ def test_tiled_autoencoder_kl_decode_matches_the_untiled_decode(
         assert float((_decode(vae, z, tiled = True) - ref).abs().max()) > 1e-2
 
 
+_MPS = bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
+
+
+def test_off_mps_the_strip_band_reads_and_writes_are_the_plain_view_and_copy(roomy, monkeypatch):
+    """The MPS band helpers (unsloth#23730) leave every other device on the plain view and copy: the bf16 many-strip
+    CPU decode is bit-identical to one with the helpers replaced by ``narrow`` / ``copy_``."""
+    monkeypatch.setattr(strips, "STRIP_ELEMS", 1 << 14)
+    x = torch.randn(1, 8, 12, 6).to(torch.bfloat16).contiguous(memory_format = torch.channels_last)
+    band = strips._rows(x, 5, 4)
+    assert band.data_ptr() == x.narrow(2, 5, 4).data_ptr() and band.stride() == x.stride()
+    dst = x.narrow(2, 5, 4)
+    strips._put(dst, torch.ones(1, 8, 4, 6))
+    assert dst.dtype == torch.bfloat16 and bool((x[:, :, 5:9] == 1).all())
+    vae = _kl().to(torch.bfloat16)
+    vae.enable_tiling()
+    assert vt.install(vae)
+    z = _latent(c = 4).to(torch.bfloat16)
+    out = _decode(vae, z, tiled = True)
+    monkeypatch.setattr(strips, "_dense", lambda t: t)
+    monkeypatch.setattr(strips, "_put", lambda dst, v: dst.copy_(v))
+    plain = _decode(vae, z, tiled = True)
+    assert vae.__dict__.get("_unsloth_vae_full_map_calls") == 2
+    assert torch.equal(out, plain)
+
+
+@pytest.mark.skipif(not _MPS, reason = "needs Apple MPS")
+@pytest.mark.parametrize("dtype", ["bfloat16", "float16"])
+def test_mps_strip_band_reads_and_writes_match_cpu_past_row_0(dtype):
+    """unsloth#23730: on MPS a dtype-converting read or write of a channels-last row band that does not start at row 0
+    went wrong (torch 2.10 / 2.11 read, 2.14 write). The helpers match CPU at every offset."""
+    dt = getattr(torch, dtype)
+    c, h, w = 64, 40, 24
+    src = torch.randn(1, c, h, w).to(dt)
+    cpu = torch.empty((1, h, w, c), dtype = dt).permute(0, 3, 1, 2).copy_(src)
+    mps = torch.empty((1, h, w, c), dtype = dt, device = "mps").permute(0, 3, 1, 2).copy_(src.to("mps"))
+    for a in range(0, h, 7):
+        n = min(h, a + 7) - a
+        assert torch.equal(
+            strips._rows(mps, a, n).float().cpu(), strips._rows(cpu, a, n).float()
+        ), a
+        v = torch.randn(1, c, n, w)
+        strips._put(cpu.narrow(2, a, n), v)
+        strips._put(mps.narrow(2, a, n), v.to("mps"))
+        assert torch.equal(mps.cpu(), cpu), a
+
+
+@pytest.mark.skipif(not _MPS, reason = "needs Apple MPS")
+@pytest.mark.parametrize("dtype", ["bfloat16", "float16"])
+@pytest.mark.parametrize("side", [(48, 48), (112, 168)])
+def test_a_16_bit_mps_decode_in_many_strips_matches_the_untiled_decode(
+    roomy, monkeypatch, dtype, side
+):
+    """unsloth#23730: on MPS only the strip at row 0 came out right (Z-Image 896 x 1344: one good band, then noise and
+    gray). A many-strip decode (the low-memory path), incl. a Z-Image-shaped 112 x 168 latent, matches the untiled one."""
+    monkeypatch.setenv(vt.MPS_STOCK_DECODE_ENV, "0")
+    monkeypatch.setattr(strips, "_SELF_CHECK", {})
+    monkeypatch.setattr(strips, "STRIP_ELEMS", 1 << 14)
+    dt = getattr(torch, dtype)
+    vae = _kl(post_quant = False).to("mps", dt)
+    vae.enable_tiling()
+    assert vt.install(vae)
+    hl, wl = side
+    g = torch.Generator().manual_seed(1)
+    z = (torch.randn(1, 4, hl, wl, generator = g) + torch.linspace(-2, 2, hl).view(1, 1, hl, 1)).to(
+        "mps", dt
+    )
+    ref = _decode(vae, z, tiled = False).float().cpu()
+    out = _decode(vae, z, tiled = True).float().cpu()
+    assert vae.__dict__.get("_unsloth_vae_full_map_calls") == 1
+    assert strips._SELF_CHECK == {("mps", 0, f"torch.{dtype}"): True}
+    err = float((out - ref).abs().max())
+    assert err < 0.05 * float(ref.abs().max()), err
+
+
+@pytest.mark.skipif(not _MPS, reason = "needs Apple MPS")
+def test_mps_decodes_the_whole_map_in_the_stock_forward_when_it_fits(roomy):
+    """On MPS a would-be-tiled decode that fits runs the VAE's own forward over the whole map (no row bands)."""
+    vae = _kl(post_quant = False).to("mps", torch.bfloat16)
+    vae.enable_tiling()
+    assert vt.install(vae)
+    z = _latent(c = 4).to("mps", torch.bfloat16)
+    ref = _decode(vae, z, tiled = False).float().cpu()
+    out = _decode(vae, z, tiled = True).float().cpu()
+    assert vae.__dict__.get("_unsloth_vae_stock_whole_calls") == 1
+    assert "_unsloth_vae_full_map_calls" not in vae.__dict__
+    assert float((out - ref).abs().max()) < 0.05 * float(ref.abs().max())
+
+
+def test_the_strip_self_check_runs_once_per_device_and_dtype_and_passes_on_cpu(roomy, monkeypatch):
+    """Off CUDA the first whole-map strip decode checks the strips against the stock forward on a small latent in
+    several strips at non-zero row offsets, once per (device, dtype)."""
+    monkeypatch.setattr(strips, "_SELF_CHECK", {})
+    runs = []
+    real = strips._self_check_run
+
+    def counted(decoder, z):
+        steps = []
+        real_steps = strips._steps
+
+        def spy(rows, elems):
+            steps.append((rows, real_steps(rows, elems)))
+            return steps[-1][1]
+
+        monkeypatch.setattr(strips, "_steps", spy)
+        try:
+            out = real(decoder, z)
+        finally:
+            monkeypatch.setattr(strips, "_steps", real_steps)
+        runs.append(steps)
+        return out
+
+    monkeypatch.setattr(strips, "_self_check_run", counted)
+    vae = _kl()
+    vae.enable_tiling()
+    assert vt.install(vae)
+    z = _latent(c = 4)
+    ref = _decode(vae, z, tiled = False)
+    for _ in range(2):
+        out = _decode(vae, z, tiled = True)
+        assert torch.allclose(out, ref, atol = 2e-5, rtol = 0)
+    assert vae._unsloth_vae_full_map_calls == 2
+    assert len(runs) == 1 and strips._SELF_CHECK == {("cpu", None, "torch.float32"): True}
+    # the last stage (conv_out over the full-resolution map) ran in at least three strips
+    rows, step = runs[0][-1]
+    assert -(-rows // step) >= 3, runs[0]
+
+
+def test_a_strip_decode_that_misreads_row_bands_is_caught_and_switched_off(
+    roomy, monkeypatch, caplog
+):
+    """The #23730 failure mode (every band past row 0 read wrong) fails the self-check: the strips go off for that
+    device and dtype with one warning, and the decode takes the tiles instead of a corrupt whole map."""
+    import logging
+
+    monkeypatch.setattr(strips, "_SELF_CHECK", {})
+    real_rows = strips._rows
+    monkeypatch.setattr(
+        strips, "_rows", lambda x, a, n: real_rows(x, a, n) * 0 if a else real_rows(x, a, n)
+    )
+    logger = logging.getLogger("test_strip_self_check")
+    vae = _kl()
+    vae.enable_tiling()
+    assert vt.install(vae, logger = logger)
+    z = _latent(c = 4)
+    with caplog.at_level(logging.WARNING, logger = logger.name):
+        for _ in range(2):
+            out = _decode(vae, z, tiled = True)
+    assert "_unsloth_vae_full_map_calls" not in vae.__dict__
+    assert strips._SELF_CHECK == {("cpu", None, "torch.float32"): False}
+    assert sum("does not match the stock decode" in r.getMessage() for r in caplog.records) == 1
+    monkeypatch.setattr(strips, "_rows", real_rows)
+    monkeypatch.setenv(FULL_MAP_ENV, "0")
+    assert torch.equal(out, _decode(vae, z, tiled = True))  # what the tiles give
+
+
+def test_the_stock_whole_map_forward_equals_the_untiled_decode_and_falls_back_to_strips_on_oom(
+    roomy, monkeypatch
+):
+    """The MPS default (forced here on CPU): the stock forward over the whole map, the untiled decode's result; an OOM
+    in it falls back to the strips."""
+    monkeypatch.setattr(strips, "_SELF_CHECK", {})
+    monkeypatch.setattr(vt, "_stock_whole_first", lambda z: True)
+    vae = _kl()
+    vae.enable_tiling()
+    assert vt.install(vae)
+    z = _latent(c = 4)
+    ref = _decode(vae, z, tiled = False)
+    out = _decode(vae, z, tiled = True)
+    assert (
+        vae._unsloth_vae_stock_whole_calls == 1
+        and "_unsloth_vae_full_map_calls" not in vae.__dict__
+    )
+    assert torch.allclose(out, ref, atol = 2e-5, rtol = 0), float((out - ref).abs().max())
+
+    def oom(vae, z):
+        raise torch.OutOfMemoryError("MPS backend out of memory")
+
+    monkeypatch.setattr(vt, "_stock_whole", oom)
+    out = _decode(vae, z, tiled = True)
+    assert vae._unsloth_vae_full_map_calls == 1
+    assert torch.allclose(out, ref, atol = 2e-5, rtol = 0), float((out - ref).abs().max())
+
+
 def test_a_decoder_with_non_power_of_two_widths_decodes_the_whole_map(roomy, monkeypatch):
     """MOSS-Image's FLUX.2-class VAE has a 96 / 192 / 384-channel decoder: the Triton primitives need power-of-two
     channels, the torch fallback does not, so it still decodes the whole map (before, its tiles shifted colour)."""

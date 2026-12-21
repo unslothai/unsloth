@@ -29,6 +29,11 @@ export function isStackEngine(value: unknown): boolean {
   return typeof value === "string" && STACK_ENGINES.includes(value);
 }
 
+/** Strata loads GGUF files in its own server, so the backend reports `is_gguf: false` for them. */
+export function isGgufEngine(value: unknown): boolean {
+  return value === "strata";
+}
+
 type EngineNameRow = { engine: string; name?: string | null };
 let knownEngines: readonly EngineNameRow[] = [];
 
@@ -53,6 +58,19 @@ export function engineLoadsModel(
   return model.isGguf
     ? formats.includes("gguf")
     : formats.includes("safetensors") || formats.includes("exl3");
+}
+
+const STRATA_CATALOG_REPO = "unsloth/qwen4-35b-a3b-gguf";
+
+/** Strata refuses local copies of its Qwen4 catalog builds, so their cached rows load by repo id. */
+export function loadPathForEngine(
+  engine: unknown,
+  modelId: string,
+  loadPath: string,
+): string {
+  return engine === "strata" && modelId.toLowerCase() === STRATA_CATALOG_REPO
+    ? modelId
+    : loadPath;
 }
 
 /** vLLM / SGLang never load GGUF, so a stale pick falls back to Default. */

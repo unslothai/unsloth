@@ -137,7 +137,7 @@ def test_drafter_registered_for_qwen4_moe(monkeypatch, fused):
         check(head, target(model_type))
     with pytest.raises(ValueError, match = "hc_count"):
         check(head, target("qwen4_moe_text", hc_count = 4))
-    with pytest.raises(ValueError, match = "Qwen4-Exp target"):
+    with pytest.raises(ValueError, match = "MTP requires a Qwen4-Exp"):
         check(head, target("llama"))
 
 

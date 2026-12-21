@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -63,7 +64,7 @@ def studio(tmp_path, monkeypatch):
         if url.split("?")[0].endswith("/api/inference/status"):
             return {"is_gguf": True, "model_identifier": MODEL["id"]}
         if url.endswith("/api/auth/api-keys") and method == "GET":
-            return {"api_keys": [{"key_prefix": CLI_KEY[11:19]}]}
+            return {"api_keys": [{"key_prefix": CLI_KEY[11:19]}, *server.get("desktop_keys", [])]}
         if url.endswith("/api/auth/api-keys") and method == "POST":
             if payload["name"].startswith("Coding agents"):
                 return {"key": CLI_KEY, "api_key": {"id": 1}}
@@ -1252,3 +1253,439 @@ def test_vscode_warns_when_the_context_is_too_small_for_agent_mode(
 
     assert result.exit_code == 0, result.output
     assert ("--context-length 32768" in result.output) is warned
+
+
+def _claude_app(*args, **kwargs):
+    return CliRunner().invoke(start.start_app, ["claude", "--app", *args], **kwargs)
+
+
+@pytest.fixture
+def claude_desktop(studio, monkeypatch):
+    studio["desktop_keys"] = [{"id": 7, "key_prefix": APP_KEY[11:19]}]
+    desktop = start._claude_desktop
+
+    monkeypatch.setattr(
+        start,
+        "_desktop_auth_storage",
+        lambda: SimpleNamespace(desktop_key_proof = lambda *args: "test-proof"),
+    )
+    root = studio["home"] / "Claude-3p"
+    monkeypatch.setattr(desktop, "root", lambda: root)
+    monkeypatch.setattr(desktop, "installed", lambda: True)
+    monkeypatch.setattr(desktop, "policy_error", lambda: None)
+    monkeypatch.setattr(desktop, "pids", lambda: [])
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
+    monkeypatch.setattr(desktop, "open_app", lambda window: studio.__setitem__("opened", window))
+    monkeypatch.setitem(MODEL, "context_length", 131072)
+    return root / "configLibrary"
+
+
+def test_claude_app_releases_its_key_after_studio_stops(studio, claude_desktop, monkeypatch):
+    storage = start._desktop_auth_storage()
+
+    def revoke(key_id, key, proof):
+        assert (key_id, key, proof) == (7, APP_KEY, "test-proof")
+        studio["keys"].remove(key)
+        return True
+
+    def stop(_seconds):
+        monkeypatch.setattr(start, "verify_studio_identity", lambda base: False)
+        monkeypatch.setattr(start, "_studio_healthy", lambda *a, **kw: False)
+
+    storage.revoke_matching_api_key = revoke
+    monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
+    monkeypatch.setattr(start.time, "sleep", stop)
+    result = _claude_app()
+    assert result.exit_code == 0 and studio["minted"] == 1, result.output
+    assert APP_KEY not in studio["keys"]
+    assert not start._claude_desktop.state()
+
+
+def test_claude_app_switches_the_app_while_running_and_back_on_exit(studio, claude_desktop):
+    profile = claude_desktop / f"{start._claude_desktop.PROFILE_ID}.json"
+    seen = {}
+    studio["while_running"] = lambda: seen.update(json.loads(profile.read_text()))
+
+    result = _claude_app()
+
+    assert result.exit_code == 0, result.output
+    assert seen["inferenceGatewayBaseUrl"] == BASE
+    assert seen["inferenceGatewayApiKey"] == APP_KEY
+    assert seen["inferenceModels"][0]["labelOverride"] == MODEL["id"]
+    assert studio["opened"] == MODEL["context_length"]
+    assert list(claude_desktop.parent.rglob("*.json")) == []
+    minted = {"name": "Claude Desktop", "access": "inference"}
+    assert ("POST", f"{BASE}/api/auth/api-keys", minted) in studio["calls"]
+    assert ("DELETE", f"{BASE}/api/auth/api-keys/7", None) in studio["calls"]
+    assert APP_KEY not in result.output
+    assert "Switched Claude Desktop back" in result.output
+
+
+def test_claude_app_stays_switched_while_the_app_will_not_quit(studio, claude_desktop, monkeypatch):
+    desktop = start._claude_desktop
+    studio["while_running"] = lambda: monkeypatch.setattr(desktop, "pids", lambda: [123])
+    monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("unprompted quit"))
+    spawned = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda command, **kw: spawned.append(command))
+
+    result = _claude_app()
+
+    assert "still open" in result.output
+    assert len(spawned) == 1
+    assert desktop.connected()
+    assert desktop.state()["key_id"] == 7
+    assert APP_KEY not in studio["keys"]
+
+
+def test_claude_app_preserves_a_concurrent_studio_connection(studio, claude_desktop, monkeypatch):
+    desktop = start._claude_desktop
+    release = start._release_desktop_key
+
+    def interleave(record):
+        assert release(record)
+        desktop.connect(BASE, "other", MODEL["id"], key_id = 9, studio = {"pid": os.getpid()})
+        return True
+
+    monkeypatch.setattr(start, "_release_desktop_key", interleave)
+    result = _claude_app()
+    assert result.exit_code != 0 and "session changed" in result.output
+    assert desktop.profile_key() == "other"
+    assert desktop.state()["key_id"] == 9
+    assert APP_KEY not in studio["keys"]
+
+
+def test_claude_app_takes_over_a_switch_that_never_switched_back(studio, claude_desktop):
+    studio["desktop_keys"].append({"id": 3, "key_prefix": "12345678"})
+    start._claude_desktop.connect(
+        BASE, "sk-unsloth-12345678", "old", key_id = 3, owner = {"pid": 2**22 + 7, "started": 1.0}
+    )
+
+    result = _claude_app()
+
+    assert result.exit_code == 0, result.output
+    assert ("DELETE", f"{BASE}/api/auth/api-keys/3", None) in studio["calls"]
+    assert not start._claude_desktop.connected()
+
+
+def test_claude_app_stops_at_a_profile_list_it_cannot_read(studio, claude_desktop):
+    claude_desktop.mkdir(parents = True)
+    (claude_desktop / "_meta.json").write_text("{ not json", encoding = "utf-8")
+
+    result = _claude_app()
+
+    assert result.exit_code != 0
+    assert "couldn't be read" in result.output
+    assert (claude_desktop / "_meta.json").read_text(encoding = "utf-8") == "{ not json"
+    assert ("DELETE", f"{BASE}/api/auth/api-keys/7", None) in studio["calls"]
+
+
+def test_claude_app_needs_a_known_context(studio, claude_desktop, monkeypatch):
+    monkeypatch.delitem(MODEL, "context_length")
+
+    result = _claude_app()
+
+    assert result.exit_code != 0
+    assert "context length" in result.output
+    assert studio["minted"] == 0
+    assert not claude_desktop.exists()
+
+
+@pytest.mark.parametrize("flags", [["--yolo"], ["--lean"], ["--no-launch"], ["--as-subagent"]])
+def test_claude_app_rejects_flags_for_the_cli(studio, claude_desktop, flags):
+    result = _claude_app(*flags)
+    assert result.exit_code != 0
+    assert studio["minted"] == 0
+
+
+def test_claude_app_needs_the_desktop_app_and_no_managed_policy(
+    studio, claude_desktop, monkeypatch
+):
+    monkeypatch.setattr(
+        start._claude_desktop, "policy_error", lambda: "managed by your organization"
+    )
+    assert "managed" in _claude_app().output
+    monkeypatch.setattr(start._claude_desktop, "installed", lambda: False)
+    assert "wasn't found" in _claude_app().output
+
+
+def test_claude_app_refuses_a_model_kept_next_to_the_main_one(studio, claude_desktop, monkeypatch):
+    serve = start._http_json
+
+    def http_json(method, url, token, *args, **kwargs):
+        if "/api/inference/status" in url and "claude-unsloth" in url:
+            return {"is_gguf": True, "model_identifier": "unsloth/other-GGUF"}
+        return serve(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+
+    result = _claude_app()
+
+    assert result.exit_code != 0
+    assert "main model" in result.output
+    assert studio["minted"] == 0
+    assert not claude_desktop.exists()
+
+
+@pytest.mark.parametrize("studio_took_it", ["disconnected", "connected"])
+def test_claude_app_leaves_the_app_alone_once_studio_took_it(
+    studio, claude_desktop, monkeypatch, studio_took_it
+):
+    desktop = start._claude_desktop
+    quits = []
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: quits.append(1) or True)
+
+    def studio_agents_tab():
+        desktop.disconnect()
+        if studio_took_it == "connected":
+            desktop.connect(BASE, "studio", MODEL["id"], key_id = 9, studio = {"pid": 1})
+
+    studio["while_running"] = studio_agents_tab
+
+    result = _claude_app()
+
+    assert result.exit_code == 0, result.output
+    assert quits == []
+    assert desktop.connected() is (studio_took_it == "connected")
+
+
+def test_claude_app_saves_the_key_the_auto_started_server_accepted(
+    studio, claude_desktop, monkeypatch
+):
+    monkeypatch.setenv("UNSLOTH_API_KEY", "sk-unsloth-other-server")
+    entry = {**MODEL, "context_length": 131072}
+    monkeypatch.setattr(start, "_connect", lambda *args, **kwargs: (BASE, CLI_KEY, entry))
+    monkeypatch.setattr(start, "_require_gguf_for_agent", lambda *args: None)
+    profile = claude_desktop / f"{start._claude_desktop.PROFILE_ID}.json"
+    seen = {}
+    studio["while_running"] = lambda: seen.update(json.loads(profile.read_text()))
+
+    result = _claude_app()
+
+    assert result.exit_code == 0, result.output
+    assert seen["inferenceGatewayApiKey"] == APP_KEY
+
+
+def _record_loads(monkeypatch) -> list:
+    serve, loads = start._http_json, []
+
+    def http_json(
+        method,
+        url,
+        token,
+        payload = None,
+        *args,
+        **kwargs,
+    ):
+        if url.endswith("/api/inference/load"):
+            loads.append(payload)
+            raise start.urllib.error.HTTPError(url, 500, "stop here", {}, None)
+        return serve(method, url, token, payload, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+    return loads
+
+
+@pytest.mark.parametrize("resident", [2048, 4096, 8192, 27008, 65536, 131072, 262144])
+def test_claude_app_uses_the_served_context(studio, claude_desktop, monkeypatch, resident):
+    monkeypatch.setitem(MODEL, "context_length", resident)
+    monkeypatch.setitem(MODEL, "max_context_length", 524288)
+    loads = _record_loads(monkeypatch)
+
+    result = _claude_app("--model", MODEL["id"])
+
+    assert result.exit_code == 0, result.output
+    assert loads == []
+    assert studio["opened"] == resident
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [(["--context-length", "32768"], 32768), (["--gpu-memory-mode", "auto"], 0)],
+)
+def test_claude_app_reload_context(studio, claude_desktop, monkeypatch, flags, expected):
+    loads = _record_loads(monkeypatch)
+    _claude_app("--model", MODEL["id"], *flags)
+    assert [load.get("max_seq_length") or 0 for load in loads] == [expected]
+
+
+def test_claude_app_loads_a_picked_model_with_auto_context(studio, claude_desktop, monkeypatch):
+    loads = []
+    monkeypatch.setattr(
+        start,
+        "_pick_model_for_idle_server",
+        lambda base, key, gguf_only, load: ("org/picked", load),
+    )
+
+    def resolve(base, key, requested, load, *args, **kwargs):
+        loads.append((requested, load.max_seq_length))
+        raise start.typer.Exit(1)
+
+    monkeypatch.setattr(start, "_resolve_model", resolve)
+
+    _claude_app()
+
+    assert loads == [("org/picked", 0)]
+
+
+@pytest.mark.parametrize("variant", ["Q4_K_M", "Q8_0"])
+def test_claude_app_quant_changes_keep_auto_context(studio, claude_desktop, monkeypatch, variant):
+    loads = _record_loads(monkeypatch)
+    serve = start._http_json
+
+    def http_json(method, url, token, *args, **kwargs):
+        if "/api/inference/status" in url:
+            return {
+                "is_gguf": True,
+                "active_model": MODEL["id"],
+                "model_identifier": MODEL["id"],
+                "gguf_variant": "Q4_K_M",
+                "requested_context_length": 0,
+                "context_length": 131072,
+            }
+        return serve(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+    _claude_app("--model", MODEL["id"], "--gguf-variant", variant)
+
+    assert [load["gguf_variant"] for load in loads] == [variant]
+    assert all(not load.get("max_seq_length") for load in loads)
+
+
+@pytest.mark.parametrize("primary", [True, False, None])
+def test_claude_app_requires_primary_evidence_when_the_key_cannot_read_status(
+    studio, claude_desktop, monkeypatch, primary
+):
+    listed = dict(MODEL)
+    if primary is not None:
+        listed["primary"] = primary
+    serve = start._http_json
+
+    def http_json(method, url, token, *args, **kwargs):
+        if "/api/inference/status" in url:
+            raise start.urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+        if url.endswith("/api/inference/loaded-models"):
+            return {"object": "list", "data": [listed]}
+        return serve(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+
+    result = _claude_app("--model", MODEL["id"])
+
+    if primary:
+        assert result.exit_code == 0, result.output
+    else:
+        assert result.exit_code != 0 and "main model" in result.output, result.output
+        assert studio["minted"] == 0
+
+
+def test_claude_app_refuses_a_second_session_before_loading(studio, claude_desktop, monkeypatch):
+    start._claude_desktop.connect(
+        BASE, "key", MODEL["id"], key_id = 3, owner = start._codex_app_owner()
+    )
+    loads = _record_loads(monkeypatch)
+
+    result = _claude_app("--model", "org/other-GGUF")
+
+    assert "Stop that one first" in result.output
+    assert loads == []
+    assert not any("/api/inference/" in call[1] for call in studio["calls"])
+
+
+def test_claude_app_rolls_the_profile_back_when_setup_is_interrupted(
+    studio, claude_desktop, monkeypatch
+):
+    desktop = start._claude_desktop
+    write = desktop._write
+
+    def interrupted(path, data):
+        write(path, data)
+        if path.name == "_meta.json":
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(desktop, "_write", interrupted)
+
+    _claude_app()
+
+    assert not desktop.connected()
+    assert desktop.state() == {}
+
+
+def test_claude_app_revokes_its_key_even_when_the_profile_cannot_be_restored(
+    studio, claude_desktop, monkeypatch
+):
+    desktop = start._claude_desktop
+    revoked = []
+    monkeypatch.setattr(
+        start, "_revoke_app_key", lambda base, key_id, **kwargs: revoked.append(key_id) or True
+    )
+
+    def locked(*args):
+        raise PermissionError("_meta.json is locked")
+
+    monkeypatch.setattr(desktop, "disconnect", locked)
+
+    _claude_app()
+
+    assert revoked == [7]
+
+
+def test_claude_app_refuses_noninteractive_quit(studio, claude_desktop, monkeypatch):
+    desktop = start._claude_desktop
+    monkeypatch.setattr(desktop, "pids", lambda: [123])
+    monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("quit without consent"))
+    result = _claude_app(input = "n\n")
+    assert result.exit_code != 0
+    assert "Quit it" in result.output
+    assert APP_KEY not in studio["keys"]
+
+
+def test_claude_app_launch_error_rolls_back(studio, claude_desktop, monkeypatch):
+    def fail(window):
+        raise FileNotFoundError("launch failed")
+
+    desktop = start._claude_desktop
+    monkeypatch.setattr(desktop, "open_app", fail)
+    result = _claude_app()
+    assert result.exit_code != 0
+    assert "launch failed" in result.output
+    assert not desktop.connected()
+    assert APP_KEY not in studio["keys"]
+
+
+@pytest.mark.parametrize("prefix", ["abcdefgh", "12345678"])
+def test_claude_app_does_not_delete_a_reused_id(studio, claude_desktop, prefix):
+    studio["desktop_keys"].append({"id": 3, "key_prefix": prefix, "created_at": "new"})
+    start._claude_desktop.connect(
+        BASE,
+        "sk-unsloth-12345678",
+        "old",
+        key_id = 3,
+        key_created_at = "old",
+        owner = {"pid": 2**22 + 7, "started": 1.0},
+    )
+    result = _claude_app()
+    assert result.exit_code != 0
+    assert ("DELETE", f"{BASE}/api/auth/api-keys/3", None) not in studio["calls"]
+    assert start._claude_desktop.state()["key_id"] == 3
+
+
+def test_claude_app_rejects_a_primary_embedding_model(monkeypatch):
+    status = {"active_model": "embedding", "is_embedding": True}
+    monkeypatch.setattr(start, "_inference_status", lambda *_: status)
+    assert not start._desktop_would_use(BASE, "key", "embedding")
+
+
+def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_desktop, monkeypatch):
+    checked = []
+    storage = SimpleNamespace(
+        desktop_key_proof = lambda *args: "new-proof",
+        revoke_matching_api_key = lambda *args: checked.append(args) or True,
+    )
+    monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
+    start._claude_desktop.connect(
+        BASE, "old-key", "old", key_id = 3, key_proof = "old-proof", studio = {"pid": 42}
+    )
+    result = _claude_app()
+    assert result.exit_code == 0, result.output
+    assert checked == [(3, "old-key", "old-proof")]
+    assert studio["opened"] == MODEL["context_length"]

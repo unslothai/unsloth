@@ -498,7 +498,9 @@ class FakeSamplingParams:
         logprobs = None,
         stop = None,
         include_stop_str_in_output = False,
+        detokenize = True,
     ):
+        self.detokenize = detokenize
         self.n = n
         self.temperature = temperature
         self.min_p = min_p
@@ -567,6 +569,44 @@ def test_no_user_sampling_params_leaves_trl_untouched(monkeypatch):
     sent = _sent_sampling_params(log)
     assert (sent.min_p, sent.stop, sent.include_stop_str_in_output) == (0.0, [], False)
     assert module.SamplingParams is FakeSamplingParams
+
+
+def test_colocated_rollouts_skip_detokenize(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, None)
+    cls.generate(self, ["hello"])
+    sent = _sent_sampling_params(log)
+    assert isinstance(sent, FakeSamplingParams)
+    assert sent.detokenize is False
+    assert (sent.max_tokens, sent.logprobs) == (64, 0)
+    assert module.SamplingParams is FakeSamplingParams
+
+
+def test_colocated_stop_strings_keep_detokenize(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, None)
+    self.generation_kwargs = {"stop": ["</answer>"]}
+    cls.generate(self, ["hello"])
+    sent = _sent_sampling_params(log)
+    assert sent.stop == ["</answer>"]
+    assert sent.detokenize is True
+
+
+def test_colocated_explicit_detokenize_is_kept(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, None)
+    self.generation_kwargs = {"detokenize": True}
+    cls.generate(self, ["hello"])
+    assert _sent_sampling_params(log).detokenize is True
+
+
+def test_user_sampling_params_keep_detokenize(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, FakeSamplingParams(min_p = 0.1))
+    cls.generate(self, ["hello"])
+    assert _sent_sampling_params(log).detokenize is True
+
+
+def test_server_mode_keeps_detokenize(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, None, shared_weights = False)
+    cls.generate(self, ["hello"])
+    assert _sent_sampling_params(log).detokenize is True
 
 
 def test_server_mode_ignores_user_sampling_params(monkeypatch):

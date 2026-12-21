@@ -40,7 +40,7 @@ print("PROBE " + json.dumps({
     "fast": [c.__name__ for c in unsloth.FastLanguageModel.__mro__],
     "modules": mods,
     "trainer_file": getattr(sys.modules.get("unsloth.trainer"), "__file__", None),
-    "dataprep": [n for n in ("load_ebook_dataset", "RawTextDataLoader", "TextPreprocessor") if hasattr(unsloth, n)],
+    "dataprep": [n for n in ("load_ebook_dataset", "RawTextDataLoader", "TextPreprocessor", "load_pretokenized_dataset") if hasattr(unsloth, n)],
 }))
 """
 
@@ -102,7 +102,12 @@ def test_no_accelerator_loads_the_cpu_backend():
         probe["trainer_file"] is None
     ), "unsloth.trainer must be the CPU shim, not unsloth/trainer.py"
     # The dataprep helpers the GPU backend exports, without loading synthetic.py.
-    assert probe["dataprep"] == ["load_ebook_dataset", "RawTextDataLoader", "TextPreprocessor"]
+    assert probe["dataprep"] == [
+        "load_ebook_dataset",
+        "RawTextDataLoader",
+        "TextPreprocessor",
+        "load_pretokenized_dataset",
+    ]
 
 
 _PICKLE_PROBE = r"""
@@ -482,3 +487,68 @@ def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
     )
     assert probe is not None, out.stderr[-3000:]
     assert probe["decoded"] == text
+
+
+_ADD_NEW_TOKENS_PROBE = r"""
+import json
+import unsloth
+from unsloth import add_new_tokens
+import torch
+from tokenizers import Tokenizer, models, pre_tokenizers
+from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+vocab = {t: i for i, t in enumerate(["<unk>", "<s>", "</s>", "hello", "world"])}
+raw = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
+raw.pre_tokenizer = pre_tokenizers.Whitespace()
+tok = PreTrainedTokenizerFast(tokenizer_object = raw, unk_token = "<unk>", bos_token = "<s>", eos_token = "</s>")
+torch.manual_seed(0)
+model = LlamaForCausalLM(LlamaConfig(
+    vocab_size = len(vocab), hidden_size = 16, intermediate_size = 32, num_hidden_layers = 1,
+    num_attention_heads = 2, num_key_value_heads = 2, tie_word_embeddings = False,
+))
+add_new_tokens(model, tok, new_tokens = ["<NEW_A>", "<NEW_B>"])
+print("PROBE " + json.dumps({
+    "device_type": unsloth.DEVICE_TYPE,
+    "exported": unsloth.add_new_tokens is add_new_tokens,
+    "tokenizer_len": len(tok),
+    "embed_rows": model.get_input_embeddings().weight.shape[0],
+    "head_rows": model.get_output_embeddings().weight.shape[0],
+    "new_ids": tok.convert_tokens_to_ids(["<NEW_A>", "<NEW_B>"]),
+}))
+"""
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_cpu_backend_exports_add_new_tokens():
+    """`from unsloth import add_new_tokens` works on the CPU backend as it does on GPU."""
+    pytest.importorskip("torch")
+    pytest.importorskip("tokenizers")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "UNSLOTH_FORCE_CPU": "1",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
+        }
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", _ADD_NEW_TOKENS_PROBE],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 1200,
+    )
+    probe = next(
+        (json.loads(line[6:]) for line in out.stdout.splitlines() if line.startswith("PROBE ")),
+        None,
+    )
+    assert probe is not None, out.stderr[-3000:]
+    assert probe["device_type"] == "cpu"
+    assert probe["exported"]
+    assert probe["tokenizer_len"] == 7
+    assert probe["embed_rows"] == probe["head_rows"] == 7
+    assert probe["new_ids"] == [5, 6]

@@ -186,6 +186,7 @@ const listing = (url: URL) =>
   [
     url.searchParams.get("author") ?? "",
     url.searchParams.get("search") ?? "",
+    ...url.searchParams.getAll("filter"),
   ].join(":");
 const limits = (requests: URL[], key: string) =>
   requests

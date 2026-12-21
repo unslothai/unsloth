@@ -133,6 +133,51 @@ pinned diffusers carries them. To move to a newer PR commit, copy the two files 
 `__future__` patch, and update the hashes and `upstream_commit` in `diffusers_minimax_h3_image_manifest.json`;
 `tests/test_vendored_truststore.py` and `tests/test_diffusion_minimax_h3_image.py` check the manifest.
 
+## diffusers Ideogram 4.6 pipeline and transformer (Apache-2.0)
+
+- Upstream: https://github.com/huggingface/diffusers/pull/15555, merged into diffusers `main`
+- Commit: `9909db35e813ad2cef352dbd80caea7bdade6533` (diffusers `main` when vendored; recorded in
+  `diffusers_ideogram4_6_manifest.json`)
+- Files: `diffusers_ideogram4_6/transformer_ideogram4_6.py` (`Ideogram46Transformer2DModel`, from
+  `src/diffusers/models/transformers/`) and `diffusers_ideogram4_6/pipeline_ideogram4_6.py` (`Ideogram46Pipeline`),
+  `diffusers_ideogram4_6/pipeline_output.py` and `diffusers_ideogram4_6/snapback.py` (from
+  `src/diffusers/pipelines/ideogram4_6/`), with their Apache-2.0 headers.
+- Licence: `LICENSE.diffusers` beside this file (shared with the MiniMax-H3-Image copy; identical sha256 at this
+  commit).
+
+`core/inference/diffusion_ideogram4_6.py` uses them only when the installed diffusers does not export
+`Ideogram46Pipeline` and `Ideogram46Transformer2DModel` (feature-detected by name, never mixed), so Ideogram 4.6 runs
+on the pinned diffusers today and moves to diffusers' own classes as soon as a release carries them.
+
+### Local patch
+
+Relative imports are rewritten onto the installed `diffusers` package, except the pipeline's imports of its siblings
+(transformer, output, snapback), which stay relative. `pipeline_ideogram4_6.py` also: imports
+`Ideogram46LoraLoaderMixin` only when diffusers has it (an empty mixin otherwise, so LoRA loading is unavailable on
+the vendored path), and replaces upstream's `ImportError` below transformers 5.18 with
+`_get_text_encoder_hidden_states_layerwise`, used only there: it runs the Qwen3-VL decoder layers one by one (the
+diffusers 0.42 Ideogram 4 text path) and taps the same pre-norm outputs that transformers 5.18+ returns with
+`tie_last_hidden_states=False`. It first runs the encoder's `enable_model_cpu_offload` hook
+(`CpuOffload.pre_forward`), which a direct submodule call would skip, and computes on a resident encoder's own card
+(multi-GPU placement), returning the taps to the caller's device. On a tiny random config it matches diffusers `main` bit for bit on CPU, with
+transformers 5.5.4 (fallback) and 5.27.1 (upstream path). All four files also gain
+`from __future__ import annotations`, so their PEP 604 annotations are not evaluated on Python 3.9. Nothing else
+differs; the upstream hashes are under `patches` in the manifest.
+
+### How it is imported
+
+Only through `diffusion_ideogram4_6._load_vendored()`, which registers a namespace module
+(`unsloth_studio_vendor_ideogram4_6`, `__path__` set to this directory) and loads each file by path under it, never
+through `sys.path`. `diffusers_ideogram4_6/__init__.py` (Unsloth's, listed under `guard_files`) raises `ImportError`, so
+the directory is never importable as a top-level package; `_load_vendored()` never runs it.
+
+### Updating
+
+When a diffusers release exports both classes the vendored copy stops being used without a change here; drop it once
+`diffusers-pin.txt` reaches that release. To move to a newer commit, copy the four files, re-apply the patch above, and
+update the hashes and `upstream_commit` in `diffusers_ideogram4_6_manifest.json`; `tests/test_vendored_truststore.py`
+and `tests/test_diffusion_ideogram4_6.py` check the manifest and the vendored run.
+
 ## oMLX fused Qwen4 runtime (Apache-2.0)
 
 - Upstream: https://github.com/jundot/omlx (oMLX, by jundot and contributors)

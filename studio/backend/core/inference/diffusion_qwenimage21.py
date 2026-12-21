@@ -116,6 +116,29 @@ class _Rows:
     __slots__ = ("rotary_emb", "tails", "__weakref__")
 
 
+def _layout_rope(rope: Any, shapes: list, mask: Any, device: Any) -> Any:
+    # Each block takes h*w tokens but advances the frame by max(h, w), the last one included.
+    positive = mask.numel()
+    negative = 0
+    for _, h, w in shapes:
+        positive += max(h, w) - h * w
+        negative = max(negative, (max(h, w) + 1) // 2)
+    if positive <= 8192 and negative <= 1024:
+        return rope(shapes, mask, device = device)
+
+    # Diffusers' table is [0, 8192) then [-1024, 0): 8192..9215 silently read the negative
+    # tail, 9216+ raise. A private table keeps the shared module stock.
+    import copy
+
+    import torch
+
+    local = copy.copy(rope)
+    with torch.device("cpu"):
+        indices = torch.cat((torch.arange(positive), torch.arange(-negative, 0)))
+        local.freqs = [rope.rope_params(indices, dim, rope.theta) for dim in rope.axes_dim]
+    return local(shapes, mask, device = device)
+
+
 def _build_layout(model: Any, mod: Any, img_mask: Any, shapes: list, device: Any) -> _Layout:
     import torch
 
@@ -125,7 +148,7 @@ def _build_layout(model: Any, mod: Any, img_mask: Any, shapes: list, device: Any
     lay.total = int(lay.image_pad_mask.shape[0])
     lay.image_positions = lay.image_pad_mask.nonzero(as_tuple = True)[0]
     lay.text_positions = (~lay.image_pad_mask).nonzero(as_tuple = True)[0]
-    lay.rotary_emb = model.pos_embed(shapes, lay.image_pad_mask, device = device)
+    lay.rotary_emb = _layout_rope(model.pos_embed, shapes, lay.image_pad_mask, device)
     lay.image_ids, lay.target_token_mask = model.build_token_metadata(lay.image_pad_mask, shapes)
     lay.prefix_len = int((~lay.target_token_mask).sum())
     # Decode steps read rows [prefix_len:] only; all-image tails never need the text projection.
@@ -351,7 +374,9 @@ def _layout_for(
 
 def _row_table(model: Any, lay: _Layout, shapes: list, joint_valid: Any, device: Any) -> Any:
     table = lay.rotary_emb.clone()
-    table[joint_valid] = model.pos_embed(shapes, lay.image_pad_mask[joint_valid], device = device)
+    table[joint_valid] = _layout_rope(
+        model.pos_embed, shapes, lay.image_pad_mask[joint_valid], device
+    )
     return table
 
 
@@ -800,19 +825,31 @@ def _make_forward(mod: Any, stock: Any) -> Any:
         encoder_hidden_states = self.txt_in(encoder_hidden_states)
         self.__dict__["_unsloth_q21_text_dtype"][dtype_key] = encoder_hidden_states.dtype
         target_tokens = math.prod(img_shapes[0][-1])
-        joint_hidden_states = torch.cat(
-            [
-                encoder_hidden_states,
-                encoder_hidden_states.new_zeros(
-                    batch_size, target_tokens // 4, encoder_hidden_states.shape[2]
-                ),
-            ],
-            dim = 1,
+        direct = (
+            lay.tail_is_image
+            and lay.tail_all_target
+            and lay.text_positions.numel() == prefix_len == encoder_hidden_states.shape[1]
+            and lay.image_positions.numel() == hidden_states.shape[1] == target_tokens
+            and target_tokens % 4 == 0
+            and lay.repeats.numel() == prefix_len + target_tokens // 4
+            and encoder_hidden_states.dtype == hidden_states.dtype
         )
-        joint_hidden_states = joint_hidden_states.repeat_interleave(
-            lay.repeats, dim = 1, output_size = lay.total
-        )
-        joint_hidden_states[:, lay.image_positions] = hidden_states
+        if direct:
+            joint_hidden_states = torch.cat((encoder_hidden_states, hidden_states), dim = 1)
+        else:
+            joint_hidden_states = torch.cat(
+                [
+                    encoder_hidden_states,
+                    encoder_hidden_states.new_zeros(
+                        batch_size, target_tokens // 4, encoder_hidden_states.shape[2]
+                    ),
+                ],
+                dim = 1,
+            )
+            joint_hidden_states = joint_hidden_states.repeat_interleave(
+                lay.repeats, dim = 1, output_size = lay.total
+            )
+            joint_hidden_states[:, lay.image_positions] = hidden_states
 
         rotary_emb = lay.rotary_emb if rows is None else rows.rotary_emb
         target_token_mask = lay.target_token_mask
@@ -824,6 +861,7 @@ def _make_forward(mod: Any, stock: Any) -> Any:
         else:
             modulation_mask = None
         temb = self.time_text_embed(timestep, hidden_states)
+        del hidden_states, encoder_hidden_states
         modulation = self.modulation(temb)
 
         joint_key_valid = None

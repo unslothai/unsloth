@@ -228,19 +228,15 @@ def _update_size_bytes(
             machine = platform.machine(),
             accelerator = accelerator,
             driver_cuda = installer.nvidia_driver_cuda_version() if accelerator == "cuda" else None,
-            prefer_cuda_major = installer.torch_cuda_major(),
+            prefer_cuda_major = installer.preferred_cuda_major(),
         )
     if bundle is None or bundle not in assets:
         return None
     size = assets[bundle]
-    cudart = installer.cudart_asset_for(names, bundle)
-    if cudart is not None:
-        # The installer's own call: the runtime zip is skipped only when torch ships that CUDA major now.
-        line = installer._CUDA_LINE.search(bundle)
-        if not (line and installer.torch_provides_cuda_runtime(int(line.group(1)))):
-            if cudart not in assets:
-                return None
-            size += assets[cudart]
+    # The installer's own call: no zip when torch or the wheels carry the runtime, cuFFT alone beside llama.cpp's.
+    runtime = installer.shared_runtime_asset(names, bundle)
+    if runtime is not None:
+        size += assets[runtime]
     return size
 
 
@@ -252,7 +248,7 @@ def _release_assets(
 ) -> Optional[dict]:
     assets = _freshness.latest_release_assets(repo, force_refresh = force_refresh)
     # The tag can come from the 24h disk cache while the asset list is fetched fresh, so after a newer release the two can disagree: keep only the offered release's assets.
-    prefixes = (f"audio-{latest}-bin-", f"audio-{latest}-cudart-")
+    prefixes = (f"audio-{latest}-bin-", f"audio-{latest}-cudart-", f"audio-{latest}-cufft-")
     return {
         name: size for name, size in (assets or {}).items() if name.startswith(prefixes)
     } or None

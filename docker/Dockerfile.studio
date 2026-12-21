@@ -205,6 +205,10 @@ COPY supervisord.conf /etc/supervisor/supervisord.conf
 COPY studio_launch.sh /usr/local/bin/unsloth-studio-launch
 COPY studio_password.sh /usr/local/bin/unsloth-studio-password
 COPY studio_run.sh /usr/local/bin/unsloth-studio-run
+# Vast.ai / RunPod start /usr/sbin/sshd themselves: the wrapper mints missing host keys first.
+COPY sshd_host_keys.sh /usr/local/lib/unsloth/sshd_host_keys.sh
+RUN dpkg-divert --local --rename --divert /usr/sbin/sshd.real --add /usr/sbin/sshd \
+ && install -m 0755 /usr/local/lib/unsloth/sshd_host_keys.sh /usr/sbin/sshd
 # In-place updaters (no image pull):
 #   unsloth-studio-update  refresh Studio packages (backend + frontend) and llama.cpp, then restart
 #   unsloth-llama-update   swap the baked llama.cpp prebuilt to the latest release

@@ -74,6 +74,10 @@ def _real_class(name: str) -> Any:
             # Studio's in-tree pipelines (MOSS-Image) define their own denoiser class.
             from core.inference.diffusion_moss_image import in_tree_class
             found = in_tree_class(name)
+        if found is None:
+            # Ideogram 4.6: the vendored class a load uses while the installed diffusers lacks one.
+            from core.inference.diffusion_ideogram4_6 import in_tree_class as ideogram46_class
+            found = ideogram46_class(name)
         return found
     except Exception:  # noqa: BLE001
         return None

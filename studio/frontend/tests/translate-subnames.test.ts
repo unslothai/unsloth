@@ -100,7 +100,7 @@ async function translate(
       },
       "@/features/chat/stores/chat-runtime-store": {},
       "@/features/chat/utils/chat-title": {
-        buildTitleRequest: async (model: string) => ({
+        buildShortRequest: async (model: string) => ({
           model,
           messages: [],
           stream: true,
@@ -117,6 +117,7 @@ async function translate(
       "./models": {
         CUSTOM_TRANSLATE_MODEL: "custom",
         dedicatedTranslateModel: () => null,
+        translateModelSampling: () => null,
         translatePromptModel: () => "custom",
         translateMessages: (
           _id: string,

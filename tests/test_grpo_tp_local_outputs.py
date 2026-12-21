@@ -190,7 +190,7 @@ def test_real_trl_generate_tensor_parallel_gloo(tmp_path, nproc, counts):
     r = subprocess.run(cmd, env = env, capture_output = True, text = True, timeout = 600, cwd = tmp_path)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     for i in range(nproc):
-        report = json.load(open(tmp_path / f"r{i}.json"))
+        report = json.loads((tmp_path / f"r{i}.json").read_text(encoding = "utf-8"))
         assert all(v["same"] for v in report.values()), report
         assert report["scores"]["head_sorts"] < report["scores"]["base_sorts"], report
         assert report["two_completions"]["head_sorts"] == report["two_completions"]["base_sorts"]

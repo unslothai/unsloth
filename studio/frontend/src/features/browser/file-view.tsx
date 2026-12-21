@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { authFetch } from "@/features/auth";
+import { embedSandboxImages, sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { CodeSourceView } from "@/components/code-source-view";
 import { DocumentView, MAX_DOCUMENT_PREVIEW_BYTES, documentKind } from "@/components/file-viewer";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
@@ -51,26 +53,33 @@ function Unavailable({ message }: { message: string }) {
   return <p className="m-auto max-w-sm px-6 text-center text-sm text-muted-foreground">{message}</p>;
 }
 
-const WRAP_CLASS = "[&_pre]:whitespace-pre-wrap! [&_pre]:break-words [&_code]:whitespace-pre-wrap! [&_.min-w-max]:min-w-0!";
+// Wrapped lines hang past the number column (w-6 + mr-4).
+const WRAP_CLASS =
+  "[&_pre]:whitespace-pre-wrap! [&_pre]:break-words [&_code]:whitespace-pre-wrap! [&_.min-w-max]:min-w-0! [&_[data-streamdown=code-block]_code>span]:ps-10 [&_[data-streamdown=code-block]_code>span]:-indent-10 [&_[data-streamdown=code-block]_code>span]:before:indent-0";
 
 function TextFile({
   blob,
   name,
   contentType,
   plainText,
+  chatPage,
   scale,
   tabId,
   reloadNonce,
+  diff,
 }: {
   blob: Blob;
   name: string;
   contentType: string;
   plainText: boolean;
+  chatPage: boolean;
   scale: number;
   tabId: string | undefined;
   reloadNonce: number;
+  diff?: string;
 }) {
   const [text, setText] = useState<string | null>(null);
+  const [resolvedHtml, setResolvedHtml] = useState<string | null>(null);
   const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
   const requestEdits = useBrowserStore((state) => state.requestEdits);
   // HTML runs only once previewed, so opening to source does not run it.
@@ -88,6 +97,21 @@ function TextFile({
       active = false;
     };
   }, [blob, kind]);
+
+  const origin = kind === "html" && previewed && sandboxHtmlOrigins.get(blob);
+  useEffect(() => {
+    if (!origin || text === null) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void embedSandboxImages(text, origin, authFetch, { signal })
+      .catch(() => text)
+      .then((html) => {
+        if (!signal.aborted) setResolvedHtml(html);
+      });
+    return () => controller.abort();
+  }, [text, origin, reloadNonce]);
+  // A reload reruns the last page at once; changed images then rerun it with the new page.
+  const previewHtml = origin ? resolvedHtml : text;
   // Stable: the frame reports its counts from an effect that depends on these.
   const onConsoleOpenChange = useCallback(
     (consoleOpen: boolean) => tabId && useBrowserStore.getState().setFileView(tabId, { consoleOpen }),
@@ -108,6 +132,8 @@ function TextFile({
     return attachmentTextLanguage(name, null);
   }, [text, name, kind]);
   if (text === null) return <Spinner className="m-auto size-6" />;
+  const changes = Boolean(diff) && view.mode === "changes";
+  const diffView = changes ? <DiffView diff={diff ?? ""} scale={scale} wrap={view.wrap} /> : null;
   const preview = truncateAttachmentPreviewText(text);
   const source = (kind === "html" || kind === "react" || kind === "markdown") && view.mode === "source";
   const sourceView = language ? (
@@ -129,7 +155,7 @@ function TextFile({
     return (
       <>
         {previewed ? (
-          <div className={cn("size-full overflow-auto", source && "hidden")} style={{ zoom: scale }}>
+          <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ReactPreview
               onFrameReady={onFrameReady}
               source={text}
@@ -144,6 +170,7 @@ function TextFile({
           </div>
         ) : null}
         {source ? sourceView : null}
+        {diffView}
       </>
     );
   }
@@ -152,10 +179,12 @@ function TextFile({
     return (
       <>
         {/* Kept mounted behind the source, so the console keeps its output. */}
-        {previewed ? (
-          <div className={cn("size-full overflow-auto", source && "hidden")} style={{ zoom: scale }}>
+        {previewed && previewHtml === null && !source && !changes ? <Spinner className="m-auto size-6" /> : null}
+        {previewed && previewHtml !== null ? (
+          <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ArtifactHtmlFrame
-              code={text}
+              code={previewHtml}
+              chatPreview={chatPage && !origin}
               onFrameReady={onFrameReady}
               title={name}
               fill={true}
@@ -168,9 +197,11 @@ function TextFile({
           </div>
         ) : null}
         {source ? sourceView : null}
+        {diffView}
       </>
     );
   }
+  if (diffView) return diffView;
   if (kind === "markdown" && !source) {
     return (
       <div className="size-full overflow-auto px-6" style={{ zoom: scale }}>
@@ -185,24 +216,36 @@ function TextFile({
   return sourceView;
 }
 
+function DiffView({ diff, scale, wrap }: { diff: string; scale: number; wrap: boolean }) {
+  return (
+    <div className={cn("size-full overflow-auto", wrap && WRAP_CLASS)} style={{ zoom: scale }}>
+      <CodeSourceView code={diff} language="diff" className="px-5 py-4" />
+    </div>
+  );
+}
+
 export function FileView({
   blob,
   name,
   contentType,
   plainText = false,
+  chatPage = false,
   scale = 1,
   tabId,
   reloadNonce = 0,
   saved = false,
+  diff,
 }: {
   blob: Blob;
   name: string;
   contentType: string;
   plainText?: boolean;
+  chatPage?: boolean;
   scale?: number;
   tabId?: string;
   reloadNonce?: number;
   saved?: boolean;
+  diff?: string;
 }) {
   const t = useT();
   const media = plainText || saved ? null : mediaKind(name, contentType);
@@ -211,11 +254,15 @@ export function FileView({
   const src = useObjectUrl(blob, media !== null, svg);
   const [failed, setFailed] = useState(false);
   const pageTarget = useBrowserStore((state) => (tabId ? state.fileViews[tabId]?.pageTarget : undefined));
+  const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
   const dropPageTarget = useCallback(
     () => tabId && useBrowserStore.getState().setFileView(tabId, { pageTarget: null }),
     [tabId],
   );
 
+  if (diff && view.mode === "changes" && (docKind || media)) {
+    return <DiffView diff={diff} scale={scale} wrap={view.wrap} />;
+  }
   if (docKind) {
     if (blob.size > MAX_DOCUMENT_PREVIEW_BYTES) return <Unavailable message={t("library.preview.cannotPreview")} />;
     return (
@@ -265,9 +312,11 @@ export function FileView({
         name={name}
         contentType={contentType}
         plainText={plainText}
+        chatPage={chatPage}
         scale={scale}
         tabId={tabId}
         reloadNonce={reloadNonce}
+        diff={diff}
       />
     );
   }

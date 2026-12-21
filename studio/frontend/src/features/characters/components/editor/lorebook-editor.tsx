@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -95,7 +96,7 @@ export function LorebookEditor({ book, onChange }: { book: Lorebook | null; onCh
           {t("characters.lorebook.empty")}
         </p>
       ) : (
-        <ul className="flex flex-col gap-2" data-testid="lorebook-entries">
+        <ul className="flex flex-col divide-y divide-border/60" data-testid="lorebook-entries">
           {shown.map((entry, index) => {
             const uid = uids[index] ?? `entry-pending-${index}`;
             return (
@@ -143,8 +144,8 @@ function LorebookEntryRow({
   const t = useT();
   const label = entry.comment || entry.keys.join(", ") || t("characters.lorebook.untitled");
   return (
-    <li className="rounded-2xl bg-muted/55 dark:bg-card">
-      <div className="flex items-center gap-3 px-3.5 py-2.5">
+    <li>
+      <div className="flex items-center gap-3 py-3">
         <button
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
@@ -175,7 +176,7 @@ function LorebookEntryRow({
         />
       </div>
       {expanded ? (
-        <div className="flex flex-col gap-3 border-t border-border/60 px-3.5 pb-3.5 pt-3">
+        <div className="flex flex-col gap-3 pb-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-ui-12 text-muted-foreground">
               {t("characters.lorebook.label")}

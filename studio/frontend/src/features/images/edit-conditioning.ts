@@ -159,6 +159,21 @@ function isMinimaxH3Image(family: string | null | undefined): boolean {
   return (family ?? "").trim().toLowerCase() === MINIMAX_H3_IMAGE_FAMILY;
 }
 
+function isIdeogram46(family: string | null | undefined): boolean {
+  return (family ?? "").trim().toLowerCase() === "ideogram-4.6";
+}
+
+/** Image 1's edit size on the pipeline's 32 px reference grid (area capped at 4096 x 4096), mirroring
+ *  diffusion_ideogram4_6.reference_snap_size. The backend reads it as "no size given". */
+export function ideogram46SourceSize(width: number, height: number): { width: number; height: number } {
+  const m = 32;
+  const scale = Math.min(1, Math.sqrt((4096 * 4096) / Math.max(1, width * height)));
+  return {
+    width: Math.max(m, Math.floor(Math.floor(width * scale) / m) * m),
+    height: Math.max(m, Math.floor(Math.floor(height * scale) / m) * m),
+  };
+}
+
 export function familyPresetsWithin(
   family: string | null | undefined,
   limits: SizeLimits,
@@ -296,7 +311,13 @@ export function boundedSize(
 /** Whether "Match Image 1" takes the size picker beside it. MiniMax-H3-Image ignores it: its match size is always
  *  the reference edit workflow's (Image 1 at 4 MP, ``h3ImageSourceSize``), so the picker is not shown. */
 export function matchSizeChoosable(family: string | null | undefined): boolean {
-  return !isMinimaxH3Image(family);
+  return !isMinimaxH3Image(family) && !isIdeogram46(family);
+}
+
+/** Whether "Match Image 1" sends no width / height: Ideogram 4.6 then returns Image 1's exact size, and an explicit
+ *  size that happens to equal Image 1's grid size is still rendered as asked. */
+export function matchSizeOmitted(family: string | null | undefined): boolean {
+  return isIdeogram46(family);
 }
 
 export function resolveEditSize(
@@ -310,6 +331,10 @@ export function resolveEditSize(
   if (sizing === "source" && source && source.width > 0 && source.height > 0) {
     if (isMinimaxH3Image(family)) {
       const native = h3ImageSourceSize(source.width, source.height);
+      return boundedSize(native.width, native.height, limits);
+    }
+    if (isIdeogram46(family)) {
+      const native = ideogram46SourceSize(source.width, source.height);
       return boundedSize(native.width, native.height, limits);
     }
     return matchSourceSize(

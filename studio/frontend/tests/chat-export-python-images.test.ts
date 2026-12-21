@@ -22,6 +22,7 @@ import { orderByParentChain } from "../src/features/chat/utils/message-order.ts"
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
+import { replyModel } from "../src/features/chat/model-switch.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
@@ -114,6 +115,7 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     savedBranchHead: () => undefined,
     conversationExportBasename: () => "plot",
     conversationModelLabel,
+    replyModel,
     orderByParentChain,
     characterChatTranscript,
     unwrapPastedTextContent,

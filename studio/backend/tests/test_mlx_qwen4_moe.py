@@ -319,6 +319,7 @@ def test_mlx_lm_layout_keeps_the_vision_tower_and_mtp_keys():
 
     class _Stub:
         language_model = nn.Module()
+        vision_tower = nn.Module()
 
     weights = {
         "model.layers.0.mlp.gate.weight": mx.zeros((2, 2)),
@@ -327,6 +328,7 @@ def test_mlx_lm_layout_keeps_the_vision_tower_and_mtp_keys():
         "vision_tower.blocks.0.attn.qkv.weight": mx.ones((6, 2)),
         "vision_tower.blocks.0.norm1.weight": mx.ones((2,)),
         "model.visual.merger.norm.weight": mx.ones((2,)),
+        "model.vision_tower.patch_embed.proj.weight": mx.ones((2, 2)),
         **_mtp_head(),
     }
     assert Q._is_mlx_lm_layout(weights)
@@ -340,11 +342,16 @@ def test_mlx_lm_layout_keeps_the_vision_tower_and_mtp_keys():
         "vision_tower.blocks.0.attn.qkv.weight",
         "vision_tower.blocks.0.norm1.weight",
         "model.visual.merger.norm.weight",
+        "vision_tower.patch_embed.proj.weight",
         *_mtp_head(),
     }
     # Folded text norms unfold (1 -> 0); vision and MTP norms pass through.
     np.testing.assert_array_equal(
         np.array(out["language_model.model.layers.0.self_attn.q_norm.weight"]), 0
+    )
+    text_only = Q._from_mlx_lm_layout(type("_Text", (), {"language_model": nn.Module()})(), weights)
+    assert not any("vision" in k or "visual" in k for k in text_only) and set(_mtp_head()) <= set(
+        text_only
     )
     np.testing.assert_array_equal(np.array(out["vision_tower.blocks.0.norm1.weight"]), 1)
     np.testing.assert_array_equal(np.array(out["mtp.layers.0.self_attn.q_norm.weight"]), 1)

@@ -183,7 +183,29 @@ def _int8_convrot_linear_class() -> Any:
             h = build_convrot_hadamard(self.group_size, device = x.device, dtype = x.dtype)
             rotated = rotate_convrot_activation(x, h, self.group_size)
             if getattr(self, "scale_weight_first", False):
-                weight = (self.weight.to(torch.float32) * self.weight_scale).to(x.dtype)
+                if (
+                    not _thread_compiling()
+                    and not torch.is_grad_enabled()
+                    and x.dtype == torch.float16
+                    and x.device.type in ("cpu", "cuda")
+                    and self.weight.device == self.weight_scale.device == x.device
+                    and self.weight.dtype == torch.int8
+                    and self.weight_scale.dtype == torch.float32
+                    and self.weight_scale.shape == (self.out_features, 1)
+                ):
+                    from .diffusion_fp8_dequant import dequant_rows, fused_dequant_enabled
+
+                    # Same bits as the expression below (fp32 multiply, one half rounding), without two full fp32
+                    # weight copies: the fused kernel writes half directly, else bounded fp32 row chunks.
+                    weight = dequant_rows(
+                        self.weight,
+                        self.weight_scale,
+                        x.dtype,
+                        torch.Tensor.float,
+                        triton_ok = fused_dequant_enabled(),
+                    )
+                else:
+                    weight = (self.weight.to(torch.float32) * self.weight_scale).to(x.dtype)
                 out = torch.nn.functional.linear(rotated, weight)
                 if self.bias is not None:
                     out = out + self.bias.to(out.dtype)
@@ -457,6 +479,7 @@ def load_h3_quantized_text_encoder(
     cache_dir: Optional[str] = None,
     local_base: Optional[str] = None,
     local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
     logger: Any = None,
 ) -> Optional[Any]:
     """Loads with local_files_only so a reload after eviction never re-downloads; stays on CPU since enable_auto_cpu_offload owns placement; None on any problem."""
@@ -479,6 +502,7 @@ def load_h3_quantized_text_encoder(
             filename,
             hf_token,
             cache_dir = cache_dir,
+            cancel_event = cancel_event,
             # Pinned to cache_dir alone, a moved cache folder would re-pull 27 GB.
             reuse_other_cache_root = True,
             local_files_only = local_files_only,
@@ -614,6 +638,10 @@ def load_h3_quantized_text_encoder(
             )
         return encoder
     except Exception as exc:  # noqa: BLE001 -- fall back to the released bfloat16 encoder
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+        ):
+            raise
         if logger is not None:
             logger.warning(
                 "video.h3_te_quant: hosted %s conditioner unusable (%s); "

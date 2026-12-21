@@ -960,6 +960,20 @@ def test_an_unknown_moe_name_is_still_refused():
         stand_in.get("some_future_moe_model")
 
 
+# peft's _convert_peft_config_moe rewrites only these _MOE_TARGET_MODULE_MAPPING keys, so a type
+# mapped to a base merely copied from them (deepseek_v32, bienenelfe1) is not rewritten.
+_PEFT_FUSED_FAMILIES = ("mixtral", "qwen2_moe")
+
+
+def test_a_type_on_a_copied_base_pattern_still_loads():
+    """kolibri1 maps to bienenelfe1, a copy of qwen2_moe that peft has no rewrite for."""
+    stand_in = F._UnavailableConversionPatternMap()
+    for model_type in ("kolibri1", "kolibri1_1"):
+        assert stand_in.get(model_type) is None
+    with pytest.raises(RuntimeError, match = "conversion map"):
+        stand_in.get("glm_moe_dsa")
+
+
 def test_the_not_fused_list_matches_upstream():
     """Derived from the real map, so it cannot drift into guesswork."""
     src = _fetch_conversion_mapping_source()
@@ -971,7 +985,10 @@ def test_the_not_fused_list_matches_upstream():
     named = {k: v for k, v in pairs.items() if "moe" in k.lower() or "mixtral" in k.lower()}
     if not named:
         pytest.skip("upstream map shape changed")
-    not_fused = {k for k, v in named.items() if v not in ("mixtral", "qwen2_moe")}
+    # A type fused in an earlier transformers stays in the snapshot: glm_moe_dsa was qwen2_moe
+    # before transformers main moved it to deepseek_v32.
+    not_fused = {k for k, v in named.items() if v not in _PEFT_FUSED_FAMILIES}
+    not_fused -= set(F._PEFT_MOE_CONVERSION_PATTERNS)
     assert not_fused == set(F._PEFT_MOE_NAMED_NOT_FUSED), (
         f"upstream MoE-named non-fused types moved: "
         f"{not_fused ^ set(F._PEFT_MOE_NAMED_NOT_FUSED)}"
@@ -1008,7 +1025,7 @@ def test_the_fused_snapshot_matches_upstream():
     import re
 
     pairs = dict(re.findall(r'"([\w.]+)":\s*"([\w.]+)"', src))
-    fused = {k for k, v in pairs.items() if v in ("mixtral", "qwen2_moe")}
+    fused = {k for k, v in pairs.items() if v in _PEFT_FUSED_FAMILIES}
     if not fused:
         pytest.skip("upstream map shape changed")
     missing = fused - set(F._PEFT_MOE_CONVERSION_PATTERNS)

@@ -15,7 +15,8 @@ from starlette.requests import Request
 import routes.inference as ri
 from core.inference import remote_unsloth
 from core.inference.browser_agent import BROWSER_TOOL_NAMES
-from models.inference import ChatCompletionRequest
+from core.inference.llama_keepwarm import unattended_activity
+from models.inference import ChatCompletionRequest, ChatMessage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_external_provider_sampling_over_the_wire import _run, _Server  # noqa: E402
@@ -226,6 +227,10 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, compact_context = True) == "local"
     scoped = {"_scheduled_mcp_server_ids": frozenset({"srv-1"})}
     assert _route(monkeypatch, remote, mcp_enabled = True, private = scoped) == "local"
+    skill_scoped = {"_scheduled_skill_names": frozenset({"alpha"})}
+    assert _route(monkeypatch, remote, private = skill_scoped) == "local"
+    with unattended_activity():
+        assert _route(monkeypatch, remote) == "local"
     assert _route(monkeypatch, remote, bypass_permissions = True) == "local"
     assert _route(monkeypatch, remote, permission_mode = "full") == "local"
     assert _route(monkeypatch, remote, sandbox_level = "low") == "local"
@@ -237,6 +242,8 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: False)
     assert _route(monkeypatch, remote, enabled_tools = ["python", "generate_video"]) == "local"
     assert _route(monkeypatch, remote, enabled_tools = ["python"]) == "remote"
+    # Create image's generate_image is this machine's Unsloth tools MCP server, which the peer lacks.
+    assert _route(monkeypatch, remote, mcp_enabled = True, create_image_server = "srv-1") == "local"
     monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
     assert _route(monkeypatch, remote) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):
@@ -792,3 +799,34 @@ def test_a_probe_forgives_a_peer_that_cannot_answer_but_not_our_own_bug(monkeypa
         _run(go)
 
     assert outcomes == [False, False, False, "escaped"]
+
+
+def test_deferred_learned_memory_reaches_a_relayed_peer(monkeypatch):
+    from core import chat_memory
+
+    def apply_to_request(payload, window):
+        payload.messages.insert(0, ChatMessage(role = "system", content = "personal.fact_x"))
+
+    monkeypatch.setattr(chat_memory, "apply_to_request", apply_to_request)
+    remote_unsloth._probe_cache.clear()
+    with _Server(handler = _remote_handler(HANDSHAKE)) as server:
+        payload = ChatCompletionRequest(
+            provider_type = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE,
+            provider_base_url = server.base_url,
+            messages = [{"role": "user", "content": "hi"}],
+            model = "m",
+            stream = True,
+            enable_tools = True,
+            enabled_tools = ["python"],
+        )
+
+        async def go() -> None:
+            response = await ri._proxy_to_external_provider(
+                payload, ui_request(_CHAT_PATH, True), size_memory = True
+            )
+            await read_sse(response, [], [])
+
+        _run(go)
+        [chat] = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
+    assert chat["_headers"]["x-unsloth-events"] == "1"
+    assert chat["messages"][0]["content"] == "personal.fact_x"

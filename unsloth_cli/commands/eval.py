@@ -113,7 +113,7 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
 
 def _guard_peft_bin_on_old_torch() -> None:
     """The hf backend never imports unsloth, so its PEFT guard is absent: PEFT reads adapter_model.bin
-    with torch.load(weights_only=True), which runs code on torch < 2.6 (CVE-2025-32434). Idempotent."""
+    with torch.load(weights_only=True), which runs code on torch < 2.6. Idempotent."""
     try:
         import torch
         from packaging.version import Version
@@ -131,7 +131,7 @@ def _guard_peft_bin_on_old_torch() -> None:
     def _guarded(f, *args, **kwargs):
         raise RuntimeError(
             f"Refusing to load `{os.path.basename(str(f))}` with torch {version}: torch < 2.6 can run "
-            "code hidden in .bin files even with weights_only=True (CVE-2025-32434). Upgrade to "
+            "code hidden in .bin files even with weights_only=True. Upgrade to "
             "torch >= 2.6, or use an adapter saved as adapter_model.safetensors."
         )
 

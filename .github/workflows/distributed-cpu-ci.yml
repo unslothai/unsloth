@@ -29,6 +29,8 @@ on:
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
+      # test_fsdp2_gguf_mixed_scale_modules_to_save_gloo.py imports the packed offload helpers from this one.
+      - 'tests/test_gguf_packed_offload_auto.py'
       - 'tests/_*.py'
       - 'tests/_shared/**'
       - 'tests/conftest.py'
@@ -57,6 +59,8 @@ on:
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
+      # test_fsdp2_gguf_mixed_scale_modules_to_save_gloo.py imports the packed offload helpers from this one.
+      - 'tests/test_gguf_packed_offload_auto.py'
       - 'tests/_*.py'
       - 'tests/_shared/**'
       - 'tests/conftest.py'
@@ -325,7 +329,7 @@ jobs:
           # torchvision: unsloth_zoo.vision_utils imports it at module scope.
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
-          uv pip install --system 'transformers>=4.51,<=5.18.0'
+          uv pip install --system 'transformers>=4.51,<=5.27.1'
           # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
           uv pip install --system 'bitsandbytes>=0.45'
           # zoo from git main (needed by the conftest preload), with deps so triton is installed.
@@ -363,7 +367,7 @@ jobs:
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
 
-  # The shards only install transformers <=5.18.0, so 43 CP tests went stale on 4.57.6 + TRL 0.22 unnoticed (#20654).
+  # The shards only install the newest transformers, so 43 CP tests went stale on 4.57.6 + TRL 0.22 unnoticed (#20654).
   cp-floor-pins:
     name: CP tests at the floor pins (transformers 4.57.6, TRL 0.22.2, ${{ matrix.part }})
     runs-on: ubuntu-24.04

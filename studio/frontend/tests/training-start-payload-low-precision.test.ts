@@ -12,10 +12,12 @@ import type { SystemInfoResponse } from "../src/hooks/use-system.ts";
 registerBundlerResolver();
 const {
   buildTrainingStartPayload,
+  clampQatDistill,
   int8FullFinetuningSupported,
   lowPrecisionPayload,
   loraPrecisionRefusal,
   lowPrecisionSupported,
+  qatDistillAllowed,
 } = await import("../src/features/training/api/mappers.ts");
 const { initialTrainingConfigState } = await import(
   "../src/features/training/stores/training-config-policy.ts"
@@ -101,6 +103,52 @@ test("QAT loads 16-bit, also for a full finetune, and yields to a low-bit base",
   assert.equal(payload.qat_scheme, null);
 });
 
+test("QAT distillation is sent only for LoRA with a QAT scheme, and null when off", () => {
+  assert.equal(initialTrainingConfigState.qatDistill, 0);
+  assert.equal(buildTrainingStartPayload(CONFIG, null, CUDA).qat_distill, null);
+  const qad = { ...CONFIG, qatScheme: "int4", qatDistill: 0.25 } as TrainingConfigState;
+  assert.equal(qatDistillAllowed(qad), true);
+  let payload = buildTrainingStartPayload(qad, null, CUDA);
+  assert.equal(payload.qat_scheme, "int4");
+  assert.equal(payload.qat_distill, 0.25);
+  assert.equal(
+    buildTrainingStartPayload({ ...qad, trainingMethod: "lora" }, null, CUDA)
+      .qat_distill,
+    0.25,
+  );
+  assert.equal(
+    buildTrainingStartPayload({ ...qad, qatDistill: 1 }, null, CUDA).qat_distill,
+    1,
+  );
+  // An explicit 0 stays null: the request then reads exactly as before the field existed.
+  assert.equal(
+    buildTrainingStartPayload({ ...qad, qatDistill: 0 }, null, CUDA).qat_distill,
+    null,
+  );
+  const off: [string, Partial<TrainingConfigState>][] = [
+    ["no QAT scheme", { qatScheme: "none" }],
+    ["full finetuning", { trainingMethod: "full" }],
+    ["low-bit LoRA base wins over QAT", { loraBasePrecision: "nvfp4" }],
+  ];
+  for (const [name, patch] of off) {
+    payload = buildTrainingStartPayload(
+      { ...qad, ...patch } as TrainingConfigState,
+      null,
+      CUDA,
+    );
+    assert.equal(payload.qat_distill, null, name);
+  }
+  assert.equal(qatDistillAllowed({ ...qad, qatScheme: "none" }), false);
+  assert.equal(qatDistillAllowed({ ...qad, trainingMethod: "full" }), false);
+  assert.equal(
+    buildTrainingStartPayload(qad, null, system("mlx")).qat_distill,
+    null,
+  );
+  assert.equal(clampQatDistill(1.7), 1);
+  assert.equal(clampQatDistill(-0.2), 0);
+  assert.equal(clampQatDistill(Number.NaN), 0);
+});
+
 test("hidden wherever the backend refuses them, and sent as off there", () => {
   const set = {
     ...CONFIG,
@@ -144,6 +192,7 @@ test("hidden wherever the backend refuses them, and sent as off there", () => {
       {
         lora_base_precision: "default",
         qat_scheme: null,
+        qat_distill: null,
         full_finetuning_precision: "default",
       },
       name,

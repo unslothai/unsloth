@@ -53,7 +53,8 @@ def _calls(node):
             {"_stitch_mtp_head", "_attached_mtp_head", "_push_merged_to_hub_revision"},
         ),
         ("unsloth_save_pretrained_gguf", {"_stitch_mtp_head"}),
-        ("_gguf_reuses_loaded_checkpoint", {"_attached_mtp_head"}),
+        ("_gguf_reused_checkpoint_dir", {"_attached_mtp_head"}),
+        ("_gguf_reuses_loaded_checkpoint", {"_gguf_reused_checkpoint_dir"}),
         # torchao's reload drops native MTP tensors: say so instead of exporting it silently.
         ("_unsloth_save_torchao", {"_attached_mtp_head"}),
     ],
@@ -164,9 +165,13 @@ def test_gguf_does_not_reuse_checkpoint_with_head(save_module, tmp_path):
 
     model = torch.nn.Module()
     model.config = type("C", (), {"_name_or_path": str(tmp_path)})()
+    assert save_module._gguf_reused_checkpoint_dir(model) == str(tmp_path)
     assert save_module._gguf_reuses_loaded_checkpoint(model) is True
     object.__setattr__(model, "_unsloth_mtp_head", _head(torch))
+    # The loaded folder holds the stock head: the export must write a fresh checkpoint instead.
+    assert save_module._gguf_reused_checkpoint_dir(model) is None
     assert save_module._gguf_reuses_loaded_checkpoint(model) is False
+    assert save_module._gguf_writes_16bit_checkpoint(model) is True
 
 
 def test_plain_save_pretrained_keeps_the_head(save_module, tmp_path):
@@ -374,6 +379,28 @@ def test_plain_save_push_uploads_the_head(save_module, tmp_path, monkeypatch):
     )
 
 
+def test_plain_save_push_without_repo_id_uploads_the_head_under_the_user(
+    save_module, tmp_path, monkeypatch
+):
+    import huggingface_hub
+    import torch
+
+    uploads = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def upload_folder(self, **kwargs):
+            uploads.append(kwargs)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "whoami", lambda token = None: {"name": "me"})
+    model, _ = _wrapped_adapter(torch)
+    model.save_pretrained(str(tmp_path / "adapter"), push_to_hub = True)
+    assert uploads and uploads[0]["repo_id"] == "me/adapter"
+
+
 def test_plain_save_push_skips_peft_and_refuses_create_pr(save_module, tmp_path, monkeypatch):
     import huggingface_hub
     import torch
@@ -395,6 +422,40 @@ def test_plain_save_push_skips_peft_and_refuses_create_pr(save_module, tmp_path,
     with pytest.raises(ValueError, match = "create_pr"):
         model.save_pretrained(str(tmp_path / "b"), push_to_hub = True, repo_id = "me/m", create_pr = True)
     assert calls == [] and uploads == []
+
+
+def test_plain_private_push_refuses_an_existing_public_repo(save_module, tmp_path, monkeypatch):
+    import huggingface_hub
+    import torch
+
+    looked_up = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def repo_info(
+            self,
+            repo_id,
+            repo_type = None,
+        ):
+            looked_up.append(repo_id)
+            return SimpleNamespace(private = repo_id != "me/public")
+
+        def upload_folder(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(save_module, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    model, calls = _wrapped_adapter(torch)
+    with pytest.raises(RuntimeError, match = "already exists and is public"):
+        model.save_pretrained(
+            str(tmp_path / "p"), push_to_hub = True, repo_id = "me/public", private = True
+        )
+    assert calls == []
+    model.save_pretrained(str(tmp_path / "q"), push_to_hub = True, repo_id = "me/private", private = True)
+    model.save_pretrained(str(tmp_path / "r"), push_to_hub = True, repo_id = "me/public")
+    assert looked_up == ["me/public", "me/private"] and len(calls) == 2
 
 
 def test_adapter_save_without_a_head_drops_a_stale_one(save_module, tmp_path):
