@@ -192,6 +192,37 @@ def test_numeric_match_scientific_notation_keeps_last_number_and_float_limits():
     assert _grpo_module().parse_number(r"2\times10^{2017}") is None
 
 
+@pytest.mark.parametrize(
+    "notation, equivalent, exponent",
+    [
+        (r"1,200 \times 10^3", "1200000", "3"),
+        ("−1,200.5 × 10^-2", "-12.005", "-2"),
+        (r"1/2 \times 10^3", "500", "3"),
+        (r"-1 / 2 \times 10^{+3}", "-500", "3"),
+        (r"\boxed{-\dfrac{1}{2} \times 10^{3}}", "-500", "3"),
+        (r"\frac{1}{3} \times 10^{2}", "33.333333333333336", "2"),
+        (r"1/100 \times 10^{310}", "1e308", "310"),
+    ],
+)
+def test_numeric_match_scientific_notation_grouped_and_fractional_mantissas(
+    notation, equivalent, exponent
+):
+    spec = {"type": "numeric_match", "tolerance": 0}
+    assert _score(spec, [equivalent, exponent], [notation, notation]) == [1, 0]
+    assert _score({**spec, "extract": "last_number"}, [notation], [equivalent]) == [1]
+
+
+def test_numeric_match_scientific_notation_fraction_limits():
+    parse_number = _grpo_module().parse_number
+    assert parse_number(r"1/0 \times 10^3") is None
+    assert parse_number(r"\frac{0}{0} \times 10^3") is None
+    assert parse_number(r"1/2 \times 10^{1000000000}") is None
+    assert parse_number(r"1/2 \times 10^{-1000000000}") == 0.0
+    assert parse_number(r"0/2 \times 10^{1000000000}") == 0.0
+    assert parse_number(r"1/2 \times 10^3, then 7") == 7.0
+    assert parse_number(r"1,,200 \times 10^3") != 1200000.0
+
+
 def test_numeric_match_preserves_math_minus():
     for mode in ("auto", "last_number"):
         spec = {"type": "numeric_match", "extract": mode}

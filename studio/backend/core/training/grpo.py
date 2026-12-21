@@ -103,10 +103,6 @@ def _last_line(text: str) -> Optional[str]:
 
 
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
-_SCIENTIFIC_NOTATION = _re.compile(
-    r"(?<![\w.,/^+-])(?P<mantissa>[+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:\\times|×)\s*10\s*\^\s*"
-    r"(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
-)
 # A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
 # A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
@@ -159,6 +155,43 @@ _FRACTION = _re.compile(
     r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
     r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
 )
+_SCIENTIFIC_NOTATION = _re.compile(
+    r"(?<![\w.,/^+-])"
+    rf"(?P<mantissa>{_FRACTION.pattern}|[+-]?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+))"
+    r"\s*(?:\\times|×)\s*10\s*\^\s*(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
+)
+
+
+def _scientific_value(mantissa: str, exponent: str) -> Optional[float]:
+    fraction = _FRACTION.fullmatch(mantissa)
+    try:
+        if fraction is None:
+            number = float(f"{mantissa.replace(',', '')}e{exponent}")
+        else:
+            top, bottom, sign, latex_top, latex_bottom = fraction.groups()
+            numerator = int((top if top is not None else latex_top).replace(",", ""))
+            denominator = int((bottom if bottom is not None else latex_bottom).replace(",", ""))
+            if sign == "-":
+                numerator = -numerator
+            if denominator == 0:
+                return None
+            power = float(exponent)
+            # Beyond this bound, even the mantissa's digits cannot offset float overflow or underflow.
+            limit = len(mantissa) + 400
+            if numerator == 0 or power < -limit:
+                return 0.0
+            if power > limit:
+                return None
+            power = int(power)
+            # Scale the integer operands before division so the result is rounded only once.
+            if power >= 0:
+                numerator *= 10**power
+            else:
+                denominator *= 10**-power
+            number = numerator / denominator
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _trailing_fraction(text: str, number_end: int):
@@ -194,8 +227,7 @@ def parse_number(value: Any) -> Optional[float]:
         for match in _SCIENTIFIC_NOTATION.finditer(text):
             exponent = "braced" if match["braced"] is not None else "bare"
             if match.end(exponent) == number_end:
-                number = float(f"{match['mantissa']}e{match[exponent]}")
-                return number if math.isfinite(number) else None
+                return _scientific_value(match["mantissa"], match[exponent])
     if "/" in text or "frac" in text:
         fraction = _trailing_fraction(text, last.end())
         if fraction is not False:
