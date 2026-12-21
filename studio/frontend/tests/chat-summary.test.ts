@@ -86,3 +86,10 @@ test("Summary is its own header menu in Files' place, hidden on a new chat, with
   assert.match(summary, /triggerShortcut\("attachFiles"\)/);
   assert.match(summary, /useMcpServersDialogStore\.getState\(\)\.setOpen\(true\)/);
 });
+
+test("opening a chat that is still answering drops the last chat's sources", () => {
+  const bridge = readSrc("features/chat/components/chat-summary.tsx");
+  assert.match(bridge, /const threadId = useAuiState\(\(\{ threadListItem \}\) => threadListItem\.id\);/);
+  assert.match(bridge, /\} else if \(sourcesOf\.current !== threadId\) \{\s*sourcesOf\.current = threadId;\s*useSummaryStore\.setState\(\{ sources: \[\] \}\);/);
+  assert.match(bridge, /\}, \[settled, shown, threadId\]\);/);
+});

@@ -34,7 +34,7 @@ import { WrenchIcon } from "@/lib/wrench-icon";
 import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -66,10 +66,21 @@ export function SummaryBridge() {
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
   // Compare keeps this runtime mounted behind it; only the shown chat may publish.
   const shown = useChatActive();
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.id);
+  // The chat these sources are from: opening one that is still answering must not keep the last chat's.
+  const sourcesOf = useRef<string | null>(null);
   useEffect(() => {
-    if (!shown) useSummaryStore.setState({ sources: [], hasMessages: false });
-    else if (settled) useSummaryStore.setState({ sources: threadSources(settled) });
-  }, [settled, shown]);
+    if (!shown) {
+      sourcesOf.current = null;
+      useSummaryStore.setState({ sources: [], hasMessages: false });
+    } else if (settled) {
+      sourcesOf.current = threadId;
+      useSummaryStore.setState({ sources: threadSources(settled) });
+    } else if (sourcesOf.current !== threadId) {
+      sourcesOf.current = threadId;
+      useSummaryStore.setState({ sources: [] });
+    }
+  }, [settled, shown, threadId]);
   useEffect(() => {
     if (shown) useSummaryStore.setState({ hasMessages });
   }, [hasMessages, shown]);
