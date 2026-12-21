@@ -151,12 +151,17 @@ sys.path.insert(0, {tests!r})
 sys.path.insert(0, {backend!r})
 import _launch_plan_harness as H
 H.PROFILES["picked_dflash"] = {{"spec": "dflash"}}
+H.PROFILES["picked_dflash_2gpu"] = {{
+    "spec": "dflash",
+    "second_gpu": "NVIDIA GeForce RTX 5090|32607|31500",
+    "env": {{"CUDA_VISIBLE_DEVICES": "0,1"}},
+}}
 sys.argv = [{harness!r}] + sys.argv[1:]
 sys.exit(H.main())
 """
 
 
-def test_opt_in_chains_a_user_picked_dflash_through_the_planner(tmp_path):
+def _picked_plans(tmp_path, profile):
     models_dir = tmp_path / "models"
     H.materialize(str(models_dir))
     harness = str(_TESTS_DIR / "_launch_plan_harness.py")
@@ -167,13 +172,13 @@ def test_opt_in_chains_a_user_picked_dflash_through_the_planner(tmp_path):
     )
     # 32 GB: on 24 GB a picked DFlash keeps the BF16 projector, which the chain's rows would move (stands down).
     cell = dict(
-        id = "cuda-linux|muse_glimmer_q4kxl|v32|g4|r64|picked_dflash",
+        id = f"cuda-linux|muse_glimmer_q4kxl|v32|g4|r64|{profile}",
         group = "cuda-linux",
         model = "muse_glimmer_q4kxl",
         vram_gb = 32,
         gen = 4,
         ram_gb = 64,
-        profile = "picked_dflash",
+        profile = profile,
     )
     got = {}
     for arm, env_extra in (("unset", {}), ("on", {"UNSLOTH_DFLASH_NGRAM_CHAIN": "1"})):
@@ -206,6 +211,18 @@ def test_opt_in_chains_a_user_picked_dflash_through_the_planner(tmp_path):
         assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
         (row,) = json.loads((cdir / "results.json").read_text(encoding = "utf-8")).values()
         got[arm] = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
+        got[arm]["argv"] = tuple(H.normalize(row.get("argv") or [], None))
+    return got
+
+
+def test_opt_in_chains_a_user_picked_dflash_through_the_planner(tmp_path):
+    got = _picked_plans(tmp_path, "picked_dflash")
     assert got["unset"]["spec"] == ALONE
     assert got["on"]["spec"] == CHAIN
     assert int(got["on"]["c"]) < int(got["unset"]["c"])  # its verify rows are priced
+
+
+def test_opt_in_leaves_a_multi_gpu_host_alone(tmp_path):
+    # The placement is chosen after the chain is priced, and a split launch never emits it: no rows, no chain.
+    got = _picked_plans(tmp_path, "picked_dflash_2gpu")
+    assert got["on"] == got["unset"] and got["on"]["spec"] == ALONE

@@ -42692,7 +42692,10 @@ class LlamaCppBackend:
                                 ):
                                     _chain_ctx_off = _chain_drafter_ctx(_n, _subset, _ctx_wo, False)
                                     _chain_ctx_on = _chain_drafter_ctx(_n, _subset, _ctx_wo, True)
-                                    if _chain_ctx_off <= 0 or _chain_ctx_on < _chain_ctx_off * (
+                                    if len(_subset) != 1:
+                                        # A split launch never emits the chain: pricing it would only cut context.
+                                        _chain_stand_down("split the model across GPUs")
+                                    elif _chain_ctx_off <= 0 or _chain_ctx_on < _chain_ctx_off * (
                                         1 - _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT
                                     ):
                                         _chain_stand_down(
@@ -43250,9 +43253,11 @@ class LlamaCppBackend:
                     # The chain is decided: priced from here on only if every check above agreed.
                     if _chain_gate["phase"] == "pre":
                         # A user-picked DFlash skips Auto's drafter probe, the context check's only caller:
-                        # UNSLOTH_DFLASH_NGRAM_CHAIN=1 there takes the chain's context cost as asked.
+                        # UNSLOTH_DFLASH_NGRAM_CHAIN=1 there takes the chain's context cost as asked, on a
+                        # single-GPU host (a split launch never emits the chain).
                         if _chain_gate["accept"] or (
                             _spec_canon_requested != "auto"
+                            and len(_detected_gpus or ()) == 1
                             and _dflash_ngram_chain_forced()
                             and _dflash_chain_wanted_here()
                         ):
