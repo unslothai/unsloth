@@ -42,9 +42,11 @@ export function getAudioSizeError(size: number): string | null {
 // Keep in sync with _MAX_AUDIO_CLIPS_PER_REQUEST. MAX_AUDIO_SIZE covers all clips together.
 export const MAX_AUDIO_FILES = 8;
 
-/** MLX takes one. */
-export function maxAudioFilesFor(model: { isMlx?: boolean } | undefined): number {
-  return model?.isMlx ? 1 : MAX_AUDIO_FILES;
+/** MLX's audio-input path takes one, as does a spoken reply; a chat that hears clips takes several. */
+export function maxAudioFilesFor(
+  model: { isMlx?: boolean; chatAudio?: boolean; speaks?: boolean } | undefined,
+): number {
+  return model?.isMlx && (!model.chatAudio || model.speaks) ? 1 : MAX_AUDIO_FILES;
 }
 
 export function getAudioAddError(

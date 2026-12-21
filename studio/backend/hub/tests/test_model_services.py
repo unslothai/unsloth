@@ -8825,3 +8825,29 @@ def test_a_gguf_repo_holding_its_bases_companions_is_not_listed_twice(monkeypatc
     monkeypatch.setattr(cache_inventory, "_cached_row_task", lambda *_a, **_k: "text-to-image")
     rows = cache_inventory._scan_cached_models(active_hub_cache = tmp_path / "hub")
     assert [r for r in rows if (r.get("repo_id") or r.get("id")) == repo_id] == []
+
+
+@pytest.mark.parametrize("family", ["lfm3_audio", "lfm3_omni", "gemma3n"])
+def test_lfm3_speak_is_secondary_to_chat_and_requires_a_local_codec(tmp_path, family):
+    from hub.schemas.inventory import LocalModelInfo
+
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": family}))
+    row = LocalModelInfo(
+        id = "renamed", display_name = "renamed", path = str(tmp_path), source = "models_dir"
+    )
+    codec = tmp_path / "audio_tokenizer"
+    codec.mkdir()
+    (codec / "config.json").write_text("{}")
+    for complete in (False, True):
+        if complete:
+            (codec / "model.safetensors").write_bytes(b"weights")
+        expected = complete and family != "gemma3n"
+        metadata = cache_inventory._cached_model_local_metadata(tmp_path, tmp_path)
+        assert metadata.get("audio_workflows") == (["speak"] if expected else None)
+        assert "_tts_audio_type" not in metadata
+        task, audio_type = catalog_classification._local_model_classification(row)
+        assert task is None
+        assert audio_type == ("audio_vlm" if expected else None)
+        assert catalog_classification.local_audio_workflows(row, audio_type) == metadata.get(
+            "audio_workflows"
+        )

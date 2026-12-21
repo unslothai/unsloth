@@ -156,6 +156,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.about.engines.title",
     "settings.general.developerMode.sectionTitle",
     "settings.general.developerMode.videoCpu",
+    "settings.general.developerMode.claudeAgent",
   ],
   chat: [
     "composerSettings.title",
@@ -182,6 +183,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.projectAttachments",
     "settings.chat.rememberParamsPerModel",
     "settings.chat.autoCompact",
+    "settings.chat.autoCompactAt",
     "settings.chat.keepRunningWhenTabClosed",
     "settings.chat.toolResultLimit",
     "settings.chat.firstTokenLabel",
@@ -190,6 +192,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.thinking.visibility",
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
+    "settings.chat.tools.followUpQuestions",
     "settings.chat.webSearch.images",
     "settings.chat.showLinkPreviews",
     "settings.chat.inlineEditResponse",
@@ -486,7 +489,12 @@ export function createSettingsSearchIndex({
       "settings.general.startup.sectionTitle",
       "settings.general.startup.launchAtLogin",
       ...(closeToTray ? (["settings.general.startup.closeToTray"] as const) : []),
-      ...(menuBarIcon ? (["settings.general.startup.menuBarIcon"] as const) : []),
+      ...(menuBarIcon
+        ? ([
+            "settings.general.startup.menuBarIcon",
+            "settings.general.startup.hideFromDock",
+          ] as const)
+        : []),
       "settings.general.power.sectionTitle",
       "settings.general.power.keepAwake",
       "settings.general.desktopApp.serverPort",
@@ -586,6 +594,7 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.memory.title": "settings.chat.memory.keywords",
   "settings.chat.memory.enable": "settings.chat.memory.keywords",
   "settings.chat.autoCompact": "settings.chat.autoCompactKeywords",
+  "settings.chat.autoCompactAt": "settings.chat.autoCompactKeywords",
   "settings.chat.keepRunningWhenTabClosed":
     "settings.chat.keepRunningWhenTabClosedKeywords",
   "settings.chat.firstTokenLabel": "settings.chat.firstTokenKeywords",
@@ -594,6 +603,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.thinking.visibility": "settings.chat.visibilityKeywords",
   "settings.chat.tools.visibility": "settings.chat.visibilityKeywords",
   "settings.chat.tools.foldIntoThinking": "settings.chat.visibilityKeywords",
+  "settings.chat.tools.followUpQuestions":
+    "settings.chat.tools.followUpQuestionsDescription",
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",

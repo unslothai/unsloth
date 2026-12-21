@@ -87,7 +87,7 @@ test("every successful load clears earlier load failures", () => {
     ["features/chat/hooks/use-chat-model-runtime.ts", /dismissLoadFailureToasts\(\);\s*toast\.success\(`\$\{displayName\} loaded on the NPU`/],
     ["features/images/images-page.tsx", /dismissLoadFailureToasts\(\);\s*toast\.success\("Model loaded"/],
     ["features/video/video-page.tsx", /dismissLoadFailureToasts\(\);\s*toast\.success\("Model loaded"/],
-    ["features/audio/hooks/use-audio-model-slot.ts", /isTtsAudioType\(res\.audio_type\)\) \{\s*dismissLoadFailureToasts\(\);/],
+    ["features/audio/hooks/use-audio-model-slot.ts", /isTtsAudioType\(res\.audio_type\)\) \|\| chatModelReadsAloud\(res\)\) \{\s*dismissLoadFailureToasts\(\);/],
   ];
   for (const [file, pin] of pins) assert.match(readSrc(file), pin, file);
 });

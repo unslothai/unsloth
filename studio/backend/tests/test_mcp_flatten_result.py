@@ -431,6 +431,8 @@ def test_resource_link_does_not_displace_structured_content():
 def test_independent_structured_content_is_kept_beside_status_text():
     flat = _flatten_result(_result(_resource_link(), _text("done"), structured = {"total": 42}))
     assert flat == "[resource: <file:///out/gen.png>]\ndone\n{'total': 42}"
+    flat = _flatten_result(_result(_text("42"), structured = {"temperatureF": "42"}))
+    assert flat == "42\n{'temperatureF': '42'}"
 
 
 def test_structured_content_keeps_the_tool_error_prefix():
@@ -765,3 +767,23 @@ def test_lifted_image_follows_block_images_so_a_widget_keeps_its_own():
     )
     payload = json.loads(flat.split("\n" + MCP_IMAGES_SENTINEL, 1)[1])
     assert [p["data"] for p in payload] == [PNG_B64, BIG_PNG_B64]
+
+
+def test_inline_copy_of_an_image_block_is_not_added_twice():
+    other = PNG_B64 + "B" * 4096
+    flat = _flatten_result(
+        _result(_image(BIG_PNG_B64), _text(_unreal_capture()), _text(_unreal_capture(other)))
+    )
+    body, payload = flat.split("\n" + MCP_IMAGES_SENTINEL, 1)
+    assert body.endswith("[2 images returned]")
+    assert [p["data"] for p in json.loads(payload)] == [BIG_PNG_B64, other]
+
+
+def test_filesystem_style_content_mirror_is_not_duplicated():
+    text = "line one\nline two"
+    assert _flatten_result(_result(_text(text), structured = {"content": text})) == text
+    extra = {"content": text, "size": len(text)}
+    assert _flatten_result(_result(_text(text), structured = extra)) == f"{text}\n{extra}"
+    assert _flatten_result(_result(_text("ok"), structured = {"content": "other"})) == (
+        "ok\n{'content': 'other'}"
+    )

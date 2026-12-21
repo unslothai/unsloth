@@ -672,6 +672,12 @@ export const sv = {
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
   },
+  askUser: {
+    label: "Fråga",
+    typeOwn: "Eller skriv ditt eget svar",
+    skip: "Hoppa över",
+    skipMessage: "Hoppa över, bestäm du",
+  },
   computerUse: {
     label: "Datoranvändning",
     pill: "Dator",
@@ -731,7 +737,7 @@ export const sv = {
   },
   managedEngines: {
     strataFullInstall: "Strata kräver en fullständig installation av Unsloth.",
-    useLlamaCpp: "Använd llama.cpp",
+    useLlamaCpp: "Använd Unsloth optimized llama.cpp",
     gpu: "GPU:er",
     gpuHelp: "Välj vilka GPU:er som ska användas.",
     parallelism: "Multi-GPU-läge",
@@ -966,6 +972,19 @@ export const sv = {
     availableBeforeCompaction: "Ledigt före komprimering",
     deferredMcp: "Senarelagda MCP-verktyg",
     connectors: "MCP-anslutningar",
+    autoCompact: {
+      title: "Komprimeras automatiskt vid",
+      auto: "Auto",
+      inherited: "Standard · {value}",
+      help: "Lägre håller chattar lättare. Äldre meddelanden komprimeras tidigare.",
+      untilCompact: "{tokens} kvar till automatisk komprimering",
+      compactsNext: "Komprimeras vid nästa meddelande",
+      compact: "Komprimera",
+      wouldCompactNow: "Skulle komprimera nu",
+      appliesTo: "Gäller för",
+      thisChat: "Bara den här chatten",
+      useForNewChats: "Alltid för den här modellen",
+    },
     memoryTitle: "Minne i den här chatten",
     memoryLabel: "Använd minnet",
     memoryThreadDisabled: "Minnet är avstängt.",
@@ -2690,6 +2709,9 @@ export const sv = {
         ramUnknown: "Den minsta videomodellen behöver cirka {min} GB RAM på CPU; större modeller behöver betydligt mer.",
         performanceEstimate: "Räkna med minuter per brusreduceringssteg: ett klipp på 5 bildrutor i 832x480 från Wan2.1 1.3B med 3 steg tog cirka 4 minuter på 16 CPU-trådar, och ett klipp i full längd med standardinställningar kan ta timmar.",
         confirmAction: "Aktivera ändå",
+        claudeAgent: "Claude Agent (experimentell)",
+        claudeAgentForcedOnByEnv: "Aktiverat av UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "Inaktiverat av UNSLOTH_CLAUDE_AGENT.",
         loadError: "Det gick inte att läsa in inställningarna för utvecklarläge.",
         saveError: "Det gick inte att spara inställningarna för utvecklarläge.",
       },
@@ -2859,6 +2881,13 @@ export const sv = {
           "Visa Unsloth-ikonen i menyraden i macOS. När den är dold ligger Unsloth kvar i Dock i stället, även när programmet startar vid inloggning.",
         menuBarIconSaveError:
           "Det gick inte att uppdatera inställningen för menyradsikonen.",
+        hideFromDock: "Dölj från Dock",
+        hideFromDockDescription:
+          "Tar bort Dock-symbolen och Cmd-Tab-posten när Unsloth-fönstret är stängt, så att Unsloth körs från menyraden. De kommer tillbaka när fönstret är öppet.",
+        hideFromDockNeedsMenuBar:
+          "Slå först på Visa i menyraden: utan menyradsikonen är Dock-symbolen det enda sättet att komma tillbaka till Unsloth.",
+        hideFromDockSaveError:
+          "Det gick inte att uppdatera inställningen för att dölja från Dock.",
         loadError:
           "Det gick inte att läsa in inställningen för start vid inloggning.",
         saveError:
@@ -2933,7 +2962,7 @@ export const sv = {
         speedLimitDescription:
           "Ingen gräns om inget värde anges. En begränsad nedladdning använder HTTPS.",
         speedLimitNoLimit: "Ingen gräns",
-        speedLimitInvalid: "Ange ett tal i Mbit/s eller lämna fältet tomt.",
+        speedLimitInvalid: "Ange ett tal i {unit} eller lämna fältet tomt.",
         speedLimitUsesHttps: "Så länge en hastighetsgräns är satt använder nedladdningar HTTPS. Filer över 50 GB använder fortfarande Xet, utan gränsen.",
       },
       uploads: {
@@ -3513,7 +3542,7 @@ export const sv = {
         sharedWithSystemRam: "Delas med systemets RAM",
         estimatedAvailable: "Uppskattat tillgängligt: {value}",
         alsoSystemRam: "Kan även låna upp till {value} system-RAM",
-        llamaCppBuild: "llama.cpp {backend}-bygge",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend}-bygge",
         ggufInference: "Minne för GGUF-modeller",
         unavailable: "otillgänglig",
         detecting: "Kontrollerar GPU:er ...",
@@ -3551,27 +3580,27 @@ export const sv = {
         title: "GGUF-inferensmotor",
         label: "Beräkningsbakände",
         description:
-          "Bakänden som llama.cpp använder för att köra GGUF-modeller.",
-        runningOn: "llama.cpp kör för närvarande på {backend}.",
-        hint: "Installerar llama.cpp-bygget för denna bakände och behåller det mellan uppdateringar. Användbart när det automatiska valet kraschar eller din GPU-drivrutin inte stöder den. Endast bakändar med ett bygge för denna dator listas; träningen påverkas inte.",
+          "Bakänden som Unsloth optimized llama.cpp använder för att köra GGUF-modeller.",
+        runningOn: "Unsloth optimized llama.cpp kör för närvarande på {backend}.",
+        hint: "Installerar Unsloth optimized llama.cpp-bygget för denna bakände och behåller det mellan uppdateringar. Användbart när det automatiska valet kraschar eller din GPU-drivrutin inte stöder den. Endast bakändar med ett bygge för denna dator listas; träningen påverkas inte.",
         autoWith: "Automatiskt ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm är inte installerat",
           rocmNoAccess: "ingen åtkomst till GPU:n",
-          otherRelease: "kräver en uppdatering av llama.cpp",
+          otherRelease: "kräver en uppdatering av Unsloth optimized llama.cpp",
           checkFailed: "kunde inte kontrolleras",
           noBuild: "ingen build för den här datorn",
         },
         apply: "Tillämpa",
         applying: "Installerar ...",
         applyHint:
-          "Hämtar det nya bygget och startar om llama.cpp. En inläst modell avlastas.",
+          "Hämtar det nya bygget och startar om Unsloth optimized llama.cpp. En inläst modell avlastas.",
         applyHintWithSize:
-          "Hämtar {size} och startar om llama.cpp. En inläst modell avlastas.",
-        switchedTo: "llama.cpp kör nu på {backend}.",
-        switchFailed: "Det gick inte att byta llama.cpp-bakände.",
+          "Hämtar {size} och startar om Unsloth optimized llama.cpp. En inläst modell avlastas.",
+        switchedTo: "Unsloth optimized llama.cpp kör nu på {backend}.",
+        switchFailed: "Det gick inte att byta Unsloth optimized llama.cpp-bakände.",
         switchInterrupted: "Bytet avbröts innan det slutfördes.",
         envLocked:
           "Anges till {backend} av miljövariabeln UNSLOTH_LLAMA_CPP_BACKEND, som åsidosätter denna inställning.",
@@ -3580,7 +3609,7 @@ export const sv = {
           description: "Använd ditt eget llama-server-bygge.",
           hint: "Välj llama.cpp-katalogen som innehåller llama-server, eller ett bygge där den finns under build/bin. Den anpassade körmiljön används för GGUF-chatt, inbäddningar och röstmodeller som stöds. Miljövariabler har fortfarande företräde.",
           automatic: "Automatiskt (medföljande)",
-          bundled: "Använder llama.cpp-körmiljön som installerats av Unsloth.",
+          bundled: "Använder Unsloth optimized llama.cpp-körmiljön som installerats av Unsloth.",
           active:
             "Din anpassade llama-server används vid nästa modellinläsning.",
           environmentManaged: "Hanteras av miljövariabeln {variable}.",
@@ -3606,7 +3635,7 @@ export const sv = {
         },
         unsupported: {
           notInstalled:
-            "Ingen hanterad llama.cpp-installation hittades, så det finns ingen bakände att byta.",
+            "Ingen hanterad Unsloth optimized llama.cpp-installation hittades, så det finns ingen bakände att byta.",
           localLink:
             "llama.cpp är en lokal katalog som du själv har länkat, så Unsloth ersätter den inte.",
           sourceBuild:
@@ -3619,7 +3648,7 @@ export const sv = {
             "Uppdateringskontroller är inaktiverade (UNSLOTH_DISABLE_UPDATE_CHECK=1), så tillgängliga bakändar slås inte upp.",
         },
         llamaBackendKeywords:
-          "llama.cpp bakände gguf inferens cuda rocm hip vulkan metal cpu gpu accelerator förbyggd byta motor anpassad sökväg katalog mapp llama-server körbar fil binär llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "Unsloth optimized llama.cpp bakände gguf inferens cuda rocm hip vulkan metal cpu gpu accelerator förbyggd byta motor anpassad sökväg katalog mapp llama-server körbar fil binär Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "Modellinläsning",
@@ -3829,6 +3858,10 @@ export const sv = {
       configurationFlagsSuffix: "för flaggor.",
       modelNote:
         "Claude Code och Codex kräver en GGUF-modell som körs av llama-server, eller en MLX-modell. Andra agenter kan även använda transformerbaserade modeller; ta bort --model för att använda modellen som redan är inläst i Unsloth.",
+      health: {
+        notDetected: "Hittades inte",
+        terminal: "Kontrollera inställningarna för {agent} i terminalen.",
+      },
       subagent: {
         title: "Använd en lokal modell som underagent",
         description:
@@ -3838,7 +3871,7 @@ export const sv = {
         usagePrompt: "Skriv sedan i {agent}:",
         copyUsagePrompt: "Kopiera uppmaning för underagent",
         defaultPrompt:
-          "Starta en lokal agent för att implementera denna funktion.",
+          "Be en lokal agent förklara hur funktionen fungerar.",
         opencodePrompt: "@unsloth hitta orsaken till det här testfelet",
       },
       quickstart: {
@@ -3876,7 +3909,7 @@ export const sv = {
         launch: "Starta agenten eller skriv bara ut kommandot och miljön.",
         persist: "Behåll Unsloth-hanterad agentlagring mellan körningar.",
         asSubagent:
-          "Låt föräldraagenten behålla sin nuvarande modell och registrera Unsloth som en lokal underagent (Claude Code, Codex, OpenCode och Pi).",
+          "Låt föräldraagenten behålla sin nuvarande modell och registrera Unsloth som en lokal underagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode och Pi).",
         apiKey: "Ange din Unsloth-API-nyckel (eller ställ in UNSLOTH_API_KEY).",
         reasoning:
           "Använd resonemang i chatten: på, av eller automatiskt. Automatiskt följer modellens chattmall, vilket vanligtvis innebär på.",
@@ -3893,6 +3926,14 @@ export const sv = {
         title: "Skicka argument till agenten",
         description:
           "Argument efter Unsloth-flaggorna vidarebefordras till själva agenten, så inbyggda kommandon som resume fungerar fortfarande:",
+      },
+      claudeDesktop: {
+        description:
+          "Använd din inlästa modell i Claude Desktop-appen. Claude startas om vid anslutning.",
+        disconnect: "Koppla från",
+        quitBody:
+          "Det måste avslutas för att växla. Allt du inte har skickat går förlorat.",
+        quitTitle: "Claude Desktop är öppet",
       },
       dryRun: {
         title: "Förhandsgranska utan att starta",
@@ -4075,6 +4116,9 @@ export const sv = {
         "Äldre turer flyttas till ett sökbart arkiv när en chatt fyller sin kontext.",
       autoCompactKeywords:
         "komprimering komprimera autokomprimering kontextfönster trunkera rullande kontrollpunkt marginal arkiv hämtning återkallning rag sök compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall search",
+      autoCompactAt: "Komprimeras automatiskt vid",
+      autoCompactAtDescription:
+        "För modeller och chattar utan egen inställning. Lägre håller chattar lättare.",
       keepRunningWhenTabClosed: "Fortsätt när fliken stängs",
       keepRunningWhenTabClosedDescription:
         "Svar, webbsökning och Deep Research fortsätter på servern när fliken stängs. Stäng av för att stoppa dem i stället.",
@@ -4153,6 +4197,9 @@ export const sv = {
         visibility: "Verktygsanrop",
         visibilityDescription:
           "Hur verktygsaktivitet öppnas. Du kan fortfarande fälla ut eller ihop valfritt anrop själv.",
+        followUpQuestions: "Följdfrågor",
+        followUpQuestionsDescription:
+          "Låt modellen ställa en kort flervalsfråga när en förfrågan är otydlig.",
         foldIntoThinking: "Gruppera verktygsanrop under Resonemang",
         foldIntoThinkingDescription:
           "Visa en turs verktygsanrop i dess Resonemang-block i stället för på egna rader.",
@@ -4755,7 +4802,7 @@ export const sv = {
       packageVersion: "Paketversion",
       backendVersion: "Backendversion",
       desktopAppVersionUnavailable: "Inte tillgänglig",
-      llamaCppVersion: "llama.cpp-version",
+      llamaCppVersion: "Unsloth optimized llama.cpp-version",
       audioCppVersion: "audio.cpp-version",
       mlxVersion: "MLX-version",
       fastflowlmVersion: "FastFlowLM-version",
@@ -7467,7 +7514,7 @@ export const sv = {
     noItemisedNotes:
       "Den här versionen är äldre än specificerade versionsnyheter, så dess ändringar kan inte jämföras.",
     compareFailed: "Det gick inte att jämföra dessa versioner.",
-    llamaChangesLabel: "Nya ändringar i llama.cpp från {from} till {to}",
+    llamaChangesLabel: "Nya ändringar i Unsloth optimized llama.cpp från {from} till {to}",
     showingChanges: "Visar {shown} av {total} ändringar",
     noCarriedChanges: "Inga nya medföljande ändringar listas för den här versionen.",
     notesFor: "Versionsnyheter för {release}",
@@ -7634,8 +7681,48 @@ export const sv = {
     update: "Uppdatera",
     undo: "Ångra",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "Experimentell",
+    intro: "Använd Claude Code med en API-nyckel eller molnleverantör.",
+    turnOn: "Aktivera",
+    turningOn: "Aktiverar...",
+    forcedOff: "Inaktiverat av UNSLOTH_CLAUDE_AGENT.",
+    checking: "Kontrollerar Claude Code...",
+    ready: "Klar",
+    notReady: "Claude Code är inte redo",
+    stepInstall: "Installera Claude Code",
+    stepInstallHelp: "Kör i en terminal.",
+    stepInstallNpm: "Eller med Node.js:",
+    stepInstallOther: "Andra sätt att installera",
+    stepSignIn: "Konfigurera leverantören",
+    stepSignInHelp: "Ange autentiseringsuppgifterna innan du startar Studio.",
+    stepCheck: "Kontrollera igen",
+    stepCheckHelp: "Kontrolleras igen när du kommer tillbaka.",
+    sdkMissing: "Claude Agent SDK saknas.",
+    sdkManual: "Eller installera det manuellt:",
+    install: "Installera",
+    installing: "Installerar...",
+    checkFailed: "Det gick inte att kontrollera Claude Code.",
+    checkAgain: "Kontrollera igen",
+    models: "Modeller",
+    modelsSelected: "{count} valda",
+    moreModels: "Fler modeller",
+    advanced: "Avancerat",
+    extraModels: "Lägg till ett annat modell-ID",
+    extraModelsHelp: "En per rad.",
+    maxTokens: "Gräns för Max Tokens",
+    maxTokensHelp: "Lämna tomt för varje modells gräns.",
+    connect: "Anslut",
+    save: "Spara anslutning",
+    cancel: "Avbryt",
+    pickModel: "Välj minst en modell.",
+    copy: "Kopiera",
+    copied: "Kopierat",
+  },
   generationStats: {
     working: "Arbetar...",
+    startingClaude: "Startar Claude...",
     processingPrompt: "Bearbetar prompt {percent}%",
     compactingContext: "Komprimerar kontext...",
     timeLeft: "{eta} kvar",
@@ -8009,9 +8096,9 @@ export const sv = {
       information: "Information",
     },
     llama: {
-      update: "Uppdatera llama.cpp",
+      update: "Uppdatera Unsloth optimized llama.cpp",
       updating: "Uppdaterar...",
-      updated: "llama.cpp uppdaterades till {tag}.",
+      updated: "Unsloth optimized llama.cpp uppdaterades till {tag}.",
       latestBuild: "det senaste bygget",
       modelReloaded: "Din modell lästes in igen.",
       reloadToEnable: "Läs in modellen igen för att aktivera {drafter}.",
@@ -8042,10 +8129,10 @@ export const sv = {
       mtpNotFoundLocal:
         "Den här lokala modellen stöder MTP, men ingen matchande drafterfil hittades. Lägg dess mtp-*.gguf bredvid modellen eller i dess MTP-mapp och läs sedan in modellen igen.",
       mtpNotFoundRemote:
-        "Modellen stöder MTP, men dess drafterfil kunde inte hämtas. MTP är därför av och modellen faller tillbaka på spekulativ n-gram-avkodning där llama.cpp-bygget stöder det. Kontrollera nätverksanslutningen eller åtkomsten till Hugging Face och läs sedan in modellen igen för att försöka hämta draftern på nytt.",
+        "Modellen stöder MTP, men dess drafterfil kunde inte hämtas. MTP är därför av och modellen faller tillbaka på spekulativ n-gram-avkodning där Unsloth optimized llama.cpp-bygget stöder det. Kontrollera nätverksanslutningen eller åtkomsten till Hugging Face och läs sedan in modellen igen för att försöka hämta draftern på nytt.",
       notInBuild:
-        "{drafter} finns inte i det installerade llama.cpp-bygget, så modellen körs utan det.",
-      updateToEnable: "Uppdatera llama.cpp för att aktivera det.",
+        "{drafter} finns inte i det installerade Unsloth optimized llama.cpp-bygget, så modellen körs utan det.",
+      updateToEnable: "Uppdatera Unsloth optimized llama.cpp för att aktivera det.",
     },
     context: {
       aboveFreeMemory:
@@ -8620,8 +8707,8 @@ export const sv = {
       anePrefillHint: "Läser långa prompter snabbare genom att köra en del av varje lager på Neural Engine bredvid GPU:n. Svaren kan ändras något. Första inläsningen tar längre tid medan den här Macen mäts.",
     },
     engram: {
-      unsupportedSwapped: "Den här llama.cpp-versionen kan inte läsa in en separat tabell, så nästa inläsning misslyckas. Uppdatera llama.cpp eller välj den inbyggda tabellen.",
-      unsupported: "Att byta tabell kräver en nyare llama.cpp. Uppdatera den för att välja en annan precision.",
+      unsupportedSwapped: "Den här Unsloth optimized llama.cpp-versionen kan inte läsa in en separat tabell, så nästa inläsning misslyckas. Uppdatera Unsloth optimized llama.cpp eller välj den inbyggda tabellen.",
+      unsupported: "Att byta tabell kräver en nyare Unsloth optimized llama.cpp. Uppdatera den för att välja en annan precision.",
       downloadsTable: "Nästa inläsning laddar ned {precision}-tabellen ({size}).",
       builtInNotNeeded: "Den inbyggda {precision}-tabellen ({size}) behövs inte.",
       downloadsBuiltIn: "Nästa inläsning laddar ned den inbyggda {precision}-tabellen ({size}).",
