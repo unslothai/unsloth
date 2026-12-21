@@ -13121,6 +13121,64 @@ def _argv_fit_on_max_target(cmd: Sequence[str], env: Mapping[str, str], max_mib:
 # 69.0 vs 68.8 (the split path: 70.3 and 61.4).
 _MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
 _LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
+# llama.cpp LLAMA_MOE_CPU_MISS: compute expert-cache misses on a CPU pool, promote to VRAM after LLAMA_MOE_CPU_POOL_PROMOTE
+# uses. Wins on spilled Qwen4 only behind a slow host link (PR #24792 has the per-host table); not bit-identical (KLD 0.023).
+_MOE_CPU_MISS_SWITCH_ENV = "UNSLOTH_MOE_CPU_MISS"
+_LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
+_LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
+_MOE_CPU_MISS_PROMOTE = "4"
+# Measured only on 12 / 16 GB Linux cards (8 GB takes another plan).
+_MOE_CPU_MISS_MAX_LINK_GBPS = 16.0
+_MOE_CPU_MISS_MIN_PHYSICAL_CORES = 8
+_MOE_CPU_MISS_MIN_VRAM_MIB = 11 * 1024
+_MOE_CPU_MISS_MAX_VRAM_MIB = 17 * 1024
+_MOE_CPU_MISS_PLATFORMS = ("linux",)
+
+
+def _moe_cpu_miss_host_wins(
+    link_gbps: Optional[float],
+    physical_cores: Optional[int],
+    vram_total_mib: Optional[float],
+    platform: str,
+) -> bool:
+    """Whether CPU-computed expert misses should beat uploading them on this host. Unknown link or cores = False."""
+    if not any(str(platform or "").startswith(p) for p in _MOE_CPU_MISS_PLATFORMS):
+        return False
+    if link_gbps is None or link_gbps <= 0 or link_gbps > _MOE_CPU_MISS_MAX_LINK_GBPS:
+        return False
+    if physical_cores is None or physical_cores < _MOE_CPU_MISS_MIN_PHYSICAL_CORES:
+        return False
+    return vram_total_mib is not None and (
+        _MOE_CPU_MISS_MIN_VRAM_MIB <= vram_total_mib <= _MOE_CPU_MISS_MAX_VRAM_MIB
+    )
+
+
+def _moe_cpu_miss_link_gbps(
+    gpu_index: Optional[int], ids_are_pci: Optional[bool]
+) -> Optional[float]:
+    """Host link of the launch's GPU: by index when Studio's ids are nvidia-smi indices, else only when every card agrees."""
+    links = LlamaCppBackend._nvidia_host_links()
+    if ids_are_pci is True and gpu_index is not None:
+        return links.get(gpu_index)
+    values = set(links.values())
+    return values.pop() if len(values) == 1 else None
+
+
+def _moe_cpu_miss_physical_cores() -> Optional[int]:
+    """Physical cores as llama.cpp counts them on Linux x86, else psutil's count."""
+    try:
+        if sys.platform.startswith("linux") and os.uname().machine.lower() in ("x86_64", "amd64"):
+            count = _linux_math_core_count()
+            if count:
+                return count
+    except Exception:
+        pass
+    try:
+        import psutil
+        count = psutil.cpu_count(logical = False)
+        return int(count) if count and count > 0 else None
+    except Exception:
+        return None
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -13342,6 +13400,8 @@ def _cuda_pin_env(
     qwen35moe: bool = False,
     lib_dir: Optional[Path] = None,
     gpu_sm: Optional[Union[int, Callable[[], Optional[int]]]] = None,
+    host_link_gbps: Optional[Union[float, Callable[[], Optional[float]]]] = None,
+    physical_cores: Optional[Union[int, Callable[[], Optional[int]]]] = None,
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
     already set (inherited) is left alone, and for the Gemma pair so is its partner. ``cpu_share``: Studio
@@ -13496,6 +13556,36 @@ def _cuda_pin_env(
         and _argv_moe_cpu_share(cmd) > 0
     ):
         added[_LLAMA_MOE_CPU_POOL_ENV] = "1"
+    _cpu_miss_switch = _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env)
+    if (
+        (qwen4 or _cpu_miss_switch == "on")
+        and _cpu_miss_switch != "off"
+        and _argv_moe_cache_enabled(cmd)
+        and _LLAMA_MOE_CPU_MISS_ENV not in env
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_MISS_ENV)
+    ):
+        if _cpu_miss_switch == "on":
+            _cpu_miss_on = True
+            logger.info("MoE CPU misses: on (%s=1).", _MOE_CPU_MISS_SWITCH_ENV)
+        else:
+            _link = host_link_gbps() if callable(host_link_gbps) else host_link_gbps
+            _cores = physical_cores() if callable(physical_cores) else physical_cores
+            _cpu_miss_on = _moe_cpu_miss_host_wins(_link, _cores, gpu_total_mib, sys.platform)
+            logger.info(
+                "MoE CPU misses: %s by the host rule (link %s GB/s, limit %.2f; %s physical cores, min %d; %s; "
+                "set %s=1 or 0 to override).",
+                "on" if _cpu_miss_on else "off",
+                "unknown" if _link is None else f"{_link:.2f}",
+                _MOE_CPU_MISS_MAX_LINK_GBPS,
+                "unknown" if _cores is None else _cores,
+                _MOE_CPU_MISS_MIN_PHYSICAL_CORES,
+                sys.platform,
+                _MOE_CPU_MISS_SWITCH_ENV,
+            )
+        if _cpu_miss_on:
+            added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
+            if _LLAMA_MOE_CPU_POOL_PROMOTE_ENV not in env:
+                added[_LLAMA_MOE_CPU_POOL_PROMOTE_ENV] = _MOE_CPU_MISS_PROMOTE
     qwen38_spilled_mtp = (
         qwen38_gqa6
         and (gpu_total_mib or 0) >= _QWEN38_PACK_MIN_TOTAL_MIB
@@ -52826,6 +52916,10 @@ class LlamaCppBackend:
                                     if len(_pin_gpu_ids) == 1
                                     else None
                                 ),
+                                host_link_gbps = lambda _i = (
+                                    _pin_gpu_ids[0] if len(_pin_gpu_ids) == 1 else None
+                                ): (_moe_cpu_miss_link_gbps(_i, self._GPU_IDS_ARE_PCI_INDICES)),
+                                physical_cores = _moe_cpu_miss_physical_cores,
                             )
                         )
                         if _pin_env is not None:
@@ -52833,7 +52927,7 @@ class LlamaCppBackend:
                             logger.info(
                                 "CUDA pins: %s.",
                                 ", ".join(
-                                    f"{k}=1"
+                                    f"{k}={_pin_env[k]}"
                                     for k in sorted(set(_pin_env) - set(env))
                                     if k.startswith(
                                         (
@@ -67170,6 +67264,7 @@ _binary_scan.register(
             _LLAMA_DFLASH2_CONV_FUSE_ENV,
             _LLAMA_DFLASH2_HEAD_VIEW_ENV,
             _NEMOCHONK_MOE_PREFETCH_ENV,
+            _LLAMA_MOE_CPU_MISS_ENV,
         )
     ),
 )
