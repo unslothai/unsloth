@@ -2993,9 +2993,12 @@ export function ImagesPage({
     })();
   }, [selected, ensureSrc]);
 
+  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh> | null>(null);
+
   // Drop an image from the strip. `discardBlob` is for a real delete: the bytes are gone, so
   // the object URL is revoked and any in-flight fetch discards. An archived image keeps both.
   const dropFromStrip = useCallback((id: string, discardBlob: boolean) => {
+    pendingGallery.current?.removed.add(id);
     if (discardBlob) {
       galleryCache.srcById.delete(id);
       galleryCache.thumbById.delete(id);
@@ -6164,17 +6167,16 @@ export function ImagesPage({
     runTarget.current = external ? "connection" : undefined;
     // Poll the backend's per-step progress across the whole run. A named poll body also serves the
     // visibilitychange listener, so a throttled tab catches up when visible.
-    let pendingRefresh: ((active: boolean) => void) | null = null;
     let pollInFlight = false;
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
-        const refresh = pendingRefresh;
+        const pending = pendingGallery.current;
         const p = await getGenerateProgress();
         // A slow poll can outlive its POST or land during the next run.
-        if (!isMounted.current || refresh !== pendingRefresh) return;
-        refresh?.(p.active);
+        if (!isMounted.current || pending !== pendingGallery.current) return;
+        pending?.poll(p.active);
         setGenStep((prev) => {
           if (!p.active) return null;
           if (prev && sameGenerateProgress(prev, p)) return prev;
@@ -6219,13 +6221,14 @@ export function ImagesPage({
         const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
         let res: DiffusionGenerateResponse;
         try {
-          pendingRefresh = createGalleryIdleRefresh(refreshLoadedGallery);
-          res = await generateDiffusionImage(requestFor(i), {
-            id: sequenceId,
-            more: i < runTotal - 1,
-          }).finally(() => {
-            pendingRefresh = null;
-          });
+          const pending = createGalleryIdleRefresh(refreshLoadedGallery);
+          pendingGallery.current = pending;
+          try {
+            res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
+            res = { ...res, images: pending.remaining(res.images) };
+          } finally {
+            pendingGallery.current = null;
+          }
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;

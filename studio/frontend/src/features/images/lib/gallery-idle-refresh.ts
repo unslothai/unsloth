@@ -6,9 +6,20 @@
 // POST still owns selection, errors and advancing to the next run.
 export function createGalleryIdleRefresh(refresh: () => void) {
   let wasActive = false;
-  return (active: boolean) => {
+  const poll = (active: boolean) => {
     const becameIdle = wasActive && !active;
     wasActive = active;
     if (becameIdle) refresh();
+  };
+
+  // A record exposed by the refresh may already have been archived or deleted
+  // by the time its original response arrives.
+  const removed = new Set<string>();
+  return {
+    poll,
+    removed,
+    remaining<T extends { id: string }>(images: T[]): T[] {
+      return images.filter((image) => !removed.has(image.id));
+    },
   };
 }

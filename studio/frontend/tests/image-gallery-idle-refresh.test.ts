@@ -7,7 +7,7 @@ import { createGalleryIdleRefresh } from "../src/features/images/lib/gallery-idl
 
 test("a pending POST refreshes once when generation goes idle, never on startup idle", () => {
   let calls = 0;
-  const poll = createGalleryIdleRefresh(() => calls++);
+  const { poll } = createGalleryIdleRefresh(() => calls++);
   poll(false);
   poll(true);
   poll(true);
@@ -20,11 +20,23 @@ test("a pending POST refreshes once when generation goes idle, never on startup 
 test("activity from a previous POST does not arm the next run", () => {
   let calls = 0;
   const refresh = () => calls++;
-  createGalleryIdleRefresh(refresh)(true);
+  createGalleryIdleRefresh(refresh).poll(true);
   const next = createGalleryIdleRefresh(refresh);
-  next(false);
+  next.poll(false);
   assert.equal(calls, 0);
-  next(true);
-  next(false);
+  next.poll(true);
+  next.poll(false);
   assert.equal(calls, 1);
+});
+
+test("a delayed response keeps only batch results still eligible for display and selection", () => {
+  const pending = createGalleryIdleRefresh(() => {});
+  const images = [{ id: "archived" }, { id: "kept" }, { id: "deleted" }];
+  pending.poll(true);
+  pending.poll(false);
+  pending.removed.add("archived");
+  pending.removed.add("deleted");
+  assert.deepEqual(pending.remaining(images), [images[1]]);
+  assert.deepEqual(pending.remaining([images[0]]), []);
+  assert.deepEqual(createGalleryIdleRefresh(() => {}).remaining(images), images);
 });
