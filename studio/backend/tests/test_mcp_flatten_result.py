@@ -765,3 +765,13 @@ def test_lifted_image_follows_block_images_so_a_widget_keeps_its_own():
     )
     payload = json.loads(flat.split("\n" + MCP_IMAGES_SENTINEL, 1)[1])
     assert [p["data"] for p in payload] == [PNG_B64, BIG_PNG_B64]
+
+
+def test_inline_copy_of_an_image_block_is_not_added_twice():
+    other = PNG_B64 + "B" * 4096
+    flat = _flatten_result(
+        _result(_image(BIG_PNG_B64), _text(_unreal_capture()), _text(_unreal_capture(other)))
+    )
+    body, payload = flat.split("\n" + MCP_IMAGES_SENTINEL, 1)
+    assert body.endswith("[2 images returned]")
+    assert [p["data"] for p in json.loads(payload)] == [BIG_PNG_B64, other]
