@@ -3336,6 +3336,7 @@ def _checkpoint_weight_names(
     subfolder = None,
     variant = None,
     cache_dir = None,
+    use_safetensors = None,
 ):
     # Checkpoint tensor names (safetensors index/header or sharded .bin index); None when unknown. Never unpickles a .bin.
     import json, os
@@ -3349,76 +3350,72 @@ def _checkpoint_weight_names(
     index_name = _add_variant("model.safetensors.index.json")
     single_name = _add_variant("model.safetensors")
     bin_index_name = _add_variant("pytorch_model.bin.index.json")
-    if os.path.isdir(str(model_name)):
-        model_name = os.path.join(model_name, subfolder) if subfolder else model_name
-        index_path = os.path.join(model_name, index_name)
-        if os.path.isfile(index_path):
-            with open(index_path, "r", encoding = "utf-8") as f:
-                return set(json.load(f).get("weight_map", {}))
-        single_path = os.path.join(model_name, single_name)
-        if os.path.isfile(single_path):
-            from safetensors import safe_open
-            with safe_open(single_path, framework = "pt") as f:
-                return set(f.keys())
-        bin_index_path = os.path.join(model_name, bin_index_name)
-        if os.path.isfile(bin_index_path):
-            with open(bin_index_path, "r", encoding = "utf-8") as f:
-                return set(json.load(f).get("weight_map", {})) or None
-        return None
-    try:
-        from huggingface_hub import hf_hub_download
-        index_path = hf_hub_download(
-            model_name,
-            index_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = local_files_only,
-            cache_dir = cache_dir,
-        )
-        with open(index_path, "r", encoding = "utf-8") as f:
-            return set(json.load(f).get("weight_map", {}))
-    except Exception:
-        pass
-    try:
-        # An unsharded checkpoint already in the cache: read its header, never download it.
-        from safetensors import safe_open
-        single_path = hf_hub_download(
-            model_name,
-            single_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = True,
-            cache_dir = cache_dir,
-        )
-        with safe_open(single_path, framework = "pt") as f:
-            return set(f.keys())
-    except Exception:
-        pass
-    if not local_files_only and not subfolder and not variant:
-        # get_safetensors_metadata reads the repo root's unvarianted files only.
-        try:
-            from huggingface_hub import get_safetensors_metadata
+    bin_name = _add_variant("pytorch_model.bin")
+    local = os.path.isdir(str(model_name))
 
-            meta = get_safetensors_metadata(model_name, token = token, revision = revision)
-            names = set(getattr(meta, "weight_map", {}) or {})
-            if names:
-                return names
-        except Exception:
-            pass
-    try:
-        bin_index_path = hf_hub_download(
-            model_name,
-            bin_index_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = local_files_only,
-            cache_dir = cache_dir,
-        )
-        with open(bin_index_path, "r", encoding = "utf-8") as f:
+    def _find(filename, *, weights = False):
+        if local:
+            path = os.path.join(model_name, subfolder or "", filename)
+            return path if os.path.isfile(path) else None
+        try:
+            return hf_hub_download(
+                model_name,
+                filename,
+                token = token,
+                revision = revision,
+                subfolder = subfolder or None,
+                local_files_only = weights or offline,
+                cache_dir = cache_dir,
+            )
+        except LocalEntryNotFoundError:
+            if not (offline or weights):
+                raise
+            return None
+        except EntryNotFoundError:
+            return None
+
+    def _index_names(path):
+        with open(path, "r", encoding = "utf-8") as f:
             return set(json.load(f).get("weight_map", {})) or None
+
+    try:
+        if not local:
+            from huggingface_hub import constants, hf_hub_download
+            from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+        offline = local or local_files_only or constants.HF_HUB_OFFLINE
+        prefix = f"{str(subfolder).strip('/')}/" if subfolder else ""
+        if use_safetensors is not False:
+            pinned = isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
+            if offline or pinned:
+                single = _find(single_name, weights = True)
+                if single:
+                    from safetensors import safe_open
+                    with safe_open(single, framework = "pt") as f:
+                        return set(f.keys()) or None
+            if not offline:
+                from huggingface_hub import parse_safetensors_file_metadata
+                try:
+                    metadata = parse_safetensors_file_metadata(
+                        model_name, prefix + single_name, token = token, revision = revision
+                    )
+                    return set(metadata.tensors) or None
+                except EntryNotFoundError:
+                    pass
+            index = _find(index_name)
+            if index:
+                return _index_names(index)
+            if use_safetensors is True:
+                return None
+        if offline:
+            if _find(bin_name, weights = True):
+                return None
+        else:
+            from huggingface_hub import file_exists
+            if file_exists(model_name, prefix + bin_name, token = token, revision = revision):
+                return None
+        bin_index = _find(bin_index_name)
+        return _index_names(bin_index) if bin_index else None
     except Exception:
         return None
 
@@ -3513,6 +3510,7 @@ def _get_remote_composite_text_only(
     variant = None,
     cache_dir = None,
     code_revision = None,
+    use_safetensors = None,
 ):
     # Returns (text_config, key_mapping, text_parameter_names), or None for the full-model load.
     if not trust_remote_code or not _is_remote_code_config(model_config):
@@ -3542,6 +3540,11 @@ def _get_remote_composite_text_only(
                 break
         if text_config is None:
             return None
+    if any(
+        getattr(config, "transformers_weights", None) is not None
+        for config in (model_config, text_config)
+    ):
+        return None
     text_config = copy.copy(text_config)
     qc = getattr(model_config, "quantization_config", None)
     if qc is not None and getattr(text_config, "quantization_config", None) is None:
@@ -3583,6 +3586,7 @@ def _get_remote_composite_text_only(
         subfolder = subfolder,
         variant = variant,
         cache_dir = cache_dir,
+        use_safetensors = use_safetensors,
     )
     prefix = _infer_text_submodel_prefix(expected, names)
     if prefix is None:
