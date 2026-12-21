@@ -138,6 +138,7 @@ import {
   isContextCommand,
   isRewindCommand,
   isSkillsCommand,
+  askUserDrafts,
   takeAskUserLiteralReply,
   useContextReportStore,
   useRewindDialogStore,
@@ -4475,6 +4476,7 @@ const Composer: FC<{
     incognito,
   });
   const draftKey = composerDraftKey(draftThreadId, shareDraft);
+  const formRef = useRef<HTMLFormElement | null>(null);
   const draftScope = incognito
     ? INCOGNITO_DRAFT_SCOPE
     : `${draftKey}:${threadListItemId}`;
@@ -4692,18 +4694,23 @@ const Composer: FC<{
     }
     if (composerText === remoteDraftRef.current) return;
     remoteDraftRef.current = null;
-    if (shareDraft) publishDraft(composerText, draftSource);
+    const form = formRef.current;
+    const reply = form && askUserDrafts.get(form);
+    const displaced = reply && reply.threadId === threadListItemId && reply.option === composerText;
+    const text = displaced ? reply.draft : composerText;
+    if (form && reply && !displaced) askUserDrafts.delete(form);
+    if (shareDraft) publishDraft(text, draftSource);
     if (!shareDraft) {
-      pendingDraftRef.current = { key: draftKey, text: composerText };
-      stageComposerDraft(draftKey, composerText);
+      pendingDraftRef.current = { key: draftKey, text };
+      stageComposerDraft(draftKey, text);
     }
     const t = setTimeout(() => {
-      writeComposerDraft(draftKey, composerText);
+      writeComposerDraft(draftKey, text);
       pendingDraftRef.current = null;
     }, 300);
     draftSaveTimerRef.current = t;
     return () => clearTimeout(t);
-  }, [composerText, draftScope, draftKey, draftSource, shareDraft, aui]);
+  }, [composerText, draftScope, draftKey, draftSource, shareDraft, aui, threadListItemId]);
   useEffect(() => () => {
     const pending = pendingDraftRef.current;
     if (pending && !sentTextGuardBlocksDraft(justSentRef.current, pending.text, pending.key)) {
@@ -5917,8 +5924,6 @@ const Composer: FC<{
     [],
   );
 
-  // Submitting through the form keeps queueing, indexing holds and draft clearing identical.
-  const formRef = useRef<HTMLFormElement | null>(null);
   // Mirrored into state so the publish effect re-runs on mount; see usePublishedFrame.
   const [composerEl, setComposerEl] = useState<HTMLFormElement | null>(null);
   const attachComposer = useCallback((node: HTMLFormElement | null) => {

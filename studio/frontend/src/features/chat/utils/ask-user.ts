@@ -47,6 +47,12 @@ export function askUserOptions(raw: unknown): string[] {
   return options.slice(0, MAX_OPTIONS);
 }
 
+export const askUserDrafts = new WeakMap<HTMLFormElement, {
+  threadId: string;
+  option: string;
+  draft: string;
+}>();
+
 let literalReply: (() => void) | null = null;
 
 export function markAskUserLiteralReply(cancel: () => void): void {

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import {
   askUserChosen,
+  askUserDrafts,
   askUserOptions,
   askUserShown,
   markAskUserLiteralReply,
@@ -102,12 +103,18 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
       keptDraft.current = text;
     }
     injected.current = option;
+    askUserDrafts.set(form, {
+      threadId: aui.threadListItem().getState().id,
+      option,
+      draft: keptDraft.current ?? "",
+    });
     composer.setText(option);
     setSent(option);
     // Two frames, so the composer has rendered the text it now sends.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         markAskUserLiteralReply(() => {
+          askUserDrafts.delete(form);
           if (composer.getState().text === option && keptDraft.current) {
             composer.setText(keptDraft.current);
           }

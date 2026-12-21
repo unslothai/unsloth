@@ -771,6 +771,7 @@ export { decideAutoRead } from "./utils/auto-read-aloud";
 export { wantsDownloadManagerStaging } from "./utils/model-download-staging";
 export {
   askUserChosen,
+  askUserDrafts,
   askUserOptions,
   askUserShown,
   markAskUserLiteralReply,
