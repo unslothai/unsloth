@@ -75,10 +75,31 @@ def test_stale_config_pad_follows_the_fallback_tokenizer():
 
 
 def test_processor_inner_tokenizer_is_used():
+    from transformers import ProcessorMixin
+
+    class Processor(ProcessorMixin):
+        attributes = ["tokenizer"]
+        tokenizer_class = "PreTrainedTokenizerFast"
+
+        def __init__(self, tokenizer):
+            self.tokenizer = tokenizer
+            self.pad_token_id = None
+
     sync = _load_helper()
     model = _Model(rows = 258, pad_token_id = 257)
-    sync(model, types.SimpleNamespace(tokenizer = _tok(256), pad_token_id = None))
+    sync(model, Processor(_tok(256)))
     assert model.config.pad_token_id == 256
+
+
+def test_mistral_common_backend_pad_id_is_not_read_from_raw_inner():
+    sync = _load_helper()
+    model = _Model(rows = 258, pad_token_id = 257)
+    backend = types.SimpleNamespace(
+        tokenizer = types.SimpleNamespace(pad_token_id = None),
+        pad_token_id = 256,
+    )
+    sync(model, backend)
+    assert model.config.pad_token_id == 256 and model.generation_config.pad_token_id == 256
 
 
 def test_out_of_range_or_missing_pad_leaves_config_alone():
