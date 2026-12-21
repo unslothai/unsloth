@@ -7787,6 +7787,13 @@ _DSV41_EXPERT_FIRST_MODEL = "DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gg
 _DSV41_EXPERT_FIRST_DRAFT = "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
 _DSV41_EXPERT_FIRST_SHAPE = ("deepseek41", 40, 384, 6)
 _DSV41_EXPERT_FIRST_VRAM_MIB = (31 * 1024, 32 * 1024)
+# The same trade on one 24 GB card (RTX 4090, 24564 MiB): the sidecar's 8.1 GB reserve leaves ~2% of the routed experts
+# resident, so the cache is refused and the --fit split computes every miss on the CPU. Dropping DSpark for ngram-mod and
+# a 14 GB expert cache (EPYC 7J13, 252 GB, PCIe 4 x16, 3 rotated rounds, A/A <= 2%): d0 23.5 -> 35.7, d16k 23.2 -> 33.3,
+# chat 31.6 -> 32.1 tok/s, pp8k 431 -> 564 tok/s, context 176,896 -> 190,208; DSpark kept beside the cache lost (d0 17.3).
+# UNSLOTH_DSV41_EXPERT_FIRST_24G=0 keeps the drafter there (the 32 GB rule is unchanged).
+_DSV41_EXPERT_FIRST_24G_ENV = "UNSLOTH_DSV41_EXPERT_FIRST_24G"
+_DSV41_EXPERT_FIRST_24G_VRAM_MIB = (23 * 1024, 24 * 1024)
 _DSV41_EXPERT_FIRST_MIN_HOST_MIB = 240 * 1024
 _DSV41_FIXED_EXPERT_FIRST_ENV = "UNSLOTH_DSV41_FIXED_EXPERT_FIRST"
 
@@ -7821,8 +7828,8 @@ def _dsv41_expert_first_ok(
     expert_shares: Optional[tuple[float, float]],
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """The measured r75 case: the 1214 UD-IQ1_S target and its Q8_0 DSpark, one 31-32 GiB card (the only one in the
-    host), >= 240 GiB host RAM on Linux, and the probe giving >= 6 points of resident expert share back (< 15% with
+    """The measured r75 case: the 1214 UD-IQ1_S target and its Q8_0 DSpark, one 31-32 GiB or 23-24 GiB card (the only one
+    in the host), >= 240 GiB host RAM on Linux, and the probe giving >= 6 points of resident expert share back (< 15% with
     the drafter). ``expert_shares`` is the planner's (without, with) DSpark resident share."""
     env = os.environ if env is None else env
     if _moe_switch(_DSV41_EXPERT_FIRST_ENV, env) == "off":
@@ -7837,7 +7844,11 @@ def _dsv41_expert_first_ok(
         return False
     if len(gpu_total_mib) != 1 or n_detected_gpus != 1:
         return False
-    if not (_DSV41_EXPERT_FIRST_VRAM_MIB[0] <= gpu_total_mib[0] <= _DSV41_EXPERT_FIRST_VRAM_MIB[1]):
+    lo, hi = _DSV41_EXPERT_FIRST_VRAM_MIB
+    lo24, hi24 = _DSV41_EXPERT_FIRST_24G_VRAM_MIB
+    if not (lo <= gpu_total_mib[0] <= hi) and not (
+        lo24 <= gpu_total_mib[0] <= hi24 and _moe_switch(_DSV41_EXPERT_FIRST_24G_ENV, env) != "off"
+    ):
         return False
     if (host_ram_mib or 0) < _DSV41_EXPERT_FIRST_MIN_HOST_MIB:
         return False
