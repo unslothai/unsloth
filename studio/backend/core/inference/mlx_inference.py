@@ -3984,7 +3984,6 @@ def _image_placeholder(
     processor,
     attr = "image_token",
 ):
-    """The model's own image (or ``attr``) placeholder, when it names one."""
     for source in (processor, tokenizer):
         token = getattr(source, attr, None)
         if isinstance(token, str) and token:
@@ -6625,7 +6624,7 @@ def _audio_history(messages):
 
 
 def _from_first_user_turn(messages):
-    # Strict templates (Gemma 3n) refuse an assistant first; the audio-input path dropped it too.
+    # Strict templates (Gemma 3n) refuse an assistant first turn.
     first = next((i for i, m in enumerate(messages) if m.get("role") == "user"), 0)
     return [m for i, m in enumerate(messages) if i >= first or m.get("role") == "system"]
 
@@ -6950,10 +6949,10 @@ class MLXInferenceBackend:
             # Neither side can tell where the image's rows end without them.
             return None
         if audios and images and self._vlm_bidirectional_vision(self._model):
-            # The media block's inputs are built from the images alone and would skip the clip.
+            # Its media inputs come from the images alone and would skip the clip.
             return None
         if audios and _mlx_vlm_model_config(self._model)[1] not in ("gemma3n", "gemma4"):
-            # mlx-vlm resumes past a clip yet keeps its features: Nemotron Omni raises on the count.
+            # mlx-vlm resumes past a clip, keeping its features; Nemotron Omni raises on the count.
             return None
         try:
             language_model, key, make_cache = self._vlm_snapshot_scope(
@@ -7238,7 +7237,6 @@ class MLXInferenceBackend:
         self._inference_only = False
 
     def _reads_audio(self):
-        # Set at load only for a verified tower whose chat template has a place for a clip.
         entry = self.models.get(self.active_model_name) or {}
         return self._is_vlm and bool(entry.get("chat_audio"))
 
@@ -8697,7 +8695,7 @@ class MLXInferenceBackend:
         audios = None,
     ) -> int:
         """Prompt tokens this model would receive for these messages. Renders and tokenizes exactly
-        as generation does. ``audios`` are the clips the messages' audio parts carry, in order."""
+        as generation does."""
         if self._model is None:
             raise RuntimeError("No model loaded")
         if audios and not self._reads_audio():
@@ -8870,7 +8868,6 @@ class MLXInferenceBackend:
                 trim_image_turns(full_messages, attached, limit = 1, keep = (keep,))
             full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
         elif audios:
-            # As above: strict templates (Gemma 3n) refuse two user turns in a row, and a clip has no fallback render.
             full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
 
         if self._is_vlm:
@@ -9719,12 +9716,11 @@ class MLXInferenceBackend:
                 "without dropping tool-call history."
             ) from prompt_error
         if prompt_issue and (attached_videos or attached_audios):
-            # mlx-vlm's registered renderers place clips on the newest turn, not where they were sent.
+            # mlx-vlm's renderers place clips on the newest turn, not where they were sent.
             raise RuntimeError(
                 f"VLM chat template returned {prompt_issue} and cannot be recovered "
                 f"for {'a video' if attached_videos else 'an audio'} turn."
             ) from prompt_error
-        # The processor binds each clip to one placeholder, in order.
         if attached_audios and audio_marker and prompt.count(audio_marker) != attached_audios:
             raise RuntimeError(
                 f"VLM chat template marked {prompt.count(audio_marker)} clip(s) for "
@@ -10135,7 +10131,7 @@ class MLXInferenceBackend:
         )
         prepared_image_inputs = None
         sizing_ids = prompt_ids
-        # The processor expands a clip's placeholder, so a clip prompt is never pre-expanded.
+        # The processor expands clip placeholders, so a clip prompt is never pre-expanded.
         clips = bool(videos or audios)
         if prompt_ids is None and images and not clips and self._expanded_image_context():
             prepared_image_inputs = _vlm_prepared_inputs(

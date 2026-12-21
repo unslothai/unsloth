@@ -565,14 +565,13 @@ def test_a_clip_is_priced_into_the_fit_and_leaves_with_its_turn(archive_calls):
             "content": [_text(messages[at]["content"]), {"type": "audio"}],
         }
 
-    # Without its clips an audio part cannot be priced, so the prompt is left alone.
     assert _fit(backend, messages, thread_id = "thread-1")["messages"] == messages
     result = _fit(backend, messages, thread_id = "thread-1", audios = ["old", "newest"])
 
     [truncation] = result["events"]
     assert truncation["fits"] and result["dropped_audio"] == [0]
     assert result["messages"][-1] is messages[-1]
-    assert truncation["prompt_tokens_after"] == _count(result["messages"])[0] + 600  # "newest"
+    assert truncation["prompt_tokens_after"] == _count(result["messages"])[0] + 600
 
 
 def _text(value):

@@ -2946,7 +2946,7 @@ def flatten_part_lists(
     audio_marker: Optional[str] = None,
 ) -> Optional[list]:
     """String content for a template that concatenates ``message['content']``: parts in order, an
-    image as ``image_marker``, a clip as ``audio_marker``. None when a part has nowhere to go."""
+    image as ``image_marker``, a clip as ``audio_marker``; None if a part has nowhere to go."""
 
     def typed(text):
         # The template never names the marker, so the sweep left a typed one; only images may mark.
@@ -3384,8 +3384,7 @@ def apply_chat_template_for_generation(
     image_marker: Optional[str] = None,
     audio_marker: Optional[str] = None,
 ) -> str:
-    """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
-    A template that cannot take part lists is retried on flattened content, media as the markers."""
+    """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
 
     for template in _selected_chat_template_strings(tokenizer, tools):

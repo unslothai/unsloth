@@ -2588,7 +2588,7 @@ def test_mlx_audio_turns_start_at_the_first_user_turn():
     sent = [{"role": "system", "content": "s"}, {"role": "assistant", "content": "Hello"}, clip]
     list(backend.generate_chat_response(sent, audios = [[0.0]]))
     assert captured == [[sent[0], clip]]
-    backend._reads_vision, backend._processor = True, None  # with a picture, and when counting
+    backend._reads_vision, backend._processor = True, None
     list(backend.generate_chat_response(sent, image = object(), audios = [[0.0]]))
     assert [m["role"] for m in captured[-1]] == ["system", "user"]
     assert backend._conversation_to_render(sent, "", None, audios = [[0.0]]) == [sent[0], clip]
@@ -13324,7 +13324,7 @@ def test_mlx_vlm_a_video_turn_never_resumes_a_prompt_cache_snapshot(monkeypatch)
 
     assert backend._vlm_prompt_cache_session(False, None, "prompt") is not None
     assert backend._vlm_prompt_cache_session(False, None, "prompt", has_video = True) is None
-    with monkeypatch.context() as patch:  # the media block's inputs would skip the clip
+    with monkeypatch.context() as patch:
         patch.setattr(type(backend), "_vlm_bidirectional_vision", staticmethod(lambda _m: True))
         patch.setattr(type(backend), "_vlm_snapshot_scope", lambda *_a: pytest.fail("cached"))
         patch.setattr(backend._model, "config", {"model_type": "gemma4"}, raising = False)
@@ -13366,11 +13366,11 @@ def test_mlx_vlm_a_video_turn_releases_retained_snapshots(monkeypatch):
 
     assert list(backend._generate_vlm(*args, _adapter_state = False, videos = [_CLIP_B64])) == ["ok"]
     assert released == [True]
-    backend._reads_vision = False  # an audio model without vision: mlx-vlm must see the clip
+    backend._reads_vision = False
     heard = [{"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "audio"}]}]
     assert list(backend._generate_vlm(heard, *args[1:], _adapter_state = False, audios = [[0.0]]))
     assert "input_ids" not in streams[-1][1] and streams[-1][1]["audio"] == [[0.0]]
-    backend._count_media_prompt_tokens = lambda *_a: 99  # clips expand past their placeholder
+    backend._count_media_prompt_tokens = lambda *_a: 99
     assert backend._count_prompt_tokens("p", audio = [[0.0]]) == 99
 
 
@@ -13920,7 +13920,6 @@ def test_a_string_only_template_renders_image_turns_with_the_image_token():
     with pytest.raises(TypeError):
         backend._render_vlm_prompt(turns, [object()])
 
-    # A clip flattens to the model's audio token, on its own turn, one per clip.
     backend._processor = _JinjaImageProcessor(_STRING_ONLY_TEMPLATE)
     backend._processor.audio_token = "<|audio|>"
     heard = [{"role": "user", "content": [{"type": "text", "text": "Hear"}, {"type": "audio"}]}]

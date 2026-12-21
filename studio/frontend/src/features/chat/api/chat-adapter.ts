@@ -2251,7 +2251,6 @@ export function findLatestUserAudioBase64(
   return pendingAudio ?? undefined;
 }
 
-/** Counting cannot price current audio or the earlier recording replayed by an audio GGUF or MLX model. */
 export function hasUncountableChatAudio(
   messages: RunMessages,
   includePendingAudio = true,
@@ -6048,7 +6047,6 @@ export function createOpenAIStreamAdapter(
         checkpoint: params.checkpoint,
       });
       const activeModel = runtime.models.find((m) => m.id === params.checkpoint);
-      // MLX replays only where its chat hears clips; the server drops the clip elsewhere.
       const servedByMlx =
         !isExternalModelId(params.checkpoint) &&
         runtime.loadedIsMlx === true &&

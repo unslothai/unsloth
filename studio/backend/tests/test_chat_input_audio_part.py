@@ -1286,10 +1286,8 @@ def test_a_replayed_recording_is_marked_after_the_text_of_its_own_turn():
     listen, heard = {"type": "text", "text": "listen"}, {"type": "audio"}
     assert marked[2]["content"] == [listen, heard]
     assert marked[:2] + marked[3:] == chat[:2] + chat[3:]
-    # The picture owner turn keeps its marker once a clip has made it a part list.
     owner = inference_route._mark_image_owner_turn(marked, 1)[2]["content"]
     assert owner == [{"type": "image"}, listen, heard]
-    # Part lists keep their parts, and each recording on a turn gets its own marker.
     replay[0]["content"].append(replay[0]["content"][1])
     twice = _request(*greeting, *replay)
     parted = [*chat[:2], {"role": "user", "content": [listen]}, *chat[3:]]
@@ -1334,7 +1332,7 @@ def test_an_mlx_replay_is_not_held_to_the_audio_input_paths_limits(monkeypatch, 
     import utils.models.model_config as model_config
 
     monkeypatch.setattr(model_config, "detect_audio_type", lambda *_a, **_kw: "audio_vlm")
-    assert not inference_route._target_hears_audio_in_chat(str(tmp_path))  # MiniCPM-o names none
+    assert not inference_route._target_hears_audio_in_chat(str(tmp_path))
     (tmp_path / "config.json").write_text('{"audio_token_index": 5}')
     assert inference_route._target_hears_audio_in_chat(str(tmp_path))
     hears, omni = inference_route._mlx_omni_chat_hears_audio, {"is_mlx": True, "chat_audio": True}

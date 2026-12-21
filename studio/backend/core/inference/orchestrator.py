@@ -432,7 +432,6 @@ PNG_B64_STAMP = "_studio_png_b64"
 
 
 def _audio_parts(messages) -> list:
-    """Every ``{"type": "audio"}`` part, in document order."""
     return [
         part
         for message in messages
@@ -443,7 +442,6 @@ def _audio_parts(messages) -> list:
 
 
 def _audio_clip_bytes(clips) -> list:
-    """Raw float32 bytes per clip; far cheaper to pickle than tolist()."""
     import numpy as np
     return [np.asarray(clip, dtype = np.float32).tobytes() for clip in clips]
 
@@ -3360,7 +3358,7 @@ class InferenceOrchestrator:
                 _sticky_compaction_details,
             )
 
-            # One clip per audio part, as one picture per image marker; only the MLX count prices them.
+            # One clip per audio part, as a picture per image marker; only MLX prices them.
             audios = list(audios or ())
             clip_parts = _audio_parts(conversation) if audios else []
             priced = frozenset(("audio",)) if audios else frozenset()
@@ -3939,7 +3937,6 @@ class InferenceOrchestrator:
             else None
         )
 
-        # Clips stay with their turns across refits; a fit that evicts a turn drops its clip here.
         loop_audios = list(audios or ())
         # Latest turn only; cleared on entry so a failed turn cannot leak an earlier count.
         turn_stats: dict = {}

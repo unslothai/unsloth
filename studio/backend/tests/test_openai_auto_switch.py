@@ -13286,7 +13286,6 @@ def test_a_prior_turn_image_does_not_block_a_non_gguf_audio_switch(monkeypatch):
     monkeypatch.setattr(inference_route, "_audio_decoder_is_available", lambda: True)
     monkeypatch.setattr(inference_route, "_decode_audio_base64", lambda _b64: "pcm")
 
-    # On MLX an omni target checks a picture before its load, a Whisper target its one clip.
     monkeypatch.setattr(resolver, "_host_serves_mlx", lambda: True)
     for omni, image, n in (
         (True, {"b64": "bm90IGFuIGltYWdl", "multiple": False}, 1),

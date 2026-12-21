@@ -10854,10 +10854,9 @@ def _target_accepts_audio_input(load_path: str) -> bool:
 
 
 def _target_hears_audio_in_chat(load_path: str) -> bool:
-    """An MLX omni target hears clips in its chat; Whisper-style targets take the audio-input path."""
     from utils.models.model_config import detect_audio_type
 
-    # An MLX tag's lease builds its checkpoint, so the probe reads what a load would.
+    # An MLX tag's lease builds its checkpoint for the probe to read.
     lease = None
     if _names_ollama_tag(load_path):
         try:
@@ -10878,7 +10877,6 @@ def _target_hears_audio_in_chat(load_path: str) -> bool:
 
 
 def _declares_audio_placeholder(load_path: str) -> bool:
-    # The chat marks a clip with this placeholder; MiniCPM-o names none and keeps the audio-input path.
     from huggingface_hub import try_to_load_from_cache
     for name, keys in (
         ("tokenizer_config.json", ("audio_token",)),
@@ -11275,7 +11273,6 @@ async def _preflight_audio_for_switch(audio_preflight: dict, target_is_gguf: boo
         )
     if audio_path and audio_preflight.get("has_image"):
         raise HTTPException(status_code = 400, detail = _AUDIO_IMAGE_INPUT_DETAIL)
-    # A non-GGUF target on an MLX host loads on MLX, whose audio-input path takes one clip.
     if audio_path and len(clips) > 1 and _host_serves_mlx():
         raise HTTPException(status_code = 400, detail = _MLX_MULTI_AUDIO_DETAIL)
     if not _audio_decoder_is_available():
@@ -14081,8 +14078,7 @@ async def _maybe_auto_switch_model(
                 and resolved is not None
                 and not _mlx_chat_audio(audio_preflight)
             ):
-                _refuse_non_gguf_endpoint()  # only a chat that hears clips replays them
-            # The audio-input path reads only the newest turn's picture; MLX chat reads them all.
+                _refuse_non_gguf_endpoint()
             if not _mlx_chat_audio(audio_preflight):
                 target_requires_image = bool(audio_preflight.get("has_image"))
         target_requires_vision = gguf_requires_vision if target_is_gguf else require_vision
@@ -32232,8 +32228,6 @@ def _mlx_omni_chat_hears_audio(model_info: dict, payload) -> bool:
 
 
 def _mark_chat_audio(payload, chat_messages: list) -> list:
-    """One ``{"type": "audio"}`` part per clip after the text of its user turn: each replayed
-    recording on its own turn, ``audio_base64`` and its extras on the newest."""
     clips = [
         sum(isinstance(part, InputAudioContentPart) and part.studio_replay for part in msg.content)
         if isinstance(msg.content, list)
@@ -32243,7 +32237,6 @@ def _mark_chat_audio(payload, chat_messages: list) -> list:
     ]
     fresh = 1 + len(payload.extra_audio_base64 or ()) if payload.audio_base64 else 0
     if fresh and not clips:
-        # As the audio-input path: a transcript with no user turn is the recording alone.
         return [{"role": "user", "content": [{"type": "audio"}] * fresh}]
     if fresh:
         clips[-1] += fresh
@@ -32702,7 +32695,6 @@ def _mark_image_owner_turn(
                     "content": [{"type": "image"}, {"type": "text", "text": body}],
                 }
             elif isinstance(body, list) and any(part.get("type") == "audio" for part in body):
-                # A clip turned the turn into parts; its picture still needs its marker.
                 marked[index] = {**message, "content": [{"type": "image"}, *body]}
             break
         seen += 1
@@ -38258,7 +38250,6 @@ async def produce_openai_chat_completions(
             "has_image": _images_in_last_user_message(payload.messages)
             or _legacy_image_is_distinct(payload),
             "has_video": _needs_video,
-            # An MLX omni target hears it in chat, where video, images and several clips apply.
             "mlx_chat": "audio" not in (payload.modalities or ()),
             "replay": _replayed_audio,
         }
@@ -38290,7 +38281,6 @@ async def produce_openai_chat_completions(
         require_video = _needs_video,
         audio_preflight = _audio_preflight,
         image_preflight = _image_preflight,
-        # On Apple Silicon a non-GGUF target is MLX, which replays too.
         gguf_only = _replayed_audio and not await asyncio.to_thread(_on_mlx_device),
         gguf_only_reason = _REPLAY_REFUSAL if _replayed_audio else None,
         tool_images_only = _tool_images_only,
@@ -38336,7 +38326,6 @@ async def produce_openai_chat_completions(
         if _audio_entry is None:
             raise HTTPException(status_code = 400, detail = _REPLAY_REFUSAL)
         if not _audio_entry.get("chat_audio"):
-            # Its chat template has no place for a clip (Phi-4-mm), so the follow-up runs without it.
             _drop_studio_audio_replay(payload)
             _replayed_audio = False
 
@@ -39342,7 +39331,6 @@ async def produce_openai_chat_completions(
         system_prompt, request, image = _renders_media, controls = _date_controls
     )
 
-    # A lone recording becomes the user turn when MLX chat hears it, as the audio-input path did.
     if not chat_messages and (using_gguf or not (payload.audio_base64 and _mlx_chat_hears_audio)):
         raise _reject(400, "At least one non-system message is required.")
 
@@ -41540,7 +41528,6 @@ async def produce_openai_chat_completions(
         )
         if response is not None:
             return response
-    # Clips ride this chat on MLX, each marked on its turn before promotion adds turns.
     _sf_audios: list = []
     if _replayed_audio or payload.audio_base64:
         chat_messages = _mark_chat_audio(payload, chat_messages)

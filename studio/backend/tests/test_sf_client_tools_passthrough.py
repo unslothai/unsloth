@@ -2645,7 +2645,7 @@ def test_mlx_chat_dispatches_audio_with_video(monkeypatch, constrained):
     call = backend.calls[0]
     assert call["videos"] and call["audios"] == [[0.0]]
     assert bool(call.get("response_format")) == constrained
-    assert call["messages"][-1]["content"] == [{"type": "audio"}]  # the lone clip is the user turn
+    assert call["messages"][-1]["content"] == [{"type": "audio"}]
 
 
 def test_inkling_nudge_retry_keeps_literal_think_tags(monkeypatch):
