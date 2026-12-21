@@ -83,6 +83,7 @@ logger = get_logger(__name__)
 
 VLM_PREFILL_STEP = 2048
 VLM_PROMPT_CACHE_ENTRIES = 6
+VLM_TOKENIZED_PROMPT_MAX_BYTES = 8 * 1024**2
 
 
 def _prefill_layer_step(model, step, own):
@@ -6622,6 +6623,7 @@ class MLXInferenceBackend:
         self._model_fusion = ExitStack()
         self._tokenizer = None
         self._processor = None
+        self._vlm_batch_encoding = None
         self._is_vlm = False
         self._reads_vision = None
         self._turboquant_refusal = ""
@@ -6714,6 +6716,7 @@ class MLXInferenceBackend:
         self._vlm_snapshot_store = None
         self._vlm_snapshot_store_unavailable = False
         self._vlm_is_diffusion_model = None
+        self._vlm_batch_encoding = None
 
     def _resume_weight_files(self):
         from pathlib import Path
@@ -9758,6 +9761,38 @@ class MLXInferenceBackend:
             **_row_kwargs(request),
         )
 
+    def _vlm_batch_text_ids(self, prompt):
+        from transformers import PreTrainedTokenizerBase
+        from unsloth_zoo.mlx.generate import vlm_batch_adds_special_tokens
+
+        tokenizer = self._tokenizer
+        if (
+            not self._reads_vision_input()
+            or not getattr(tokenizer, "is_fast", False)
+            or type(tokenizer).encode is not PreTrainedTokenizerBase.encode
+        ):
+            return None
+        model_type = getattr(getattr(self._model, "config", None), "model_type", None)
+        add_special = _vlm_add_special_tokens(model_type, self._processor)
+        if add_special != vlm_batch_adds_special_tokens(self._model, self._processor):
+            return None
+
+        cached = self._vlm_batch_encoding
+        if cached is not None and cached[0] is tokenizer and cached[1:3] == (prompt, add_special):
+            return list(cached[3])
+        try:
+            ids = tokenizer.encode(prompt, add_special_tokens = add_special)
+        except Exception as exc:
+            if is_metal_queue_dead(exc):
+                raise
+            return None
+        if not ids:
+            return None
+        nbytes = sys.getsizeof(prompt) + sys.getsizeof(ids) + len(ids) * sys.getsizeof(0)
+        if self._prompt_cache_mib != 0 and nbytes <= VLM_TOKENIZED_PROMPT_MAX_BYTES:
+            self._vlm_batch_encoding = tokenizer, prompt, add_special, tuple(ids)
+        return ids
+
     def _plan_vlm_row(
         self,
         messages,
@@ -9869,8 +9904,16 @@ class MLXInferenceBackend:
             enable_thinking = enable_thinking,
             resumes_thought = _resumes_thought(messages, continue_final_message),
         )
+        batch_ids = prompt if prompt_ids is not None else None
+        if (
+            batch_ids is None
+            and not images
+            and not videos
+            and getattr(self, "_speculative_draft", None) is not None
+        ):
+            batch_ids = self._vlm_batch_text_ids(prompt)
         max_new_tokens, prompt_n = self._media_sized_generation(
-            prompt, max_new_tokens, prompt_ids, images, videos
+            prompt, max_new_tokens, batch_ids, images, videos
         )
         vlm_kwargs = dict(
             max_tokens = max_new_tokens,
@@ -9927,7 +9970,7 @@ class MLXInferenceBackend:
             _require_row_detokenizer(streamed)
 
         return _VLMRowPlan(
-            prompt = prompt,
+            prompt = batch_ids if batch_ids is not None else prompt,
             images = images,
             videos = videos,
             think_prefix = think_prefix,
