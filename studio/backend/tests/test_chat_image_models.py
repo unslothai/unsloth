@@ -85,8 +85,11 @@ def _files():
 
 def test_every_listed_model_resolves_to_itself(tmp_path, library):
     library("a/sdxl-merge.safetensors")
-    library("b/sdxl-merge.safetensors")
-    library("b/sdxl-Merge.safetensors")
+    lower = library("b/sdxl-merge.safetensors")
+    # On a case-insensitive filesystem both spellings are one file.
+    two_files = not lower.with_name("sdxl-Merge.safetensors").exists()
+    if two_files:
+        library("b/sdxl-Merge.safetensors")
     library("quants", "flux1-merge-Q4_K_M.gguf", "flux1-merge-Q8_0.gguf")
     library("lone", "sdxl-only.safetensors")
     library(
@@ -96,7 +99,7 @@ def test_every_listed_model_resolves_to_itself(tmp_path, library):
         "unet/diffusion_pytorch_model.safetensors",
     )
     models = chat_models.chat_image_models()
-    assert len(models) == 7
+    assert len(models) == 6 + two_files
     for model in models:
         name = chat_models.generator_name(model.pick.model_path, model.pick.gguf_filename)
         assert chat_models.resolve_chat_image_model(name) == model.pick
