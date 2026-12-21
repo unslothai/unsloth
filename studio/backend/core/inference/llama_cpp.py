@@ -14073,6 +14073,21 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """MoE cache on (last --moe-cache-mib, else its env twin, is auto or > 0) and the weights stay mmap-loaded:
+    no --load-mode none / mlock / dio and no env twin selecting one, so spilled experts sit in a CPU_Mapped buffer."""
+    if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
+        cache_on = _argv_moe_cache_enabled(cmd)
+    else:
+        cache_on = _argv_moe_cache_enabled(
+            ["--moe-cache-mib", str(env.get("LLAMA_ARG_MOE_CACHE_MIB") or "")]
+        )
+    if not cache_on:
+        return False
+    _mlock, reserves_ram, direct_io = resolve_effective_load_state(list(cmd), env)
+    return not reserves_ram and not direct_io
+
+
 def _linux_amd_x86() -> bool:
     return _linux_x86_cpu_vendor() == "AuthenticAMD"
 
@@ -14142,6 +14157,16 @@ _PIN_OPT_INS = (
         _GGML_CUDA_LIB_GLOBS,
         _MUSE_GLIMMER_ARCHS,
         when = _extra_args_requests_dflash,
+    ),
+    # In-graph MoE cache lookup for mmap-loaded (CPU_Mapped) experts. Measured archs only: Gemma 4 never engages
+    # (per-expert scales keep the lookup on the host), other MoE families unmeasured.
+    _PinOptIn(
+        "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
+        "UNSLOTH_MOE_CACHE_INGRAPH_MAPPED",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"nemochonk", "qwen4exp"}),
+        # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
+        when = _moe_cache_on_mapped,
     ),
 )
 

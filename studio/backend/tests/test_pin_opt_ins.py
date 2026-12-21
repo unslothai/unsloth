@@ -26,6 +26,7 @@ ALL = (
     "GGML_CPU_MMID_LOCAL_WIDE",
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
+    "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
