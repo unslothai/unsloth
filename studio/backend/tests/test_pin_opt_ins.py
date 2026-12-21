@@ -33,6 +33,9 @@ ALL = (
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_Q35_ORDER",
     "LLAMA_SERVER_LM_TAIL_MERGE",
+    # 12 GB (Gemma 4, Inkling 2), 16 GB Gemma 4, 16 GB Qwen4
+    "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
@@ -206,7 +209,10 @@ def test_kill_switch_and_force(tmp_path, monkeypatch):
 
 def test_rows_are_the_audited_switches():
     assert tuple(row.env for row in lc._PIN_OPT_INS) == ALL
-    assert len(set(SWITCHES)) == len(SWITCHES) and all(s.startswith("UNSLOTH_") for s in SWITCHES)
+    # Rows of one env (card classes of one switch) share its kill switch; no switch serves two envs.
+    pairs = {(row.env, row.switch) for row in lc._PIN_OPT_INS}
+    assert len({sw for _env, sw in pairs}) == len(pairs) == len(set(ALL))
+    assert all(s.startswith("UNSLOTH_") for s in SWITCHES)
 
 
 def test_spawn_env_is_a_copy(tmp_path):

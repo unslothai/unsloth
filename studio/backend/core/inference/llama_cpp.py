@@ -14372,6 +14372,14 @@ class _PinOptIn:
     gpu_only: bool = False
     # (low, high] planned free MiB of the launch's single GPU; unknown = off
     free_mib: Optional[tuple] = None
+    # (name, value) env pairs ``env`` does not work with: a Studio-set one is dropped, a user-set one keeps the row off
+    drops: tuple = ()
+    # byte strings one of the ``globs`` libraries must also contain (a build reading ``env`` before a later fix)
+    markers: tuple = ()
+
+
+def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
+    return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
@@ -14513,6 +14521,22 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 _KV_LEND_CELLS = 20480
 # 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
+# 16 GB class (RX 9060 XT, RTX 5060 Ti)
+_KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
+# unslothai/llama.cpp#796 from 3652123d9842 lends qwen4exp's indexer cache and names it in this refusal text; older
+# builds read LLAMA_KV_LEND but refuse llama_memory_hybrid_idx, so lending would be a no-op.
+_KV_LEND_HYBRID_IDX_MARKER = b"_iswa / _idx only"
+_QWEN4_ARCHS = frozenset({"qwen4exp"})
+
+
+# llama.cpp's verdict on LLAMA_KV_LEND at context creation ("<func>: KV lend: on, ..." / "<func>: KV lend off: <reason>").
+_KV_LEND_STATUS_RE = re.compile(
+    r"^(?:[A-Z] )?(?:\d+\.\d+\.\d+\.\d+ [A-Z] )?\w+: KV lend(?:: on\b| off: )"
+)
+
+
+def _kv_lend_status_line(line: str) -> bool:
+    return "KV lend" in line and _KV_LEND_STATUS_RE.match(line) is not None
 
 
 def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -14678,7 +14702,8 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,  # layer-major prompts need the experts' GPU copies
     ),
-    # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only
+    # KV starts small, the unreached tail goes to the MoE cache and grows back in place; measured archs and card class only.
+    # llama.cpp refuses to lend with shared draft compute buffers, which save only ~5 MiB here, so lending drops them.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -14687,6 +14712,31 @@ _PIN_OPT_INS = (
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+    ),
+    # 16 GB class on CUDA and ROCm, measured on Studio Auto plans (numbers in #24802)
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset({"cuda", "rocm"}),
+        when = _kv_lend_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"cuda", "rocm"}),
+        when = _kv_lend_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        markers = (_KV_LEND_HYBRID_IDX_MARKER,),
     ),
 )
 
@@ -14755,6 +14805,8 @@ def _pin_opt_in_env(
             lib_dir = lib_dir or _llama_lib_dir(binary)
             if not _lib_reads_env(lib_dir, row.globs, row.env):
                 continue
+            if not all(_lib_has_bytes(lib_dir, row.globs, m) for m in row.markers):
+                continue
             if row.gpu_only and (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
             # Last: a build without the switch never pays the no-GPU probe or the GGUF header read.
@@ -14765,6 +14817,12 @@ def _pin_opt_in_env(
         except Exception as exc:  # noqa: BLE001 -- unknown build or argv: leave llama.cpp's default
             logger.debug("pin opt-in %s probe failed: %s", row.env, exc)
             continue
+        clash = [name for name, value in row.drops if env.get(name) == value]
+        if any(os.environ.get(name) == env[name] for name in clash):
+            continue
+        for name in clash:
+            del env[name]
+            logger.info("Launching without %s: %s does not work with it.", name, row.env)
         env[row.env] = row.value
         done.append(row.env)
     if done:
@@ -32715,7 +32773,8 @@ class LlamaCppBackend:
                     elif not levelled:
                         to_info = ready or _llama_line_is_warning_or_error(line, line_lower)
                     try:
-                        if to_info:
+                        # Startup only: a served request can echo user text.
+                        if to_info or (startup_len is None and _kv_lend_status_line(line)):
                             logger.info(f"[llama-server] {line}")
                         else:
                             logger.debug(f"[llama-server] {line}")
@@ -67339,7 +67398,9 @@ _binary_scan.register(
     *_preempt.KV_RESIDENT_LIB_MARKERS,
 )
 for _row in _PIN_OPT_INS:
-    _binary_scan.register(_row.globs, _env_marker(_row.env))
+    _binary_scan.register(
+        _row.globs, _env_marker(_row.env), *(re.compile(re.escape(m)) for m in _row.markers)
+    )
 del _row
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)

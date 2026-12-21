@@ -24,6 +24,13 @@ CELLS = {
     "g12_off": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_off",
     "g24": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g16_rocm": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "g16_rocm_hip": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_pin_oi",
+    "g16_rocm_hip_stock": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_lib",
+    "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q4_rocm16_nomark": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
+    "g16": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
     "q4": "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g12_stock": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
@@ -200,14 +207,16 @@ def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans
     for key in ("g12", "ink12"):
         assert "--moe-cache-mib" in plans[key]["argv"], key
         assert _env(plans[key], KV_LEND) == "20480", key
-    # Kill switch, experts on the CPU (no cache), a 24 GB card, ROCm, CPU, Qwen4, NemoChonk, stock build.
+    # Kill switch, experts on the CPU (no cache), a 24 GB card, CPU, Qwen4 on a 24 GB CUDA card, NemoChonk,
+    # Qwen4 on a ROCm build that cannot lend its indexer cache, stock build.
     for key in (
         "g12_off",
         "g12_ot",
         "ink12_ot",
         "g24",
         "ink24",
-        "g16_rocm",
+        "q4_rocm16_nomark",
+        "q4_16_nomark",
         "g_cpu",
         "ink_cpu",
         "q4",
@@ -215,3 +224,30 @@ def test_kv_lend_reaches_spilled_12gb_gemma_and_inkling_cuda_launches_only(plans
     ):
         assert _env(plans[key], KV_LEND) is None, key
     assert _env(plans["g12_stock"], KV_LEND) is None
+
+
+def test_kv_lend_reaches_spilled_16gb_gemma_and_qwen4_launches(plans):
+    for key in ("g16_rocm", "g16_rocm_hip", "q4_rocm16", "g16", "q4_16"):
+        assert "--moe-cache-mib" in plans[key]["argv"], key
+        argv = plans[key]["argv"]
+        assert int(argv[len(argv) - 1 - argv[::-1].index("-c") + 1]) >= 2 * 20480, key
+        assert _env(plans[key], KV_LEND) == "20480", key
+    assert _env(plans["q4_rocm16_nomark"], KV_LEND) is None
+    assert _env(plans["q4_16_nomark"], KV_LEND) is None
+
+
+def test_rocm_16gb_gemma_lends_instead_of_sharing_compute_buffers(plans):
+    share = "LLAMA_SHARE_COMPUTE_BUFFERS"
+    # Without the opt-in build the Auto launch still shares; with it, lending replaces the sharing.
+    assert _env(plans["g16_rocm_hip_stock"], share) == "1"
+    assert _env(plans["g16_rocm_hip_stock"], KV_LEND) is None
+    assert _env(plans["g16_rocm_hip"], share) is None
+    stock = {k: v for k, v in plans["g16_rocm_hip_stock"]["env_added"].items() if k != share}
+    lend = {
+        k: v
+        for k, v in plans["g16_rocm_hip"]["env_added"].items()
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND)
+    }
+    assert lend == stock
+    plain = {**plans["g16_rocm_hip"], "env_added": {}}
+    assert H.summary(plain) == H.summary({**plans["g16_rocm_hip_stock"], "env_added": {}})
