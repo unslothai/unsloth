@@ -167,6 +167,7 @@ export function buildCachedInventoryRow(
     task?: string | null;
     audio_type?: string | null;
     audio_workflows?: string[] | null;
+    edit_only?: boolean;
     umbrella_folder?: boolean;
     single_file?: boolean;
     companion?: boolean;
@@ -229,6 +230,7 @@ export function buildCachedInventoryRow(
     task: row.task ?? null,
     audioType: row.audio_type ?? null,
     audioWorkflows: row.audio_workflows ?? null,
+    editOnly: row.edit_only === true,
     umbrellaFolder: row.umbrella_folder === true,
     singleFile: row.single_file ?? false,
     companion: row.companion ?? false,
@@ -329,6 +331,7 @@ export function buildLocalInventoryRows(
         task: model.task ?? null,
         audioType: model.audio_type ?? null,
         audioWorkflows: model.audio_workflows ?? null,
+        editOnly: model.edit_only === true,
         tags: model.tags,
         libraryName: model.library_name ?? null,
         quantMethod: model.quant_method ?? null,

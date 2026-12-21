@@ -627,7 +627,7 @@ class StudioImage:
     async def load(self, name: str, should_abort) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
         from core.inference.media_auto_switch import _start_load
-        from core.inference.media_model_index import generator_name, resident_is_pick
+        from core.inference.media_model_index import resident_is_pick
         from core.inference.media_switch_backends import backend_for
 
         if self._prepared is None or self._prepared[0] != name:
@@ -648,7 +648,7 @@ class StudioImage:
                 status = await asyncio.to_thread(backend.status)
                 if resident_is_pick(status, name, pick):
                     if not request_image_model.get():
-                        remember_image_model(generator_name(pick.model_id, pick.gguf_filename))
+                        remember_image_model(name)
                     return
                 raise RuntimeError(f"'{pick.model_id}' was replaced by another load")
             if time.monotonic() >= deadline:

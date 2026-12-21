@@ -110,10 +110,12 @@ def test_the_swap_prepares_a_local_checkpoint_by_the_name_chat_sends(
         asyncio.run(image.prepare(f"{tmp_path}:gone.safetensors"))
 
 
-def test_generator_name_keeps_the_file_only_for_a_folder():
+def test_generator_name_keeps_the_file_where_the_index_can_find_it():
     assert index.generator_name("/comfy", "a.safetensors") == "/comfy:a.safetensors"
     assert index.generator_name("D:\\comfy", "a.gguf") == "D:\\comfy:a.gguf"
-    assert index.generator_name("org/repo", "a.gguf") == "org/repo"
+    assert index.generator_name("org/repo", "a-Q8_0.gguf") == "org/repo:a-Q8_0.gguf"
+    assert index.generator_name("org/repo", "a.safetensors") == "org/repo"
+    assert index.generator_name("a-Q8_0", "a-Q8_0.gguf") == "a-Q8_0"
     assert index.generator_name("/comfy/pipe", None) == "/comfy/pipe"
 
 
@@ -147,3 +149,62 @@ def test_status_names_the_swap_model_only_where_chat_can_use_it(
     status = status if isinstance(status, dict) else status.model_dump()
     assert status["chat_swap_available"] is can_swap
     assert status["chat_swap_model"] == expected
+
+
+def test_a_remembered_quant_is_the_quant_that_loads(tmp_path, monkeypatch):
+    import routes.models as models_route
+
+    snapshot = tmp_path / "models--org--flux1-merge-GGUF" / "snapshots" / "abc"
+    snapshot.mkdir(parents = True)
+    for quant in ("Q4_K_M", "Q8_0"):
+        (snapshot / f"flux1-merge-{quant}.gguf").write_bytes(b"x")
+    row = SimpleNamespace(
+        id = str(snapshot),
+        model_id = "org/flux1-merge-GGUF",
+        display_name = "flux1-merge-GGUF",
+        path = str(snapshot),
+        source = "lmstudio",
+        model_format = "gguf",
+        partial = False,
+        task = IMAGE_TASK,
+    )
+    monkeypatch.setattr(models_route, "collect_local_models", lambda root, **_: [row])
+    monkeypatch.setattr(models_route, "_local_model_task", lambda info: info.task)
+    index.invalidate_index()
+    try:
+        for quant in ("Q4_K_M", "Q8_0"):
+            name = index.generator_name("org/flux1-merge-GGUF", f"flux1-merge-{quant}.gguf")
+            pick = index.resolve_local_media_model(name, task = IMAGE_TASK)
+            assert pick.gguf_filename == f"flux1-merge-{quant}.gguf"
+    finally:
+        index.invalidate_index()
+
+
+@pytest.mark.parametrize(
+    "path, model_id, edit_only",
+    [
+        ("/comfy/unet/QwenImageEdit-2511-Q4_K_M.gguf", None, True),
+        ("/comfy/unet/flux1-kontext-dev.safetensors", None, True),
+        ("/cache/snapshots/abc", "org/Qwen-Image-Edit-GGUF", True),
+        ("/edit/unet/sdxl-merge.safetensors", None, False),
+        ("/comfy/unet/sdxl-special-edition.safetensors", None, False),
+        ("/comfy/unet/Qwen-Image-2.1-Q4_0.gguf", None, False),
+    ],
+)
+def test_local_rows_flag_models_that_only_edit(path, model_id, edit_only):
+    from hub.services.models.catalog_classification import local_image_edit_only
+
+    row = SimpleNamespace(path = path, model_id = model_id)
+    assert local_image_edit_only(row, IMAGE_TASK) is edit_only
+    assert local_image_edit_only(row, "text-generation") is False
+
+
+def test_cached_rows_flag_models_that_only_edit():
+    from hub.schemas.inventory import CachedGgufRepo
+
+    def flag(repo_id, task = IMAGE_TASK):
+        return CachedGgufRepo(repo_id = repo_id, task = task).edit_only
+
+    assert flag("org/QwenImageEdit-2511-GGUF")
+    assert not flag("org/Qwen-Image-2.1-GGUF")
+    assert not flag("org/QwenImageEdit-2511-GGUF", "text-generation")

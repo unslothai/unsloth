@@ -690,6 +690,7 @@ export interface CachedGgufRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  edit_only?: boolean;
   umbrella_folder?: boolean;
   /** True when some quant has a download manifest or cancel marker. Optional for older-backend compatibility. */
   has_variant_state?: boolean;
@@ -808,6 +809,7 @@ export interface LocalModelInfo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  edit_only?: boolean;
 }
 
 interface LocalModelListResponse {
@@ -844,6 +846,7 @@ export interface CachedModelRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  edit_only?: boolean;
   /** Incomplete snapshot: must not count as downloaded, or a click re-downloads everything. */
   partial?: boolean;
   partial_resumable?: boolean;

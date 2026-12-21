@@ -24,6 +24,7 @@ const {
   imageQuantRows,
   isLoadedChoice,
   localImageChoices,
+  sameModelName,
   splitDownloaded,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
@@ -364,6 +365,7 @@ test("the picker lists on-device models the catalog does not have, each as its o
         { repo_id: "someone/Merge-GGUF", task: "text-to-image" },
         { repo_id: "unsloth/Z-Image-Turbo-GGUF", task: "text-to-image" },
         { repo_id: "someone/Chat-GGUF", task: "text-generation" },
+        { repo_id: "someone/Renamed-GGUF", task: "text-to-image", edit_only: true },
         { repo_id: "someone/Torn-GGUF", task: "text-to-image", partial: true },
       ],
       cachedModels: [
@@ -377,15 +379,21 @@ test("the picker lists on-device models the catalog does not have, each as its o
         localFile("/comfy/unet/flux-Q8_0.gguf", { model_format: "gguf" }),
         localFile("/comfy/quants", { model_format: "gguf" }),
         localFile("/comfy/diffusers/pipe"),
-        localFile("/comfy/unet/qwen-image-edit.safetensors"),
+        localFile("/comfy/unet/QwenImageEdit-2511-Q4_K_M.gguf", { model_format: "gguf", edit_only: true }),
+        localFile("/comfy/unet/A.safetensors"),
+        localFile("/comfy/unet/a.safetensors"),
         localFile("/comfy/video.safetensors", { task: "text-to-video" }),
         localFile("/cache/snapshots/abc", { source: "hf_cache", model_id: "unsloth/New-Pipeline" }),
       ],
     },
     new Set(["unsloth/z-image-turbo-gguf"]),
   );
+  assert.deepEqual(rows.filter((r) => r.name.length === 1).map((r) => r.filename).sort(), [
+    "A.safetensors",
+    "a.safetensors",
+  ]);
   assert.deepEqual(
-    rows.map((r) => [r.name, r.repoId, r.kind, r.filename, r.format]),
+    rows.filter((r) => r.name.length > 1).map((r) => [r.name, r.repoId, r.kind, r.filename, r.format]),
     [
       ["a-merge", "D:\\ComfyUI\\models\\checkpoints", "single_file", "a-merge.safetensors", "checkpoint"],
       ["b-merge", "D:\\ComfyUI\\models\\checkpoints", "single_file", "b-merge.safetensors", "checkpoint"],
@@ -402,6 +410,16 @@ test("the picker lists on-device models the catalog does not have, each as its o
   const loaded = { repoId: "D:/ComfyUI/models/checkpoints", filename: "b-merge.safetensors" };
   assert.deepEqual(rows.filter((r) => isLoadedChoice(r, loaded)).map((r) => r.name), ["b-merge"]);
   assert.equal(rows.some((r) => isLoadedChoice(r, null)), false);
+  // Two files on a case-sensitive disk are two rows, and only one of them is loaded.
+  assert.deepEqual(
+    rows
+      .filter((r) => isLoadedChoice(r, { repoId: "/comfy/unet", filename: "a.safetensors" }))
+      .map((r) => r.filename),
+    ["a.safetensors"],
+  );
+  assert.equal(sameModelName("/models/A", "/models/a"), false);
+  assert.equal(sameModelName("D:\\Models\\A", "d:/models/a"), true);
+  assert.equal(sameModelName("Org/Flux", "org/flux"), true);
 });
 
 test("a turn with no saved pick uses the model the server would swap in", async () => {

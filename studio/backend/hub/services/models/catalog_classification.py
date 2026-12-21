@@ -671,6 +671,17 @@ def _local_model_classification_for_task(
     return task, audio_type
 
 
+def local_image_edit_only(model, task: Optional[str]) -> bool:
+    if task != "text-to-image":
+        return False
+    from core.inference.diffusion_families import is_edit_only_pick
+
+    path = Path(model.path)
+    is_file = path.suffix.lower() in (".gguf", ".safetensors")
+    pick = (str(path.parent), path.name) if is_file else (str(path), None)
+    return is_edit_only_pick(*pick) or bool(model.model_id and is_edit_only_pick(model.model_id))
+
+
 def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str]]:
     if audio_type == "audio_vlm":
         return ["speak"]

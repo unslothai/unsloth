@@ -55,6 +55,7 @@ function toCachedGgufRepo(row: CachedInventoryRow): CachedGgufRepo {
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
     audio_workflows: row.audioWorkflows ?? null,
+    edit_only: row.editOnly === true,
     has_variant_state: row.hasVariantState ?? false,
   };
 }
@@ -73,6 +74,7 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
     audio_workflows: row.audioWorkflows ?? null,
+    edit_only: row.editOnly === true,
     tags: row.tags,
     library_name: row.libraryName,
     // Single-file checkpoints fail as pipelines; undefined would read as "full pipeline".
@@ -94,6 +96,7 @@ function toLocalModelInfo(row: LocalInventoryRow, opaqueKind?: FamilyOverrideArt
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
     audio_workflows: row.audioWorkflows ?? null,
+    edit_only: row.editOnly === true,
     partial: row.partial,
   };
 }

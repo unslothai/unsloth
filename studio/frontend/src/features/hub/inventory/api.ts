@@ -64,6 +64,7 @@ export interface CachedGgufRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  edit_only?: boolean;
   umbrella_folder?: boolean;
   tags?: string[];
   library_name?: string | null;
@@ -89,6 +90,7 @@ export interface CachedModelRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  edit_only?: boolean;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -129,6 +131,7 @@ export interface LocalModelInfo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  edit_only?: boolean;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;

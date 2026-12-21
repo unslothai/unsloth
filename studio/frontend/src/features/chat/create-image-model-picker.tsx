@@ -48,6 +48,7 @@ import {
   imageQuantRows,
   isLoadedChoice,
   localImageChoices,
+  sameModelName,
   splitDownloaded,
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
@@ -362,7 +363,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const onPick = (pick: CreateImagePick) => {
     const same =
       loaded !== null &&
-      loaded.repoId.toLowerCase() === pick.repoId.toLowerCase() &&
+      sameModelName(loaded.repoId, pick.repoId) &&
       (!pick.filename || !loaded.filename || loaded.filename === pick.filename);
     if (same) {
       useCreateImageConfirmStore.setState({ latest: pick });

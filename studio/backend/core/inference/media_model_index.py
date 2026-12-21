@@ -563,9 +563,14 @@ def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPic
 
 
 def generator_name(model: str, filename: Optional[str]) -> str:
-    """How chat names a loaded generator: a local folder needs ``:<file>``, since the folder can hold several."""
+    """How chat names a loaded generator. A local folder can hold several checkpoints and a GGUF repo several
+    quants, so both keep ``:<file>``; the index knows any other model by its bare name only."""
     from core.inference.local_model_resolver import _is_abs_path_id
-    return f"{model}:{filename}" if filename and _is_abs_path_id(model) else model
+
+    if not filename:
+        return model
+    gguf_repo = "/" in model and filename.lower().endswith(".gguf")
+    return f"{model}:{filename}" if gguf_repo or _is_abs_path_id(model) else model
 
 
 def resolve_local_media_path(name: str, *, task: str) -> Optional[MediaModelPick]:

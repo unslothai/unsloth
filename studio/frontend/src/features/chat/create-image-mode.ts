@@ -119,15 +119,22 @@ export function imageChoiceKey(choice: Pick<ImageModelChoice, "repoId" | "filena
   return generatorName(choice.repoId, choice.filename);
 }
 
-const sameId = (a: string, b: string) =>
-  a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+/** Repo ids and Windows paths ignore case; "/models/A" and "/models/a" are two models. */
+export function sameModelName(a: string, b: string): boolean {
+  const posixPath = /^\/(?!\/)/;
+  if (posixPath.test(a) || posixPath.test(b)) return a === b;
+  return a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+}
 
 export function isLoadedChoice(
   choice: ImageModelChoice,
   loaded: { repoId: string; filename: string | null } | null,
 ): boolean {
-  if (!loaded || !sameId(loaded.repoId, choice.repoId)) return false;
-  return !choice.local || !choice.filename || !loaded.filename || sameId(loaded.filename, choice.filename);
+  if (!loaded) return false;
+  const byFile = choice.local && choice.filename && loaded.filename;
+  return byFile
+    ? sameModelName(imageChoiceKey(choice), generatorName(loaded.repoId, loaded.filename))
+    : sameModelName(choice.repoId, loaded.repoId);
 }
 
 export function imageModelChoices(
@@ -171,6 +178,7 @@ type DeviceRepo = {
   task?: string | null;
   partial?: boolean;
   single_file?: boolean;
+  edit_only?: boolean;
 };
 
 export type DeviceImageModels = {
@@ -184,11 +192,9 @@ export type DeviceImageModels = {
     model_format?: string | null;
     task?: string | null;
     partial?: boolean;
+    edit_only?: boolean;
   }[];
 };
-
-// Edit checkpoints are tagged text-to-image too, but need an input image a chat prompt never carries.
-const EDIT_NAME = /(?:^|[-_. ])(?:edit|kontext|inpaint|layered)(?:$|[-_. ])/i;
 
 /** The Images page's on-device models that the catalog does not list. */
 export function localImageChoices(
@@ -197,8 +203,7 @@ export function localImageChoices(
 ): ImageModelChoice[] {
   const choices = new Map<string, ImageModelChoice>();
   const add = (choice: Omit<ImageModelChoice, "tags" | "description" | "format" | "local">) => {
-    if (EDIT_NAME.test(choice.name)) return;
-    const key = imageChoiceKey(choice).toLowerCase();
+    const key = imageChoiceKey(choice);
     if (choices.has(key)) return;
     choices.set(key, {
       ...choice,
@@ -208,8 +213,9 @@ export function localImageChoices(
       local: true,
     });
   };
-  const usable = (m: { task?: string | null; partial?: boolean }) =>
-    m.task === "text-to-image" && !m.partial;
+  // An edit model is tagged text-to-image too, but needs an input image a chat prompt never carries.
+  const usable = (m: { task?: string | null; partial?: boolean; edit_only?: boolean }) =>
+    m.task === "text-to-image" && !m.partial && !m.edit_only;
   const repos = new Set<string>();
   const addRepo = (repo: DeviceRepo, kind: LoadKind) => {
     const id = repo.repo_id.toLowerCase();
