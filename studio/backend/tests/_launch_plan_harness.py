@@ -69,8 +69,7 @@ PROFILES = {
     "auto": {},
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
     "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
-    # Inkling-2-Mini on an 8 GB card with ~21 GiB free: the physical experts fit RAM once, so the launch
-    # turns llama.cpp's direct-I/O reader off; the kill switch, a user value and an 18 GiB host keep it.
+    # Inkling-2-Mini 8 GB: direct I/O off at ~21 GiB free; kill switch, user value, 18 GiB keep it.
     "ink_once": {"avail_mib": 21400},
     "ink_once_off": {"avail_mib": 21400, "env": {"UNSLOTH_INKLING_MAPPED_ONCE": "0"}},
     "ink_once_user": {"avail_mib": 21400, "env": {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}},

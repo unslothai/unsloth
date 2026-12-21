@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling-2 mapped MoE cache: llama.cpp prices the looped core's experts once per pass, so Studio
-turns its direct-I/O reader off when the physical experts fit RAM once."""
+"""Inkling-2: direct I/O off when the physical experts fit RAM once."""
 
 from __future__ import annotations
 
@@ -37,7 +36,6 @@ def test_fits_at_the_edge():
     assert lc._inkling_mapped_fits(ARGV, {}, EXPERTS, EDGE_MIB)
     assert lc._inkling_mapped_fits(ARGV, {}, EXPERTS, 21400)
     assert not lc._inkling_mapped_fits(ARGV, {}, EXPERTS, EDGE_MIB - 1)
-    # The 18 GiB control keeps the reader.
     assert not lc._inkling_mapped_fits(ARGV, {}, EXPERTS, 18400)
 
 

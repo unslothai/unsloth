@@ -96,7 +96,6 @@ def test_inkling_8gb_21gib_turns_the_reader_off(tmp_path):
     row, summ, argv = res[CELL + "ink_once"]
     assert H.flag(argv, "--moe-cache-mib") == "auto" and H.flag(argv, "--cache-ram"), summ
     assert row["env_added"].get(DIO) == "0", summ
-    # Kill switch, a user choice and an 18 GiB host keep llama.cpp's choice.
     assert DIO not in res[CELL + "ink_once_off"][0]["env_added"], res[CELL + "ink_once_off"][1]
     assert res[CELL + "ink_once_user"][0]["env_added"].get(DIO) != "0", res[CELL + "ink_once_user"][
         1

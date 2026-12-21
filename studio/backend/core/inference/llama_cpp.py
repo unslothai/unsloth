@@ -13851,11 +13851,8 @@ _MOE_CACHE_DIRECT_IO_BAD_TAGS = frozenset(
     {"b13029-mix-3d14997", "b13042-mix-4eb7550", "b13043-mix-0991e41", "b13043-mix-6501605"}
 )
 
-# llama.cpp's MoE cache prices its direct-I/O reader by summing the mapped expert bytes of every layer
-# visit, so Inkling-2's looped core (blocks 6-17 run three times) counts 10.7 GiB of experts as 23.5 GiB
-# and turns the reader on with ~21 GiB free: mmap is 45-65% faster there (RTX 4060 Ti 8 GB, r14.2).
-# When the physical experts, the prompt cache and a margin fit RAM, launch with direct I/O off.
-# UNSLOTH_INKLING_MAPPED_ONCE=0 keeps llama.cpp's choice.
+# llama.cpp sums expert bytes per layer visit, so Inkling-2's looped core (blocks 6-17 x3) overprices
+# them ~2.2x and turns direct I/O on when the experts fit RAM; mmap is faster there.
 _INKLING_MAPPED_ONCE_ENV = "UNSLOTH_INKLING_MAPPED_ONCE"
 _INKLING_MAPPED_ONCE_HEADROOM_MIB = 3072
 
@@ -13863,8 +13860,8 @@ _INKLING_MAPPED_ONCE_HEADROOM_MIB = 3072
 def _inkling_mapped_fits(
     argv: Sequence[str], env: Mapping[str, str], expert_bytes: int, available_mib: Optional[int]
 ) -> bool:
-    """Whether the physical expert bytes plus the --cache-ram allowance and a 3 GiB margin fit the
-    host RAM budget on a mapped auto MoE cache launch with no direct-I/O choice already made."""
+    """Whether experts + --cache-ram + margin fit RAM on an auto mapped MoE cache launch with no
+    direct-I/O choice made."""
     if (
         _moe_switch(_INKLING_MAPPED_ONCE_ENV) == "off"
         or not available_mib
