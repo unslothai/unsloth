@@ -4,7 +4,7 @@
 import { currentEntry, onChatAdopted, useBrowserStore } from "../store";
 import { useNativeBrowser } from "../native-support";
 import { keepInBackground, releaseBackground } from "../native-view";
-import { adoptAgentChat, agentChat, liveChat, notifyAgentTargetChange, patchAgentChat, setBrowserAgentEnabled, stopBrowserAgent, useBrowserAgentStore } from "./agent-store";
+import { adoptAgentChat, agentChat, claimedByOtherChat, liveChat, notifyAgentTargetChange, patchAgentChat, setBrowserAgentEnabled, stopBrowserAgent, useBrowserAgentStore } from "./agent-store";
 
 onChatAdopted(adoptAgentChat);
 
@@ -22,8 +22,7 @@ export function shareAgentTab(chat: string, tabId: string | null): boolean {
   if (tabId) {
     if (browser.activeTabId !== tabId) return false;
     const tab = browser.tabs.find((item) => item.id === tabId && item.chat === key);
-    if (!tab || currentEntry(tab).kind !== "web") return false;
-    if (Object.entries(useBrowserAgentStore.getState().chats).some(([owner, agent]) => liveChat(owner) !== key && agent.tabId === tabId)) return false;
+    if (!tab || currentEntry(tab).kind !== "web" || claimedByOtherChat(key, tabId)) return false;
     setBrowserAgentEnabled(key, true);
   }
   setSharedTarget(key, tabId);

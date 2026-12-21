@@ -68,53 +68,49 @@ test("sharing an existing tab keeps its page and isolates chats; revocation canc
   assert.equal(useBrowserStore.getState().tabs.find((item) => item.id === tab), before);
 });
 
-test("revoking during a pending observation suppresses the page contents", async () => {
-  agent.endBrowserAgentRun("three");
-  const chat = useBrowserStore.getState().chat;
-  const tab = useBrowserStore.getState().activeTabId!;
-  assert.equal(shareAgentTab(chat, tab), true);
-  let release: (value: unknown) => void = () => {};
-  let observed: () => void = () => {};
-  const started = new Promise<void>((resolve) => { observed = resolve; });
-  globals.__frameAgent = async (_tab: string, op: Record<string, unknown>) => {
-    if (op.op === "snapshot") { observed(); return new Promise((resolve) => { release = resolve; }); }
-    return { installed: true, result: { ok: true } };
-  };
-  const posts: Array<{ result: { ok: boolean; text?: string } }> = [];
-  globals.__authFetch = async (_url: string, init: { body: string }) => { posts.push(JSON.parse(init.body)); return new Response(null, { status: 200 }); };
-  const pending = runBrowserAction({ id: "share-observation", sessionId: "s", op: "snapshot", policy }, { runKey: "four", chat, userText: "example.com" });
-  await started;
-  shareAgentTab(chat, null);
-  release({ installed: true, result: { ok: true, text: "private contents" } });
-  await pending;
-  assert.equal(posts[0].result.ok, false);
-  assert.equal(posts[0].result.text, undefined);
-});
-
-test("revoking while an uninstalled page agent answers cannot replay a click", async () => {
-  agent.endBrowserAgentRun("four");
-  const chat = useBrowserStore.getState().chat;
-  const tab = useBrowserStore.getState().activeTabId!;
-  assert.equal(shareAgentTab(chat, tab), true);
-  let release: (value: unknown) => void = () => {};
-  let sent: () => void = () => {};
-  const started = new Promise<void>((resolve) => { sent = resolve; });
-  let clicks = 0;
-  globals.__frameAgent = async (_tab: string, op: Record<string, unknown>) => {
-    if (op.op === "describe") return { installed: true, result: { ok: true, info: { role: "button", name: "OK", tag: "button" } } };
-    if (op.op === "click") { clicks++; sent(); return new Promise((resolve) => { release = resolve; }); }
-    return { installed: true, result: { ok: true } };
-  };
-  const pending = runBrowserAction({ id: "share-replay", sessionId: "s", op: "click", ref: "r1", policy }, { runKey: "five", chat, userText: "example.com" });
-  await started;
-  shareAgentTab(chat, null);
-  release({ installed: false, result: null });
-  await pending;
-  assert.equal(clicks, 1);
-});
+for (const [phase, revoke] of [
+  ["snapshot", "unshare"], ["snapshot", "close"], ["click", "unshare"], ["describe", "unshare"],
+] as const) {
+  test(`${revoke} during ${phase} discards the reply without retrying`, async () => {
+    agent.endBrowserAgentRun("three");
+    const store = useBrowserStore.getState();
+    const chat = store.chat;
+    const tab = store.openTabIn(chat, "https://example.com/shared")!;
+    store.activateTab(tab);
+    assert.equal(shareAgentTab(chat, tab), true);
+    let start!: () => void;
+    let release!: (value: unknown) => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const response = new Promise((resolve) => { release = resolve; });
+    let attempts = 0;
+    globals.__frameAgent = async (_tab: string, op: Record<string, unknown>) => {
+      if (op.op !== phase) return { installed: true, result: { ok: true, info: { role: "button", name: "OK", tag: "button" } } };
+      attempts++;
+      start();
+      return response;
+    };
+    const results: { ok: boolean; text?: string }[] = [];
+    globals.__authFetch = async (_url: string, init: { body: string }) => {
+      results.push(JSON.parse(init.body).result);
+      return new Response(null, { status: 200 });
+    };
+    const id = `${revoke}-${phase}`;
+    const op = phase === "snapshot" ? "snapshot" : "click";
+    const pending = runBrowserAction({ id, sessionId: "s", op, ref: "r1", policy }, { runKey: id, chat, userText: "example.com" });
+    await started;
+    if (revoke === "close") store.closeTab(tab);
+    else shareAgentTab(chat, null);
+    release(op === "snapshot" ? { installed: true, result: { ok: true, text: "private contents" } } : { installed: false, result: null });
+    await pending;
+    agent.endBrowserAgentRun(id);
+    assert.equal(attempts, 1);
+    assert.equal(results[0].ok, false);
+    assert.equal(results[0].text, undefined);
+    assert.equal(agent.agentChat(chat).tabId, null);
+  });
+}
 
 test("a queued first action cannot follow a target switch", async () => {
-  agent.endBrowserAgentRun("five");
   const store = useBrowserStore.getState();
   const chat = store.chat;
   const first = store.activeTabId!;
@@ -132,17 +128,6 @@ test("a queued first action cannot follow a target switch", async () => {
   await Promise.all([old, queued]);
   agent.endBrowserAgentRun("queue-new");
   assert.deepEqual(calls, [first]); assert.equal(results[1].result.ok, false);
-});
-
-test("revocation does not install after a pending description", async () => {
-  const store = useBrowserStore.getState(); const chat = store.chat; shareAgentTab(chat, store.activeTabId!);
-  let release!: (value: unknown) => void; let sent!: () => void;
-  const started = new Promise<void>((resolve) => { sent = resolve; }); let count = 0;
-  globals.__frameAgent = async (_tab: string, op: Record<string, unknown>) => { if (op.op === "describe") { count++; if (count === 1) { sent(); return new Promise((resolve) => { release = resolve; }); } } return { installed: true, result: { ok: true } }; };
-  globals.__authFetch = async () => new Response(null, { status: 200 });
-  const pending = runBrowserAction({ id: "desc-revoke", sessionId: "s", op: "click", ref: "r1", policy }, { runKey: "desc-run", chat, userText: "example.com" });
-  await started; shareAgentTab(chat, null); release({ installed: false, result: null }); await pending;
-  agent.endBrowserAgentRun("desc-run"); assert.equal(count, 1);
 });
 
 test("run end and reshare cannot revive queued work", async () => {
@@ -244,32 +229,6 @@ test("listing tabs keeps the shared page when a file preview is in front", async
   agent.endBrowserAgentRun("list");
   assert.equal(agent.agentChat(chat).tabId, tab);
   assert.equal(agent.agentChat(chat).shared, true);
-});
-
-test("closing a shared tab cancels its pending snapshot", async () => {
-  const store = useBrowserStore.getState();
-  const chat = store.chat;
-  const tab = store.openTabIn(chat, "https://example.com/closing")!;
-  store.activateTab(tab);
-  assert.equal(shareAgentTab(chat, tab), true);
-  let start!: () => void;
-  let release!: (value: unknown) => void;
-  const started = new Promise<void>((resolve) => { start = resolve; });
-  const response = new Promise((resolve) => { release = resolve; });
-  globals.__frameAgent = async () => { start(); return response; };
-  const results: { ok: boolean }[] = [];
-  globals.__authFetch = async (_url: string, init: { body: string }) => {
-    results.push(JSON.parse(init.body).result);
-    return new Response(null, { status: 200 });
-  };
-  const pending = runBrowserAction({ id: "closing", sessionId: "s", op: "snapshot", policy }, { runKey: "closing", chat, userText: "example.com" });
-  await started;
-  store.closeTab(tab);
-  release({ installed: true, result: { ok: true, text: "closed" } });
-  await pending;
-  agent.endBrowserAgentRun("closing");
-  assert.equal(results[0].ok, false);
-  assert.equal(agent.agentChat(chat).tabId, null);
 });
 
 test("a workspace file finishing after a new share cannot take control back", async () => {

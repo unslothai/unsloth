@@ -7,70 +7,32 @@ import { test } from "node:test";
 
 const frames: (() => void)[] = [];
 const mutations: (() => void)[] = [];
-const rect = (x: number, y: number, width: number, height: number) =>
-  ({ left: x, top: y, right: x + width, bottom: y + height, width, height }) as DOMRect;
-type Overlay = {
-  getBoundingClientRect: () => DOMRect;
-  closest: () => null;
-  querySelector: (selector: string) => object | null;
+const noop = () => {};
+const placeholder = {
+  offsetParent: {},
+  isConnected: true,
+  closest: () => null,
+  getBoundingClientRect: () => ({ left: 500, top: 100, right: 1000, bottom: 700, width: 500, height: 600 }),
 };
-const blocking: Overlay[] = [];
-const clickable: Overlay[] = [];
-
-function node(name: string, background: string, parent: object | null) {
-  const vars = new Map<string, string>();
-  const attributes = new Set<string>();
-  return {
-    name,
-    background,
-    parentElement: parent,
-    className: name,
-    isConnected: true,
-    offsetParent: {},
-    attributes,
-    vars,
-    style: {
-      setProperty: (key: string, value: string) => vars.set(key, value),
-      removeProperty: (key: string) => vars.delete(key),
-      getPropertyValue: (key: string) => vars.get(key) ?? "",
-    },
-    setAttribute: (key: string) => attributes.add(key),
-    removeAttribute: (key: string) => attributes.delete(key),
-    getBoundingClientRect: () => rect(500, 100, 500, 600),
-    closest: () => null,
-  };
-}
-type FakeNode = ReturnType<typeof node>;
-const html = node("html", "rgb(255, 255, 255)", null);
-const section = node("section", "oklch(0.97 0 0)", html);
-const wrapper = node("wrapper", "rgba(0, 0, 0, 0)", section);
-const placeholder = node("placeholder", "oklch(1 0 0 / 1)", wrapper);
-
-const noop = () => undefined;
-const listeners = new Map<string, (event: { target: unknown }) => void>();
-const panelFocused = true;
 Object.assign(globalThis, {
-  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
   window: Object.assign(globalThis, { innerWidth: 1000, location: { protocol: "http:" }, addEventListener: noop, removeEventListener: noop }),
   document: {
-    documentElement: Object.assign(html, { dataset: {} }),
+    documentElement: { dataset: {}, style: {} },
     body: {},
-    activeElement: null,
-    hasFocus: () => panelFocused,
-    addEventListener: (type: string, listener: (event: { target: unknown }) => void) => listeners.set(type, listener),
-    removeEventListener: (type: string) => listeners.delete(type),
-    querySelector: (selector: string) => (selector.startsWith("[data-native-page") ? placeholder : null),
-    querySelectorAll: (selector: string) =>
-      selector.startsWith("[data-sonner-toast]") ? clickable : selector.startsWith("[data-radix") ? blocking : [],
+    hasFocus: () => true,
+    addEventListener: noop,
+    removeEventListener: noop,
+    querySelector: (selector: string) => selector.startsWith("[data-native-page") ? placeholder : null,
+    querySelectorAll: () => [],
   },
-  getComputedStyle: (element: FakeNode) => ({ backgroundColor: element.background, backgroundImage: "none" }),
   CSS: { escape: (value: string) => value },
   DOMRect: class {
-    constructor(x: number, y: number, width: number, height: number) {
-      // biome-ignore lint/correctness/noConstructorReturn: a plain rect stands in for DOMRect
-      return rect(x, y, width, height);
+    constructor(left: number, top: number, width: number, height: number) {
+      Object.assign(this, { left, top, width, height, right: left + width, bottom: top + height });
     }
   },
+  getComputedStyle: () => ({ backgroundColor: "transparent", backgroundImage: "none" }),
   requestAnimationFrame: (callback: () => void) => frames.push(callback),
   cancelAnimationFrame: noop,
   ResizeObserver: class {

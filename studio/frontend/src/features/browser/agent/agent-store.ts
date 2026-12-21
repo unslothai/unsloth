@@ -147,6 +147,13 @@ export function liveChat(chat: string): string {
   return key;
 }
 
+export function claimedByOtherChat(chat: string, tabId: string): boolean {
+  const key = liveChat(chat);
+  return Object.entries(useBrowserAgentStore.getState().chats).some(
+    ([owner, agent]) => agent.tabId === tabId && liveChat(owner) !== key,
+  );
+}
+
 export function agentChat(chat: string): AgentChat {
   return useBrowserAgentStore.getState().chats[liveChat(chat)] ?? IDLE_AGENT;
 }

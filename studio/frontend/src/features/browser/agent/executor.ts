@@ -24,6 +24,7 @@ import {
   adoptAgentChat,
   agentChat,
   askUser,
+  claimedByOtherChat,
   liveChat,
   onAgentTargetChange,
   patchAgentChat,
@@ -253,6 +254,11 @@ const TEXT_ROLES = new Set(["textbox", "searchbox", "password", "combobox", "spi
 const seen = new Set<string>();
 const MAX_SEEN = 4_000;
 
+function stopped(context: Run): boolean {
+  const agent = agentChat(context.session.chat);
+  return agent.stoppedRun === context.runKey || agent.targetVersion !== context.targetVersion;
+}
+
 export function runBrowserAction(action: BrowserAction, actionContext: ActionContext): Promise<void> {
   const session = sessionFor(chatOf(actionContext));
   const context: Run = { ...actionContext, targetVersion: actionContext.targetVersion ?? agentChat(session.chat).targetVersion, session };
@@ -293,7 +299,7 @@ export function runBrowserAction(action: BrowserAction, actionContext: ActionCon
       patchAgentChat(chat, { working: false, step: null });
     }
     if (expired && !result.ok) result = { ok: false, error: EXPIRED };
-    if (agentChat(chat).stoppedRun === context.runKey || agentChat(chat).targetVersion !== context.targetVersion) result = { ok: false, error: STOPPED };
+    if (stopped(context)) result = { ok: false, error: STOPPED };
     if (result.ok && result.url && isPrivateLanUrl(result.url)) {
       const tab = agentTab(context);
       if (tab && localOriginGranted(tab.id, result.url)) {
@@ -336,8 +342,7 @@ const findTab = (tabId: string) => useBrowserStore.getState().tabs.find((candida
 function agentTab(context: Run): BrowserTab | null {
   const chat = liveChat(context.session.chat);
   const tab = findTab(agentChat(chat).tabId ?? "");
-  if (!tab || liveChat(tab.chat) !== chat) return null;
-  if (Object.entries(useBrowserAgentStore.getState().chats).some(([owner, agent]) => liveChat(owner) !== chat && agent.tabId === tab.id)) return null;
+  if (!tab || liveChat(tab.chat) !== chat || claimedByOtherChat(chat, tab.id)) return null;
   return tab;
 }
 
@@ -684,7 +689,7 @@ function onGrantedOrigin(tab: BrowserTab): boolean {
 
 function grantedLocalTab(url: string, chat: string): BrowserTab | undefined {
   return useBrowserStore.getState().tabs.find((tab) => liveChat(tab.chat) === liveChat(chat) && localOriginGranted(tab.id, url) &&
-    !Object.entries(useBrowserAgentStore.getState().chats).some(([owner, agent]) => liveChat(owner) !== liveChat(chat) && agent.tabId === tab.id));
+    !claimedByOtherChat(chat, tab.id));
 }
 
 function moveRun(context: Run, tabId: string): void {
@@ -824,7 +829,7 @@ function redirectEnd(url: string): string {
 async function perform(action: BrowserAction, context: Run): Promise<Result> {
   const { signal, session } = context;
   const { chat, reachedHosts } = session;
-  if (agentChat(chat).stoppedRun === context.runKey || agentChat(chat).targetVersion !== context.targetVersion) return { ok: false, error: STOPPED };
+  if (stopped(context)) return { ok: false, error: STOPPED };
   if (signal?.aborted) return { ok: false, error: "the action expired before it could run." };
   const owner = agentChat(chat).runKey;
   if (owner && owner !== context.runKey) {
@@ -1365,7 +1370,7 @@ async function openWorkspaceFile(action: BrowserAction, context: Run): Promise<R
     await sleep(100);
     tab = opened();
   }
-  if (context.signal?.aborted || agentChat(context.session.chat).targetVersion !== context.targetVersion) return { ok: false, error: STOPPED };
+  if (context.signal?.aborted || stopped(context)) return { ok: false, error: STOPPED };
   if (!tab) return { ok: false, error: "the browser panel could not open the file." };
   moveRun(context, tab.id);
   showTab(tab, context);

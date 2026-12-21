@@ -141,7 +141,7 @@ function closeView(tabId: string): void {
   loadingPages.delete(tabId);
   recency = recency.filter((id) => id !== tabId);
   if (parkedView === tabId) parkedView = null;
-  background = background.filter((id) => id !== tabId);
+  background.delete(tabId);
   void call("browser_view_close", { tabId, forgetLocal: !onLocalOrigin(tabId) }).catch(() => undefined);
 }
 
@@ -876,10 +876,13 @@ function pruneViews(shown: string | null): void {
       resume.delete(tabId);
     }
   }
-  while ([...views.keys()].filter((id) => !background.includes(id)).length > MAX_VIEWS) {
-    const oldest = recency.find((id) => id !== shown && views.has(id) && !background.includes(id));
+  let idle = 0;
+  for (const id of views.keys()) if (!background.has(id)) idle++;
+  while (idle > MAX_VIEWS) {
+    const oldest = recency.find((id) => id !== shown && views.has(id) && !background.has(id));
     if (!oldest) break;
     closeView(oldest);
+    idle--;
   }
 }
 
@@ -917,8 +920,7 @@ let snapshot: { tabId: string; element: HTMLElement; url: string } | null = null
 let shownBounds: Bounds | null = null;
 const viewBounds = new Map<string, Bounds>();
 
-// Pages kept open while their chat is off screen, excluded from the idle-view cap.
-let background: string[] = [];
+const background = new Set<string>();
 const openingInBackground = new Set<string>();
 const viewOperations = new Map<string, Promise<void>>();
 let watchingBackground = false;
@@ -934,7 +936,7 @@ function withNativeView(tabId: string, operation: () => Promise<void>): Promise<
 }
 
 export function keepInBackground(tabId: string): void {
-  background = [...background.filter((id) => id !== tabId), tabId];
+  background.add(tabId);
   listenOnce();
   if (!watchingBackground) {
     watchingBackground = true;
@@ -944,12 +946,12 @@ export function keepInBackground(tabId: string): void {
 }
 
 export function releaseBackground(tabId: string): void {
-  background = background.filter((id) => id !== tabId);
+  background.delete(tabId);
   if (!panelUp && tabId !== shownView && views.has(tabId)) closeView(tabId);
 }
 
 function syncBackground(): void {
-  if (background.length === 0) return;
+  if (!background.size) return;
   const tabs = new Map(useBrowserStore.getState().tabs.map((tab) => [tab.id, tab]));
   for (const tabId of [...background]) {
     const tab = tabs.get(tabId);
@@ -969,7 +971,7 @@ async function openInBackground(tabId: string, url: string, key: number): Promis
   openingInBackground.add(tabId);
   try {
     await withNativeView(tabId, async () => {
-      if (!background.includes(tabId) || views.get(tabId) === key) return;
+      if (!background.has(tabId) || views.get(tabId) === key) return;
       const resumed = resume.get(tabId);
       if (views.has(tabId)) {
         await call("browser_view_navigate", { tabId, url });
@@ -990,11 +992,11 @@ async function openInBackground(tabId: string, url: string, key: number): Promis
   } catch (cause) {
     useBrowserStore.getState().updateTab(tabId, { loading: false, nativeError: error(cause) });
     // Not retried here: the agent's next action asks again.
-    background = background.filter((id) => id !== tabId);
+    background.delete(tabId);
   } finally {
     openingInBackground.delete(tabId);
   }
-  if (!background.includes(tabId) && !panelUp && tabId !== shownView && views.has(tabId)) closeView(tabId);
+  if (!background.has(tabId) && !panelUp && tabId !== shownView && views.has(tabId)) closeView(tabId);
   syncBackground();
 }
 
@@ -1268,68 +1270,69 @@ async function applyView(desired: Desired): Promise<void> {
     await call("browser_view_show", { tabId: null });
     return;
   }
-  const { tabId, url, entry, zoom, bounds } = desired;
   const started = generation;
-  await withNativeView(tabId, async () => {
-    if (started !== generation) return;
-    const existed = views.has(tabId);
-    const loaded = views.get(tabId);
-    const resumed = resume.get(tabId);
-    const stale = () => {
-      if (started === generation) return false;
-      void call("browser_view_close", { tabId, forgetLocal: !onLocalOrigin(tabId) }).catch(() => undefined);
-      return true;
-    };
-    try {
-      openedTabs.add(tabId);
-      const rezoom = existed && loaded === entry && (zooms.get(tabId) ?? 1) !== zoom;
-      const resized = JSON.stringify(bounds) !== JSON.stringify(shownBounds);
-      if (rezoom && !layered && shownView === tabId && resized) {
-        await call("browser_view_show", { tabId, bounds: shownBounds, parked: true });
-        if (stale()) return;
-        parkedView = tabId;
-      }
-      if (rezoom && parkedView === tabId) {
-        zooms.set(tabId, zoom);
-        await call("browser_view_zoom", { tabId, zoom });
-        if (stale()) return;
-      }
-      await call("browser_view_show", { tabId, url: resumed?.entry === entry ? resumed.url : url, bounds });
+  await withNativeView(desired.tabId, () => showNativeView(desired, started));
+}
+
+async function showNativeView({ tabId, url, entry, zoom, bounds }: Shown, started: number): Promise<void> {
+  if (started !== generation) return;
+  const existed = views.has(tabId);
+  const loaded = views.get(tabId);
+  const resumed = resume.get(tabId);
+  const stale = () => {
+    if (started === generation) return false;
+    void call("browser_view_close", { tabId, forgetLocal: !onLocalOrigin(tabId) }).catch(() => undefined);
+    return true;
+  };
+  try {
+    openedTabs.add(tabId);
+    const rezoom = existed && loaded === entry && (zooms.get(tabId) ?? 1) !== zoom;
+    const resized = JSON.stringify(bounds) !== JSON.stringify(shownBounds);
+    if (rezoom && !layered && shownView === tabId && resized) {
+      await call("browser_view_show", { tabId, bounds: shownBounds, parked: true });
       if (stale()) return;
-      parkedView = null;
-      staleSnapshot = null;
-      coverFails = 0;
-      clearSnapshot();
-      clearDragShotAfterDrop();
-      if (layered && existed && loaded === entry && (zooms.get(tabId) ?? 1) !== zoom) {
-        zooms.set(tabId, zoom);
-        await call("browser_view_zoom", { tabId, zoom });
-        if (stale()) return;
-      }
-      if (layered) openHole(tabId, bounds);
-      shownBounds = bounds;
-      viewBounds.set(tabId, bounds);
-      setShownView(tabId);
-      if (existed && loaded !== entry) {
-        await call("browser_view_navigate", { tabId, url });
-        zooms.delete(tabId);
-        if (stale()) return;
-      }
-      views.set(tabId, entry);
-      if ((zooms.get(tabId) ?? 1) !== zoom) {
-        zooms.set(tabId, zoom);
-        await call("browser_view_zoom", { tabId, zoom });
-        if (stale()) return;
-      }
-    } catch (cause) {
-      if (stale()) return;
-      useBrowserStore.getState().updateTab(tabId, {
-        loading: false,
-        nativeError: nativeErrorText(error(cause)),
-      });
+      parkedView = tabId;
     }
-    recency = [...recency.filter((id) => id !== tabId), tabId];
-  });
+    if (rezoom && parkedView === tabId) {
+      zooms.set(tabId, zoom);
+      await call("browser_view_zoom", { tabId, zoom });
+      if (stale()) return;
+    }
+    await call("browser_view_show", { tabId, url: resumed?.entry === entry ? resumed.url : url, bounds });
+    if (stale()) return;
+    parkedView = null;
+    staleSnapshot = null;
+    coverFails = 0;
+    clearSnapshot();
+    clearDragShotAfterDrop();
+    if (layered && existed && loaded === entry && (zooms.get(tabId) ?? 1) !== zoom) {
+      zooms.set(tabId, zoom);
+      await call("browser_view_zoom", { tabId, zoom });
+      if (stale()) return;
+    }
+    if (layered) openHole(tabId, bounds);
+    shownBounds = bounds;
+    viewBounds.set(tabId, bounds);
+    setShownView(tabId);
+    if (existed && loaded !== entry) {
+      await call("browser_view_navigate", { tabId, url });
+      zooms.delete(tabId);
+      if (stale()) return;
+    }
+    views.set(tabId, entry);
+    if ((zooms.get(tabId) ?? 1) !== zoom) {
+      zooms.set(tabId, zoom);
+      await call("browser_view_zoom", { tabId, zoom });
+      if (stale()) return;
+    }
+  } catch (cause) {
+    if (stale()) return;
+    useBrowserStore.getState().updateTab(tabId, {
+      loading: false,
+      nativeError: nativeErrorText(error(cause)),
+    });
+  }
+  recency = [...recency.filter((id) => id !== tabId), tabId];
 }
 
 // One call in flight; only the newest state waits, so a drag cannot queue stale bounds.
@@ -1489,7 +1492,6 @@ export function startNativeViews(): () => void {
     window.clearInterval(interval);
     panelUp = false;
     tooltipHold = 0;
-    // Owned targets keep their documents when the panel closes.
     generation += 1;
     pending = null;
     parkedView = null;
@@ -1499,7 +1501,7 @@ export function startNativeViews(): () => void {
     closeHole();
     sendInput(NO_INPUT);
     insetToasts(null);
-    for (const tabId of [...views.keys()]) if (!background.includes(tabId)) closeView(tabId);
+    for (const tabId of [...views.keys()]) if (!background.has(tabId)) closeView(tabId);
     if (views.size > 0) void call("browser_view_show", { tabId: null }).catch(() => undefined);
   };
 }

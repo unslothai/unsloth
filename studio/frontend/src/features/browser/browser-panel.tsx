@@ -648,21 +648,11 @@ function TabStrip({
   floatable,
   allowFullView,
   observing,
+  others,
   onObserve,
-}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; floatable: boolean; allowFullView: boolean; observing: string | null; onObserve: (id: string | null) => void }) {
+}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; floatable: boolean; allowFullView: boolean; observing: string | null; others: { tab: BrowserTab; owner: string }[]; onObserve: (id: string | null) => void }) {
   const t = useT();
   const tabTitle = useTabTitle();
-  const chat = useBrowserStore((state) => state.chat);
-  const allTabs = useBrowserStore((state) => state.tabs);
-  const agentChats = useBrowserAgentStore((state) => state.chats);
-  const items = useChatNavigationStore(useShallow(visibleChatItems));
-  const others = Object.entries(agentChats).flatMap(([owner, agent]) => {
-    if (owner === chat || !agent.tabId) return [];
-    const tab = allTabs.find((item) => item.id === agent.tabId && item.chat === owner);
-    if (!tab || currentEntry(tab).kind !== "web") return [];
-    const ownerItem = items.find((item) => `${item.type}:${item.id}` === owner);
-    return [{ tab, owner: ownerItem?.title || t("browser.observer.otherChat") }];
-  });
   const fullView = useBrowserStore((state) => state.fullView);
   const renamingTabId = useBrowserStore((state) => state.renamingTabId);
   const { activateTab, closeTab, newTab, closePanel, setFullView } =
@@ -2558,7 +2548,12 @@ export const BrowserPanel = memo(function BrowserPanel({
   const chatItems = useChatNavigationStore(useShallow(visibleChatItems));
   const [selectionView, setSelectionView] = useState<{ chat: string; tabId: string } | null>(null);
   const observed = observedTarget(chat, selectionView, allTabs, agentChats);
-  const owner = observed ? chatItems.find((item) => `${item.type}:${item.id}` === observed.chat)?.title || t("browser.observer.otherChat") : "";
+  const ownerTitle = (key: string) => chatItems.find((item) => `${item.type}:${item.id}` === key)?.title || t("browser.observer.otherChat");
+  const others = Object.entries(agentChats).flatMap(([key, agent]) => {
+    if (key === chat || !agent.tabId) return [];
+    const tab = allTabs.find((item) => item.id === agent.tabId && item.chat === key);
+    return tab && currentEntry(tab).kind === "web" ? [{ tab, owner: ownerTitle(key) }] : [];
+  });
   const device = useBrowserStore((state) => state.device);
   const annotateTabId = useBrowserStore((state) => state.annotateTabId);
   const fileMode = useBrowserStore((state) => state.fileViews[state.activeTabId ?? ""]?.mode) ?? DEFAULT_FILE_VIEW.mode;
@@ -2670,11 +2665,11 @@ export const BrowserPanel = memo(function BrowserPanel({
       {floating ? (
         <FloatingBar tab={activeTab} active={active} />
       ) : (
-        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} floatable={floatable} allowFullView={allowFullView} observing={observed?.id ?? null} onObserve={(id) => setSelectionView(id ? { chat, tabId: id } : null)} />
+        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} floatable={floatable} allowFullView={allowFullView} others={others} observing={observed?.id ?? null} onObserve={(id) => setSelectionView(id ? { chat, tabId: id } : null)} />
       )}
       {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">
-        {observed ? <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2 text-ui-13"><span>{t("browser.observer.label", { owner })}</span><button type="button" className="rounded px-2 py-1 hover:bg-accent" onClick={() => setSelectionView(null)}>{t("browser.observer.back")}</button></div> : null}
+        {observed ? <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2 text-ui-13"><span>{t("browser.observer.label", { owner: ownerTitle(observed.chat) })}</span><button type="button" className="rounded px-2 py-1 hover:bg-accent" onClick={() => setSelectionView(null)}>{t("browser.observer.back")}</button></div> : null}
         {observed && active ? <BrowserObservation key={observed.id} tabId={observed.id} /> : null}
         <div data-browser-local="" style={observed ? { display: "none" } : undefined} className="flex min-h-0 flex-1 flex-col">
         <div
