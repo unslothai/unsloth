@@ -5,11 +5,15 @@ import { useIsAccountOwner } from "@/features/auth";
 import { type TranslationKey, useT } from "@/i18n";
 // Not through the barrel: it pulls in chat, which every barrel importer would then load.
 import { RAISED_SURFACE } from "@/features/library/surface";
-import { AiSpeechIcon, MessageCircleIcon } from "@/lib/hugeicons-derived";
+import {
+  AiSpeechIcon,
+  MessageCircleIcon,
+  TestTubeOutlineIcon,
+} from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
   BotIcon,
-  Image01Icon,
+  ImageIcon,
   TaskDone01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -32,10 +36,18 @@ import {
 import { AudioApiExamples } from "./audio-api-examples";
 import { DecisionApiSection } from "./decision-api-section";
 import { MediaApiExamples } from "./media-api-examples";
+import { TrainingApiExamples } from "./training-api-examples";
 import { UsageExamples } from "./usage-examples";
 
-export type ApiExampleKind = "chat" | "media" | "audio" | "decision" | "agents";
+export type ApiExampleKind =
+  | "chat"
+  | "media"
+  | "audio"
+  | "training"
+  | "decision"
+  | "agents";
 
+/** Every example chip. Training is always one, so the tab does not come and go with the Train page's API button. */
 export function useApiExampleKinds(): {
   id: ApiExampleKind;
   label: string;
@@ -49,7 +61,7 @@ export function useApiExampleKinds(): {
     {
       id: "media",
       label: "Images / Video",
-      icon: Image01Icon,
+      icon: ImageIcon,
       searchLabel: "settings.apiKeys.mediaApi.title",
     },
     {
@@ -57,6 +69,12 @@ export function useApiExampleKinds(): {
       label: "Audio",
       icon: AiSpeechIcon,
       searchLabel: "settings.apiKeys.audioApi.title",
+    },
+    {
+      id: "training",
+      label: "Train",
+      icon: TestTubeOutlineIcon,
+      searchLabel: "settings.apiKeys.trainingApi.title",
     },
     ...(isOwner
       ? [
@@ -119,6 +137,7 @@ export function ApiExampleTabNav({
 const TAB_FOR_TARGET: Partial<Record<SettingsScrollTarget, ApiExampleKind>> = {
   "api-keys-media-api": "media",
   "api-keys-audio-api": "audio",
+  "api-keys-training-api": "training",
   "api-keys-decision-api": "decision",
 };
 
@@ -206,8 +225,20 @@ export function ApiExamplesPanel({
           showHeading={false}
           {...keyless}
         />
+      ) : kind === "training" ? (
+        <TrainingApiExamples
+          apiKey={apiKey}
+          useTunnel={useTunnel}
+          showHeading={false}
+          {...keyless}
+        />
       ) : (
-        <DecisionApiSection showHeading={false} />
+        <DecisionApiSection
+          apiKey={apiKey}
+          useTunnel={useTunnel}
+          showHeading={false}
+          {...keyless}
+        />
       )}
     </div>
   );

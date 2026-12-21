@@ -100,3 +100,12 @@ def test_unpatchable_context_does_not_break_oauth():
 
     auth = types.SimpleNamespace(context = Frozen())
     mcp_client._strip_client_id_under_basic_auth(auth)
+
+
+def test_callback_uses_loopback_ip(tmp_path, monkeypatch):
+    """RFC 8252 8.3: strict servers (league/oauth2-server) allow any port only for a loopback IP literal."""
+    auth = _auth(tmp_path, monkeypatch, "none")
+    redirect = auth.context.client_metadata.redirect_uris[0]
+    assert redirect.host == "127.0.0.1"
+    assert redirect.port == auth.redirect_port
+    assert auth._callback_host == "127.0.0.1"

@@ -6,6 +6,7 @@ import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
 import * as zustand from "zustand";
+import { registerBundlerResolver } from "./helpers/kit.ts";
 import type * as ScheduledTasksApi from "../src/features/scheduled-tasks/api.ts";
 import type * as ScheduledTasksStore from "../src/features/scheduled-tasks/store.ts";
 import type * as UnseenStore from "../src/features/scheduled-tasks/unseen.ts";
@@ -34,6 +35,8 @@ import {
   type TaskSchedule,
   ISO_WEEKDAYS,
   defaultScheduleForm,
+  defaultTaskToolForm,
+  rezoneForm,
   formFromSchedule,
   formatRunDay,
   relativeTimeParts,
@@ -42,10 +45,187 @@ import {
   scheduleFromForm,
   summarizeRepeats,
   summarizeSchedule,
-  timeChoices,
+  taskToolFormFromTask,
+  taskToolPatch,
   titleFromPrompt,
   zoneLabel,
 } from "../src/features/scheduled-tasks/schedule.ts";
+import {
+  isHubRepoId,
+  isTaskLocalRow,
+  taskLoraOption,
+  taskModelSelection,
+  taskModelValue,
+  taskPickRejection,
+} from "../src/features/scheduled-tasks/task-model-pick.ts";
+
+registerBundlerResolver();
+
+test("a task's model must write text and already be on this device", () => {
+  const local = { source: "local", isDownloaded: true };
+  assert.equal(taskPickRejection(local), null);
+  assert.equal(taskPickRejection({ source: "external" }), null);
+  assert.equal(taskPickRejection({ ...local, audioType: "audio_vlm" }), null);
+  assert.equal(taskPickRejection({ ...local, audioType: "snac" }), "incompatible");
+  assert.equal(
+    taskPickRejection({ ...local, pipelineTag: "automatic-speech-recognition" }),
+    "incompatible",
+  );
+  assert.equal(taskPickRejection({ ...local, isDiffusion: true }), "incompatible");
+  assert.equal(
+    taskPickRejection({ ...local, pipelineTag: "image-diffusion-unsupported" }),
+    "incompatible",
+  );
+  assert.equal(taskPickRejection({ source: "hub", isDownloaded: false }), "missing");
+  assert.equal(taskPickRejection({ source: "hub", isDownloaded: true }), null);
+});
+
+test("an adapter cannot be a task's model on its own", () => {
+  assert.equal(taskPickRejection({ source: "lora", isLora: true }), "adapter");
+  assert.equal(taskPickRejection({ source: "lora", isLora: false, isDownloaded: true }), null);
+  assert.equal(taskPickRejection({ source: "exported", isDownloaded: true }), null);
+});
+
+test("a Hub GGUF pick keeps its quant, so the run uses the quant that was picked", () => {
+  const gguf = { source: "hub", isGguf: true, ggufVariant: "UD-Q4_K_XL", isDownloaded: true };
+  const stored = taskModelValue("unsloth/gemma-4-E2B-it-GGUF", gguf);
+  assert.equal(stored, "unsloth/gemma-4-E2B-it-GGUF:UD-Q4_K_XL");
+  assert.deepEqual(taskModelSelection(stored), {
+    id: "unsloth/gemma-4-E2B-it-GGUF",
+    ggufVariant: "UD-Q4_K_XL",
+  });
+});
+
+test("a folder-qualified quant is kept, not dropped", () => {
+  const stored = taskModelValue("unsloth/x-GGUF", {
+    source: "hub",
+    isGguf: true,
+    ggufVariant: "beta-Q4_K_M/model",
+  });
+  assert.equal(stored, "unsloth/x-GGUF:beta-Q4_K_M/model");
+  assert.deepEqual(taskModelSelection(stored), {
+    id: "unsloth/x-GGUF",
+    ggufVariant: "beta-Q4_K_M/model",
+  });
+  assert.deepEqual(taskModelSelection("/Users/me/a:b/c.gguf"), {
+    id: "/Users/me/a:b/c.gguf",
+    ggufVariant: null,
+  });
+});
+
+test("a local GGUF folder pick keeps its quant, so the run loads the build that was picked", () => {
+  const pick = { source: "local", isGguf: true, ggufVariant: "Q8_0", isDownloaded: true };
+  const posix = taskModelValue("/Users/me/models/qwen-gguf", pick);
+  assert.equal(posix, "/Users/me/models/qwen-gguf:Q8_0");
+  assert.deepEqual(taskModelSelection(posix), { id: "/Users/me/models/qwen-gguf", ggufVariant: "Q8_0" });
+  const windows = taskModelValue("C:\\models\\qwen-gguf", pick);
+  assert.equal(windows, "C:\\models\\qwen-gguf:Q8_0");
+  assert.deepEqual(taskModelSelection(windows), { id: "C:\\models\\qwen-gguf", ggufVariant: "Q8_0" });
+  assert.deepEqual(taskModelSelection("C:\\models\\qwen-gguf"), {
+    id: "C:\\models\\qwen-gguf",
+    ggufVariant: null,
+  });
+});
+
+test("only Hub GGUF picks gain a quant suffix", () => {
+  assert.equal(
+    taskModelValue("mlx-community/x-4bit", { source: "hub", isGguf: false, ggufVariant: "4bit" }),
+    "mlx-community/x-4bit",
+  );
+  assert.equal(
+    taskModelValue("/exports/run-merged-gguf", { source: "exported", isGguf: true, ggufVariant: "Q4_K_M" }),
+    "/exports/run-merged-gguf",
+  );
+  assert.equal(
+    taskModelValue("llama3:8b", { source: "local", isGguf: true, ggufVariant: "Q4_K_M" }),
+    "llama3:8b",
+  );
+  assert.equal(taskModelValue("external::openai::gpt-5", { source: "external" }), "external::openai::gpt-5");
+});
+
+test("saved values read back as the picker's selection", () => {
+  assert.deepEqual(taskModelSelection(null), { id: "", ggufVariant: null });
+  assert.deepEqual(taskModelSelection("unsloth/gemma-4-E2B-it-GGUF"), {
+    id: "unsloth/gemma-4-E2B-it-GGUF",
+    ggufVariant: null,
+  });
+  assert.deepEqual(taskModelSelection("external::openai::gpt-5"), {
+    id: "external::openai::gpt-5",
+    ggufVariant: null,
+  });
+  assert.deepEqual(taskModelSelection("C:\\models\\x.gguf"), {
+    id: "C:\\models\\x.gguf",
+    ggufVariant: null,
+  });
+});
+
+test("only a Hub repo id can be proven missing from this device", () => {
+  assert.equal(isHubRepoId("unsloth/gemma-4-E2B-it-GGUF"), true);
+  assert.equal(isHubRepoId("/Users/me/models/x.gguf"), false);
+  assert.equal(isHubRepoId("external::openai::gpt-5"), false);
+  assert.equal(isHubRepoId("run-1/checkpoint-200"), true);
+});
+
+test("a model not yet on this device is refused from any source", () => {
+  assert.equal(taskPickRejection({ source: "local", isDownloaded: false }), "missing");
+  assert.equal(taskPickRejection({ source: "local", isDownloaded: true }), null);
+});
+
+test("trained and exported models keep their audio kind, so audio exports are hidden and refused", () => {
+  const option = taskLoraOption({
+    id: "/exports/tts-merged",
+    name: "tts-merged",
+    source: "exported",
+    exportType: "merged",
+    audioType: "snac",
+  });
+  assert.equal(option.audioType, "snac");
+  assert.equal(
+    taskPickRejection({ source: "exported", isDownloaded: true, audioType: option.audioType }),
+    "incompatible",
+  );
+});
+
+test("a task's picker never starts an NPU download", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const picker = await readSrcAsync("features/scheduled-tasks/task-model-picker.tsx");
+  assert.ok(picker.includes("downloadsDisabled: true"));
+  const shared = await readSrcAsync(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const npu = shared.slice(shared.indexOf("const pickNpu = "));
+  assert.ok(npu.indexOf("source.downloadsDisabled") < npu.indexOf("npuCatalog.download("));
+});
+
+test("audio models that write text stay selectable for tasks", async () => {
+  assert.equal(taskPickRejection({ source: "local", isDownloaded: true, audioType: "audio_vlm" }), null);
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const picker = await readSrcAsync("features/scheduled-tasks/task-model-picker.tsx");
+  assert.ok(picker.includes("listsAudioChat: true"));
+  const shared = await readSrcAsync(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(shared, /source\?\.listsAudioChat && lora\.audioType === "audio_vlm"/);
+});
+
+test("local checkpoints that cannot chat stay out of the task picker", () => {
+  assert.equal(isTaskLocalRow({ capabilities: { can_chat: false } }), false);
+  assert.equal(isTaskLocalRow({ partial: true, capabilities: { can_chat: false } }), true);
+  assert.equal(isTaskLocalRow({}), true);
+  assert.equal(isTaskLocalRow({ audio_type: "audio_vlm" }), true);
+  assert.equal(isTaskLocalRow({ audio_type: "snac" }), false);
+  assert.equal(isTaskLocalRow({ pipeline_tag: "automatic-speech-recognition" }), false);
+  assert.equal(isTaskLocalRow({ task: "image-diffusion" }), false);
+});
+
+test("the task dialog uses Chat's model picker, not a list of its own", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const dialog = await readSrcAsync("features/scheduled-tasks/task-dialog.tsx");
+  assert.ok(dialog.includes("<TaskModelPicker"));
+  assert.ok(!dialog.includes("useDeviceInventorySources"));
+  const picker = await readSrcAsync("features/scheduled-tasks/task-model-picker.tsx");
+  assert.ok(picker.includes("<ComposerModelPicker"));
+});
 
 const ISO_ALL = [...ISO_WEEKDAYS];
 
@@ -63,22 +243,51 @@ function plain(summary: ScheduleSummary): ScheduleSummary {
 test("a new task runs every day at 09:00, and a one-time one starts tomorrow", () => {
   assert.deepEqual(defaultScheduleForm(new Date(2026, 9, 14, 16, 30)), {
     repeat: "daily",
+    hours: 1,
     time: "09:00",
     date: "2026-10-15",
     days: [3],
     dayOfMonth: 14,
+    every: 2,
+    unit: "weeks",
+    start: "2026-10-14",
+    windowed: false,
+    windowFrom: "09:00",
+    windowTo: "17:00",
+    hourDays: ISO_ALL,
+    until: "",
   });
   assert.equal(defaultScheduleForm(new Date(2026, 11, 31, 12)).date, "2027-01-01");
+});
+
+test("a new task's dates follow its zone, and rezoning keeps the dates the user picked", () => {
+  const evening = new Date("2026-10-14T05:30:00Z");
+  assert.equal(defaultScheduleForm(evening, "Not/AZone").date, defaultScheduleForm(evening).date);
+  const pacific = defaultScheduleForm(evening, "America/Los_Angeles");
+  assert.deepEqual([pacific.date, pacific.days, pacific.dayOfMonth], ["2026-10-14", [2], 13]);
+  const moved = rezoneForm({ ...pacific, date: "2026-10-20" }, evening, "America/Los_Angeles", "Asia/Tokyo");
+  assert.deepEqual([moved.date, moved.days, moved.dayOfMonth], ["2026-10-20", [3], 14]);
 });
 
 test("the form round-trips every kind of schedule", () => {
   const now = new Date(2026, 9, 14);
   const schedules: TaskSchedule[] = [
     { kind: "once", at: "2026-10-15T09:30" },
+    { kind: "hourly", hours: 1 },
+    { kind: "hourly", hours: 2 },
+    { kind: "hourly", hours: 5 },
+    { kind: "hourly", hours: 24 },
     { kind: "daily", time: "07:00" },
     { kind: "weekly", time: "18:00", days: [1, 2, 3, 4, 5] },
     { kind: "weekly", time: "18:00", days: [2, 6] },
     { kind: "monthly", time: "08:15", day: 31 },
+    { kind: "daily", time: "07:00", every: 3, start: "2026-10-14" },
+    { kind: "weekly", time: "18:00", days: [1, 4], every: 2, start: "2026-10-14" },
+    { kind: "monthly", time: "08:15", day: 31, every: 3, start: "2026-10-14" },
+    { kind: "hourly", hours: 2, between: ["09:00", "17:00"], days: [1, 2, 3, 4, 5], until: "2027-03-31" },
+    { kind: "hourly", hours: 3, between: ["08:30", "20:00"] },
+    { kind: "hourly", hours: 6, days: [6, 7] },
+    { kind: "daily", time: "07:00", until: "2027-01-01" },
   ];
   for (const schedule of schedules) {
     assert.deepEqual(scheduleFromForm(formFromSchedule(schedule, now)), schedule);
@@ -109,6 +318,60 @@ test("an incomplete form cannot be saved", () => {
   assert.equal(scheduleFormComplete({ ...form, days: [], date: "" }), true);
 });
 
+test("a custom interval, an end date and an hourly window must be valid to be saved", () => {
+  const form = defaultScheduleForm(new Date(2026, 9, 14));
+  const custom = { ...form, repeat: "custom" as const };
+  for (const every of [0, 100, 1.5]) assert.equal(scheduleFormComplete({ ...custom, every }), false);
+  for (const start of ["", "2026-02-30", "1969-12-31"]) assert.equal(scheduleFormComplete({ ...custom, start }), false);
+  assert.equal(scheduleFormComplete({ ...custom, every: 1, start: "" }), true);
+  assert.equal(scheduleFormComplete({ ...custom, days: [] }), false);
+  for (const until of ["2026-02-30", "03/31/2027", "2026-10-13"]) {
+    assert.equal(scheduleFormComplete({ ...custom, until }), false);
+  }
+  assert.equal(scheduleFormComplete({ ...custom, until: "2026-10-14" }), true);
+  const hourly = { ...form, repeat: "hourly" as const, windowed: true };
+  assert.equal(scheduleFormComplete(hourly), true);
+  for (const change of [{ windowFrom: "17:00" }, { hourDays: [] }]) {
+    assert.equal(scheduleFormComplete({ ...hourly, ...change }), false);
+  }
+});
+
+test("hourly intervals accept whole hours from 1 to 24 independently of calendar fields", () => {
+  const form = { ...defaultScheduleForm(new Date(2026, 9, 14)), repeat: "hourly" as const, time: "", date: "" };
+  for (const hours of [1, 2, 5, 24]) {
+    assert.equal(scheduleFormComplete({ ...form, hours }), true);
+    assert.deepEqual(scheduleFromForm({ ...form, hours }), { kind: "hourly", hours });
+  }
+  for (const hours of [0, -1, 1.5, 25, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(scheduleFormComplete({ ...form, hours }), false);
+  }
+});
+
+test("editing an hourly interval preserves its cadence unless the hour count changes", () => {
+  const hourly: TaskSchedule = { kind: "hourly", hours: 2 };
+  const form = formFromSchedule(hourly, new Date(2026, 9, 14));
+  assert.ok(sameSchedule(hourly, scheduleFromForm(form)));
+  assert.ok(!sameSchedule(hourly, scheduleFromForm({ ...form, hours: 3 })));
+  assert.ok(!sameSchedule(hourly, { kind: "daily", time: "09:00" }));
+  assert.ok(!sameSchedule({ kind: "daily", time: "09:00" }, hourly));
+  assert.ok(!sameSchedule({ kind: "hourly", hours: 24 }, { kind: "daily", time: "09:00" }));
+});
+
+test("hourly summaries distinguish one hour from custom intervals without a wall-clock time", () => {
+  assert.deepEqual(summarizeSchedule({ kind: "hourly", hours: 1 }, "en-US"), {
+    key: "hourly", values: {},
+  });
+  assert.deepEqual(summarizeRepeats({ kind: "hourly", hours: 1 }, "en-US"), { key: "hourly" });
+  for (const hours of [2, 5, 24]) {
+    assert.deepEqual(summarizeSchedule({ kind: "hourly", hours }, "en-US"), {
+      key: "everyHours", values: { hours },
+    });
+    assert.deepEqual(summarizeRepeats({ kind: "hourly", hours }, "en-US"), {
+      key: "everyHours", hours,
+    });
+  }
+});
+
 test("schedules compare by what they mean", () => {
   assert.ok(
     sameSchedule(
@@ -129,6 +392,15 @@ test("schedules compare by what they mean", () => {
       { kind: "monthly", time: "09:00", day: 2 },
     ),
   );
+  const daily = { kind: "daily", time: "09:00" } as const;
+  const every2 = { ...daily, every: 2, start: "2026-10-14" };
+  assert.ok(sameSchedule(daily, { ...daily, every: 1 }));
+  assert.ok(!sameSchedule(daily, { ...daily, until: "2027-03-31" }));
+  assert.ok(!sameSchedule(every2, daily));
+  assert.ok(!sameSchedule(every2, { ...every2, start: "2026-10-15" }));
+  const window: TaskSchedule = { kind: "hourly", hours: 2, between: ["09:00", "17:00"], days: [1, 2] };
+  assert.ok(sameSchedule(window, { ...window, days: [2, 1] }));
+  assert.ok(!sameSchedule(window, { ...window, between: ["09:00", "18:00"] }));
 });
 
 test("schedules are described in the user's locale", () => {
@@ -160,6 +432,15 @@ test("schedules are described in the user's locale", () => {
     key: "monthly",
     values: { day: 31, time: "9:00 AM" },
   });
+});
+
+test("every N weeks reads with its interval", () => {
+  const weekly: TaskSchedule = { kind: "weekly", time: "09:00", days: [1, 3], every: 2, start: "2026-10-14" };
+  assert.deepEqual(plain(summarizeSchedule(weekly, "en-US")), {
+    key: "everyWeeks",
+    values: { interval: "2 weeks", days: "Mon and Wed", time: "9:00 AM" },
+  });
+  assert.deepEqual(summarizeRepeats(weekly, "en-US"), { key: "everyWeeks", interval: "2 weeks" });
 });
 
 test("the Repeats column names the cadence without its time", () => {
@@ -697,17 +978,6 @@ test("a refused request carries the server's reason", async () => {
   });
 });
 
-test("times are offered every quarter hour, keeping a saved one that falls between", () => {
-  const choices = timeChoices("09:00");
-  assert.equal(choices.length, 96);
-  assert.deepEqual(choices.slice(0, 3), ["00:00", "00:15", "00:30"]);
-  assert.equal(choices.at(-1), "23:45");
-  const kept = timeChoices("09:07");
-  const nine = kept.indexOf("09:00");
-  assert.deepEqual(kept.slice(nine, nine + 3), ["09:00", "09:07", "09:15"]);
-  assert.equal(timeChoices("9am").length, 96);
-});
-
 test("a time's zone is named as briefly as the locale allows", () => {
   const at = Date.UTC(2026, 9, 17, 12);
   assert.equal(zoneLabel("America/Los_Angeles", "en-US", at), "PT");
@@ -749,4 +1019,60 @@ test("a run whose model was not loaded asks once per task, whatever its notifica
     asks.map((ask) => ask.id),
     ["b"],
   );
+});
+
+const savedTask = (changes: Partial<ScheduledTasksApi.ScheduledTask> = {}) =>
+  ({
+    tools: ["code"],
+    skills: ["notes"],
+    access: "sandboxed",
+    sandboxLevel: "high",
+    maxToolCalls: 50,
+    maxRunMinutes: 30,
+    ...changes,
+  }) as ScheduledTasksApi.ScheduledTask;
+
+test("C1, C2: an unchanged task sends nothing, and a changed field is sent alone", () => {
+  const full = savedTask({ tools: ["web_search", "code", "computer"], skills: "*", access: "full" });
+  for (const task of [savedTask(), full, savedTask({ tools: [], skills: null })]) {
+    assert.deepEqual(taskToolPatch(task, taskToolFormFromTask(task)), {});
+  }
+  const task = savedTask({ skills: ["notes", "mail"] });
+  const form = taskToolFormFromTask(task);
+  assert.deepEqual(taskToolPatch(task, { ...form, webSearch: true }), { tools: ["web_search", "code"] });
+  assert.deepEqual(taskToolPatch(task, { ...form, skills: ["mail", "notes"] }), {});
+  assert.deepEqual(taskToolPatch(task, { ...form, skills: ["notes"] }), { skills: ["notes"] });
+  assert.deepEqual(taskToolPatch(task, { ...form, maxToolCalls: 75, maxRunMinutes: 5 }), {
+    maxToolCalls: 75,
+    maxRunMinutes: 5,
+  });
+});
+
+test("C3: a full-access task never sends a sandbox level", () => {
+  const sandboxed = savedTask();
+  const form = taskToolFormFromTask(sandboxed);
+  assert.deepEqual(taskToolPatch(sandboxed, { ...form, access: "full", sandboxLevel: "low" }), {
+    access: "full",
+  });
+  assert.deepEqual(taskToolPatch(sandboxed, { ...form, sandboxLevel: "low" }), { sandboxLevel: "low" });
+  const full = savedTask({ access: "full" });
+  assert.deepEqual(taskToolPatch(full, { ...taskToolFormFromTask(full), sandboxLevel: "low" }), {});
+});
+
+test("Access hidden with Code and computer use off is saved as sandboxed", () => {
+  const full = savedTask({ access: "full" });
+  assert.deepEqual(taskToolPatch(full, { ...taskToolFormFromTask(full), code: false }), {
+    tools: [],
+    access: "sandboxed",
+  });
+  assert.deepEqual(taskToolPatch({} as never, { ...defaultTaskToolForm(), access: "full" }), {});
+  const stale = savedTask({ tools: [], access: "full" });
+  assert.deepEqual(taskToolPatch(stale, taskToolFormFromTask(stale)), {});
+});
+
+test("C4: turning skills off sends null, and turning them on from off sends every skill", () => {
+  const on = savedTask();
+  assert.deepEqual(taskToolPatch(on, { ...taskToolFormFromTask(on), skillsOn: false }), { skills: null });
+  const off = savedTask({ skills: null });
+  assert.deepEqual(taskToolPatch(off, { ...taskToolFormFromTask(off), skillsOn: true }), { skills: "*" });
 });

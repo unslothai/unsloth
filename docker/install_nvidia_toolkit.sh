@@ -153,14 +153,14 @@ if [[ -z "$NVSMI" ]] || ! grep -q '^GPU' <<<"$gpu_list"; then
     if grep -qi microsoft "$PROC_VERSION" 2>/dev/null; then
         fail "no NVIDIA GPU is visible in this WSL 2 distro. Install a current NVIDIA Windows driver
        from nvidia.com (never a Linux driver inside WSL), restart WSL (wsl --shutdown), then run
-       this again. Unsloth images need driver 570.26 or newer." 2
+       this again. Unsloth images need driver 550.54.14 (CUDA 12.4) or newer." 2
     fi
     fail "no NVIDIA driver found (nvidia-smi lists no GPU). Install the driver first, with your
        distribution's packages (Ubuntu: 'sudo ubuntu-drivers install'; RHEL/Fedora: the
        nvidia-driver module from the CUDA repository), reboot, then run this again.
-       Unsloth images need driver 570.26 or newer." 2
+       Unsloth images need driver 550.54.14 (CUDA 12.4) or newer." 2
 fi
-MIN_DRIVER=570.26
+MIN_DRIVER=550.54.14
 # `sed -n 1p`, not `head -1`: head's SIGPIPE kills the script under set -e on multi-GPU hosts.
 DRIVER="$(nvsmi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | sed -n 1p | tr -d '[:space:]')"
 driver_ok() {

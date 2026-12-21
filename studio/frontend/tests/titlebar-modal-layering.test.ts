@@ -11,7 +11,7 @@ import { readSrc } from "./helpers/kit.ts";
 const Z_INDEX_PATTERN = /z-\[(\d+)\]|\bz-(\d+)\b/;
 const DECORATION_PATTERN =
   /data-slot="window-titlebar-decoration"[\s\S]*?className="([^"]+)"/;
-const TITLEBAR_PATTERN = /<header\s+className=\{cn\(\s*"([^"]+)"/;
+const TITLEBAR_PATTERN = /<header\b[^>]*?\bclassName=\{cn\(\s*"([^"]+)"/;
 const DIALOG_OVERLAY_PATTERN =
   /data-slot="dialog-overlay"[\s\S]*?"([^"]*\bz-50\b[^"]*)"/;
 const ALERT_DIALOG_OVERLAY_PATTERN =
@@ -27,8 +27,9 @@ const TITLEBAR_BACKDROP_RULE_PATTERN =
   /\[data-slot="window-titlebar"\]\[data-viewport-backdrop-open\]::after\s*\{\s*opacity:\s*1;\s*\}/;
 const TITLEBAR_BACKDROP_STORE_PATTERN =
   /useSyncExternalStore\(\s*enabled \? subscribeViewportBackdrop : subscribeNever,/;
+// On the titlebar's own opening tag; other attributes may sit between the two.
 const TITLEBAR_BACKDROP_ATTRIBUTE_PATTERN =
-  /data-slot="window-titlebar"\s+data-viewport-backdrop-open=\{backdropOpen \? "" : undefined\}/;
+  /data-slot="window-titlebar"[^>]*?\sdata-viewport-backdrop-open=\{backdropOpen \? "" : undefined\}/;
 const TOUR_VIEWPORT_BACKDROP_PATTERN =
   /data-slot="dialog-overlay"[\s\S]*?data-viewport-backdrop=\{true\}/;
 
@@ -132,4 +133,49 @@ test("the titlebar dims for viewport backdrops without a :has() on the document 
   assert.match(titlebar, TITLEBAR_BACKDROP_STORE_PATTERN);
   assert.match(titlebar, TITLEBAR_BACKDROP_ATTRIBUTE_PATTERN);
   assert.match(tour, TOUR_VIEWPORT_BACKDROP_PATTERN);
+});
+
+const HOLIDAY_TRIM_RULE =
+  /\[data-palette="candy-cane"\]\)(\S.*?) \[data-wallpaper-sidebar-pinned\]:not\(\[data-fullscreen\]\) \{\n([\s\S]*?)\n\}/;
+
+test("the holiday trim dims with the titlebar and bends only where the corner is drawn", () => {
+  const styles = readSrc("index.css");
+  const rule = styles.match(HOLIDAY_TRIM_RULE);
+  assert.ok(rule);
+  const [, wallpaperGate, body] = rule;
+
+  const percent = (css: string, start: string, value: RegExp) => {
+    const match = css.slice(css.indexOf(start)).match(value);
+    assert.ok(css.includes(start) && match, start);
+    return Number(match[1]);
+  };
+  const strong = '[data-viewport-backdrop-tone="strong"]';
+  const dense = '[data-viewport-backdrop-tone="dense"]';
+  for (const [backdrop, trim] of [
+    ["", "[data-viewport-backdrop-open]"],
+    [strong, strong],
+    [dense, dense],
+  ]) {
+    const alpha = percent(
+      styles,
+      `[data-slot="window-titlebar"]${backdrop}::after {`,
+      /rgb\(0 0 0 \/ (\d+)%\)/,
+    );
+    const brightness = percent(
+      body,
+      `&${trim} > [data-slot="window-titlebar-drag"] {`,
+      /brightness\(([\d.]+)\)/,
+    );
+    assert.equal(Math.round(brightness * 100), 100 - alpha, trim);
+  }
+
+  // The corner is hidden over this wallpaper state, so the trim must not bend around it.
+  assert.match(
+    styles,
+    /html\[data-chat-wallpaper-ready\]:where\(:not\(\.client-windows\), \[data-glass\], \[data-glass-clear\]\) \[data-slot="window-titlebar-decoration"\]/,
+  );
+  assert.equal(
+    wallpaperGate,
+    ":where(:not([data-chat-wallpaper-ready]:not(.client-windows, [data-glass], [data-glass-clear])))",
+  );
 });

@@ -4,15 +4,17 @@
 const GAP = 6;
 const EDGE = 8;
 
-/** Centred below `anchor`, flipped above near the bottom edge, clamped to the viewport. */
+/** Centre on the anchor and keep the label inside the viewport. */
 export function placeTitleTooltip(
   anchor: Pick<DOMRect, "left" | "top" | "bottom" | "width">,
   size: { width: number; height: number },
   viewport: { width: number; height: number },
+  preferredSide: "top" | "bottom" = "bottom",
 ): { left: number; top: number } {
   const below = anchor.bottom + GAP;
-  const top =
-    below + size.height + EDGE > viewport.height ? anchor.top - GAP - size.height : below;
+  const above = anchor.top - GAP - size.height;
+  const useAbove = preferredSide === "top" ? above >= EDGE : below + size.height + EDGE > viewport.height;
+  const top = useAbove ? above : below;
   const centred = anchor.left + anchor.width / 2 - size.width / 2;
   const left = Math.min(Math.max(EDGE, centred), viewport.width - EDGE - size.width);
   return { left, top: Math.max(EDGE, top) };

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -13,20 +14,31 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import type { NativeDocumentFolderSelection } from "@/features/native-intents";
-import { WorkingFolderPicker } from "./working-folder-picker";
-import { LinkedFoldersManager } from "@/features/rag";
+import {
+  type WorkingFolderSelection,
+  WorkingFolderPicker,
+} from "./working-folder-picker";
+import { LinkedFoldersManager } from "@/features/rag/components/linked-folders-manager";
 import { isModEnter } from "@/features/settings/lib/keyboard-shortcuts";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { Folder02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { ProjectIcon } from "@/lib/project-icon";
 
-import { setChatProjectWorkingFolder } from "../api/chat-api";
+import {
+  setChatProjectWorkingFolder,
+  setChatProjectWorkingFolderPath,
+} from "../api/chat-api";
 import {
   renameChatProject,
   updateChatProjectInstructions,
 } from "../hooks/use-chat-projects";
-import type { ProjectRecord } from "../types";
+import type { ProjectMemoryMode, ProjectRecord } from "../types";
+import { ProjectMemorySection } from "./project-memory";
+import { listMcpServers, type McpServerConfig } from "../api/mcp-servers-api";
+import { updateStoredChatProject } from "../utils/chat-history-storage";
+import { refreshContextUsage } from "../utils/refresh-context-usage";
+import { projectFolderState } from "../utils/project-folder-state";
 import {
   imeOwnsInputKeydown,
   inputImeHandlers,
@@ -37,38 +49,155 @@ function ProjectWorkingFolder({
   project,
   disabled,
   onPendingChange,
+  chosenFolderOptions,
 }: {
   project: ProjectRecord;
   disabled: boolean;
   onPendingChange: (pending: boolean) => void;
+  chosenFolderOptions: ReactNode;
 }) {
-  const [folder, setFolder] = useState(project.workingFolder ?? null);
-  const seed = `${project.id}\n${project.workingFolder ?? ""}`;
+  const [saved, setSaved] = useState(project);
+  const seed = `${project.id}\n${project.workingFolder ?? ""}\n${project.workingFolderStatus ?? ""}`;
   const [seededFor, setSeededFor] = useState(seed);
   if (seed !== seededFor) {
     setSeededFor(seed);
-    setFolder(project.workingFolder ?? null);
+    setSaved(project);
   }
+  const folder = projectFolderState(saved);
 
-  async function apply(selection: NativeDocumentFolderSelection | null) {
-    const saved = await setChatProjectWorkingFolder(
-      project.id,
-      selection?.token ?? null,
+  async function apply(selection: WorkingFolderSelection | null) {
+    setSaved(
+      selection && "serverPath" in selection
+        ? await setChatProjectWorkingFolderPath(project.id, selection.serverPath)
+        : await setChatProjectWorkingFolder(project.id, selection?.token ?? null),
     );
-    setFolder(saved.workingFolder ?? null);
   }
 
   return (
-    <WorkingFolderPicker
-      value={folder}
-      onChange={apply}
-      disabled={disabled}
-      onPendingChange={onPendingChange}
-    />
+    <div className="flex flex-col gap-2">
+      <WorkingFolderPicker
+        value={folder.chosen ? folder.label : null}
+        detail={folder}
+        onChange={apply}
+        disabled={disabled}
+        onPendingChange={onPendingChange}
+      />
+      {folder.chosen ? chosenFolderOptions : null}
+    </div>
   );
 }
 
-/** Name, instructions, working folder and source folders for one project.
+function ProjectFolderSandbox({
+  checked,
+  onChange,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled: boolean;
+}) {
+  const t = useT();
+  return (
+    <div className="flex flex-col gap-1 px-1">
+      <label className="flex items-center gap-2 text-ui-13">
+        <Checkbox
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={(next) => onChange(next === true)}
+        />
+        {t("projectDialog.edit.sandboxLabel")}
+      </label>
+      <p className="text-ui-13 text-muted-foreground">
+        {t("projectDialog.edit.sandboxHint")}
+      </p>
+    </div>
+  );
+}
+
+function ProjectMcpServers({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string[] | null;
+  onChange: (value: string[] | null) => void;
+  disabled: boolean;
+}) {
+  const t = useT();
+  const [servers, setServers] = useState<McpServerConfig[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listMcpServers().then(
+      (rows) => {
+        if (!cancelled) setServers(rows.filter((server) => server.is_enabled));
+      },
+      () => {
+        if (!cancelled) setLoadFailed(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <fieldset disabled={disabled} className="flex flex-col gap-1.5">
+      <legend className="text-ui-15 font-medium text-foreground">
+        {t("projectDialog.edit.mcpServers")}
+      </legend>
+      <label className="flex items-center gap-2 text-ui-13">
+        <Checkbox
+          checked={value !== null}
+          disabled={value === null && servers === null}
+          onCheckedChange={(checked) => {
+            if (checked !== true) onChange(null);
+            else if (servers) onChange(servers.map((server) => server.id));
+          }}
+        />
+        {t("projectDialog.edit.mcpCustom")}
+      </label>
+      <p className="text-ui-13 text-muted-foreground">
+        {t("projectDialog.edit.mcpHint")}
+      </p>
+      {loadFailed ? (
+        <p role="status" className="text-ui-13 text-muted-foreground">
+          {t("projectDialog.edit.mcpLoadFailed")}
+        </p>
+      ) : value !== null && servers ? (
+        <div className="max-h-28 space-y-1 overflow-y-auto">
+          {servers.length === 0 ? (
+            <p className="text-ui-13 text-muted-foreground">
+              {t("projectDialog.edit.mcpNone")}
+            </p>
+          ) : (
+            servers.map((server) => (
+              <label
+                key={server.id}
+                className="flex items-center gap-2 text-ui-13"
+              >
+                <Checkbox
+                  checked={value.includes(server.id)}
+                  onCheckedChange={(checked) =>
+                    onChange(
+                      checked === true
+                        ? [...value, server.id]
+                        : value.filter((id) => id !== server.id),
+                    )
+                  }
+                />
+                <span className="truncate">{server.display_name || server.id}</span>
+              </label>
+            ))
+          )}
+        </div>
+      ) : null}
+    </fieldset>
+  );
+}
+
+/** Name, instructions, MCP servers, working folder and source folders for one project.
  *  Deleting hands back to the caller, which owns the confirmation. */
 export function EditProjectDialog({
   project,
@@ -79,8 +208,16 @@ export function EditProjectDialog({
   onOpenChange: (open: boolean) => void;
   onDelete: (project: ProjectRecord) => void;
 }) {
+  const t = useT();
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
+  const [mcpServerIds, setMcpServerIds] = useState(project?.mcpServerIds ?? null);
+  const [sandboxFolder, setSandboxFolder] = useState(
+    project?.sandboxWorkingFolder ?? false,
+  );
+  const [memoryMode, setMemoryMode] = useState<ProjectMemoryMode>(
+    project?.memoryMode ?? "default",
+  );
   const [busy, setBusy] = useState(false);
   const [folderBusy, setFolderBusy] = useState(false);
   const nameImeRef = useRef(newInputImeState());
@@ -99,6 +236,9 @@ export function EditProjectDialog({
     setSeededFor(project?.id ?? null);
     setName(project?.name ?? "");
     setInstructions(project?.instructions ?? "");
+    setMcpServerIds(project?.mcpServerIds ?? null);
+    setSandboxFolder(project?.sandboxWorkingFolder ?? false);
+    setMemoryMode(project?.memoryMode ?? "default");
     setBusy(false);
     setFolderBusy(false);
   }
@@ -112,7 +252,22 @@ export function EditProjectDialog({
   const nameChanged = trimmedName.length > 0 && trimmedName !== project.name;
   const instructionsChanged =
     trimmedInstructions !== (project.instructions ?? "").trim();
-  const dirty = nameChanged || instructionsChanged;
+  const previousMcpServerIds = project.mcpServerIds ?? null;
+  const mcpChanged =
+    mcpServerIds !== previousMcpServerIds &&
+    (mcpServerIds === null ||
+      previousMcpServerIds === null ||
+      mcpServerIds.length !== previousMcpServerIds.length ||
+      mcpServerIds.some((id) => !previousMcpServerIds.includes(id)));
+  const sandboxChanged =
+    sandboxFolder !== (project.sandboxWorkingFolder ?? false);
+  const memoryModeChanged = memoryMode !== (project.memoryMode ?? "default");
+  const dirty =
+    nameChanged ||
+    instructionsChanged ||
+    mcpChanged ||
+    sandboxChanged ||
+    memoryModeChanged;
 
   function close() {
     if (busy || folderBusy) return;
@@ -132,9 +287,22 @@ export function EditProjectDialog({
       if (instructionsChanged) {
         await updateChatProjectInstructions(target.id, trimmedInstructions);
       }
+      if (mcpChanged) {
+        await updateStoredChatProject(target.id, { mcpServerIds });
+        void refreshContextUsage({ invalidate: true });
+      }
+      if (sandboxChanged) {
+        await updateStoredChatProject(target.id, {
+          sandboxWorkingFolder: sandboxFolder,
+        });
+      }
+      if (memoryModeChanged) {
+        await updateStoredChatProject(target.id, { memoryMode });
+        void refreshContextUsage({ invalidate: true });
+      }
       onOpenChange(false);
     } catch (err) {
-      toast.error("Failed to save project", {
+      toast.error(t("projectDialog.edit.saveFailed"), {
         description: err instanceof Error ? err.message : undefined,
       });
     } finally {
@@ -153,9 +321,8 @@ export function EditProjectDialog({
       <DialogContent
         className="corner-squircle dialog-soft-surface grid-cols-[minmax(0,1fr)] gap-5 sm:max-w-xl"
         {...nameImeHandlers}
-        // Enter saves from the name field, which a multi-line instructions box cannot do; the
-        // chord saves from either. The menus and confirmations inside portal out of here, so
-        // their own keys never reach this.
+        // Enter saves from the name field, which a multi-line instructions box cannot do, and the
+        // chord saves from either; portaled menus and confirmations keep their keys out of here.
         onKeyDown={(e) => {
           if (
             imeOwnsInputKeydown(e, nameImeRef.current, {
@@ -170,17 +337,18 @@ export function EditProjectDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle className="text-ui-21">Edit project</DialogTitle>
+          <DialogTitle className="text-ui-21">
+            {t("projectDialog.edit.title")}
+          </DialogTitle>
           <DialogDescription className="sr-only">
-            Rename this project, set instructions, choose its working folder,
-            and manage source folders for document search.
+            {t("projectDialog.edit.description")}
           </DialogDescription>
         </DialogHeader>
         {/* The same name field the create dialog uses. */}
         <div className="flex items-stretch overflow-hidden rounded-full border border-border bg-background transition-colors focus-within:border-ring has-[input:disabled]:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
           <span className="flex shrink-0 items-center pl-5 text-muted-foreground">
             <HugeiconsIcon
-              icon={Folder02Icon}
+              icon={ProjectIcon}
               strokeWidth={1.75}
               className="size-5"
             />
@@ -207,8 +375,8 @@ export function EditProjectDialog({
             autoFocus={true}
             disabled={busy || folderBusy}
             maxLength={120}
-            placeholder="Project name"
-            aria-label="Project name"
+            placeholder={t("projectDialog.create.projectName")}
+            aria-label={t("projectDialog.create.projectName")}
             className="min-w-0 flex-1 bg-transparent py-4 pr-4 pl-3.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
           />
         </div>
@@ -217,10 +385,10 @@ export function EditProjectDialog({
             htmlFor="edit-project-instructions"
             className="text-ui-15 font-medium text-foreground"
           >
-            Instructions
+            {t("projectDialog.edit.instructions")}
           </label>
           <p className="text-ui-13 text-muted-foreground">
-            Sent with every chat in this project, ahead of the conversation.
+            {t("projectDialog.edit.instructionsHint")}
           </p>
           <Textarea
             id="edit-project-instructions"
@@ -228,24 +396,43 @@ export function EditProjectDialog({
             onChange={(e) => setInstructions(e.target.value)}
             disabled={busy || folderBusy}
             rows={4}
-            placeholder="How should the model answer in this project?"
+            placeholder={t("projectDialog.edit.instructionsPlaceholder")}
             className="mt-0.5 resize-none rounded-xl"
           />
         </div>
+        <ProjectMemorySection
+          key={`memory-${project.id}`}
+          projectId={project.id}
+          value={memoryMode}
+          onChange={setMemoryMode}
+          disabled={busy || folderBusy}
+        />
+        <ProjectMcpServers
+          key={`mcp-${project.id}`}
+          value={mcpServerIds}
+          onChange={setMcpServerIds}
+          disabled={busy || folderBusy}
+        />
         <ProjectWorkingFolder
           key={project.id}
           project={project}
           disabled={busy}
           onPendingChange={setFolderBusy}
+          chosenFolderOptions={
+            <ProjectFolderSandbox
+              checked={sandboxFolder}
+              onChange={setSandboxFolder}
+              disabled={busy || folderBusy}
+            />
+          }
         />
         {/* The Sources tab's own manager, so a folder linked here is linked there. */}
         <div className="flex flex-col gap-1.5">
           <h3 className="text-ui-15 font-medium text-foreground">
-            Source folders
+            {t("projectDialog.sourceFolders.title")}
           </h3>
           <p className="text-ui-13 text-muted-foreground">
-            Keep supported documents in sync for chats to search. Linking does
-            not grant access to edit the original files.
+            {t("projectDialog.sourceFolders.description")}
           </p>
           <div className="mt-0.5">
             <LinkedFoldersManager
@@ -264,7 +451,7 @@ export function EditProjectDialog({
               onDelete(project);
             }}
           >
-            Delete project
+            {t("projectsPage.deleteProject")}
           </Button>
           <span className="flex flex-wrap gap-2">
             <Button
@@ -273,14 +460,14 @@ export function EditProjectDialog({
               disabled={busy || folderBusy}
               onClick={close}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
               onClick={() => void save()}
               disabled={busy || folderBusy || !trimmedName}
             >
-              {busy ? "Saving…" : "Save"}
+              {busy ? t("projectDialog.edit.saving") : t("common.save")}
             </Button>
           </span>
         </DialogFooter>

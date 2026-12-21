@@ -486,6 +486,28 @@ def test_parse_gpu_layers_override(args, expected):
     assert parse_gpu_layers_override(args) == expected
 
 
+@pytest.mark.parametrize("flag", ["-ngl", "--gpu-layers", "--n-gpu-layers"])
+@pytest.mark.parametrize("value,expected", [("auto", -1), ("all", 2**31 - 1)])
+def test_gpu_layer_keywords_are_preserved_and_resolved(flag, value, expected):
+    args = [flag, value]
+    assert validate_extra_args(args) == args
+    assert parse_gpu_layers_override(args) == expected
+
+
+@pytest.mark.parametrize(
+    "args,expected",
+    [
+        (["-ngl", "all", "--gpu-layers", "auto"], -1),
+        (["-ngl", "auto", "--n-gpu-layers", "all"], 2**31 - 1),
+        (["-ngl", "all", "--gpu-layers", "0"], 0),
+        (["-ngl", "12", "--gpu-layers", "all"], 2**31 - 1),
+    ],
+)
+def test_gpu_layer_keywords_respect_last_override(args, expected):
+    assert validate_extra_args(args) == args
+    assert parse_gpu_layers_override(args) == expected
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -1353,8 +1375,7 @@ def test_a_shadowed_lock_is_not_resurrected_by_the_pageable_rewrite(argv):
     ids = ["no-mmap-then-mlock", "load-mode-mlock", "load-mode-mlock-equals"],
 )
 def test_an_effective_lock_survives_the_pageable_rewrite(argv, expect_tokens):
-    """The control. "Keep this in RAM" is a real request when nothing shadowed it, so
-    it is carried onto a mapping (mmap+mlock) rather than discarded."""
+    """Control: a keep-in-RAM request is mmap+mlock unless a flag shadows it, not discarded."""
     assert _lsa.resolve_effective_memory_state(argv) == (True, True)
 
     (mlock, reserves), out, _env, overridden = _rewritten_state(argv)
@@ -1497,6 +1518,136 @@ def test_the_launch_respells_user_ngram_mod_extras_last():
     assert '_caps.get("ngram_mod_flavor")' in emit
     assert emit.index("_strip_device_extra_args") < emit.index("translate_ngram_mod_args(")
     assert "_extra_args_requests_mtp(" in emit[emit.index("translate_ngram_mod_args(") :]
+    assert "merge_chat_template_kwargs_argv(" in emit
+    assert emit.index("translate_ngram_mod_args(") < emit.index("merge_chat_template_kwargs_argv(")
+
+
+def test_merge_chat_template_kwargs_user_keys_win_and_emit_once():
+    import json
+
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd, extras = merge(
+        [
+            "--jinja",
+            "--chat-template-kwargs",
+            '{"reasoning_effort":"high","preserve_thinking":true}',
+        ],
+        ["--temp", "0.0", "--chat-template-kwargs", '{"reasoning_effort":"none"}'],
+    )
+    assert cmd == ["--jinja"]
+    assert extras[:2] == ["--temp", "0.0"]
+    assert extras[2] == "--chat-template-kwargs"
+    assert json.loads(extras[3]) == {"reasoning_effort": "none", "preserve_thinking": True}
+
+
+def test_merge_chat_template_kwargs_folds_every_user_flag_in_order():
+    import json
+
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd, extras = merge(
+        ["--chat-template-kwargs", '{"reasoning_effort":"high"}'],
+        [
+            "--chat-template-kwargs",
+            '{"a":"u1","b":"u1"}',
+            "--temp",
+            "0.0",
+            '--chat-template-kwargs={"b":"u2"}',
+        ],
+    )
+    assert cmd == []
+    assert extras[:2] == ["--temp", "0.0"]
+    assert (cmd + extras).count("--chat-template-kwargs") == 1
+    assert json.loads(extras[3]) == {"reasoning_effort": "high", "a": "u1", "b": "u2"}
+
+
+def test_merge_chat_template_kwargs_stays_after_the_users_own_reasoning_flag():
+    import json
+
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd, extras = merge(
+        ["--jinja", "--chat-template-kwargs", '{"reasoning_effort":"high"}'],
+        ["--reasoning", "on", "--chat-template-kwargs", '{"enable_thinking":false}'],
+    )
+    argv = cmd + extras
+    assert argv.index("--reasoning") < argv.index("--chat-template-kwargs")
+    assert json.loads(argv[-1]) == {"reasoning_effort": "high", "enable_thinking": False}
+
+
+def test_merge_chat_template_kwargs_lets_a_reasoning_flag_between_them_stand():
+    import json
+
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd, extras = merge(
+        ["--chat-template-kwargs", '{"reasoning_effort":"high"}'],
+        [
+            "--chat-template-kwargs",
+            '{"enable_thinking":false}',
+            "--reasoning",
+            "on",
+            "--reasoning-effort",
+            "low",
+            "--chat-template-kwargs",
+            '{"a":"u1"}',
+        ],
+    )
+    assert cmd == []
+    assert extras[:4] == ["--reasoning", "on", "--reasoning-effort", "low"]
+    assert json.loads(extras[-1]) == {"a": "u1"}
+
+
+def test_merge_chat_template_kwargs_flag_clears_every_key_llama_cpp_sets_for_it():
+    import json
+
+    # llama.cpp loads the kwargs into the template after the flag's own keys, so a stale one would win.
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd, extras = merge(
+        [
+            "--chat-template-kwargs",
+            '{"preserve_thinking":true,"clear_thinking":false,"reasoning_strength":"high"}',
+        ],
+        [
+            "--no-reasoning-preserve",
+            "--reasoning-effort",
+            "low",
+            "--chat-template-kwargs",
+            '{"a":"u1"}',
+        ],
+    )
+    assert cmd == []
+    assert json.loads(extras[-1]) == {"a": "u1"}
+
+
+def test_merge_chat_template_kwargs_keeps_an_invalid_user_value_for_llama_server():
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd_in = ["--chat-template-kwargs", '{"reasoning_effort":"high"}']
+    extras_in = ["--chat-template-kwargs", "{not json"]
+    assert merge(cmd_in, extras_in) == (cmd_in, extras_in)
+    assert merge(cmd_in, ["--chat-template-kwargs=[1]"]) == (cmd_in, ["--chat-template-kwargs=[1]"])
+
+
+def test_merge_chat_template_kwargs_folds_repeated_user_flags_without_managed_ones():
+    import json
+
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd, extras = merge(
+        ["--jinja"],
+        ["--chat-template-kwargs", '{"a":"u1"}', "--chat-template-kwargs", '{"b":"u2"}'],
+    )
+    assert cmd == ["--jinja"]
+    assert extras[0] == "--chat-template-kwargs"
+    assert json.loads(extras[1]) == {"a": "u1", "b": "u2"}
+    assert len(extras) == 2
+    single = ["--chat-template-kwargs", '{"a":"u1"}']
+    assert merge(["--jinja"], single) == (["--jinja"], single)
+
+
+def test_merge_chat_template_kwargs_leaves_argv_alone_without_extras_flag():
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd_in = ["--chat-template-kwargs", '{"reasoning_effort":"high"}']
+    extras_in = ["--temp", "0.0"]
+    cmd, extras = merge(cmd_in, extras_in)
+    assert cmd == cmd_in
+    assert extras == extras_in
 
 
 def test_ngram_mod_underscore_spelling_is_respelled_too():
@@ -1546,3 +1697,73 @@ def test_translate_ngram_mod_does_not_consume_a_following_flag(chain_with_mtp):
     out = translate_ngram_mod_args(args, "legacy", chain_with_mtp = chain_with_mtp)
     assert out[-2:] == ["--top-k", "/restricted/model.gguf"]
     validate_extra_args(out)
+
+
+@pytest.mark.parametrize(
+    "argv, env, auto",
+    [
+        ([], {}, True),
+        (["--load-mode", "auto"], {}, True),
+        (["--load-mode=auto"], {}, True),
+        (["--load-mode", "none", "--load-mode", "auto"], {}, True),
+        ([], {"LLAMA_ARG_LOAD_MODE": "auto"}, True),
+        (["--load-mode", "auto"], {"LLAMA_ARG_LOAD_MODE": "mmap"}, True),
+        (["--load-mode", "mmap"], {}, False),
+        (["--load-mode", "none"], {}, False),
+        ([], {"LLAMA_ARG_LOAD_MODE": "mmap"}, False),
+        (["--mlock"], {}, False),
+        (["--mmap"], {}, False),
+        (["--no-mmap"], {}, False),
+        ([], {"LLAMA_ARG_NO_MMAP": "0"}, False),
+        ([], {"LLAMA_ARG_DIO": "1"}, False),
+        (["--load-mode"], {}, True),
+    ],
+)
+def test_load_mode_left_auto(argv, env, auto):
+    assert _lsa.load_mode_left_auto(argv, env) is auto
+
+
+def test_auto_reserves_ram_only_where_llama_cpp_resolves_it_to_none():
+    assert _lsa.resolve_effective_load_state([], {}) == (False, False, False)
+    assert _lsa.resolve_effective_load_state([], {}, auto_unmapped = True) == (False, True, False)
+    assert _lsa.resolve_effective_memory_state(["--load-mode", "auto"], {}, auto_unmapped = True) == (
+        False,
+        True,
+    )
+    assert _lsa.resolve_effective_load_state(["--load-mode", "mmap"], {}, auto_unmapped = True) == (
+        False,
+        False,
+        False,
+    )
+    assert _lsa.resolve_effective_load_state(["--load-mode", "dio"], {}, auto_unmapped = True) == (
+        False,
+        False,
+        True,
+    )
+
+
+def test_the_pageable_rewrite_maps_an_unselected_mode_on_an_igpu():
+    out, overridden = _lsa.force_pageable_load(["--fit", "on"], {}, auto_unmapped = True)
+    assert out == ["--fit", "on", "--load-mode", "mmap"] and overridden
+    assert _lsa.resolve_effective_memory_state(out, {}, auto_unmapped = True) == (False, False)
+    # An inherited LLAMA_ARG_LOAD_MODE=auto loses to the appended argv.
+    env = {"LLAMA_ARG_LOAD_MODE": "auto"}
+    out, _ = _lsa.force_pageable_load([], env, auto_unmapped = True)
+    assert _lsa.resolve_effective_memory_state(out, env, auto_unmapped = True) == (False, False)
+    for argv, env in (
+        (["--load-mode", "none"], {}),
+        (["--no-mmap"], {}),
+        ([], {"LLAMA_ARG_NO_MMAP": "1"}),
+    ):
+        out, overridden = _lsa.force_pageable_load(argv, env, auto_unmapped = True)
+        assert overridden and out[-2:] == ["--load-mode", "mmap"], (argv, env, out)
+        assert _lsa.resolve_effective_memory_state(out, env, auto_unmapped = True) == (False, False)
+    assert _lsa.force_pageable_load(["--load-mode", "mlock"], {}, auto_unmapped = True)[0] == [
+        "--load-mode",
+        "mmap+mlock",
+    ]
+    assert _lsa.force_pageable_load([], {}) == ([], [])
+    assert _lsa.force_pageable_load(["--load-mode", "mmap"], {}, auto_unmapped = True) == (
+        ["--load-mode", "mmap"],
+        [],
+    )

@@ -138,6 +138,35 @@ def test_select_module_takes_an_offloaded_denoiser_unless_switched_off(monkeypat
     assert bg.select_module(pipe, **{**kwargs, "denoiser_hooked": False}) is pipe.transformer
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_model_offloaded_denoiser_is_back_on_the_host_before_the_job_ends(fails):
+    hooks = pytest.importorskip("accelerate.hooks")
+    net = _PlainNet()
+    job = bg.arm(net)
+    with torch.no_grad(), bg.force_eager():
+        net(torch.zeros(1, 8))
+    if fails:
+        net.forward = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    seen = []
+
+    class _Hook(hooks.CpuOffload):
+        def __init__(self):
+            super().__init__(execution_device = "cpu")
+
+        def init_hook(self, module):
+            seen.append((module, job.state))
+            return module
+
+    net._hf_hook = _Hook()
+    try:
+        assert job.kick()
+        job._thread.join(30)
+        assert job.state == ("failed" if fails else "done"), job.error
+        assert seen == [(net, "compiling")]
+    finally:
+        job.close()
+
+
 class _PlainNet(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()

@@ -9,6 +9,7 @@ import sqlite3
 import threading
 from contextlib import nullcontext
 
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -20,6 +21,7 @@ from auth.authentication import (
     get_current_subject,
 )
 from core.inference import providers as providers_core
+from core.inference import external_provider
 from hub.services.models import account_access as access
 from routes import provider_credentials, providers
 from storage import credential_secrets, providers_db, studio_db
@@ -112,12 +114,13 @@ def owner_connection(
     shared = True,
     models = None,
     available_models = None,
+    provider_type = "custom",
 ):
     with client_for(OWNER) as client:
         created = client.post(
             "/providers/",
             json = {
-                "provider_type": "custom",
+                "provider_type": provider_type,
                 "display_name": "Household Gufo",
                 "base_url": base_url,
                 "models": models if models is not None else UPSTREAM_MODELS[:2],
@@ -283,6 +286,49 @@ def test_only_the_models_the_owner_enabled_are_shared():
     assert refused.value.status_code == 403
 
 
+def test_typed_model_ids_stay_within_the_enabled_and_shared_models(monkeypatch):
+    provider_id = owner_connection()
+    with client_for(OWNER) as client:
+        saved = client.put(
+            f"/providers/{provider_id}",
+            json = {"manual_models": UPSTREAM_MODELS[:2]},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["manual_models"] == UPSTREAM_MODELS[:2]
+        untouched = client.put(f"/providers/{provider_id}", json = {"display_name": "Renamed"})
+        assert untouched.json()["manual_models"] == UPSTREAM_MODELS[:2]
+    allow_only(monkeypatch, "unsloth/gemma-*")
+    [row] = listed(ALICE)
+    assert row["manual_models"] == UPSTREAM_MODELS[1:2]
+    with client_for(OWNER) as client:
+        dropped = client.put(f"/providers/{provider_id}", json = {"models": UPSTREAM_MODELS[1:2]})
+        assert dropped.status_code == 200, dropped.text
+        assert dropped.json()["manual_models"] == UPSTREAM_MODELS[1:2]
+        stale = client.put(f"/providers/{provider_id}", json = {"manual_models": UPSTREAM_MODELS[:2]})
+        assert stale.status_code == 200, stale.text
+        assert stale.json()["manual_models"] == UPSTREAM_MODELS[1:2]
+        padded = client.put(
+            f"/providers/{provider_id}",
+            json = {
+                "models": [f" {UPSTREAM_MODELS[1]} "],
+                "manual_models": [f"{UPSTREAM_MODELS[1]} "],
+            },
+        )
+        assert padded.json()["manual_models"] == UPSTREAM_MODELS[1:2]
+        created = client.post(
+            "/providers/",
+            json = {
+                "provider_type": "custom",
+                "display_name": "Typed",
+                "base_url": "https://typed.example.com/v1",
+                "models": UPSTREAM_MODELS[:1],
+                "manual_models": UPSTREAM_MODELS[:2],
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["manual_models"] == UPSTREAM_MODELS[:1]
+
+
 def test_a_shared_row_whose_url_gained_a_credential_elsewhere_is_withdrawn():
     provider_id = owner_connection()
     run_as(
@@ -331,6 +377,27 @@ def test_listing_a_shared_connection_shows_only_the_models_the_owner_enabled(ups
             "/providers/models", json = {"provider_type": "custom", "provider_id": provider_id}
         )
     assert [model["id"] for model in response.json()] == UPSTREAM_MODELS
+
+
+def test_shared_openai_speech_catalog_uses_owner_key_and_applies_account_grants(monkeypatch):
+    model = "gpt-realtime-2.1-mini"
+    provider_id = owner_connection(
+        "https://api.openai.com/v1", models = [model, "tts-1"], provider_type = "openai"
+    )
+    allow_only(monkeypatch, model)
+    sent = []
+
+    def upstream(request):
+        sent.append((str(request.url), request.headers["Authorization"]))
+        return httpx.Response(200, json = {"data": [{"id": model}, {"id": "tts-1"}]})
+
+    upstream_client = httpx.AsyncClient(transport = httpx.MockTransport(upstream))
+    monkeypatch.setattr(external_provider, "_client", lambda: upstream_client)
+    with client_for(ALICE) as client:
+        response = client.get(f"/providers/{provider_id}/speech-models")
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [model]
+    assert sent == [("https://api.openai.com/v1/models", "Bearer owner-secret")]
 
 
 def test_a_shared_reader_queues_on_the_owner_lock_without_reading_the_store(monkeypatch):
@@ -433,4 +500,180 @@ def test_checking_a_shared_connection_probes_no_model_and_quotes_no_upstream_err
         "success": False,
         "message": "Connection failed. Ask the owner to check this connection.",
         "models_count": None,
+        "error_kind": None,
     }
+
+
+@pytest.fixture
+def header_upstream():
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("X-Gateway-Token"))
+            body = json.dumps({"data": [{"id": model} for model in UPSTREAM_MODELS]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/v1", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_shared_extra_headers_stay_with_the_saved_endpoint(monkeypatch, header_upstream):
+    base_url, seen = header_upstream
+    provider_id = owner_connection("https://api.example.com/v1")
+    run_as(
+        OWNER,
+        providers_db.update_provider,
+        provider_id,
+        extra_headers = {"X-Gateway-Token": "owner-header-secret"},
+    )
+    mpu.set_managed_private_provider_urls_allowed(True)
+    [row] = listed(ALICE)
+    assert "owner-header-secret" not in json.dumps(row)
+    [owner_row] = listed(OWNER)
+    assert owner_row["extra_headers"] == {"X-Gateway-Token": "owner-header-secret"}
+
+    monkeypatch.setattr(providers, "resolve_provider_api_key_or_400", lambda *a, **k: "alice-key")
+    with client_for(ALICE) as client:
+        response = client.post(
+            "/providers/models",
+            json = {
+                "provider_type": "custom",
+                "provider_id": provider_id,
+                "encrypted_api_key": "alice-encrypted",
+                "base_url": base_url,
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert seen == [None]
+
+
+def api_key_client_for(account):
+    client = client_for(account)
+    client.app.dependency_overrides[authenticated_via_api_key] = lambda: True
+    return client
+
+
+def test_api_key_callers_neither_read_nor_spend_saved_headers(monkeypatch, header_upstream):
+    base_url, seen = header_upstream
+    mpu.set_managed_private_provider_urls_allowed(True)
+    with client_for(OWNER) as client:
+        created = client.post(
+            "/providers/",
+            json = {
+                "provider_type": "custom",
+                "display_name": "Header Gateway",
+                "base_url": base_url,
+                "models": UPSTREAM_MODELS[:1],
+                "extra_headers": {"X-Gateway-Token": "owner-header-secret"},
+            },
+        )
+    assert created.status_code == 201, created.text
+    provider_id = created.json()["id"]
+    with api_key_client_for(OWNER) as client:
+        [row] = client.get("/providers/").json()
+        assert "owner-header-secret" not in json.dumps(row)
+        response = client.post(
+            "/providers/models", json = {"provider_type": "custom", "provider_id": provider_id}
+        )
+    assert response.status_code == 200, response.text
+    with client_for(OWNER) as client:
+        response = client.post(
+            "/providers/models", json = {"provider_type": "custom", "provider_id": provider_id}
+        )
+    assert response.status_code == 200, response.text
+    assert seen == [None, "owner-header-secret"]
+
+
+def test_capability_cache_is_keyed_by_headers(monkeypatch):
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            calls.append(kwargs["extra_headers"])
+
+        async def list_models(self):
+            return [{"id": "m"}]
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(providers, "ExternalProviderClient", FakeClient)
+    monkeypatch.setattr(providers, "resolve_provider_api_key_or_400", lambda *a, **k: "shared-key")
+    monkeypatch.setattr(providers, "validate_provider_base_url", lambda url: url)
+    providers._model_capability_cache.clear()
+    from models.providers import ProviderModelsRequest
+
+    for tenant in ("a", "b", "a"):
+        payload = ProviderModelsRequest(
+            provider_type = "openrouter",
+            base_url = "https://gw.example/v1",
+            extra_headers = {"X-Tenant": tenant},
+        )
+        asyncio.run(providers._list_model_capabilities(payload, False))
+    assert calls == [{"X-Tenant": "a"}, {"X-Tenant": "b"}]
+
+
+def test_checking_a_shared_connection_without_a_model_list_sends_one_allowed_chat(monkeypatch):
+    posted = []
+
+    class Chat(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            posted.append((self.path, body["model"]))
+            frame = b'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(frame)))
+            self.end_headers()
+            self.wfile.write(frame)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Chat)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    try:
+        mpu.set_managed_private_provider_urls_allowed(True)
+        base_url = f"http://127.0.0.1:{server.server_address[1]}/openai/v1"
+        with client_for(OWNER) as client:
+            created = client.post(
+                "/providers/",
+                json = {
+                    "provider_type": "azure",
+                    "display_name": "Azure",
+                    "base_url": base_url,
+                    "models": ["private-dep", "shared-dep"],
+                    "shared": True,
+                },
+            )
+        provider_id = created.json()["id"]
+        run_as(OWNER, credential_secrets.save_provider_api_key, provider_id, "owner-secret")
+        allow_only(monkeypatch, "shared-dep")
+        with client_for(ALICE) as client:
+            response = client.post(
+                "/providers/test",
+                json = {
+                    "provider_type": "azure",
+                    "provider_id": provider_id,
+                    "model_id": "private-dep",
+                },
+            )
+        assert response.json()["success"] is True
+        # The account's own allowed model, never the one it asked for.
+        assert posted == [("/openai/v1/chat/completions", "shared-dep")]
+    finally:
+        server.shutdown()
+        server.server_close()

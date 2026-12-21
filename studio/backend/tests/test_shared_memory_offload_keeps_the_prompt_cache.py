@@ -16,8 +16,7 @@ _VISIBLE_DEVICE_MASKS = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VI
 
 @pytest.fixture(autouse = True)
 def _no_inherited_gpu_mask(monkeypatch):
-    """The ROCm arm asks about physical ids on a faked torch host. A mask inherited
-    from the shell remaps them onto ids the fake host does not have."""
+    """An inherited GPU mask would remap physical ids onto cards the faked torch host lacks."""
     for _mask in _VISIBLE_DEVICE_MASKS:
         monkeypatch.delenv(_mask, raising = False)
 
@@ -55,8 +54,7 @@ def test_an_igpu_only_target_shares_system_memory():
 
 
 def test_an_unpinned_load_reads_the_detected_list():
-    """The auto-Vulkan arm pins nothing at this point, which is the shape the
-    Strix Halo session ran in."""
+    """Auto-Vulkan with nothing pinned reads the detected list, as the Strix Halo session did."""
     assert _vulkan({0}, [(0, 170079)]) is True
 
 
@@ -118,8 +116,7 @@ def test_an_apu_next_to_a_discrete_card_keeps_the_tuning(monkeypatch):
 
 
 def test_an_unreadable_inventory_fails_closed(monkeypatch):
-    """No torch, so neither unified-memory set can be built. The tuning stays as it
-    is rather than being dropped on a guess."""
+    """With no torch neither unified-memory set can be built; keep tuning rather than guess."""
     monkeypatch.setitem(__import__("sys").modules, "torch", None)
     assert (
         _shares(
@@ -133,8 +130,7 @@ def test_an_unreadable_inventory_fails_closed(monkeypatch):
 
 
 def test_the_vulkan_shared_set_is_not_read_as_physical_ids(monkeypatch):
-    """Vulkan ordinals and HIP ids are different spaces. A ROCm launch must not
-    inherit a shared set that was built from Vulkan's numbering."""
+    """Vulkan ordinals and HIP ids are different spaces; ROCm must not reuse a Vulkan set."""
     monkeypatch.setitem(__import__("sys").modules, "torch", _fake_torch(["gfx1100"]))
     assert (
         _shares(
@@ -151,9 +147,7 @@ def test_a_cuda_host_is_answered_without_touching_the_device(monkeypatch):
     """Answer from torch.version.hip alone: a device probe initialises CUDA and holds ~700 MiB of VRAM."""
 
     class _DeviceProbed(BaseException):
-        """BaseException on purpose: every helper in this family swallows
-        ``Exception`` per device, so an ordinary error would be caught and the
-        test would pass against the very code it exists to catch."""
+        """BaseException on purpose: helpers swallow Exception per device, which would hide the probe."""
 
     def _explode(_ordinal):
         raise _DeviceProbed("probed the CUDA device to answer a Windows-only question")
@@ -225,73 +219,34 @@ _CAPS = {"supports_cache_ram": True, "ctx_checkpoints_flag": "--ctx-checkpoints"
 
 def test_the_retry_applies_the_tuning_when_nothing_states_it():
     assert LlamaCppBackend._retry_cache_tuning_flags(
-        ["llama-server", "-m", "x.gguf"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    ) == ["--cache-ram", "0", "--ctx-checkpoints", "0"]
+        ["llama-server", "-m", "x.gguf"], cache_ram = None, server_caps = _CAPS
+    ) == ["--cache-ram", "0"]
+
+
+def test_the_retry_never_zeroes_context_checkpoints():
+    # A hybrid or SWA model with none re-reads the whole prompt every turn.
+    flags = LlamaCppBackend._retry_cache_tuning_flags(
+        ["llama-server", "-m", "x.gguf"], cache_ram = None, server_caps = _CAPS
+    )
+    assert "--ctx-checkpoints" not in flags
 
 
 def test_the_retry_does_not_overrule_a_cache_flag_the_command_already_states():
     # The extras are already in cmd, so appending here would win last-wins, the reverse of launch.
-    flags = LlamaCppBackend._retry_cache_tuning_flags(
+    for cmd in (
         ["llama-server", "-m", "x.gguf", "--cache-ram", "8192"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    )
-    assert flags == ["--ctx-checkpoints", "0"]
-
-    assert (
-        LlamaCppBackend._retry_cache_tuning_flags(
-            ["llama-server", "--cache-ram=8192", "--ctx-checkpoints=4"],
-            cache_ram = None,
-            ctx_checkpoints = None,
-            server_caps = _CAPS,
-        )
-        == []
-    )
-
-
-def test_the_retry_reads_the_short_spellings_as_the_same_settings():
-    # -cram and -ctxcp are accepted aliases; appending the long form would zero the user's value.
-    assert (
-        LlamaCppBackend._retry_cache_tuning_flags(
-            ["llama-server", "-cram", "8192", "-ctxcp", "4"],
-            cache_ram = None,
-            ctx_checkpoints = None,
-            server_caps = _CAPS,
-        )
-        == []
-    )
-
-    assert LlamaCppBackend._retry_cache_tuning_flags(
+        ["llama-server", "--cache-ram=8192"],
         ["llama-server", "-cram", "8192"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    ) == ["--ctx-checkpoints", "0"]
-    assert LlamaCppBackend._retry_cache_tuning_flags(
-        ["llama-server", "-ctxcp=4"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    ) == ["--cache-ram", "0"]
-
-
-def test_the_retry_reads_the_other_checkpoint_alias_as_the_same_setting():
-    assert LlamaCppBackend._retry_cache_tuning_flags(
-        ["llama-server", "--swa-checkpoints", "4"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    ) == ["--cache-ram", "0"]
+    ):
+        assert (
+            LlamaCppBackend._retry_cache_tuning_flags(cmd, cache_ram = None, server_caps = _CAPS) == []
+        ), cmd
 
 
 def test_the_retry_skips_what_the_build_and_the_fields_already_own():
     assert (
         LlamaCppBackend._retry_cache_tuning_flags(
-            ["llama-server"], cache_ram = 4096, ctx_checkpoints = 8, server_caps = _CAPS
+            ["llama-server"], cache_ram = 4096, server_caps = _CAPS
         )
         == []
     )
@@ -299,7 +254,6 @@ def test_the_retry_skips_what_the_build_and_the_fields_already_own():
         LlamaCppBackend._retry_cache_tuning_flags(
             ["llama-server"],
             cache_ram = None,
-            ctx_checkpoints = None,
             server_caps = {"supports_cache_ram": False, "ctx_checkpoints_flag": None},
         )
         == []

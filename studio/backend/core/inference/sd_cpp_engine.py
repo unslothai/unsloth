@@ -27,8 +27,12 @@ from utils.process_lifetime import (
     forget_pid,
     is_process_shutting_down,
 )
+from utils import binary_scan
 from utils.native_path_leases import child_env_without_native_path_secret
-from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+from utils.subprocess_compat import (
+    windows_hidden_subprocess_kwargs,
+    windows_loader_error_boxes_suppressed,
+)
 from core.inference.sd_cpp_args import (
     SdCppGenParams,
     SdCppModelFiles,
@@ -39,6 +43,7 @@ from core.inference.sd_cpp_args import (
     build_sd_cpp_video_command,
     native_speed_flags,
     speed_flags_without,
+    with_module_flash_attn,
     sd_cli_output_paths,
 )
 
@@ -63,8 +68,7 @@ def _diagnostic_tail(
     keep: int = 20,
     limit: int = 1500,
 ) -> str:
-    """Marked diagnostic lines come first, since a native abort prints its reason before a long
-    backtrace."""
+    """Marked lines come first: a native abort prints its reason before a long backtrace."""
     captured = list(lines)
     marked = [line for line in captured if any(m in line.lower() for m in _DIAGNOSTIC_MARKERS)]
     chosen: list[str] = []
@@ -232,7 +236,6 @@ def iter_sd_cpp_records(stream) -> Iterator[str]:
         records, pending = split_progress_records(pending)
         for rec in records:
             yield strip_ansi(rec)
-    # EOF: hand over any final line the child left unterminated.
     if pending:
         yield strip_ansi(pending)
 
@@ -243,8 +246,7 @@ class SdCppCancelled(RuntimeError):
 
 
 def _terminate(proc: "subprocess.Popen") -> None:
-    """Hard-stop an sd-cli process (and children). On POSIX it's a session leader, so kill the
-    whole group; else kill just the process."""
+    """Hard-stop sd-cli and its children: POSIX kills the session group, else just the process."""
     if proc.poll() is not None:
         return
     try:
@@ -300,8 +302,19 @@ def runtime_env(binary: str, base_env: Optional[dict[str, str]] = None) -> dict[
     if _needs_host_cuda_runtime(bindir):
         dirs.extend(d for d in host_cuda_runtime_dirs() if d not in dirs)
     existing = env.get(var, "")
-    env[var] = os.pathsep.join(dirs) + (os.pathsep + existing if existing else "")
+    # After the caller's PATH, so an SDK the user put on PATH still wins.
+    env[var] = os.pathsep.join(
+        [*dirs, *([existing] if existing else []), *host_hip_sdk_dirs(bindir)]
+    )
     return env
+
+
+def host_hip_sdk_dirs(bindir: str) -> list[str]:
+    try:
+        from core.inference import sd_cpp_backend  # noqa: PLC0415 - the backend imports this module
+        return sd_cpp_backend._installer_module().hip_sdk_dirs_for_bundle(bindir)
+    except Exception:  # noqa: BLE001 - without the installer the child keeps the caller's PATH
+        return []
 
 
 def _needs_host_cuda_runtime(bindir: str) -> bool:
@@ -349,8 +362,8 @@ def host_cuda_runtime_dirs() -> list[str]:
         return []
 
 
-def host_cuda_runtime_major() -> Optional[str]:
-    """CUDA major the installed llama.cpp links, else torch's."""
+def llama_cpp_cuda_major() -> Optional[str]:
+    """CUDA major the installed llama.cpp links, None when it is not a CUDA build (or unreadable)."""
     binary = _llama_server_binary()
     if binary:
         try:
@@ -362,6 +375,14 @@ def host_cuda_runtime_major() -> Optional[str]:
                 return match.group(1)
         except Exception:  # noqa: BLE001
             pass
+    return None
+
+
+def host_cuda_runtime_major() -> Optional[str]:
+    """CUDA major the installed llama.cpp links, else torch's."""
+    major = llama_cpp_cuda_major()
+    if major:
+        return major
     version = getattr(getattr(sys.modules.get("torch"), "version", None), "cuda", None)
     return version.split(".")[0] if isinstance(version, str) and version else None
 
@@ -405,18 +426,13 @@ _IDENTITY_MEMO_MAX = 32
 _IDENTITY_MEMO_TTL_S = 60.0
 
 
-def _identity_key(binary: str) -> Optional[tuple[str, int, int, int]]:
-    """Keyed on st_mtime and st_ctime, since restored mtimes hide same-size replacements on POSIX; None when unreadable, so that candidate is never memoized."""
-    try:
-        st = os.stat(binary)
-    except OSError:
-        return None
-    return (str(Path(binary).resolve(strict = False)), st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+def _identity_key(binary: str) -> Optional[tuple]:
+    """(realpath, dev, ino, size, mtime_ns, ctime_ns), since restored mtimes hide same-size replacements; None when unreadable, so that candidate is never memoized."""
+    return binary_scan.file_identity(binary)
 
 
 def help_text_identifies_sd_cpp(help_text: str) -> bool:
-    """Identity, not capability; pre-banner builds (shipped as sd) match on their legacy option
-    signature."""
+    """Identity, not capability; pre-banner sd builds match on their legacy option signature."""
     return "stable-diffusion.cpp" in help_text.lower() or all(
         marker in help_text for marker in _LEGACY_HELP_MARKERS
     )
@@ -436,17 +452,18 @@ def sd_cpp_binary_identifies(binary: str) -> bool:
             return cached[0]
     returncode = None
     try:
-        result = subprocess.run(
-            [binary, "--help"],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 10,
-            check = False,
-            env = runtime_env(binary),
-            **windows_hidden_subprocess_kwargs(),
-        )
+        with windows_loader_error_boxes_suppressed():
+            result = subprocess.run(
+                [binary, "--help"],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+                check = False,
+                env = runtime_env(binary),
+                **windows_hidden_subprocess_kwargs(),
+            )
         help_text = (result.stdout or "") + "\n" + (result.stderr or "")
         returncode = result.returncode
     except (OSError, subprocess.SubprocessError):
@@ -621,6 +638,28 @@ def find_sd_server_binary() -> Optional[str]:
     )
 
 
+def _run_version(binary: str, env: dict, timeout: float) -> Optional[str]:
+    try:
+        with windows_loader_error_boxes_suppressed():
+            res = subprocess.run(
+                [binary, "--version"],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = timeout,
+                check = False,
+                env = env,
+                **windows_hidden_subprocess_kwargs(),
+            )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    text = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    return text.splitlines()[0] if text else ""
+
+
 class SdCppEngine:
     """A thin handle over a located ``sd-cli`` binary. Holds no process: each generation is an
     independent one-shot run, so there is nothing to leak or clean up."""
@@ -640,23 +679,16 @@ class SdCppEngine:
             return None
         if self._version is not None:
             return self._version
-        try:
-            res = subprocess.run(
-                [self.binary, "--version"],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = timeout,
-                check = False,
-                env = runtime_env(self.binary),
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if res.returncode != 0:
-            return None
-        text = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
-        self._version = text.splitlines()[0] if text else ""
+        env = runtime_env(self.binary)
+        # Shared across instances (the router builds a fresh engine per check); keyed on the
+        # binary's version and env, and only a success is kept so a repaired install is seen at once.
+        self._version = binary_scan.probe(
+            self.binary,
+            "sd_cli_version",
+            lambda: _run_version(self.binary, env, timeout),
+            extra = binary_scan.env_key(env),
+            keep = lambda value: value is not None,
+        )
         return self._version
 
     def generate(
@@ -674,17 +706,23 @@ class SdCppEngine:
         env: Optional[dict[str, str]] = None,
         on_log: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        metal_vae_conv_direct: bool = False,
     ) -> Path:
         """Speed flags skip any offload flag; a set cancel_event kills the sd-cli process tree."""
         offload = list(offload or [])
         binary = self._require_binary()
         speed = speed_flags_without(
             native_speed_flags(
-                native_speed, [*offload, *(extra_args or ())], binary_accelerator(binary), binary
+                native_speed,
+                [*offload, *(extra_args or ())],
+                binary_accelerator(binary),
+                binary,
+                metal_vae_conv_direct,
             ),
             offload,
         )
-        merged_extra = speed + list(extra_args or [])
+        # Module form of --diffusion-fa for the managed flags only; a user's own extra args pass through as given.
+        merged_extra = with_module_flash_attn(speed, binary) + list(extra_args or [])
         cmd = build_sd_cpp_command(
             binary,
             files,

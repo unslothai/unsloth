@@ -674,8 +674,7 @@ def test_every_local_exit_without_a_tool_loop_refuses_the_image():
         "_refuse_unused_mcp_image(_mcp_image, _catalog_names(_sf_tools_to_use) if _sf_use_tools else None)",
     ):
         assert guard in statements
-    # The NPU switch check, NPU, both speech models, audio input and the GGUF passthrough
-    # return before either loop.
+    # NPU switch, speech models, audio input and GGUF passthrough return before either loop.
     calls = [
         node
         for node in ast.walk(ast.parse(src))
@@ -733,3 +732,16 @@ def test_gguf_loop_gates_and_forwards_the_image_like_the_other_loops():
         "decision.as_assistant_tool_call()"
     )
     assert "kwargs['mcp_image'] = image_share['image']" in statements
+
+
+def test_disabled_image_tool_does_not_enable_attachments(mapped_server):
+    from routes import mcp_servers as routes_mcp
+    mcp_servers_db.update_server("srv1", {"disabled_tools_json": '["lookup"]'})
+    for cached in (None, [LOOKUP]):
+        if cached is None:
+            mcp_client.invalidate_tool_cache("srv1")
+        else:
+            mcp_client.cache_tools("srv1", cached)
+        assert not routes_mcp._row_to_response(
+            mcp_servers_db.get_server("srv1")
+        ).image_mappings_active

@@ -4,12 +4,13 @@
 "use client";
 
 import { authFetch } from "@/features/auth";
+import { readLimitedBlob } from "@/lib/read-limited-blob";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
 export type SandboxImageState =
   | { status: "idle" }
   | { status: "loaded"; url: string; blob: Blob }
-  | { status: "failed" };
+  | { status: "failed"; tooLarge?: boolean };
 
 const IDLE: SandboxImageState = { status: "idle" };
 
@@ -21,12 +22,15 @@ const IDLE: SandboxImageState = { status: "idle" };
  * Pass the URL from `sandboxFilePath()`/`markdownSandboxImageSrc()` and render what comes back.
  *
  * Any element can hold the ref (a `<video>` for a generated clip); it only marks where the file shows.
+ * `type` retypes the blob: the route serves video as octet-stream, and not every engine sniffs it.
  *
  * Keyed by url: an element that moves to another file reads idle rather than showing the previous
  * file's blob, and a stale response can never write state for a url it was not fetched for.
  */
 export function useSandboxImage<T extends Element = HTMLImageElement>(
   url: string | null,
+  type?: string,
+  maxBytes?: number,
 ): {
   ref: RefObject<T | null>;
   state: SandboxImageState;
@@ -68,18 +72,22 @@ export function useSandboxImage<T extends Element = HTMLImageElement>(
 
     authFetch(url, { signal: controller.signal })
       .then(async (response) => {
-        // Guarded on both arms: a late write for the url this element used to hold must not land.
         if (!response.ok) {
-          if (!controller.signal.aborted)
-            setState({
-              url,
-              load: { status: "failed" },
-              signal: controller.signal,
-            });
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const fetched = await readLimitedBlob(response, maxBytes);
+        if (controller.signal.aborted) {
           return;
         }
-        const blob = await response.blob();
-        if (controller.signal.aborted) return;
+        if (!fetched) {
+          setState({
+            url,
+            load: { status: "failed", tooLarge: true },
+            signal: controller.signal,
+          });
+          return;
+        }
+        const blob = type ? new Blob([fetched], { type }) : fetched;
         objectUrl = URL.createObjectURL(blob);
         setState({
           url,
@@ -101,7 +109,7 @@ export function useSandboxImage<T extends Element = HTMLImageElement>(
       // Revoke even if aborted, or the bytes stay pinned for the session.
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [url, nearViewport]);
+  }, [url, nearViewport, type, maxBytes]);
 
   // Returning to the same URL must not reuse a result whose fetch was cleaned up.
   return {

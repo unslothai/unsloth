@@ -20,7 +20,14 @@
     "data-tool-call-id", "data-checkpoint-id",
   ]);
 
-  const IGNORED_ATTRS = new Set(["data-react-checksum", "data-reactroot"]);
+  // Other data-*-id names are volatile too (data-turn-id, #16300); presence is still compared.
+  const ID_ATTR_RE = /^data-[a-z0-9-]+-id$/;
+  const isVolatile = (name) => VOLATILE_ATTRS.has(name) || ID_ATTR_RE.test(name);
+
+  // data-reply-paint and data-row-distant are containment hints toggled by IntersectionObservers on
+  // messages far from the viewport: they carry no content and their presence depends on scroll
+  // position, so they are not thread structure.
+  const IGNORED_ATTRS = new Set(["data-react-checksum", "data-reactroot", "data-reply-paint", "data-row-distant"]);
 
   // Dropped only from the visible-region digest; see parityVisible.capture().
   const VIRTUALIZATION_ATTRS = new Set(["aria-posinset", "aria-setsize"]);
@@ -37,8 +44,11 @@
       .replace(/\b[a-z]+:\/\/[^/\s]+/gi, "")
       .replace(ID_RE, "#ID");
 
+  // Token rates are wall-clock readings (#16506 badge flips 81.0/81.1 within one build); the unit is
+  // kept so a lost or reworded badge still moves the digest.
   const normText = (s) =>
     (s || "")
+      .replace(/\b\d+(?:[,.]\d+){0,4}\s?tok\/s\b/gi, "#R tok/s")
       .replace(/\b\d+(\.\d+)?\s?(ms|s|sec|secs|second|seconds|min|mins|minute|minutes|hour|hours|day|days)\b/gi, "#T")
       .replace(/\b(just now|a few seconds ago|yesterday)\b/gi, "#T")
       .replace(/\b\d{1,2}:\d{2}(:\d{2})?\s?(am|pm)?\b/gi, "#T")
@@ -62,10 +72,9 @@
     return normText(raw);
   };
 
-  // A fence's highlight state is scroll history: code-fence-defer renders unreached fences as a
-  // plain shell and upgrades them once on approach. Each message therefore carries per-fence
-  // latch state and a line-normalised text digest so analysis/parity.fence_latch_residue can
-  // compare a fence latched on one arm only by language and text.
+  // Fence highlight is scroll history: code-fence-defer shows unreached fences as plain shell,
+  // upgraded once on approach; messages carry per-fence latch state and line-normalised digest so
+  // analysis/parity.fence_latch_residue compares one-arm latches by language and text.
   const FENCE_ATTR = "data-streamdown";
   const FENCE_ROOT = "code-block";
   const FENCE_BODY = "code-block-body";
@@ -132,7 +141,7 @@
       }
       names.sort();
       for (const name of names) {
-        if (VOLATILE_ATTRS.has(name)) {
+        if (isVolatile(name)) {
           parts.push(" " + name + "=*");
         } else {
           parts.push(" " + name + "=" + attrValue(el, name));
@@ -211,8 +220,7 @@
     return out;
   };
 
-  // Computed-style probe digested separately from the structure: getComputedStyle is the only
-  // reading that sees CSS changes and the most likely to catch a transition mid-way.
+  // Style digested apart: getComputedStyle sees CSS and is likeliest to catch transitions.
   const STYLE_CAP = 64;
   const STYLE_PROPS = ["display", "visibility", "pointer-events"];
   const STYLE_SELECTORS = [
@@ -268,9 +276,8 @@
     return position;
   };
 
-  // The fallback ordinal is the row's DOM position at observe time, not a lifetime counter:
-  // thread_reopen rebuilds rows in one document. The index is built at most once per mutation
-  // batch and only when needed, keeping O(document) work off the per-mutation path.
+  // Fallback ordinal is DOM position at observe time, not a lifetime counter, since thread_reopen
+  // rebuilds rows; the index is built at most once per mutation batch, only when needed.
   const positionIndex = () => {
     if (VIS.index) return VIS.index;
     const nodes = (D().messages && D().messages()) || [];
@@ -360,8 +367,7 @@
           }
         }, { root: vp, threshold: 0 });
         observeAll();
-        // No characterData: streamed text must not reach this callback. aria-posinset is watched
-        // because a virtualizer renumbers rows in place without a childList mutation.
+        // Streamed text is not watched; aria-posinset is, since renumbering skips childList.
         VIS.mut = new MutationObserver(observeAdded);
         VIS.mut.observe(vp, {
           childList: true,
@@ -406,8 +412,7 @@
           const ord = typeof el.__sbOrdinal === "number" ? el.__sbOrdinal : ordinalOf(el, i + 1);
           if (!VIS.ever.has(ord)) continue;
           mounted_ever_visible += 1;
-          // Without aria-posinset/aria-setsize, which readiness.py permits on either the message or a row;
-          // otherwise windowed vs fully mounted arms differ on every message.
+          // aria-posinset/aria-setsize dropped; else windowed and mounted arms differ.
           const sig = signature(el, VIRTUALIZATION_ATTRS);
           if (Object.prototype.hasOwnProperty.call(byOrdinal, String(ord))) {
             ordinal_collisions += 1;

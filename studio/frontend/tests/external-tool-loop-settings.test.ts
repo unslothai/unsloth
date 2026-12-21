@@ -48,7 +48,7 @@ function toolsSection(): ts.JsxElement {
       node.openingElement.attributes.properties.some(
         (a) =>
           ts.isJsxAttribute(a) &&
-          a.name.getText() === "label" &&
+          a.name.getText() === "stateKey" &&
           a.initializer?.getText() === '"Tools"',
       ),
   );

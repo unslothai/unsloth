@@ -7,18 +7,21 @@ import {
   Download01Icon,
   DragDropVerticalIcon,
   FlimSlateIcon,
-  Folder01Icon,
-  Image01Icon,
+  ImageIcon,
   LibrariesIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   ApiIcon,
   Clock01Icon,
+  AiTranslateIcon,
+  MaskTheater02Icon,
+  ActivityIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { ProjectIcon } from "@/lib/project-icon";
 import { Reorder, useDragControls } from "motion/react";
 import { Switch } from "@/components/ui/switch";
-import { AiSpeechIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, TestTubeOutlineIcon, AssistantIcon } from "@/lib/hugeicons-derived";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -30,15 +33,16 @@ import {
 } from "../stores/appearance-custom-store";
 import { useChatProjects } from "@/features/chat";
 import { useSidebarOrganizationStore } from "@/features/chat";
+import { HolidayNavSettingsRow } from "@/features/holiday";
 
 const ITEM_META: Record<
   SidebarNavItemPref["id"],
   { icon: IconSvgElement; labelKey: TranslationKey }
 > = {
-  projects: { icon: Folder01Icon, labelKey: "shell.navigation.projects" },
+  projects: { icon: ProjectIcon, labelKey: "shell.navigation.projects" },
   library: { icon: LibrariesIcon, labelKey: "shell.navigation.library" },
   hub: { icon: DashboardCircleIcon, labelKey: "shell.navigation.hub" },
-  images: { icon: Image01Icon, labelKey: "shell.navigation.images" },
+  images: { icon: ImageIcon, labelKey: "shell.navigation.images" },
   train: { icon: TestTubeOutlineIcon, labelKey: "shell.navigation.train" },
   video: { icon: FlimSlateIcon, labelKey: "shell.navigation.video" },
   audio: { icon: AiSpeechIcon, labelKey: "shell.navigation.audio" },
@@ -46,6 +50,10 @@ const ITEM_META: Record<
   export: { icon: Download01Icon, labelKey: "shell.navigation.export" },
   api: { icon: ApiIcon, labelKey: "shell.navigation.api" },
   tasks: { icon: Clock01Icon, labelKey: "shell.navigation.tasks" },
+  translate: { icon: AiTranslateIcon, labelKey: "shell.navigation.translate" },
+  characters: { icon: MaskTheater02Icon, labelKey: "shell.navigation.characters" },
+  assistants: { icon: AssistantIcon, labelKey: "shell.navigation.assistants" },
+  monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
 };
 
 function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {
@@ -53,7 +61,7 @@ function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {
     <div className="flex h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground/70">
       {/* Spacer where the drag handle sits on movable rows. */}
       <span className="size-4" aria-hidden="true" />
-      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="ml-2 size-4" />
       <span className="text-ui-13">{label}</span>
     </div>
   );
@@ -109,7 +117,7 @@ function MovableRow({
       <HugeiconsIcon
         icon={meta.icon}
         strokeWidth={1.75}
-        className="size-4 text-foreground/80"
+        className="ml-2 size-4 text-foreground/80"
       />
       <span className="text-ui-13 text-foreground">{t(meta.labelKey)}</span>
       <Switch
@@ -149,7 +157,7 @@ export function SidebarNavCustomizer() {
       !sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing }),
   ).length;
   return (
-    <div className="flex flex-col rounded-lg border border-border/70 p-1">
+    <div className="flex flex-col rounded-[22px] border border-border/70 p-2.5">
       <FixedRow icon={PencilEdit02Icon} label={t("shell.navigation.newChat")} />
       <Reorder.Group
         axis="y"
@@ -171,6 +179,7 @@ export function SidebarNavCustomizer() {
           />
         ))}
       </Reorder.Group>
+      <HolidayNavSettingsRow />
       {unpinnedCount > 1 && (
         <>
           <div className="mx-2 my-1 border-t border-border/70" />

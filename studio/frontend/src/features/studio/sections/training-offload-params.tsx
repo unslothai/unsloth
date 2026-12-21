@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -13,7 +14,7 @@ import { useTrainingConfigStore } from "@/features/training";
 import type { OffloadLayers, PrefetchDepth } from "@/features/training/types/config";
 import { useGpuDevices, useGpuInfo } from "@/hooks/use-gpu-info";
 import { useT } from "@/i18n";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { offloadCountFromInput } from "./offload-panel-layout";
 import { ParamsRow } from "./params-section-controls";
@@ -35,6 +36,8 @@ export function OffloadLayersParams(): ReactElement {
       offloadVramGb: state.offloadVramGb,
       offloadVramGbPerDevice: state.offloadVramGbPerDevice,
       prefetchDepth: state.prefetchDepth,
+      offloadExpertLoraLowerRank: state.offloadExpertLoraLowerRank,
+      setOffloadExpertLoraLowerRank: state.setOffloadExpertLoraLowerRank,
       setOffloadLayers: state.setOffloadLayers,
       setOffloadVramGb: state.setOffloadVramGb,
       setOffloadVramGbForDevice: state.setOffloadVramGbForDevice,
@@ -48,6 +51,7 @@ export function OffloadLayersParams(): ReactElement {
   // The count box's text while it is being edited: clearing it to retype must not read as Off.
   const [countDraft, setCountDraft] = useState<string | null>(null);
   const mode = countDraft !== null ? "layers" : modeOf(store.offloadLayers);
+  const expertRankId = useId();
 
   return (
     <>
@@ -145,6 +149,20 @@ export function OffloadLayersParams(): ReactElement {
               store.setOffloadVramGb(e.target.value === "" || !(gb > 0) ? null : gb);
             }}
             className="w-36 font-mono placeholder:font-sans"
+          />
+        </ParamsRow>
+      )}
+      {mode === "auto" && (
+        <ParamsRow
+          label={t("studio.params.offloadExpertLoraLowerRank")}
+          htmlFor={expertRankId}
+          tooltip={t("studio.params.offloadExpertLoraLowerRankTooltip")}
+        >
+          <Switch
+            id={expertRankId}
+            data-testid="offload-expert-lora-lower-rank"
+            checked={store.offloadExpertLoraLowerRank}
+            onCheckedChange={(checked) => store.setOffloadExpertLoraLowerRank(checked)}
           />
         </ParamsRow>
       )}

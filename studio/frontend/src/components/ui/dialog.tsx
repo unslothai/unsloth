@@ -9,11 +9,13 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import type * as React from "react";
 import { createContext, useContext } from "react";
 
+import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import {
   DropdownGlowContext,
   dialogDropdownGlow,
 } from "@/components/ui/dropdown-glow";
+import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { cn } from "@/lib/utils";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -55,12 +57,15 @@ function DialogClose({
 function DialogOverlay({
   className,
   position = "fixed",
+  ref,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Overlay> & {
   position?: "fixed" | "absolute";
 }) {
+  const surfaceRef = useSurfaceRef(MODAL_SURFACE, ref);
   return (
     <DialogPrimitive.Overlay
+      ref={surfaceRef}
       data-slot="dialog-overlay"
       data-viewport-backdrop={position === "fixed" ? true : undefined}
       className={cn(
@@ -83,6 +88,7 @@ function DialogContent({
   overlayPosition,
   overlayTone,
   onInteractOutside,
+  ref,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean;
@@ -94,6 +100,8 @@ function DialogContent({
   overlayTone?: "strong" | "dense";
 }) {
   const resolvedContainer = container ?? null;
+  const t = useT();
+  const surfaceRef = useSurfaceRef(MODAL_SURFACE, ref);
   const inheritedGlow = useContext(DropdownGlowContext);
   const glow =
     resolvedContainer === null
@@ -108,6 +116,7 @@ function DialogContent({
           data-viewport-backdrop-tone={overlayTone}
         />
         <DialogPrimitive.Content
+          ref={surfaceRef}
           data-slot="dialog-content"
           className={cn(
             // max-h + scroll keeps tall dialogs reachable on short viewports; a call site
@@ -125,8 +134,8 @@ function DialogContent({
           )}
           onInteractOutside={(event) => {
             onInteractOutside?.(event);
-            // toasts render outside every dialog, so using one must not dismiss the dialog under it.
-            if ((event.target as Element | null)?.closest?.("[data-sonner-toaster]")) {
+            // Toasts, corner cards and floating monitors render outside every dialog; using one must not dismiss it.
+            if ((event.target as Element | null)?.closest?.("[data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
               event.preventDefault();
             }
           }}
@@ -148,7 +157,7 @@ function DialogContent({
                 size="icon-sm"
               >
                 <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-                <span className="sr-only">Close</span>
+                <span className="sr-only">{t("common.close")}</span>
               </Button>
             </DialogPrimitive.Close>
           )}

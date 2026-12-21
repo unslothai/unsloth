@@ -89,6 +89,14 @@ def _pair_classes():
     return PairConfig, Pair
 
 
+def _assert_dequantized_and_cleaned(model):
+    dropped = _helper()(model)
+    # transformers <= 5.2x keeps the Fp8Dequantize conversions for the helper to drop; newer releases
+    # delete them together with the config of a dequantizing load, leaving nothing to drop.
+    assert dropped > 0 or "_weight_conversions" not in vars(model)
+    assert getattr(model, "_unsloth_fp8_dequantized", False)
+
+
 def _quantize_checkpoint(src):
     from safetensors.torch import load_file, save_file
 
@@ -128,7 +136,7 @@ def test_composite_model_keeps_every_scoped_counterpart(tmp_path):
         src, device_map = "cpu", dtype = torch.bfloat16, quantization_config = qc
     )
     assert not any(p.dtype == torch.float8_e4m3fn for p in model.parameters())
-    assert _helper()(model) > 0
+    _assert_dequantized_and_cleaned(model)
 
     model.save_pretrained(tmp_path / "saved")
     model._weight_conversions = get_model_conversion_mapping(model, None, None)
@@ -210,7 +218,7 @@ def test_explicit_and_automatic_dequantize_reload(tmp_path, explicit, monkeypatc
     # On CPU transformers dequantizes by itself, as on pre-sm89 GPUs.
     model = LlamaForCausalLM.from_pretrained(src, device_map = "cpu", dtype = torch.bfloat16, **kwargs)
     assert not any(p.dtype == torch.float8_e4m3fn for p in model.parameters())
-    assert _helper()(model) > 0
+    _assert_dequantized_and_cleaned(model)
     before = {k: v.detach().clone() for k, v in model.state_dict().items()}
     model.save_pretrained(tmp_path / "saved")
     after = LlamaForCausalLM.from_pretrained(tmp_path / "saved", dtype = torch.bfloat16).state_dict()
@@ -220,9 +228,6 @@ def test_explicit_and_automatic_dequantize_reload(tmp_path, explicit, monkeypatc
 
 @pytest.mark.skipif(not _HAS_DEQUANTIZE, reason = "transformers has no fp8 dequantize flag")
 def test_heterogeneous_composite_keeps_one_copy_of_an_unwrapped_converter(monkeypatch):
-    # Two submodels whose converters share a type and target but differ in sources: only the
-    # `.weight`-sourced one gets the fp8 dequant prepended. The other one is kept as loaded and must
-    # not gain a second copy, or save_pretrained would reverse it twice.
     import transformers.conversion_mapping as cm
     from types import SimpleNamespace
     from transformers.core_model_loading import (
@@ -232,6 +237,7 @@ def test_heterogeneous_composite_keeps_one_copy_of_an_unwrapped_converter(monkey
         WeightConverter,
     )
     from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
+    from transformers.quantizers.base import HfQuantizer
 
     target = "mlp.experts.gate_up_proj"
 
@@ -252,8 +258,15 @@ def test_heterogeneous_composite_keeps_one_copy_of_an_unwrapped_converter(monkey
         FineGrainedFP8Config(dequantize = True, weight_block_size = [BLOCK, BLOCK])
     )
     quantizer.pre_quantized = True
-    loaded = quantizer.update_weight_conversions(plain())
-    model = SimpleNamespace(_weight_conversions = loaded)
+    model = SimpleNamespace(
+        named_parameters = lambda: iter(()), config = SimpleNamespace(model_type = "qwen3_moe")
+    )
+    # Zoo's subclass wrapper hides the model argument; the base interface retains it.
+    if "model" in inspect.signature(HfQuantizer.update_weight_conversions).parameters:
+        loaded = quantizer.update_weight_conversions(plain(), model)
+    else:
+        loaded = quantizer.update_weight_conversions(plain())
+    model._weight_conversions = loaded
     monkeypatch.setattr(cm, "get_model_conversion_mapping", lambda *a, **k: plain())
     assert _helper()(model) > 0
 

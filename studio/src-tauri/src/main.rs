@@ -2,6 +2,8 @@
 
 mod app_layout;
 mod app_menu;
+mod appimage_webkit;
+mod browser_adblock;
 mod browser_capture;
 #[cfg(target_os = "macos")]
 mod browser_context_downloads;
@@ -18,11 +20,20 @@ mod commands;
 mod debian_update;
 mod desktop_auth;
 mod desktop_backend_owner;
+mod desktop_port;
+mod desktop_port_setting;
 mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
+mod elevated_file_picker;
+mod gpu_rendering;
 mod install;
+#[cfg(target_os = "linux")]
+mod linux_speech;
 mod install_watchdog;
+mod keep_awake;
+#[cfg(target_os = "linux")]
+mod linux_gpu_supervisor;
 #[cfg(target_os = "linux")]
 mod linux_webkit;
 mod long_paths;
@@ -36,12 +47,16 @@ mod native_clipboard;
 mod native_file_dialogs;
 mod native_intents;
 mod native_path_policy;
+mod native_vibrancy;
 mod preflight;
 mod process;
 mod process_identity;
+mod renderer_recovery;
 mod shell_path;
+mod spellcheck_language;
 mod staged_update;
 mod studio_home;
+mod tcp_listeners;
 mod update;
 mod webview_permissions;
 mod windows_job;
@@ -66,6 +81,36 @@ use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 /// Serializes the exit paths that reap the backend (request_quit, the Unix signal listener,
 /// RunEvent::Exit). Exactly one runs cleanup; the others block, so the process never exits mid-reap.
 static TERMINATION_CLEANUP: Mutex<bool> = Mutex::new(false);
+
+/// Supervisor control and native signals share the first-request state. A repeated native
+/// signal must still force exit when cleanup began through the supervisor's control channel.
+#[cfg(unix)]
+static UNIX_TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Whether a native signal already arrived. `pkill unsloth-studio` or a session stop signals the
+/// supervisor and the app together, so the app's first native signal can land after the
+/// supervisor's request: that is the same shutdown, not a repeat.
+#[cfg(unix)]
+static UNIX_NATIVE_TERMINATION_SEEN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum NativeTermination {
+    StartCleanup,
+    JoinCleanup,
+    ForceExit,
+}
+
+/// Only a second native signal forces exit; a first one after a supervisor request joins it.
+#[cfg(unix)]
+fn native_termination(native_seen: &AtomicBool, requested: &AtomicBool) -> NativeTermination {
+    if native_seen.swap(true, Ordering::SeqCst) {
+        NativeTermination::ForceExit
+    } else if requested.swap(true, Ordering::SeqCst) {
+        NativeTermination::JoinCleanup
+    } else {
+        NativeTermination::StartCleanup
+    }
+}
 
 const IN_APP_RELAUNCH_MARKER_FILE: &str = "in-app-relaunch-v1";
 
@@ -157,15 +202,30 @@ fn argv_has_hidden_flag() -> bool {
     std::env::args_os().any(|arg| arg == *OsStr::new("--hidden"))
 }
 
+fn should_start_hidden(hidden: bool, relaunched: bool, tray_available: bool) -> bool {
+    hidden && !relaunched && tray_available
+}
+
 fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
     // Consume unconditionally, so a stale marker cannot outlive its relaunch.
     let relaunched = in_app_relaunch_config_dir(app)
         .map(|dir| take_in_app_relaunch_marker(&dir))
         .unwrap_or(false);
-    argv_has_hidden_flag() && !relaunched
+    // On Windows, NSIS relaunches the app and forwards the previous session's arguments.
+    #[cfg(windows)]
+    let relaunched =
+        relaunched || std::env::args_os().any(|arg| arg == OsStr::new("--show-after-update"));
+    let hidden = argv_has_hidden_flag();
+    let start_hidden = should_start_hidden(hidden, relaunched, appimage_webkit::tray_available());
+    // The marker is gone now, so a GPU crash before the window reports in must not relaunch
+    // hidden.
+    #[cfg(target_os = "linux")]
+    if hidden && !start_hidden {
+        linux_gpu_supervisor::note_window_will_show();
+    }
+    start_hidden
 }
 
-/// True for a login autostart; false for an in-app relaunch that inherits `--hidden`.
 #[tauri::command]
 fn was_launched_hidden(app: tauri::AppHandle) -> bool {
     *LAUNCHED_HIDDEN.get_or_init(|| resolve_launched_hidden(&app))
@@ -338,7 +398,14 @@ fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
         .and_then(|dir| read_launch_at_login_preference(&dir))
 }
 
+fn close_to_tray_available() -> bool {
+    cfg!(any(target_os = "windows", target_os = "linux")) && appimage_webkit::tray_available()
+}
+
 fn initialize_close_to_tray(app: &tauri::AppHandle) {
+    if !close_to_tray_available() {
+        return;
+    }
     let enabled = app
         .path()
         .app_config_dir()
@@ -354,7 +421,7 @@ fn initialize_close_to_tray(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn get_close_to_tray(state: tauri::State<'_, CloseToTrayState>) -> Option<bool> {
-    cfg!(any(target_os = "windows", target_os = "linux")).then(|| state.0.load(Ordering::SeqCst))
+    close_to_tray_available().then(|| state.0.load(Ordering::SeqCst))
 }
 
 #[tauri::command]
@@ -363,8 +430,8 @@ fn set_close_to_tray(
     state: tauri::State<'_, CloseToTrayState>,
     enabled: bool,
 ) -> Result<bool, String> {
-    if !cfg!(any(target_os = "windows", target_os = "linux")) {
-        return Err("Close to system tray is only configurable on Windows and Linux".to_string());
+    if !close_to_tray_available() {
+        return Err("Close to system tray is unavailable on this system".to_string());
     }
     let config_dir = app
         .path()
@@ -893,6 +960,31 @@ impl Write for RotatingLogFile {
     }
 }
 
+fn tauri_log_dir() -> Option<PathBuf> {
+    let home = dirs::home_dir()?;
+    Some(
+        studio_home::chosen_root_for_home(&home)
+            .filter(|root| root.is_dir())
+            .unwrap_or_else(|| studio_home::default_root_for_home(&home)),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn tauri_log_path() -> Option<PathBuf> {
+    tauri_log_dir().map(|dir| dir.join("tauri.log"))
+}
+
+/// The supervisor parent has no logger (it never runs setup_logging), so it appends directly.
+#[cfg(target_os = "linux")]
+fn append_supervisor_log(path: Option<&Path>, line: &str) {
+    eprintln!("[gpu-supervisor] {line}");
+    if let Some(path) = path {
+        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "[gpu-supervisor] {line}");
+        }
+    }
+}
+
 fn setup_logging() {
     let mut loggers: Vec<Box<dyn SharedLogger>> = vec![];
 
@@ -904,10 +996,7 @@ fn setup_logging() {
     ));
 
     // Try to set up file logging to ~/.unsloth/studio/tauri.log (a chosen root once it exists).
-    if let Some(home) = dirs::home_dir() {
-        let log_dir = studio_home::chosen_root_for_home(&home)
-            .filter(|root| root.is_dir())
-            .unwrap_or_else(|| studio_home::default_root_for_home(&home));
+    if let Some(log_dir) = tauri_log_dir() {
         if fs::create_dir_all(&log_dir).is_ok() {
             let log_path = log_dir.join("tauri.log");
             let rotated_path = log_dir.join("tauri.log.1");
@@ -1004,19 +1093,55 @@ fn keep_resizable_across_first_configure(
 
 // WebKitGTK disables media streams and denies unhandled permission requests by default, which
 // breaks dictation. Allow only user-media requests; every other kind keeps the default deny.
+// It also ships with spell checking off and no dictionary loaded (wry turns neither on), so the
+// DOM spellcheck attribute behind Settings > Spell check did nothing on Linux.
 #[cfg(target_os = "linux")]
 fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use webkit2gtk::{
-        glib::Cast, PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, WebViewExt,
+        glib::Cast, PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, WebContextExt,
+        WebViewExt,
     };
 
     let window = app.get_webview_window("main").ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "main window not found")
     })?;
-    window.with_webview(|webview| {
+    let handle = app.handle().clone();
+    // Runs synchronously here (setup is on the main thread), before any command is served.
+    window.with_webview(move |webview| {
         let webview = webview.inner();
         if let Some(settings) = webview.settings() {
             settings.set_enable_media_stream(true);
+            let policy_never = matches!(
+                settings.hardware_acceleration_policy(),
+                webkit2gtk::HardwareAccelerationPolicy::Never
+            );
+            // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
+            let launch = handle.state::<gpu_rendering::LaunchState>();
+            // 2.54+ keeps the policy at ALWAYS when only the variable turns compositing off (#23920).
+            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
+                settings.set_enable_smooth_scrolling(false);
+                launch.note_compositing_off();
+            }
+            if policy_never && launch.note_cpu_painting() {
+                info!("GPU rendering: WebKitGTK is not compositing; cpu_painting=true");
+            }
+        }
+        // Process-wide in WebKit. An empty list = the locale's dictionary, else the first one
+        // installed; deferred because loading it blocks ~40 ms. Not on a bundled AppImage: its
+        // libenchant would load the host's ABI-incompatible provider plugins.
+        let bundled = crate::appimage_webkit::bundled_runtime(|name| std::env::var_os(name));
+        if let Some(context) = webview.context().filter(|_| !bundled) {
+            context.set_spell_checking_enabled(true);
+            let languages = spellcheck_language::webkit_languages(
+                handle
+                    .state::<spellcheck_language::LaunchState>()
+                    .language
+                    .as_deref(),
+            );
+            glib::idle_add_local_once(move || {
+                let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+                context.set_spell_checking_languages(&languages);
+            });
         }
         webview.connect_permission_request(|_webview, request| {
             match request.downcast_ref::<UserMediaPermissionRequest>() {
@@ -1383,6 +1508,22 @@ fn quit_requires_confirmation(app: &tauri::AppHandle) -> bool {
         || renderer.downloads
 }
 
+fn stop_speech_on_main_page_load(
+    webview: &tauri::Webview,
+    payload: &tauri::webview::PageLoadPayload<'_>,
+) {
+    #[cfg(target_os = "linux")]
+    if webview.label() == "main"
+        && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+    {
+        if let Some(playback) = webview.try_state::<Mutex<linux_speech::Playback>>() {
+            linux_speech::stop_active(&playback);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (webview, payload);
+}
+
 fn cleanup_child_processes(app: &tauri::AppHandle) {
     // Resettable, not `Once`. The flag is set after the body, so a panicking cleanup poisons the
     // lock and the next caller retries instead of exiting with an unreaped backend.
@@ -1395,6 +1536,10 @@ fn cleanup_child_processes(app: &tauri::AppHandle) {
     };
     if *done {
         return;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(playback) = app.try_state::<Mutex<linux_speech::Playback>>() {
+        linux_speech::stop_before_exit(&playback);
     }
     {
         let diagnostics_state = app
@@ -1450,16 +1595,24 @@ fn setup_unix_termination_signals(app: &tauri::App) -> Result<(), Box<dyn std::e
                 app.exit(exit_code);
             };
 
-            let mut cleanup_started = false;
             for signal in signals.forever() {
                 let name = signal_hook::low_level::signal_name(signal).unwrap_or("unknown signal");
                 let exit_code = 128 + signal;
-                if cleanup_started {
-                    // A repeat signal means stop waiting: exit straight away.
-                    warn!("Received {name} ({signal}) while cleaning up, exiting immediately");
-                    std::process::exit(exit_code);
+                match native_termination(&UNIX_NATIVE_TERMINATION_SEEN, &UNIX_TERMINATION_REQUESTED)
+                {
+                    NativeTermination::ForceExit => {
+                        // A repeat signal means stop waiting: exit straight away.
+                        warn!("Received {name} ({signal}) while cleaning up, exiting immediately");
+                        // SAFETY: this is an explicit forced exit. libc exit handlers may wait on
+                        // GTK/driver locks held by the cleanup we are being asked to abandon.
+                        unsafe { libc::_exit(exit_code) };
+                    }
+                    NativeTermination::JoinCleanup => {
+                        info!("Received {name} ({signal}) during the supervisor's shutdown");
+                        continue;
+                    }
+                    NativeTermination::StartCleanup => {}
                 }
-                cleanup_started = true;
                 info!("Received Unix termination signal {name} ({signal})");
 
                 // Clean up on another thread so this one can still observe a repeat signal.
@@ -1485,8 +1638,35 @@ fn show_main_window(app: &tauri::AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        #[cfg(target_os = "linux")]
+        linux_gpu_supervisor::note_window_shown();
     }
     browser_webview::window_changed(app, None);
+}
+
+/// The frontend calls this once the main window is on screen. Under the GPU supervisor it is
+/// the point after which a crash is no longer a launch failure.
+#[tauri::command]
+fn renderer_ready() {
+    #[cfg(target_os = "linux")]
+    linux_gpu_supervisor::note_window_shown();
+}
+
+/// Restart to apply a new GPU rendering setting, through the same confirmations as Quit.
+/// False when a quit is already waiting for an answer.
+#[tauri::command]
+fn relaunch_to_apply_gpu_rendering(app: tauri::AppHandle) -> bool {
+    spawn_quit_confirmation(&app, None, |app, proceed| {
+        if !proceed {
+            info!("GPU rendering relaunch cancelled");
+            return;
+        }
+        if let Err(error) = mark_in_app_relaunch(app.clone()) {
+            warn!("Could not mark the GPU rendering relaunch: {error}");
+        }
+        info!("Relaunching to apply the GPU rendering setting");
+        app.request_restart();
+    })
 }
 
 struct QuitConfirmationState {
@@ -1748,6 +1928,8 @@ fn setup_quit_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.on_menu_event(|app, event| {
         if event.id() == APP_QUIT_MENU_ID {
             request_quit(app);
+        } else if event.id() == app_menu::RELOAD_WINDOW_MENU_ID {
+            renderer_recovery::reload_requested(app);
         } else {
             app_menu::handle_menu_event(app, event.id().as_ref());
         }
@@ -2163,6 +2345,11 @@ fn extend_csp_with_hf_endpoints<R: tauri::Runtime>(context: &mut tauri::Context<
 }
 
 fn main() {
+    // AppRun's host-stack probe: answer and exit before anything else loads or logs.
+    #[cfg(target_os = "linux")]
+    if let Some(code) = appimage_webkit::run_probe() {
+        std::process::exit(code);
+    }
     #[cfg(target_os = "linux")]
     if let Some(result) = debian_update::run_installer() {
         match result {
@@ -2177,9 +2364,119 @@ fn main() {
     // Must precede any Xlib call; see x11_threads.
     x11_threads::init_x11_threads();
 
+    let mut context = tauri::generate_context!();
+    let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));
+    // Read before the webview starts: a changed setting applies on the next launch.
+    let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
+    let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
+    desktop_port::init_launch_saved_port(config_dir.as_deref());
+
+    // A supervised GPU launch (see linux_gpu_supervisor) learns that from inherited state.
+    #[cfg(target_os = "linux")]
+    let gpu_child = linux_gpu_supervisor::take_child_channel();
+    #[cfg(target_os = "linux")]
+    linux_gpu_supervisor::install_gdk_hook();
+
     // Pick a WebKitGTK rendering fallback before any GTK/WebKit object is initialized.
     #[cfg(target_os = "linux")]
-    let webkit_rendering_workaround = linux_webkit::configure_renderer();
+    let mut gpu_notes: Vec<String> = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut gpu_fallback_active = gpu_child.fallback.is_some();
+    #[cfg(target_os = "linux")]
+    let webkit_rendering =
+        linux_webkit::configure_renderer(gpu_setting, |webkit_version, wayland_session| {
+            let key = gpu_rendering::HostKey {
+                webkit_version,
+                nvidia_driver: linux_webkit::nvidia_driver_version_line(),
+                wayland_session,
+            };
+            if let Some(dir) = config_dir.as_deref() {
+                match gpu_rendering::check_unsafe_flag(dir, &key) {
+                    gpu_rendering::FlagState::Honoured => gpu_fallback_active = true,
+                    gpu_rendering::FlagState::Cleared(line) => gpu_notes.push(line),
+                    gpu_rendering::FlagState::Absent => {}
+                }
+            }
+            gpu_fallback_active
+        });
+    #[cfg(target_os = "linux")]
+    let memory_pressure_monitor = linux_webkit::configure_memory_pressure_monitor();
+
+    // Error 71 kills a GPU launch before anything can catch it in-process, so a parent watches
+    // and relaunches on the CPU path. It never starts GTK, Tauri or the single-instance lock.
+    #[cfg(target_os = "linux")]
+    if !gpu_child.supervised
+        && (webkit_rendering.wants_supervision() || linux_gpu_supervisor::test_hook_requested())
+    {
+        if let Some(dir) = config_dir.clone() {
+            let key = gpu_rendering::HostKey {
+                webkit_version: webkit_rendering.webkit_version,
+                nvidia_driver: linux_webkit::nvidia_driver_version_line(),
+                wayland_session: webkit_rendering.wayland_session,
+            };
+            let log_path = tauri_log_path();
+            let log = |line: &str| append_supervisor_log(log_path.as_deref(), line);
+            // The child re-plans and sees no flag, so a flag this parent dropped is logged here.
+            for note in &gpu_notes {
+                log(note);
+            }
+            let started = linux_gpu_supervisor::run_parent(
+                || {
+                    if let Err(error) = gpu_rendering::write_unsafe_flag(&dir, &key) {
+                        log(&format!("Could not save the GPU rendering fallback flag: {error}"));
+                    }
+                },
+                log,
+            );
+            // run_parent only returns when it could not start the app.
+            let Err(error) = started;
+            append_supervisor_log(
+                tauri_log_path().as_deref(),
+                &format!("GPU rendering supervisor could not start the app ({error}); running unsupervised"),
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let gpu_args = gpu_rendering::windows_main_browser_args(gpu_setting);
+        if gpu_args.is_some() {
+            gpu_rendering::set_pages_disable_gpu(true);
+        }
+        // Main window only: browser-panel pages have their own profile and keep the system language.
+        let args = spellcheck_language::with_windows_lang(gpu_args, spellcheck_language.as_deref());
+        if let Some(args) = args {
+            if let Some(window) = context.config_mut().app.windows.get_mut(0) {
+                window.additional_browser_args = Some(args);
+            }
+        }
+    }
+    let spellcheck_launch = spellcheck_language::LaunchState {
+        language: spellcheck_language.clone(),
+        configurable: spellcheck_language::PLATFORM_CONFIGURABLE
+            && !(cfg!(target_os = "linux")
+                && appimage_webkit::bundled_runtime(|name| std::env::var_os(name))),
+    };
+
+    #[cfg(target_os = "linux")]
+    let gpu_launch = gpu_rendering::LaunchState::new(
+        gpu_setting,
+        gpu_fallback_active,
+        webkit_rendering.env_override,
+        gpu_rendering::old_webkit_warning(
+            webkit_rendering.webkit_version,
+            webkit_rendering.wayland_session,
+        ),
+        linux_webkit::old_nvidia_driver_warning(
+            webkit_rendering.nvidia_driver_branch,
+            webkit_rendering.wayland_session,
+        ),
+        webkit_rendering.cpu_painting,
+        linux_webkit::legacy_compositor(webkit_rendering.webkit_version),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let gpu_launch =
+        gpu_rendering::LaunchState::new(gpu_setting, false, None, None, None, false, false);
     // Fix PATH for GUI apps (macOS .app bundles, Linux AppImage, Windows)
     // GUI apps don't inherit shell dotfile PATH — this spawns the user's
     // login shell to source .zshrc/.bashrc/.profile and sets PATH properly.
@@ -2188,11 +2485,39 @@ fn main() {
     setup_logging();
     log_panics();
     info!("Unsloth desktop app starting");
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some() {
+        let (major, minor, micro) = appimage_webkit::linked_webkit_version();
+        info!(
+            "AppImage WebKitGTK runtime: {}; WebKitGTK {major}.{minor}.{micro}",
+            appimage_webkit::mode_label(|name| std::env::var_os(name))
+        );
+        if let Some((reason, actionable)) =
+            appimage_webkit::bundled_reason(|name| std::env::var_os(name))
+        {
+            let line = format!(
+                "AppImage runs on its bundled Ubuntu 22.04 WebKitGTK and libsoup, not the host's: \
+                 {reason}"
+            );
+            if actionable {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if appimage_webkit::host_lacks_audio_sink() {
+        warn!(
+            "GStreamer has no autoaudiosink plugin: WebKitGTK aborts a page on its first audio or \
+             video. Install GStreamer's good plugins (gst-plugins-good, gstreamer1.0-plugins-good)."
+        );
+    }
     #[cfg(target_os = "macos")]
     macos_event_guard::install();
 
     #[cfg(target_os = "linux")]
-    if let Some((variables, reason)) = webkit_rendering_workaround {
+    if let Some((variables, reason)) = webkit_rendering.applied {
         let applied = variables
             .iter()
             .map(|variable| format!("{variable}=1"))
@@ -2200,9 +2525,44 @@ fn main() {
             .join(" ");
         info!("{reason}; set {applied} for WebKitGTK compatibility");
     }
+    #[cfg(target_os = "linux")]
+    {
+        for note in &gpu_notes {
+            info!("{note}");
+        }
+        if let Some(reason) = &gpu_child.fallback {
+            warn!("GPU rendering fell back to the CPU path after a launch crash ({reason})");
+        }
+        let (major, minor, micro) = webkit_rendering.webkit_version;
+        info!(
+            "GPU rendering: setting={} path={} reason={} webkit={major}.{minor}.{micro} env_override={} flag={} supervised={} hardware_gl={} cpu_painting={}",
+            gpu_setting.as_str(),
+            if webkit_rendering.gpu_path.is_some() { "gpu" } else { "default-or-cpu" },
+            webkit_rendering
+                .gpu_path
+                .or(webkit_rendering.applied.map(|(_, reason)| reason))
+                .unwrap_or("WebKit defaults"),
+            webkit_rendering.env_override.unwrap_or("none"),
+            gpu_fallback_active,
+            gpu_child.supervised,
+            match webkit_rendering.hardware_gl {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "unchecked",
+            },
+            webkit_rendering.cpu_painting,
+        );
+        info!(
+            "WebKit memory pressure monitor: {}",
+            memory_pressure_monitor.as_str()
+        );
+    }
+    #[cfg(windows)]
+    if gpu_setting == gpu_rendering::GpuRendering::Off {
+        info!("GPU rendering: setting=off; WebView2 starts with --disable-gpu");
+    }
     windows_job::initialize();
 
-    let mut context = tauri::generate_context!();
     extend_csp_with_hf_endpoints(&mut context);
     // Restore while hidden, else the 760x560 setup size overwrites the saved layout.
     let restore_initial_layout = dirs::config_dir().is_some_and(|dir| {
@@ -2218,7 +2578,10 @@ fn main() {
         window_state = window_state.skip_initial_state("main");
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(renderer_recovery::web_content_terminated);
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -2239,6 +2602,7 @@ fn main() {
         .manage(app_layout::NativeLayoutRestored(
             std::sync::atomic::AtomicBool::new(restore_initial_layout),
         ))
+        .on_page_load(stop_speech_on_main_page_load)
         .manage(diagnostics::new_diagnostics_state())
         .manage(install::new_install_state())
         .manage(new_training_activity_state())
@@ -2249,9 +2613,15 @@ fn main() {
         .manage(update::new_update_state())
         .manage(desktop_updater::new_desktop_update_state())
         .manage(new_close_to_tray_state())
+        .manage(renderer_recovery::RendererRecovery::default())
+        .manage(gpu_launch)
+        .manage(spellcheck_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
+        .manage(elevated_file_picker::ElevatedPickRegistry::default())
+        .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
         .manage(browser_webview::new_browser_views())
+        .manage(browser_webview::new_browser_capture_rules())
         .manage(browser_downloads::new_browser_downloads())
         .invoke_handler(|invoke| {
             if invoke.message.webview().label() != "main" || invoke.message.webview().window().label() != "main" {
@@ -2260,6 +2630,13 @@ fn main() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
+            appimage_webkit::missing_media_codec_packages,
+            #[cfg(target_os = "linux")]
+            linux_speech::linux_system_voice_available,
+            #[cfg(target_os = "linux")]
+            linux_speech::start_linux_system_voice,
+            #[cfg(target_os = "linux")]
+            linux_speech::stop_linux_system_voice,
             browser_webview::browser_view_supported,
             browser_webview::browser_view_show,
             browser_webview::browser_view_open_background,
@@ -2273,6 +2650,8 @@ fn main() {
             browser_webview::browser_view_eval,
             browser_webview::browser_view_close,
             browser_webview::browser_view_clear_data,
+            browser_webview::browser_capture_rules_set,
+            browser_adblock::browser_adblock_set,
             browser_webview::browser_view_mute,
             browser_webview::browser_view_layered,
             browser_webview::browser_view_input,
@@ -2313,6 +2692,7 @@ fn main() {
             commands::get_server_logs,
             commands::open_logs_dir,
             commands::open_models_dir,
+            commands::attached_update_blocker,
             commands::confirm_backend_update,
             commands::start_backend_update,
             commands::start_managed_repair,
@@ -2341,10 +2721,20 @@ fn main() {
             native_file_dialogs::finish_native_file_save,
             native_file_dialogs::cancel_native_file_save,
             native_file_dialogs::save_native_file_from_url,
+            native_file_dialogs::finish_native_file_save_from_url,
+            native_file_dialogs::pick_native_download_directory,
+            native_file_dialogs::save_native_file_in_directory,
+            native_file_dialogs::release_native_download_directory,
             native_file_dialogs::download_logs_to_downloads,
             native_file_dialogs::pick_native_chat_import,
             native_file_dialogs::read_native_chat_import_chunk,
+            native_file_dialogs::pick_native_chat_import_batch,
+            native_file_dialogs::open_native_chat_import_batch_file,
+            native_file_dialogs::release_native_chat_import_batch,
             native_file_dialogs::pick_native_training_config,
+            elevated_file_picker::desktop_file_picker_elevated,
+            elevated_file_picker::pick_elevated_files,
+            elevated_file_picker::read_elevated_file,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,
@@ -2362,10 +2752,21 @@ fn main() {
             has_saved_window_state,
             was_launched_hidden,
             mark_in_app_relaunch,
+            gpu_rendering::get_gpu_rendering,
+            gpu_rendering::set_gpu_rendering,
+            native_vibrancy::set_native_vibrancy,
+            relaunch_to_apply_gpu_rendering,
+            spellcheck_language::get_spellcheck_language,
+            spellcheck_language::set_spellcheck_language,
+            desktop_port_setting::get_desktop_port,
+            desktop_port_setting::set_desktop_port,
+            renderer_ready,
             clear_in_app_relaunch,
             reveal_main_window,
             get_close_to_tray,
             set_close_to_tray,
+            keep_awake::get_keep_awake,
+            keep_awake::set_keep_awake,
             get_launch_at_login,
             set_launch_at_login,
             get_tray_icon_visible,
@@ -2375,6 +2776,8 @@ fn main() {
             handler(invoke)
         })
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            app.manage(std::sync::Mutex::new(linux_speech::Playback::default()));
             // Resolve here, before any window path can ask: this consumes the relaunch marker.
             let launched_hidden = was_launched_hidden(app.handle().clone());
             #[cfg(not(target_os = "macos"))]
@@ -2386,6 +2789,28 @@ fn main() {
             }
 
             initialize_close_to_tray(app.handle());
+            browser_adblock::init(app.handle());
+            keep_awake::initialize(app.handle());
+            #[cfg(target_os = "linux")]
+            {
+                let handle = app.handle().clone();
+                linux_gpu_supervisor::start_control_reader(move || {
+                    // A control close after a native signal is a duplicate shutdown request.
+                    if UNIX_TERMINATION_REQUESTED.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    info!("GPU rendering supervisor asked the app to exit");
+                    let handle = handle.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("supervisor-termination".to_string())
+                        .spawn(move || {
+                            cleanup_child_processes(&handle);
+                            handle.exit(128 + libc::SIGTERM);
+                        });
+                });
+                #[cfg(debug_assertions)]
+                linux_gpu_supervisor::maybe_simulate_error71();
+            }
             reconcile_autostart_entry(app.handle());
             if let Err(error) = process::with_studio_runtime_launch_guard(|| {
                 staged_update::reconcile_legacy_at_launch(&diagnostics::studio_dir());
@@ -2413,12 +2838,22 @@ fn main() {
             keep_resizable_across_first_configure(app)?;
             #[cfg(all(windows, not(debug_assertions)))]
             setup_windows_browser_guards(app)?;
+            #[cfg(any(target_os = "linux", windows))]
+            renderer_recovery::install(app)?;
             #[cfg(target_os = "macos")]
             {
                 setup_quit_menu(app)?;
                 setup_terminate_interception(app);
             }
-            setup_tray(app)?;
+            if appimage_webkit::tray_available() {
+                setup_tray(app)?;
+            } else {
+                warn!(
+                    "System tray unavailable. Install libayatana-appindicator \
+                     (libayatana-appindicator3-1 on Debian/Ubuntu) to enable it. \
+                     Closing the window will quit Unsloth."
+                );
+            }
             #[cfg(unix)]
             setup_unix_termination_signals(app)?;
             Ok(())
@@ -2489,6 +2924,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_first_native_signal_joins_a_supervisor_shutdown_and_only_a_repeat_forces_exit() {
+        // Native signal alone: the first cleans up, the second forces exit.
+        let (native, requested) = (AtomicBool::new(false), AtomicBool::new(false));
+        assert_eq!(
+            native_termination(&native, &requested),
+            NativeTermination::StartCleanup
+        );
+        assert_eq!(
+            native_termination(&native, &requested),
+            NativeTermination::ForceExit
+        );
+
+        // The supervisor asked first (pkill or a session stop reaching both processes).
+        let (native, requested) = (AtomicBool::new(false), AtomicBool::new(true));
+        assert_eq!(
+            native_termination(&native, &requested),
+            NativeTermination::JoinCleanup
+        );
+        assert_eq!(
+            native_termination(&native, &requested),
+            NativeTermination::ForceExit
+        );
+    }
 
     #[test]
     fn log_file_rotates_mid_session_and_keeps_one_generation() {
@@ -2684,6 +3145,14 @@ media-src 'self' https:"
             "stale-and-oversized"
         );
         assert_eq!(fs::read_to_string(&log_path).unwrap(), "fresh");
+    }
+
+    #[test]
+    fn hidden_login_requires_a_tray() {
+        assert!(!should_start_hidden(true, false, false));
+        assert!(should_start_hidden(true, false, true));
+        assert!(!should_start_hidden(true, true, true));
+        assert!(!should_start_hidden(false, false, true));
     }
 
     #[test]

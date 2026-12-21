@@ -13,36 +13,30 @@ import { readSrcAsync } from "./helpers/kit.ts";
 
 const APP_SIDEBAR = await readSrcAsync("components/app-sidebar.tsx");
 
-// The open-state gutter rule is more specific than hover, so both must reserve the same.
+// The open-state gutter rule is more specific than hover, so both must reserve the same. The row's
+// parts look at the actions after them (`:has(~ ...)`), not the row at its descendants (group-has-*).
 test("an open row menu reserves the same gutter hover does", () => {
   const pattern =
-    /group-hover\/([a-z-]+):pr-(\d+)[^"]*group-has-\[\.sidebar-row-action\[data-state=open\]\]\/([a-z-]+):pr-(\d+)/g;
+    /group-hover\/([a-z-]+):pr-(\d+)[^"]*\[&:has\(~\.sidebar-row-action\[data-state=open\]\)\]:pr-(\d+)/g;
   const seen: string[] = [];
-  for (const [, hoverGroup, hoverPad, openGroup, openPad] of APP_SIDEBAR.matchAll(
-    pattern,
-  )) {
-    assert.equal(
-      hoverGroup,
-      openGroup,
-      "the hover and open-state gutters are written for different rows",
-    );
+  for (const [, hoverGroup, hoverPad, openPad] of APP_SIDEBAR.matchAll(pattern)) {
     assert.equal(
       openPad,
       hoverPad,
-      `${openGroup} reserves pr-${hoverPad} on hover but pr-${openPad} with its menu open, so the title runs under the actions`,
+      `${hoverGroup} reserves pr-${hoverPad} on hover but pr-${openPad} with its menu open, so the title runs under the actions`,
     );
-    seen.push(`${openGroup}:${openPad}`);
+    seen.push(`${hoverGroup}:${openPad}`);
   }
   // Counts kinds of row, not branches.
   assert.ok(seen.length >= 3, `only ${seen.length} rows carry both gutters`);
 });
 
 test("the quick-action beside an open menu is revealed with it", () => {
-  for (const group of ["project-chat-item", "recent-item"]) {
+  for (const name of ["PROJECT_CHAT", "RECENT"]) {
     const reveal = new RegExp(
-      `group-has-\\[\\.sidebar-row-action\\[data-state=open\\]\\]/${group}:opacity-100 group-has-\\[\\.sidebar-row-action\\[data-state=open\\]\\]/${group}:pointer-events-auto`,
+      `REVEAL_WITH_OPEN_MENU_${name} =\\s*"\\[&:has\\(~\\.sidebar-row-action\\[data-state=open\\]\\)\\]:opacity-100 \\[&:has\\(~\\.sidebar-row-action\\[data-state=open\\]\\)\\]:pointer-events-auto"`,
     );
-    assert.match(APP_SIDEBAR, reveal, `${group} has no open-menu reveal`);
+    assert.match(APP_SIDEBAR, reveal, `${name} has no open-menu reveal`);
   }
   const secondaries = APP_SIDEBAR.match(/is-unpin-action/g) ?? [];
   assert.equal(secondaries.length, 3, "a secondary row action came or went");
@@ -56,13 +50,13 @@ test("the quick-action beside an open menu is revealed with it", () => {
 
 // The row toggles its chats, so the folder says which way it is.
 test("a folder row's icon follows its disclosure", () => {
-  assert.match(APP_SIDEBAR, /icon=\{expanded \? Folder02Icon : Folder01Icon\}/);
+  assert.match(APP_SIDEBAR, /icon=\{expanded \? Folder02Icon : ProjectIcon\}/);
 });
 
 test("an empty open folder says it is empty", () => {
   assert.match(
     APP_SIDEBAR,
-    /\{expanded && projectChats\.length === 0 && \(\n\s*<SidebarMenuItem\n\s*\{\.\.\.dnd\.dropZoneProps\(\{ section: order\.section, folderId: project\.id, blockEnd \}\)\}\n\s*>\n\s*<p className="[^"]*text-nav-fg-muted">\n\s*\{t\("shell\.navigation\.noChats"\)\}/,
+    /\{expanded && projectChats\.length === 0 && \(\n\s*<SidebarMenuItem\n\s*\{\.\.\.dnd\.dropZoneProps\(\{ section: order\.section, folderId: project\.id, blockEnd \}\)\}\n\s*>\n\s*<p className="[^"]*text-nav-fg-muted">\n\s*\{renderChatListStatus\(folderPages\(project\.id\), t\("shell\.navigation\.noChats"\)\)\}/,
   );
 });
 
@@ -95,7 +89,7 @@ test("a chat's Move to submenu groups projects and sections, New first and Remov
   assert.match(items, /icon=\{PlusSignIcon\}[^\n]*\n\s*<span>\{t\("shell\.sections\.newSection"\)\}<\/span>/);
   const newSection = items.indexOf('t("shell.sections.newSection")');
   const list = items.indexOf("{destinations.map((section) => (");
-  assert.match(items, /const destinations = recentSections\n\s*\.filter\(\(section\) => section\.id !== config\.current\)\n\s*\.slice\(0, MOVE_TO_MAX\);/);
+  assert.match(items, /const destinations = recentSections\.filter\(\(section\) => section\.id !== config\.current\);/);
   assert.doesNotMatch(APP_SIDEBAR, /disabled=\{config\.current === section\.id\}|disabled=\{item\.projectId === project\.id\}/);
   const remove = items.indexOf("{config.anyFiled && (");
   assert.ok(newSection < list && list < remove, "the Sections group is out of order");
@@ -108,7 +102,7 @@ test("a chat's Move to submenu groups projects and sections, New first and Remov
   );
   assert.match(
     APP_SIDEBAR,
-    /<P\.Item onSelect=\{\(\) => setEditingProject\(project\)\}>\n\s*<HugeiconsIcon icon=\{Settings02Icon\}/,
+    /<P\.Item onSelect=\{\(\) => setEditingProject\(project\)\}>\n\s*<HugeiconsIcon icon=\{Settings01Icon\}/,
   );
   assert.ok(!APP_SIDEBAR.includes("newSectionEllipsis"));
 });
@@ -307,9 +301,9 @@ test("the project page edits through the same dialog the sidebar opens", async (
   assert.match(page, /await deleteChatProject\(projectId, \{ deleteFiles \}\);/);
   assert.match(
     page,
-    /id="chat-landing-delete-project-files"[\s\S]{0,220}?currentProject\?\.rootPath \?\?\n\s*"The project workspace folder will be removed from disk\."/,
+    /id="chat-landing-delete-project-files"[\s\S]{0,220}?currentProject\?\.rootPath \?\?\n\s*t\("projectsPage\.deleteProjectFiles"\)/,
   );
-  assert.match(page, /\{deleteFilesOnDelete \? "Delete all" : "Delete"\}/);
+  assert.match(page, /\{deleteFilesOnDelete \? t\("projectsPage\.deleteAll"\) : t\("common\.delete"\)\}/);
   assert.equal(
     (page.match(/setDeletingProject\((?!false\))/g) ?? []).length,
     1,
@@ -372,8 +366,9 @@ test("a sidebar menu heading has more room above it than below", async () => {
 });
 
 // updatedAt and section order are not recency, so both rank by their chats' activity.
-test("Move to lists at most the 12 most recently active projects and sections", () => {
-  assert.match(APP_SIDEBAR, /const MOVE_TO_MAX = 12;/);
+test("Move to lists all eligible sections and up to 12 projects in activity order", () => {
+  assert.match(APP_SIDEBAR, /const MOVE_TO_PROJECT_MAX = 12;/);
+  assert.match(APP_SIDEBAR, /sections: recentSections\s*\.filter\(\(entry\) => entry\.id !== sectionId\)\s*\.map\(/);
   const activity = APP_SIDEBAR.slice(
     APP_SIDEBAR.indexOf("const projectActivityAt = useMemo("),
     APP_SIDEBAR.indexOf("const recentProjects = useMemo("),
@@ -393,6 +388,6 @@ test("Move to lists at most the 12 most recently active projects and sections", 
   assert.match(sections, /touch\(sectionId, projectActivityAt\.get\(projectId\) \?\? 0\)/);
   assert.match(
     APP_SIDEBAR,
-    /const moveProjects = recentProjects\n\s*\.filter\(\(project\) => project\.id !== item\.projectId\)\n\s*\.slice\(0, MOVE_TO_MAX\);/,
+    /const moveProjects = recentProjects\n\s*\.filter\(\(project\) => project\.id !== item\.projectId\)\n\s*\.slice\(0, MOVE_TO_PROJECT_MAX\);/,
   );
 });

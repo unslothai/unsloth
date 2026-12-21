@@ -15,10 +15,10 @@ import { getAuthToken } from "@/features/auth";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n";
 import { toastError, toastSuccess } from "@/shared/toast";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  Delete02Icon,
   Edit03Icon,
-  Image01Icon,
+  ImageIcon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -213,7 +213,14 @@ export function ProfilePersonalizationPanel() {
             type="button"
             onClick={() => fileInputRef.current?.click()}
             aria-label={t("settings.profile.changePicture")}
-            className="group relative block rounded-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className={cn(
+              "group relative grid overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              avatarShape === "rounded"
+                ? "rounded-[22%]"
+                : avatarShape === "none" && shownAvatar
+                  ? "rounded-none"
+                  : "rounded-full",
+            )}
           >
             <UserAvatar
               name={previewName}
@@ -221,9 +228,9 @@ export function ProfilePersonalizationPanel() {
               size="lg"
               className="size-[calc(128px*var(--ui-space-scale,1))] text-[calc(3.2rem*var(--ui-font-scale,1))]"
             />
-            <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/45 opacity-0 any-pointer-coarse:opacity-100 transition-opacity group-hover:opacity-100">
+            <span className="absolute inset-0 flex items-center justify-center rounded-[inherit] bg-black/45 opacity-0 any-pointer-coarse:opacity-100 transition-opacity group-hover:opacity-100">
               <HugeiconsIcon
-                icon={Image01Icon}
+                icon={ImageIcon}
                 className="size-8 text-white"
                 strokeWidth={2}
               />
@@ -248,14 +255,14 @@ export function ProfilePersonalizationPanel() {
             <PopoverContent
               align="start"
               sideOffset={10}
-              className="w-[calc(320px*var(--ui-space-scale,1))] gap-4 p-4"
+              className="w-[calc(360px*var(--ui-space-scale,1))] gap-4 p-4"
             >
               <div className="flex items-center justify-between gap-3">
-                <span className="text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
+                <span className="whitespace-nowrap text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
                   {t("settings.profile.avatarShape")}
                 </span>
                 <div className="hub-tab-toggle flex h-8 shrink-0 items-center rounded-full">
-                  {(["circle", "rounded"] as const).map((shape) => (
+                  {(["circle", "rounded", "none"] as const).map((shape) => (
                     <button
                       key={shape}
                       type="button"
@@ -273,7 +280,9 @@ export function ProfilePersonalizationPanel() {
                       )}
                       {shape === "circle"
                         ? t("settings.profile.avatarShapeCircle")
-                        : t("settings.profile.avatarShapeRounded")}
+                        : shape === "rounded"
+                          ? t("settings.profile.avatarShapeRounded")
+                          : t("settings.profile.avatarShapeNone")}
                     </button>
                   ))}
                 </div>
@@ -303,7 +312,7 @@ export function ProfilePersonalizationPanel() {
                   className="size-9 shrink-0 rounded-full p-0 text-muted-foreground"
                 >
                   <HugeiconsIcon
-                    icon={Delete02Icon}
+                    icon={TrashIcon}
                     className="size-4"
                     strokeWidth={2}
                   />

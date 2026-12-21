@@ -84,8 +84,7 @@ def _backend(monkeypatch, calls_seen):
 
 
 def test_an_api_initiated_image_load_opens_the_cache_and_downloads_nothing(monkeypatch, tmp_path):
-    """The whole promise, end to end: every helper the image staging phase reaches either stays off
-    the Hub or asks it for a cached file only."""
+    """Each staging helper either stays off the Hub or asks it for cached files only."""
     calls = _Calls()
     _install_sentinels(monkeypatch, calls, tmp_path, offline = True)
     seen: dict = {}
@@ -127,6 +126,37 @@ def test_a_user_initiated_image_load_still_calls_every_one_of_them(monkeypatch, 
     assert seen.get("local_files_only") in (False, None)
     assert FLUX_GGUF in calls.model_info and FLUX_BASE in calls.model_info
     assert calls.downloads == [(FLUX_GGUF, FLUX_FILE, False)]
+
+
+def test_baked_adapter_download_permission_is_scoped_to_the_image_load(monkeypatch, tmp_path):
+    from core.inference import diffusion_lora
+
+    _install_sentinels(monkeypatch, _Calls(), tmp_path, offline = True)
+    backend = _backend(monkeypatch, {})
+    permissions = []
+
+    def resolve(*args, **kwargs):
+        permissions.append(kwargs["local_files_only"])
+        return str(tmp_path / "style.safetensors")
+
+    def bake(**kwargs):
+        backend._resolve_lora_set(
+            [("author/style:style.safetensors", 1.0)], family = "flux.1", hf_token = None
+        )
+
+    monkeypatch.setattr(diffusion_lora, "_catalog_by_id", lambda: {})
+    monkeypatch.setattr(diffusion_lora, "hf_hub_download_with_xet_fallback", resolve)
+    monkeypatch.setattr(backend, "load_pipeline", bake)
+    backend._run_load(
+        repo_id = FLUX_GGUF,
+        gguf_filename = FLUX_FILE,
+        base_repo = FLUX_BASE,
+        local_files_only = True,
+        _load_token = 1,
+    )
+    assert backend._loading is None, getattr(backend._loading, "error", None)
+    bake()
+    assert permissions == [True, False]
 
 
 def test_the_estimate_and_the_pre_cast_plan_stand_down_offline(monkeypatch):
@@ -176,9 +206,24 @@ def test_the_base_preflight_reads_the_cache_and_never_the_hub_offline(monkeypatc
 
 
 def test_the_prefetch_signature_declares_the_flag():
-    """A default-True or missing parameter here is the bug itself: this is the call that moves the
-    weights, so the flag has to be a named, default-False parameter of it."""
+    """A default-True local_files_only on _prefetch_files is the bug; it must default to False."""
     import inspect
 
     param = inspect.signature(DiffusionBackend._prefetch_files).parameters["local_files_only"]
     assert param.default is False
+
+
+def test_local_pipeline_folder_plans_without_hub_metadata(monkeypatch, tmp_path):
+    (tmp_path / "model_index.json").write_text("{}")
+    asked: list = []
+
+    def _model_info(*args, **kwargs):
+        asked.append(args)
+        raise RuntimeError("local folder is not a repo id")
+
+    monkeypatch.setattr(diffusion_mod.hub_reachability, "model_info", _model_info)
+    failures: list = []
+    total, files = DiffusionBackend._estimate_download_bytes(
+        str(tmp_path), None, str(tmp_path), None, kind = "pipeline", failures_out = failures
+    )
+    assert (total, files, failures, asked) == (0, [], [], [])

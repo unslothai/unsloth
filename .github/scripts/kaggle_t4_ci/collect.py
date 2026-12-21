@@ -96,12 +96,7 @@ def _out(key: str, value: str) -> None:
 
 
 def kernel_age_hours(kernel, now: datetime) -> float | None:
-    """How long ago this kernel last started, or None if Kaggle did not say.
-
-    For an UNFINISHED kernel ``last_run_time`` is when the run started, which is
-    what the reap ceiling measures against. None rather than a default, treated
-    as too young to reap: guessing old deletes a live session.
-    """
+    """Hours since last_run_time; None if unknown, and too young to reap so live sessions stay."""
     last_run = _as_naive_utc(getattr(kernel, "last_run_time", None))
     if last_run is None:
         return None
@@ -166,12 +161,7 @@ def find_ours(
 
 
 def _status_of(api, slug: str) -> str:
-    """The kernel's state, with a deleted kernel distinguished from an unknown one.
-
-    A kernel deleted moments ago still lists but 404s its status call:
-    definitively not running, not unreadable. Conflating the two makes the
-    reaper attack gone kernels and read a genuine outage as idle.
-    """
+    """A 404 means the kernel is gone; conflating it with unreadable makes outages look idle."""
     try:
         raw = str(getattr(api.kernels_status(slug), "status", ""))
     except Exception as exc:  # noqa: BLE001
@@ -185,11 +175,7 @@ def _status_of(api, slug: str) -> str:
 
 
 def verdict_of(reports: list[dict], expect: int) -> tuple[str, str]:
-    """Turn the payload reports into a verdict, exactly as launch.py does inline.
-
-    Kept identical so a dispatched run and a waited-on run reach the same
-    conclusion from the same evidence.
-    """
+    """Verdict must match launch.py's inline logic so dispatched and waited-on runs agree."""
     if not reports:
         return "infra", (
             "the kernel finished but produced no payload report; "
@@ -197,7 +183,7 @@ def verdict_of(reports: list[dict], expect: int) -> tuple[str, str]:
         )
     failing = [r for r in reports if not r.get("passed")]
     if failing:
-        names = ", ".join(str(r.get("payload") or "?") for r in failing)
+        names = launch.failed_payload_names(failing)
         return (
             "fail",
             f"{len(failing)} of {len(reports)} payload(s) failed their assertions: {names}",
@@ -211,12 +197,7 @@ def verdict_of(reports: list[dict], expect: int) -> tuple[str, str]:
 
 
 def _gone(exc: BaseException) -> bool:
-    """Did this failure say the kernel is no longer there?
-
-    Three unserialised collectors run, so another can delete a kernel between
-    this pass seeing it terminal and downloading it. Not an infra failure: a
-    result somebody else already posted.
-    """
+    """True when the kernel is gone, maybe deleted by another collector; not an infra failure."""
     text = f"{exc}".lower()
     return any(m in text for m in GONE_MARKERS)
 
@@ -252,12 +233,8 @@ def expected_reports(
     default: int,
     kind: str = "",
 ) -> int | None:
-    """How many payload reports this kernel was built to produce.
-
-    Read off the kernel's own evidence, the only record that survives dispatch.
-    A kernel predating the sentinel, or a Studio kernel (always one report),
-    answers ``default``.
-    """
+    """Payload report count read from the kernel's own evidence, the only record surviving dispatch;
+    kernels predating the sentinel and Studio kernels (always one) answer default."""
     for line in _evidence_lines(dest):
         if not line.startswith(EXPECT_SENTINEL):
             continue
@@ -293,11 +270,7 @@ def collect_one(
     delete: bool = True,
     deadline: float | None = None,
 ) -> dict:
-    """Read one kernel to a conclusion. Returns the record for the result file.
-
-    ``deadline`` is the whole pass's; the evidence download gets its own budget
-    clamped to what is left, so the last kernel cannot overrun the job.
-    """
+    """Returns the result; deadline covers the pass, evidence download gets what is left."""
     slug = entry["slug"]
     state = _status_of(api, slug)
     record = {
@@ -468,13 +441,8 @@ RELEASE_BUDGET_SEC = 600
 
 
 def delete_collected(result_path: Path, posted_path: Path | None) -> int:
-    """Release the kernels a ``--no-delete`` pass judged, now that their
-    statuses are posted.
-
-    ``posted.json`` names the slugs delivered, refused, and whose commit is
-    gone. A refused post KEEPS its kernel, the only retry there is. A gone
-    commit releases it; holding it only bills.
-    """
+    """Releases kernels a --no-delete pass judged once posted.json marks delivered, refused or gone;
+    a refused kernel is the only retry, a gone one is freed since holding it only bills."""
     data = json.loads(result_path.read_text(encoding = "utf-8"))
     posted = (
         json.loads(posted_path.read_text(encoding = "utf-8"))
@@ -614,6 +582,16 @@ def main() -> int:
     except BaseException as exc:  # noqa: BLE001
         if isinstance(exc, KeyboardInterrupt):
             raise
+        if args.require_auth and isinstance(exc, ImportError):
+            # The client never loaded, so the token was never tried: point at the install.
+            _log(f"kaggle client import failed ({type(exc).__name__}: {exc})")
+            print(
+                "::error title=Kaggle client import failed::the collector could not "
+                f"import the Kaggle client ({type(exc).__name__}: {exc}). The token was "
+                "never tried; fix the client install step. Nothing was collected or "
+                "reaped; dispatched kernels keep billing and their commits stay pending."
+            )
+            return finish(1)
         if args.require_auth:
             _log(f"kaggle auth failed ({type(exc).__name__}) and this pass requires it")
             print(

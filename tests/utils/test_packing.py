@@ -1400,6 +1400,24 @@ def test_hybrid_varlen_active_enables_packing(monkeypatch):
     assert config.padding_free is True
 
 
+@pytest.mark.parametrize("varlen_active", [True, False])
+@pytest.mark.parametrize("env", ["1", "0"])
+def test_pack_padded_verdict_follows_hybrid_packing(monkeypatch, varlen_active, env):
+    """The block-graph collator packs padded rows only where packing is allowed: a hybrid model
+    without its varlen shim (or the opt-in off) gets no verdict to pack."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", env)
+    monkeypatch.setattr(trainer_module, "_chunked_loss_bypasses_forward", lambda config: False)
+    monkeypatch.setattr(
+        trainer_module, "patch_hybrid_linear_attention_varlen", lambda model: varlen_active
+    )
+    fake_trainer = _patch_fake_sft_trainer()
+    config = SimpleNamespace(packing = False, padding_free = False, remove_unused_columns = True)
+    fake_trainer(_hybrid_trainer_model(), config, None, Dataset.from_dict({"text": ["x"]}))
+    assert getattr(config, "_unsloth_pack_padded_ok", None) is (
+        (varlen_active is True) if env == "1" else None
+    )
+
+
 def test_hybrid_chunked_loss_stays_on_padded_path(monkeypatch):
     # TRL's chunked-loss forward bypass skips the varlen shim.
     monkeypatch.setattr(trainer_module, "_chunked_loss_bypasses_forward", lambda config: True)
@@ -2167,7 +2185,12 @@ def test_packing_skip_warning_keeps_custom_collator_reason(monkeypatch, caplog):
     assert "UNSLOTH_RETURN_LOGITS" not in messages[0]
 
 
-def test_context_parallel_disables_eval_packing(monkeypatch):
+# Ring cannot keep packed rows apart, so it turns packing off. Ulysses keeps them, and 'auto' (the default
+# since #16407) resolves to Ulysses unless the heads cannot be split over cp.
+@pytest.mark.parametrize(
+    "backend, packs", [("ring", False), ("ulysses", True), ("auto", True), (None, True)]
+)
+def test_context_parallel_disables_eval_packing(monkeypatch, backend, packs):
     monkeypatch.delenv("UNSLOTH_RETURN_LOGITS", raising = False)
     fake_trainer = _patch_fake_sft_trainer()
     config = SimpleNamespace(
@@ -2176,13 +2199,14 @@ def test_context_parallel_disables_eval_packing(monkeypatch):
         padding_free = None,
         remove_unused_columns = True,
         context_parallel_size = 2,
+        context_parallel_backend = backend,
     )
     fake_trainer(
         model = _warn_text_model(),
         args = config,
         train_dataset = Dataset.from_dict({"text": ["sample"]}),
     )
-    assert config.packing is False and config.eval_packing is False
+    assert config.packing is packs and config.eval_packing is packs
 
 
 # Fused-CE paths shift internally, so they mask boundaries on unshifted labels.

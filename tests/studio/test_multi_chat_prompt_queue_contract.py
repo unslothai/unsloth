@@ -220,7 +220,7 @@ def test_composer_only_queues_behind_the_current_chat():
     assert "reservation.cancelled = true" in THREAD
     assert "temporaryOnly && !reservation.temporary" in THREAD
     assert "onAborted?.()" in THREAD
-    assert 'toast.info("Saved list was not queued"' in THREAD
+    assert 'toast.info(translate("chatComposer.toast.listNotQueued")' in THREAD
     assert ".finally(() =>" in THREAD
     assert "anyPromptQueueRunning" not in submit
     assert "promptQueueAtCapacity" not in submit
@@ -322,7 +322,7 @@ def test_a_send_parked_on_the_settings_gate_queues_if_a_run_started_meanwhile():
             "follow-up to a thread that does not exist yet",
         ),
         (
-            "Only text prompts can be queued",
+            'translate("chatComposer.toast.queueTextOnly")',
             "a parked send carrying an attachment falls through to a direct "
             "send while a run is live, which is the collision this branch "
             "exists to avoid",
@@ -644,20 +644,20 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
         "        if (handle2 && model2?.id) {",
     )
     assert (
-        side_one.index("const status1 = await ensureModelLoaded(model1)")
+        side_one.index("const status1 = await ensureModelLoaded(model1")
         < side_one.index("releaseCompareModelLifecycle();")
         < side_one.index("handle1.startRun()")
     )
     side_two = _between(
         SHARED_COMPOSER,
         "        if (handle2 && model2?.id) {",
-        "compareStepSucceededRef.current = true",
+        "compareStepSucceededRef.current = failedPanes.length === 0",
     )
     assert (
         side_two.index("acquireCompareModelLifecycle();")
         < side_two.index("await confirmStopRunningChatsIfNeeded(")
         < side_two.index("compareStopDecision = currentStopDecision")
-        < side_two.index("const status2 = await ensureModelLoaded(model2)")
+        < side_two.index("const status2 = await ensureModelLoaded(model2")
         < side_two.index("releaseCompareModelLifecycle();")
         < side_two.index("handle2.startRun()")
     )
@@ -704,7 +704,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "temporary: promptQueueRunIsTemporary(run)" in THREAD
     assert "dispatched: Boolean(getActivePromptQueueItem(run)?.dispatched)" in THREAD
     assert "queueEntry?.dispatched" in THREAD
-    assert 'aria-label="Stop queued message"' in THREAD
+    assert 'aria-label={t("chatComposer.stopQueuedMessage")}' in THREAD
     assert "entry.temporary" in QUEUE_BOUNDARY
     assert "localPromptQueueModelBoundary.advance()" in QUEUE_BOUNDARY
     assert "entry.local" in QUEUE_BOUNDARY
@@ -811,6 +811,36 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     )
 
 
+def _sent_expressions(field: str) -> list[str]:
+    """Each value the adapter puts in a request body as `field`, read through a `const` it is hoisted into."""
+    sent = []
+    for match in re.finditer(rf"\n\s*{field}:\s*", CHAT_ADAPTER):
+        value = CHAT_ADAPTER[match.end() : match.end() + 200]
+        hoisted = re.match(r"([A-Za-z_$][\w$]*)\s*[,\n}]", value)
+        if hoisted:
+            const = re.search(rf"\bconst {re.escape(hoisted.group(1))}\s*=\s*", CHAT_ADAPTER)
+            assert (
+                const
+            ), f"{field} sends {hoisted.group(1)}, which is not a const this file defines"
+            value = CHAT_ADAPTER[const.end() : const.end() + 200]
+        sent.append(value)
+    return sent
+
+
+def test_the_body_reader_follows_a_hoisted_value_and_sees_a_history_scan(monkeypatch):
+    module = __import__(__name__, fromlist = ["CHAT_ADAPTER"])
+    hoisted = (
+        "const turnAudio = findLatestUserAudioBase64(\n  currentTurnMessages,\n  true,\n);\n"
+        "return {\n  audio_base64: turnAudio,\n  image_base64: findLatestUserImageBase64(messages),\n};"
+    )
+    monkeypatch.setattr(module, "CHAT_ADAPTER", hoisted)
+    assert re.match(
+        r"findLatestUserAudioBase64\(\s*currentTurnMessages\s*,",
+        _sent_expressions("audio_base64")[0],
+    )
+    assert _sent_expressions("image_base64")[0].startswith("findLatestUserImageBase64(messages)")
+
+
 def test_a_media_turn_stays_legacy_and_its_attachments_stay_turn_scoped():
     """Media turns stay legacy; their attachments are scanned from this turn only, not old history."""
     assert "const generationCandidate = isDurableRunCandidate({" in CHAT_ADAPTER
@@ -831,18 +861,18 @@ def test_a_media_turn_stays_legacy_and_its_attachments_stay_turn_scoped():
             "studio/backend/routes/chat_generation_runs.py, not in the frontend gate"
         )
     assert "const currentTurnMessages = [generationUserMessage]" in CHAT_ADAPTER
-    for field, argument in (
-        ("image_base64", "findLatestUserImageBase64(currentTurnMessages)"),
-        (
-            "audio_base64",
-            "findLatestUserAudioBase64(\n              currentTurnMessages,",
-        ),
-        ("video_base64", "findLatestUserVideoBase64(currentTurnMessages)"),
+    for field, finder in (
+        ("image_base64", "findLatestUserImageBase64"),
+        ("audio_base64", "findLatestUserAudioBase64"),
+        ("video_base64", "findLatestUserVideoBase64"),
     ):
-        assert f"{field}: {argument}" in CHAT_ADAPTER, (
-            f"{field} must be scanned out of currentTurnMessages, not thread history: a stale blob from an "
-            "earlier turn makes the backend refuse every later turn"
-        )
+        sent = _sent_expressions(field)
+        assert sent, f"no request body sends {field}"
+        for expression in sent:
+            assert re.match(rf"{finder}\(\s*currentTurnMessages\s*[,)]", expression), (
+                f"{field} must be scanned out of currentTurnMessages, not thread history: a stale blob "
+                f"from an earlier turn makes the backend refuse every later turn. Sent: {expression!r}"
+            )
     # A media-policy rejection degrades silently to the legacy stream.
     assert '"Media chat runs use the legacy streaming path"' in CHAT_GENERATION_API
     assert "isLegacyFallbackChatGenerationAdmissionError" in CHAT_ADAPTER
@@ -920,7 +950,7 @@ def test_compare_prompt_list_resets_when_preflight_never_starts_a_run():
     compare_run = _between(
         send_flow,
         "setComparing(true);",
-        "} else {",
+        "\n    } else {",
     )
     failed_compare = _between(compare_run, "} catch (err) {", "} finally {")
     assert "compareStepSucceededRef.current = false;" in failed_compare
@@ -1067,7 +1097,7 @@ def test_a_backgrounded_pane_autosaves_without_naming_itself_active():
     # The save itself is ungated so a run outliving its view still lands on disk.
     for call in (
         "await ensureStoredChatThread(remoteId)",
-        "await syncExportedRepositoryToBackend(remoteId, exported)",
+        "await syncExportedRepositoryToBackend(remoteId, exported, {",
     ):
         assert call in autosave, f"{call} must still run while backgrounded"
         assert autosave.index(call) < guard_at, f"{call} must not sit behind the visibility guard"
@@ -1081,8 +1111,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "\n  const dictation = useMemo(() => new StudioDictationAdapter(), []);",
     )
 
+    # Match the call, not its argument list: it may carry options such as draftMaterialized.
+    publish = re.search(r"store\.setActiveThreadId\(\s*remoteId\s*[,)]", append)
     assert (
-        "store.setActiveThreadId(remoteId);" in append
+        publish is not None
     ), "this test is about the history adapter's publication; if it moved, follow it"
     assert (
         "!backgroundedRef?.current &&" in append
@@ -1091,6 +1123,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "...and the same stand-down while a New Chat switch this provider started is still "
         "resolving; see the autosave test for why mainThreadId cannot be trusted in that gap"
     )
+    assert (
+        append.index("!backgroundedRef?.current &&") < publish.start()
+        and append.index("!switchInFlight") < publish.start()
+    ), "the guards have to come before the write they guard"
 
     # Read at publish time through a ref, as in the autosave.
     assert "const backgroundedRef = useRef(backgrounded);" in RUNTIME_PROVIDER

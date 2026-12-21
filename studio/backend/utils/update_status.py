@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 import time
 import urllib.request
@@ -30,6 +31,8 @@ DISABLE_ENV_VAR = "UNSLOTH_DISABLE_UPDATE_CHECK"
 FAKE_UPDATE_ENV_VAR = "UNSLOTH_STUDIO_FAKE_UPDATE"
 
 LOCAL_INSTALL_SOURCES = {"editable", "local_path", "vcs", "local_repo"}
+DOCKER_IMAGE_FILE = Path("/etc/unsloth-studio-image")
+DOCKER_UPDATER = "unsloth-studio-update"
 
 
 @dataclass(frozen = True)
@@ -60,27 +63,80 @@ def reset_update_status_cache() -> None:
         _cache_condition.notify_all()
 
 
+_INSTALL_SOURCE_METADATA_FILES = (
+    "RECORD",
+    "direct_url.json",
+    "installed-files.txt",
+    "SOURCES.txt",
+)
+_install_source_memo: tuple[tuple[Any, ...], str] | None = None
+
+
+def reset_install_source_cache() -> None:
+    """Clear the in-process install-source memo. Intended for tests."""
+    global _install_source_memo
+    _install_source_memo = None
+
+
+def _install_source_memo_key(dist: Any) -> tuple[Any, ...] | None:
+    """Dist-info path plus a stat signature of its metadata files, or None when not memoizable."""
+    dist_path = getattr(dist, "_path", None)
+    if dist_path is None:
+        return None
+    key: list[Any] = [str(dist_path)]
+    for name in _INSTALL_SOURCE_METADATA_FILES:
+        try:
+            st = os.stat(os.path.join(dist_path, name))
+        except FileNotFoundError:
+            key.append(None)
+            continue
+        except OSError:
+            return None
+        key.append((st.st_mtime_ns, st.st_size, getattr(st, "st_ino", 0)))
+    return tuple(key)
+
+
 def detect_install_source() -> str:
     """Coarse source, no local paths; PEP 610 local/vcs metadata wins; legacy installs are local only outside site-packages/dist-packages and in a Git checkout."""
+    if _docker_image():
+        return "docker"
     try:
         dist = distribution(PACKAGE_NAME)
     except PackageNotFoundError:
         return "local_repo" if _path_has_git_parent(_repo_root_from_this_file()) else "unknown"
 
+    # Only the file scan below is memoized; direct_url.json is cheap and read every call.
     try:
         direct_url = dist.read_text("direct_url.json")
     except Exception:
         return "unknown"
     if direct_url:
         return _source_from_direct_url(direct_url)
+    return _source_from_package_paths(dist)
 
+
+def _source_from_package_paths(dist: Any) -> str:
+    global _install_source_memo
+    # Scanning packaged files costs ~0.2 s per request; reuse it until the keyed metadata changes.
+    key = _install_source_memo_key(dist)
+    memo = _install_source_memo
+    if key is not None and memo is not None and memo[0] == key:
+        return memo[1]
+
+    memoizable = True
+    source = "pypi"
     for package_path in _distribution_package_paths(dist):
-        if not _path_is_under_python_package_dir(package_path) and _path_has_git_parent(
-            package_path
-        ):
-            return "local_repo"
+        if not _path_is_under_python_package_dir(package_path):
+            # Depends on a Git checkout existing on disk, which the memo key does not cover.
+            memoizable = False
+            if _path_has_git_parent(package_path):
+                source = "local_repo"
+                break
 
-    return "pypi"
+    # Re-stat so metadata rewritten mid-scan is not pinned to the key taken before it.
+    if key is not None and memoizable and _install_source_memo_key(dist) == key:
+        _install_source_memo = (key, source)
+    return source
 
 
 def update_checks_disabled() -> bool:
@@ -96,12 +152,23 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
     elif install_source == "unknown":
         reason = "unknown_source"
 
-    return _status_response(
+    status = _status_response(
         current_version = current_version,
         latest_version = None,
         install_source = install_source,
         reason = reason,
     )
+    if install_source == "docker":
+        status["docker_image"] = _docker_image()
+        status["docker_updater"] = shutil.which(DOCKER_UPDATER) is not None
+    return status
+
+
+def _docker_image() -> str | None:
+    try:
+        return DOCKER_IMAGE_FILE.read_text(encoding = "utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _is_version(value: str) -> bool:

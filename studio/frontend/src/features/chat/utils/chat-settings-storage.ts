@@ -17,9 +17,12 @@ import {
   defaultInferenceParams,
   getPresetOwnedConfigKey,
   getUniquePresetName,
+  isRecommendedSamplingKey,
   normalizeCustomPresets,
+  RECOMMENDED_SAMPLING_KEYS,
   type ChatPresetSource,
   type Preset,
+  type RecommendedSamplingKey,
 } from "../presets/preset-policy";
 import type { ReasoningEffort } from "../stores/chat-runtime-store";
 import { MAX_SAMPLING_SEED } from "../types/runtime";
@@ -236,6 +239,17 @@ function sanitizePresetSource(value: unknown): ChatPresetSource | undefined {
     : undefined;
 }
 
+function sanitizePresetEditedKeys(
+  value: unknown,
+): Partial<Record<RecommendedSamplingKey, boolean>> | undefined {
+  if (!isRecord(value)) return undefined;
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([key, kept]) => isRecommendedSamplingKey(key) && typeof kept === "boolean",
+    ),
+  );
+}
+
 function sanitizeReasoningEffort(value: unknown): ReasoningEffort | undefined {
   return typeof value === "string" && REASONING_EFFORTS.has(value)
     ? (value as ReasoningEffort)
@@ -244,6 +258,25 @@ function sanitizeReasoningEffort(value: unknown): ReasoningEffort | undefined {
 
 function sanitizeBool(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
+}
+
+function sanitizeAutoCompactPercent(value: unknown): number | undefined {
+  if (value === 0) return 0;
+  return typeof value === "number" && Number.isInteger(value) && value >= 10 && value <= 100
+    ? value
+    : undefined;
+}
+
+function sanitizeAutoCompactPercentByModel(
+  value: unknown,
+): Record<string, number> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const byModel: Record<string, number> = {};
+  for (const [model, percent] of Object.entries(value)) {
+    const sanitized = sanitizeAutoCompactPercent(percent);
+    if (model && sanitized !== undefined) byModel[model] = sanitized;
+  }
+  return byModel;
 }
 
 function sanitizeInt(value: unknown, min: number): number | undefined {
@@ -285,6 +318,7 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   const rememberParamsPerModel = sanitizeBool(value.rememberParamsPerModel);
   const customPresets = sanitizeCustomPresets(value.customPresets);
   const activePresetSource = sanitizePresetSource(value.activePresetSource);
+  const presetEditedKeys = sanitizePresetEditedKeys(value.presetEditedKeys);
   const reasoningEffort = sanitizeReasoningEffort(value.reasoningEffort);
   const autoTitle = sanitizeBool(value.autoTitle);
   const preserveThinking = sanitizeBool(value.preserveThinking);
@@ -296,6 +330,10 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   const nudgeToolCalls = sanitizeBool(value.nudgeToolCalls);
   const deduplicateToolCalls = sanitizeBool(value.deduplicateToolCalls);
   const autoCompactEnabled = sanitizeBool(value.autoCompactEnabled);
+  const autoCompactPercent = sanitizeAutoCompactPercent(value.autoCompactPercent);
+  const autoCompactPercentByModel = sanitizeAutoCompactPercentByModel(
+    value.autoCompactPercentByModel,
+  );
   const keepRunningWhenTabClosed = sanitizeBool(value.keepRunningWhenTabClosed);
   const maxToolCallsPerMessage = sanitizeInt(value.maxToolCallsPerMessage, 0);
   const toolCallTimeout = sanitizeInt(value.toolCallTimeout, 1);
@@ -317,10 +355,20 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
     settings.rememberParamsPerModel = rememberParamsPerModel;
   }
   if (customPresets !== undefined) settings.customPresets = customPresets;
+  if (isRecord(value.editCustomPresets)) {
+    const edits: Record<string, PersistedChatPreset | null> = {};
+    for (const [name, preset] of Object.entries(value.editCustomPresets)) {
+      const [saved] = sanitizeCustomPresets([preset]) ?? [];
+      if (preset === null) edits[name] = null;
+      else if (saved?.name === name) edits[name] = saved;
+    }
+    if (hasKeys(edits)) settings.editCustomPresets = edits;
+  }
   if (typeof value.activePreset === "string" && value.activePreset.trim()) {
     settings.activePreset = value.activePreset.trim();
   }
   if (activePresetSource) settings.activePresetSource = activePresetSource;
+  if (presetEditedKeys) settings.presetEditedKeys = presetEditedKeys;
   if (autoTitle !== undefined) settings.autoTitle = autoTitle;
   if (reasoningEffort) settings.reasoningEffort = reasoningEffort;
   if (preserveThinking !== undefined)
@@ -342,6 +390,12 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   }
   if (autoCompactEnabled !== undefined) {
     settings.autoCompactEnabled = autoCompactEnabled;
+  }
+  if (autoCompactPercent !== undefined) {
+    settings.autoCompactPercent = autoCompactPercent;
+  }
+  if (autoCompactPercentByModel !== undefined) {
+    settings.autoCompactPercentByModel = autoCompactPercentByModel;
   }
   if (keepRunningWhenTabClosed !== undefined) {
     settings.keepRunningWhenTabClosed = keepRunningWhenTabClosed;
@@ -403,6 +457,7 @@ export function isEmptyChatSettings(settings: PersistedChatSettings): boolean {
     settings.customPresets === undefined &&
     settings.activePreset === undefined &&
     settings.activePresetSource === undefined &&
+    settings.presetEditedKeys === undefined &&
     settings.autoTitle === undefined &&
     settings.reasoningEffort === undefined &&
     settings.preserveThinking === undefined &&
@@ -412,6 +467,8 @@ export function isEmptyChatSettings(settings: PersistedChatSettings): boolean {
     settings.nudgeToolCalls === undefined &&
     settings.deduplicateToolCalls === undefined &&
     settings.autoCompactEnabled === undefined &&
+    settings.autoCompactPercent === undefined &&
+    settings.autoCompactPercentByModel === undefined &&
     settings.keepRunningWhenTabClosed === undefined &&
     settings.maxToolCallsPerMessage === undefined &&
     settings.toolCallTimeout === undefined &&
@@ -458,6 +515,12 @@ export function loadLegacyChatSettings(): PersistedChatSettings {
   }
   if (activePreset?.trim()) settings.activePreset = activePreset.trim();
   if (activePresetSource) settings.activePresetSource = activePresetSource;
+  // Saved before the edited keys existed, when `modified` kept every key.
+  if (activePresetSource === "modified") {
+    settings.presetEditedKeys = Object.fromEntries(
+      RECOMMENDED_SAMPLING_KEYS.map((key) => [key, true]),
+    );
+  }
   if (autoTitle !== undefined) settings.autoTitle = autoTitle;
   if (reasoningEffort) settings.reasoningEffort = reasoningEffort;
   if (preserveThinking !== undefined)

@@ -102,8 +102,10 @@ CANDIDATE_VARS = tuple(sorted({k for _, extra, _ in CANDIDATES for k in extra}))
 RENDERER_OVERRIDE_VARS = (
     "GDK_BACKEND",
     "UNSLOTH_WEBKIT_DISABLE_COMPOSITING",
+    "UNSLOTH_WEBKIT_MEMORY_PRESSURE_WORKAROUND",
     "UNSLOTH_WEBKIT_RENDERER_WORKAROUND",
     "WEBKIT_DISABLE_DMABUF_RENDERER",
+    "WEBKIT_DISABLE_MEMORY_PRESSURE_MONITOR",
     "WEBKIT_DMABUF_RENDERER_FORCE_SHM",
     "WEBKIT_FORCE_DMABUF_RENDERER",
 )
@@ -292,17 +294,8 @@ def studio_backend_pids() -> list[int]:
 
 
 def stop_leftover_backend():
-    """Stop a backend left behind by the previous candidate.
-
-    Closing the app does not necessarily stop the backend it started, and an orphaned one
-    is the worst possible state to measure in: it still answers, so the next launch attaches
-    to it (`OwnedReady`) instead of starting its own, but the process that copied its output
-    into the log died with the app. The result is a backend that serves and is never written
-    down, and every candidate after the first reads zero.
-
-    Only processes attributable to Unsloth are touched. Matching on the port alone would
-    happily kill an unrelated program that happens to be listening there.
-    """
+    """Stops the backend a previous candidate left behind: an orphan still answers as OwnedReady,
+    but its log copier died with the app; kills only Unsloth processes, never by port alone."""
     for pid in studio_backend_pids():
         try:
             os.kill(pid, signal.SIGTERM)
@@ -312,13 +305,8 @@ def stop_leftover_backend():
 
 
 def wait_for_leftover_backend_to_stop(timeout = 30):
-    """Wait for OUR backend to go, but say so, and give up early.
-
-    This used to wait 120s per candidate in silence, and on any listener at all. A port held
-    by something that is not Unsloth never clears and never needed to: the backend walks on
-    to the next free port in the range (_resolve_port in studio/backend/run.py). Waiting on
-    it turned an unrelated service into an eight minute hang with no output and no reason.
-    """
+    """Waits a bounded time for the leftover Unsloth backend to exit; ports held by other programs
+    are skipped since _resolve_port in studio/backend/run.py moves to the next free port."""
     if not studio_backend_pids():
         return True
     print(f"    waiting up to {timeout}s for the previous backend to exit", flush = True)
@@ -342,11 +330,7 @@ def backend_offsets() -> dict:
 
 
 def backend_tail(before: dict) -> str:
-    """Everything appended to any supervised backend log since `before`.
-
-    Re-globbed rather than reusing the earlier listing, because the run being measured
-    usually creates its own log file, which was not there when the offsets were taken.
-    """
+    """Text appended since the before offsets; logs re-globbed as the run makes its own file."""
     out = []
     try:
         logs = list(BACKEND_LOGS.glob("backend-*.log"))
@@ -413,12 +397,7 @@ def _last_rise(samples: list, column: int) -> int | None:
 
 
 def _first_heard(samples: list, column: int) -> int | None:
-    """Elapsed time of the earliest sample that proves that counter was moving.
-
-    A rise between two samples proves it, and so does a first sample that is already above
-    zero: that count was accumulated during the interval before it. None means the counter
-    never moved while the run was being watched.
-    """
+    """Elapsed time of the first rise (or the first sample if already above 0); None if never."""
     if not samples:
         return None
     if samples[0][column] > 0:
@@ -442,8 +421,7 @@ def classify(
     warmup: int = None,
     session_at: int = None,
 ) -> str:
-    """One candidate's verdict. Pure, so the wrong ones can be caught by a test rather than
-    by a reporter following them down a false path."""
+    """One candidate's verdict; kept pure so a test, not a reporter, catches wrong ones."""
     warmup = WARMUP if warmup is None else warmup
 
     if interrupted:

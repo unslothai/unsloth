@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from core.inference import sd_cpp_cudnn as cd
+from utils import binary_scan
 
 RT = cd.CUDNN_RUNTIMES[12]
 
@@ -66,7 +67,7 @@ def _clean(monkeypatch):
     for var in (cd.CUDNN_INSTALL_ENV, cd.GGML_CUDNN_LIB_ENV, cd.GGML_CUDNN_ATTN_ENV):
         monkeypatch.delenv(var, raising = False)
     cd._FAILED.clear()
-    cd._SCAN_MEMO.clear()
+    binary_scan.clear()
     yield
     cd._FAILED.clear()
 
@@ -99,8 +100,7 @@ def test_binary_scan_reads_a_shared_ggml_beside_the_binary(tmp_path):
     ],
 )
 def test_inert_off_linux_below_sm80_and_unknown_card(monkeypatch, tmp_path, platform, cc):
-    """Windows, macOS, a T4 (sm75) and a card whose capability the build did not report (AMD, Vulkan, CPU):
-    no install, no env, no status."""
+    """Windows, macOS, T4 (sm75) and unreported-capability cards get no install, env or status."""
     monkeypatch.setattr(cd, "ensure_library", _no_install)
     plan = cd.plan_cudnn_attention(
         _binary(tmp_path, cudnn = True), cc, platform = platform, root = tmp_path

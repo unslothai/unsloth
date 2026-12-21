@@ -46,6 +46,9 @@ for i, g in enumerate(gpus):
         "memory.total": str(total), "memory.free": str(free), "memory.used": str(total - free),
         "utilization.gpu": str(g.get("util", 0)), "temperature.gpu": "40",
         "power.draw": "100.0", "power.limit": "1000.0",
+        "pcie.link.width.max": str(g.get("link_width", 16)),
+        "pcie.link.width.current": str(g.get("link_width", 16)),
+        "pcie.link.gen.max": str(g.get("link_gen", 4)),
     }}
     out = []
     for name in fields:
@@ -110,6 +113,10 @@ class FakeSmi:
 
 @pytest.fixture
 def smi(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip(
+            "the fake nvidia-smi is a shebang script; CreateProcess cannot run it by bare name"
+        )
     fake = FakeSmi(tmp_path)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.delenv("UNSLOTH_GPU_QUERY_CACHE", raising = False)
@@ -141,6 +148,58 @@ def llama_probe(monkeypatch):
 
 def _free_by_index(result):
     return {d["index"]: round(d["vram_total_gb"] - d["vram_used_gb"], 2) for d in result["devices"]}
+
+
+def test_nvidia_free_and_link_follow_mask_order(smi):
+    first, second = smi.state["gpus"]
+    first.update(link_width = "[N/A]", link_gen = 0)
+    second.update(link_width = 8, link_gen = 3)
+    smi.set_free(0, 923)
+    b, a = nvidia.get_visible_gpu_utilization(None, "GPU-bbbb,GPU-aaaa")["devices"]
+    assert b["vram_free_bytes"] == 923 * 1024**2
+    assert (b["pcie_link_width"], b["pcie_link_gen"]) == (8, 3)
+    assert a["vram_free_bytes"] == 0
+    assert "pcie_link_width" not in a and "pcie_link_gen" not in a
+
+
+@pytest.mark.parametrize("rejected_rc", [2, 3, 255])
+def test_nvidia_retains_telemetry_on_drivers_rejecting_link_fields(monkeypatch, rejected_rc):
+    def run(argv, **kwargs):
+        if "pcie.link.gen.max" in argv[1]:
+            return subprocess.CompletedProcess(argv, rejected_rc, "")
+        return subprocess.CompletedProcess(argv, 0, "0, 42, 61, 100, 1024, 60, 200")
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
+    (device,) = nvidia.get_visible_gpu_utilization([0])["devices"]
+    assert device["gpu_utilization_pct"] == 42
+    assert "pcie_link_width" not in device
+    assert "vram_free_bytes" not in device
+
+
+def test_nvidia_queries_negotiated_width_and_max_generation(monkeypatch):
+    values = {
+        "index": "0",
+        "uuid": "GPU-aaaa",
+        "utilization.gpu": "1",
+        "temperature.gpu": "40",
+        "memory.used": "100",
+        "memory.total": "16384",
+        "power.draw": "50.0",
+        "power.limit": "200.0",
+        "memory.free": "16284",
+        "pcie.link.width.max": "16",
+        "pcie.link.width.current": "8",
+        "pcie.link.gen.max": "5",
+        "pcie.link.gen.current": "1",
+    }
+
+    def run(argv, **kwargs):
+        query = next(a for a in argv if a.startswith("--query-gpu=")).split("=", 1)[1]
+        return subprocess.CompletedProcess(argv, 0, ", ".join(values[f] for f in query.split(",")))
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
+    (device,) = nvidia.get_visible_gpu_utilization(None, "GPU-aaaa")["devices"]
+    assert (device["pcie_link_width"], device["pcie_link_gen"]) == (8, 5)
 
 
 def test_classification():

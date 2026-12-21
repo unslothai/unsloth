@@ -23,6 +23,13 @@ import pytest
 import core.inference.diffusion_measured_peaks as mp
 import core.inference.diffusion_memory as dm
 
+
+@pytest.fixture(autouse = True)
+def _trusted_free_reading(monkeypatch):
+    """The wider encoder room reads free memory as a measurement; a Windows ROCm host (a ceiling) keeps the flat room."""
+    monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: False, raising = False)
+
+
 QWEN_LOADED = {
     "transformer": (6922, "dit"),
     "text_encoder": (8917, "text_encoder"),
@@ -141,7 +148,12 @@ def test_whole_render_peaks_alone_place_as_before(qwen_pipe):
     plan = _qwen_flat_plan()
     _record(B200["peak"])
     later = _refine(qwen_pipe, plan)
-    assert later.resident_text_encoder_mib == 4621
+    # the flat room as before; beside the whole transformer the encoders may keep what free memory leaves
+    assert (
+        later.estimates.get("flat_resident_text_encoder_mib", later.resident_text_encoder_mib)
+        == 4621
+    )
+    assert 4621 <= later.resident_text_encoder_mib < 8917
     assert "decode_lend_text_encoder_mib" not in later.estimates
     assert dm.decode_lend_from_plan(later) is None
 
@@ -155,8 +167,7 @@ def test_a_peak_no_phase_recorded_render_explains_keeps_the_whole_render_reserve
 
 
 def test_encoders_that_cannot_all_stay_resident_size_against_the_pre_decode_phase(qwen_pipe):
-    """16 GiB: the transformer streams, so the unpadded check does not apply; the encoders size against encode +
-    steps (padded), and the decode borrows the difference."""
+    """Encoders size against padded encode + steps at 16 GiB; decode borrows the difference."""
     plan = _qwen_flat_plan(budget_mib = 13132, total_mib = 16384)
     _record(B200["peak"])
     before = _refine(qwen_pipe, plan)
@@ -179,6 +190,13 @@ def test_phase_kill_switch_restores_the_whole_render_placement(qwen_pipe, monkey
     plan = _qwen_flat_plan()
     _record(**B200)
     monkeypatch.setenv(mp.PHASE_PEAKS_ENV, "0")
+    whole = _refine(qwen_pipe, plan)
+    assert (
+        whole.estimates.get("flat_resident_text_encoder_mib", whole.resident_text_encoder_mib)
+        == 4621
+    )
+    assert "decode_lend_text_encoder_mib" not in whole.estimates
+    monkeypatch.setenv(dm.TE_RESIDENT_ROOM_ENV, "0")
     assert _refine(qwen_pipe, plan).resident_text_encoder_mib == 4621
 
 
@@ -452,7 +470,6 @@ def test_decode_streams_lent_encoders_only_when_free_memory_is_short(monkeypatch
     assert calls == [6785 + dm._DECODE_SLACK_MIB - 5000]
     # a larger canvas scales the learned decode the way the store does
     assert dm.decode_need_mib(pipe._unsloth_decode_lend, width = 2048, height = 2048) == 6785 * 4
-    # no lend, no check
     assert dm.release_for_decode(types.SimpleNamespace(), width = 1024, height = 1024) is None
 
 
@@ -542,8 +559,7 @@ def test_edit_workflow_peak_does_not_charge_the_condition_images_twice(qwen_pipe
     )
     # 7168 seed reserve + 3014 condition allowance - 7168 headroom: what main charges, store or no store
     assert dm.measured_request_extra_mib(pipe, **kw) == 3014
-    # a learned edit peak (7800 x 1.15 -> 9216) already holds the condition images; it is an alternative to the seed
-    # estimate plus allowance (10182), not a base the allowance is added on top of (that gave 5062)
+    # Learned edit peak holds the condition images, so use it instead of seed plus allowance.
     _record(7800, quant = KEY["quant"] + "|cfg:off|wf:edit")
     assert dm.measured_request_extra_mib(pipe, **kw) == 3014
 
@@ -620,8 +636,7 @@ def _write_v1(store, entries):
 
 
 def test_pre_workflow_store_peak_no_longer_sizes_txt2img(qwen_pipe, store):
-    """Before workflow keys every workflow recorded max-wins under the load key: an old edit peak there must not
-    reserve for text-to-image (nor block the phase split) once a txt2img render records its own peak."""
+    """Pre-workflow peaks under the load key must not size or block txt2img once it has one."""
     plan = _qwen_flat_plan()
     fresh = _refine(qwen_pipe, plan)
     base = mp.model_key(
@@ -672,3 +687,193 @@ def test_pre_workflow_store_peak_no_longer_sizes_txt2img(qwen_pipe, store):
     assert later.estimates["decode_lend_text_encoder_mib"] == 8917 - 4621
     data = json.loads(store.read_text(encoding = "utf-8"))
     assert data["version"] == mp._VERSION and set(data["entries"]) == {edit, other, base}
+
+
+def test_16gb_later_loads_keep_the_wider_encoder_room_over_a_decode_lend(qwen_pipe, monkeypatch):
+    """Colab L4, 16 GiB budget: after a recorded render the wider room beats the ~2.1 GB decode lend and needs no lend."""
+    monkeypatch.delenv(dm.TE_RESIDENT_ROOM_ENV, raising = False)
+    free, total = 16234, 16376
+    plan = dm.plan_diffusion_memory(
+        target = types.SimpleNamespace(supports_model_cpu_offload = True),
+        device_memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", free, total),
+        runtime_headroom_mib = dm.estimate_image_runtime_mib(
+            width = None, height = None, family = "qwen-image-2.1"
+        ),
+        requested_mode = None,
+        model_dense_mib = 6922 + 8917 + 254,
+        companion_dense_mib = 8917 + 254,
+        text_encoder_dense_mib = 8917,
+    )
+    if plan.offload_policy == dm.OFFLOAD_MODEL:
+        plan = dm.torchao_streaming_plan(plan)
+    pad = 619  # the denoiser's window only: the encoders' window now pads the encode phase
+    _record(1771 + pad, phases = _phases(900, 1771, pad = pad))
+    later = _refine(qwen_pipe, plan)
+    headroom = later.estimates["measured_runtime_headroom_mib"]
+    slack = later.estimates["resident_te_slack_mib"]
+    assert later.resident_text_encoder_mib == min(8917, free - slack - 254 - headroom - 6922)
+    assert later.resident_text_encoder_mib > later.estimates["lent_resident_text_encoder_mib"]
+    assert "decode_lend_text_encoder_mib" not in later.estimates
+    assert dm.decode_lend_from_plan(later) is None
+    assert 6922 + 254 + later.resident_text_encoder_mib + headroom + slack <= free
+    # kill switch: the lend path as before
+    monkeypatch.setenv(dm.TE_RESIDENT_ROOM_ENV, "0")
+    old = _refine(qwen_pipe, plan)
+    assert old.estimates.get("decode_lend_text_encoder_mib", 0) > 0
+    assert old.resident_text_encoder_mib < later.resident_text_encoder_mib
+
+
+class _SplitGuardTorch(_GuardTorch):
+    """``_GuardTorch`` plus the allocator's split-block counter and an ``empty_cache`` call log."""
+
+    def __init__(
+        self,
+        free_mib,
+        reserved_mib = 0,
+        allocated_mib = 0,
+        split_mib = 0,
+    ):
+        super().__init__(free_mib, reserved_mib, allocated_mib)
+        outer = self
+        self.emptied = 0
+
+        def _empty_cache():
+            outer.emptied += 1
+
+        self.cuda.memory_stats = staticmethod(
+            lambda dev = None: {"inactive_split_bytes.all.current": split_mib << 20}
+        )
+        self.cuda.empty_cache = staticmethod(_empty_cache)
+
+
+def test_decode_release_does_not_count_split_cache_and_returns_the_released_segments(monkeypatch):
+    """7900 XTX, Qwen-Image-2.1 int8 with four queued requests: 2.98 GiB of the cache sat in split segments, so the
+    decode's single 5 GiB allocation OOMed after a release sized as if that cache were usable."""
+    calls = []
+    monkeypatch.setattr(
+        dm,
+        "release_resident_groups",
+        lambda pipe, need, logger = None, reason = "", device = None, **kw: calls.append(need)
+        or (lambda: None),
+    )
+    pipe = types.SimpleNamespace()
+    pipe._unsloth_decode_lend = (4040, 5900, 1024 * 1024, False)
+    fake = _SplitGuardTorch(free_mib = 6000, reserved_mib = 3000, allocated_mib = 1000, split_mib = 1500)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0") is not None
+    # only the 500 MiB of whole free cache counts: 6785 + slack - (6000 + 500)
+    assert calls == [6785 + dm._DECODE_SLACK_MIB - 6500]
+    assert fake.emptied == 1
+    # no split blocks: the whole cache counts and nothing is released, nor the cache emptied
+    calls.clear()
+    fake = _SplitGuardTorch(free_mib = 6000, reserved_mib = 3000, allocated_mib = 1000, split_mib = 0)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0") is None
+    assert calls == [] and fake.emptied == 0
+
+
+def test_decode_usable_cache_counts_whole_fixed_segments_and_free_expandable_blocks(monkeypatch):
+    """Split blocks of a partly used fixed segment and graph pools never back the decode; on the expandable
+    segments streamed NVIDIA loads use, the OOM retry unmaps free blocks, so they count."""
+    import core.inference.diffusion_cuda_graph as cg
+
+    G = 1 << 30
+    P = 20 << 20
+    segments = [
+        {"device": 0, "segment_pool_id": (0, 0), "total_size": 4 * G, "active_size": 3 * G},
+        {"device": 0, "segment_pool_id": (0, 0), "total_size": G, "active_size": 0},
+        {"device": 0, "segment_pool_id": (1, 0), "total_size": 2 * G, "active_size": 0},
+        {"device": 1, "segment_pool_id": (0, 0), "total_size": 8 * G, "active_size": 0},
+        {
+            "device": 0,
+            "segment_pool_id": (0, 0),
+            "is_expandable": True,
+            "total_size": 300 * P,
+            "active_size": 150 * P,
+            "blocks": [
+                {"size": 100 * P, "state": "inactive"},
+                {"size": 150 * P, "state": "active_allocated"},
+                {"size": 50 * P, "state": "inactive"},
+            ],
+        },
+    ]
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: segments)
+    assert dm._decode_usable_cache_bytes(0) == G + 150 * P
+
+    def _broken():
+        raise RuntimeError("no snapshot")
+
+    monkeypatch.setattr(cg, "_allocator_segments", _broken)
+    assert dm._decode_usable_cache_bytes(0) is None
+
+
+def _expandable_layout(fragmented):
+    """Fragmented: 200 x (4 MiB live + 16 MiB free) so no 20 MiB page is wholly free; else one 3200 MiB free run."""
+    M = 1 << 20
+    if fragmented:
+        sizes = [(s, n) for _ in range(200) for s, n in (("active_allocated", 4), ("inactive", 16))]
+    else:
+        sizes = [("active_allocated", 800), ("inactive", 3200)]
+    blocks, addr = [], 0x10000000
+    for state, n in sizes:
+        blocks.append({"address": addr, "size": n * M, "state": state})
+        addr += n * M
+    return [
+        {
+            "device": 0,
+            "address": 0x10000000,
+            "segment_pool_id": (0, 0),
+            "segment_type": "large",
+            "is_expandable": True,
+            "total_size": 4000 * M,
+            "active_size": 800 * M,
+            "blocks": blocks,
+        }
+    ]
+
+
+@pytest.mark.parametrize("fragmented", [False, True])
+def test_decode_release_credits_only_releasable_expandable_pages(monkeypatch, fragmented):
+    import core.inference.diffusion_cuda_graph as cg
+
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: _expandable_layout(fragmented))
+    calls = []
+    monkeypatch.setattr(
+        dm,
+        "release_resident_groups",
+        lambda pipe, need, logger = None, reason = "", device = None, **kw: calls.append(need)
+        or (lambda: None),
+    )
+    pipe = types.SimpleNamespace(_unsloth_decode_lend = (4040, 5900, 1024 * 1024, False))
+    monkeypatch.setitem(
+        sys.modules, "torch", _SplitGuardTorch(free_mib = 3900, reserved_mib = 4000, allocated_mib = 800)
+    )
+    dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
+    need = 6785 + dm._DECODE_SLACK_MIB
+    if fragmented:
+        assert dm._decode_usable_cache_bytes(0) == 16 << 20
+        assert calls == [need - 3900 - 16]
+    else:
+        assert dm._decode_usable_cache_bytes(0) == 3200 << 20
+        assert need < 3900 + 3200 and calls == []
+
+
+def test_expandable_partial_pages_at_block_edges_do_not_count(monkeypatch):
+    import core.inference.diffusion_cuda_graph as cg
+
+    M = 1 << 20
+    seg = {
+        "device": 0,
+        "address": 0,
+        "segment_pool_id": (0, 0),
+        "is_expandable": True,
+        "blocks": [
+            {"address": 0, "size": 10 * M, "state": "active_allocated"},
+            {"address": 10 * M, "size": 50 * M, "state": "inactive"},
+            {"address": 60 * M, "size": 5 * M, "state": "active_allocated"},
+            {"address": 65 * M, "size": 100 * M, "state": "inactive"},
+            {"address": 165 * M, "size": 5 * M, "state": "active_allocated"},
+        ],
+    }
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: [seg])
+    assert dm._decode_usable_cache_bytes(0) == (40 + 100) * M

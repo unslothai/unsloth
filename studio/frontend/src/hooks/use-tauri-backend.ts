@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isTauri, setApiBase } from "@/lib/api-base";
+import { toast } from "@/lib/toast";
 import { invalidateHardwareInfo } from "@/hooks/use-hardware-info";
 import {
   MANAGED_ENVIRONMENT_BUSY,
@@ -132,6 +133,8 @@ export function useTauriBackend() {
   // Guard against double startServer calls
   const startingRef = useRef(false);
   const stoppingRef = useRef(false);
+  const updateAfterTakeoverRef = useRef(false);
+  const takeoverRef = useRef(false);
   const mountedRef = useRef(false);
   const portRef = useRef<number | null>(null);
   const portWakeRef = useRef(createPortWakeSignal());
@@ -146,8 +149,9 @@ export function useTauriBackend() {
   );
   // Dedupe step names (Strict Mode, event replay).
   const seenStepsRef = useRef(new Set<string>());
-  // Attached to a server we did not spawn, so we cannot stop it.
-  const [isExternalServer, setIsExternalServer] = useState(false);
+  // Port of the attached server we did not spawn.
+  const [externalServerPort, setExternalServerPort] = useState<number | null>(null);
+  const isExternalServer = externalServerPort !== null;
   const externalPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const externalPollAbortedRef = useRef(false);
   const environmentWaitRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -243,7 +247,7 @@ export function useTauriBackend() {
       }
       if (failures >= 3) {
         stopExternalServerPoll();
-        setIsExternalServer(false);
+        setExternalServerPort(null);
         setBackendError("External server is no longer responding");
       }
     }, 15_000);
@@ -312,7 +316,7 @@ export function useTauriBackend() {
           }
           setApiBase(preflight.port);
           portRef.current = preflight.port;
-          setIsExternalServer(true);
+          setExternalServerPort(preflight.port);
           setStartupMessage(SERVER_STARTUP_MESSAGE);
           setRunningStatus();
           startExternalServerPoll(preflight.port);
@@ -325,20 +329,20 @@ export function useTauriBackend() {
           }
           setApiBase(preflight.port);
           portRef.current = preflight.port;
-          setIsExternalServer(false);
+          setExternalServerPort(null);
           stopExternalServerPoll();
           setStartupMessage(SERVER_STARTUP_MESSAGE);
           setRunningStatus();
           return;
         case "managed_ready":
-          setIsExternalServer(false);
+          setExternalServerPort(null);
           stopExternalServerPoll();
           setBackendStatus("starting");
           await startManagedServer();
           return;
         case "owned_stale":
         case "managed_stale":
-          setIsExternalServer(false);
+          setExternalServerPort(null);
           stopExternalServerPoll();
           if (
             preflight.reason === MANAGED_ENVIRONMENT_BUSY ||
@@ -361,7 +365,7 @@ export function useTauriBackend() {
           }
           return;
         case "external_conflict":
-          setIsExternalServer(false);
+          setExternalServerPort(null);
           stopExternalServerPoll();
           setBackendError(externalConflictMessage(preflight));
           return;
@@ -456,7 +460,7 @@ export function useTauriBackend() {
     seenStepsRef.current.clear();
     startingRef.current = false;
     portRef.current = null;
-    setIsExternalServer(false);
+    setExternalServerPort(null);
     stopExternalServerPoll();
     setLogs([]);
     clearBackendError();
@@ -491,6 +495,61 @@ export function useTauriBackend() {
     await startManagedServer();
   }
 
+  // Stop the attached server, start ours, and leave a one-shot intent for the remounted update layer.
+  async function stopAttachedServerAndUpdate() {
+    const port = externalServerPort;
+    // Claimed before the first await, so a second click cannot run beside this one.
+    if (takeoverRef.current || stoppingRef.current || port === null) {
+      return;
+    }
+    takeoverRef.current = true;
+    try {
+      if (!(await attachedUpdateAllowed(port))) {
+        return;
+      }
+      updateAfterTakeoverRef.current = true;
+      try {
+        await stopServer();
+      } catch (e) {
+        updateAfterTakeoverRef.current = false;
+        toast.error("Could not stop the server", { description: String(e) });
+        return;
+      }
+      // Only our own stop counts: stopServer returns at once if another (the tray's) is in flight.
+      const stopped = statusRef.current === "stopped";
+      if (stopped) {
+        await startServer();
+      }
+      updateAfterTakeoverRef.current = stopped && statusRef.current === "running";
+    } finally {
+      takeoverRef.current = false;
+    }
+  }
+
+  // The blocker re-checks the port's identity last: the stop sends it the desktop secret.
+  async function attachedUpdateAllowed(port: number) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!(await invoke<boolean>("confirm_backend_update"))) {
+        return false;
+      }
+      const blocker = await invoke<string | null>("attached_update_blocker", { port });
+      if (!blocker) {
+        return true;
+      }
+      toast.error("Could not update", { description: blocker });
+    } catch (e) {
+      toast.error("Could not update", { description: String(e) });
+    }
+    return false;
+  }
+
+  function takeUpdateIntent() {
+    const pending = updateAfterTakeoverRef.current;
+    updateAfterTakeoverRef.current = false;
+    return pending;
+  }
+
   // statusRef stays "running" until the invoke resolves, so a second tray Stop would double-shutdown.
   async function stopServer() {
     if (stoppingRef.current) return;
@@ -503,24 +562,18 @@ export function useTauriBackend() {
   }
 
   async function runStopServer() {
-    if (isExternalServer) {
-      startingRef.current = false;
-      setIsExternalServer(false);
-      stopExternalServerPoll();
-      markServerStopIntent();
-      setBackendStatus("stopped");
-      return;
-    }
     const { invoke } = await import("@tauri-apps/api/core");
     // Record intent before the await (reaping can block ~15s); roll back if the stop fails.
     markServerStopIntent();
     try {
-      await invoke("stop_server");
+      await invoke("stop_server", { port: portRef.current });
     } catch (e) {
       clearServerStopIntent();
       throw e;
     }
     startingRef.current = false;
+    setExternalServerPort(null);
+    stopExternalServerPoll();
     setBackendStatus("stopped");
   }
 
@@ -576,7 +629,7 @@ export function useTauriBackend() {
     setProgressDetail(null);
     setElevationPackages([]);
     elevationResumeRef.current = null;
-    setIsExternalServer(false);
+    setExternalServerPort(null);
     stopExternalServerPoll();
     stopManagedEnvironmentWait();
     seenStepsRef.current.clear();
@@ -783,7 +836,9 @@ export function useTauriBackend() {
 
       register<void>("tray-toggle-server", () => {
         if (statusRef.current === "running") {
-          stopServer();
+          stopServer().catch((e) => {
+            toast.error("Could not stop the server", { description: String(e) });
+          });
         } else if (
           statusRef.current === "stopped" ||
           statusRef.current === "error"
@@ -827,8 +882,9 @@ export function useTauriBackend() {
 
   return {
     status, logs, error, installDiskFull, isExternalServer, closing,
+    externalServerPort,
     currentStepIndex, progressDetail, startupMessage, elevationPackages,
-    startServer, stopServer, startInstall,
+    startServer, stopServer, startInstall, stopAttachedServerAndUpdate, takeUpdateIntent,
     retry, retryInstall, approveElevation, copyDiagnostics,
     // Same function as startup, so manual repair shows the same screen and restarts the backend.
     startRepair,

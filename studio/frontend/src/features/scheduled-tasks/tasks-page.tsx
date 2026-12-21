@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  Delete02Icon,
   Edit03Icon,
   FilterMailIcon,
   MoreHorizontalIcon,
@@ -13,7 +14,7 @@ import {
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -45,6 +46,7 @@ import {
   useLocale,
   useT,
 } from "@/i18n";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { ScheduledTask } from "./api";
@@ -54,6 +56,7 @@ import {
   formatClock,
   formatRunDay,
   relativeTimeParts,
+  scheduleExtras,
   summarizeRepeats,
   summarizeSchedule,
 } from "./schedule";
@@ -109,7 +112,12 @@ function scheduleText(
   t: (key: TranslationKey, values?: InterpolationValues) => string,
 ): string {
   const summary = summarizeSchedule(schedule, locale);
-  return t(`scheduledTasks.schedule.${summary.key}`, summary.values);
+  const extras = scheduleExtras(schedule, locale);
+  let text = t(`scheduledTasks.schedule.${summary.key}`, summary.values);
+  if (extras.window) text = t("scheduledTasks.schedule.window", { schedule: text, ...extras.window });
+  if (extras.days) text = t("scheduledTasks.schedule.onDays", { schedule: text, days: extras.days });
+  if (extras.until) text = t("scheduledTasks.schedule.until", { schedule: text, date: extras.until });
+  return text;
 }
 
 function repeatsText(
@@ -118,12 +126,25 @@ function repeatsText(
   t: (key: TranslationKey, values?: InterpolationValues) => string,
 ): string {
   const summary = summarizeRepeats(schedule, locale);
+  if (summary.key === "everyHours") {
+    return t("scheduledTasks.schedule.everyHours", { hours: summary.hours });
+  }
+  if ("interval" in summary) return t(`scheduledTasks.${summary.key}`, { interval: summary.interval });
   if (summary.key === "weekly") return summary.days;
   if (summary.key === "monthly") return t("scheduledTasks.monthlyDay", { day: summary.day });
   return t(`scheduledTasks.form.${summary.key}`);
 }
 
-function clockText(schedule: TaskSchedule, locale: string): string {
+function clockText(task: ScheduledTask, locale: string): string {
+  const { schedule } = task;
+  if (schedule.kind === "hourly") {
+    return task.nextRunAt === null
+      ? "—"
+      : new Intl.DateTimeFormat(
+          locale,
+          withTimeFormat({ hour: "numeric", minute: "2-digit", timeZone: task.timezone }, locale),
+        ).format(task.nextRunAt);
+  }
   return formatClock(schedule.kind === "once" ? schedule.at.split("T")[1] : schedule.time, locale);
 }
 
@@ -159,6 +180,7 @@ function TaskRow({
 }) {
   const t = useT();
   const locale = useLocale();
+  useTimeFormat();
   const navigate = useNavigate();
   const update = useScheduledTasksStore((state) => state.update);
   const runNow = useScheduledTasksStore((state) => state.runNow);
@@ -183,7 +205,7 @@ function TaskRow({
     formatRelativeTime(locale, ...relativeTimeParts(Math.min(at, now - 1_000), now));
   const finishedAt = run?.finishedAt ?? null;
   const repeats = repeatsText(task.schedule, locale, t);
-  const clock = clockText(task.schedule, locale);
+  const clock = clockText(task, locale);
   const nextDay = task.nextRunAt === null ? "—" : formatRunDay(task.nextRunAt, now, locale, task.timezone);
 
   return (
@@ -305,7 +327,7 @@ function TaskRow({
               </DropdownMenuItem>
             )}
             <DropdownMenuItem variant="destructive" onSelect={onDelete}>
-              <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-icon" />
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
               {t("common.delete")}
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -334,14 +356,12 @@ export function TasksPage() {
   const [query, setQuery] = useState("");
   const [listed, setListed] = useState(false);
   const visibleTasks = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
+    const terms = searchTerms(query);
     return tasks
       .filter(
         (task) =>
           shown.includes(task.status) &&
-          (needle === "" ||
-            task.title.toLocaleLowerCase().includes(needle) ||
-            task.prompt.toLocaleLowerCase().includes(needle)),
+          matchesSearch(terms, task.title, task.prompt),
       )
       .sort(compareTasks);
   }, [tasks, shown, query]);
@@ -499,7 +519,7 @@ export function TasksPage() {
                     title={t("scheduledTasks.filter")}
                     className={cn(ROW_BUTTON, shown.length < STATUSES.length && "text-foreground")}
                   >
-                    <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5" />
+                    <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent

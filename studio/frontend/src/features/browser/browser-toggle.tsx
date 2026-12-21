@@ -8,11 +8,15 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useShortcut, useShortcutLabel } from "@/features/settings";
+import {
+  useShortcut,
+  useShortcutLabel,
+} from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
-import { InternetIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { InternetIcon, PlusSignIcon, ThreeDViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
+import { toggleEditorPreviewTab } from "./editor-preview-tab";
 import { EnterFullViewIcon } from "./icons";
 import { useBrowserStore } from "./store";
 
@@ -20,34 +24,41 @@ import { useBrowserStore } from "./store";
 const HOVER_OPEN_MS = 150;
 const HOVER_CLOSE_MS = 200;
 
-function openNewTab(fullView = false) {
+type Layout = "split" | "fullView";
+
+function openNewTab(layout: Layout) {
   const state = useBrowserStore.getState();
   state.newTab();
-  if (fullView) state.setFullView(true);
+  if (layout === "fullView") state.setFullView(true);
 }
 
-/** The chat header's new tab button: a click opens a tab beside the chat, hovering offers full view.
+/** The chat header's new tab button: a click opens a tab in the current layout, hovering offers the others.
  *  Hidden while the panel is open, unless `hideWhenOpen` is false: a project's overlay may not be showing it. */
 export function BrowserToggleButton({
   active = true,
   hideWhenOpen = true,
+  layoutControls = false,
 }: {
   active?: boolean;
   hideWhenOpen?: boolean;
+  layoutControls?: boolean;
 }) {
   const t = useT();
-  const open = useBrowserStore((state) => state.open);
+  const panelOpen = useBrowserStore((state) => state.open);
+  // The floating window leaves the header free, so the button stays there.
+  const open = useBrowserStore((state) => state.open && !state.floating);
   const newTabShortcut = useShortcutLabel("newBrowserTab");
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
+  const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const [menuOpen, setMenuOpen] = useState(false);
   const timer = useRef<number | null>(null);
   // Focus given back when the hover menu closes without opening a tab.
   const restore = useRef<HTMLElement | null>(null);
-  const openTab = (fullView = false) => {
+  const openTab = (layout: Layout = "split") => {
     clearTimer();
     restore.current = null;
     setMenuOpen(false);
-    openNewTab(fullView);
+    openNewTab(layout);
   };
   // The chat stays mounted on other pages: its shortcuts only work while it is shown.
   useShortcut(
@@ -62,9 +73,20 @@ export function BrowserToggleButton({
     "toggleBrowserFullView",
     (event) => {
       event.preventDefault();
-      openTab(true);
+      openTab("fullView");
     },
-    { enabled: active && !(hideWhenOpen && open) },
+    // The floating window's own bar takes this shortcut while it is up.
+    { enabled: active && layoutControls && !(hideWhenOpen && panelOpen) },
+  );
+  useShortcut(
+    "toggleEditorPreview",
+    (event) => {
+      event.preventDefault();
+      clearTimer();
+      setMenuOpen(false);
+      toggleEditorPreviewTab();
+    },
+    { enabled: active },
   );
   const clearTimer = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -134,16 +156,32 @@ export function BrowserToggleButton({
           {label}
           {newTabShortcut ? <DropdownMenuShortcut className="text-ui-11">{newTabShortcut}</DropdownMenuShortcut> : null}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => openTab(true)}>
-          {/* Its corner marks sit inside the box, so at the shared size it reads smaller than the plus. */}
-          <HugeiconsIcon
-            icon={EnterFullViewIcon}
-            strokeWidth={1.75}
-            className="size-[calc(var(--icon-size)*1.2)] -mx-[calc(var(--icon-size)*0.1)]"
-          />
-          {t("browser.newTabFullView")}
-          {fullViewShortcut ? (
-            <DropdownMenuShortcut className="text-ui-11">{fullViewShortcut}</DropdownMenuShortcut>
+        {layoutControls ? (
+          <>
+            <DropdownMenuItem onSelect={() => openTab("fullView")}>
+              <HugeiconsIcon
+                icon={EnterFullViewIcon}
+                strokeWidth={1.75}
+                className="size-[calc(var(--icon-size)*1.2)] -mx-[calc(var(--icon-size)*0.1)]"
+              />
+              {t("browser.newTabFullView")}
+              {fullViewShortcut ? (
+                <DropdownMenuShortcut className="text-ui-11">{fullViewShortcut}</DropdownMenuShortcut>
+              ) : null}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+        <DropdownMenuItem
+          onSelect={() => {
+            clearTimer();
+            restore.current = null;
+            toggleEditorPreviewTab();
+          }}
+        >
+          <HugeiconsIcon icon={ThreeDViewIcon} strokeWidth={1.75} className="size-icon" />
+          {t("browser.editorPreview")}
+          {editorPreviewShortcut ? (
+            <DropdownMenuShortcut className="text-ui-11">{editorPreviewShortcut}</DropdownMenuShortcut>
           ) : null}
         </DropdownMenuItem>
       </DropdownMenuContent>

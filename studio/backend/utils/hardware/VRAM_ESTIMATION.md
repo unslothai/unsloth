@@ -78,6 +78,12 @@ assuming every layer has the same seven projection modules.
 | `adamw_8bit` | 4 | BNB upcasts to fp32 during step |
 | `adamw_torch` | 6 | Fused, no master copy |
 | `paged_adamw_32bit` | 8 | Full fp32 states |
+| `adamw_torch_8bit` | 4 | Not calibrated; kept at the `adamw_8bit` figure |
+| `adamw_4bit_unsloth` | 2.1 | 1.0625 B of 4-bit state per element, scaled like `adamw_8bit` (4 for 2.03 B) |
+| `lion_8bit`, `paged_lion_8bit` | 2 | One 8-bit state (1.02 B), scaled like `adamw_8bit` |
+| `ademamix_8bit`, `paged_ademamix_8bit` | 6 | Three 8-bit states (m1, m2, nu: 3.05 B), scaled like `adamw_8bit` |
+| `lion_32bit`, `paged_lion_32bit` | 4 | One fp32 state |
+| `ademamix`, `paged_ademamix_32bit` | 12 | Three fp32 states |
 | `sgd` | 4 | |
 
 Trainable params = all params (Full FT) or LoRA params only.

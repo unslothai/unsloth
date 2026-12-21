@@ -104,7 +104,11 @@ def _both(monkeypatch, X, W, dY, gemma):
     # Forced past the self-check: a mismatch there would fall back and compare one row to itself.
     settings = rms_layernorm._multirow_settings(X.shape[1])
     assert settings is not None
-    return _run(X, W, dY, gemma, False), _run(X, W, dY, gemma, settings)
+    one_row = _run(X, W, dY, gemma, False)
+    many_rows = _run(X, W, dY, gemma, settings)
+    # A failed multi-row launch turns multi-row off and reruns one row per program: that compares one row to itself.
+    assert rms_layernorm._MULTIROW, "a multi-row launch failed and fell back to one row per program"
+    return one_row, many_rows
 
 
 @pytest.mark.parametrize("kind", ["normal", "wide", "offset", "zero_rows"])
@@ -121,7 +125,9 @@ def test_multirow_matches_one_row_kernel(multirow, dtype, gemma, n_cols, n_rows,
         assert torch.equal(_bits(a), _bits(b)), name
 
 
-@pytest.mark.parametrize("elements,num_warps", [(512, 1), (1024, 1), (4096, 4), (8192, 8)])
+@pytest.mark.parametrize(
+    "elements,num_warps", [(512, 1), (1024, 1), (2048, 4), (4096, 4), (8192, 8)]
+)
 def test_multirow_bits_do_not_depend_on_tile_shape(multirow, elements, num_warps):
     """The row sum spells out every add, so other tile shapes give the same bytes."""
     multirow.setattr(rms_layernorm, "_MULTIROW_ELEMENTS", elements)
@@ -152,29 +158,37 @@ class _Norm(torch.nn.Module):
         self.variance_epsilon = 1e-6
 
 
-def _qk_norm_case(fn, dtype, gemma):
+def _qk_norm_case(
+    fn,
+    dtype,
+    gemma,
+    dim = 128,
+):
     g = torch.Generator(device = "cuda").manual_seed(0)
-    norm = _Norm(128, dtype)
-    X = torch.randn(2, 37, 16, 128, device = "cuda", generator = g).to(dtype).requires_grad_(True)
-    dY = torch.randn(2, 37, 16, 128, device = "cuda", generator = g).to(dtype)
+    norm = _Norm(dim, dtype)
+    X = torch.randn(2, 37, 16, dim, device = "cuda", generator = g).to(dtype).requires_grad_(True)
+    dY = torch.randn(2, 37, 16, dim, device = "cuda", generator = g).to(dtype)
     Y = fn(norm, X, gemma)
     Y.backward(dY)
     return Y.detach(), X.grad
 
 
 @pytest.mark.parametrize("gemma", [False, True], ids = ["llama", "gemma"])
-def test_multirow_compiled_matches_one_row_eager(multirow, gemma):
-    """Under torch.compile (fullgraph, no graph break) the bytes match the one-row eager kernel."""
+@pytest.mark.parametrize("dynamic", [False, True], ids = ["static", "dynamic"])
+@pytest.mark.parametrize("dim", [64, 128])
+def test_multirow_compiled_matches_one_row_eager(multirow, gemma, dynamic, dim):
     if not getattr(torch.library, "triton_op", None):
         pytest.skip("needs torch.library.triton_op")
     dtype = torch.bfloat16 if rms_layernorm._BF16_TRACEABLE else torch.float16
     multirow.setattr(rms_layernorm, "_MULTIROW", False)
-    ref = _qk_norm_case(fast_rms_layernorm, dtype, gemma)
+    ref = _qk_norm_case(fast_rms_layernorm, dtype, gemma, dim)
     multirow.setattr(rms_layernorm, "_MULTIROW", True)
     torch._dynamo.reset()
     dynamo_utils.counters.clear()
-    compiled = torch.compile(lambda n, x, gm: fast_rms_layernorm(n, x, gm), fullgraph = True)
-    got = _qk_norm_case(compiled, dtype, gemma)
+    compiled = torch.compile(
+        lambda n, x, gm: fast_rms_layernorm(n, x, gm), fullgraph = True, dynamic = dynamic
+    )
+    got = _qk_norm_case(compiled, dtype, gemma, dim)
     torch._dynamo.reset()
     assert sum(dynamo_utils.counters["graph_break"].values()) == 0
     assert list(rms_layernorm._MULTIROW_CHECKED.values()) == [True]

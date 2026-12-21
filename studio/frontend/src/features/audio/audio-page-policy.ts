@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { InferenceStatusResponse } from "@/features/chat";
+import type { LoadModelRequest } from "@/features/chat/types/api";
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import { nativeAudioCheckpointIsLoadable } from "../model-picker/components/model-selector/audio-picker-policy.ts";
 import {
@@ -201,9 +202,9 @@ export function musicDurationRange(requiresCuda: boolean): {
     : { min: AUDIO_CPP_MUSIC_MIN_SECONDS, max: AUDIO_CPP_MUSIC_MAX_SECONDS };
 }
 
-/** GGUF runtime speech keeps each family's sampling and server-bounded length. */
+/** The audio runtime and LFM3 use the checkpoint’s own speech sampling settings. */
 export function audioSamplingControlsApply(audioType?: string | null): boolean {
-  return audioType !== AUDIO_CPP_TTS_AUDIO_TYPE;
+  return audioType !== AUDIO_CPP_TTS_AUDIO_TYPE && audioType !== "audio_vlm";
 }
 
 export function minimaxMusicFramesForSeconds(seconds: number): number {
@@ -240,6 +241,16 @@ export function mossTtsMaxFrames(
   return Number.isFinite(detected) && detected > 0
     ? detected
     : MOSS_TTS_MAX_FRAMES;
+}
+
+export function chatModelReadsAloud(
+  status?: Pick<InferenceStatusResponse, "audio_type" | "audio_workflows" | "speaks"> | null,
+): boolean {
+  return (
+    status?.audio_type === "audio_vlm" &&
+    status.speaks === true &&
+    status.audio_workflows?.includes("speak") === true
+  );
 }
 
 export function isTtsAudioType(
@@ -476,20 +487,20 @@ export function isGgufTtsTarget({
 
 export type MacTtsPickAction = "allow" | "use-gguf-sibling" | "reject";
 
-/** MLX has no codec TTS decoder. Curated native PyTorch audio models bypass MLX; other Mac
- *  picks still need GGUF or a family GGUF sibling. */
 export function macTtsPickAction({
   isMac,
   isGguf,
   ggufSibling,
   nativeRuntime = false,
+  mlxSpeech = false,
 }: {
   isMac: boolean;
   isGguf: boolean;
   ggufSibling: string | null;
   nativeRuntime?: boolean;
+  mlxSpeech?: boolean;
 }): MacTtsPickAction {
-  if (!isMac || isGguf || nativeRuntime) return "allow";
+  if (!isMac || isGguf || nativeRuntime || mlxSpeech) return "allow";
   return ggufSibling ? "use-gguf-sibling" : "reject";
 }
 
@@ -657,7 +668,7 @@ export function audioEjectAvailable({
   showLastPageModel: boolean;
   sttReady: boolean;
 }): boolean {
-  if (!hasValue || busy !== null || showLastPageModel) return false;
+  if (!hasValue || busy === "loading" || busy === "unloading" || showLastPageModel) return false;
   return mode !== "transcribe" || sttReady;
 }
 
@@ -771,23 +782,28 @@ export function reconcileSttSelection({
   return preservePending ? selectedRepo : null;
 }
 
+interface AudioSlot {
+  status: InferenceStatusResponse;
+  slotModel: string | null;
+  slotLabel: string | null;
+}
+
 /** The audio model the Audio page shows, generates with and ejects. A kept model is never promoted,
  *  so each other serving model is probed (GET /status?model=). */
 export async function describeAudioSlot(
   primary: InferenceStatusResponse,
   probe: (model: string) => Promise<InferenceStatusResponse>,
-): Promise<{
-  status: InferenceStatusResponse;
-  slotModel: string | null;
-  slotLabel: string | null;
-}> {
-  if (primary.is_audio) {
-    return { status: primary, slotModel: null, slotLabel: null };
-  }
+  selectedSpeaker?: string | null,
+): Promise<AudioSlot> {
   const serving = primary.serving ?? [];
   const checkpoints = primary.serving_checkpoints ?? [];
+  const active = { status: primary, slotModel: null, slotLabel: null };
+  let dedicated: AudioSlot | null = primary.is_audio ? active : null;
+  let speakingChat: AudioSlot | null = chatModelReadsAloud(primary) ? active : null;
   // A kept model can share the active one's short name: compare checkpoints when sent.
   const primaryId = primary.model_identifier || primary.active_model;
+  if (speakingChat && selectedSpeaker === primaryId) return speakingChat;
+  if (dedicated && !selectedSpeaker) return dedicated;
   for (let i = 0; i < serving.length; i++) {
     const checkpoint = checkpoints[i];
     const id = checkpoint || serving[i];
@@ -802,10 +818,20 @@ export async function describeAudioSlot(
       () => null,
     );
     // Route by the probed id: a local model's status shows only a short name.
-    if (slot?.is_audio && slot.active_model) {
-      return { status: slot, slotModel: id, slotLabel: slot.active_model };
+    if (!slot?.active_model) continue;
+    const slotId = slot.model_identifier || slot.active_model;
+    if (slotId === primaryId) continue;
+    const view = { status: slot, slotModel: id, slotLabel: slot.active_model };
+    if (slot.is_audio) {
+      if (!selectedSpeaker) return view;
+      dedicated ??= view;
+    } else if (chatModelReadsAloud(slot)) {
+      if (slotId === selectedSpeaker || id === selectedSpeaker) return view;
+      speakingChat ??= view;
     }
   }
+  if (dedicated) return dedicated;
+  if (speakingChat) return speakingChat;
   // No audio model loaded: never let Eject or the header act on the chat model.
   return {
     status: {
@@ -828,4 +854,45 @@ export function audioModelToReplace(
   if (!status?.is_audio || !status.active_model) return null;
   const current = status.model_identifier || status.active_model;
   return current !== target && status.active_model !== target ? current : null;
+}
+
+export function audioRestoreRequest(
+  status: InferenceStatusResponse,
+  modelPath: string,
+  lastLoad: LoadModelRequest | null,
+  defaults: Pick<
+    LoadModelRequest,
+    "hf_token" | "max_seq_length" | "audio_device"
+  >,
+): LoadModelRequest {
+  const ids = [modelPath, status.model_identifier, status.active_model];
+  const base =
+    lastLoad && ids.includes(lastLoad.model_path)
+      ? lastLoad
+      : {
+          ...defaults,
+          max_seq_length:
+            status.requested_context_length || defaults.max_seq_length,
+          model_path: modelPath,
+          load_in_4bit: false,
+          is_lora: false,
+          gguf_variant: status.gguf_variant ?? null,
+          trust_remote_code: status.inference?.trust_remote_code === true,
+          alongside: true,
+          // GGUF ignores audio_device: RAM placement is manual zero layers, as the ordinary load sends.
+          ...(status.is_gguf &&
+          (defaults.audio_device === "cpu" || status.resident_on_gpu === false)
+            ? // biome-ignore lint/style/useNamingConvention: API schema
+              {
+                gpu_memory_mode: "manual" as const,
+                gpu_layers: 0,
+                speculative_type: "off" as const,
+              }
+            : {}),
+        };
+  return {
+    ...base,
+    load_request_id: crypto.randomUUID(),
+    force_cancel_active: false,
+  };
 }

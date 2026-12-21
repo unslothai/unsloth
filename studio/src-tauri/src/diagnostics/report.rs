@@ -38,6 +38,14 @@ pub(crate) fn render_report(
         std::env::var_os("APPIMAGE").is_some()
     ));
     raw.push_str(&format!(
+        "appimage_webkit_mode={}\n",
+        crate::appimage_webkit::mode_label(|name| std::env::var_os(name))
+    ));
+    raw.push_str(&format!(
+        "appimage_webkit_reason={}\n",
+        crate::appimage_webkit::reason_label(|name| std::env::var_os(name))
+    ));
+    raw.push_str(&format!(
         "cpu_logical_count={}\n",
         std::thread::available_parallelism()
             .map(|n| n.get().to_string())
@@ -733,6 +741,21 @@ mod tests {
         let studio = studio_dir().display().to_string();
         assert!(!report.contains(&studio));
         assert!(report.contains("<studio_home>"));
+    }
+
+    #[test]
+    fn report_says_why_an_appimage_picked_its_webkit() {
+        let report = render_report(
+            DiagnosticsSnapshot::default(),
+            FrontendSupportSnapshot::default(),
+            None,
+        );
+        // process.rs tests set APPIMAGE under their own lock, so either label can show here.
+        let reasons: Vec<&str> = report
+            .lines()
+            .filter_map(|line| line.strip_prefix("appimage_webkit_reason="))
+            .collect();
+        assert!(matches!(reasons[..], ["none" | "unknown"]), "{reasons:?}");
     }
 
     fn server_log_dir(tag: &str) -> PathBuf {

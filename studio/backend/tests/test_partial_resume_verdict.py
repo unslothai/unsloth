@@ -26,8 +26,7 @@ NONCE_PARTIAL = f"{BLOB}.deadbeef{hf_cache_state.INCOMPLETE_SUFFIX}"
 
 @pytest.fixture
 def cache(monkeypatch, tmp_path):
-    """A repo cache with a legacy huggingface_hub installed, so only the per-file check can
-    reject a partial."""
+    """A legacy huggingface_hub is installed, so only the per-file check can reject a partial."""
     root = tmp_path / "hub"
     entry = root / "models--Org--Model"
     (entry / "blobs").mkdir(parents = True)
@@ -41,8 +40,7 @@ def cache(monkeypatch, tmp_path):
 
 
 def _record(transport: str, entry: Path):
-    """What a worker leaves behind: the manifest the row reads, and the marker naming the
-    writer that produced the partial."""
+    """A worker leaves a manifest and a marker naming the writer of its partial."""
     download_manifest.write_manifest(
         "model",
         "Org/Model",
@@ -64,8 +62,7 @@ def test_a_reopenable_http_partial_can_be_resumed(cache):
 
 
 def test_a_nonce_partial_cannot_be_resumed_by_any_writer(cache):
-    """The bug: hub <= 1.17 is installed and the marker says HTTP, so a version-only check
-    said Resume. This file was written by a 1.18+ client and will be purged, not continued."""
+    """Version-only check resumed HTTP partials on hub<=1.17; 1.18+ nonce partial is purged."""
     _record("http", cache)
     _partial(cache, NONCE_PARTIAL)
     assert partial_resume_available("model", "Org/Model", "Q4_K_M") is False
@@ -83,8 +80,7 @@ def test_a_row_with_no_partial_left_has_nothing_to_resume(cache):
 
 
 def test_a_writer_that_cannot_reopen_anything_never_promises_a_resume(cache, monkeypatch):
-    """The ordinary install: hub >= 1.18 refetches from zero, so even a legacy-named
-    survivor is litter."""
+    """With hub >= 1.18 the refetch starts from zero, so even a legacy-named partial is litter."""
     monkeypatch.setattr(hf_cache_state, "hf_partials_are_resumable", lambda _root = None: False)
     _record("http", cache)
     _partial(cache, LEGACY_PARTIAL)
@@ -137,8 +133,7 @@ def _record_with_companion(transport: str, entry: Path):
 
 
 def test_a_companion_partial_from_another_transport_is_not_a_resume(cache):
-    """The companion is governed by .transport.companion, not by this variant's marker.
-    prepare_cache_for_transport purges it on an HTTP run, so it cannot back a Resume."""
+    """Governed by .transport.companion, not this marker; an HTTP run purges it, so no Resume."""
     _record_with_companion("http", cache)
     download_registry._write_companion_marker(cache, "xet")
     _partial(cache, f"{COMPANION}{hf_cache_state.INCOMPLETE_SUFFIX}")
@@ -159,8 +154,7 @@ def test_an_unmarked_companion_partial_is_not_a_resume(cache):
 
 
 def test_the_variants_own_partial_still_decides_for_the_variant(cache):
-    """A companion marker disagreeing says nothing about the main shard, which this
-    variant's own marker vouches for."""
+    """A disagreeing companion says nothing of the main shard; the variant's marker decides."""
     _record_with_companion("http", cache)
     download_registry._write_companion_marker(cache, "xet")
     _partial(cache, LEGACY_PARTIAL)
@@ -172,8 +166,7 @@ def test_the_variants_own_partial_still_decides_for_the_variant(cache):
 
 @pytest.fixture
 def split_cache(monkeypatch, tmp_path):
-    """Two active entries for one repo. The names are stand-ins so the test also runs on a
-    case-insensitive filesystem, where the real pair cannot coexist."""
+    """Stand-in names for a pair that cannot coexist on case-insensitive filesystems."""
     root = tmp_path / "hub"
     first = root / "models--Org--Model"
     second = root / "models--Org--Model.case-variant"
@@ -272,8 +265,7 @@ def test_another_roots_partial_does_not_vouch_for_this_row(two_roots):
 
 
 def test_a_remembered_roots_own_partial_still_resumes(two_roots):
-    """And the other direction: the row's bytes are reopenable and its manifest lives in that
-    root's scope, so the verdict may not be lost just because the active root is empty."""
+    """A remembered root's partial still resumes though the active root is empty; bytes reopen."""
     active, previous = two_roots
     _record_in(previous, "http", "Q4_K_M")
     _partial(previous, LEGACY_PARTIAL)

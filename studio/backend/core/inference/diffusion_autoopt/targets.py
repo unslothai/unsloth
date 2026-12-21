@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exact attribute resolvers feed primitives; by-type denoisers() serves profile, audit and no-data
-families, and never feeds a primitive of a registered family"""
+"""Attribute resolvers feed primitives; by-type denoisers() never feed a registered family."""
 
 from __future__ import annotations
 
@@ -15,9 +14,24 @@ HOOKED_ATTRS: tuple[str, ...] = DIT_ATTRS + ("unet",)
 # Named partitions a modular workflow compiles through a view (MiniMax-H3's reference DiT).
 PARTITION_ATTRS: tuple[str, ...] = ("transformer_ref",)
 
-# U-Net denoisers ship no ``_repeated_blocks``, so the regional compile cannot reach them; these classes get a
-# WHOLE-module static compile (diffusion_speed).
+# Whole-module U-Net compile only under max-autotune or UNSLOTH_DIFFUSION_UNET_REGIONAL=0.
 UNET_WHOLE_COMPILE: frozenset[str] = frozenset({"UNet2DConditionModel"})
+# SDXL 1024^2 on A100: 19 graphs, 55 s cold vs 154 s whole. Resnets/samplers are needed: step 97.3 ms eager,
+# transformer blocks only 91.2, all four 83.1, whole module 82.5.
+UNET_REGIONAL_BLOCKS: tuple[str, ...] = (
+    "BasicTransformerBlock",
+    "ResnetBlock2D",
+    "Downsample2D",
+    "Upsample2D",
+)
+UNET_REGIONAL_ENV = "UNSLOTH_DIFFUSION_UNET_REGIONAL"
+
+
+def unet_regional_enabled() -> bool:
+    import os
+    raw = (os.environ.get(UNET_REGIONAL_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
 
 # Component names that are never a denoiser even when they are a ModelMixin with repeated blocks.
 _NOT_DENOISERS = (
@@ -52,7 +66,6 @@ def denoiser_dits(pipe: Any) -> list:
 
 
 def denoiser_unet(pipe: Any) -> Any:
-    """The pipe's U-Net when its class is on the whole-compile list, else None."""
     unet = getattr(pipe, "unet", None)
     if unet is not None and type(unet).__name__ in UNET_WHOLE_COMPILE:
         return unet
@@ -101,10 +114,7 @@ def _components(pipe: Any) -> dict:
 
 
 def denoisers(pipe: Any, family: Any = None) -> list:
-    """Denoiser modules of ``pipe`` resolved by type, primary first.
-
-    Order: ``family.denoiser_attr`` (``unet`` for SDXL), the standard DiT attributes, named partitions, then any other
-    ``ModelMixin`` component that declares repeated blocks and is not a VAE / encoder / ControlNet."""
+    """Denoisers by type, primary first; the fallback scan skips VAEs, encoders and ControlNets."""
     found: list = []
     attr = getattr(family, "denoiser_attr", None)
     if isinstance(attr, str) and attr:
@@ -128,6 +138,5 @@ def discovered_only(pipe: Any, family: Any = None) -> list:
 
 # ------------------------------------------------------------------------------------------------------- runners
 def runner_for(base: Any, runner: Optional[Any] = None) -> Any:
-    """The pipeline that executes a call: ``runner`` when a workflow swapped one in (from_pipe img2img / inpaint,
-    the I2V class swap, LTX-2.5's condition pipe), else ``base``."""
+    """Pipe that runs a call: runner if a workflow swapped one in (img2img, I2V), else base."""
     return runner if runner is not None else base
