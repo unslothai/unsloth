@@ -256,6 +256,25 @@ def test_a_request_resets_only_where_search_can_follow_and_names_only_an_offered
     assert whole > retrieval_budget(1200, 200, after, reply_returns = True)
 
 
+def test_recovering_thought_restates_the_task(archive_calls):
+    task = {"role": "user", "content": "Audit the pending releases. " * 25}
+    result = _fit(
+        _backend(),
+        [
+            task,
+            {"role": "assistant", "content": "", "reasoning_content": "progress " * 700},
+            {"role": "user", "content": "Continue the task."},
+        ],
+        context_policy = "checkpoint",
+        thread_id = "thread-1",
+        tool_loop = True,
+        tools = [WEB, SEARCH],
+        force_reset = True,
+        recovering_thought = True,
+    )
+    assert task in result["messages"]
+
+
 def test_a_checkpoint_reset_restates_the_previous_turn(archive_calls):
     """The orchestrator fit (MLX, managed engines) restates the reply a follow-up points at."""
     previous = [
