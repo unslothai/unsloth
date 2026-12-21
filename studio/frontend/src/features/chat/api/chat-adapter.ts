@@ -589,8 +589,8 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 
-function askUserTool(userMessages: string[], pairId?: string): string[] {
-  return !pairId &&
+function askUserTool(userMessages: string[], interactive = true): string[] {
+  return interactive &&
     useChatPreferencesStore.getState().followUpQuestions &&
     !askUserSkipped(userMessages.at(-1), translate("askUser.skipMessage"))
     ? [ASK_USER_TOOL_NAME]
@@ -7698,7 +7698,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
-                      ...askUserTool(userTexts(outboundMessages), options.pairId),
+                      ...askUserTool(userTexts(outboundMessages), !options.pairId && !queuedRunSettings),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -7942,7 +7942,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
-                    ...askUserTool(userTexts(outboundMessages), options.pairId),
+                    ...askUserTool(userTexts(outboundMessages), !options.pairId && !queuedRunSettings),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),

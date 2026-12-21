@@ -58,7 +58,7 @@ test("the user's reply marks the matching option", () => {
   assert.equal(askUserChosen(options, null), -1);
 });
 
-test("the Settings switch decides whether the chat asks for ask_user", () => {
+test("only interactive chats can opt into follow-up questions", () => {
   const adapter = readFileSync(
     new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
     "utf8",
@@ -69,13 +69,13 @@ test("the Settings switch decides whether the chat asks for ask_user", () => {
   );
   assert.equal(
     adapter.match(
-      /\.\.\.askUserTool\(userTexts\(outboundMessages\), options\.pairId\),/g,
+      /\.\.\.askUserTool\(userTexts\(outboundMessages\), !options\.pairId && !queuedRunSettings\),/g,
     )?.length,
     2,
   );
   assert.match(
     adapter,
-    /!pairId &&\s+useChatPreferencesStore\.getState\(\)\.followUpQuestions &&\s+!askUserSkipped\(/,
+    /interactive &&\s+useChatPreferencesStore\.getState\(\)\.followUpQuestions &&\s+!askUserSkipped\(/,
   );
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
 });
