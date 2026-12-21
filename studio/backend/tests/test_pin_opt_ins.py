@@ -29,6 +29,9 @@ ALL = (
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
     "GGML_CPU_Q4K_ROUTE4",
+    "GGML_ALLOC_NEMO_PAIR",
+    "LLAMA_NEMOCHONK_LM_MIX",
+    "LLAMA_Q35_ORDER",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -648,3 +651,68 @@ def test_vnni_probe_needs_x86_64(monkeypatch, platform_name, machine):
         assert lc._cpu_has_avx512_vnni() is False
     finally:
         lc._cpu_has_avx512_vnni.cache_clear()
+
+
+PAIR, MIX, Q35 = "GGML_ALLOC_NEMO_PAIR", "LLAMA_NEMOCHONK_LM_MIX", "LLAMA_Q35_ORDER"
+NEW_LIBS = {
+    "libggml-base.so": (PAIR,),
+    "libllama.so.1.1.1": ("LLAMA_GRAMMAR_INDEX", MIX, Q35),
+}
+
+
+def test_nemochonk_moe_cache_launch_gets_pair_and_mix(tmp_path):
+    binary = _build(tmp_path, NEW_LIBS)
+    assert _run(binary, CACHE, arch = "nemochonk") == ([PAIR, MIX], {PAIR: "1", MIX: "1"})
+    assert _run(binary, [], env = {"LLAMA_ARG_MOE_CACHE_MIB": "9000"}, arch = "nemochonk")[0] == [
+        PAIR,
+        MIX,
+    ]
+    # No MoE cache (resident or plain -ot plan), cache switched off, another model, another backend, two GPUs.
+    assert _run(binary, [], arch = "nemochonk") == ([], {})
+    assert _run(binary, ["--moe-cache-mib", "0"], arch = "nemochonk") == ([], {})
+    assert not {PAIR, MIX} & set(_run(binary, CACHE, arch = "qwen4exp")[0])
+    for backend in ("rocm", "vulkan", "metal", "cpu", "unified"):
+        assert _run(binary, CACHE, arch = "nemochonk", backend = backend) == ([], {})
+    assert _run(binary, CACHE, arch = "nemochonk", n_gpus = 2) == ([], {})
+
+
+def test_nemochonk_mix_is_stacked_on_the_pair_pack(tmp_path, monkeypatch):
+    binary = _build(tmp_path, NEW_LIBS)
+    for value in ("0", ""):
+        done, env = _run(binary, CACHE, env = {PAIR: value}, arch = "nemochonk")
+        assert done == [] and env == {PAIR: value}
+    assert _run(binary, CACHE, env = {PAIR: "1"}, arch = "nemochonk") == ([MIX], {PAIR: "1", MIX: "1"})
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_PAIR_PACK", "off")
+    assert _run(binary, CACHE, arch = "nemochonk") == ([], {})
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_PAIR_PACK", "on")
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_LM_MIX", "off")
+    assert _run(binary, CACHE, arch = "nemochonk") == ([PAIR], {PAIR: "1"})
+
+
+def test_nemochonk_rows_dormant_without_the_markers(tmp_path):
+    # r14.2: neither library reads them. A build with only the pair pack gets only the pair pack.
+    assert _run(_build(tmp_path), CACHE, arch = "nemochonk") == ([], {})
+    only_pair = tmp_path / "pair"
+    only_pair.mkdir()
+    assert _run(
+        _build(only_pair, {"libggml-base.so": (PAIR,), "libllama.so.1.1.1": ()}),
+        CACHE,
+        arch = "nemochonk",
+    )[0] == [PAIR]
+
+
+def test_q35_order_dense_qwen35_on_one_cuda_gpu(tmp_path, monkeypatch):
+    binary = _build(tmp_path, NEW_LIBS)
+    assert _run(binary, [], arch = "qwen35") == ([Q35], {Q35: "1"})
+    for arch in ("qwen35moe", "qwen4exp", "gemma4"):
+        assert Q35 not in _run(binary, [], arch = arch)[0]
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert _run(binary, [], arch = "qwen35", backend = backend) == ([], {})
+    assert _run(binary, [], arch = "qwen35", n_gpus = 2) == ([], {})
+    stock = tmp_path / "stock"
+    stock.mkdir()
+    assert _run(_build(stock), [], arch = "qwen35") == ([], {})
+    for value in ("0", "", "1"):
+        assert _run(binary, [], env = {Q35: value}, arch = "qwen35") == ([], {Q35: value})
+    monkeypatch.setenv("UNSLOTH_Q35_ORDER", "off")
+    assert _run(binary, [], arch = "qwen35") == ([], {})

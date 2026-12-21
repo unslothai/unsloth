@@ -14012,6 +14012,9 @@ class _PinOptIn:
     gpu_only: bool = False
 
 
+_GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
+_NEMOCHONK_ARCHS = frozenset({"nemochonk"})
+
 # GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
 _GGML_TYPE_NVFP4 = 40
 _GGML_CPU_FP4_LIB_GLOBS = ("libggml-cpu*.so*", "ggml-cpu*.dll", "llama-server")
@@ -14088,16 +14091,19 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """MoE cache on: the last --moe-cache-mib, else its env twin, is auto or > 0."""
+    if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
+        return _argv_moe_cache_enabled(cmd)
+    return _argv_moe_cache_enabled(
+        ["--moe-cache-mib", str(env.get("LLAMA_ARG_MOE_CACHE_MIB") or "")]
+    )
+
+
 def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """MoE cache on (last --moe-cache-mib, else its env twin, is auto or > 0) and the weights stay mmap-loaded:
     no --load-mode none / mlock / dio and no env twin selecting one, so spilled experts sit in a CPU_Mapped buffer."""
-    if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
-        cache_on = _argv_moe_cache_enabled(cmd)
-    else:
-        cache_on = _argv_moe_cache_enabled(
-            ["--moe-cache-mib", str(env.get("LLAMA_ARG_MOE_CACHE_MIB") or "")]
-        )
-    if not cache_on:
+    if not _moe_cache_on(cmd, env):
         return False
     _mlock, reserves_ram, direct_io = resolve_effective_load_state(list(cmd), env)
     return not reserves_ram and not direct_io
@@ -14239,6 +14245,38 @@ _PIN_OPT_INS = (
         single_gpu = False,
         host = lambda: _cpu_has_avx512_vnni(),  # late bound: tests swap the probe
         cpu_types = frozenset({_GGML_TYPE_Q4_K}),
+    ),
+    # NemoChonk layer-major expert pairs with the MoE cache on one CUDA card (spilled plans): the allocator packs
+    # whole lifetimes largest first, so the pair's up products stop fragmenting the compute buffer. Studio argv,
+    # NemoChonk-Nano-95B-A7B UD-Q4_K_XL on an RTX 5080 16 GB: prompt 8K +15.6%, 32K +17.2%, 64K +7.9%, decode
+    # flat, same text, same context and expert slots. llama.cpp only engages it on the exact NemoChonk pair graph.
+    _PinOptIn(
+        "GGML_ALLOC_NEMO_PAIR",
+        "UNSLOTH_NEMOCHONK_PAIR_PACK",
+        _GGML_BASE_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _moe_cache_on,
+    ),
+    # Stacked on GGML_ALLOC_NEMO_PAIR (measured with it): the pair's attention write is ordered before the two up
+    # products, so more pairs fit without a split. Same runs, on top of the pair pack: prompt 32K +8.6%, 64K-deep
+    # prompt +2.0%, decode flat, greedy text identical (24/24, through a 64K context).
+    _PinOptIn(
+        "LLAMA_NEMOCHONK_LM_MIX",
+        "UNSLOTH_NEMOCHONK_LM_MIX",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        requires = ("GGML_ALLOC_NEMO_PAIR",),
+        when = _moe_cache_on,
+    ),
+    # Qwen3.5 dense: an output-free prompt ubatch skips the last full-attention layer's Q and attention, whose
+    # result the zero-row output gather drops anyway (KV cache unchanged). Studio argv, one RTX 5090 (WSL2):
+    # Qwen3.5-9B prompt 64K +4.9% / 128K +5.2%, Qwen3.5-4B +4.7% / +6.0% (A/A under 1%), decode within noise,
+    # same text. Single device only (llama.cpp gates it too).
+    _PinOptIn(
+        "LLAMA_Q35_ORDER",
+        "UNSLOTH_Q35_ORDER",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
     ),
 )
 

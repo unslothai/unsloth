@@ -33,6 +33,7 @@ CELLS = {
     "g_cpu": "cpu-linux|gemma4_26b_a4b_q4kxl|v00|g0|r32|pin_oi_lib",
     "ink12_ot": "cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|pin_oi_lib_ot",
     "ink24": "cuda-linux|inkling2_mini_q4kxl|v24|g4|r64|pin_oi_lib",
+    "nc16": "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r64|pin_oi_lib",
 }
 FP4 = "GGML_CPU_FP4_ROWS4"
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
@@ -173,3 +174,13 @@ def test_route4_reaches_gemma_q4k_experts_on_the_cpu_only(plans):
         assert _env(plans[key], ROUTE4) == "1", key
     for key in ("g12", "g24", "g16_rocm", "q4", "ink_cpu", "ink12_ot", "g12_stock"):
         assert _env(plans[key], ROUTE4) is None, key
+
+
+def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
+    env = plans["nc16"].get("env_added") or {}
+    assert plans["nc16"].get("argv") and "--moe-cache-mib" in plans["nc16"]["argv"]
+    assert env.get("GGML_ALLOC_NEMO_PAIR") == "1" and env.get("LLAMA_NEMOCHONK_LM_MIX") == "1"
+    for key in ("g12", "g24", "q4", "ink", "g_cpu"):
+        row = plans[key].get("env_added") or {}
+        assert "GGML_ALLOC_NEMO_PAIR" not in row and "LLAMA_NEMOCHONK_LM_MIX" not in row, key
+        assert "LLAMA_Q35_ORDER" not in row, key
