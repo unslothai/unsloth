@@ -54122,12 +54122,13 @@ class LlamaCppBackend:
                                 else env
                             )
                             # The slim NemoChonk drafter's ubatch is added after _last_spawn_cmd; keep it with its env.
-                            if (
+                            _nc_slim_retry_ub = (
                                 self._architecture == "nemochonk"
                                 and _SHARE_COMPUTE_BUFFERS_ENV not in env
                                 and _retry_env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1"
                                 and not _extra_args_set_any_flag(cmd, {"--spec-draft-n-ubatch"})
-                            ):
+                            )
+                            if _nc_slim_retry_ub:
                                 cmd = [
                                     *cmd,
                                     "--spec-draft-n-ubatch",
@@ -54224,6 +54225,10 @@ class LlamaCppBackend:
                                         _nd_reason,
                                     )
                                     _nd_tail = cmd[_textonly_spec_at + len(spec_flags) :]
+                                    if _nc_slim_retry_ub:
+                                        _nd_tail = _strip_flag_pairs(
+                                            _nd_tail, frozenset({"--spec-draft-n-ubatch"})
+                                        )
                                     _nd_stripped_extras: Optional[List[str]] = None
                                     if (
                                         _extra_args_requests_mtp(extra_args, env = _launch_spec_env)

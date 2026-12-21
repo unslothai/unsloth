@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """A confirmed projector startup failure retries NemoChonk text-only with the vision attempt's env. When that env
-carries the slim MTP drafter's LLAMA_SHARE_COMPUTE_BUFFERS=1, the retry argv must keep --spec-draft-n-ubatch 256."""
+carries the slim MTP drafter's LLAMA_SHARE_COMPUTE_BUFFERS=1, the retry argv must keep --spec-draft-n-ubatch 256,
+and the drafter-less relaunch after that retry must drop it with the drafter."""
 
 from __future__ import annotations
 
@@ -26,10 +27,10 @@ import _launch_plan_harness as h  # noqa: E402
 MODEL = "nemochonk_95b_a7b_q4kxl"
 
 
-def _capture(root: Path) -> None:
+def _capture(root: Path, mode: str) -> None:
     from core.inference.llama_cpp import LlamaCppBackend
 
-    os.environ["LAUNCH_PLAN_TEXTONLY_RETRY"] = "1"
+    os.environ["LAUNCH_PLAN_TEXTONLY_RETRY"] = mode
     LlamaCppBackend._find_free_port = staticmethod(lambda: 18443)
     models = root / "models"
     h.materialize(str(models))
@@ -46,16 +47,25 @@ def _capture(root: Path) -> None:
 
 
 if __name__ == "__main__":
-    _capture(Path(sys.argv[1]))
+    _capture(Path(sys.argv[1]), sys.argv[2])
+
+
+def _rows(tmp_path_factory, mode: str, key: str):
+    root = tmp_path_factory.mktemp(f"nemo_slim_retry_{mode}")
+    subprocess.run([sys.executable, __file__, str(root), mode], check = True, timeout = 300)
+    rows = json.loads((root / "plans.json").read_text())
+    assert all(not r["error"] and r.get(key) for r in rows.values()), rows
+    return rows
 
 
 @pytest.fixture(scope = "module")
 def rows(tmp_path_factory):
-    root = tmp_path_factory.mktemp("nemo_slim_retry")
-    subprocess.run([sys.executable, __file__, str(root)], check = True, timeout = 300)
-    rows = json.loads((root / "plans.json").read_text())
-    assert all(not r["error"] and r.get("retry_argv") for r in rows.values()), rows
-    return rows
+    return _rows(tmp_path_factory, "1", "retry_argv")
+
+
+@pytest.fixture(scope = "module")
+def nodraft_rows(tmp_path_factory):
+    return _rows(tmp_path_factory, "nodraft", "nodraft_argv")
 
 
 def test_retry_keeps_slim_draft_ubatch_with_shared_buffers(rows):
@@ -74,3 +84,11 @@ def test_retry_without_slim_adds_nothing(rows):
     assert "--mmproj" not in r_argv
     assert "LLAMA_SHARE_COMPUTE_BUFFERS" not in r_env
     assert "--spec-draft-n-ubatch" not in r_argv
+
+
+def test_nodraft_relaunch_drops_slim_draft_ubatch(nodraft_rows):
+    row = nodraft_rows["slim"]
+    assert h.flag(row["retry_argv"], "--spec-draft-n-ubatch") == "256"
+    nd = row["nodraft_argv"]
+    assert "--model-draft" not in nd and "--mmproj" not in nd
+    assert "--spec-draft-n-ubatch" not in nd

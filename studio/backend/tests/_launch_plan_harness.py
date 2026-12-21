@@ -1196,8 +1196,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     caught = {}
     base_env = dict(os.environ)
     # LAUNCH_PLAN_TEXTONLY_RETRY=1: the first launch fails as an unknown projector, so load_model takes the
-    # text-only retry (_start_llama_process), whose argv and env are caught as retry_*.
-    retry_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
+    # text-only retry (_start_llama_process), whose argv and env are caught as retry_*. "nodraft": that retry
+    # fails on its drafter too, and the drafter-less relaunch is caught as nodraft_*.
+    nodraft_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "nodraft"
+    retry_mode = nodraft_mode or os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
     in_start = []
 
     class _PlanOnly(sp.Popen):
@@ -1210,19 +1212,22 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             ):
                 env = kw.get("env") or {}
                 pre = "retry_" if retry_mode and "argv" in caught else ""
+                if pre and nodraft_mode and "retry_argv" in caught:
+                    pre = "nodraft_"
                 caught[pre + "argv"] = [str(x) for x in args]
                 caught[pre + "env_added"] = {k: v for k, v in env.items() if base_env.get(k) != v}
                 caught[pre + "env_removed"] = sorted(k for k in base_env if k not in env)
                 if pre:
                     caught["retry_via_start"] = bool(in_start)
-                elif retry_mode and "--mmproj" in args:
+                fail = None
+                if not pre and retry_mode and "--mmproj" in args:
+                    fail = "clip: unknown projector type"
+                elif pre == "retry_" and nodraft_mode:
+                    fail = "loading draft model\\nfailed to create llama_context"
+                if fail:
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
                     super().__init__(
-                        [
-                            sys.executable,
-                            "-c",
-                            "print('clip: unknown projector type'); raise SystemExit(1)",
-                        ],
+                        [sys.executable, "-c", f"print('{fail}'); raise SystemExit(1)"],
                         *pa,
                         **kw,
                     )
@@ -1243,7 +1248,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 in_start.pop()
 
         def _first_launch_fails(self, *x, **k):
-            if "retry_argv" in caught:
+            if ("nodraft_argv" if nodraft_mode else "retry_argv") in caught:
                 return True
             p = getattr(self, "_process", None)
             if p is not None:
@@ -1446,6 +1451,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         retry_argv = caught.get("retry_argv"),
         retry_env_added = caught.get("retry_env_added"),
         retry_via_start = caught.get("retry_via_start"),
+        nodraft_argv = caught.get("nodraft_argv"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
         requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
