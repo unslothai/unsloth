@@ -184,6 +184,20 @@ PROFILES = {
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
     # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
     "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
+    # A ROCm build with unslothai/llama.cpp#799 + its HIP CPU expert switch (every string the rule needs), the pin opt-ins
+    # (LLAMA_KV_LEND) too, on a 6-core host behind a PCIe 3 x16 slot; "_nofix": the same build without the device-lookup share.
+    "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
+    "hip_cpu_miss_lib_nofix": {
+        "pin_oi_lib": True,
+        "hip_cpu_miss_lib": "nofix",
+        "rocm_torch": "gfx1201",
+    },
+    "hip_cpu_miss_lib_off": {
+        "pin_oi_lib": True,
+        "hip_cpu_miss_lib": True,
+        "rocm_torch": "gfx1201",
+        "env": {"UNSLOTH_MOE_CPU_MISS": "0"},
+    },
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -472,6 +486,9 @@ def cells(full = None):
     for group in ("rocm-linux", "cuda-linux"):
         for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
+    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_nofix", "hip_cpu_miss_lib_off"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
+    add("rocm-linux", "qwen4_35b_a3b_iq3xxs", 16, 4, 64, "hip_cpu_miss_lib")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
@@ -1541,6 +1558,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._fitter_has_marker = lambda b, m: m == (
             b"draft shares compute buffers with target",
         ) or _ha_marker(b, m)
+    if prof.get("hip_cpu_miss_lib") and hasattr(L, "_ROCM_CPU_MISS_LLAMA_STRINGS"):
+        _cm_reads = L._lib_reads_env
+        _cm_names = frozenset(L._ROCM_CPU_MISS_LLAMA_STRINGS) | frozenset(
+            L._ROCM_CPU_MISS_HIP_STRINGS
+        )
+        if prof["hip_cpu_miss_lib"] == "nofix":
+            _cm_names -= {"LLAMA_MOE_CPU_MISS_DEV_SHARE"}
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
+            d, g, name, *a, **k
+        )
+        L._amd_host_link_gbps = lambda *a, **k: 15.76
+        L._moe_cpu_miss_physical_cores = lambda: 6
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = (
