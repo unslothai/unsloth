@@ -671,15 +671,38 @@ def _local_model_classification_for_task(
     return task, audio_type
 
 
+def gguf_folder_edit_only(folder: Path, name: str) -> bool:
+    """Whether every quant in ``folder`` is named for a family that only edits images."""
+    from core.inference.diffusion_families import detect_family
+    from hub.utils.gguf import list_local_gguf_variants
+
+    families = [
+        detect_family(f"{name}/{variant.filename}")
+        for variant in list_local_gguf_variants(str(folder))[0]
+    ]
+    return bool(families) and all(family is not None and family.edit for family in families)
+
+
 def local_image_edit_only(model, task: Optional[str]) -> bool:
     if task != "text-to-image":
         return False
     from core.inference.diffusion_families import is_edit_only_pick
+    from core.inference.diffusion_local_files import resolve_local_single_file
 
-    path = Path(model.path)
-    is_file = path.suffix.lower() in (".gguf", ".safetensors")
-    pick = (str(path.parent), path.name) if is_file else (str(path), None)
-    return is_edit_only_pick(*pick) or bool(model.model_id and is_edit_only_pick(model.model_id))
+    try:
+        path = Path(model.path)
+        if path.suffix.lower() in (".gguf", ".safetensors"):
+            pick = (str(path.parent), path.name)
+        else:
+            # A folder with one checkpoint loads that file, so the file's name decides.
+            pick = (str(path), resolve_local_single_file(str(path)))
+        return (
+            is_edit_only_pick(*pick)
+            or bool(model.model_id and is_edit_only_pick(model.model_id))
+            or (pick[1] is None and gguf_folder_edit_only(path, path.name))
+        )
+    except Exception:  # noqa: BLE001 - one unreadable model must not unclassify the whole listing
+        return False
 
 
 def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str]]:

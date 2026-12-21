@@ -585,7 +585,8 @@ def resolve_local_media_path(name: str, *, task: str) -> Optional[MediaModelPick
             continue
         if same_identity(name, generator_name(pick.model_path, pick.gguf_filename)):
             return replace(pick, model_id = pick.model_path)
-    if is_network_or_device_path(name):
+    # "org/repo" is a repo id even where such a folder exists; no repo id starts with a dot.
+    if is_network_or_device_path(name) or not (os.path.isabs(name) or name.startswith(".")):
         return None
     if _loadable_directory(Path(name)):
         return MediaModelPick(name, name)

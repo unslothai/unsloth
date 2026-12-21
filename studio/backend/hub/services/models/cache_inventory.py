@@ -765,6 +765,11 @@ def _scan_cached_gguf(
                 }
                 if row_audio_workflows is not None:
                     row["audio_workflows"] = row_audio_workflows
+                if row_task == "text-to-image" and (
+                    folder := gguf_identity.load_snapshot or gguf_snapshot
+                ):
+                    from hub.services.models.catalog_classification import gguf_folder_edit_only
+                    row["edit_only"] = gguf_folder_edit_only(Path(folder), repo_id)
                 last_modified = max(last_modified, (existing or {}).get("last_modified", 0.0))
                 if last_modified > 0:
                     row["last_modified"] = last_modified

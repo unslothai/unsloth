@@ -72,9 +72,15 @@ def test_nothing_outside_the_folder_or_unloadable_resolves(tmp_path, scanned, fi
     assert _resolve(f"{folder}:{file}") is None
 
 
-def test_a_repo_id_is_never_read_as_a_path(scanned):
-    assert _resolve("org/repo") is None
-    assert _resolve("org/repo:Q4_K_M.gguf") is None
+def test_a_repo_id_is_never_read_as_a_path(tmp_path, monkeypatch, scanned):
+    for folder, name in (("org/repo", "only.safetensors"), ("org/pipe", "model_index.json")):
+        (tmp_path / folder).mkdir(parents = True)
+        (tmp_path / folder / name).write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    for name in ("org/repo", "org/pipe", "org/repo:only.safetensors"):
+        assert _resolve(name) is None
+    # The CLI passes a path as typed.
+    assert _resolve("./org/pipe").model_path == "./org/pipe"
 
 
 @pytest.mark.skipif(index.os.name == "nt", reason = "a // path is a network share there")
@@ -208,3 +214,44 @@ def test_cached_rows_flag_models_that_only_edit():
     assert flag("org/QwenImageEdit-2511-GGUF")
     assert not flag("org/Qwen-Image-2.1-GGUF")
     assert not flag("org/QwenImageEdit-2511-GGUF", "text-generation")
+
+
+@pytest.mark.parametrize(
+    "files, edit_only",
+    [
+        (["QwenImageEdit-2511.safetensors"], True),
+        (["sdxl-merge.safetensors"], False),
+        (["QwenImageEdit-2511-Q4_K_M.gguf", "QwenImageEdit-2511-Q8_0.gguf"], True),
+        (["QwenImageEdit-2511-Q4_K_M.gguf", "flux1-merge-Q8_0.gguf"], False),
+    ],
+)
+def test_a_plainly_named_folder_is_judged_by_its_files(tmp_path, files, edit_only):
+    from hub.services.models.catalog_classification import local_image_edit_only
+
+    folder = tmp_path / "bundle"
+    folder.mkdir()
+    for name in files:
+        (folder / name).write_bytes(b"x")
+    row = SimpleNamespace(path = str(folder), model_id = None)
+    assert local_image_edit_only(row, IMAGE_TASK) is edit_only
+
+
+@pytest.mark.parametrize("stem, edit_only", [("QwenImageEdit-2511", True), ("flux1-merge", False)])
+def test_a_cached_gguf_repo_is_judged_by_its_files(tmp_path, monkeypatch, stem, edit_only):
+    from huggingface_hub import scan_cache_dir
+
+    from hub.schemas.inventory import CachedGgufRepo
+    from hub.services.models import cache_inventory
+
+    repo, sha = tmp_path / "models--org--bundle-GGUF", "a" * 40
+    snapshot = repo / "snapshots" / sha
+    snapshot.mkdir(parents = True)
+    (repo / "blobs").mkdir()
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text(sha)
+    (snapshot / f"{stem}-Q4_K_M.gguf").write_bytes(b"x" * 64)
+    monkeypatch.setattr(cache_inventory, "_cached_row_task", lambda *a, **k: IMAGE_TASK)
+    rows = cache_inventory._scan_cached_gguf(
+        cache_scans = [scan_cache_dir(tmp_path)], active_hub_cache = tmp_path
+    )
+    assert [CachedGgufRepo(**row).edit_only for row in rows] == [edit_only]
