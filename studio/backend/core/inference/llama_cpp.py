@@ -10792,7 +10792,6 @@ def _adapter_base_tensor(name: str) -> str:
 
 
 def _adapter_tensor_hits_lookup_table(name: str) -> bool:
-    """Whether an adapter tensor rides an input embedding or lazily read lookup table."""
     base = _adapter_base_tensor(name)
     return (
         base.startswith("token_embd")
@@ -10820,20 +10819,15 @@ def _adapter_file_hits_lookup_tables(path: str, size: int, mtime_ns: int) -> boo
                 f.seek(8 * n_dims + 4 + 8, 1)  # dims, ggml type, data offset
                 if _adapter_tensor_hits_lookup_table(raw.decode("utf-8", "replace")):
                     return True
-    except Exception as e:  # truncated or not a GGUF: keep the embeddings charged
+    except Exception as e:
         logger.debug("Adapter header read failed for %s (%s)", path, e)
         return True
     return False
 
 
 def _sidecar_adapters_hit_lookup_tables(extra_args: Optional[Iterable[str]]) -> bool:
-    """Whether a pass-through adapter targets token_embd or a per-layer lookup table.
-
-    llama-adapter.cpp allocates each LoRA pair on its base tensor's buffer and leaves every
-    other base tensor alone, so an adapter over attention / SSM / FFN weights does not change
-    how the input embeddings are mapped. One that targets those tables (or an adapter whose
-    header cannot be read) keeps them charged.
-    """
+    """llama-adapter.cpp puts each LoRA pair on its own base tensor's buffer, so only an adapter
+    on token_embd or a lookup table (or an unreadable one) changes how the embeddings map."""
     for path in _sidecar_adapter_paths(extra_args):
         try:
             st = os.stat(path)
@@ -20252,9 +20246,7 @@ class LlamaCppBackend:
             or _extra_args_set_any_flag(extra_args, _FIT_CONTROL_FLAGS)
             or any(source_env.get(name) for name in _FIT_CONTROL_ENV_VARS)
             or fit_is_enabled_in(extra_args)
-            # A pass-through adapter sits on its base tensor's buffer (llama-adapter.cpp); one on
-            # the embeddings or a lookup table (or unreadable) keeps the discount unspent. The
-            # rest are charged out of the discount by its callers.
+            # Callers charge the other adapters' bytes out of the discount.
             or _sidecar_adapters_hit_lookup_tables(extra_args)
         )
 
