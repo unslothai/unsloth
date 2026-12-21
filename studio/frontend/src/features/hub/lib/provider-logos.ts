@@ -376,3 +376,38 @@ export function resolveOwnerProviderLogo(
 	if (!isProviderRelabeledOwner(owner) || !repoName) return null;
 	return matchProviderLogo(repoName);
 }
+
+/**
+ * Case-insensitively resolve a model ID from a custom OpenAI-compatible
+ * provider (e.g. `mistral-5-nano`, `mistralai/mistral-5-nano`) to a known maker
+ * logo without altering Hub repo `matchProviderLogo` case-sensitivity.
+ */
+export function resolveCustomModelLogo(
+	modelId: string | null | undefined,
+): ProviderLogo | null {
+	const trimmed = modelId?.trim();
+	if (!trimmed) return null;
+	const slash = trimmed.indexOf("/");
+	const target = slash >= 0 ? trimmed.slice(slash + 1).trim() : trimmed;
+	if (slash >= 0) {
+		const byOwner = matchProviderLogoByOwner(trimmed.slice(0, slash));
+		if (byOwner) return byOwner;
+	}
+	if (!target) return null;
+	const lower = target.toLowerCase();
+	for (const provider of PROVIDER_LOGOS) {
+		if (
+			provider.prefixes.some((prefix) =>
+				lower.startsWith(prefix.toLowerCase()),
+			)
+		) {
+			return provider;
+		}
+	}
+	for (const provider of PROVIDER_LOGOS) {
+		if (provider.stems?.some((stem) => stemMatchesAtBoundary(lower, stem))) {
+			return provider;
+		}
+	}
+	return null;
+}

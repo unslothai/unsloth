@@ -78,6 +78,7 @@ import {
   useOnlineStatus,
   UpdateConfirmDialog,
 } from "@/features/hub";
+import { resolveCustomModelLogo } from "@/features/hub/lib/provider-logos";
 import { selectActiveJob } from "@/features/hub/download-manager";
 import {
   getGgufVariantsCacheVersion,
@@ -709,10 +710,22 @@ function hubParts(
 type Maker = NonNullable<ReturnType<typeof resolveOwnerProviderLogo>>;
 
 function rowMaker(
-  row?: Pick<Row, "kind"> & { id?: string; lora?: LoraModelOption },
+  row?: Pick<Row, "kind" | "providerType"> & {
+    id?: string;
+    label?: string;
+    lora?: LoraModelOption;
+  },
 ): Maker | null {
-  if (!row || row.kind === "external") {
+  if (!row) {
     return null;
+  }
+  if (row.kind === "external") {
+    if (row.providerType && row.providerType !== "custom") {
+      return null;
+    }
+    const rawId =
+      (row.id ? parseExternalModelId(row.id)?.modelId : null) ?? row.id;
+    return resolveCustomModelLogo(rawId) ?? resolveCustomModelLogo(row.label);
   }
   // A cache snapshot path names its repo, so the logo shows before rows load.
   const parts =
@@ -936,7 +949,7 @@ export function RecordedModelMark({
     <RowMark
       row={
         isExternalModelId(modelId)
-          ? { kind: "external", providerType, providerName }
+          ? { kind: "external", id: modelId, label, providerType, providerName }
           : { kind: "loaded", id: modelId, label }
       }
     />
