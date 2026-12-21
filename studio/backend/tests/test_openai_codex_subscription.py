@@ -280,8 +280,9 @@ def test_successful_callback_does_not_wait_for_its_own_connection(monkeypatch):
     [("gpt-5.4", "none")]
     + [("gpt-6-astra", effort) for effort in ("low", "medium", "high", "xhigh", "max")],
 )
+@pytest.mark.parametrize("fast_mode", [False, True])
 def test_fixed_host_transport_sends_subscription_headers_and_normalizes_sse(
-    model, reasoning_effort
+    model, reasoning_effort, fast_mode
 ):
     captured = {}
 
@@ -309,7 +310,7 @@ def test_fixed_host_transport_sends_subscription_headers_and_normalizes_sse(
             return None
 
     async def run():
-        client = OpenAICodexClient("secret-token", "acct-1")
+        client = OpenAICodexClient("secret-token", "acct-1", fast_mode = fast_mode)
         await client._client.aclose()
         client._client = FakeClient()
         lines = [
@@ -334,6 +335,10 @@ def test_fixed_host_transport_sends_subscription_headers_and_normalizes_sse(
     assert captured["headers"]["chatgpt-account-id"] == "acct-1"
     assert captured["headers"]["Authorization"] == "Bearer secret-token"
     assert captured["headers"]["session-id"]
+    if fast_mode:
+        assert captured["json"]["service_tier"] == "priority"
+    else:
+        assert "service_tier" not in captured["json"]
     assert captured["json"]["store"] is False
     assert "max_output_tokens" not in captured["json"]
 
@@ -2122,6 +2127,28 @@ def test_codex_tool_budget_resolves_parallel_overflow_without_executing_it(monke
     assert "provide your final answer now" in replayed[-1]["content"]
 
 
+def _codex_request(monkeypatch, models):
+    from routes import inference as inf
+    monkeypatch.setattr(
+        inf.providers_db,
+        "get_provider",
+        lambda _pid: {
+            "id": _pid,
+            "provider_type": "openai_codex",
+            "base_url": OPENAI_CODEX_API_BASE,
+            "display_name": "ChatGPT subscription",
+            "is_enabled": True,
+            "models": models,
+        },
+    )
+
+    return SimpleNamespace(
+        headers = {},
+        state = SimpleNamespace(skip_api_monitor = True),
+        is_disconnected = _is_disconnected,
+    )
+
+
 def _codex_chat_gate(
     monkeypatch,
     model: str,
@@ -2133,29 +2160,13 @@ def _codex_chat_gate(
     from models.inference import ChatCompletionRequest
     from routes import inference as inf
 
-    monkeypatch.setattr(
-        inf.providers_db,
-        "get_provider",
-        lambda _pid: {
-            "id": _pid,
-            "provider_type": "openai_codex",
-            "base_url": OPENAI_CODEX_API_BASE,
-            "display_name": "ChatGPT subscription",
-            "is_enabled": True,
-            "models": list(saved_models or []),
-        },
-    )
+    request = _codex_request(monkeypatch, list(saved_models or []))
 
     async def _refuse(*_args, **_kwargs):
         raise codex_auth.CodexAuthError("stub: past the model gate")
 
     monkeypatch.setattr(codex_auth, "resolve_access", resolve or _refuse)
 
-    request = SimpleNamespace(
-        headers = {},
-        state = SimpleNamespace(skip_api_monitor = True),
-        is_disconnected = _is_disconnected,
-    )
     payload = ChatCompletionRequest(
         messages = [{"role": "user", "content": "hello"}],
         provider_id = "codex-1",
@@ -2167,23 +2178,13 @@ def _codex_chat_gate(
     return excinfo.value
 
 
-def test_codex_chat_receives_the_current_date(monkeypatch):
+@pytest.fixture
+def codex_chat(monkeypatch):
     from models.inference import ChatCompletionRequest
     from routes import inference as inf
 
     model = "gpt-5.4"
-    monkeypatch.setattr(
-        inf.providers_db,
-        "get_provider",
-        lambda _pid: {
-            "id": _pid,
-            "provider_type": "openai_codex",
-            "base_url": OPENAI_CODEX_API_BASE,
-            "display_name": "ChatGPT subscription",
-            "is_enabled": True,
-            "models": [model],
-        },
-    )
+    request = _codex_request(monkeypatch, [model])
     monkeypatch.setattr(codex_auth, "load_oauth_bundle", lambda _pid: {"account_id": "acct-1"})
     monkeypatch.setattr(codex_client, "subscription_catalog_matches_account", lambda *_args: True)
     monkeypatch.setattr(codex_client, "subscription_catalog_known", lambda _pid: False)
@@ -2194,19 +2195,22 @@ def test_codex_chat_receives_the_current_date(monkeypatch):
         return "token", "acct-1"
 
     monkeypatch.setattr(codex_auth, "resolve_access", _resolve_access)
-    captured = {}
+    captured = []
+    refuse_first = False
 
     class FakeCodexClient:
         def __init__(self, *_args, **_kwargs):
             pass
 
-        def stream(self, **kwargs):
-            captured.update(kwargs)
-
-            async def _stream():
-                yield 'data: {"type":"response.completed"}'
-
-            return _stream()
+        async def stream(self, **kwargs):
+            captured.append(kwargs)
+            if refuse_first and len(captured) == 1:
+                raise CodexTransportError("context_length_exceeded", status = 400)
+            if kwargs["tools"] and kwargs["messages"][-1]["role"] == "user":
+                yield 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"python","arguments":"{\\"code\\":\\"print(6 * 7)\\"}"}}]},"finish_reason":"tool_calls"}]}'
+                yield 'data: {"choices":[],"usage":{"prompt_tokens":1234}}'
+            else:
+                yield 'data: {"choices":[{"delta":{"content":"The selected category is jazz."},"finish_reason":"stop"}]}'
 
         async def close(self):
             pass
@@ -2218,23 +2222,34 @@ def test_codex_chat_receives_the_current_date(monkeypatch):
         lambda **_kwargs: "The current date is 2026-08-15.",
     )
 
-    request = SimpleNamespace(
-        headers = {},
-        state = SimpleNamespace(skip_api_monitor = True),
-        is_disconnected = _is_disconnected,
-    )
-    payload = ChatCompletionRequest(
-        messages = [{"role": "user", "content": "hello"}],
-        provider_id = "codex-1",
-        external_model = model,
-        stream = True,
-    )
-
-    async def _run():
+    async def _run(
+        *,
+        overflow = False,
+        expected_window = None,
+        **kwargs,
+    ):
+        nonlocal refuse_first
+        refuse_first = overflow
+        request.state.ui_stream_events = True
+        payload = ChatCompletionRequest(
+            provider_id = "codex-1", external_model = model, stream = True, **kwargs
+        )
         response = await inf._proxy_to_external_provider(payload, request, current_subject = "t")
-        return [chunk async for chunk in response.body_iterator]
+        chunks = [chunk async for chunk in response.body_iterator]
+        assert '"error":' not in "".join(chunks), chunks
+        if expected_window:
+            assert json.loads(chunks[0][6:]) == {
+                "type": "context_usage",
+                "context_window": expected_window,
+            }
+            assert any('"context_truncated"' in chunk for chunk in chunks)
+        return captured
 
-    asyncio.run(_run())
+    return lambda **kwargs: asyncio.run(_run(**kwargs))
+
+
+def test_codex_chat_receives_the_current_date(codex_chat):
+    (captured,) = codex_chat(messages = [{"role": "user", "content": "hello"}])
 
     assert captured["messages"][0] == {
         "role": "system",
@@ -2243,178 +2258,216 @@ def test_codex_chat_receives_the_current_date(monkeypatch):
     assert captured["messages"][1] == {"role": "user", "content": "hello"}
 
 
-@pytest.mark.parametrize(
-    "opt_in,window,overflow_status,with_tools",
-    [
-        (None, 128_000, 200, False),
-        (False, 128_000, 400, False),
-        (True, 128_000, 200, False),
-        (True, 128_000, 400, True),
-        (True, 8_000, None, False),
-    ],
-)
-def test_subscription_auto_compaction_at_threshold_and_on_overflow(
-    monkeypatch, opt_in, window, overflow_status, with_tools
-):
-    from collections import OrderedDict
-    from core.inference import cloud_compaction, studio_tool_loop
-    from models.inference import ChatCompletionRequest
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("window", [2048, 4096, 8192])
+@pytest.mark.parametrize("mode", ["summary", "rolling", "checkpoint", None])
+def test_codex_chat_fits_the_subscription_window(codex_chat, monkeypatch, tools, mode, window):
+    from core.inference import studio_tool_loop
     from routes import inference as inf
-    from storage import studio_db
 
-    model = "gpt-5.4"
-    row = {
-        "id": "codex-compact",
-        "provider_type": "openai_codex",
-        "base_url": OPENAI_CODEX_API_BASE,
-        "display_name": "ChatGPT subscription",
-        "is_enabled": True,
-        "models": [model],
-    }
-    if opt_in is not None:
-        row["codex_auto_compact"] = opt_in
-    monkeypatch.setattr(inf.providers_db, "get_provider", lambda _pid: row)
-    monkeypatch.setattr(codex_auth, "load_oauth_bundle", lambda _pid: {"account_id": "acct-1"})
-    monkeypatch.setattr(codex_client, "subscription_catalog_matches_account", lambda *_args: True)
-    monkeypatch.setattr(codex_client, "subscription_catalog_known", lambda _pid: True)
-    monkeypatch.setattr(codex_client, "offered_subscription_model_ids", lambda _pid: {model})
     monkeypatch.setattr(
         codex_client,
         "offered_subscription_model",
-        lambda *_args: {"context_length": window, "vision": False},
+        lambda *_: {"context_length": window, "vision": False},
     )
 
-    async def resolve(_pid, **_kwargs):
-        return "token", "acct-1"
+    async def catalog(*args, **kwargs):
+        return [{"type": "function", "function": {"name": "python"}}]
 
-    monkeypatch.setattr(codex_auth, "resolve_access", resolve)
-    tool_calls = []
-    if with_tools:
+    monkeypatch.setattr(inf, "_select_request_tools", catalog)
+    monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *args, **kwargs: "42")
+    messages = [
+        {"role": "user", "content": "Check the jazz category."},
+        {"role": "assistant", "content": "Earlier scoring notes. " * 1500},
+        {"role": "user", "content": "Calculate the winning score."},
+    ]
+    requests = codex_chat(
+        messages = messages,
+        enable_tools = tools,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest" if mode else "error",
+        compaction_mode = mode,
+        context_window = 128000,
+        compaction_threshold = 96000,
+        expected_window = window if mode else None,
+    )
+    chats = requests[-(2 if tools else 1) :]
+    if mode == "summary":
+        assert len(requests) > len(chats)
+        assert all(not req["tools"] for req in requests[: -len(chats)])
+    else:
+        assert len(requests) == len(chats)
+    for chat in chats:
+        prompt = str(chat["messages"])
+        assert ("Earlier scoring notes" in prompt) == (mode is None)
+        assert "Calculate the winning score." in prompt
+        if mode == "summary":
+            assert "The selected category is jazz." in prompt
+    if tools:
+        call, result = chats[-1]["messages"][-2:]
+        assert call["tool_calls"][0]["id"] == result["tool_call_id"] == "call_1"
+        assert "42" in result["content"]
 
-        async def select_tools(*_args, **_kwargs):
-            return [
-                {
-                    "type": "function",
-                    "function": {"name": "test_tool", "parameters": {"type": "object"}},
-                }
-            ]
 
-        monkeypatch.setattr(inf, "_select_request_tools", select_tools)
-        monkeypatch.setattr(
-            studio_tool_loop,
-            "execute_tool",
-            lambda name, arguments, **_kwargs: tool_calls.append((name, arguments))
-            or "Tool result",
-        )
+def test_codex_manual_checkpoint_survives_tool_result(
+    codex_chat, monkeypatch, rag_home, rag_conn, stub_embeddings
+):
+    from core.inference import studio_tool_loop
+    from core.inference.prompt_usage import PromptUsage
+    from .test_external_conversation_archive import _persist
 
-    seen = []
-    summary = "## Goal\nPreserve the earlier project decision."
-    last_question = "What should we do next?"
+    priced = []
+    estimate = PromptUsage.estimate
 
-    def sse(*events):
-        return httpx.Response(
-            200,
-            headers = {"Content-Type": "text/event-stream"},
-            text = "".join(f"data: {json.dumps(event)}\n\n" for event in events),
-        )
+    def observe(self, messages, tools, fallback):
+        value = estimate(self, messages, tools, fallback)
+        if self.prefix and messages[: len(self.prefix)] == self.prefix:
+            priced.append(self.tokens)
+        return value
+
+    monkeypatch.setattr(PromptUsage, "estimate", observe)
+
+    thread = "codex-manual-checkpoint"
+    messages = [
+        {"role": "user", "content": "Which category is next?"},
+        {"role": "assistant", "content": "Jazz is next."},
+        {"role": "user", "content": "Calculate 6 times 7 using Python."},
+    ]
+    _persist(thread, messages)
+    monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *args, **kwargs: "42")
+    first, followup = codex_chat(
+        messages = messages,
+        thread_id = thread,
+        compact_context = True,
+        context_overflow = "truncate_oldest",
+        compaction_mode = "checkpoint",
+        context_window = 128000,
+        expected_window = 128000,
+        enable_tools = True,
+        enabled_tools = ["python"],
+        permission_mode = "off",
+    )
+    assert messages[1] not in first["messages"]
+    assert messages[1] not in followup["messages"]
+    assert followup["messages"][:-2] == first["messages"]
+    assert followup["messages"][-1]["content"] == "42"
+    assert 1234 in priced
+
+
+@pytest.mark.parametrize("mode", ["rolling", "checkpoint"])
+def test_codex_retry_preserves_a_dominant_latest_turn(codex_chat, mode):
+    latest = "Find the winning score. " + "Jazz entry 42, score 97. " * 1100
+    first, retry = codex_chat(
+        messages = [
+            {"role": "user", "content": "Check the jazz category."},
+            {"role": "assistant", "content": "Draft scores. " * 600},
+            {"role": "user", "content": latest},
+        ],
+        overflow = True,
+        context_window = 128000,
+        context_overflow = "truncate_oldest",
+        compaction_mode = mode,
+    )
+    assert "Draft scores" in str(first["messages"])
+    assert "Draft scores" not in str(retry["messages"])
+    assert retry["messages"][-1]["content"] == latest
+
+
+def test_codex_chat_retries_a_refused_prompt_once(codex_chat):
+    messages = [
+        {"role": "user", "content": "Check the jazz category."},
+        {"role": "assistant", "content": "Earlier scoring notes. " * 300},
+        {"role": "user", "content": "Calculate the winning score."},
+    ]
+    first, summary, retry = codex_chat(
+        messages = messages,
+        overflow = True,
+        context_window = 128000,
+        context_overflow = "truncate_oldest",
+    )
+    assert "Earlier scoring notes" in str(first["messages"])
+    assert "Earlier scoring notes" in str(summary["messages"])
+    assert "Earlier scoring notes" not in str(retry["messages"])
+    assert "The selected category is jazz." in str(retry["messages"])
+
+
+def test_codex_http_overflow_after_a_tool_retries_without_repeating_it(codex_chat, monkeypatch):
+    from core.inference import studio_tool_loop
+
+    executed = []
+    requests = []
 
     def respond(request):
         body = json.loads(request.content)
-        summarizing = cloud_compaction.SUMMARY_SYSTEM_PROMPT in body["instructions"]
-        history = json.dumps(body["input"])
-        seen.append((summarizing, body))
-        if with_tools and len(seen) == 1:
-            return sse(
-                {
-                    "type": "response.output_item.done",
-                    "item": {
-                        "type": "function_call",
-                        "call_id": "call_compact",
-                        "name": "test_tool",
-                        "arguments": "{}",
-                    },
+        requests.append(body)
+        if len(requests) == 1:
+            event = {
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "python",
+                    "arguments": '{"code":"print(6 * 7)"}',
                 },
-                {"type": "response.completed", "response": {}},
+            }
+        elif len(requests) == 2:
+            return httpx.Response(
+                400,
+                json = {
+                    "error": {
+                        "code": "context_length_exceeded",
+                        "message": "Please reduce the input.",
+                    }
+                },
             )
-        if not summarizing and overflow_status and len(history) > 22_000:
-            error = {"code": "context_length_exceeded", "message": "Please reduce the input."}
-            if overflow_status == 400:
-                return httpx.Response(400, json = {"error": error})
-            return sse({"type": "response.failed", "response": {"error": error}})
-        return sse(
-            {
+        else:
+            event = {
                 "type": "response.output_text.delta",
-                "delta": summary if summarizing else "Continued.",
-            },
-            {"type": "response.completed", "response": {}},
+                "delta": "Jazz won." if body["tool_choice"] == "none" else "The score is 42.",
+            }
+        return httpx.Response(
+            200,
+            text = f'data: {json.dumps(event)}\n\ndata: {{"type":"response.completed","response":{{}}}}\n\n',
         )
 
+    # Exercise the HTTP error translation instead of raising an already classified exception.
+    monkeypatch.setattr(codex_client, "OpenAICodexClient", OpenAICodexClient)
     monkeypatch.setattr(
         codex_client,
         "_create_http_client",
         lambda: httpx.AsyncClient(transport = httpx.MockTransport(respond)),
     )
-    messages = [
-        {"role": role, "content": f"Earlier turn {i}. " + ("project detail " * 650)}
-        for i in range(4)
-        for role in ("user", "assistant")
-    ] + [{"role": "user", "content": last_question}]
-    thread_id = "codex-overflow-recovery" if opt_in and overflow_status == 200 else None
-    if thread_id:
-        studio_db.upsert_chat_thread({"id": thread_id, "modelType": "base", "createdAt": 1})
-    # Even if the request carries the global rolling settings, the saved subscription opt-in
-    # is the authority. Use the larger catalogued window so overflow tests reach upstream.
-    payload = ChatCompletionRequest(
-        messages = messages,
-        provider_id = row["id"],
-        thread_id = thread_id,
-        external_model = model,
-        stream = True,
-        enable_tools = with_tools,
-        run_tools_locally = with_tools,
-        permission_mode = "full",
-        tool_call_timeout = 2,
-        nudge_tool_calls = False,
+    monkeypatch.setattr(
+        studio_tool_loop,
+        "execute_tool",
+        lambda name, *_args, **_kwargs: executed.append(name) or "42",
+    )
+    codex_chat(
+        messages = [
+            {"role": "user", "content": "Which category won?"},
+            {"role": "assistant", "content": "Earlier scoring notes. " * 300},
+            {"role": "user", "content": "Calculate the winning score."},
+        ],
+        enable_tools = True,
+        enabled_tools = ["python"],
+        permission_mode = "off",
+        context_window = 128000,
         context_overflow = "truncate_oldest",
-        compaction_threshold = 4_000,
     )
-    request = SimpleNamespace(
-        headers = {},
-        state = SimpleNamespace(skip_api_monitor = True, ui_stream_events = True),
-        is_disconnected = _is_disconnected,
+    assert executed == ["python"]
+    _, refused, summary, retry = requests
+    assert "Earlier scoring notes" in str(refused["input"])
+    assert summary["tool_choice"] == "none"
+    prompt = str(retry["input"])
+    assert "Earlier scoring notes" not in prompt
+    assert "Jazz won." in prompt
+    assert "Calculate the winning score." in prompt
+    assert any(
+        item.get("type") == "function_call_output"
+        and item["call_id"] == "call_1"
+        and item["output"] == "42"
+        for item in retry["input"]
     )
-
-    async def run():
-        response = await inf._proxy_to_external_provider(payload, request, current_subject = "t")
-        return "".join([chunk async for chunk in response.body_iterator])
-
-    result = asyncio.run(run())
-    chat_requests = [body for summarizing, body in seen if not summarizing]
-    if not opt_in:
-        assert len(seen) == len(chat_requests) == 1
-        assert "context_length_exceeded" in result
-        assert "Continued." not in result
-        return
-
-    assert len(chat_requests) == 1 + bool(overflow_status) + with_tools
-    assert seen[0][0] is (overflow_status is None)
-    assert any(summarizing and body["tool_choice"] == "none" for summarizing, body in seen)
-    fitted_input = json.dumps(chat_requests[-1]["input"])
-    assert json.dumps(summary)[1:-1] in fitted_input
-    assert last_question in fitted_input
-    assert "Earlier turn 0." not in fitted_input
-    assert "Continued." in result
-    assert "context_length_exceeded" not in result
-    assert "context_truncated" in result
-    if with_tools:
-        assert tool_calls == [("test_tool", {})]
-        assert "Tool result" in fitted_input
-    if thread_id:
-        monkeypatch.setattr(cloud_compaction, "_memory_summaries", OrderedDict())
-        seen.clear()
-        assert "Continued." in asyncio.run(run())
-        assert len(seen) == 1 and not seen[0][0]
-        assert json.dumps(summary)[1:-1] in json.dumps(seen[0][1]["input"])
 
 
 def test_chat_accepts_a_plan_listed_slug(monkeypatch):
@@ -3806,3 +3859,89 @@ def test_upstream_error_code_reads_code_then_type():
 def test_terminal_quota_detail_is_recognised():
     assert codex_client._is_terminal_quota("You exceeded your current quota (insufficient_quota)")
     assert not codex_client._is_terminal_quota("Rate limit reached, try again in 30s")
+
+
+def test_subscription_usage_refreshes_and_filters_account_data(monkeypatch):
+    async def resolve(provider_id, **kwargs):
+        assert provider_id == "provider"
+        if kwargs:
+            assert kwargs == {"force_refresh": True, "expected_access_token": "old"}
+            return "new", "account"
+        return "old", "account"
+
+    def handle(request):
+        assert str(request.url) == "https://chatgpt.com/backend-api/wham/usage"
+        assert request.headers["chatgpt-account-id"] == "account"
+        if request.headers["authorization"] == "Bearer old":
+            return httpx.Response(401)
+        assert request.headers["authorization"] == "Bearer new"
+        return httpx.Response(
+            200,
+            json = {
+                "email": "private",
+                "rate_limit": {
+                    "primary_window": {
+                        "used_percent": 0,
+                        "limit_window_seconds": 18000,
+                        "reset_at": 1800000000,
+                    },
+                    "secondary_window": {"used_percent": 91, "private": "secret"},
+                },
+            },
+        )
+
+    monkeypatch.setattr(codex_auth, "resolve_access", resolve)
+    monkeypatch.setattr(
+        codex_client,
+        "_create_http_client",
+        lambda: httpx.AsyncClient(transport = httpx.MockTransport(handle)),
+    )
+    assert asyncio.run(codex_client.subscription_usage("provider")) == [
+        {"used_percent": 0, "seconds": 18000, "reset_at": 1800000000},
+        {"used_percent": 91, "seconds": None, "reset_at": None},
+    ]
+
+
+def test_subscription_usage_route_requires_ui_and_redacts_failures(monkeypatch):
+    from fastapi import HTTPException, Response
+    from routes import openai_codex_auth as routes
+
+    def call(api_key = False):
+        return asyncio.run(
+            routes.get_subscription_usage(
+                "provider", Response(), _credential = ("user", "session"), via_api_key = api_key
+            )
+        )
+
+    with pytest.raises(HTTPException) as denied:
+        call(True)
+    assert denied.value.status_code == 403
+
+    monkeypatch.setattr(routes, "_provider", lambda provider_id: {"id": provider_id})
+    monkeypatch.setattr(routes.codex_auth, "auth_status", lambda _id: "disconnected")
+    assert call() == {"windows": []}
+
+    async def unavailable(_provider_id):
+        raise RuntimeError("private upstream details")
+
+    monkeypatch.setattr(routes.codex_auth, "auth_status", lambda _id: "connected")
+    monkeypatch.setattr(routes.codex_client, "subscription_usage", unavailable)
+    with pytest.raises(HTTPException) as failure:
+        call()
+    assert failure.value.status_code == 502
+    assert "private" not in failure.value.detail
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ({}, None),
+        ({"service_tiers": [{"id": "priority", "name": "fast"}]}, True),
+        ({"service_tiers": [], "additional_speed_tiers": ["fast"]}, True),
+        ({"service_tiers": []}, False),
+        ({"service_tiers": "priority"}, None),
+    ],
+)
+def test_catalog_records_fast_tier_support(extra, expected):
+    model = codex_client._normalize_subscription_model({"slug": "gpt-x", **extra})
+    assert model.get("fast") is expected

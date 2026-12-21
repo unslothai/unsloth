@@ -3,11 +3,13 @@
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { useT } from "@/i18n";
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { NpuCatalog } from "./use-npu-catalog";
 
 export function NpuSetupNotice({ catalog }: { catalog: NpuCatalog }) {
+  const t = useT();
   const { status, ready, models, listError } = catalog;
   const problems = status.validation?.problems ?? [];
   const setUp = ready && status.runtime_installed;
@@ -17,9 +19,7 @@ export function NpuSetupNotice({ catalog }: { catalog: NpuCatalog }) {
       className="flex flex-col gap-2 px-2.5 pb-2 text-xs"
     >
       {setUp ? (
-        <p className="text-muted-foreground">
-          These models run on the AMD NPU, not on the GPU.
-        </p>
+        <p className="text-muted-foreground">{t("composerModelPicker.npu.setup.ready")}</p>
       ) : (
         <NpuEnableCard catalog={catalog} />
       )}
@@ -38,7 +38,7 @@ export function NpuSetupNotice({ catalog }: { catalog: NpuCatalog }) {
                 rel="noreferrer"
                 className="underline underline-offset-2"
               >
-                NPU driver setup
+                {t("composerModelPicker.npu.setup.driverSetup")}
               </a>
             ) : null}
           </div>
@@ -57,27 +57,23 @@ export function NpuSetupNotice({ catalog }: { catalog: NpuCatalog }) {
 }
 
 function NpuEnableCard({ catalog }: { catalog: NpuCatalog }) {
+  const t = useT();
   const { status, enabling, enable } = catalog;
   const action =
     status.state === "failed"
-      ? "Try again"
+      ? t("composerModelPicker.hubFailure.tryAgain")
       : status.runtime_installed
-        ? "Start NPU runtime"
-        : "Enable NPU";
+        ? t("composerModelPicker.npu.setup.startRuntime")
+        : t("composerModelPicker.npu.setup.enable");
   return (
     <div className="flex flex-col gap-2 rounded-lg bg-muted/50 p-3">
-      <p className="font-medium text-foreground">
-        This PC has an AMD Ryzen AI NPU
-      </p>
-      <p className="text-muted-foreground">
-        The NPU runs its own builds of models such as Qwen and Gemma, alongside
-        your GPU models rather than instead of them. Enable it to see them.
-      </p>
+      <p className="font-medium text-foreground">{t("composerModelPicker.npu.setup.title")}</p>
+      <p className="text-muted-foreground">{t("composerModelPicker.npu.setup.body")}</p>
       <div className="flex items-center justify-between gap-3">
         <span className="text-muted-foreground">
           {status.runtime_installed
-            ? "Finishes setup and checks the NPU driver."
-            : "One-time setup: downloads about 40 to 50 MB and checks the NPU driver."}
+            ? t("composerModelPicker.npu.setup.finishHint")
+            : t("composerModelPicker.npu.setup.oneTimeHint")}
         </span>
         <Button size="sm" onClick={() => void enable()} disabled={enabling}>
           {enabling ? <Spinner className="size-3.5" /> : null}

@@ -188,6 +188,7 @@ class AccountResponse(BaseModel):
     is_active: bool
     created_at: str
     setup_code_pending: bool
+    setup_status: Optional[Literal["pending", "expired", "password_not_set"]] = None
     model_allowlist: Optional[list[str]] = None
     login_alias: Optional[str] = None
     display_name: Optional[str] = None

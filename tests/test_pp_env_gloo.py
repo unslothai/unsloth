@@ -13,7 +13,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -178,6 +179,8 @@ def _case_units(rank, world, tmp):
     out["plain"] = _raised(lambda: pp_env.pp_trainer_refusals(PlainSubclass, args, lay))
     out["trainer"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, args, lay))
     out["best"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, best, lay))
+    best.save_only_model = True
+    out["best_only"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, best, lay))
     # Failing before: label smoothing and compute_loss_func were accepted and silently skipped.
     out["smoothing"] = _raised(
         lambda: pp_env.pp_trainer_refusals(transformers.Trainer, smoothed, lay)
@@ -828,7 +831,8 @@ def test_pp_env_layout_and_refusals():
         ), res[key]
     assert "overrides compute_loss" in (res["custom_loss"] or ""), res["custom_loss"]
     assert res["plain"] is None and res["trainer"] is None, (res["plain"], res["trainer"])
-    assert "load_best_model_at_end" in (res["best"] or ""), res["best"]
+    assert res["best"] is None, res["best"]
+    assert "save_only_model" in (res["best_only"] or ""), res["best_only"]
     assert "label_smoothing_factor" in (res["smoothing"] or ""), res["smoothing"]
     assert "compute_loss_func" in (res["loss_func"] or ""), res["loss_func"]
     assert "optimizers = (optimizer" in (res["prebuilt_optimizer"] or ""), res["prebuilt_optimizer"]

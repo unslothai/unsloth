@@ -12,9 +12,9 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type AuthApi = {
   authFetch: (
-    input: string,
+    input: string | Request,
     init?: RequestInit,
-    options?: { retryNetworkErrors?: boolean },
+    options?: { retryNetworkErrors?: boolean; beforeRetry?: () => void },
   ) => Promise<Response>;
   BACKEND_NOT_RUNNING_MESSAGE: string;
   BACKEND_NOT_ANSWERING_MESSAGE: string;
@@ -575,8 +575,7 @@ test("a shell too old for the command keeps the ladder it has today", async () =
   }
 });
 
-test("the browser build asks nothing and behaves exactly as it did", async () => {
-  // Browser fetch reports refused and timed-out connections as the same opaque TypeError.
+test("a browser bounds retries and reports an interruption without claiming shutdown", async () => {
   const invoked: string[] = [];
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -599,8 +598,10 @@ test("the browser build asks nothing and behaves exactly as it did", async () =>
     );
 
     assert.ok(error instanceof Error);
-    assert.equal(error.message, authApi.BACKEND_NOT_RUNNING_MESSAGE);
-    assert.equal(attempts, 1, "the browser build started retrying");
+    assert.match(error.message, /connection/i);
+    assert.doesNotMatch(error.message, /relaunch|isn't running/i);
+    assert.equal((error as { unslothTransportFailure?: boolean }).unslothTransportFailure, true);
+    assert.equal(attempts, 3);
     assert.deepEqual(
       invoked,
       [],
@@ -609,6 +610,38 @@ test("the browser build asks nothing and behaves exactly as it did", async () =>
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("browser reads recover, respecting cancellation and the caller's retry policy", async (t) => {
+  const { authFetch } = loadAuthApi({ port: 61823, isTauri: false });
+  let attempts = 0;
+  const drop = new TypeError("connection reset");
+  t.mock.method(globalThis, "fetch", async () => {
+    if (++attempts % 2) throw drop;
+    return new Response(null, { status: 503 });
+  });
+  for (const method of ["GET", "HEAD", "OPTIONS", "POST"]) {
+    let checks = 0;
+    const path = method === "POST" ? "/api/chat/sidebar/rows" : "/api/chat/projects";
+    const response = await authFetch(path, { method }, { beforeRetry: () => checks++ });
+    assert.equal(response.status, 503);
+    assert.equal(checks, 1);
+  }
+  const controller = new AbortController();
+  const pending = authFetch("/api/models", { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(attempts, 9);
+});
+
+test("browser writes and opted-out reads are never retried", async (t) => {
+  const { authFetch } = loadAuthApi({ port: 61823, isTauri: false });
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new TypeError("lost reply"); });
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+    await assert.rejects(authFetch(new Request("https://example.org", { method })), /connection/i);
+  }
+  await assert.rejects(authFetch("/api/models", {}, { retryNetworkErrors: false }), /connection/i);
+  assert.equal(fetch.mock.callCount(), 5);
 });
 
 test("panels that all lose the backend at once share one absence probe", async () => {

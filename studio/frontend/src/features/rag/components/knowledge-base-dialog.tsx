@@ -105,6 +105,7 @@ export interface KnowledgeBaseManagerProps {
   renderHeader: (title: string, description: string, inKnowledgeBase: boolean) => ReactNode;
   /** Wraps everything but the delete confirmation; the dialog passes DialogContent. */
   frame?: (content: ReactNode) => ReactNode;
+  listFooter?: ReactNode;
 }
 
 export function KnowledgeBaseManager({
@@ -112,6 +113,7 @@ export function KnowledgeBaseManager({
   focus = null,
   renderHeader,
   frame = (content) => content,
+  listFooter,
 }: KnowledgeBaseManagerProps) {
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
   const [loading, setLoading] = useState(false);
@@ -442,6 +444,7 @@ export function KnowledgeBaseManager({
               )}
             </div>
           )}
+          {view.kind === "list" ? listFooter : null}
         </>,
       )}
       <AlertDialog

@@ -189,8 +189,43 @@ def _output_head(trainer, model):
     vocab_head = _vocab_parallel_head(unwrapped, head)
     if vocab_head is not None:
         return vocab_head
-    # A LoRA / modules_to_save head computes more than weight @ h; leave it to its own forward.
+    _force_base = bool(getattr(unwrapped, "_unsloth_adapter_off_teacher", False))
+
+    def _unwrap_saved(mod):
+        saved = getattr(mod, "modules_to_save", None)
+        orig = getattr(mod, "original_module", None)
+        if not isinstance(saved, torch.nn.ModuleDict) or not isinstance(orig, torch.nn.Module):
+            return mod
+        if (
+            hasattr(mod, "_hf_hook")
+            or "forward" in vars(mod)
+            or mod._forward_hooks
+            or mod._forward_pre_hooks
+            or mod._backward_hooks
+            or getattr(mod, "_backward_pre_hooks", None)
+        ):
+            return None
+        if _force_base or getattr(mod, "disable_adapters", False):
+            return orig
+        active = getattr(mod, "active_adapters", None)
+        if active is None:
+            active = getattr(mod, "active_adapter", ())
+        if isinstance(active, str):
+            active = (active,)
+        active = list(active or ())
+        names = getattr(mod, "_adapters", None)
+        names = saved if names is None else names
+        # PEFT runs original_module unless every active adapter has a saved copy, then copy [0].
+        if not active or any(name not in names or name not in saved for name in active):
+            return orig
+        return saved[active[0]] if len(active) == 1 else None
+
+    head = _unwrap_saved(head)
+    # A LoRA head computes more than weight @ h; leave it to its own forward.
     if head is None or hasattr(head, "base_layer") or hasattr(head, "modules_to_save"):
+        return None, None
+    lm_head = getattr(unwrapped, "lm_head", None)
+    if isinstance(lm_head, torch.nn.Module) and _unwrap_saved(lm_head) is not head:
         return None, None
     # Only a plain unhooked nn.Linear is exactly F.linear(h, W, b); the kernel skips the head so its
     # module backward hooks never run, but weight or AccumulateGrad hooks still see the kernel dW
@@ -806,7 +841,18 @@ def _dpo_v1_heads(trainer, model):
             from accelerate.utils import is_peft_model
         except Exception:
             return None
-        if not (is_peft_model(model) and trainer.ref_model is None):
+        if is_peft_model(model) and trainer.ref_model is None:
+            try:
+                from trl.trainer.dpo_trainer import use_adapter
+                peft_model = trainer.accelerator.unwrap_model(model)
+                with use_adapter(
+                    peft_model, adapter_name = "ref" if "ref" in peft_model.peft_config else None
+                ):
+                    if _output_head(trainer, model)[1] is None:
+                        return None
+            except Exception:
+                return None
+        else:
             if trainer.ref_model is None:
                 return None
             ref_unwrapped, ref_head = _output_head(trainer, trainer.ref_model)
@@ -917,14 +963,16 @@ def unsloth_fused_dpo_compute_loss_v1(
                 with use_adapter(
                     peft_model, adapter_name = "ref" if "ref" in peft_model.peft_config else None
                 ):
+                    _, ref_shared_head = _output_head(self, self.model)
+                    ref_shared_head = head if ref_shared_head is None else ref_shared_head
                     ref_hidden, ref_is_hidden = _forward_hidden_states(
-                        self.model, unwrapped, head[0], (), ref_model_kwargs
+                        self.model, unwrapped, ref_shared_head[0], (), ref_model_kwargs
                     )
-                    # Inside use_adapter: a LoRA head (vocab-parallel) projects with the reference adapter state.
+                    # Inside use_adapter: a LoRA head (vocab-parallel) or ModulesToSaveWrapper projects with the reference adapter state.
                     ref_per_token_logps, _, _ = _token_logps(
                         ref_hidden[..., :-1, :],
                         ref_is_hidden,
-                        head,
+                        ref_shared_head,
                         transforms,
                         shift_labels,
                         score_mask,

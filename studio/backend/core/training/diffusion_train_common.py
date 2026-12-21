@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import random
 import re
 import time
@@ -760,6 +761,21 @@ DIT_FP16_COMPILE_ENV = "UNSLOTH_STUDIO_DIT_FP16_COMPILE"
 DIT_FP16_COMPILE_MIN_CAPABILITY = (7, 5)
 
 
+def _triton_has_nvidia_backend() -> bool:
+    """Triton with a jit and an NVIDIA backend; an unknown backend registry (older Triton) counts as usable."""
+    try:
+        import triton  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return False
+    if not callable(getattr(triton, "jit", None)):
+        return False
+    try:
+        from triton.backends import backends  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 -- older Triton has no registry
+        return True
+    return "nvidia" in backends
+
+
 def dit_fp16_compile_ok(resolved_family: str) -> bool:
     """Measured family on an sm75+ CUDA card, unless the kill switch is set; ``_should_compile`` decides. Never raises."""
     if (resolved_family or "").strip().lower() not in DIT_FP16_COMPILE_FAMILIES:
@@ -776,7 +792,9 @@ def dit_fp16_compile_ok(resolved_family: str) -> bool:
         # Windows without Triton / MSVC headers: a missing compiler kills step 1 past suppress_errors.
         from core.inference.diffusion_speed import torch_compile_runtime_available
 
-        return bool(torch_compile_runtime_available())
+        if not torch_compile_runtime_available():
+            return False
+        return sys.platform != "win32" or _triton_has_nvidia_backend()
     except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the eager path
         return False
 
@@ -2103,17 +2121,20 @@ def _latent_cache_over_budget(
 
 
 # Cards where cuDNN SDPA fwd+bwd matched fp32 as closely as flash / mem-eff at DiT training shapes:
-# A100 (sm80), L4 (sm89), RTX PRO 6000 (sm120), on torch 2.10 and 2.14.
-_MASKED_CUDNN_CAPS = frozenset({(8, 0), (8, 9), (12, 0)})
+# A100 (sm80), L4 (sm89), RTX PRO 6000 (sm120), on torch 2.10 and 2.14; RTX 3090 (sm86) and
+# H100 (sm90) on torch 2.14 (cuDNN 9.24) and 2.15 (cuDNN 9.26), so those two need torch 2.14.
+_MASKED_CUDNN_CAPS = frozenset({(8, 0), (8, 6), (8, 9), (9, 0), (12, 0)})
 _MASKED_CUDNN_MIN_TORCH = (2, 10)
+_MASKED_CUDNN_CAP_MIN_TORCH = {(8, 6): (2, 14), (9, 0): (2, 14)}
 
 
 def _masked_cudnn_priority(torch, device: Any = None) -> Optional[list]:
     """SDPA priority flash > cuDNN > mem-eff > rest, or None to keep cuDNN off.
 
     Flash takes no mask, so a masked call (Krea-2 text padding, LTX-2, Qwen-Image) falls to mem-eff, which
-    cuDNN beats on fwd+bwd 1.4-1.6x on A100, 2.0-2.1x on L4 and 3.0-3.6x on RTX PRO 6000. Unmasked calls stay
-    on flash, which beats cuDNN there. Unmeasured cards (sm90 / sm100, where the FLUX crash was) keep cuDNN off.
+    cuDNN beats on fwd+bwd 1.4-1.6x on A100, 3.2-3.6x on RTX 3090, 2.0-2.1x on L4, 2.2-2.5x on H100 and
+    3.0-3.6x on RTX PRO 6000. Unmasked calls stay on flash, which beats cuDNN there. Unmeasured cards
+    (sm100, where the FLUX crash was) keep cuDNN off.
     ``UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA=0`` restores the old behaviour."""
     if os.environ.get("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", "").strip().lower() in (
         "0",
@@ -2134,7 +2155,10 @@ def _masked_cudnn_priority(torch, device: Any = None) -> Optional[list]:
         # the training card, not whichever card is current
         dev = torch.device(device) if device is not None else None
         index = dev.index if dev is not None and dev.type == "cuda" else None
-        if tuple(torch.cuda.get_device_capability(index)) not in _MASKED_CUDNN_CAPS:
+        cap = tuple(torch.cuda.get_device_capability(index))
+        if cap not in _MASKED_CUDNN_CAPS:
+            return None
+        if major_minor < _MASKED_CUDNN_CAP_MIN_TORCH.get(cap, _MASKED_CUDNN_MIN_TORCH):
             return None
         from torch.nn.attention import SDPBackend
 

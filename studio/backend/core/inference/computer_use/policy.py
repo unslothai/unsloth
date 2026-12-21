@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import re
 import sys
-from typing import Any, Optional
+import time
+from typing import Any, Iterator, Optional
 
 from .actions import INPUT_OPS
 from .backends import Backend, FrontWindow, get_backend
@@ -264,6 +267,63 @@ def offered() -> bool:
     return settings()["enabled"] and unavailable_reason() is None
 
 
+SETTING_OFF = "Computer use is turned off in Unsloth's settings."
+NO_IDLE_TIME = (
+    "This desktop can't report when it was last used, so scheduled tasks can't use the computer."
+)
+USER_IS_BACK = (
+    "The user is back at the computer, so nothing was done. Don't use the computer again in this "
+    "run; finish your answer without it."
+)
+USER_IS_BACK_PARTWAY = (
+    "The user is back at the computer, so the rest was not done. Done before it: {done}. Don't use "
+    "the computer again in this run; finish your answer without it."
+)
+_unattended_since: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "computer_use_unattended_since", default = None
+)
+
+
+def scheduled_unavailable_reason(backend: Optional[Backend] = None) -> Optional[str]:
+    backend = backend or get_backend()
+    problem = unavailable_reason(backend)
+    if problem:
+        return problem
+    if not settings()["enabled"]:
+        return SETTING_OFF
+    if backend.seconds_since_user_input() is None:
+        return NO_IDLE_TIME
+    return None
+
+
+def scheduled_unavailable_code(reason: Optional[str]) -> Optional[str]:
+    if reason is None:
+        return None
+    return {SETTING_OFF: "off", NO_IDLE_TIME: "no_idle_time"}.get(reason, "other")
+
+
+@contextlib.contextmanager
+def unattended_computer_use(since: float) -> Iterator[None]:
+    token = _unattended_since.set(since)
+    try:
+        yield
+    finally:
+        _unattended_since.reset(token)
+
+
+def in_scheduled_run() -> bool:
+    return _unattended_since.get() is not None
+
+
+def user_is_back(backend: Backend) -> bool:
+    """Whether the user used the computer since the run started. Unknown counts as back."""
+    since = _unattended_since.get()
+    if since is None:
+        return False
+    idle = backend.seconds_since_user_input()
+    return idle is None or time.time() - idle > since
+
+
 def _sensitive_kind(front: FrontWindow) -> Optional[str]:
     names = [front.app.casefold(), front.app_id.casefold()]
     stems = {name.rsplit(".", 1)[0] if name.endswith(".exe") else name for name in names}
@@ -310,23 +370,34 @@ def asks_every_time(name: str, app_id: str = "") -> bool:
     return _sensitive_kind(FrontWindow(app = name, app_id = app_id)) is not None
 
 
+def window_or_front(
+    found: Optional[FrontWindow], front: FrontWindow, x: float, y: float
+) -> FrontWindow:
+    if found:
+        return found
+    own = is_own_window(FrontWindow(app = front.app, app_id = front.app_id, title = "-"))
+    return FrontWindow() if own and not front.contains(x, y) else front
+
+
 def _window_at(
     action: dict,
     session: Any,
     backend: Backend,
+    current: FrontWindow,
     prefix: str = "",
-) -> Optional[FrontWindow]:
+) -> FrontWindow:
     from . import screen
 
     frame = session.frame
     if frame is None:
-        return None
+        return current
     try:
         point = (action[f"{prefix}x"], action[f"{prefix}y"])
-        x, y = screen.image_point(frame, session.coordinates, *point)
-        return backend.window_at(*frame.to_desktop(x, y))
+        x, y = frame.to_desktop(*screen.image_point(frame, session.coordinates, *point))
+        found = backend.window_at(x, y)
     except Exception:  # noqa: BLE001 - the run itself reports a bad point
-        return None
+        return current
+    return window_or_front(found, current, x, y)
 
 
 def _resolved_app(name: str, backend: Backend) -> str:
@@ -336,11 +407,13 @@ def _resolved_app(name: str, backend: Backend) -> str:
         return name
 
 
-def _window_under_pointer(backend: Backend) -> Optional[FrontWindow]:
+def _window_under_pointer(backend: Backend, current: FrontWindow) -> FrontWindow:
     try:
-        return backend.window_at(*backend.cursor())
+        x, y = backend.cursor()
+        found = backend.window_at(x, y)
     except Exception:  # noqa: BLE001 - the app in front answers instead
-        return None
+        return current
+    return window_or_front(found, current, x, y)
 
 
 def _targets(
@@ -354,19 +427,18 @@ def _targets(
             current = FrontWindow(app = _resolved_app(action["name"], backend))
             used.append(current)
         elif op in ("click", "drag"):
-            current = _window_at(action, session, backend) or current
+            current = _window_at(action, session, backend, current)
             used.append(current)
             if op == "drag":
                 # A drop is input to the app it lands in, which then also takes the keys.
-                current = _window_at(action, session, backend, "to_") or current
+                current = _window_at(action, session, backend, current, "to_")
                 used.append(current)
         elif op == "scroll":
-            at = (
-                _window_at(action, session, backend)
+            used.append(
+                _window_at(action, session, backend, current)
                 if "x" in action
-                else _window_under_pointer(backend)
+                else _window_under_pointer(backend, current)
             )
-            used.append(at or current)
         elif op in ("type", "key"):
             used.append(current)
     return used

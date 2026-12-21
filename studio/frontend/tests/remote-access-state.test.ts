@@ -4,10 +4,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { readSrc } from "./helpers/kit.ts";
+
 // The section pulls in router, motion and hugeicons, so only its pure helpers are tested.
 import {
   type ApiRemoteAccessStatus,
   normalizeRemoteAccessStatus,
+  remoteAccessAction,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -53,6 +56,8 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
       allow_tools: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       allow_mcp: true,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      tool_calls_paused: true,
       available: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
@@ -76,6 +81,7 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     defaultAutoStart: true,
     allowTools: true,
     allowMcp: true,
+    toolCallsPaused: true,
     available: true,
     managedBy: "settings",
     canStart: false,
@@ -364,10 +370,73 @@ test("every connector error the backend reports gets a next step", () => {
   );
 });
 
+test("the Remote section offers Restart and labels the URL it returns", () => {
+  const section = readSrc(
+    "features/settings/components/remote-access-section.tsx",
+  );
+  assert.match(section, /restartRemoteAccess/);
+  assert.match(section, /New remote URL/);
+  assert.match(
+    readSrc("features/settings/api/remote-access.ts"),
+    /requestRemoteAccess\("\/restart"/,
+  );
+});
+
+test("a failed launch tunnel offers Retry; a running one keeps a Stop only its owner can use", () => {
+  const failedLaunch = normalizeRemoteAccessStatus(
+    apiStatus({
+      state: "error",
+      error: "Cloudflare rate limited the request",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      managed_by: "launch",
+    }),
+  );
+  assert.equal(remoteAccessAction(failedLaunch), "retry");
+  assert.equal(failedLaunch.canStart, true);
+  for (const state of ["starting", "online"] as const) {
+    const running = normalizeRemoteAccessStatus(
+      apiStatus({
+        state,
+        // biome-ignore lint/style/useNamingConvention: API schema
+        managed_by: "launch",
+        // biome-ignore lint/style/useNamingConvention: API schema
+        can_start: false,
+        // biome-ignore lint/style/useNamingConvention: API schema
+        block_reason: "launch_managed",
+      }),
+    );
+    assert.equal(remoteAccessAction(running), "stop", state);
+    assert.equal(running.canStop, false, state);
+  }
+  const unstopped = normalizeRemoteAccessStatus(
+    apiStatus({
+      state: "error",
+      error: "cloudflared could not be stopped",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      managed_by: "settings",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      can_start: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      can_stop: true,
+    }),
+  );
+  assert.equal(remoteAccessAction(unstopped), "stop");
+  assert.equal(
+    remoteAccessAction(normalizeRemoteAccessStatus(apiStatus())),
+    "start",
+  );
+  assert.equal(remoteAccessAction(null), "start");
+  assert.match(
+    readSrc("features/settings/components/remote-access-section.tsx"),
+    /remoteAccessAction\(status\)/,
+  );
+});
+
 test("the permissions default to off when the server does not report them", () => {
   const s = normalizeRemoteAccessStatus(
     apiStatus({ state: "online", url: TUNNEL }),
   );
   assert.equal(s.allowTools, false);
   assert.equal(s.allowMcp, false);
+  assert.equal(s.toolCallsPaused, false);
 });

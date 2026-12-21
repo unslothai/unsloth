@@ -183,14 +183,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN max_output_tokens INTEGER")
     if "auto_compact_tokens" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_tokens INTEGER")
+    if "first_token_timeout_minutes" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN first_token_timeout_minutes INTEGER")
     if "auto_compact_percent" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent INTEGER")
     if "auto_compact_percent_by_model_json" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent_by_model_json TEXT")
-    if "codex_auto_compact" not in existing_cols:
-        conn.execute(
-            "ALTER TABLE llm_providers ADD COLUMN codex_auto_compact INTEGER NOT NULL DEFAULT 0"
-        )
     if "compaction_mode" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN compaction_mode TEXT")
     if "reasoning_config_json" not in existing_cols:
@@ -269,6 +267,7 @@ def create_provider(
     auto_compact_percent_by_model: Optional[dict] = None,
     manual_models: Optional[list[str]] = None,
     request_usage: bool = False,
+    first_token_timeout_minutes: Optional[int] = None,
     *,
     connection: sqlite3.Connection | None = None,
 ) -> None:
@@ -285,9 +284,10 @@ def create_provider(
                 models_json, available_models_json, max_output_tokens, api_type,
                 reasoning_config_json, extra_headers_json, shared, auto_compact_tokens,
                 compaction_mode, auto_compact_percent, auto_compact_percent_by_model_json,
-                manual_models_json, request_usage, created_at, updated_at
+                manual_models_json, request_usage, first_token_timeout_minutes,
+                created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -307,6 +307,7 @@ def create_provider(
                 _encode_auto_compact_by_model(auto_compact_percent_by_model),
                 _encode_models_json(manual_models),
                 1 if request_usage else 0,
+                first_token_timeout_minutes,
                 now,
                 now,
             ),
@@ -333,12 +334,12 @@ def update_provider(
     extra_headers: dict | None | object = _UNSET,
     shared: bool | None = None,
     auto_compact_tokens: int | None | object = _UNSET,
-    codex_auto_compact: bool | None = None,
     compaction_mode: str | None | object = _UNSET,
     auto_compact_percent: int | None | object = _UNSET,
     auto_compact_percent_by_model: dict | None | object = _UNSET,
     manual_models: Optional[list[str]] = None,
     request_usage: bool | None = None,
+    first_token_timeout_minutes: int | None | object = _UNSET,
 ) -> bool:
     """Update fields on an existing provider. Returns True if a row was updated."""
     updates = []
@@ -370,9 +371,9 @@ def update_provider(
     if auto_compact_tokens is not _UNSET:
         updates.append("auto_compact_tokens = ?")
         params.append(auto_compact_tokens)
-    if codex_auto_compact is not None:
-        updates.append("codex_auto_compact = ?")
-        params.append(int(codex_auto_compact))
+    if first_token_timeout_minutes is not _UNSET:
+        updates.append("first_token_timeout_minutes = ?")
+        params.append(first_token_timeout_minutes)
     if compaction_mode is not _UNSET:
         updates.append("compaction_mode = ?")
         params.append(compaction_mode)
@@ -441,7 +442,6 @@ def _row_to_provider(row: sqlite3.Row) -> dict:
     data["manual_models"] = manual_models
     data["shared"] = bool(data.get("shared"))
     data["request_usage"] = bool(data.get("request_usage"))
-    data["codex_auto_compact"] = bool(data.get("codex_auto_compact"))
     return data
 
 

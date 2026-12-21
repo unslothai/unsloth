@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Metal VAE direct conv is the default on Apple Silicon for the families whose VAE was measured there (the FLUX.2 VAE
-and the FLUX.1 ``ae``), in every speed mode. ``UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT=0`` turns it off. CUDA, Vulkan,
-ROCm, CPU, Intel Macs, macOS VMs and every other family keep their argv."""
+"""Metal VAE direct conv is the default on Apple Silicon for the families whose VAE was measured there (the FLUX.2 VAE,
+the FLUX.1 ``ae`` and the Qwen-Image-2.1 VAE), in every speed mode. ``UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT=0`` turns it
+off. CUDA, Vulkan, ROCm, CPU, Intel Macs, macOS VMs and every other family keep their argv."""
 
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ _MEASURED_VAES = {
     # FLUX.3 Klein / Klein Base ship the FLUX.2 VAE byte for byte (sha256 d64f3a68...) in their own FP8 repos.
     ("unsloth/flux-3-image-klein-FP8", "vae/diffusion_pytorch_model.safetensors"),
     ("unsloth/flux-3-image-klein-base-FP8", "vae/diffusion_pytorch_model.safetensors"),
+    ("unsloth/Qwen-Image-2.1-FP8", "vae/qwen_image_2.1_vae_bf16.safetensors"),
 }
 _DEFAULT_FAMILIES = {
     "flux.2-klein",
@@ -51,6 +52,7 @@ _DEFAULT_FAMILIES = {
     "z-image",
     "flux.3-klein",
     "flux.3-klein-base",
+    "qwen-image-2.1",
 }
 
 
@@ -313,5 +315,42 @@ def test_flux3_klein_takes_the_metal_vae_default(tmp_path, monkeypatch, repo, na
     monkeypatch.setenv(_ENV, "0")
     assert native_speed_flags("off", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == []
     monkeypatch.delenv(_ENV)
+    _mac(monkeypatch, arm64 = False)
+    assert native_speed_flags("off", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == []
+
+
+@pytest.mark.parametrize(
+    "repo", ["unsloth/Qwen-Image-2.1-GGUF", "unsloth/Qwen-Image-2.1-Turbo-GGUF"]
+)
+def test_qwen_image_21_takes_the_metal_vae_default(tmp_path, monkeypatch, repo):
+    from core.inference.sd_cpp_backend import _family_start_kwargs
+
+    fam = detect_family(repo)
+    assert fam is not None and fam.name == "qwen-image-2.1"
+    assert fam.sd_cpp_vae == (
+        "unsloth/Qwen-Image-2.1-FP8",
+        "vae/qwen_image_2.1_vae_bf16.safetensors",
+    )
+    assert _family_start_kwargs(fam) == {}
+    linux = _server_cmd(_binary(tmp_path, GEMM_TAG, "sd-server"), "cuda", "off", False)
+    assert "--conv-direct" not in linux
+    _mac(monkeypatch)
+    kwargs = _family_start_kwargs(fam)
+    assert kwargs.get("metal_vae_conv_direct") is True
+    for speed in ("off", "default", "max"):
+        server = _server_cmd(_binary(tmp_path, GEMM_TAG, "sd-server"), "metal", speed, True)
+        assert _pair(server, "--conv-direct") == "off,vae=on" and server.count("--conv-direct") == 1
+    assert native_speed_flags("default", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == [
+        "--diffusion-fa",
+        *_VAE_ON,
+    ]
+    monkeypatch.setenv(_ENV, "0")
+    assert native_speed_flags("off", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == []
+    monkeypatch.delenv(_ENV)
+    assert (
+        native_speed_flags("off", ["--vae-on-cpu"], "metal", _binary(tmp_path, GEMM_TAG), **kwargs)
+        == []
+    )
+    assert native_speed_flags("off", [], "metal", _binary(tmp_path, SCALAR_TAG), **kwargs) == []
     _mac(monkeypatch, arm64 = False)
     assert native_speed_flags("off", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == []

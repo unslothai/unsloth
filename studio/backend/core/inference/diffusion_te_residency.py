@@ -19,6 +19,7 @@ TEXT_ENCODER_PREFIX = "text_encoder"
 HOST_MARGIN_MIB = 2048
 KIND_PLAIN = "plain"
 KIND_GROUPS = "groups"
+MEASURED_ROWS_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENCY_MEASURED_ROWS"
 
 
 def enabled() -> bool:
@@ -96,6 +97,8 @@ def render_need_mib(
     extra_mib: int = 0,
     measured_activation: Any = None,
     tiled: bool = False,
+    cfg: Optional[bool] = None,
+    workflow: Optional[str] = None,
 ) -> Optional[int]:
     """MiB above weights after prompt encode (with margin); None if unpriced, placement stands."""
     from .diffusion_memory import (
@@ -145,6 +148,10 @@ def render_need_mib(
             )
         except Exception:  # noqa: BLE001
             measured = None
+        if measured and batch > 1:
+            measured = _batch_from_measured_rows(
+                pipe, identity, int(measured), width, height, batch, cfg, workflow
+            )
         if measured:
             candidates.append(int(measured))
     if measured_activation is not None:
@@ -174,6 +181,74 @@ def render_need_mib(
         except Exception:  # noqa: BLE001 - an unpriced LoRA forward: the figures above stand
             pass
     return max(candidates) if candidates else None
+
+
+def _learned_read_labels(
+    pipe: Any, label: str, cfg: Optional[bool], workflow: Optional[str]
+) -> list[str]:
+    """Learned-peak keys a request reads, most specific first (``_record_peak_probe`` writes them)."""
+    from .diffusion_memory import (
+        CFG_OFF_PART,
+        cfg_off_peaks_enabled,
+        with_workflow,
+        without_cfg_off,
+    )
+
+    labels = []
+    if (
+        cfg is False
+        and getattr(pipe, "_unsloth_peak_expects_cfg", False)
+        and cfg_off_peaks_enabled()
+    ):
+        labels.append(with_workflow(f"{without_cfg_off(label)}|{CFG_OFF_PART}", workflow))
+    labels.append(with_workflow(label, workflow))
+    return labels
+
+
+def _batch_from_measured_rows(
+    pipe: Any,
+    identity: tuple,
+    seeded: int,
+    width: Optional[int],
+    height: Optional[int],
+    batch: int,
+    cfg: Optional[bool],
+    workflow: Optional[str],
+) -> int:
+    """This card's learned peak, clamped to [one-image, seeded batch]: the static seed times the batch overprices it."""
+    if os.environ.get(MEASURED_ROWS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return seeded
+    try:
+        from .diffusion_memory import measured_image_runtime_mib
+
+        family, label, speed = identity[0], str(identity[1]), identity[2]
+        learned = None
+        for key in _learned_read_labels(pipe, label, cfg, workflow):
+            learned = measured_image_runtime_mib(
+                family, speed, width = width, height = height, batch_size = batch, quant = key,
+                static_seed = False,
+            )  # fmt: skip
+            if learned:
+                break
+        if not learned:
+            return seeded
+        one = measured_image_runtime_mib(
+            family, speed, width = width, height = height, batch_size = 1, quant = label
+        )
+        priced = max(int(one or 0), int(learned))
+        if priced >= seeded:
+            return seeded
+        if pipe is not None:
+            last = getattr(pipe, "_unsloth_te_rows_note", None)
+            if last != (batch, priced, seeded):
+                pipe._unsloth_te_rows_note = (batch, priced, seeded)
+                residency = of(pipe)
+                _note(getattr(residency, "logger", None), "info",
+                      "diffusion.te_residency: a %d-image render priced at %d MiB from this card's measured peaks "
+                      "(static estimate %d MiB)", batch, priced, seeded)  # fmt: skip
+        return priced
+    except Exception:  # noqa: BLE001
+        return seeded
 
 
 class EncoderResidency:

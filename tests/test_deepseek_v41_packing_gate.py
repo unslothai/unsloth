@@ -25,6 +25,7 @@ except ImportError:
         allow_module_level = True,
     )
 
+from real_accelerator import has_real_cuda  # noqa: E402
 from unsloth.models.deepseek_v41 import transformers_has_deepseek_v41  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
 from unsloth.models.deepseek_v41.configuration import DeepseekV41Config  # noqa: E402
@@ -288,9 +289,7 @@ def test_dataset_packing_caps_each_relayout_forward_at_the_input_tokens(monkeypa
 
 
 @needs_native
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "needs a second device for the hidden states"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a second device for the hidden states")
 def test_relayout_scatters_hidden_states_from_another_device():
     # A device map can leave the decoder's last hidden state on another device than the embeddings (a GPU mask
     # cannot index a tensor on another device).
@@ -467,7 +466,7 @@ def test_lengths_that_miss_a_document_keep_every_segment():
 
 
 @needs_native
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU beside the CPU token ids")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU beside the CPU token ids")
 def test_relayout_reads_token_ids_from_another_device():
     text = _tiny_native().model.cuda()
     lengths = [4, 6]

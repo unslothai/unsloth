@@ -26,6 +26,7 @@ FACTORIES = [
     ("core.inference.diffusion_vae_strips", "_residual_kernel"),
     ("core.inference.video_minimax_h3_qknorm", "_kernels"),
     ("core.inference.video_minimax_h3_rowmod", "_kernels"),
+    ("core.inference.diffusion_attention", "_heads_major_kernel"),
     ("core.inference.video_minimax_h3_vae", "_kernels"),
     ("core.inference.video_wan_fused", "_kernels"),
     ("core.training.diffusion_frozen_fp8", "_transpose_kernel"),

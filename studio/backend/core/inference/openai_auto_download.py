@@ -256,7 +256,7 @@ def _gguf_variants(siblings, repo_id: str = "") -> dict[str, int]:
         for sibling in drop_shadowed_appledouble_siblings(list(siblings or []))
         if _is_selectable_repo_gguf(repo_id, getattr(sibling, "rfilename", "") or "")
     ]
-    plans = build_gguf_variant_plans(siblings)
+    plans = build_gguf_variant_plans(siblings, repo_id or None)
     sizes: dict[str, int] = {}
     for sibling in siblings:
         name = getattr(sibling, "rfilename", "") or ""
@@ -670,7 +670,7 @@ async def _admit_and_start(
     from hub.utils.gguf_plan import build_gguf_variant_plans, plan_for_variant
 
     plan = plan_for_variant(
-        build_gguf_variant_plans(list(getattr(info, "siblings", None) or [])), variant
+        build_gguf_variant_plans(list(getattr(info, "siblings", None) or []), repo_id), variant
     )
     if require_vision and not (plan and plan.mmproj_filenames):
         _release(active)

@@ -559,6 +559,10 @@ def start(port: int = 8888, *, cloudflare: "bool | None" = None):
     """cloudflare=None auto-enables the tunnel on Colab, where the in-cell proxy is often blank."""
     import time
 
+    # Before any backend import: the kernel imported the image's packaging before setup.sh pinned another one.
+    from utils.stale_packaging import drop_stale_packaging
+
+    drop_stale_packaging()
     logger.info("🦥 Starting Unsloth Studio...")
     use_cloudflare = _colab_wants_cloudflare(cloudflare)
 

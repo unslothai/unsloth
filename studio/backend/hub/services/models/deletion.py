@@ -693,6 +693,114 @@ def _has_unprotected_snapshot(
     return False
 
 
+def reclaim_replaced_mlx_copies(
+    repo_id: str,
+    folder: Optional[str],
+    *,
+    hub_cache: Path,
+    published_revision: Optional[str],
+    protected_revisions: frozenset[str] = frozenset(),
+) -> int:
+    """After a verified MLX publication, unlink what it superseded in the other snapshots: *folder*'s
+    older copies, or for a whole-repo job (None) the older root checkpoint: only files that job
+    fetches (never a GGUF, ONNX or other ignored format, nor a precision folder), and in a
+    subdirectory only a path the published snapshot holds again. Runs under the publication lock; a
+    blob goes once no snapshot links it. Returns bytes freed."""
+    from core.inference.diffusion_prequant_cache import _plain_link_target
+    from hub.utils.mlx_variants import PRECISION_FOLDER_RE, is_complete_precision_checkpoint
+    from hub.utils.precision_ledger import read_ledger
+    from hub.utils.snapshot_filters import (
+        resolve_snapshot_ignore_patterns_for_files,
+        sibling_matches_ignore,
+    )
+    from hub.utils.snapshot_reuse import repo_cache_dir
+
+    def files(root: Path) -> set[str]:
+        return {p.relative_to(root).as_posix() for p in root.rglob("*") if not p.is_dir()}
+
+    repo_dir = repo_cache_dir("model", repo_id, hub_cache)
+    snapshots = repo_dir / "snapshots"
+    if not published_revision or snapshots.is_symlink():
+        return 0
+    if folder is not None:
+        # Only the job that took the ledger entry: another may own the folder's newest copy.
+        if (read_ledger(repo_dir).get(folder) or {}).get("commit") != published_revision:
+            return 0
+    elif not is_complete_precision_checkpoint(snapshots / published_revision):
+        return 0
+    keep = protected_revisions | {published_revision}
+    stale: list[Path] = []
+    # Snapshot selectors rank by mtime, so a reclaim must not make an older revision look newest.
+    stamps: dict[Path, os.stat_result] = {}
+    published: Optional[set[str]] = None
+    try:
+        for snapshot in snapshots.iterdir():
+            if snapshot.name in keep or snapshot.is_symlink() or not snapshot.is_dir():
+                continue
+            stamps[snapshot] = snapshot.stat()
+            if folder is not None:
+                top = snapshot / folder
+                entries = [top] if top.is_symlink() else top.iterdir() if top.is_dir() else []
+                # Only the folder's own files are replaced; a nested folder or GGUF is another download's.
+                stale.extend(
+                    p
+                    for p in entries
+                    if (p.is_symlink() or not p.is_dir()) and not p.name.lower().endswith(".gguf")
+                )
+                continue
+            if published is None:
+                published = files(snapshots / published_revision)
+            older = files(snapshot)
+            # The whole-repo job's own filter: what it skips (GGUF, ONNX, duplicate formats) is another download's.
+            ignore = resolve_snapshot_ignore_patterns_for_files(published | older)
+            for name in older:
+                top, sep, _ = name.partition("/")
+                if sibling_matches_ignore(name, ignore) or (
+                    sep and (PRECISION_FOLDER_RE.fullmatch(top) or name not in published)
+                ):
+                    continue
+                stale.append(snapshot / name)
+    except OSError as exc:
+        logger.debug("Stopping the MLX reclaim of %s: %s", repo_id, exc)
+    blobs = set()
+    for entry in stale:
+        try:
+            if not entry.is_symlink():
+                continue
+            # The first hop: a shared-store blob is linked again from blobs/ (see _unlink_variant_blob).
+            # Plain form: resolve() keeps Windows' \\?\ prefix, which would miss the reference counts.
+            target = _plain_link_target(os.readlink(entry))
+            blob = _own_blob_link(Path(os.path.normpath(entry.parent / target)), repo_dir)
+            if _unlink_snapshot_entry(entry, repo_dir) and blob is not None:
+                blobs.add(blob)
+        except OSError as exc:
+            logger.debug("Could not unlink %s: %s", entry, exc)
+    references = _snapshot_blob_reference_counts(repo_dir)
+    freed = 0
+    for blob in blobs:
+        try:
+            if blob.exists() and not references.get(blob.resolve(), 0):
+                freed += _unlink_variant_blob(blob, hub_cache)
+        except OSError as exc:
+            logger.debug("Could not unlink %s: %s", blob, exc)
+    for directory in sorted({p.parent for p in stale}, key = lambda p: len(p.parts), reverse = True):
+        for path in (directory, *directory.parents):
+            if path == snapshots or path.name in keep:
+                break
+            try:
+                path.rmdir()
+            except OSError:
+                break
+    for snapshot, stamp in stamps.items():
+        try:
+            os.utime(snapshot, ns = (stamp.st_atime_ns, stamp.st_mtime_ns))
+        except OSError:
+            pass
+    if blobs:
+        cache_inventory.invalidate_hf_cache_scans()
+    return freed
+
+
 def reclaim_replaced_gguf_variant(
     repo_id: str,
     variant: str,
@@ -1319,14 +1427,15 @@ async def delete_cached_model_response(
             only_if_orphan = only_if_orphan,
             preferred_path = preferred_path,
         )
-        # prune stale audio.cpp hardlinks that retain deleted blobs; current farms are unchanged.
         from core.inference.audio_cpp_files import prune_link_farm
         from hub.utils.hf_cache_state import hf_cache_roots
 
         # prune every remembered root because the owning cache may not be active.
         def _prune_all() -> None:
+            from core.inference.engine_strata import prune_cached_build_links
             for root in hf_cache_roots():
                 prune_link_farm(root)
+                prune_cached_build_links(Path(root))
 
         await asyncio.to_thread(_prune_all)
         from core.inference.audio_cpp_models import forget
@@ -1582,3 +1691,178 @@ def _delete_cached_model_blocking(
             detail = "Failed to delete cached model: "
             + download_registry.scrub_secrets(str(e), hf_token = hf_token),
         )
+
+
+def _engram_table_matches(target_repo, precision: str) -> list[tuple[Path, Optional[Path], str]]:
+    from core.inference.engram_tables import engram_table_precision
+    wanted = precision.upper()
+    return _repo_file_matches(
+        target_repo, lambda name: (engram_table_precision(name) or "").upper() == wanted
+    )
+
+
+def _resolved(path) -> Optional[Path]:
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+_SHARD_FLAGS = ("--ple", "--shard")
+
+
+def _ple_paths(argv) -> list[str]:
+    """Files passed via --ple / --shard (aliases), as ``FLAG V`` or ``FLAG=V``, V a comma list."""
+    args = [str(a) for a in argv or ()]
+    values = [value for flag, value in zip(args, args[1:]) if flag in _SHARD_FLAGS]
+    values += [a.split("=", 1)[1] for a in args if a.split("=", 1)[0] in _SHARD_FLAGS and "=" in a]
+    return [p for v in values for p in v.split(",") if p]
+
+
+def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool:
+    """Whether a llama-server reads one of ``files`` via --ple, or a load of this repo may be about to. Fails open on acquire, like :func:`_llama_cpp_blocks_delete`."""
+    try:
+        from core.inference import model_slots
+        from core.inference.llama_cpp import gguf_repo_load_in_flight
+        from routes.inference import get_llama_cpp_backend
+
+        backends = [get_llama_cpp_backend(), *(slot.llama for slot in model_slots.resident())]
+        filling = model_slots.filling_model()
+    except Exception as e:
+        logger.debug(f"llama.cpp backend unavailable during Engram delete guard for {repo_id}: {e}")
+        return False
+    # Before a spawn sets argv, a load of this table shows only as a load marker or its precision.
+    if gguf_repo_load_in_flight(repo_id):
+        return True
+    if filling and _loaded_id_matches_repo(filling, repo_id):
+        return True
+    for backend in backends:
+        if not (backend.is_active or backend.is_loaded):
+            continue
+        if any(_resolved(p) in files for p in _ple_paths(getattr(backend, "_launched_argv", None))):
+            return True
+        loaded_id = backend.model_identifier
+        engram = getattr(backend, "_engram_precision", None) or ""
+        if (
+            loaded_id
+            and _loaded_id_matches_repo(loaded_id, repo_id)
+            and engram.upper() == precision
+        ):
+            return True
+    return False
+
+
+def _engram_table_targets(repo_id: str, precision: str) -> list[tuple[object, list]]:
+    targets = []
+    for hf_cache in cache_inventory.all_hf_cache_scans():
+        for repo_info in hf_cache.repos:
+            if str(repo_info.repo_type) != "model" or repo_info.repo_id.lower() != repo_id.lower():
+                continue
+            matches = _engram_table_matches(repo_info, precision)
+            if matches:
+                targets.append((repo_info, matches))
+    return targets
+
+
+def _engram_table_files(targets) -> set[Path]:
+    files: set[Path] = set()
+    for _repo, matches in targets:
+        for snap, blob, _name in matches:
+            files.update(p for p in (_resolved(snap), _resolved(blob) if blob else None) if p)
+    return files
+
+
+def _delete_engram_table_blocking(repo_id: str, precision: str, targets) -> int:
+    failures: list[str] = []
+    deleted_bytes = 0
+    for repo_info, matches in targets:
+        repo_dir = Path(repo_info.repo_path) if getattr(repo_info, "repo_path", None) else None
+        for snap, blob, name in matches:
+            try:
+                # No-symlink caches (Windows) record the snapshot file itself as its blob.
+                plain = (
+                    not snap.is_symlink()
+                    and snap.is_file()
+                    and (blob is None or _resolved(blob) == _resolved(snap))
+                )
+                size = snap.stat().st_size if plain else 0
+                if _unlink_snapshot_entry(snap, repo_dir):
+                    deleted_bytes += size
+            except OSError as e:
+                failures.append(f"{name}: {e}")
+        ref_counts = _snapshot_blob_reference_counts(repo_dir)
+        cache_dir = repo_dir.parent if repo_dir is not None else None
+        seen: set[Path] = set()
+        for _snap, blob, name in matches:
+            blob = _own_blob_link(blob, repo_dir)
+            key = _resolved(blob) if blob is not None else None
+            if blob is None or key is None or key in seen or ref_counts.get(key, 0) > 0:
+                continue
+            seen.add(key)
+            try:
+                if blob.exists():
+                    deleted_bytes += _unlink_variant_blob(blob, cache_dir)
+            except OSError as e:
+                failures.append(f"{name}: {e}")
+    if failures:
+        raise HTTPException(
+            status_code = 409,
+            detail = (
+                f"Couldn't fully delete the {precision} Engram table of {repo_id}: "
+                f"{len(failures)} file(s) are in use. Unload the model and try again."
+            ),
+        )
+    return deleted_bytes
+
+
+async def delete_engram_table_response(repo_id: str, precision: str) -> dict:
+    account_access.require_installation_owner()
+    if not _is_valid_repo_id(repo_id):
+        raise HTTPException(status_code = 400, detail = "Invalid repo_id format")
+    from core.inference.engram_tables import builtin_table_precisions
+
+    wanted = (precision or "").strip().upper()
+    if not wanted or not wanted.replace("_", "").isalnum():
+        raise HTTPException(status_code = 400, detail = f"Invalid precision: {precision!r}")
+
+    repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
+    # The whole repo: a quant download with this table swapped in may be fetching it.
+    if not downloads.registry.begin_delete(repo_key, None):
+        raise HTTPException(status_code = 400, detail = "Cancel the active downloads before deleting.")
+    try:
+        targets = await asyncio.to_thread(_engram_table_targets, repo_id, wanted)
+        if not targets:
+            builtin = await asyncio.to_thread(builtin_table_precisions, repo_id)
+            if wanted in builtin:
+                raise HTTPException(
+                    status_code = 409,
+                    detail = (
+                        f"The {wanted} Engram table is built into a quant of {repo_id}. "
+                        "Delete that quant to remove it."
+                    ),
+                )
+            raise HTTPException(status_code = 404, detail = "Engram table not found in cache")
+        files = _engram_table_files(targets)
+        try:
+            in_use = await asyncio.to_thread(_engram_table_in_use, repo_id, wanted, files)
+        except Exception as e:
+            logger.warning(f"Load-state verification failed for {repo_id}; refusing delete: {e}")
+            raise HTTPException(status_code = 503, detail = _LOAD_STATE_UNVERIFIABLE_DETAIL)
+        if in_use:
+            raise HTTPException(
+                status_code = 409,
+                detail = f"The {wanted} Engram table is in use. Unload the model before deleting it.",
+            )
+        deleted_bytes = await asyncio.to_thread(
+            _delete_engram_table_blocking, repo_id, wanted, targets
+        )
+        logger.info(f"Deleted the {wanted} Engram table of {repo_id} ({deleted_bytes} bytes)")
+        return {
+            "status": "deleted",
+            "repo_id": repo_id,
+            "precision": wanted,
+            "deleted_bytes": deleted_bytes,
+        }
+    finally:
+        downloads.registry.end_delete(repo_key, None)
+        cache_inventory.invalidate_hf_cache_scans()

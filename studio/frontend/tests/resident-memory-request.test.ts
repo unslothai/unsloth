@@ -11,7 +11,9 @@ import {
 
 const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   modelLoading: false,
-  loadedKvCacheDtype: "q8_0",
+  loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: "q8_0",
+  loadedEngramPrecision: "IQ4_NL",
   loadedNParallel: 2,
   loadedNBatch: 512,
   loadedNUbatch: 128,
@@ -27,6 +29,7 @@ const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   loadedGpuIds: [1, 0],
   loadedSplitRatio: [3, 1],
   loadedLlamaExtraArgs: ["--no-kv-offload"],
+  loadedLoadMode: "mmap",
   loadedCpuFallback: false,
   specFallbackReason: null,
   mmprojFallbackReason: null,
@@ -53,6 +56,7 @@ test("pending controls cannot change the loaded placement or memory requirements
     selectedGpuIds: [0, 1],
     tensorSplit: [1, 2],
     llamaExtraArgs: ["--swa-full"],
+    loadMode: "dio",
   };
   const request = resolveResidentEstimateRequest(
     pending,
@@ -62,6 +66,7 @@ test("pending controls cannot change the loaded placement or memory requirements
   assert.deepEqual(request, {
     modelPath: "model",
     ggufVariant: "Q4_K_M",
+    engramPrecision: "IQ4_NL",
     hfToken: undefined,
     nativePathToken: undefined,
     nCtx: 8192,
@@ -81,6 +86,7 @@ test("pending controls cannot change the loaded placement or memory requirements
     selectedGpuIds: [1, 0],
     tensorSplit: [3, 1],
     llamaExtraArgs: ["--no-kv-offload"],
+    loadMode: "mmap",
   });
   const defaults = resolveResidentEstimateRequest(
     pending,

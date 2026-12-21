@@ -563,16 +563,40 @@ function getTauriWindowMode(
 
 function TauriUpdateLayer({
   externalServerPort,
+  stopAttachedServerAndUpdate,
+  takeUpdateIntent,
   children,
   appContent,
   onUpdateScreenChange,
 }: {
   externalServerPort: number | null;
+  stopAttachedServerAndUpdate: () => Promise<void>;
+  takeUpdateIntent: () => boolean;
   children?: ReactNode;
   appContent: ReactNode;
   onUpdateScreenChange: (shown: boolean) => void;
 }) {
-  const update = useTauriUpdate(externalServerPort);
+  const hookUpdate = useTauriUpdate(externalServerPort);
+  // Attached: Update stops that server first; a manual Linux package only opens the release page.
+  const takesOver =
+    externalServerPort !== null &&
+    hookUpdate.updatePolicyMode !== "manual_linux_package";
+  const update = {
+    ...hookUpdate,
+    installUpdate: takesOver
+      ? stopAttachedServerAndUpdate
+      : hookUpdate.installUpdate,
+  };
+  // On our own server, the first settled check continues the update the user asked for, or drops it.
+  const { hasChecked, status: updateStatus, installUpdate } = hookUpdate;
+  useEffect(() => {
+    if (externalServerPort !== null || !hasChecked || updateStatus === "checking") {
+      return;
+    }
+    if (takeUpdateIntent() && updateStatus === "available") {
+      installUpdate().catch(console.error);
+    }
+  }, [externalServerPort, hasChecked, updateStatus, installUpdate, takeUpdateIntent]);
   const isUpdating =
     update.status === "updating-backend" ||
     update.status === "downloading" ||
@@ -611,7 +635,7 @@ function TauriUpdateLayer({
     <div
       ref={cornerInsetScope}
       // Scrolls at the cap rather than spilling cards off screen; the gutter keeps the card shadows out of that clip.
-      className="pointer-events-none fixed bottom-0 right-0 flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
+      className="pointer-events-none modal-pe-live fixed bottom-0 right-0 flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
       data-testid="overlay-rail"
       data-overlay-rail=""
       // Its cards stay clickable over a macOS browser page (native-view.ts).
@@ -775,6 +799,8 @@ function DesktopChromeVarsEffect({
 function TauriWrapper({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const blockingScreenRef = useSurfaceRef<HTMLDivElement>(MODAL_SURFACE);
+  const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
+  const [appShellReady, setAppShellReady] = useState(false);
   const {
     status,
     logs,
@@ -793,7 +819,9 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     approveElevation,
     copyDiagnostics,
     startRepair,
-  } = useTauriBackend();
+    stopAttachedServerAndUpdate,
+    takeUpdateIntent,
+  } = useTauriBackend(desktopAuthReady && appShellReady);
 
   // Manual repair reruns the installer so a CPU-only venv is rebuilt; via ref since startRepair churns.
   const startRepairRef = useRef(startRepair);
@@ -814,10 +842,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const appliedWindowModeRef = useRef<TauriWindowMode | null>(null);
   const hasEnteredAppModeRef = useRef(false);
   const windowLayoutGenerationRef = useRef(0);
-  const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
   const [desktopAuthRetry, setDesktopAuthRetry] = useState(0);
   const [nativeMacControlsHidden, setNativeMacControlsHidden] = useState(false);
-  const [appShellReady, setAppShellReady] = useState(false);
   const [updateScreenShown, setUpdateScreenShown] = useState(false);
   const canMountApp = status === "running" && desktopAuthReady;
   useEffect(() => {
@@ -1030,7 +1056,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
         <div
           ref={cornerInsetScope}
           // Scrolls at the cap rather than spilling cards off screen; the gutter keeps the card shadows out of that clip.
-          className="pointer-events-none fixed bottom-0 right-0 flex max-h-[100dvh] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
+          className="pointer-events-none modal-pe-live fixed bottom-0 right-0 flex max-h-[100dvh] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
           data-testid="overlay-rail"
           data-overlay-rail=""
           // Gutters in px, never a spacing utility: those are rem, and the cards would drift off the corner.
@@ -1074,6 +1100,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
           <AppReadinessBoundary onReady={setAppShellReady} revealed={showApp}>
             <TauriUpdateLayer
               externalServerPort={externalServerPort}
+              stopAttachedServerAndUpdate={stopAttachedServerAndUpdate}
+              takeUpdateIntent={takeUpdateIntent}
               onUpdateScreenChange={setUpdateScreenShown}
               appContent={
                 <>

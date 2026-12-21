@@ -748,3 +748,103 @@ def test_label_rows_keep_masked_rows_for_overridden_loss(beta, K, name, monkeypa
         assert (a is None) == (b is None)
         if a is not None:
             assert torch.equal(a, b)
+
+
+def _support_widths(cls, model, inputs, teacher, monkeypatch, **kw):
+    widths = []
+    real = usd._student_support_logps
+
+    def spy(trainer, route, hidden, ids):
+        widths.append(int(ids.shape[-1]))
+        return real(trainer, route, hidden, ids)
+
+    monkeypatch.setattr(usd, "_student_support_logps", spy)
+    loss, grads, _ = _run(cls, model, inputs, teacher, **kw)
+    monkeypatch.setattr(usd, "_student_support_logps", real)
+    return widths, loss, grads
+
+
+@pytest.mark.parametrize("tail", [True, False])
+@pytest.mark.parametrize("overlap", [False, True])
+def test_reverse_kl_scores_only_sampled_token(kernel, tail, overlap, monkeypatch):
+    model = _Model(bias = True)
+    inputs = _batch(lengths = [7, 4, 2], prompt_pad = [0, 2, 4])
+    teacher = _teacher(inputs, 1, 1.0, overlap)
+    kw = dict(beta = 1.0, K = 1, tail = tail, temperature = 1.0)
+    _check(model, inputs, teacher, tol = kernel, **kw)
+    _, fused = _classes()
+    widths, _, _ = _support_widths(fused, model, inputs, teacher, monkeypatch, **kw)
+    assert widths == [1]
+    mixed, _, _ = _support_widths(fused, model, inputs, teacher, monkeypatch, **{**kw, "beta": 0.5})
+    assert mixed == [2]
+    custom = type(
+        "Custom",
+        (fused,),
+        {
+            "_compute_server_sparse_top_1_divergence_loss": lambda self,
+            teacher_result,
+            student_log_probs,
+            **kwargs: student_log_probs.exp().sum()
+        },
+    )
+    overridden, _, _ = _support_widths(custom, model, inputs, teacher, monkeypatch, **kw)
+    assert overridden == [2]
+
+
+@pytest.mark.parametrize(
+    "beta, trainable, expect",
+    [(1.0, False, torch.float32), (1.0, True, torch.bfloat16), (0.0, False, torch.bfloat16)],
+)
+def test_reverse_kl_frozen_half_head_scores_fp32_rows(beta, trainable, expect, monkeypatch):
+    import unsloth.models._fused_rl_logprobs as frl
+
+    seen = []
+
+    def spy(rows, weight, ids, **kwargs):
+        seen.append(rows.dtype)
+        return torch.zeros(rows.shape[0], dtype = rows.dtype) + rows.sum() * 0
+
+    monkeypatch.setattr(frl, "_kernel", lambda: spy)
+    head = torch.nn.Linear(H, V, bias = False, dtype = torch.bfloat16)
+    head.weight.requires_grad_(trainable)
+    trainer = SimpleNamespace(beta = beta, temperature = 1.0, loss_add_tail = True)
+    hidden = torch.randn(2, 3, H, dtype = torch.bfloat16, requires_grad = True)
+    ids = torch.randint(0, V, (2, 3, 1))
+    usd._student_support_logps(trainer, (None, head, (None, None, None)), hidden, ids)
+    assert seen == [expect]
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("trainable", [False, True])
+def test_shift_only_saves_native_hidden_rows(monkeypatch, dtype, trainable):
+    # The route must not save an fp32 copy of every hidden row for backward.
+    monkeypatch.setattr(usd, "_gather_chunk", lambda n_rows, K, H: 3)
+    B, T, K = 2, 5, 6
+    g = torch.Generator().manual_seed(11)
+    hidden = (torch.randn(B, T, H, generator = g) * 0.5).to(dtype)
+    ids = torch.randint(-2, V + 2, (B, T, K), generator = g)
+    ids[0, 1, 2] = ids[0, 1, 0]
+    head = torch.nn.Linear(H, V, bias = True).to(dtype).requires_grad_(trainable)
+    trainer = SimpleNamespace(temperature = 0.8)
+    route = (None, head, (None, None, 3.0))
+    upstream = torch.randn(B, T, K, generator = g)
+
+    def run(x):
+        leaf = x.detach().clone().requires_grad_(True)
+        head.zero_grad(set_to_none = True)
+        saved = []
+        with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
+            out = usd._support_shift(trainer, route, leaf, ids)
+        (out * upstream).sum().backward()
+        grads = [p.grad for p in head.parameters()] if trainable else []
+        return out.detach(), leaf.grad, grads, saved
+
+    out, grad_h, grads, saved = run(hidden)
+    assert not any(t.dtype == torch.float32 and t.shape == (B * T, H) for t in saved), [
+        (t.dtype, tuple(t.shape)) for t in saved
+    ]
+    ref, ref_h, ref_grads, _ = run(hidden.float())
+    assert torch.equal(out, ref)
+    assert torch.equal(grad_h, ref_h.to(dtype))
+    for a, b in zip(grads, ref_grads):
+        assert torch.equal(a, b)

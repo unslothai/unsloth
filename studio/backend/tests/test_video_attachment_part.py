@@ -182,7 +182,8 @@ def test_a_non_gguf_model_takes_the_clip_through_one_gate_and_hands_it_to_genera
     block = source[client_tools : source.index("\n    )", client_tools)]
     # Strip comments and narrow to the ONE escape-hatch line, or other occurrences match.
     block = "\n".join(line.split("#")[0] for line in block.splitlines())
-    escape = next(line for line in block.splitlines() if "not _sf_tools_on" in line)
+    assert "not _sf_tools_on" in block
+    escape = next(line for line in block.splitlines() if "bool(_video_clips)" in line)
     assert "and not _sf_use_tools" in escape, escape
     # Image and clip must be ALTERNATIVES, each read positively, in either order.
     image = r"(?:\bimage is not None\b|\b_sf_has_(?:any_)?image\b)"
@@ -190,7 +191,7 @@ def test_a_non_gguf_model_takes_the_clip_through_one_gate_and_hands_it_to_genera
     assert re.search(rf"{image}\s+or\s+{clip}|{clip}\s+or\s+{image}", escape), escape
     assert not re.search(r"\bimage is None\b|\bnot\s+_sf_has_(?:any_)?image\b", escape), escape
     # Settled at the gate: a model without audio input never enters the audio-input path.
-    conflict = source.index("if payload.audio_base64:", gate)
+    conflict = source.index("if payload.audio_base64 and not _mlx_chat_hears_audio:", gate)
     assert conflict < speech
     assert "_AUDIO_VIDEO_INPUT_DETAIL" in source[conflict : conflict + 200]
     # The gate reads both spellings, so a video_url part reaches MLX exactly as the field does.

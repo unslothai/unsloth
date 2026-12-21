@@ -53,8 +53,11 @@ def _rocm_build():
     return module
 
 
-def _load(hip, lanes):
-    """Exec _multirow_settings (+ _hip_wavefront) against a fake torch."""
+def _load(
+    hip,
+    lanes,
+    max_rows = None,
+):
     calls = []
 
     def wavefront(index):
@@ -76,6 +79,7 @@ def _load(hip, lanes):
     }
     exec(compile(ast.Module([FUNCS["_multirow_settings"]], []), str(SOURCE), "exec"), ns)
     ns["_hip_wavefront"] = wavefront
+    ns["_hip_multirow_max_rows"] = lambda index, block: (max_rows or {}).get((index, block))
     return ns["_multirow_settings"], calls
 
 
@@ -102,6 +106,94 @@ def test_hip_settings_divide_by_the_wavefront(lanes):
         assert settings(n) == expect, n
     assert calls and set(calls) == {0}
     assert settings(128, types.SimpleNamespace(index = 3)) is not None and calls[-1] == 3
+
+
+def test_hip_capped_arch_runs_fewer_rows_per_program():
+    settings, _ = _load(hip = "7.0", lanes = 32, max_rows = {(1, 128): 16})
+    dev = lambda i: types.SimpleNamespace(index = i)
+    for n in range(1, 4097):
+        uncapped = settings(n, dev(0))
+        capped = settings(n, dev(1))
+        if uncapped is not None and uncapped[0] == 128:
+            assert capped == (128, 16, uncapped[2], uncapped[3]), n
+        else:
+            assert capped == uncapped, n
+    assert settings(128, dev(0)) == (128, 32, 4, 4)
+    assert settings(128, dev(1)) == (128, 16, 4, 4)
+    assert settings(64, dev(1)) == (64, 64, 2, 4)
+
+
+def _max_rows_for(arch, block):
+    return _max_rows_fn(arch)(0, block)
+
+
+def _max_rows_fn(arch):
+    ns = {"functools": functools}
+    table = [
+        n
+        for n in TREE.body
+        if isinstance(n, ast.Assign)
+        and getattr(n.targets[0], "id", None) == "_HIP_MULTIROW_MAX_ROWS"
+    ]
+    exec(
+        compile(
+            ast.Module(table + [FUNCS["_hip_multirow_caps"], FUNCS["_hip_multirow_max_rows"]], []),
+            str(SOURCE),
+            "exec",
+        ),
+        ns,
+    )
+    props = types.SimpleNamespace(gcnArchName = arch)
+    ns["torch"] = types.SimpleNamespace(
+        cuda = types.SimpleNamespace(get_device_properties = lambda i: props)
+    )
+    return ns["_hip_multirow_max_rows"]
+
+
+@pytest.mark.parametrize(
+    "arch, block, max_rows",
+    [
+        ("gfx1152", 128, 16),
+        ("gfx1152:xnack-", 128, 16),
+        ("gfx1152", 64, None),
+        ("gfx1151", 128, None),
+        ("gfx1150", 128, None),
+        ("gfx1201", 128, None),
+        ("gfx1100", 128, None),
+        ("gfx942:sramecc+:xnack-", 128, None),
+        ("", 128, None),
+    ],
+)
+def test_only_gfx1152_head_dim_128_is_capped(arch, block, max_rows):
+    assert _max_rows_for(arch, block) == max_rows
+
+
+class _Unhashable(int):
+    # Stands in for a SymInt block size under dynamic tracing.
+    __hash__ = None
+
+
+@pytest.mark.parametrize("arch, max_rows", [("gfx1151", None), ("gfx1201", None), ("gfx1152", 16)])
+def test_symbolic_block_size_is_not_hashed(arch, max_rows):
+    assert _max_rows_fn(arch)(0, _Unhashable(128)) == max_rows
+
+
+def test_unreadable_device_is_not_capped():
+    ns = {"functools": functools, "_HIP_MULTIROW_MAX_ROWS": {("gfx1152", 128): 16}}
+    exec(
+        compile(
+            ast.Module([FUNCS["_hip_multirow_caps"], FUNCS["_hip_multirow_max_rows"]], []),
+            str(SOURCE),
+            "exec",
+        ),
+        ns,
+    )
+
+    def boom(index):
+        raise RuntimeError("no device")
+
+    ns["torch"] = types.SimpleNamespace(cuda = types.SimpleNamespace(get_device_properties = boom))
+    assert ns["_hip_multirow_max_rows"](0, 128) is None
 
 
 def test_hip_unknown_wavefront_stays_one_row():

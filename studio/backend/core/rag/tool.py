@@ -105,19 +105,21 @@ CONVERSATION_RECALL_HEADER = (
 )
 
 
-def format_conversation_recall(rows, hits) -> tuple[str, list[dict]]:
+def format_conversation_recall(
+    rows,
+    hits,
+    *,
+    trim_overlap = False,
+) -> tuple[str, list[dict]]:
     """Blocks carry their turn; with 2+ passages a header says a later turn supersedes an earlier one."""
     if not hits:
         return "No matching turns were found in this conversation.", []
-    blocks: list[str] = []
     sources: list[dict] = []
     for i, h in enumerate(hits, 1):
         r = rows.get(h.chunk_id)
         filename = (r["filename"] if r else None) or "unknown"
         text = r["text"] if r else ""
         ordinal = _row_value(r, "archive_ordinal")
-        turn_attr = f" turn={quoteattr(str(int(ordinal) + 1))}" if ordinal is not None else ""
-        blocks.append(f'<chunk id="{i}" source={quoteattr(filename)}{turn_attr}>\n{text}\n</chunk>')
         sources.append(
             {
                 "citationId": i,
@@ -135,22 +137,56 @@ def format_conversation_recall(rows, hits) -> tuple[str, list[dict]]:
                 "score": round(float(h.score), 4) if h.score is not None else None,
             }
         )
-    body = "\n\n".join(blocks)
-    if len(hits) >= 2:
-        body = f"{CONVERSATION_RECALL_HEADER}\n\n{body}"
-    return body, sources
+    return render_conversation_sources(sources, rows = rows if trim_overlap else None), sources
 
 
-def render_conversation_sources(sources: list[dict]) -> str:
-    """Renders already-built recalled sources, keeping turn and header; no rows remain to rebuild them."""
+def _conversation_overlap(previous, current) -> int:
+    """Only remove shared archive offsets. The user may have repeated the same words."""
+    if previous is None or current is None:
+        return 0
+    page = _row_value(previous, "source_page_index")
+    index = _row_value(previous, "chunk_index")
+    start = _row_value(previous, "page_char_start")
+    end = _row_value(previous, "page_char_end")
+    next_start = _row_value(current, "page_char_start")
+    next_end = _row_value(current, "page_char_end")
+    if (
+        not previous["document_id"]
+        or previous["document_id"] != current["document_id"]
+        or not isinstance(page, int)
+        or page < 0
+        or page != _row_value(current, "source_page_index")
+        or not all(isinstance(i, int) for i in (index, start, end, next_start, next_end))
+        or index < 0
+        or _row_value(current, "chunk_index") != index + 1
+        or not 0 <= start < next_start < end < next_end
+        or end - start != len(previous["text"])
+        or next_end - next_start != len(current["text"])
+    ):
+        return 0
+    overlap = end - next_start
+    text = current["text"]
+    if not (text[overlap].isspace() or text[overlap - 1].isspace()):
+        return 0
+    return overlap if previous["text"].endswith(text[:overlap]) else 0
+
+
+def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
+    """Trim only the model's copy after final selection. Citations retain the complete chunks."""
     blocks: list[str] = []
+    previous = None
     for i, s in enumerate(sources, 1):
         s["citationId"] = i
         turn = s.get("turn")
+        text = s.get("text") or ""
+        if rows:
+            current = rows.get(s["chunkId"])
+            text = text[_conversation_overlap(previous, current) :]
+            previous = current
         turn_attr = f" turn={quoteattr(str(turn))}" if turn is not None else ""
         blocks.append(
             f'<chunk id="{i}" source={quoteattr(s.get("filename") or "unknown")}'
-            f'{turn_attr}>\n{s.get("text") or ""}\n</chunk>'
+            f'{turn_attr}>\n{text}\n</chunk>'
         )
     body = "\n\n".join(blocks)
     return f"{CONVERSATION_RECALL_HEADER}\n\n{body}" if len(sources) >= 2 else body
@@ -291,23 +327,26 @@ def _prioritize_named_documents(
     return (preferred + [hit for hit in hits if hit.chunk_id not in seen])[:limit]
 
 
-def _project_sources_for_overview(conn, query, project_id, limit):
-    if not project_id or limit < 2:
+def _documents_for_overview(conn, query, kb_id, project_id, limit):
+    if limit < 2:
         return []
-    requested_size = requested_document_set_size(query, project = True)
-    if requested_size is None:
-        return []
-    documents = [
-        document
-        for document in store.list_documents(conn, project_scope(project_id))
-        if document["status"] == "completed" and document["num_chunks"]
-    ]
-    if not 1 < len(documents) <= limit or requested_size not in (0, len(documents)):
-        return []
-    return documents
+    for scope_id, scope, project in ((project_id, project_scope, True), (kb_id, kb_scope, False)):
+        if not scope_id:
+            continue
+        requested_size = requested_document_set_size(query, project = project)
+        if requested_size is None:
+            continue
+        documents = [
+            document
+            for document in store.list_documents(conn, scope(scope_id))
+            if document["status"] == "completed" and document["num_chunks"]
+        ]
+        if 1 < len(documents) <= limit and requested_size in (0, len(documents)):
+            return documents
+    return []
 
 
-def _cover_project_sources(conn, documents, candidates, ranked, limit):
+def _cover_documents(conn, documents, candidates, ranked, limit):
     missing = {document["id"]: document for document in documents}
     rows = store_rows(conn, candidates)
     selected = []
@@ -346,8 +385,10 @@ def search_knowledge_base_with_sources(
     pool = limit if scope_conversation_id else _candidate_pool(mode, limit)
     conn = rag_db.get_connection()
     try:
-        documents = _project_sources_for_overview(
-            conn, query, None if scope_conversation_id else scope_project_id, limit
+        documents = (
+            []
+            if scope_conversation_id
+            else _documents_for_overview(conn, query, scope_kb_id, scope_project_id, limit)
         )
         if documents:
             pool = max(pool, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
@@ -361,7 +402,7 @@ def search_knowledge_base_with_sources(
             min_score = min_score,
         )
         ranked = retrieval.filter_min_score(hits, min_score)
-        hits = _cover_project_sources(conn, documents, hits, ranked, limit) if documents else ranked
+        hits = _cover_documents(conn, documents, hits, ranked, limit) if documents else ranked
         if not scope_conversation_id:
             hits = _prioritize_named_documents(
                 conn, scope, query, hits, limit, ranked, {d["id"] for d in documents}
@@ -398,7 +439,7 @@ def search_for_autoinject(
     # Floor before cap: fused keyword-only hits carry no cosine and would take capped slots.
     conn = rag_db.get_connection()
     try:
-        documents = _project_sources_for_overview(conn, query, scope_project_id, k)
+        documents = _documents_for_overview(conn, query, scope_kb_id, scope_project_id, k)
         pool = _candidate_pool(mode, k)
         hits = retrieval.retrieve_hybrid(
             conn,
@@ -414,7 +455,7 @@ def search_for_autoinject(
             else [h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score]
         )
         if documents:
-            admitted = _cover_project_sources(conn, documents, hits, admitted[:k], k)
+            admitted = _cover_documents(conn, documents, hits, admitted[:k], k)
         if min_dense_score is not None and not admitted and hits and mode == "lexical":
             probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
             if (

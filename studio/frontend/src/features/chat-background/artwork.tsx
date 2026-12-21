@@ -27,9 +27,11 @@ async function bake(
 	sizing: ImageSizing,
 	position: string,
 	blur: number,
+	cancelled: () => boolean,
 ): Promise<Blob | null> {
 	const image = new Image();
 	await loadImage(image, url);
+	if (cancelled()) return null;
 	const k = bakeScale(blur, window.devicePixelRatio || 1);
 	const cw = Math.max(1, Math.round(box.w * k)),
 		ch = Math.max(1, Math.round(box.h * k));
@@ -61,8 +63,13 @@ async function bake(
 		sctx.imageSmoothingQuality = "high";
 		sctx.drawImage(plain, 0, 0, small.width, small.height);
 		octx.drawImage(small, 0, 0, cw, ch);
+		small.width = 0;
 	}
-	return new Promise((resolve) => out.toBlob(resolve, "image/png"));
+	plain.width = 0;
+	return new Promise((resolve) => out.toBlob((blob) => {
+		out.width = 0;
+		resolve(blob);
+	}, "image/png"));
 }
 
 type Props = {
@@ -116,7 +123,7 @@ export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }
 		if (!key || !size) return;
 		let cancelled = false;
 		const timer = setTimeout(() => {
-			bake(url, size, sizing, position, blur)
+			bake(url, size, sizing, position, blur, () => cancelled)
 				.then((blob) => {
 					if (cancelled || !blob) return;
 					const next = URL.createObjectURL(blob);

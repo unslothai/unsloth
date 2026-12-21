@@ -17,6 +17,7 @@ CODEX_FLOW_ID = "prov-codex-flow"
 COPILOT_PROVIDER_ID = "prov-copilot-config"
 COPILOT_FLOW_ID = "prov-copilot-flow"
 MCP_SERVER_ID = "prov-mcp-server"
+MCP_PROBE_ID = "prov-mcp-probe"
 PROMPT_ENTRY_ID = "prov-prompt-entry"
 PROMPT_LIST_ID = "prov-prompt-list"
 RETIRABLE_USERNAME = "prov-retirable"
@@ -267,6 +268,90 @@ def seed_mcp_refresh(account) -> dict[str, str]:
     return {"server_id": MCP_SERVER_ID}
 
 
+MCP_OAUTH_SERVER_ID = "prov-mcp-oauth"
+MCP_FLOW_ID = "prov-mcp-flow"
+GOOGLE_APPROVAL_ID = "prov-google-approval"
+GOOGLE_SESSION_ID = "prov-google-session"
+
+
+@seeder("prov-mcp-oauth")
+def seed_mcp_oauth(account) -> dict[str, str]:
+    from storage import mcp_servers_db
+    from utils.account_context import run_as
+
+    run_as(
+        account,
+        mcp_servers_db.create_server,
+        MCP_OAUTH_SERVER_ID,
+        SENTINEL,
+        MCP_URL,
+        headers_json = None,
+        is_enabled = False,
+        use_oauth = True,
+    )
+    return {"server_id": MCP_OAUTH_SERVER_ID}
+
+
+@seeder("prov-mcp-flow")
+def seed_mcp_flow(account) -> dict[str, str]:
+    from core.inference import mcp_connectors
+    from utils.account_context import run_as
+
+    def make():
+        return mcp_connectors.SignInFlow(
+            server_id = MCP_OAUTH_SERVER_ID,
+            redirect_uri = "http://127.0.0.1:8888" + mcp_connectors.OAUTH_CALLBACK_PATH,
+            server_name = SENTINEL,
+            id = MCP_FLOW_ID,
+            status = "waiting",
+            authorization_url = "https://auth.example.test/authorize?state=prov",
+        )
+
+    mcp_connectors._flows[MCP_FLOW_ID] = run_as(account, make)
+    return {"flow_id": MCP_FLOW_ID}
+
+
+@seeder("prov-mcp-dropbox-flow")
+def seed_mcp_dropbox_flow(account) -> dict[str, str]:
+    from concurrent.futures import Future
+
+    from core.inference import mcp_connectors
+
+    params = seed_mcp_flow(account)
+    flow = mcp_connectors._flows[params["flow_id"]]
+    flow.dropbox_code_required = True
+    flow.callback = Future()
+    return params
+
+
+@seeder("prov-google-approval")
+def seed_google_approval(account) -> dict[str, str]:
+    from state import tool_approvals
+    from utils.account_context import run_as
+
+    run_as(
+        account,
+        tool_approvals.begin_tool_decision,
+        GOOGLE_SESSION_ID,
+        GOOGLE_APPROVAL_ID,
+        google_preview = {"summary": SENTINEL},
+    )
+    return {"approval_id": GOOGLE_APPROVAL_ID}
+
+
+@seeder("prov-mcp-probe")
+def seed_mcp_probe(account) -> dict[str, str]:
+    from concurrent.futures import Future
+
+    from models.mcp_servers import McpServerProbeResult
+    from routes import mcp_servers as routes_mcp
+
+    probe = Future()
+    probe.set_result(McpServerProbeResult(ok = True, tool_count = 1))
+    routes_mcp._signin_probes[MCP_PROBE_ID] = (account.account_id, probe)
+    return {"probe_id": MCP_PROBE_ID}
+
+
 @seeder("prov-prompt-entry")
 def seed_prompt_entry(account) -> dict[str, str]:
     from storage import studio_db
@@ -412,6 +497,10 @@ FACTORIES = {
         fragment = "Save an OpenAI API key",
         reason = _SPEECH_MODELS_REASON,
     ),
+    "routes.providers:GET:/{provider_id}/voices": Factory("prov-provider", fragment = '"id":"alloy"'),
+    "routes.openai_codex_auth:GET:/{provider_id}/codex/usage": Factory(
+        "prov-codex-provider", fragment = '"windows":[]'
+    ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
     ),
@@ -446,6 +535,39 @@ FACTORIES = {
     "routes.mcp_servers:POST:/{server_id}/refresh": Factory(
         "prov-mcp-refresh", fragment = '"ok":false'
     ),
+    "routes.mcp_servers:POST:/{server_id}/oauth/start": Factory(
+        "prov-mcp-oauth",
+        {"callback_url": "http://127.0.0.1:8888/elsewhere"},
+        success = 400,
+        fragment = "must end with",
+    ),
+    "routes.mcp_servers:POST:/{server_id}/oauth/sign-out": Factory(
+        "prov-mcp-oauth", fragment = '"use_oauth":true'
+    ),
+    "routes.mcp_servers:GET:/oauth/flows/{flow_id}": Factory(
+        "prov-mcp-flow", fragment = '"status":"waiting"'
+    ),
+    "routes.mcp_servers:POST:/oauth/flows/{flow_id}/dropbox-code": Factory(
+        "prov-mcp-dropbox-flow", {"code": "fixture-code"}, success = 204
+    ),
+    "routes.mcp_servers:DELETE:/oauth/flows/{flow_id}": Factory(
+        "prov-mcp-flow",
+        success = 204,
+        owner = (204,),
+        wrong = (204,),
+        reason = "cancel answers 204 for any id; get_flow's account check leaves another account's flow running",
+    ),
+    "routes.mcp_servers:GET:/connectors/google-approval/{approval_id}": Factory(
+        "prov-google-approval",
+        query = {"session_id": GOOGLE_SESSION_ID},
+        fragment = '"summary"',
+    ),
+    "routes.mcp_servers:POST:/connectors/google-approval/{approval_id}": Factory(
+        "prov-google-approval",
+        {"session_id": GOOGLE_SESSION_ID, "decision": "deny"},
+        success = 204,
+    ),
+    "routes.mcp_servers:GET:/probes/{probe_id}": Factory("prov-mcp-probe", fragment = '"ok":true'),
     "routes.prompts:PUT:/entries/{entry_id}": Factory(
         "prov-prompt-entry",
         PROMPT_ENTRY_BODY,

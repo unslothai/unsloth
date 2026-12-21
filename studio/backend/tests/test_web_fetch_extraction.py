@@ -2557,6 +2557,212 @@ def test_article_listing_without_main_uses_the_document():
         assert f"Plan {i} feature and price detail." in out
 
 
+def test_two_post_thread_without_main_keeps_the_question():
+    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    html = (
+        "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
+        f"<article class='message' data-author='a'><p>{question}</p></article>"
+        f"<article class='message' data-author='b'><p>{answer}</p></article>"
+        "</div><footer>Forum software footer</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "How do I pass a GPU through" in out
+    assert out.index("How do I pass a GPU through") < out.index("Bind the card to vfio-pci")
+    assert "Forum software footer" not in out
+
+
+def test_two_post_thread_without_main_keeps_the_shorter_reply():
+    question = (
+        "My RAID1 array is degraded and the surviving disk reports bad sectors on boot. " * 10
+    )
+    reply = "Back up the VMs first, then replace the failed disk and let the array rebuild."
+    html = (
+        "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
+        f"<article class='message message--first' data-author='a'><p>{question}</p></article>"
+        f"<article class='message' data-author='b'><p>{reply}</p></article>"
+        "</div><footer>Forum software footer</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "My RAID1 array is degraded" in out
+    assert out.index("My RAID1 array is degraded") < out.index("Back up the VMs first")
+    assert "Forum software footer" not in out
+
+
+def _thread_page(posts, wrap_main):
+    articles = "".join(
+        f"<article class='message message--post' data-author='{i}'><p>{text}</p></article>"
+        for i, text in enumerate(posts)
+    )
+    thread = f"<div class='thread'>{articles}</div>"
+    if wrap_main:
+        thread = f"<main>{thread}</main>"
+    return (
+        "<body><nav><a href='/'>Forums</a></nav>"
+        f"{thread}<footer>Forum software footer</footer></body>"
+    )
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+@pytest.mark.parametrize("replies", [1, 3, 5])
+def test_thread_with_a_long_opening_post_keeps_every_reply(replies, wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    posts = [question] + [
+        f"Reply {i}: back up the VMs first, then replace the failed disk." for i in range(replies)
+    ]
+    out = html_to_markdown(_thread_page(posts, wrap_main), main_content = True)
+    marks = ["My RAID1 array is degraded"] + [f"Reply {i}:" for i in range(replies)]
+    assert [out.index(mark) for mark in marks] == sorted(out.index(mark) for mark in marks)
+    assert "Forum software footer" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_thread_whose_longest_post_is_a_reply_keeps_the_question(wrap_main):
+    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    posts = [question, answer, "Thanks, that worked for me.  " * 2, "Same fix here, confirmed."]
+    out = html_to_markdown(_thread_page(posts, wrap_main), main_content = True)
+    assert out.index("How do I pass a GPU through") < out.index("Bind the card to vfio-pci")
+    assert out.index("Bind the card to vfio-pci") < out.index("Thanks, that worked for me.")
+    assert out.index("Thanks, that worked for me.") < out.index("Same fix here, confirmed.")
+    assert "Forum software footer" not in out
+
+
+def test_thread_does_not_take_in_a_differently_built_sibling_card():
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    reply = "Back up the VMs first, then replace the failed disk and let it rebuild."
+    card = "<article class='promo'><p>Related: upgrade to our premium support plan today.</p></article>"
+    html = _thread_page([question, reply, reply.replace("Back up", "Also back up")], False)
+    out = html_to_markdown(html.replace("</div>", card + "</div>"), main_content = True)
+    assert "Also back up the VMs" in out
+    assert "premium support plan" not in out
+
+
+# one card without <main> is a two-article page, which keeps the earlier two-post rule
+@pytest.mark.parametrize("cards, wrap_main", [(1, True), (3, False), (3, True)])
+def test_story_and_related_cards_with_shared_markup_are_not_a_thread(cards, wrap_main):
+    story = "The main story paragraph with the real details readers came for. " * 8
+    related = "".join(
+        f"<article class='story related' data-testid='rel-{i}'><p>Related: another story {i} "
+        "about something else entirely, read more here.</p></article>"
+        for i in range(cards)
+    )
+    body = f"<div><article class='story featured' data-testid='lead'><p>{story}</p></article>{related}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_thread_keeps_replies_after_an_aside_between_posts(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    page = _thread_page(
+        [question, "Reply 0: back up the VMs first, then replace the disk."], wrap_main
+    )
+    later = "".join(
+        f"<article class='message message--post' data-author='{i}'><p>Reply {i}: "
+        "check the SMART data before you rebuild the array.</p></article>"
+        for i in (1, 2)
+    )
+    aside = "<aside><article class='promo'><p>Sponsored hosting offer.</p></article></aside>"
+    out = html_to_markdown(page.replace("</div>", aside + later + "</div>"), main_content = True)
+    assert out.index("Reply 0:") < out.index("Reply 1:") < out.index("Reply 2:")
+    assert "Sponsored hosting offer." not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_long_question_keeps_replies_that_are_all_short(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    page = _thread_page([question, "Thanks, that worked.", "Same here."], wrap_main)
+    out = html_to_markdown(page, main_content = True)
+    assert out.index("My RAID1 array") < out.index("Thanks, that worked.") < out.index("Same here.")
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_schema_org_comments_are_thread_posts(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    replies = ["Thanks, that worked.", "Same here, the rebuild finished overnight."]
+    articles = "".join(
+        f"<article itemscope itemtype='https://schema.org/Comment'><p>{text}</p></article>"
+        for text in [question, *replies]
+    )
+    body = f"<div>{articles}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert out.index("My RAID1") < out.index(replies[0]) < out.index(replies[1])
+
+
+def test_teaser_article_under_another_parent_is_not_a_thread_post():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        "<body><nav><a href='/'>Home</a></nav><aside><article class='post related' data-author='a'>"
+        f"<p>{teaser}</p></article></aside><div class='content'><article class='post' data-author='a'>"
+        f"<p>{post}</p></article></div><footer>f</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+def test_empty_article_does_not_link_posts_under_different_parents():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        "<body><nav><a href='/'>Home</a></nav><div class='content'><article class='post' data-author='a'>"
+        f"<p>{post}</p></article></div><aside><article class='post' data-author='a'></article>"
+        f"<article class='post' data-author='a'><p>{teaser}</p></article></aside><footer>f</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "<article class='recommended' data-testid='related'><p>{teaser}</p></article>",
+        "<article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>",
+        "<article class='story' data-testid='story'><p>{post}</p><a href='/story?utm=m'>More</a></article>",
+        "<article class='story'><p>{teaser}</p></article>",
+    ],
+    ids = [
+        "shared-data-name-only",
+        "duplicate-copy",
+        "duplicate-copy-tracking-link",
+        "same-class-card",
+    ],
+)
+@pytest.mark.parametrize("site", [False, True])
+def test_sibling_article_that_is_not_a_reply_is_not_paired(second, site):
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        f"<body><div><article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>"
+        + second.format(post = post, teaser = teaser)
+        + "</div></body>"
+    )
+    links = SiteLinks("https://news.example.com/a") if site else None
+    out = html_to_markdown(html, main_content = True, site_links = links)
+    assert out.count("The main story paragraph with") == 8
+    assert "Related: another story" not in out
+
+
+def test_misnested_close_still_separates_the_parents():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        f"<body><div class='content'><article class='post' data-author='a'><p>{post}</p></div></article>"
+        f"<div class='sidebar'><article class='post' data-author='a'><p>{teaser}</p></article></div></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
 def test_post_body_outside_article_beats_author_bio_card():
     post = "Main post body paragraph with the actual story. " * 30
     bio = "Author bio describing the writer and their work. " * 6
@@ -4071,3 +4277,295 @@ def test_blank_tex_source_falls_back(html):
 )
 def test_formula_cut_off_at_end_of_page_is_kept(tail, main_content):
     assert html_to_markdown(f"<p>Then {tail}", main_content = main_content) == "Then $x+y$"
+
+
+_YOUTUBE_SHELL = (
+    "<!DOCTYPE html><html><head>"
+    "<title>Rick Astley - Never Gonna Give You Up (Official Video) - YouTube</title>"
+    '<meta name="description" content="The official video for &quot;Never Gonna Give You Up&quot;">'
+    '<meta property="og:description" content="og text">'
+    "</head><body><script>var ytInitialData = {};</script>"
+    '<div id="player"></div></body></html>'
+)
+
+
+def _youtube_transcript(**overrides):
+    from core.youtube_transcript import Transcript
+
+    fields = dict(
+        video_id = "dQw4w9WgXcQ",
+        title = "Rick Astley - Never Gonna Give You Up",
+        author = "Rick Astley",
+        length_seconds = 213,
+        language = "English",
+        language_code = "en",
+        is_generated = False,
+        text = "We're no strangers to love\nYou know the rules and so do I",
+        truncated = False,
+    )
+    fields.update(overrides)
+    return Transcript(**fields)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+    ],
+)
+def test_youtube_link_reads_the_video_transcript(monkeypatch, url):
+    from core.inference.tools import _web_search
+
+    async def fake_transcript(video_id, languages = ()):
+        assert video_id == "dQw4w9WgXcQ"
+        return _youtube_transcript()
+
+    def no_html_fetch(*args, **kwargs):
+        raise AssertionError("the watch page HTML should not be fetched")
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", fake_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", no_html_fetch)
+    out = _web_search("", url = url)
+    assert "Title: Rick Astley - Never Gonna Give You Up" in out
+    assert "Channel: Rick Astley" in out
+    assert "Duration: 3:33" in out
+    assert "URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ" in out
+    assert "We're no strangers to love" in out
+
+
+def test_youtube_link_without_captions_keeps_title_and_description(monkeypatch):
+    from core.inference.tools import EMPTY_PAGE_TEXT, _web_search
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        assert url == "https://youtu.be/dQw4w9WgXcQ"
+        return None, _YOUTUBE_SHELL, "text/html; charset=utf-8"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ")
+    assert out != EMPTY_PAGE_TEXT
+    assert "Title: Rick Astley - Never Gonna Give You Up (Official Video)\n" in out
+    assert 'Description: The official video for "Never Gonna Give You Up"' in out
+
+
+def test_youtube_transcript_respects_the_website_policy(monkeypatch):
+    from core.inference.tools import _web_search
+
+    async def fake_transcript(video_id, languages = ()):
+        raise AssertionError("a blocked host must not be contacted")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return "Failed to fetch URL: HTTP 404 Not Found", "", ""
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", fake_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search(
+        "",
+        url = "https://youtu.be/dQw4w9WgXcQ",
+        website_policy = {"blockedDomains": ["youtube.com"]},
+    )
+    assert out == "Failed to fetch URL: HTTP 404 Not Found"
+
+
+@pytest.mark.parametrize(
+    "url, html",
+    [
+        ("https://app.example.com/dashboard", _YOUTUBE_SHELL),
+        (
+            "https://youtu.be/dQw4w9WgXcQ",
+            _YOUTUBE_SHELL.replace(
+                "Rick Astley - Never Gonna Give You Up (Official Video) - YouTube", " - YouTube"
+            ),
+        ),
+    ],
+)
+def test_empty_page_without_a_video_title_stays_unreadable(monkeypatch, url, html):
+    from core.inference.tools import EMPTY_PAGE_TEXT, _web_search
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return None, html, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    assert _web_search("", url = url) == EMPTY_PAGE_TEXT
+
+
+def test_stop_interrupts_a_youtube_transcript_read(monkeypatch):
+    import asyncio
+    import threading
+
+    from core.inference.tools import _web_search
+
+    async def slow_transcript(video_id, languages = ()):
+        await asyncio.sleep(30)
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        assert cancel_event.is_set()
+        return "Error: cancelled", "", ""
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", slow_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 20, cancel_event = cancel)
+    assert time.monotonic() - started < 3
+    assert out == "Error: cancelled"
+
+
+def test_slow_youtube_transcript_leaves_time_for_the_page_fetch(monkeypatch):
+    import asyncio
+
+    from core.inference.tools import _web_search
+
+    async def slow_transcript(video_id, languages = ()):
+        await asyncio.sleep(30)
+
+    remaining = []
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        remaining.append(deadline - time.monotonic())
+        return None, _YOUTUBE_SHELL, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", slow_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 4)
+    assert remaining and remaining[0] > 1.5
+    assert "Title: Rick Astley - Never Gonna Give You Up (Official Video)" in out
+
+
+@pytest.fixture
+def stalled_dns(monkeypatch):
+    import socket
+    import threading
+
+    release = threading.Event()
+
+    def stalled(*args, **kwargs):
+        release.wait(30)
+        raise socket.gaierror("stalled")
+
+    monkeypatch.setattr(socket, "getaddrinfo", stalled)
+    yield
+    release.set()
+
+
+def test_stop_interrupts_a_youtube_read_while_dns_stalls(stalled_dns):
+    import threading
+
+    from core.inference.tools import _web_search
+
+    cancel = threading.Event()
+    threading.Timer(0.5, cancel.set).start()
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 30, cancel_event = cancel)
+    assert time.monotonic() - started < 2.5
+    assert "cancel" in out.lower()
+
+
+def test_youtube_read_deadline_holds_while_dns_stalls(stalled_dns):
+    from core.inference.tools import _web_search
+
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 4)
+    assert time.monotonic() - started < 6
+    assert "timed out" in out.lower()
+
+
+def test_stalled_youtube_dns_does_not_hold_up_shutdown():
+    import subprocess
+    import textwrap
+
+    script = textwrap.dedent(
+        f"""
+        import socket, sys, threading, time
+        sys.path.insert(0, {_BACKEND_DIR!r})
+
+        def stalled(*args, **kwargs):
+            time.sleep(30)
+            raise socket.gaierror("stalled")
+
+        socket.getaddrinfo = stalled
+        from core.inference.tools import _youtube_transcript_text
+
+        url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert _youtube_transcript_text(url, time.monotonic() + 2, None, None) is None
+        started = time.monotonic()
+        threading._shutdown()
+        print(round(time.monotonic() - started, 1))
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output = True, text = True, timeout = 60
+    )
+    assert done.returncode == 0, done.stderr
+    assert float(done.stdout.strip().splitlines()[-1]) < 5
+
+
+def test_reading_past_a_youtube_title_page_does_not_repeat_it(monkeypatch):
+    from core.inference.tools import _fetch_page_text
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return None, _YOUTUBE_SHELL, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _fetch_page_text("https://youtu.be/dQw4w9WgXcQ", start = 16000)
+    assert "Rick Astley" not in out
+    assert "past the end" in out

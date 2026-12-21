@@ -79,8 +79,8 @@ test("the compare composer strip takes the wallpaper wash, not an opaque backgro
 test("LoRA compare's pane headers carry each side's thinking", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const lora = page.slice(page.indexOf("const LoraCompareContent"), page.indexOf("composerModelChipShown"));
-  assert.match(lora, /Base Model\s*<\/span>\s*<ComparePaneThinking pane="base" modelId=\{checkpoint\} align="start" \/>/);
-  assert.match(lora, /Fine-tuned\s*<\/span>\s*<ComparePaneThinking pane="lora" modelId=\{checkpoint\} align="end" \/>/);
+  assert.match(lora, /\{t\("chatCompare\.baseModel"\)\}\s*<\/span>\s*<ComparePaneThinking pane="base" modelId=\{checkpoint\} align="start" \/>/);
+  assert.match(lora, /\{t\("chatCompare\.fineTuned"\)\}\s*<\/span>\s*<ComparePaneThinking pane="lora" modelId=\{checkpoint\} align="end" \/>/);
   const control = readSrc("features/chat/compare-pane-thinking.tsx");
   assert.match(control, /useComposerReasoning\(\{ key: pane, id: modelId \}\)/);
 });
@@ -120,4 +120,14 @@ test("a pane's old Off choice never turns off a model that always thinks", () =>
   const toggleable = { ...gptOss, supportsReasoningOff: true };
   assert.equal(withComparePaneReasoning(toggleable, "model1").reasoningEnabled, false);
   useCompareReasoningStore.setState({ byPane: {} });
+});
+
+// An unloaded pane shows its own model's default (Qwen4 high), the level its re-run sends.
+test("an unloaded compare pane clamps with its cached model default", () => {
+  const hook = readSrc("components/assistant-ui/composer-model-picker/use-composer-reasoning.ts");
+  assert.match(hook, /reasoningEffortLevels,\s*reasoningEffortDefault,\s*\}\);/);
+  assert.match(
+    hook,
+    /caps \? null : localCaps \? \(localCaps\.reasoningEffortDefault \?\? null\) : reasoningEffortDefault/,
+  );
 });

@@ -203,7 +203,7 @@ test("the row menu carries the connected actions", () => {
 });
 
 test("the name sort flattens the list without dropping a model", () => {
-  assert.match(pickers, /if \(connectedSort !== "name"\) return groups;/);
+  assert.match(pickers, /if \(connectedSort === "provider"\) return groups;/);
   assert.match(
     pickers,
     /for \(const model of connectedMatches\) \{\s*if \(pinnedConnectedSet\.has\(model\.id\)\) continue;/,
@@ -254,7 +254,11 @@ test("the gear opens the model's own settings", () => {
 test("the connected sort and modality filter drive the list", () => {
   assert.match(pickers, /CONNECTED_SORT_OPTIONS/);
   assert.match(pickers, /CONNECTED_MODALITY_OPTIONS/);
-  assert.match(pickers, /if \(connectedSort !== "name"\) return groups;/);
+  assert.match(pickers, /if \(connectedSort === "provider"\) return groups;/);
+  assert.match(
+    pickers,
+    /connectedSort === "recent"\s*\? loadedAt\(loadTimes, b\.id\) - loadedAt\(loadTimes, a\.id\)/,
+  );
 });
 
 test("per-model prompt and cap reuse the memory Chat already keeps", () => {
@@ -340,7 +344,7 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     statusApply,
-    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel && !options\.adoptingExistingServerModel,\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
+    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*\(!options\.adoptingExistingServerModel \|\| !reasoningEffortSaved\(\)\),\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
   );
   assert.doesNotMatch(chatPage, /takeEffortDisplacedByPin\(\) : null/);
   // parseInt stops at "e", so 1e5 read as 1.
@@ -401,7 +405,7 @@ test("the cap offers the bounds every request is clamped to", () => {
   );
   assert.match(
     settingsDialog,
-    /const maxCap = getExternalMaxOutputTokens\(\s*providerType,\s*modelId,\s*connectionMaxOutputTokens,\s*\)/,
+    /const maxCap = getExternalMaxOutputTokens\(\s*providerType,\s*modelId,\s*connectionMaxOutputTokens,\s*connection,\s*\)/,
   );
   assert.match(
     settingsDialog,
@@ -471,7 +475,7 @@ test("the store write merges per key and reaches the live params", () => {
   );
   assert.match(
     runtime,
-    /const liveParams = live\s*\? restoreThreadScopedParams\(\{ \.\.\.state\.params, \.\.\.patch \}\)\s*: null;/,
+    /const liveParams = live\s*\? restoreThreadScopedParams\(\s*capParamsToLoadedContext\(state, \{ \.\.\.state\.params, \.\.\.patch \}\),\s*\)\s*: null;/,
   );
   assert.match(
     runtime,
