@@ -207,6 +207,8 @@ def _gpu_probes(
     varlen = True,
     static = True,
 ):
+    # ROCm never takes the static layout; these cases describe a CUDA build.
+    monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(hpa, "_varlen_in_graph_eager", lambda *a: varlen)
     from unsloth.utils import attention_dispatch
 
@@ -249,6 +251,15 @@ def test_static_row_ok(monkeypatch, case, ok):
     dtype = torch.float32 if case == "fp32" else torch.bfloat16
     head_dim = 512 if case == "head_dim" else 64
     assert hpa._static_row_ok(attention, {}, hidden, dtype, head_dim, 8, 2, 512) is ok
+
+
+def test_static_row_ok_off_on_rocm(monkeypatch):
+    _gpu_probes(monkeypatch)
+    monkeypatch.setattr(torch.version, "hip", "7.1")
+    hidden = torch.empty(1, 128, 8)
+    assert (
+        hpa._static_row_ok(_Attention().train(), {}, hidden, torch.bfloat16, 64, 8, 2, 512) is False
+    )
 
 
 # Setup checks (the trainer's packed-row self-check runs 44 tokens, no bucket) never decide block graphs.

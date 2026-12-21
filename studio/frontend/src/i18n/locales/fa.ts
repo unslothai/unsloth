@@ -707,6 +707,12 @@ export const fa = {
     readOnly: "{path} (فقط خواندنی)",
     writable: "{path} (قابل نوشتن)",
   },
+  askUser: {
+    label: "پرسش",
+    typeOwn: "یا پاسخ خودتان را بنویسید",
+    skip: "رد کردن",
+    skipMessage: "رد کن، خودت تصمیم بگیر",
+  },
   computerUse: {
     label: "استفاده از رایانه",
     pill: "رایانه",
@@ -766,7 +772,7 @@ export const fa = {
   },
   managedEngines: {
     strataFullInstall: "Strata به نصب کامل Unsloth نیاز دارد.",
-    useLlamaCpp: "استفاده از llama.cpp",
+    useLlamaCpp: "استفاده از Unsloth optimized llama.cpp",
     gpu: "GPUها",
     gpuHelp: "GPUهای مورد استفاده را انتخاب کنید.",
     parallelism: "حالت چند GPU",
@@ -1005,6 +1011,19 @@ export const fa = {
     availableBeforeCompaction: "فضای آزاد پیش از فشرده‌سازی",
     deferredMcp: "ابزارهای به‌تعویق‌افتادهٔ MCP",
     connectors: "اتصال‌های MCP",
+    autoCompact: {
+      title: "فشرده‌سازی خودکار در",
+      auto: "خودکار",
+      inherited: "پیش‌فرض · {value}",
+      help: "مقدار کمتر گفت‌وگوها را سبک‌تر نگه می‌دارد. پیام‌های قدیمی‌تر زودتر فشرده می‌شوند.",
+      untilCompact: "{tokens} تا فشرده‌سازی خودکار",
+      compactsNext: "با پیام بعدی فشرده می‌شود",
+      compact: "فشرده‌سازی",
+      wouldCompactNow: "اکنون فشرده می‌شود",
+      appliesTo: "اعمال روی",
+      thisChat: "فقط این گفت‌وگو",
+      useForNewChats: "همیشه برای این مدل",
+    },
     memoryTitle: "حافظه در این گفت‌وگو",
     memoryLabel: "استفاده از حافظه",
     memoryThreadDisabled: "حافظه خاموش است.",
@@ -1119,7 +1138,7 @@ export const fa = {
   picker: {
     unifiedTightFit: "جای تنگ",
     unifiedTightFitHint:
-      "ممکن است با زمینهٔ کوتاه‌تر بارگذاری شود یا روی این Mac کندتر اجرا شود.",
+      "ممکن است با زمینهٔ کوتاه‌تر بارگذاری شود یا روی این رایانه کندتر اجرا شود.",
     residentToRun: "برای اجرا",
     residentToRunHint: "حافظه GPU که بررسی بارگذاری هنگام اجرا لازم دارد",
     onDevice: "روی دستگاه",
@@ -2747,6 +2766,9 @@ export const fa = {
         performanceEstimate:
           "برای هر گام نویززدایی چند دقیقه زمان در نظر بگیرید: یک کلیپ 5 فریمی 832x480 از Wan2.1 1.3B با 3 گام روی 16 رشتهٔ CPU حدود 4 دقیقه طول کشید و یک کلیپ کامل با تنظیمات پیش‌فرض ممکن است ساعت‌ها طول بکشد.",
         confirmAction: "در هر صورت فعال شود",
+        claudeAgent: "Claude Agent (آزمایشی)",
+        claudeAgentForcedOnByEnv: "با UNSLOTH_CLAUDE_AGENT روشن شده است.",
+        claudeAgentForcedOffByEnv: "با UNSLOTH_CLAUDE_AGENT خاموش شده است.",
         loadError: "بارگذاری تنظیمات حالت توسعه‌دهنده ناموفق بود.",
         saveError: "ذخیرهٔ تنظیمات حالت توسعه‌دهنده ناموفق بود.",
       },
@@ -2791,21 +2813,27 @@ export const fa = {
         sectionTitle: "نام‌های مستعار مدل (OpenAI API)",
         description:
           "نام‌های کوتاهی که کلاینت‌های API می‌توانند به‌جای نام کامل مدل استفاده کنند.",
-        namePlaceholder: "fast-chat",
+        namePlaceholder: "نام مستعار، مثلاً qwen",
         nameAriaLabel: "نام مستعار",
         modelAriaLabel: "مدلی که نام مستعار به آن اشاره دارد",
-        modelPlaceholder: "unsloth/Qwen3-4B-GGUF:Q4_K_M",
+        modelPlaceholder: "یک مدل انتخاب کنید یا شناسه را بچسبانید",
         removeAriaLabel: "حذف نام مستعار",
+        loadingModels: "در حال بارگذاری مدل‌ها…",
+        noModels: "هنوز مدلی دانلود نشده است",
+        loadedModels: "بارگذاری‌شده",
         add: "افزودن نام مستعار",
         loadError: "بارگذاری نام‌های مستعار مدل ناموفق بود.",
         saveError: "ذخیرهٔ نام‌های مستعار مدل ناموفق بود.",
         contextLength: "طول زمینه",
+        contextLengthHint: "تعداد توکن‌هایی که مدل می‌تواند نگه دارد. حالت خودکار اگر تنظیمات اجرای ذخیره‌شده‌ای برای این مدل داشته باشید از آن استفاده می‌کند؛ وگرنه Unsloth زمینه را متناسب با حافظه شما تنظیم می‌کند.",
         kvCacheType: "نوع کش KV",
+        kvCacheTypeHint: "دقت ذخیره حافظه نهان توجه. q8_0 یا q4_0 زمینه بیشتری را با افت کیفیت اندک در حافظه جا می‌دهند. حالت خودکار اگر تنظیمات ذخیره‌شده‌ای برای این مدل داشته باشید از آن استفاده می‌کند؛ وگرنه Unsloth مقدار پیش‌فرض را انتخاب می‌کند.",
         speculativeDecoding: "رمزگشایی حدسی",
-        savedSetting: "تنظیم ذخیره‌شده",
+        speculativeDecodingHint: "توکن‌ها را از پیش پیش‌نویس می‌کند تا تولید سریع‌تر شود. حالت خودکار اگر تنظیمات ذخیره‌شده‌ای برای این مدل داشته باشید از آن استفاده می‌کند؛ وگرنه Unsloth مقدار پیش‌فرض را انتخاب می‌کند.",
+        savedSetting: "خودکار",
         loadSettings: "تنظیمات بارگذاری",
-        loadSettingsHint:
-          "فقط برای مدل‌های GGUF. فیلدهای خالی از تنظیمات ذخیره‌شدهٔ مدل استفاده می‌کنند.",
+        fillFromSaved: "پر کردن از تنظیم ذخیره‌شده",
+        fillFromSavedLabel: "زمینه، حافظه KV و رمزگشایی گمانه‌زنانه را کپی می‌کند",
       },
       previewSharing: {
         sectionTitle: "اشتراک‌گذاری پیش‌نمایش",
@@ -2900,6 +2928,13 @@ export const fa = {
         menuBarIconDescription:
           "نماد Unsloth در نوار منوی macOS نمایش داده می‌شود. وقتی پنهان باشد، Unsloth به‌جای آن در Dock می‌ماند، از جمله وقتی هنگام ورود به سیستم شروع می‌شود.",
         menuBarIconSaveError: "به‌روزرسانی تنظیم نماد نوار منو ناموفق بود.",
+        hideFromDock: "پنهان کردن از Dock",
+        hideFromDockDescription:
+          "وقتی پنجرهٔ Unsloth بسته است، نماد Dock و مورد Cmd-Tab حذف می‌شوند تا Unsloth از نوار منو اجرا شود. وقتی پنجره باز است برمی‌گردند.",
+        hideFromDockNeedsMenuBar:
+          "ابتدا «نمایش در نوار منو» را روشن کنید: بدون نماد نوار منو، نماد Dock تنها راه بازگشت به Unsloth است.",
+        hideFromDockSaveError:
+          "به‌روزرسانی تنظیم پنهان کردن از Dock ناموفق بود.",
         loadError: "بارگذاری تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
         saveError: "به‌روزرسانی تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
       },
@@ -2971,7 +3006,7 @@ export const fa = {
         speedLimitDescription:
           "بدون محدودیت مگر اینکه عددی تعیین شود. دانلود محدودشده از HTTPS استفاده می‌کند.",
         speedLimitNoLimit: "بدون محدودیت",
-        speedLimitInvalid: "عددی بر حسب Mbit/s وارد کنید یا فیلد را خالی بگذارید.",
+        speedLimitInvalid: "عددی بر حسب {unit} وارد کنید یا فیلد را خالی بگذارید.",
         speedLimitUsesHttps: "تا زمانی که محدودیت سرعت تنظیم شده باشد، دانلودها از HTTPS استفاده می‌کنند. فایل‌های بزرگ‌تر از ۵۰ گیگابایت همچنان بدون محدودیت از Xet استفاده می‌کنند.",
       },
       uploads: {
@@ -3137,6 +3172,7 @@ export const fa = {
       avatarShape: "شکل آواتار",
       avatarShapeCircle: "دایره",
       avatarShapeRounded: "گوشه‌گرد",
+      avatarShapeNone: "هیچ",
       greetingSloth: "خوشامدگویی",
       greetingSlothDescription: "نمایش خوشامدگویی در گفتگوهای جدید.",
       greetingDefault: "پیش‌فرض",
@@ -3564,7 +3600,7 @@ export const fa = {
         sharedWithSystemRam: "مشترک با RAM سیستم",
         estimatedAvailable: "تخمین فضای در دسترس: {value}",
         alsoSystemRam: "می‌تواند تا {value} از RAM سیستم را نیز قرض بگیرد",
-        llamaCppBuild: "نسخهٔ {backend} از llama.cpp",
+        llamaCppBuild: "نسخهٔ {backend} از Unsloth optimized llama.cpp",
         ggufInference: "حافظهٔ مدل GGUF",
         unavailable: "در دسترس نیست",
         detecting: "در حال بررسی GPUها...",
@@ -3603,27 +3639,27 @@ export const fa = {
         title: "موتور استنتاج GGUF",
         label: "بک‌اند محاسباتی",
         description:
-          "بک‌اندی که llama.cpp برای اجرای مدل‌های GGUF استفاده می‌کند.",
-        runningOn: "llama.cpp در حال حاضر روی {backend} اجرا می‌شود.",
-        hint: "بیلد llama.cpp مربوط به این بک‌اند را نصب می‌کند و در به‌روزرسانی‌ها حفظ می‌کند. وقتی انتخاب خودکار از کار می‌افتد یا درایور GPU شما از آن پشتیبانی نمی‌کند مفید است. فقط بک‌اندهایی فهرست شده‌اند که برای این دستگاه بیلد دارند؛ آموزش تحت تأثیر قرار نمی‌گیرد.",
+          "بک‌اندی که Unsloth optimized llama.cpp برای اجرای مدل‌های GGUF استفاده می‌کند.",
+        runningOn: "Unsloth optimized llama.cpp در حال حاضر روی {backend} اجرا می‌شود.",
+        hint: "بیلد Unsloth optimized llama.cpp مربوط به این بک‌اند را نصب می‌کند و در به‌روزرسانی‌ها حفظ می‌کند. وقتی انتخاب خودکار از کار می‌افتد یا درایور GPU شما از آن پشتیبانی نمی‌کند مفید است. فقط بک‌اندهایی فهرست شده‌اند که برای این دستگاه بیلد دارند؛ آموزش تحت تأثیر قرار نمی‌گیرد.",
         autoWith: "خودکار ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm نصب نشده است",
           rocmNoAccess: "دسترسی به GPU وجود ندارد",
-          otherRelease: "به به‌روزرسانی llama.cpp نیاز دارد",
+          otherRelease: "به به‌روزرسانی Unsloth optimized llama.cpp نیاز دارد",
           checkFailed: "بررسی ممکن نشد",
           noBuild: "بیلدی برای این دستگاه وجود ندارد",
         },
         apply: "اعمال",
         applying: "در حال نصب...",
         applyHint:
-          "بیلد جدید را دانلود می‌کند و llama.cpp را دوباره راه‌اندازی می‌کند. مدل بارگذاری‌شده تخلیه می‌شود.",
+          "بیلد جدید را دانلود می‌کند و Unsloth optimized llama.cpp را دوباره راه‌اندازی می‌کند. مدل بارگذاری‌شده تخلیه می‌شود.",
         applyHintWithSize:
-          "{size} دانلود می‌کند و llama.cpp را دوباره راه‌اندازی می‌کند. مدل بارگذاری‌شده تخلیه می‌شود.",
-        switchedTo: "llama.cpp اکنون روی {backend} اجرا می‌شود.",
-        switchFailed: "تغییر بک‌اند llama.cpp ممکن نشد.",
+          "{size} دانلود می‌کند و Unsloth optimized llama.cpp را دوباره راه‌اندازی می‌کند. مدل بارگذاری‌شده تخلیه می‌شود.",
+        switchedTo: "Unsloth optimized llama.cpp اکنون روی {backend} اجرا می‌شود.",
+        switchFailed: "تغییر بک‌اند Unsloth optimized llama.cpp ممکن نشد.",
         switchInterrupted: "تغییر پیش از تکمیل قطع شد.",
         envLocked:
           "با متغیر محیطی UNSLOTH_LLAMA_CPP_BACKEND روی {backend} تنظیم شده است که این تنظیم را نادیده می‌گیرد.",
@@ -3632,7 +3668,7 @@ export const fa = {
           description: "از بیلد llama-server خودتان استفاده کنید.",
           hint: "پوشهٔ llama.cpp حاوی llama-server یا بیلدی را که llama-server در build/bin آن قرار دارد انتخاب کنید. محیط اجرای سفارشی برای گفتگوی GGUF، جاسازی‌ها و مدل‌های صوتی پشتیبانی‌شده استفاده می‌شود. متغیرهای محیطی همچنان اولویت دارند.",
           automatic: "خودکار (همراه برنامه)",
-          bundled: "از محیط اجرای llama.cpp نصب‌شده توسط Unsloth استفاده می‌کند.",
+          bundled: "از محیط اجرای Unsloth optimized llama.cpp نصب‌شده توسط Unsloth استفاده می‌کند.",
           active:
             "llama-server سفارشی شما برای بارگذاری بعدی مدل استفاده خواهد شد.",
           environmentManaged: "با متغیر محیطی {variable} مدیریت می‌شود.",
@@ -3658,7 +3694,7 @@ export const fa = {
         },
         unsupported: {
           notInstalled:
-            "هیچ نصب مدیریت‌شده‌ای از llama.cpp پیدا نشد، بنابراین بک‌اندی برای تغییر وجود ندارد.",
+            "هیچ نصب مدیریت‌شده‌ای از Unsloth optimized llama.cpp پیدا نشد، بنابراین بک‌اندی برای تغییر وجود ندارد.",
           localLink:
             "llama.cpp یک پوشهٔ محلی است که خودتان پیوند داده‌اید، بنابراین Unsloth آن را جایگزین نمی‌کند.",
           sourceBuild:
@@ -3671,7 +3707,7 @@ export const fa = {
             "بررسی به‌روزرسانی غیرفعال است (UNSLOTH_DISABLE_UPDATE_CHECK=1)، بنابراین بک‌اندهای در دسترس جستجو نمی‌شوند.",
         },
         llamaBackendKeywords:
-          "بک‌اند استنتاج شتاب‌دهنده موتور مسیر سفارشی پوشه تغییر llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "بک‌اند استنتاج شتاب‌دهنده موتور مسیر سفارشی پوشه تغییر Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "بارگذاری مدل",
@@ -3887,6 +3923,10 @@ export const fa = {
       configurationFlagsSuffix: "مراجعه کنید.",
       modelNote:
         "Claude Code و Codex به یک مدل GGUF که با llama-server ارائه شود یا یک مدل MLX نیاز دارند. عامل‌های دیگر می‌توانند از مدل‌های مبتنی بر transformers نیز استفاده کنند؛ برای استفاده از مدلی که از قبل در Unsloth بارگذاری شده است، --model را حذف کنید.",
+      health: {
+        notDetected: "شناسایی نشد",
+        terminal: "تنظیمات {agent} را در ترمینال بررسی کنید.",
+      },
       subagent: {
         title: "استفاده از مدل محلی به‌عنوان زیرعامل",
         description:
@@ -3895,7 +3935,7 @@ export const fa = {
         copySetupCommand: "کپی فرمان راه‌اندازی زیرعامل",
         usagePrompt: "سپس در {agent} تایپ کنید:",
         copyUsagePrompt: "کپی پرامپت استفاده از زیرعامل",
-        defaultPrompt: "یک عامل محلی ایجاد کن تا این تابع را پیاده‌سازی کند.",
+        defaultPrompt: "از یک عامل محلی بخواه نحوه کار این تابع را توضیح دهد.",
         opencodePrompt: "@unsloth علت شکست این تست را پیدا کن",
       },
       quickstart: {
@@ -3934,7 +3974,7 @@ export const fa = {
         persist:
           "فضای ذخیره‌سازی عامل را که Unsloth مدیریت می‌کند بین اجراها نگه دارید.",
         asSubagent:
-          "والد را روی مدل فعلی‌اش نگه دارید و Unsloth را به‌عنوان زیرعامل محلی ثبت کنید (Claude Code، Codex، OpenCode و Pi).",
+          "والد را روی مدل فعلی‌اش نگه دارید و Unsloth را به‌عنوان زیرعامل محلی ثبت کنید (Claude Code، Codex، OpenClaw، Hermes، DeepSeek Harness، Mistral Vibe، OpenCode و Pi).",
         apiKey:
           "کلید API مربوط به Unsloth را وارد کنید (یا UNSLOTH_API_KEY را تنظیم کنید).",
         reasoning:
@@ -3952,6 +3992,14 @@ export const fa = {
         title: "ارسال آرگومان‌ها به عامل",
         description:
           "آرگومان‌هایی که پس از پرچم‌های Unsloth می‌آیند به خود عامل ارسال می‌شوند، بنابراین دستورهای بومی مانند resume همچنان کار می‌کنند:",
+      },
+      claudeDesktop: {
+        description:
+          "از مدل بارگذاری‌شده در برنامه Claude Desktop استفاده کنید. اتصال باعث راه‌اندازی مجدد Claude می‌شود.",
+        disconnect: "قطع اتصال",
+        quitBody:
+          "برای جابه‌جایی باید بسته شود. هر چیزی که نفرستاده‌اید از بین می‌رود.",
+        quitTitle: "Claude Desktop باز است",
       },
       dryRun: {
         title: "پیش‌نمایش بدون راه‌اندازی",
@@ -4004,6 +4052,17 @@ export const fa = {
         "متن جای‌گذاری‌شده همیشه در کادر پیام باقی می‌ماند.",
       title: "گفتگو",
       description: "رفتار گفتگو را در این دستگاه سفارشی کنید.",
+      modelPickerSize: {
+        title: "انتخابگر مدل",
+        reset: "بازنشانی",
+        auto: "خودکار",
+        width: "عرض",
+        widthDescription: "عرض انتخابگر مدل هنگام باز شدن. حالت خودکار از پنجره پیروی می‌کند.",
+        height: "ارتفاع",
+        heightDescription: "ارتفاع فهرست مدل‌ها و تنظیمات اجرا هنگام باز شدن. حالت خودکار از پنجره پیروی می‌کند.",
+        scale: "اندازه عناصر",
+        scaleDescription: "متن، نمادها و فاصله‌ها درون انتخابگر مدل.",
+      },
       modelSelection: {
         title: "انتخاب مدل",
         expandQuantizations: "باز کردن کوانتیزه‌سازی‌ها",
@@ -4126,6 +4185,9 @@ export const fa = {
         "وقتی زمینهٔ یک گفتگو پر می‌شود، نوبت‌های قدیمی‌تر به بایگانی قابل جستجو منتقل می‌شوند.",
       autoCompactKeywords:
         "فشرده‌سازی خودکار پنجرهٔ زمینه کوتاه کردن چرخشی چک‌پوینت فضای خالی بایگانی بازیابی یادآوری جستجو compaction rag",
+      autoCompactAt: "فشرده‌سازی خودکار در",
+      autoCompactAtDescription:
+        "برای مدل‌ها و گفت‌وگوهایی که تنظیم خودشان را ندارند. مقدار کمتر گفت‌وگوها را سبک‌تر نگه می‌دارد.",
       keepRunningWhenTabClosed: "ادامهٔ اجرا پس از بستن زبانه",
       keepRunningWhenTabClosedDescription:
         "پاسخ‌ها، جستجوی وب و پژوهش عمیق پس از بستن زبانه روی سرور ادامه می‌یابند. برای متوقف کردن آن‌ها، این گزینه را خاموش کنید.",
@@ -4209,6 +4271,9 @@ export const fa = {
         visibility: "فراخوانی‌های ابزار",
         visibilityDescription:
           "نحوهٔ باز شدن فعالیت ابزار. همچنان می‌توانید هر فراخوانی را خودتان باز یا جمع کنید.",
+        followUpQuestions: "پرسش‌های تکمیلی",
+        followUpQuestionsDescription:
+          "به مدل اجازه دهید وقتی درخواست روشن نیست یک پرسش چندگزینه‌ای کوتاه بپرسد.",
         foldIntoThinking: "گروه‌بندی فراخوانی‌های ابزار زیر «تفکر»",
         foldIntoThinkingDescription:
           "فراخوانی‌های ابزار هر نوبت داخل بلوک «تفکر» همان نوبت نمایش داده شوند، نه در ردیف‌های جداگانه.",
@@ -4829,7 +4894,7 @@ export const fa = {
       packageVersion: "نسخهٔ بسته",
       backendVersion: "نسخهٔ بک‌اند",
       desktopAppVersionUnavailable: "در دسترس نیست",
-      llamaCppVersion: "نسخهٔ llama.cpp",
+      llamaCppVersion: "نسخهٔ Unsloth optimized llama.cpp",
       audioCppVersion: "نسخهٔ audio.cpp",
       mlxVersion: "نسخهٔ MLX",
       fastflowlmVersion: "نسخهٔ FastFlowLM",
@@ -6281,8 +6346,8 @@ export const fa = {
       mcpNoServers: "هیچ سرور MCP روشن نیست. یکی را از MCP در منوی + کادر پیام اضافه کنید.",
       thinking: "تفکر",
       chatDefault: "پیش‌فرض گفتگو",
-      preferredModel: "مدل ترجیحی",
-      preferredModelHint: "وقتی مدل دیگری بارگذاری شده باشد، در گفتگوهای جدید پیشنهاد می‌شود. هرگز خودبه‌خود بارگذاری نمی‌شود.",
+      preferredModel: "مدل",
+      preferredModelHint: "در گفتگوهای این دستیار پاسخ می‌دهد و هر وقت گفتگویی به آن نیاز داشته باشد بارگذاری می‌شود.",
       useLoadedModel: "استفاده از مدل بارگذاری‌شده",
       suggestModel: "با {model} بهترین عملکرد را دارد",
       suggestModelHint: "این دستیار {model} را ترجیح می‌دهد. برای تغییر، انتخابگر مدل را باز کنید.",
@@ -6578,13 +6643,8 @@ export const fa = {
       section: "مدل",
       hint: "مدلی که به‌جای این شخصیت پاسخ می‌دهد. در گفتگوی گروهی هر شخصیت می‌تواند مدل خودش را داشته باشد، پس یک گفتگو می‌تواند چند مدل را با هم داشته باشد.",
       chatDefault: "مدل گفتگو",
-      loaded: "مدل‌های بارگذاری‌شده",
-      connections: "اتصال‌ها",
-      empty: "هیچ مدل گفتگویی بارگذاری نشده و هیچ اتصالی روشن نیست. یکی را از انتخابگر مدل یک گفتگو بارگذاری کنید و سپس اینجا انتخابش کنید.",
-      unavailable: "{model} (در دسترس نیست)",
-      notAvailable: "{model} بارگذاری نشده یا اتصالش خاموش است، پس فعلاً مدل گفتگو پاسخ می‌دهد. هرگز خودبه‌خود بارگذاری نمی‌شود.",
       fallbackTitle: "مدل {name} در دسترس نیست",
-      fallbackBody: "به‌جای آن مدل گفتگو پاسخ داد. برای استفاده، {model} را بارگذاری کنید یا اتصالش را روشن کنید.",
+      fallbackBody: "مدل گفتگو به‌جای آن پاسخ داد. {model} بارگذاری نشد یا اتصال آن خاموش است.",
       fallbackTip: "مدل این شخصیت در دسترس نبود، پس مدل گفتگو پاسخ داد.",
     },
     voice: {
@@ -7583,7 +7643,7 @@ export const fa = {
     noItemisedNotes:
       "این نسخه پیش از یادداشت‌های انتشار فهرست‌وار ساخته شده است، بنابراین نمی‌توان تغییرات آن را مقایسه کرد.",
     compareFailed: "مقایسهٔ این نسخه‌ها ممکن نشد.",
-    llamaChangesLabel: "تغییرات جدید llama.cpp از {from} تا {to}",
+    llamaChangesLabel: "تغییرات جدید Unsloth optimized llama.cpp از {from} تا {to}",
     showingChanges: "نمایش {shown} از {total} تغییر",
     noCarriedChanges: "هیچ تغییر منتقل‌شدهٔ جدیدی برای این نسخه فهرست نشده است.",
     notesFor: "یادداشت‌های انتشار {release}",
@@ -7753,8 +7813,48 @@ export const fa = {
     update: "به‌روزرسانی",
     undo: "واگرد",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "آزمایشی",
+    intro: "از Claude Code با کلید API یا ارائه‌دهندهٔ ابری استفاده کنید.",
+    turnOn: "روشن کردن",
+    turningOn: "در حال روشن کردن...",
+    forcedOff: "با UNSLOTH_CLAUDE_AGENT خاموش شده است.",
+    checking: "در حال بررسی Claude Code...",
+    ready: "آماده",
+    notReady: "Claude Code آماده نیست",
+    stepInstall: "Claude Code را نصب کنید",
+    stepInstallHelp: "در ترمینال اجرا کنید.",
+    stepInstallNpm: "یا با Node.js:",
+    stepInstallOther: "روش‌های دیگر نصب",
+    stepSignIn: "تنظیم ارائه‌دهنده",
+    stepSignInHelp: "پیش از اجرای Studio اطلاعات ورود را تنظیم کنید.",
+    stepCheck: "بررسی دوباره",
+    stepCheckHelp: "با بازگشت شما دوباره بررسی می‌شود.",
+    sdkMissing: "Claude Agent SDK وجود ندارد.",
+    sdkManual: "یا آن را دستی نصب کنید:",
+    install: "نصب",
+    installing: "در حال نصب...",
+    checkFailed: "بررسی Claude Code ممکن نشد.",
+    checkAgain: "بررسی دوباره",
+    models: "مدل‌ها",
+    modelsSelected: "{count} انتخاب شده",
+    moreModels: "مدل‌های بیشتر",
+    advanced: "پیشرفته",
+    extraModels: "افزودن شناسهٔ مدل دیگر",
+    extraModelsHelp: "هر کدام در یک خط.",
+    maxTokens: "سقف Max Tokens",
+    maxTokensHelp: "برای سقف هر مدل، خالی بگذارید.",
+    connect: "اتصال",
+    save: "ذخیرهٔ اتصال",
+    cancel: "لغو",
+    pickModel: "دست‌کم یک مدل انتخاب کنید.",
+    copy: "کپی",
+    copied: "کپی شد",
+  },
   generationStats: {
     working: "در حال انجام...",
+    startingClaude: "در حال راه‌اندازی Claude...",
     processingPrompt: "پردازش پرامپت {percent}%",
     compactingContext: "در حال فشرده‌سازی زمینه...",
     timeLeft: "{eta} مانده",
@@ -7895,6 +7995,19 @@ export const fa = {
     dropFiles: "فایل‌ها را اینجا رها کنید",
     removeAttachment: "حذف پیوست",
     removeAudio: "حذف صدا",
+    quotes: {
+      toolbar: "کارهای متن انتخاب‌شده",
+      addToChat: "افزودن به گفتگو",
+      commentPlaceholder: "یک توضیح اختیاری بنویسید…",
+      remove: "حذف نقل قول",
+      removeAll: "حذف همه",
+      viewAll: "دیدن همه",
+      more: "کارهای بیشتر نقل قول",
+      selectedText: "متن انتخاب‌شده:",
+      editComment: "ویرایش توضیح",
+      editQuote: "ویرایش نقل قول {index}",
+      userComment: "توضیح:",
+    },
     toolsAndAttachments: "ابزارها و پیوست‌ها",
     addConnectors: "اتصال برنامه‌ها",
     addSkill: "مهارت جدید",
@@ -8111,9 +8224,9 @@ export const fa = {
       information: "اطلاعات",
     },
     llama: {
-      update: "به‌روزرسانی llama.cpp",
+      update: "به‌روزرسانی Unsloth optimized llama.cpp",
       updating: "در حال به‌روزرسانی...",
-      updated: "llama.cpp به {tag} به‌روزرسانی شد.",
+      updated: "Unsloth optimized llama.cpp به {tag} به‌روزرسانی شد.",
       latestBuild: "جدیدترین بیلد",
       modelReloaded: "مدل شما دوباره بارگذاری شد.",
       reloadToEnable: "برای فعال شدن {drafter} مدل خود را دوباره بارگذاری کنید.",
@@ -8144,10 +8257,10 @@ export const fa = {
       mtpNotFoundLocal:
         "این مدل محلی از MTP پشتیبانی می‌کند، اما فایل پیش‌نویس‌ساز منطبقی پیدا نشد. فایل mtp-*.gguf آن را کنار مدل یا در پوشهٔ MTP آن بگذارید و سپس مدل را دوباره بارگذاری کنید.",
       mtpNotFoundRemote:
-        "این مدل از MTP پشتیبانی می‌کند، اما دانلود فایل پیش‌نویس‌ساز آن ممکن نشد؛ بنابراین MTP خاموش است و هر جا بیلد llama.cpp پشتیبانی کند، مدل به رمزگشایی حدسی n-gram برمی‌گردد. اتصال شبکه یا دسترسی به Hugging Face را بررسی کنید و سپس برای تلاش دوبارهٔ دریافت پیش‌نویس‌ساز، مدل را دوباره بارگذاری کنید.",
+        "این مدل از MTP پشتیبانی می‌کند، اما دانلود فایل پیش‌نویس‌ساز آن ممکن نشد؛ بنابراین MTP خاموش است و هر جا بیلد Unsloth optimized llama.cpp پشتیبانی کند، مدل به رمزگشایی حدسی n-gram برمی‌گردد. اتصال شبکه یا دسترسی به Hugging Face را بررسی کنید و سپس برای تلاش دوبارهٔ دریافت پیش‌نویس‌ساز، مدل را دوباره بارگذاری کنید.",
       notInBuild:
-        "{drafter} در بیلد نصب‌شدهٔ llama.cpp موجود نیست، بنابراین این مدل بدون آن اجرا می‌شود.",
-      updateToEnable: "برای فعال شدنش llama.cpp را به‌روزرسانی کنید.",
+        "{drafter} در بیلد نصب‌شدهٔ Unsloth optimized llama.cpp موجود نیست، بنابراین این مدل بدون آن اجرا می‌شود.",
+      updateToEnable: "برای فعال شدنش Unsloth optimized llama.cpp را به‌روزرسانی کنید.",
     },
     context: {
       aboveFreeMemory:
@@ -8717,8 +8830,8 @@ export const fa = {
       anePrefillHint: "با اجرای بخشی از هر لایه روی Neural Engine در کنار GPU، پرامپت‌های طولانی را سریع‌تر می‌خواند. پاسخ‌ها ممکن است کمی تغییر کنند. نخستین بارگذاری بیشتر طول می‌کشد چون این Mac را اندازه‌گیری می‌کند.",
     },
     engram: {
-      unsupportedSwapped: "این نسخهٔ llama.cpp نمی‌تواند جدول جداگانه‌ای بارگذاری کند، بنابراین بارگذاری بعدی ناموفق می‌شود. llama.cpp را به‌روزرسانی کنید یا جدول داخلی را انتخاب کنید.",
-      unsupported: "تعویض جدول به llama.cpp جدیدتری نیاز دارد. برای انتخاب دقت دیگر آن را به‌روزرسانی کنید.",
+      unsupportedSwapped: "این نسخهٔ Unsloth optimized llama.cpp نمی‌تواند جدول جداگانه‌ای بارگذاری کند، بنابراین بارگذاری بعدی ناموفق می‌شود. Unsloth optimized llama.cpp را به‌روزرسانی کنید یا جدول داخلی را انتخاب کنید.",
+      unsupported: "تعویض جدول به Unsloth optimized llama.cpp جدیدتری نیاز دارد. برای انتخاب دقت دیگر آن را به‌روزرسانی کنید.",
       downloadsTable: "بارگذاری بعدی جدول {precision} ({size}) را دانلود می‌کند.",
       builtInNotNeeded: "جدول داخلی {precision} ({size}) لازم نیست.",
       downloadsBuiltIn: "بارگذاری بعدی جدول داخلی {precision} ({size}) را دانلود می‌کند.",

@@ -297,9 +297,10 @@ test("no restore path puts a deleted chat back on screen", () => {
 test("a delayed first send keeps the creation inputs it was sent under", () => {
   // initialize() reads the latest projectId after attachment extraction, so the send must be stamped.
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(
-    thread,
-    /claimThreadCreation\([\s\S]*?\);\s*aui\.composer\(\)\.send\(\);/,
+  const claim = thread.indexOf("claimThreadCreation(preStreamThreadIds,");
+  const send = thread.indexOf("aui.composer().send();");
+  assert.ok(
+    claim >= 0 && claim < send,
     "the stamp has to be taken before send() starts awaiting, not after",
   );
   // The prompt queue never passes the composer, so it stamps from its start-time capture.

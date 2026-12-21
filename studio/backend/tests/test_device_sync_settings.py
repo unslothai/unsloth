@@ -135,6 +135,7 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
         "showReplyTimes": True,
         "pastedTextMinChars": 8000,
         "generationStatsUpdates": "realtime",
+        "followUpQuestions": False,
     }
     plus_menu = {
         "pins": {"mcp": True},

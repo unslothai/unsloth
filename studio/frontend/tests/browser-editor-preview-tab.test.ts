@@ -31,10 +31,10 @@ test("the browser menu, its chord and the new tab card open the editor tab", () 
   assert.match(readSrc("features/browser/new-tab-page.tsx"), /onClick=\{\(\) => useBrowserStore\.getState\(\)\.openInternal\("editor"\)\}/);
 });
 
-test("off mobile the chat header has no editor preview button of its own", () => {
+test("the chat header has no editor preview button, at any width", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.equal(enText("chatPage.editorPreview"), "Editor preview");
-  assert.match(page, /\{view\.mode === "single" && isMobile \? \(\s*<Tooltip>\s*<TooltipPrimitive\.Trigger asChild=\{true\}>\s*<button\s*type="button"\s*aria-label=\{t\("chatPage\.editorPreview"\)\}/);
+  assert.doesNotMatch(page, /aria-label=\{t\("chatPage\.editorPreview"\)\}/);
   assert.match(page, /if \(isMobile\) setEditorPreviewOpen\(true\);\s*else useBrowserStore\.getState\(\)\.openInternal\("editor"\);/);
 });
 

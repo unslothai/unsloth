@@ -2024,7 +2024,9 @@ class ExternalProviderClient:
         from core.inference.providers import validate_provider_base_url
 
         self.base_url = (
-            base_url.rstrip("/") if managed_loopback else validate_provider_base_url(base_url)
+            base_url.rstrip("/")
+            if managed_loopback or provider_type == "claude_agent"
+            else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
         self._first_token_minutes = first_token_timeout_minutes
@@ -2238,6 +2240,13 @@ class ExternalProviderClient:
                 tools = safe_tools
 
         if not self._is_openai_compatible():
+            if self.provider_type == "claude_agent":
+                from core.inference.claude_agent import stream_claude_agent
+                async for line in stream_claude_agent(
+                    messages, model, max_tokens, reasoning_effort, enable_thinking, thread_id
+                ):
+                    yield line
+                return
             # Gemini uses native REST contents/parts; `_stream_gemini` translates it to OpenAI chunk format.
             if self.provider_type == "gemini":
                 async for line in self._stream_gemini(
@@ -8377,6 +8386,9 @@ class ExternalProviderClient:
 
     async def served_context_window(self, model: str) -> Optional[int]:
         """cache served windows and missing results for one minute to limit silent-server reads."""
+        if self.provider_type == "claude_agent":
+            from core.inference.claude_agent import claude_agent_context_window
+            return await claude_agent_context_window(model)
         if self.provider_type not in _SERVED_WINDOW_PROVIDERS:
             return None
         now = time.monotonic()
@@ -8514,6 +8526,17 @@ class ExternalProviderClient:
         self._engine = engine
         self._served_as = served_as
         return engine, template
+
+    def prompt_template_identity(self, model: str):
+        if self.provider_type == "custom":
+            key = (self.base_url, self._credential_digest(), model)
+            entry = _served_engines.get(key)
+        elif self.provider_type in ("llama_cpp", "vllm"):
+            key = (self.provider_type, self.base_url, self._credential_digest(), model)
+            entry = _served_templates.get(key)
+        else:
+            return None
+        return entry if entry and entry[0] > time.monotonic() else None
 
     async def served_chat_template(self, model: str) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)

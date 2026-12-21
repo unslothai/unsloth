@@ -708,6 +708,12 @@ export const id = {
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
   },
+  askUser: {
+    label: "Pertanyaan",
+    typeOwn: "Atau ketik jawaban Anda sendiri",
+    skip: "Lewati",
+    skipMessage: "Lewati, kamu yang putuskan",
+  },
   computerUse: {
     label: "Penggunaan komputer",
     pill: "Komputer",
@@ -767,7 +773,7 @@ export const id = {
   },
   managedEngines: {
     strataFullInstall: "Strata memerlukan instalasi lengkap Unsloth.",
-    useLlamaCpp: "Gunakan llama.cpp",
+    useLlamaCpp: "Gunakan Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Pilih GPU yang akan digunakan.",
     parallelism: "Mode multi-GPU",
@@ -1009,6 +1015,19 @@ export const id = {
     availableBeforeCompaction: "Tersedia sebelum pemadatan",
     deferredMcp: "Alat MCP yang ditangguhkan",
     connectors: "Koneksi MCP",
+    autoCompact: {
+      title: "Dipadatkan otomatis pada",
+      auto: "Otomatis",
+      inherited: "Default · {value}",
+      help: "Nilai lebih rendah membuat chat lebih ringan. Pesan lama dipadatkan lebih cepat.",
+      untilCompact: "{tokens} lagi hingga dipadatkan otomatis",
+      compactsNext: "Dipadatkan pada pesan berikutnya",
+      compact: "Padatkan",
+      wouldCompactNow: "Akan dipadatkan sekarang",
+      appliesTo: "Berlaku untuk",
+      thisChat: "Hanya chat ini",
+      useForNewChats: "Selalu untuk model ini",
+    },
     memoryTitle: "Memori dalam chat ini",
     memoryLabel: "Gunakan memori",
     memoryThreadDisabled: "Memori nonaktif.",
@@ -1123,7 +1142,7 @@ export const id = {
   picker: {
     unifiedTightFit: "Pas-pasan",
     unifiedTightFitHint:
-      "Mungkin dimuat dengan konteks lebih pendek atau berjalan lebih lambat di Mac ini.",
+      "Mungkin dimuat dengan konteks lebih pendek atau berjalan lebih lambat di komputer ini.",
     residentToRun: "untuk menjalankan",
     residentToRunHint:
       "Memori GPU yang dibutuhkan pemeriksaan pemuatan saat berjalan",
@@ -2759,6 +2778,9 @@ export const id = {
         performanceEstimate:
           "Perkirakan beberapa menit per langkah denoising: klip 5 frame 832x480 dari Wan2.1 1.3B dengan 3 langkah memakan waktu sekitar 4 menit pada 16 thread CPU, dan klip berdurasi penuh dengan pengaturan default dapat memakan waktu berjam-jam.",
         confirmAction: "Tetap aktifkan",
+        claudeAgent: "Claude Agent (eksperimental)",
+        claudeAgentForcedOnByEnv: "Diaktifkan oleh UNSLOTH_CLAUDE_AGENT.",
+        claudeAgentForcedOffByEnv: "Dinonaktifkan oleh UNSLOTH_CLAUDE_AGENT.",
         loadError: "Gagal memuat pengaturan Mode pengembang.",
         saveError: "Gagal menyimpan pengaturan Mode pengembang.",
       },
@@ -2804,21 +2826,27 @@ export const id = {
         sectionTitle: "Alias model (API OpenAI)",
         description:
           "Nama pendek yang dapat digunakan klien API sebagai pengganti nama lengkap model.",
-        namePlaceholder: "fast-chat",
+        namePlaceholder: "Alias, mis. qwen",
         nameAriaLabel: "Nama alias",
         modelAriaLabel: "Model yang dituju alias",
-        modelPlaceholder: "unsloth/Qwen3-4B-GGUF:Q4_K_M",
+        modelPlaceholder: "Pilih model atau tempel ID",
         removeAriaLabel: "Hapus alias",
+        loadingModels: "Memuat model…",
+        noModels: "Belum ada model yang diunduh",
+        loadedModels: "Dimuat",
         add: "Tambah alias",
         loadError: "Gagal memuat alias model.",
         saveError: "Gagal menyimpan alias model.",
         contextLength: "Panjang konteks",
+        contextLengthHint: "Berapa banyak token yang dapat ditampung model. Otomatis memakai pengaturan jalan tersimpan Anda untuk model ini jika ada; jika tidak, Unsloth menyesuaikan konteks dengan memori Anda.",
         kvCacheType: "Jenis cache KV",
+        kvCacheTypeHint: "Seberapa presisi cache atensi disimpan. q8_0 atau q4_0 memuat konteks lebih banyak di memori dengan sedikit penurunan kualitas. Otomatis memakai pengaturan tersimpan Anda untuk model ini jika ada; jika tidak, Unsloth memilih bawaan.",
         speculativeDecoding: "Decoding spekulatif",
-        savedSetting: "Pengaturan tersimpan",
+        speculativeDecodingHint: "Menyusun token lebih dulu untuk mempercepat pembuatan. Otomatis memakai pengaturan tersimpan Anda untuk model ini jika ada; jika tidak, Unsloth memilih bawaan.",
+        savedSetting: "Otomatis",
         loadSettings: "Pengaturan pemuatan",
-        loadSettingsHint:
-          "Hanya untuk model GGUF. Kolom kosong memakai pengaturan tersimpan milik model.",
+        fillFromSaved: "Isi dari pengaturan tersimpan",
+        fillFromSavedLabel: "Menyalin konteks, cache KV, dan decoding spekulatif",
       },
       previewSharing: {
         sectionTitle: "Berbagi pratinjau",
@@ -2913,6 +2941,13 @@ export const id = {
         menuBarIconDescription:
           "Tampilkan ikon Unsloth di bilah menu macOS. Jika disembunyikan, Unsloth tetap berada di Dock, termasuk saat dimulai ketika masuk.",
         menuBarIconSaveError: "Gagal memperbarui pengaturan ikon bilah menu.",
+        hideFromDock: "Sembunyikan dari Dock",
+        hideFromDockDescription:
+          "Hapus ikon Dock dan entri Cmd-Tab saat jendela Unsloth ditutup, sehingga Unsloth berjalan dari bilah menu. Keduanya kembali saat jendela terbuka.",
+        hideFromDockNeedsMenuBar:
+          "Aktifkan Tampilkan di bilah menu terlebih dahulu: tanpa ikon bilah menu, ikon Dock adalah satu-satunya jalan kembali ke Unsloth.",
+        hideFromDockSaveError:
+          "Gagal memperbarui pengaturan sembunyikan dari Dock.",
         loadError: "Gagal memuat pengaturan jalankan saat masuk.",
         saveError: "Gagal memperbarui pengaturan jalankan saat masuk.",
       },
@@ -2983,7 +3018,7 @@ export const id = {
         speedLimitDescription:
           "Tanpa batas kecuali ada angka yang diatur. Unduhan yang dibatasi memakai HTTPS.",
         speedLimitNoLimit: "Tanpa batas",
-        speedLimitInvalid: "Masukkan angka dalam Mbit/s, atau biarkan kolom kosong.",
+        speedLimitInvalid: "Masukkan angka dalam {unit}, atau biarkan kolom kosong.",
         speedLimitUsesHttps: "Unduhan menggunakan HTTPS selama batas kecepatan diatur. File di atas 50 GB tetap menggunakan Xet, tanpa batas.",
       },
       uploads: {
@@ -3149,6 +3184,7 @@ export const id = {
       avatarShape: "Bentuk avatar",
       avatarShapeCircle: "Lingkaran",
       avatarShapeRounded: "Membulat",
+      avatarShapeNone: "Tidak ada",
       greetingSloth: "Sapaan",
       greetingSlothDescription: "Tampilkan sapaan di chat baru.",
       greetingDefault: "Bawaan",
@@ -3580,7 +3616,7 @@ export const id = {
         sharedWithSystemRam: "Dibagi dengan RAM sistem",
         estimatedAvailable: "Perkiraan tersedia: {value}",
         alsoSystemRam: "Juga dapat meminjam hingga {value} RAM sistem",
-        llamaCppBuild: "Build {backend} llama.cpp",
+        llamaCppBuild: "Build {backend} Unsloth optimized llama.cpp",
         ggufInference: "Memori model GGUF",
         unavailable: "tidak tersedia",
         detecting: "Memeriksa GPU...",
@@ -3620,27 +3656,27 @@ export const id = {
         title: "Engine inferensi GGUF",
         label: "Backend komputasi",
         description:
-          "Backend yang digunakan llama.cpp untuk menjalankan model GGUF.",
-        runningOn: "llama.cpp saat ini berjalan di {backend}.",
-        hint: "Menginstal build llama.cpp untuk backend ini dan mempertahankannya saat pembaruan. Berguna saat pilihan otomatis mogok atau driver GPU Anda tidak mendukungnya. Hanya backend yang memiliki build untuk mesin ini yang dicantumkan; pelatihan tidak terpengaruh.",
+          "Backend yang digunakan Unsloth optimized llama.cpp untuk menjalankan model GGUF.",
+        runningOn: "Unsloth optimized llama.cpp saat ini berjalan di {backend}.",
+        hint: "Menginstal build Unsloth optimized llama.cpp untuk backend ini dan mempertahankannya saat pembaruan. Berguna saat pilihan otomatis mogok atau driver GPU Anda tidak mendukungnya. Hanya backend yang memiliki build untuk mesin ini yang dicantumkan; pelatihan tidak terpengaruh.",
         autoWith: "Otomatis ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm belum terpasang",
           rocmNoAccess: "tidak ada akses ke GPU",
-          otherRelease: "memerlukan pembaruan llama.cpp",
+          otherRelease: "memerlukan pembaruan Unsloth optimized llama.cpp",
           checkFailed: "tidak dapat memeriksa",
           noBuild: "tidak ada build untuk mesin ini",
         },
         apply: "Terapkan",
         applying: "Menginstal...",
         applyHint:
-          "Mengunduh build baru dan memulai ulang llama.cpp. Model yang dimuat akan dilepas.",
+          "Mengunduh build baru dan memulai ulang Unsloth optimized llama.cpp. Model yang dimuat akan dilepas.",
         applyHintWithSize:
-          "Mengunduh {size} dan memulai ulang llama.cpp. Model yang dimuat akan dilepas.",
-        switchedTo: "llama.cpp sekarang berjalan di {backend}.",
-        switchFailed: "Tidak dapat mengubah backend llama.cpp.",
+          "Mengunduh {size} dan memulai ulang Unsloth optimized llama.cpp. Model yang dimuat akan dilepas.",
+        switchedTo: "Unsloth optimized llama.cpp sekarang berjalan di {backend}.",
+        switchFailed: "Tidak dapat mengubah backend Unsloth optimized llama.cpp.",
         switchInterrupted: "Peralihan terhenti sebelum selesai.",
         envLocked:
           "Diatur ke {backend} oleh variabel lingkungan UNSLOTH_LLAMA_CPP_BACKEND, yang menggantikan pengaturan ini.",
@@ -3649,7 +3685,7 @@ export const id = {
           description: "Gunakan build llama-server Anda sendiri.",
           hint: "Pilih folder llama.cpp yang berisi llama-server, atau build yang menyimpannya di build/bin. Runtime kustom digunakan untuk chat GGUF, embedding, dan model suara yang didukung. Variabel lingkungan tetap diprioritaskan.",
           automatic: "Otomatis (bawaan)",
-          bundled: "Menggunakan runtime llama.cpp yang diinstal oleh Unsloth.",
+          bundled: "Menggunakan runtime Unsloth optimized llama.cpp yang diinstal oleh Unsloth.",
           active:
             "llama-server kustom Anda akan digunakan pada pemuatan model berikutnya.",
           environmentManaged: "Dikelola oleh variabel lingkungan {variable}.",
@@ -3675,7 +3711,7 @@ export const id = {
         },
         unsupported: {
           notInstalled:
-            "Tidak ditemukan instalasi llama.cpp terkelola, jadi tidak ada backend yang dapat dialihkan.",
+            "Tidak ditemukan instalasi Unsloth optimized llama.cpp terkelola, jadi tidak ada backend yang dapat dialihkan.",
           localLink:
             "llama.cpp adalah direktori lokal yang Anda tautkan sendiri, jadi Unsloth tidak akan menggantinya.",
           sourceBuild:
@@ -3688,7 +3724,7 @@ export const id = {
             "Pemeriksaan pembaruan dinonaktifkan (UNSLOTH_DISABLE_UPDATE_CHECK=1), jadi backend yang tersedia tidak dicari.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary inferensi akselerator alihkan kustom jalur direktori",
+          "Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary inferensi akselerator alihkan kustom jalur direktori",
       },
       modelMemory: {
         title: "Pemuatan model",
@@ -3904,6 +3940,10 @@ export const id = {
       configurationFlagsSuffix: "untuk flag.",
       modelNote:
         "Claude Code dan Codex memerlukan model GGUF yang dilayani oleh llama-server, atau model MLX. Agen lain juga dapat menggunakan model berbasis transformer; hapus --model untuk menggunakan model yang sudah dimuat di Unsloth.",
+      health: {
+        notDetected: "Tidak terdeteksi",
+        terminal: "Periksa pengaturan {agent} di terminal.",
+      },
       subagent: {
         title: "Gunakan model lokal sebagai subagen",
         description:
@@ -3913,7 +3953,7 @@ export const id = {
         usagePrompt: "Lalu di {agent}, ketik:",
         copyUsagePrompt: "Salin prompt penggunaan subagen",
         defaultPrompt:
-          "Jalankan agen lokal untuk mengimplementasikan fungsi ini.",
+          "Minta agen lokal menjelaskan cara kerja fungsi ini.",
         opencodePrompt: "@unsloth temukan penyebab kegagalan tes ini",
       },
       quickstart: {
@@ -3951,7 +3991,7 @@ export const id = {
         persist:
           "Pertahankan penyimpanan agen yang dikelola Unsloth di antara proses.",
         asSubagent:
-          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenCode, dan Pi).",
+          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, dan Pi).",
         apiKey: "Berikan kunci API Unsloth Anda (atau atur UNSLOTH_API_KEY).",
         reasoning:
           "Gunakan penalaran di chat: on, off, atau auto. Auto mengikuti template chat model, yang biasanya berarti on.",
@@ -3968,6 +4008,14 @@ export const id = {
         title: "Meneruskan argumen agen",
         description:
           "Argumen setelah flag Unsloth diteruskan ke agen itu sendiri, sehingga perintah bawaan seperti resume tetap berfungsi:",
+      },
+      claudeDesktop: {
+        description:
+          "Gunakan model yang dimuat di aplikasi Claude Desktop. Menghubungkan akan memulai ulang Claude.",
+        disconnect: "Putuskan",
+        quitBody:
+          "Aplikasi harus ditutup untuk beralih. Apa pun yang belum Anda kirim akan hilang.",
+        quitTitle: "Claude Desktop sedang terbuka",
       },
       dryRun: {
         title: "Pratinjau tanpa meluncurkan",
@@ -4019,6 +4067,17 @@ export const id = {
         "Teks yang ditempel selalu tetap di kotak pesan.",
       title: "Chat",
       description: "Sesuaikan perilaku chat di perangkat ini.",
+      modelPickerSize: {
+        title: "Pemilih model",
+        reset: "Atur ulang",
+        auto: "Otomatis",
+        width: "Lebar",
+        widthDescription: "Seberapa lebar pemilih model terbuka. Otomatis mengikuti jendela.",
+        height: "Tinggi",
+        heightDescription: "Seberapa tinggi daftar model dan pengaturan jalankan terbuka. Otomatis mengikuti jendela.",
+        scale: "Ukuran elemen",
+        scaleDescription: "Teks, ikon, dan jarak di dalam pemilih model.",
+      },
       modelSelection: {
         title: "Pemilihan model",
         expandQuantizations: "Luaskan kuantisasi",
@@ -4141,6 +4200,9 @@ export const id = {
         "Giliran lama dipindahkan ke arsip yang dapat dicari saat chat memenuhi konteksnya.",
       autoCompactKeywords:
         "compaction compact auto-compact context window truncate rolling checkpoint headroom archive retrieval recall rag search pemadatan padatkan konteks arsip cari",
+      autoCompactAt: "Dipadatkan otomatis pada",
+      autoCompactAtDescription:
+        "Untuk model dan chat tanpa pengaturan sendiri. Nilai lebih rendah membuat chat lebih ringan.",
       keepRunningWhenTabClosed: "Tetap berjalan setelah tab ditutup",
       keepRunningWhenTabClosedDescription:
         "Balasan, pencarian web, dan Riset Mendalam terus berjalan di server setelah tab ditutup. Nonaktifkan untuk menghentikannya.",
@@ -4227,6 +4289,9 @@ export const id = {
         visibility: "Panggilan alat",
         visibilityDescription:
           "Cara aktivitas alat dibuka. Anda tetap dapat meluaskan atau menciutkan panggilan mana pun sendiri.",
+        followUpQuestions: "Pertanyaan lanjutan",
+        followUpQuestionsDescription:
+          "Izinkan model mengajukan pertanyaan pilihan ganda singkat saat permintaan tidak jelas.",
         foldIntoThinking: "Kelompokkan panggilan alat di bawah Berpikir",
         foldIntoThinkingDescription:
           "Tampilkan panggilan alat suatu giliran di dalam blok Berpikir-nya, alih-alih di baris tersendiri.",
@@ -4844,7 +4909,7 @@ export const id = {
       packageVersion: "Versi Paket",
       backendVersion: "Versi backend",
       desktopAppVersionUnavailable: "Tidak tersedia",
-      llamaCppVersion: "Versi llama.cpp",
+      llamaCppVersion: "Versi Unsloth optimized llama.cpp",
       audioCppVersion: "Versi audio.cpp",
       mlxVersion: "Versi MLX",
       fastflowlmVersion: "Versi FastFlowLM",
@@ -6307,8 +6372,8 @@ export const id = {
       mcpNoServers: "Tidak ada server MCP yang aktif. Tambahkan dari MCP di menu + composer.",
       thinking: "Berpikir",
       chatDefault: "Default chat",
-      preferredModel: "Model pilihan",
-      preferredModelHint: "Disarankan di chat baru saat model lain sedang dimuat. Model ini tidak pernah dimuat dengan sendirinya.",
+      preferredModel: "Model",
+      preferredModelHint: "Menjawab di chat asisten ini, dimuat saat chat membutuhkannya.",
       useLoadedModel: "Pakai model yang dimuat",
       suggestModel: "Paling baik dengan {model}",
       suggestModelHint: "Asisten ini lebih cocok dengan {model}. Buka pemilih model untuk beralih.",
@@ -6604,13 +6669,8 @@ export const id = {
       section: "Model",
       hint: "Model yang menjawab sebagai karakter ini. Dalam chat grup, setiap karakter bisa memakai modelnya sendiri, jadi satu percakapan bisa mencampur beberapa model.",
       chatDefault: "Model chat",
-      loaded: "Model yang dimuat",
-      connections: "Koneksi",
-      empty: "Tidak ada model chat yang dimuat dan tidak ada koneksi yang aktif. Muat satu dari pemilih model di chat, lalu pilih di sini.",
-      unavailable: "{model} (tidak tersedia)",
-      notAvailable: "{model} belum dimuat atau koneksinya mati, jadi untuk sementara model chat yang menjawab. Model ini tidak pernah dimuat dengan sendirinya.",
       fallbackTitle: "Model {name} tidak tersedia",
-      fallbackBody: "Model chat menjawab sebagai gantinya. Muat {model} atau aktifkan koneksinya untuk memakainya.",
+      fallbackBody: "Model chat menjawab sebagai gantinya. {model} tidak dapat dimuat, atau koneksinya mati.",
       fallbackTip: "Model karakter ini tidak tersedia, jadi model chat yang menjawab.",
     },
     voice: {
@@ -7611,7 +7671,7 @@ export const id = {
     noItemisedNotes:
       "Build ini lebih lama dari catatan rilis per item, sehingga perubahannya tidak dapat dibandingkan.",
     compareFailed: "Tidak dapat membandingkan rilis ini.",
-    llamaChangesLabel: "Perubahan llama.cpp baru dari {from} ke {to}",
+    llamaChangesLabel: "Perubahan Unsloth optimized llama.cpp baru dari {from} ke {to}",
     showingChanges: "Menampilkan {shown} dari {total} perubahan",
     noCarriedChanges:
       "Tidak ada perubahan baru yang dibawa yang tercantum untuk build ini.",
@@ -7783,8 +7843,48 @@ export const id = {
     update: "Perbarui",
     undo: "Urungkan",
   },
+  claudeAgent: {
+    title: "Claude Agent",
+    experimental: "Eksperimental",
+    intro: "Gunakan Claude Code dengan kunci API atau penyedia cloud.",
+    turnOn: "Aktifkan",
+    turningOn: "Mengaktifkan...",
+    forcedOff: "Dinonaktifkan oleh UNSLOTH_CLAUDE_AGENT.",
+    checking: "Memeriksa Claude Code...",
+    ready: "Siap",
+    notReady: "Claude Code belum siap",
+    stepInstall: "Instal Claude Code",
+    stepInstallHelp: "Jalankan di terminal.",
+    stepInstallNpm: "Atau dengan Node.js:",
+    stepInstallOther: "Cara lain untuk menginstal",
+    stepSignIn: "Konfigurasi penyedia",
+    stepSignInHelp: "Atur kredensial sebelum memulai Studio.",
+    stepCheck: "Periksa lagi",
+    stepCheckHelp: "Diperiksa ulang saat Anda kembali.",
+    sdkMissing: "Claude Agent SDK tidak ada.",
+    sdkManual: "Atau instal secara manual:",
+    install: "Instal",
+    installing: "Menginstal...",
+    checkFailed: "Tidak dapat memeriksa Claude Code.",
+    checkAgain: "Periksa lagi",
+    models: "Model",
+    modelsSelected: "{count} dipilih",
+    moreModels: "Model lainnya",
+    advanced: "Lanjutan",
+    extraModels: "Tambahkan ID model lain",
+    extraModelsHelp: "Satu per baris.",
+    maxTokens: "Batas Max Tokens",
+    maxTokensHelp: "Biarkan kosong untuk batas masing-masing model.",
+    connect: "Hubungkan",
+    save: "Simpan koneksi",
+    cancel: "Batal",
+    pickModel: "Pilih setidaknya satu model.",
+    copy: "Salin",
+    copied: "Disalin",
+  },
   generationStats: {
     working: "Memproses...",
+    startingClaude: "Memulai Claude...",
     processingPrompt: "Memproses prompt {percent}%",
     compactingContext: "Memadatkan konteks...",
     timeLeft: "{eta} lagi",
@@ -7925,6 +8025,19 @@ export const id = {
     dropFiles: "Letakkan file di sini",
     removeAttachment: "Hapus lampiran",
     removeAudio: "Hapus audio",
+    quotes: {
+      toolbar: "Tindakan teks terpilih",
+      addToChat: "Tambahkan ke chat",
+      commentPlaceholder: "Tambahkan komentar opsional…",
+      remove: "Hapus kutipan",
+      removeAll: "Hapus semua",
+      viewAll: "Lihat semua",
+      more: "Tindakan kutipan lainnya",
+      selectedText: "Teks terpilih:",
+      editComment: "Edit komentar",
+      editQuote: "Edit kutipan {index}",
+      userComment: "Komentar:",
+    },
     toolsAndAttachments: "Alat dan lampiran",
     addConnectors: "Hubungkan aplikasi",
     addSkill: "Skill baru",
@@ -8142,9 +8255,9 @@ export const id = {
       information: "Informasi",
     },
     llama: {
-      update: "Perbarui llama.cpp",
+      update: "Perbarui Unsloth optimized llama.cpp",
       updating: "Memperbarui...",
-      updated: "llama.cpp diperbarui ke {tag}.",
+      updated: "Unsloth optimized llama.cpp diperbarui ke {tag}.",
       latestBuild: "build terbaru",
       modelReloaded: "Model Anda dimuat ulang.",
       reloadToEnable: "Muat ulang model Anda untuk mengaktifkan {drafter}.",
@@ -8175,10 +8288,10 @@ export const id = {
       mtpNotFoundLocal:
         "Model lokal ini mendukung MTP, tetapi file drafter yang cocok tidak ditemukan. Letakkan mtp-*.gguf miliknya di samping model atau di folder MTP-nya, lalu muat ulang model.",
       mtpNotFoundRemote:
-        "Model ini mendukung MTP, tetapi file drafter-nya tidak dapat diunduh, sehingga MTP nonaktif dan model beralih ke decoding spekulatif n-gram jika build llama.cpp mendukungnya. Periksa koneksi jaringan atau akses Hugging Face Anda, lalu muat ulang model untuk mencoba drafter lagi.",
+        "Model ini mendukung MTP, tetapi file drafter-nya tidak dapat diunduh, sehingga MTP nonaktif dan model beralih ke decoding spekulatif n-gram jika build Unsloth optimized llama.cpp mendukungnya. Periksa koneksi jaringan atau akses Hugging Face Anda, lalu muat ulang model untuk mencoba drafter lagi.",
       notInBuild:
-        "{drafter} tidak tersedia di build llama.cpp yang terinstal, sehingga model ini berjalan tanpanya.",
-      updateToEnable: "Perbarui llama.cpp untuk mengaktifkannya.",
+        "{drafter} tidak tersedia di build Unsloth optimized llama.cpp yang terinstal, sehingga model ini berjalan tanpanya.",
+      updateToEnable: "Perbarui Unsloth optimized llama.cpp untuk mengaktifkannya.",
     },
     context: {
       aboveFreeMemory:
@@ -8754,8 +8867,8 @@ export const id = {
       anePrefillHint: "Membaca prompt panjang lebih cepat dengan menjalankan sebagian setiap lapisan di Neural Engine di samping GPU. Jawaban dapat sedikit berubah. Pemuatan pertama lebih lama karena mengukur Mac ini.",
     },
     engram: {
-      unsupportedSwapped: "Build llama.cpp ini tidak dapat memuat tabel terpisah, sehingga pemuatan berikutnya gagal. Perbarui llama.cpp, atau pilih tabel bawaan.",
-      unsupported: "Mengganti tabel memerlukan llama.cpp yang lebih baru. Perbarui untuk memilih presisi lain.",
+      unsupportedSwapped: "Build Unsloth optimized llama.cpp ini tidak dapat memuat tabel terpisah, sehingga pemuatan berikutnya gagal. Perbarui Unsloth optimized llama.cpp, atau pilih tabel bawaan.",
+      unsupported: "Mengganti tabel memerlukan Unsloth optimized llama.cpp yang lebih baru. Perbarui untuk memilih presisi lain.",
       downloadsTable: "Pemuatan berikutnya mengunduh tabel {precision} ({size}).",
       builtInNotNeeded: "Tabel bawaan {precision} ({size}) tidak diperlukan.",
       downloadsBuiltIn: "Pemuatan berikutnya mengunduh tabel bawaan {precision} ({size}).",

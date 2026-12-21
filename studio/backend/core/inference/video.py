@@ -1891,13 +1891,25 @@ class _VideoGenerationCancelled(Exception):
     generate() maps it to the VIDEO_CANCELLED_MSG sentinel the routes 409 on."""
 
 
+def _stop_before_decode_enabled() -> bool:
+    """``UNSLOTH_VIDEO_STOP_BEFORE_DECODE=0`` lets a stopped render run its VAE / audio decoders again."""
+    return os.environ.get("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 @contextlib.contextmanager
 def _scheduler_step_progress(
     pipe: Any,
     on_step: Any,
     on_step_done: Any = None,
+    *,
+    check_h3_boundaries: bool = False,
 ):
-    """Wraps scheduler.step, always restored even on error: on_step cancels before it, on_step_done after."""
+    """Wraps scheduler.step (restored on any exit): on_step cancels before it, on_step_done after; H3 also checks at set_timesteps and after each step."""
     scheduler = pipe.scheduler
     original = scheduler.step
     count = {"n": 0}
@@ -1908,13 +1920,59 @@ def _scheduler_step_progress(
         result = original(*args, **kwargs)
         if on_step_done is not None:
             on_step_done(count["n"])
+        if check_h3_boundaries:
+            # A Stop may have woken the device wait above; the next call would be a forward or the decode.
+            on_step(count["n"])
         return result
 
+    # Modular H3 sets the schedule after prompt / condition encoding, before its first forward.
+    setup = getattr(scheduler, "set_timesteps", None) if check_h3_boundaries else None
+    own_setup = "set_timesteps" in getattr(scheduler, "__dict__", {})
+    if callable(setup):
+
+        @functools.wraps(setup)
+        def _setup(*args: Any, **kwargs: Any) -> Any:
+            on_step(0)
+            return setup(*args, **kwargs)
+
+        scheduler.set_timesteps = _setup
     scheduler.step = _step
     try:
         yield
     finally:
         scheduler.step = original
+        if callable(setup):
+            if own_setup:
+                scheduler.set_timesteps = setup
+            else:
+                del scheduler.set_timesteps
+
+
+@contextlib.contextmanager
+def _h3_decode_stop(pipe: Any, check_cancel: Any):
+    vae = getattr(pipe, "vae", None)
+    original = getattr(vae, "_decode_clip", None)
+    if not callable(original):
+        yield
+        return
+    had_own = "_decode_clip" in vars(vae)
+
+    @functools.wraps(original)
+    def checked(*args: Any, **kwargs: Any) -> Any:
+        check_cancel()
+        clip = original(*args, **kwargs)
+        # Include the last chunk so a Stop during it still skips the audio decoder.
+        check_cancel()
+        return clip
+
+    vae._decode_clip = checked
+    try:
+        yield
+    finally:
+        if had_own:
+            vae._decode_clip = original
+        else:
+            del vae._decode_clip
 
 
 def _record_device_event() -> Any:
@@ -19264,6 +19322,10 @@ class VideoBackend:
 
                 def _on_decode() -> None:
                     """Mark decode boundary; retry under contention; flip when GPU reaches it."""
+                    if cancel.is_set() and _stop_before_decode_enabled():
+                        # Diffusers only skips the remaining steps after an interrupt, then still decodes the clip
+                        # (Wan, LTX-2 / LTX-2.5 stage 2) that the check after pipe() discards.
+                        raise _VideoGenerationCancelled()
                     if float_seeds is not None:
                         # Before the VAE decode's compile adds its own names.
                         float_seeds.keep()
@@ -19316,8 +19378,11 @@ class VideoBackend:
                     cross_forward_step(p, step_index, timestep = timestep)
                     return callback_kwargs
 
-                def _on_scheduler_step_cancel(done: int) -> None:
-                    # Runs before the step; no cooperative _interrupt, so cancel by exception.
+                check_h3_boundaries = (
+                    fam.name == "minimax-h3" and os.environ.get("UNSLOTH_H3_VIDEO_STOP", "1") != "0"
+                )
+
+                def _check_cancel(_done: int = 0) -> None:
                     if cancel.is_set():
                         raise _VideoGenerationCancelled()
 
@@ -19340,10 +19405,11 @@ class VideoBackend:
                             stack.enter_context(
                                 _scheduler_step_progress(
                                     pipe,
-                                    _on_scheduler_step_cancel,
+                                    _check_cancel,
                                     _scheduler_step_carry(pipe, steps, _tick, cancel.is_set)
                                     if carry_by_scheduler
                                     else _tick,
+                                    check_h3_boundaries = check_h3_boundaries,
                                 )
                             )
                             stack.enter_context(scheduler_step_preview(pipe, previewer))
@@ -19418,6 +19484,8 @@ class VideoBackend:
                         )
                         if stream_session is not None:
                             stack.enter_context(stream_session.hooks())
+                        if check_h3_boundaries:
+                            stack.enter_context(_h3_decode_stop(pipe, _check_cancel))
                         stack.enter_context(_completed_step_poller(_pump))
                         yield
 

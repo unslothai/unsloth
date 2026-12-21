@@ -3168,26 +3168,59 @@ class TestNoNestedHelperIsUsedBeforeItsDef:
 
         src = inspect.getsource(LlamaCppBackend.load_model)
         tree = ast.parse(inspect.cleandoc("\n".join(src.splitlines()[1:])))
-        fn = tree.body[0]
+        offenders = self._early_calls(tree.body[0])
+        assert not offenders, "UnboundLocalError at runtime: " + "; ".join(offenders)
 
-        defined_at = {}
+    @staticmethod
+    def _early_calls(fn):
+        import ast
+
+        helpers = []
+        definitions = {}
+        first_use = {}
         for node in ast.walk(fn):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not fn:
-                defined_at.setdefault(node.name, node.lineno)
+                helpers.append(node)
+                definitions.setdefault(node.name, node)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                first_use[node.id] = min(node.lineno, first_use.get(node.id, node.lineno))
 
         offenders = []
         for node in ast.walk(fn):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id in defined_at
-                and node.lineno < defined_at[node.func.id]
+                and node.func.id in definitions
+                and node.lineno < definitions[node.func.id].lineno
             ):
+                target = definitions[node.func.id]
+                # A plain helper body is deferred until the helper is used. Defaults run immediately.
+                if any(
+                    not helper.decorator_list
+                    and helper.end_lineno < target.lineno
+                    and first_use.get(helper.name, 0) > target.end_lineno
+                    and any(node in ast.walk(stmt) for stmt in helper.body)
+                    for helper in helpers
+                ):
+                    continue
                 offenders.append(
-                    f"{node.func.id} called at {node.lineno}, defined at "
-                    f"{defined_at[node.func.id]}"
+                    f"{node.func.id} called at {node.lineno}, defined at {target.lineno}"
                 )
-        assert not offenders, "UnboundLocalError at runtime: " + "; ".join(offenders)
+        return offenders
+
+    @pytest.mark.parametrize(
+        "before, early",
+        [
+            ("later()\ndef wrapper(): pass", True),
+            ("def wrapper(): return later()", False),
+            ("def wrapper(): return later()\nwrapper()", True),
+            ("def wrapper(x = later()): return x", True),
+        ],
+    )
+    def test_forward_calls_in_helpers(self, before, early):
+        import ast
+        tree = ast.parse(before + "\ndef later(): return 1\nwrapper()")
+        assert bool(self._early_calls(tree)) is early
 
 
 class TestThePendingWindowHasNoGaps:

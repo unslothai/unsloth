@@ -871,9 +871,9 @@ def _macos_release_major() -> "int | None":
         return None
 
 
-# The pinned MLX versions publish macosx_14_0_arm64 wheels, no sdist and no cp39, so
-# macOS 13 and Python 3.9 have nothing to resolve to (`uv pip install --python-platform
-# aarch64-apple-darwin mlx==0.32.5`). Asked before the install, like
+# The pinned MLX versions publish no sdist, no cp39 and nothing below macosx_14_0_arm64
+# (0.32.5; 0.33.0 starts at macOS 15 and cp311), so macOS 13 and Python 3.9 have nothing
+# to resolve to (`uv pip install --python-platform aarch64-apple-darwin mlx==0.32.5`). Asked before the install, like
 # _torchcodec_spec_is_installable: pip_install exits on failure, so trying would end an
 # install that today just comes up chat-only.
 _MLX_MIN_PYTHON = (3, 10)
@@ -7726,6 +7726,7 @@ NO_TORCH_SKIP_PACKAGES = {
 MACOS_14_ONLY_PACKAGES = {"torch-c-dlpack-ext"}
 
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
+# claude-agent-sdk wheels bundle a ~150 MB Claude Code CLI Studio never runs.
 # A package-scoped --no-binary keeps a user's binary-only policy everywhere else.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
 SDIST_ONLY_PACKAGES = (
@@ -7733,6 +7734,7 @@ SDIST_ONLY_PACKAGES = (
     "argbind",
     "randomname",
     "antlr4-python3-runtime",
+    "claude-agent-sdk",
 )
 
 
@@ -10182,7 +10184,17 @@ def _has_working_git() -> bool:
 
 # The MLX stack, one place; test_mlx_install.py compares it with utils/mlx_repair.py's
 # _MLX_INSTALL_SPECS.
-_MLX_PINS: tuple[str, ...] = ("mlx==0.32.5", "mlx-metal==0.32.5")
+def _mlx_version() -> str:
+    """mlx 0.33.0 has wheels only for Python 3.11+ on macOS 15+; elsewhere 0.32.5, as unsloth-zoo pins."""
+    return (
+        "0.33.0"
+        if sys.version_info >= (3, 11) and (_macos_release_major() or 0) >= 15
+        else "0.32.5"
+    )
+
+
+_MLX_VERSION = _mlx_version()
+_MLX_PINS: tuple[str, ...] = (f"mlx=={_MLX_VERSION}", f"mlx-metal=={_MLX_VERSION}")
 # Oldest zoo mlx pin followed: 0.32.2's GQA-8 decode read row 0's KV for every batch row (mlx#4431).
 _MLX_ZOO_PIN_FLOOR = "0.32.3"
 # A range, like mlx-vlm: 0.32 requires Python 3.11, so Python 3.10 resolves 0.31.3.
@@ -10259,6 +10271,16 @@ def _mlx_spec_for_installed_zoo(spec: str) -> str:
     return f"{spec},{declared}" if declared else spec
 
 
+_APPLE_SILICON_MARKERS = {"extra": "mlx", "sys_platform": "darwin", "platform_machine": "arm64"}
+
+
+def _marker_applies(requirement) -> bool:
+    try:
+        return requirement.marker is None or requirement.marker.evaluate(_APPLE_SILICON_MARKERS)
+    except Exception:  # noqa: BLE001 - a marker this packaging cannot evaluate
+        return False
+
+
 def _zoo_declared_specifier(name: str) -> str:
     try:
         from importlib.metadata import requires
@@ -10276,7 +10298,12 @@ def _zoo_declared_specifier(name: str) -> str:
             requirement = Requirement(raw)
         except Exception:  # noqa: BLE001 - a requirement string packaging cannot parse
             continue
-        if canonicalize_name(requirement.name) == wanted and str(requirement.specifier):
+        if (
+            canonicalize_name(requirement.name) == wanted
+            and str(requirement.specifier)
+            # zoo pins one mlx per Python / macOS range; take the one that applies here.
+            and _marker_applies(requirement)
+        ):
             return str(requirement.specifier)
     return ""
 

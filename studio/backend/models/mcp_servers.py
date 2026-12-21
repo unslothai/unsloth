@@ -94,6 +94,7 @@ class McpServerResponse(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: list[str] = Field(default_factory = list)
+    all_chat_tools_off: bool = False
     probe_error: Optional[str] = None
     created_at: str
     updated_at: str

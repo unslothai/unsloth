@@ -723,6 +723,35 @@ def test_named_call_default_on_and_kill_switch(env, expected):
     assert out.stdout.strip().splitlines()[-1] == expected
 
 
+def test_stream_function_repr(monkeypatch):
+    _set_fast(True)
+    prose = "Exception ignored in: <function BatchGenerator.__del__ at 0x7f>" + " text" * 50
+    results = {}
+    for on in (False, True):
+        with monkeypatch.context() as m:
+            _xml_prefix_switch(m, True)
+            m.setattr(parser, "_STREAM_FUNCTION_REPR", on)
+            results[on] = _count_strips(m, prose, 1)
+    assert results[True][1] == results[False][1]
+    assert min(results[False][0]) > 200
+    assert results[True][0] == [0, 0]
+
+    _xml_prefix_switch(monkeypatch, True)
+    monkeypatch.setattr(parser, "_STREAM_FUNCTION_REPR", True)
+    for tail in (
+        "<function=web_search>q</function>",
+        '<function name="web_search">q</function>',
+        '<function\u3000name="web_search">q</function>',
+        "<function" + " " * 80 + 'name="web_search">q</function>',
+        "<function name=foo>note</function>",
+        "<tool_call>{}</tool_call>",
+    ):
+        text = "<function f at 0x7f>" + tail
+        prefixes = [text[:i] for i in range(1, len(text) + 1)] + ["reset", "reset<function "]
+        for gate in GATES:
+            _compare(prefixes, gate, generator = True)
+
+
 def _xml_prefix_switch(monkeypatch, on):
     monkeypatch.setattr(parser, "_STREAM_XML_PREFIX", on)
     monkeypatch.setattr(inference, "_STREAM_XML_PREFIX", on)
@@ -805,6 +834,40 @@ def test_xml_prefix_default_on_and_kill_switch(env, expected):
         "from routes import inference as i;"
         "assert p._STREAM_XML_PREFIX is i._STREAM_XML_PREFIX;"
         "print(p._STREAM_XML_PREFIX)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(BACKEND_ROOT)],
+        env = child_env,
+        capture_output = True,
+        text = True,
+        check = True,
+    )
+    assert out.stdout.strip().splitlines()[-1] == expected
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({}, "True"),
+        ({"UNSLOTH_STUDIO_STREAM_FUNCTION_REPR": "1"}, "True"),
+        ({"UNSLOTH_STUDIO_STREAM_FUNCTION_REPR": "0"}, "False"),
+        ({"UNSLOTH_STUDIO_STREAM_FUNCTION_REPR": " 0 "}, "False"),
+        ({"UNSLOTH_STUDIO_STREAM_XML_PREFIX": "0"}, "False"),
+        ({"UNSLOTH_STUDIO_STREAM_SCAN_FAST": "0"}, "False"),
+    ],
+)
+def test_function_repr_default_on_and_kill_switch(env, expected):
+    drop = (
+        "UNSLOTH_STUDIO_STREAM_FUNCTION_REPR",
+        "UNSLOTH_STUDIO_STREAM_XML_PREFIX",
+        "UNSLOTH_STUDIO_STREAM_SCAN_FAST",
+    )
+    child_env = {k: v for k, v in os.environ.items() if k not in drop}
+    child_env.update(env)
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from core.inference import tool_call_parser as p;"
+        "print(p._stream_function_pos('<function f at 0x7f>', 0) < 0)"
     )
     out = subprocess.run(
         [sys.executable, "-c", code, str(BACKEND_ROOT)],

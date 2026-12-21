@@ -287,6 +287,11 @@ class GRPOSettings(BaseModel):
         allow_inf_nan = False,
         description = "Share of GPU memory vLLM reserves when use_vllm is on; unset keeps Unsloth's default",
     )
+    kl_cap: Optional[Literal["clamp", "linear", "none"]] = Field(
+        None,
+        description = "How the k3 KL penalty is capped (UNSLOTH_GRPO_KL_CAP): clamp caps it, linear continues it "
+        "past the cap by its tangent, none keeps TRL's. Unset keeps the environment's or Unsloth's default (clamp)",
+    )
     rewards: List[GRPORewardSpec] = Field(
         ..., min_length = 1, max_length = 8, description = "Built-in rewards, summed with their weights"
     )
@@ -295,6 +300,11 @@ class GRPOSettings(BaseModel):
     @classmethod
     def _blank_is_unset(cls, value: Any) -> Any:
         return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator("kl_cap", mode = "before")
+    @classmethod
+    def _kl_cap_lower(cls, value: Any) -> Any:
+        return value.strip().lower() or None if isinstance(value, str) else value
 
     @field_validator("num_generations", "max_completion_length", "max_prompt_length", mode = "before")
     @classmethod

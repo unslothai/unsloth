@@ -16,17 +16,10 @@ const fetched: {
   options?: { retryNetworkErrors?: boolean };
 }[] = [];
 
-const { streamChatCompletions, StreamInterruptedError: Interrupted } =
-  loadWithStubs<{
-    streamChatCompletions: (
-      payload: unknown,
-      signal: AbortSignal,
-      loadedContextLength?: number | null,
-      kvCacheHint?: boolean,
-      options?: { resumable?: { id: string; stop: () => void } },
-    ) => AsyncGenerator<unknown>;
-    StreamInterruptedError: new () => Error;
-  }>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
+type ChatApi = typeof import("../src/features/chat/api/chat-api.ts");
+
+const { completeChat, streamChatCompletions, StreamInterruptedError: Interrupted } =
+  loadWithStubs<ChatApi>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
     "./skill-load-event": { skillLoadCardEvent },
     "./thread-read-cache.ts": loadWithStubs(
       new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
@@ -136,6 +129,39 @@ const REST =
   'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n' +
   'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
 
+test("a draft reuses the selected local model without asking for stream events", async () => {
+  const payload = { model: "/cache/snapshots/abc:Q8_0", messages: [] };
+  const signal = new AbortController().signal;
+  for (const routing of [{}, { provider_id: "id" }, { provider_type: "custom" }, { external_model: "m" }]) {
+    const expected = Object.keys(routing).length === 0 ? "1" : undefined;
+    fetched.length = 0;
+    nextResponse = () => sse("data: [DONE]\n\n");
+    await streamChatCompletions({ ...payload, ...routing, stream: true }, signal).next();
+    nextResponse = () => Response.json({ choices: [{ message: { content: "draft" } }] });
+    assert.equal(await completeChat({ ...payload, ...routing }, { failure: "failed" }), "draft");
+    const [stream, draft] = fetched;
+    assert.equal(stream.headers["X-Unsloth-Chat-Model"], expected);
+    assert.equal(stream.headers["X-Unsloth-Events"], "1");
+    assert.equal(draft.headers["X-Unsloth-Chat-Model"], expected);
+    assert.equal(draft.headers["X-Unsloth-Events"], undefined);
+    assert.equal(draft.headers["X-Unsloth-Require-Text"], "1");
+  }
+});
+
+test("a model selected outside Chat opts out even when requesting stream events", async () => {
+  fetched.length = 0;
+  nextResponse = () => sse("data: [DONE]\n\n");
+  await streamChatCompletions(
+    { model: "translator", messages: [], stream: true },
+    new AbortController().signal,
+    undefined,
+    false,
+    { useChatModel: false },
+  ).next();
+  assert.equal(fetched[0].headers["X-Unsloth-Chat-Model"], "0");
+  assert.equal(fetched[0].headers["X-Unsloth-Events"], "1");
+});
+
 async function drainResumable() {
   fetched.length = 0;
   deletes.length = 0;
@@ -170,6 +196,8 @@ test("a dropped stream reattaches from its byte offset and keeps the whole reply
   assert.equal(await drainResumable(), "Hello");
   const [post, resume] = fetched;
   assert.equal(post.headers["X-Unsloth-Resumable-Stream"], STREAM_ID);
+  assert.equal(post.headers["X-Unsloth-Chat-Model"], "1");
+  assert.equal(resume.headers["X-Unsloth-Chat-Model"], undefined);
   assert.equal(post.options?.retryNetworkErrors, false);
   assert.equal(resume.method, "POST");
   assert.equal(resume.url, `/v1/chat/completions/resume/${STREAM_ID}?offset=${FIRST.length}`);

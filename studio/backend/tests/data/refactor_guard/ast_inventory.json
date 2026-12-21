@@ -347,6 +347,9 @@
       "_SPEC_KIND_CAPABILITY": {
         "kind": "assign"
       },
+      "_STREAM_JSON_DATA": {
+        "kind": "assign"
+      },
       "_SWA_CACHE": {
         "kind": "assign"
       },
@@ -355,6 +358,9 @@
       },
       "_SWA_PATTERN_SOURCE_RE": {
         "kind": "assign"
+      },
+      "_StreamingJsonData": {
+        "kind": "class"
       },
       "_TARGET_KV_EXCLUDES_NEXTN_ARCHS": {
         "kind": "assign"
@@ -1165,6 +1171,7 @@
       "_SENTENCE_END": "'[.!?。！？\\\\n]' flags=32",
       "_STREAM_FUNCTION_MARKER": "'<function(?=\\\\W)' flags=32",
       "_STREAM_XML_FUNCTION": "'<function(?=[=\\\\s])' flags=32",
+      "_STREAM_XML_FUNCTION_REPR": "'<function(?==|\\\\s(?:\\\\s|name=\"))' flags=32",
       "_STREAM_XML_TOOL_CALL": "'<tool_call(?=>|\\\\|>)' flags=32",
       "_TC_END_TAG_RE": "'</(?:tool_call|function)>' flags=32",
       "_TC_FUNC_CLOSE_RE": "'\\\\s*</function>\\\\s*$' flags=32",
@@ -1229,6 +1236,7 @@
       "re.compile('<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>(?:(?!<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>).)*</function>', re.DOTALL)": 1,
       "re.compile('<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>.*$', re.DOTALL)": 1,
       "re.compile('<function(?:=[\\\\w\\\\.\\\\-]+|\\\\s+name=\"[\\\\w\\\\.\\\\-]+\")>')": 1,
+      "re.compile('<function(?==|\\\\s(?:\\\\s|name=\"))')": 1,
       "re.compile('<function(?=[=\\\\s])')": 1,
       "re.compile('<function(?=\\\\W)')": 1,
       "re.compile('<function\\\\s+name=\"')": 1,
@@ -1542,6 +1550,9 @@
       "_INFERENCE_WRAPPER_OPENERS": {
         "kind": "assign"
       },
+      "_JSON_NAME_OFFSETS": {
+        "kind": "assign"
+      },
       "_KIMI_ARG_BEGIN": {
         "kind": "assign"
       },
@@ -1805,6 +1816,12 @@
       "_STREAM_FUNCTION_MARKER": {
         "kind": "assign"
       },
+      "_STREAM_FUNCTION_REPR": {
+        "kind": "assign"
+      },
+      "_STREAM_JSON_ARRAY": {
+        "kind": "assign"
+      },
       "_STREAM_NAMED_CALL": {
         "kind": "assign"
       },
@@ -1821,6 +1838,9 @@
         "kind": "assign"
       },
       "_STREAM_XML_FUNCTION": {
+        "kind": "assign"
+      },
+      "_STREAM_XML_FUNCTION_REPR": {
         "kind": "assign"
       },
       "_STREAM_XML_PREFIX": {
@@ -1844,6 +1864,10 @@
           "_clean": {
             "decorators": [],
             "signature": "self, text: str, start: int"
+          },
+          "_unchanged_from_floor": {
+            "decorators": [],
+            "signature": "self, text: str, local"
           },
           "unchanged": {
             "decorators": [],
@@ -3110,7 +3134,7 @@
       "parse_tool_calls_from_text": {
         "decorators": [],
         "kind": "def",
-        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False"
+        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False, client_calls: bool=False"
       },
       "strip_outside_think": {
         "decorators": [],
