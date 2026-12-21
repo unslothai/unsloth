@@ -13173,15 +13173,11 @@ def _moe_cpu_miss_link_gbps(
     return values.pop() if len(values) == 1 else None
 
 
-# ROCm: the same CPU miss path on one discrete AMD card through GGML_HIP_CPU_EXPERTS (unslothai/llama.cpp#799). Measured on an
-# RX 9060 XT 16 GB on a PCIe 3 x16 i7-8700 host (6 cores): Qwen4 decode +10-18% on Studio's plan, +5% chat / d16k (d0 flat) with
-# LLAMA_KV_LEND also on. A missed expert costs 34-78 MiB of upload per decode token there. 6 cores, not 8: that host.
+# ROCm: the same CPU miss path on one discrete AMD card through GGML_HIP_CPU_EXPERTS (unslothai/llama.cpp#799); 6 cores = the measured host.
 _HIP_CPU_EXPERTS_ENV = "GGML_HIP_CPU_EXPERTS"
 _LLAMA_MOE_CPU_MISS_DEV_SHARE_ENV = "LLAMA_MOE_CPU_MISS_DEV_SHARE"
 _MOE_CPU_MISS_ROCM_MIN_PHYSICAL_CORES = 6
-# Every string #799 adds to libllama (the switch, its pool knobs, the device-lookup share that keeps a full cache admitting
-# experts, and the coherent mailbox lookup of the HIP switch), and the HIP switch in libggml-hip. A build missing any of them
-# predates the fix: the rule stays off there, since the device lookup without the share freezes the cache once it is full.
+# Every string #799 adds: a build missing any predates the fix (without DEV_SHARE a full cache freezes), so the rule stays off.
 _ROCM_CPU_MISS_LLAMA_STRINGS = (
     _LLAMA_MOE_CPU_MISS_ENV,
     _LLAMA_MOE_CPU_MISS_DEV_SHARE_ENV,
@@ -13191,7 +13187,6 @@ _ROCM_CPU_MISS_LLAMA_STRINGS = (
     "ggml_backend_host_alloc_coherent",
 )
 _ROCM_CPU_MISS_HIP_STRINGS = (_HIP_CPU_EXPERTS_ENV, "ggml_backend_host_alloc_coherent")
-# GT/s in sysfs current/max_link_speed -> PCIe generation
 _PCIE_GTS_GEN = {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5, 64.0: 6}
 _PCI_BDF_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$")
 
@@ -13205,7 +13200,7 @@ def _sysfs_read(path: str) -> Optional[str]:
 
 
 def _sysfs_link_caps(dev_dir: str) -> Optional[tuple[int, int]]:
-    """(PCIe gen, lanes) a PCI function can train at: its max_link_speed / max_link_width (the current values drop at idle)."""
+    """(PCIe gen, lanes) from max_link_*: the current_link_* values drop at idle."""
     speed = _sysfs_read(os.path.join(dev_dir, "max_link_speed"))
     width = _sysfs_read(os.path.join(dev_dir, "max_link_width"))
     try:
@@ -13220,12 +13215,10 @@ def _sysfs_link_caps(dev_dir: str) -> Optional[tuple[int, int]]:
 def _amd_host_link_gbps(
     total_mib: Optional[float] = None, sysfs_root: str = "/sys"
 ) -> Optional[float]:
-    """GB/s of the slowest PCIe hop between the one discrete AMD GPU (Linux amdgpu) and the root complex, else None.
+    """GB/s of the slowest PCIe hop between the one discrete AMD GPU (Linux) and the root complex, else None.
 
-    The GPU's own link is no answer: an RDNA card sits behind its on-board switch, whose ports report the card's own 32 GT/s x16
-    whatever the slot (an RX 9060 XT on an i7-8700 reads 32 GT/s x16; the slot is PCIe 3 x16, about 10.7 GB/s measured). Each hop
-    counts at what both of its ends support. ``total_mib``: the VRAM Studio planned with, which picks the card (mem_info_vram_total
-    within 512 MiB) when the host has more than one AMD display function, e.g. a Ryzen iGPU."""
+    An RDNA card's on-board switch reports 32 GT/s x16 whatever the slot, so every hop counts at what both ends support.
+    ``total_mib`` picks the card by mem_info_vram_total (within 512 MiB) beside another AMD display function (an iGPU)."""
     if not sys.platform.startswith("linux"):
         return None
     base = os.path.join(sysfs_root, "bus", "pci", "devices")
@@ -13813,8 +13806,7 @@ def _hip_pin_env(
     """``env`` plus the default-on ROCm pins this launch qualifies for, or None. ``arch`` is the one GPU's base gfx
     target (a callable is only asked once the backend and device count qualify); without ROCm torch, ``listed``
     (one measured card in this load's HIP inventory, Linux only) stands in for it. A value the user already set
-    is left alone. ``cmd`` / ``qwen4`` / ``gpu_total_mib`` / ``host_link_gbps`` / ``physical_cores``: the CPU miss path of a
-    spilled Qwen4 behind a slow link (LLAMA_MOE_CPU_MISS through GGML_HIP_CPU_EXPERTS, same host rule as CUDA but 6 cores)."""
+    is left alone. ``cmd`` .. ``physical_cores``: the Qwen4 CPU miss rule (CUDA's host rule, 6 cores)."""
     if gpu_backend != "rocm" or not single_gpu:
         return None
     hip_libs = _GGML_GPU_LIB_GLOBS["hip"]
@@ -67619,7 +67611,6 @@ _binary_scan.register(
     _env_marker(_HIP_HC_PROMPT_FUSE_ENV),
     *(_env_marker(name) for name in _ROCM_CPU_MISS_HIP_STRINGS),
 )
-# The ROCm CPU miss rule asks libllama for every #799 string: one read with the rest of its markers.
 _binary_scan.register(
     _LLAMA_LIB_GLOBS, *(_env_marker(name) for name in _ROCM_CPU_MISS_LLAMA_STRINGS)
 )
