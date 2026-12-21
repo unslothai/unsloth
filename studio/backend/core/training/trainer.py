@@ -1598,7 +1598,8 @@ class UnslothTrainer:
         }
 
         if training_args.get("enable_tensorboard", False):
-            config["logging_dir"] = str(
+            # transformers 5 ignores logging_dir; its TensorBoardCallback reads this variable.
+            config["logging_dir"] = os.environ["TENSORBOARD_LOGGING_DIR"] = str(
                 resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
             )
 
@@ -5453,7 +5454,8 @@ class UnslothTrainer:
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
             if training_args.get("enable_tensorboard", False):
-                config_args["logging_dir"] = str(
+                # transformers 5 ignores logging_dir; its TensorBoardCallback reads this variable.
+                config_args["logging_dir"] = os.environ["TENSORBOARD_LOGGING_DIR"] = str(
                     resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
                 )
             logger.info(
@@ -6137,7 +6139,8 @@ class UnslothTrainer:
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
             if training_args.get("enable_tensorboard", False):
-                config_args["logging_dir"] = str(
+                # transformers 5 ignores logging_dir; its TensorBoardCallback reads this variable.
+                config_args["logging_dir"] = os.environ["TENSORBOARD_LOGGING_DIR"] = str(
                     resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
                 )
             if training_args.get("warmup_ratio") is not None:
@@ -6335,7 +6338,8 @@ class UnslothTrainer:
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
             if training_args.get("enable_tensorboard", False):
-                config_args["logging_dir"] = str(
+                # transformers 5 ignores logging_dir; its TensorBoardCallback reads this variable.
+                config_args["logging_dir"] = os.environ["TENSORBOARD_LOGGING_DIR"] = str(
                     resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
                 )
             if training_args.get("warmup_ratio") is not None:

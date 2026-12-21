@@ -981,6 +981,22 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
     return host_cls(), dataset, recorded, finalized
 
 
+def test_train_grpo_writes_tensorboard_logs_to_the_chosen_folder(monkeypatch, tmp_path):
+    # transformers 5's TensorBoardCallback ignores logging_dir and reads only this variable.
+    monkeypatch.setenv("TENSORBOARD_LOGGING_DIR", "unset")
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request(grpo = _grpo()).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        max_steps = 3,
+        enable_tensorboard = True,
+        tensorboard_dir = str(tmp_path / "tb"),
+    )
+    assert recorded["config"]["logging_dir"] == str(tmp_path / "tb")
+    assert __import__("os").environ["TENSORBOARD_LOGGING_DIR"] == str(tmp_path / "tb")
+
+
 def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, tmp_path):
     host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
     settings = _request(grpo = _grpo(beta = 0.02, temperature = 0.7)).grpo.model_dump()
