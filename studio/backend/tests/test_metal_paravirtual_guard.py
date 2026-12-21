@@ -1747,6 +1747,8 @@ def _restore_requested_spec_mode(
     *,
     requested_extras,
     gemma_mtp_dropped = False,
+    disk_spill_dropped = False,
+    spec_canon = "auto",
     backend = None,
 ):
     """Runs load_model's real spec-mode restore; the backend already judged the stripped list."""
@@ -1755,12 +1757,14 @@ def _restore_requested_spec_mode(
     )
     backend = backend or llama_cpp.LlamaCppBackend()
     # The gemma drop builds its flags as "off", so the restore must be what brings Auto back.
-    backend._requested_spec_mode = "off" if gemma_mtp_dropped else "auto"
+    backend._requested_spec_mode = "off" if gemma_mtp_dropped or disk_spill_dropped else "auto"
     scope = {
         "self": backend,
         "_pv_suppressed_spec_extra_args": requested_extras,
         "_extra_args_set_spec_type": llama_cpp._extra_args_set_spec_type,
         "_gemma_mtp_dropped_for_cache": gemma_mtp_dropped,
+        "_spec_dropped_disk_spill": disk_spill_dropped,
+        "_spec_canon": spec_canon,
         "spec_draft_n_max": 8,
     }
     # Every load_model local the block reads must be supplied here, or only the branch that reaches it fails.
@@ -1803,6 +1807,22 @@ def test_a_gemma_mtp_cache_drop_keeps_the_auto_ask():
     assert backend._spec_fallback_reason == "drafter_moe_spill"
     assert backend._spec_mtp_dropped_for_cache is True
     assert backend._spec_draft_n_max == 8
+
+
+def test_a_disk_spill_drop_keeps_the_auto_ask():
+    for canon, kind in (("auto", "mtp"), ("dspark", "dspark"), ("dflash", "dflash")):
+        backend = llama_cpp.LlamaCppBackend()
+        assert (
+            _restore_requested_spec_mode(
+                requested_extras = None,
+                disk_spill_dropped = True,
+                spec_canon = canon,
+                backend = backend,
+            )
+            == "auto"
+        )
+        assert backend._spec_fallback_reason == "drafter_moe_spill"
+        assert backend._spec_drafter_kind == kind
 
 
 def test_the_route_really_can_deliver_a_manual_cpu_request_carrying_an_override():

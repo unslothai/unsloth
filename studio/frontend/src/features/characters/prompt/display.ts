@@ -69,3 +69,14 @@ export function cleanReplyText(text: string, cleanup: ReplyCleanup): string {
   if (cleanup.trimIncomplete) out = trimIncompleteSentence(out);
   return out;
 }
+
+export function clipWords(text: string, max: number): string {
+  const graphemes =
+    typeof Intl.Segmenter === "function"
+      ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (part) => part.segment)
+      : Array.from(text);
+  if (graphemes.length <= max) return text;
+  const head = graphemes.slice(0, max);
+  const space = /\s/.test(graphemes[max]) ? max : head.lastIndexOf(" ");
+  return `${head.slice(0, space > max / 2 ? space : max).join("").trimEnd()}…`;
+}

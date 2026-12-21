@@ -112,7 +112,7 @@ test("both composers open their + menu on the chord, never from behind a dialog"
       src.slice(at, at + 400),
       /if \(plusOpen\) return setPlusMenuOpen\(false\);\s*if \(!isSurfaceInForeground\(COMPOSER_INPUT_SELECTOR\)\) return;\s*setPlusMenuOpen\(true\);/,
     );
-    assert.match(src, /<DropdownMenu open=\{plusOpen\} onOpenChange=\{setPlusMenuOpen\}>/);
+    assert.match(src, /<DropdownMenu open=\{plusOpen\} onOpenChange=\{setPlusMenuOpen\} modal=\{false\}>/);
   }
 });
 

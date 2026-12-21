@@ -1019,10 +1019,17 @@ function writeDocxSuperscriptParts(select: DocxPartSelect): Record<string, Uint8
 
 // mammoth drops these wrappers with the runs inside them; a ruby keeps only its base text.
 const DOCX_RUN_WRAPPERS = ["moveTo", "fldSimple", "ruby", "dir", "bdo", "customXml"];
-const DOCX_RUN_WRAPPER_RE = /<(?:[\w.-]+:)?(?:moveTo|fldSimple|ruby|dir|bdo|customXml)[\s/>]/;
+const DOCX_RUN_WRAPPER_RE = /<(?:[\w.-]+:)?(?:moveTo|fldSimple|ruby|dir|bdo|customXml|vanish)[\s/>]/;
+// Hidden (w:vanish) runs lose their text like the RAG parser's; fldChar stays so mammoth's field state balances.
+const DOCX_HIDDEN_RUN_TEXT = new Set(["t", "tab", "br", "cr", "noBreakHyphen", "ptab", "sym"]);
 
 export function unwrapDocxRuns(archive: Uint8Array): Uint8Array {
   return rezipDocx(archive, unwrapDocxRunParts(archiveParts(archive)));
+}
+
+function isHiddenDocxRun(run: Element, w: string): boolean {
+  const vanish = childElements(run, w, "rPr").flatMap((pr) => childElements(pr, w, "vanish"))[0];
+  return vanish !== undefined && ["1", "true", "on"].includes(vanish.getAttributeNS(w, "val") || "true");
 }
 
 function unwrapDocxRunParts(select: DocxPartSelect): Record<string, Uint8Array> | null {
@@ -1040,7 +1047,40 @@ function unwrapDocxRunParts(select: DocxPartSelect): Record<string, Uint8Array> 
       for (const child of Array.from(content?.childNodes ?? [])) wrapper.parentNode?.insertBefore(child, wrapper);
       wrapper.parentNode?.removeChild(wrapper);
     }
-    if (wrappers.length) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
+    let hidden = 0;
+    for (const run of Array.from(doc.getElementsByTagNameNS(w, "r"))) {
+      if (!isHiddenDocxRun(run, w)) continue;
+      for (const child of Array.from(run.childNodes)) {
+        const el = child as Element;
+        if (el.namespaceURI !== w) continue;
+        if (DOCX_HIDDEN_RUN_TEXT.has(el.localName)) {
+          run.removeChild(child);
+          hidden++;
+        } else if (el.localName === "fldChar") {
+          // A checkbox here would get its glyph written later.
+          for (const data of childElements(el, w, "ffData")) el.removeChild(data);
+          hidden++;
+        } else if (el.localName === "footnoteReference" || el.localName === "endnoteReference") {
+          // Inside w:del, mammoth drops the note marker, so the note goes as one cited only from deleted text.
+          const del = doc.createElementNS(w, el.tagName.replace(/[^:]+$/, "del"));
+          const holder = doc.createElementNS(w, run.tagName);
+          holder.appendChild(child);
+          del.appendChild(holder);
+          run.parentNode?.insertBefore(del, run);
+          hidden++;
+        }
+      }
+    }
+    // A content-control checkbox whose glyph runs are all hidden would get a fresh glyph later.
+    for (const box of Array.from(doc.getElementsByTagNameNS(W14_NAMESPACE, "checkbox"))) {
+      const content = childElements(box.parentNode?.parentNode ?? doc, w, "sdtContent")[0];
+      const runs = content ? Array.from(content.getElementsByTagNameNS(w, "r")) : [];
+      if (runs.length && runs.every((run) => isHiddenDocxRun(run, w))) {
+        box.parentNode?.removeChild(box);
+        hidden++;
+      }
+    }
+    if (wrappers.length || hidden) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
   }
   return Object.keys(rewritten).length ? rewritten : null;
 }

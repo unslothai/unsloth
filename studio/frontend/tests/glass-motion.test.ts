@@ -192,6 +192,23 @@ test("a scroll inside a dialog pauses it with the standing glass; typing in a fi
   ctl.stop();
 });
 
+test("closing a portal drops its cached scroll targets before another scroller moves", () => {
+  const { doc, ctl } = page();
+  const pane = new FakeElement();
+  const dialog = new FakeElement(["surface"]).append(pane);
+  doc.body.append(dialog);
+  doc.fire("scroll", pane);
+  assert.deepEqual(moving(dialog), [true]);
+  doc.body.children.pop();
+  dialog.parentElement = null;
+  observed[0].cb([{ addedNodes: [], removedNodes: [dialog] }]);
+  const reopened = new FakeElement(["surface"]).append(pane);
+  doc.body.append(reopened);
+  doc.fire("scroll", pane);
+  assert.deepEqual(moving(reopened), [true]);
+  ctl.stop();
+});
+
 test("keys and edits pause the standing glass and the surface they land in through the burst", () => {
   const { doc, ctl, sidebar, frame, composer, float } = page();
   const field = new FakeElement(["field"]);

@@ -58,6 +58,8 @@ export type ShortcutId =
   | "openModelPicker"
   | "openProjectPicker"
   | "startDictation"
+  | "readLastReplyAloud"
+  | "toggleAutoReadAloud"
   | "sendMessage"
   | "queueMessage"
   | "steerMessage"
@@ -218,6 +220,9 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("startDictation", "Ctrl+Shift+KeyD", {
     nonMacDefaultBinding: "Mod+Alt+KeyV",
   }),
+  // Unbound by default: every free chord near D/V is taken by a browser or the OS.
+  def("readLastReplyAloud", null),
+  def("toggleAutoReadAloud", null),
   def("sendMessage", null),
   // Unassigned: ⌘⏎ already sends with the opposite follow-up.
   def("queueMessage", null),
@@ -287,7 +292,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     "approveToolRequest",
     "declineToolRequest",
   ]),
-  group("voice", ["startDictation"]),
+  group("voice", ["startDictation", "readLastReplyAloud", "toggleAutoReadAloud"]),
   group("navigation", [
     "toggleSidebar",
     "openCommandPalette",

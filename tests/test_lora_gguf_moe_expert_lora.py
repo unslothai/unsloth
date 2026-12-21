@@ -724,11 +724,13 @@ def _converter_input(monkeypatch, residual_rows = ()):
     import types
 
     tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
-    node = next(
+    nodes = [
         n
         for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "_lora_gguf_converter_input"
-    )
+        if isinstance(n, ast.FunctionDef)
+        and n.name
+        in ("_lora_gguf_converter_input", "_lora_gguf_adapter_name", "_lora_gguf_adapter_dir")
+    ]
     utils = types.ModuleType("unsloth.models._utils")
     utils._residual_lora_rows = lambda model, adapters: residual_rows
     monkeypatch.setitem(sys.modules, "unsloth.models._utils", utils)
@@ -739,7 +741,7 @@ def _converter_input(monkeypatch, residual_rows = ()):
         "lora_saved_relative_to_original_base": lambda model: contextlib.nullcontext(False),
         "save_lora_to_custom_dir": None,
     }
-    exec(compile(ast.Module([node], []), str(_SAVE), "exec"), namespace)
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
     return namespace["_lora_gguf_converter_input"]
 
 

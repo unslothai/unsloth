@@ -154,6 +154,51 @@ def test_plain_lora_is_handed_over_as_saved(tmp_path, monkeypatch):
     )
 
 
+def _with_second_adapter(
+    model,
+    base_dir,
+    r = 2 * R,
+    lora_alpha = 4,
+):
+    lora = LoraConfig(r = r, lora_alpha = lora_alpha, target_modules = list(TARGETS))
+    lora.base_model_name_or_path = base_dir
+    model.add_adapter("sft", lora)
+    model.set_adapter("sft")
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if ".sft." in name:
+                param.add_(0.05 * torch.randn_like(param))
+    return model
+
+
+@pytest.mark.parametrize("fold", [False, True], ids = ["as-saved", "rescaled"])
+def test_the_active_adapter_is_exported_not_default(tmp_path, monkeypatch, fold):
+    # PEFT saves "default" at the root and "sft" under sft/; the GGUF must hold the active one.
+    model, original = _trained_model(tmp_path)
+    model = _with_second_adapter(model, str(tmp_path / "base"), lora_alpha = 4 if fold else 2 * R)
+    trained = copy.deepcopy(model).merge_and_unload(adapter_names = ["sft"]).state_dict()
+
+    out, converter_input = _export(model, tmp_path, monkeypatch)
+
+    config = _config(converter_input)
+    assert config["r"] == 2 * R
+    weights = load_file(f"{converter_input}/adapter_model.safetensors")
+    for target in TARGETS:
+        key = f"model.layers.0.self_attn.{target}"
+        A = weights[f"base_model.model.{key}.lora_A.weight"]
+        B = weights[f"base_model.model.{key}.lora_B.weight"]
+        applied = original[f"{key}.weight"] + config["lora_alpha"] / A.shape[0] * (B @ A)
+        torch.testing.assert_close(applied, trained[f"{key}.weight"], atol = 1e-5, rtol = 1e-4)
+
+
+def test_several_active_adapters_are_refused(tmp_path, monkeypatch):
+    model, _ = _trained_model(tmp_path)
+    model = _with_second_adapter(model, str(tmp_path / "base"))
+    model.base_model.set_adapter(["default", "sft"])
+    with pytest.raises(NotImplementedError, match = "one adapter"):
+        _export(model, tmp_path, monkeypatch)
+
+
 @pytest.mark.parametrize(
     "config_kwargs",
     [

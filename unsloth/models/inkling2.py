@@ -1084,6 +1084,7 @@ def inkling2_lora_gguf_adapter(
     model,
     adapter_dir,
     converted = (),
+    adapter_name = None,
 ):
     """Copy of the adapter saved in ``adapter_dir`` that llama.cpp's convert_lora_to_gguf.py can map, in a new
     temporary directory the caller removes.
@@ -1116,8 +1117,9 @@ def inkling2_lora_gguf_adapter(
         lora_config = json.load(f)
     alpha = float(lora_config.get("lora_alpha") or 0)
 
-    # Converter reads the default adapter; fold its live scaling even if another is active.
-    if "default" in (getattr(model, "peft_config", None) or {}):
+    if adapter_name is not None:
+        adapter = adapter_name
+    elif "default" in (getattr(model, "peft_config", None) or {}):
         adapter = "default"
     else:
         adapter = getattr(model, "active_adapter", None)
@@ -1294,10 +1296,15 @@ def _message_norm(norm):
         and not torch_module._global_forward_hooks
         and not torch_module._global_forward_pre_hooks
         and not any(True for _ in norm.parameters())
-        and isinstance(getattr(norm, "eps", None), (int, float))
+        and isinstance(_norm_eps(norm), (int, float))
     ):
-        return float(norm.eps)
+        return float(_norm_eps(norm))
     return norm
+
+
+def _norm_eps(norm):
+    """The unweighted RMSNorm's eps: 5.24 names it eps, later releases variance_epsilon."""
+    return getattr(norm, "eps", getattr(norm, "variance_epsilon", None))
 
 
 def _weak_or_dead(obj):
@@ -1524,7 +1531,7 @@ def _stock_norm_eps(norm):
         or any(True for _ in norm.parameters())
     ):
         return None
-    eps = getattr(norm, "eps", getattr(norm, "variance_epsilon", None))
+    eps = _norm_eps(norm)
     if not isinstance(eps, (int, float)):
         return None
     key = (cls, cls.forward, float(eps))

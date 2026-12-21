@@ -1036,6 +1036,77 @@ def _unsloth_dpo_reference_loadable(
     return True
 
 
+def _unsloth_sync_reference_rope(model, ref):
+    """Share the policy's rotary modules and RoPE config: TRL's reload drops them; state dicts never carry inv_freq."""
+    while hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+    while hasattr(ref, "_orig_mod"):
+        ref = ref._orig_mod
+
+    def frequencies(module):
+        return {
+            k: v
+            for k, v in getattr(module, "_buffers", {}).items()
+            if "inv_freq" in k and v is not None
+        }
+
+    pairs, differs = [], False
+    for name, module in model.named_modules(remove_duplicate = False):
+        source = frequencies(module)
+        if not source or not name or next(module.parameters(), None) is not None:
+            continue
+        try:
+            target = ref.get_submodule(name)
+        except AttributeError:
+            continue
+        current = frequencies(target)
+        if not current or target is module:
+            continue
+        pairs.append(name)
+        differs = (
+            differs
+            or type(module) is not type(target)
+            or source.keys() != current.keys()
+            or any(
+                v.shape != current[k].shape
+                or not torch.equal(v.detach().cpu(), current[k].detach().cpu())
+                for k, v in source.items()
+            )
+        )
+    configs = [(getattr(model, "config", None), getattr(ref, "config", None))]
+    if all(hasattr(c, "get_text_config") for c in configs[0]):
+        text = (configs[0][0].get_text_config(), configs[0][1].get_text_config())
+        if text[0] is not configs[0][0]:
+            configs.append(text)
+    fields = (
+        "rope_parameters",
+        "rope_scaling",
+        "rope_theta",
+        "max_position_embeddings",
+        "original_max_position_embeddings",
+    )
+    changes = [
+        (dst, field, getattr(src, field))
+        for src, dst in configs
+        if src is not None and dst is not None
+        for field in fields
+        if hasattr(src, field) and repr(getattr(src, field)) != repr(getattr(dst, field, None))
+    ]
+    if not pairs or not (differs or changes):
+        return False
+    import copy
+
+    for name in pairs:
+        parent, _, child = name.rpartition(".")
+        setattr(ref.get_submodule(parent) if parent else ref, child, model.get_submodule(name))
+    for dst, field, value in changes:
+        try:
+            setattr(dst, field, copy.deepcopy(value))
+        except Exception:
+            pass
+    return True
+
+
 def _unsloth_dpo_copy_policy_into_reference(
     ref_model,
     policy_sd,
@@ -1082,6 +1153,82 @@ def _unsloth_dpo_copy_policy_into_reference(
         _wrap_forward_in_bf16_autocast(ref_model, compute_dtype)
 
 
+def _unsloth_complete_reference_adapter(model):
+    # TRL copies "default" into its new "ref" adapter by matching ".default.", which misses PEFT ParameterDict
+    # entries whose names end in ".default": embedding LoRA (lora_embedding_A / B) and trainable token rows.
+    if "ref" not in (getattr(model, "peft_config", None) or {}):
+        return
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if not name.endswith(".default"):
+                continue
+            try:
+                ref = model.get_parameter(name[: -len("default")] + "ref")
+            except AttributeError:
+                continue
+            if ref is not param and ref.shape == param.shape:
+                ref.copy_(param)
+
+
+def preference_trainer_complete_reference_adapter(function_name, function):
+    # DPO / KTO only: Unsloth's GRPO / RLOO drop TRL's "ref" adapter (the base model is their reference).
+    if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
+        return function
+    return re.sub(
+        r"(?m)^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n"
+        r"(?P=indent)for name, param in model\.named_parameters\(\):\n"
+        r"(?:(?P=indent)[ \t]+[^\n]*\n)*?"
+        r"(?P=indent)[ \t]+ref_param\.data\.copy_\(param\.data\)[ \t]*\n",
+        lambda m: m[0] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
+        function,
+        count = 1,
+    )
+
+
+def _unsloth_resize_reference_vocab(policy, ref_model, policy_sd, ref_sd):
+    # resize_model_vocab / add_new_tokens grew the policy's vocabulary tables, but TRL reloads the reference at the
+    # checkpoint's size. Resize only those tables (and an output bias) to the policy's row count, else do nothing.
+    if policy_sd.keys() != ref_sd.keys():
+        return False
+    mismatched = [
+        key
+        for key, value in policy_sd.items()
+        if type(value) is torch.Tensor
+        and type(ref_sd[key]) is torch.Tensor
+        and value.shape != ref_sd[key].shape
+    ]
+    if not mismatched or not callable(getattr(ref_model, "resize_token_embeddings", None)):
+        return False
+    pairs = []
+    for getter in ("get_input_embeddings", "get_output_embeddings"):
+        left = getattr(policy, getter, lambda: None)()
+        right = getattr(ref_model, getter, lambda: None)()
+        if left is None and right is None:
+            continue
+        if type(left) is not type(right) or getattr(left, "weight", None) is None:
+            return False
+        pairs.append((left.weight, right.weight))
+        if getattr(left, "bias", None) is not None and getattr(right, "bias", None) is not None:
+            pairs.append((left.bias, right.bias))
+    allowed = {(a.data_ptr(), b.data_ptr()) for a, b in pairs}
+    rows = {a.shape[0] for a, _ in pairs}
+    for key in mismatched:
+        src, dst = policy_sd[key], ref_sd[key]
+        if (
+            (src.data_ptr(), dst.data_ptr()) not in allowed
+            or src.ndim != dst.ndim
+            or src.shape[1:] != dst.shape[1:]
+        ):
+            return False
+    if len(rows) != 1:
+        return False
+    # The policy overwrites every new row next: keep their random init off the training RNG.
+    device = pairs[0][1].device
+    with torch.random.fork_rng(devices = [device] if device.type == "cuda" else []):
+        ref_model.resize_token_embeddings(rows.pop(), mean_resizing = False)
+    return True
+
+
 def dpo_trainer_reference_snapshot(function_name, function):
     if function_name != "__init__" or "_unsloth_dpo_model_is_instance" in function:
         return function
@@ -1098,8 +1245,10 @@ def dpo_trainer_reference_snapshot(function_name, function):
         + textwrap.indent(
             "from transformers.integrations.deepspeed import is_deepspeed_zero3_enabled\n"
             "if _unsloth_dpo_model_is_instance and not is_deepspeed_zero3_enabled():\n"
+            "    _unsloth_sync_reference_rope(self.model, self.ref_model)\n"
             # Unbound calls: rl.py strips every literal `.state_dict()` (legacy vLLM weight loads).
             "    _unsloth_policy_sd = torch.nn.Module.state_dict(self.model)\n"
+            "    _unsloth_resize_reference_vocab(self.model, self.ref_model, _unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model))\n"
             # Checked first: load_state_dict writes matching tensors before raising on the rest.
             "    if _unsloth_dpo_reference_loadable(_unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model), self.model):\n"
             "        _unsloth_dpo_copy_policy_into_reference(self.ref_model, _unsloth_policy_sd, self.model)\n"
@@ -1126,9 +1275,14 @@ def dpo_trainer_reference_snapshot(function_name, function):
 for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(dpo_trainer_reference_snapshot)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_dpo_reference_loadable))
+    RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_sync_reference_rope))
     RL_PRE_ITEMS[_preference_trainer].append(
         inspect.getsource(_unsloth_dpo_copy_policy_into_reference)
     )
+    RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_resize_reference_vocab))
+for _preference_trainer in ("dpo_trainer", "kto_trainer"):
+    RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
+    RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_model_detection)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_is_vision_model))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_prepare_dataset)
@@ -3411,10 +3565,93 @@ def grpo_trainer__generate_single_turn(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
 
 
+def _unsloth_prompt_no_padding_kwargs(
+    processing_class,
+    chat_template_kwargs = None,
+    needs_padding_workaround = False,
+):
+    """TRL 1.1 to 1.20: keep processor pad tokens (Gemma 4) out of prompt_mask; transformers 5 processors take
+    padding inside processor_kwargs, merged with the user's own (a user's padding wins)."""
+    import inspect as _inspect
+
+    kwargs = dict(chat_template_kwargs or {})
+    if needs_padding_workaround:
+        return {"padding": True, **kwargs}
+    processor_kwargs = kwargs.get("processor_kwargs")
+    if "padding" in kwargs or (
+        isinstance(processor_kwargs, dict) and "padding" in processor_kwargs
+    ):
+        return kwargs
+    try:
+        from transformers import ProcessorMixin as _ProcessorMixin
+    except Exception:
+        _ProcessorMixin = ()
+    if isinstance(processing_class, _ProcessorMixin):
+        try:
+            if (
+                "processor_kwargs"
+                in _inspect.signature(type(processing_class).apply_chat_template).parameters
+            ):
+                kwargs["processor_kwargs"] = {**(processor_kwargs or {}), "padding": False}
+                return kwargs
+        except (TypeError, ValueError):
+            pass
+    kwargs["padding"] = False
+    return kwargs
+
+
+def grpo_trainer__tokenize_prompts(function_name, function):
+    """TRL 1.0 to 1.20 `_tokenize_prompts` edit; a no-op on TRL versions without these exact lines."""
+    if function_name != "_tokenize_prompts":
+        return function
+    function = re.sub(
+        r'\*\*\(\{"padding": True\} if needs_padding_workaround else \{\}\),\s*\*\*self\.chat_template_kwargs,',
+        r"**_unsloth_prompt_no_padding_kwargs(self.processing_class, self.chat_template_kwargs, needs_padding_workaround),",
+        function,
+    )
+    function = function.replace(
+        'self.processing_class(text=prompts, return_tensors=None)["input_ids"]',
+        'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
+    )
+    function = function.replace(
+        'self.processing_class(text=prompts)["input_ids"]',
+        'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
+    )
+    return function
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+
+
+def _unsloth_grpo_completion_limit(trainer):
+    """Name and value of the length limit used for clipping and the corresponding warning."""
+    args = getattr(trainer, "args", None)
+    limit = getattr(trainer, "max_completion_length", getattr(args, "max_completion_length", None))
+    # Tools have a separate total budget and custom rollouts may not use generation_config.
+    if getattr(trainer, "rollout_func", None) is not None or getattr(trainer, "tools", None):
+        return "max_completion_length", limit
+    generation_kwargs = getattr(args, "generation_kwargs", None) or {}
+    if getattr(trainer, "use_vllm", False):
+        # TRL's vLLM routes (colocate and server) apply generation_kwargs over max_tokens = max_completion_length.
+        key = "max_tokens"
+        cap = generation_kwargs.get(key, None)
+    else:
+        key = "max_new_tokens"
+        cap = getattr(getattr(trainer, "generation_config", None), "max_new_tokens", None)
+    if key in generation_kwargs and isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
+        return f"generation_kwargs['{key}']", cap
+    return "max_completion_length", limit
+
+
 def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad):
     """Completions cut by a length limit, not ended by EOS or a stop string (no EOS either).
     vLLM also caps prompt + completion at max_model_len (= max_seq_length), so that counts too."""
-    limit = getattr(trainer, "max_completion_length", None)
+    _, limit = _unsloth_grpo_completion_limit(trainer)
     max_model_len = None
     if getattr(trainer, "use_vllm", False):
         llm = getattr(trainer, "llm", None)
@@ -3544,6 +3781,12 @@ def _unsloth_rollout_scope(trainer):
     return vllm_rollout_scope(llm)
 
 
+def _unsloth_rollout_sleep_scope(trainer):
+    """TRL <= 1.20 sleeps a standby engine after every turn of a tool-calling rollout: sleep once per rollout instead."""
+    from unsloth.models._grpo_tool_loop import rollout_sleep_scope
+    return rollout_sleep_scope(trainer)
+
+
 def _unsloth_tail_cut_scope(trainer):
     import contextlib
     import os
@@ -3572,7 +3815,7 @@ def _unsloth_wrap_generate_in_rollout_scope(function):
     indent = match.group("indent")
     wrapper = (
         f"{indent}def _generate(self, *args, **kwargs):\n"
-        f"{indent}    with _unsloth_rollout_scope(self), _unsloth_tail_cut_scope(self):\n"
+        f"{indent}    with _unsloth_rollout_sleep_scope(self), _unsloth_rollout_scope(self), _unsloth_tail_cut_scope(self):\n"
         f"{indent}        return self._unsloth_generate_in_scope(*args, **kwargs)\n\n"
     )
     start = match.start()
@@ -4275,7 +4518,10 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions
 
 
 def _unsloth_rollout_copies(self):
-    if getattr(self, "use_vllm", False) or getattr(self, "rollout_func", None) is not None:
+    rollout = getattr(self, "rollout_func", None)
+    if getattr(self, "use_vllm", False) or (
+        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
+    ):
         return 1
     return getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
 
@@ -7613,6 +7859,35 @@ def _unsloth_grpo_head_hooked(model):
             _unpadded = getattr(_holder, "unpadded_vocab_size", None)
             if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
                 return True
+    # Quantization runs in forward(), which hidden-states scorers skip. Reads sys.modules only: never import torchao.
+    if not (type(head) is torch.nn.Linear and type(weight) in (torch.Tensor, torch.nn.Parameter)):
+        _sys = __import__("sys")
+        _quant_classes = []
+        for _mod_name, _attr_names in (
+            ("torchao.float8.float8_linear", ("Float8Linear",)),
+            ("torchao.prototype.qat", ("NVFP4FakeQuantizedLinear", "MXFakeQuantizedLinear")),
+            ("unsloth.kernels.int8_training", ("Int8TrainingLinear",)),
+        ):
+            _qmod = _sys.modules.get(_mod_name)
+            for _attr in _attr_names if _qmod is not None else ():
+                _cls = getattr(_qmod, _attr, None)
+                if isinstance(_cls, type):
+                    _quant_classes.append(_cls)
+        _quant_targets = tuple(_quant_classes)
+        _ao_base = getattr(_sys.modules.get("torchao.utils"), "TorchAOBaseTensor", None)
+        if not isinstance(_ao_base, type):
+            _ao_base = None
+        for _sub in head.modules():
+            if (
+                getattr(_sub, "activation_fake_quantizer", None) is not None
+                or getattr(_sub, "weight_fake_quantizer", None) is not None
+                or (_quant_targets and isinstance(_sub, _quant_targets))
+                or (
+                    _ao_base is not None
+                    and isinstance(_sub._parameters.get("weight", None), _ao_base)
+                )
+            ):
+                return True
     from torch.nn.modules import module as _module
 
     if (
@@ -8659,9 +8934,6 @@ def _unsloth_grpo_npr_settings():
 
 
 def _unsloth_grpo_npr_key(row):
-    """Stable identity of a dataset row for No-Positive-Resampling: the prompt, the other scalar columns
-    (an answer tells apart tasks sharing a prompt) and a content hash of every image / array in the row.
-    Media are a set, so TRL's singular `image` -> `images` normalisation keeps the key."""
     import hashlib
 
     if not isinstance(row, dict):
@@ -8696,6 +8968,15 @@ def _unsloth_grpo_npr_key(row):
         value = row[name]
         if name != "prompt" and isinstance(value, (str, int, float, bool)):
             scalars.append((name, value))
+        elif name not in ("prompt", "image", "images") and isinstance(value, (dict, list, tuple)):
+            import json
+            try:
+                encoded = json.dumps(value, sort_keys = True, separators = (",", ":"))
+            except (TypeError, ValueError):
+                pass  # Opaque objects have no stable repr; visit below still hashes their media.
+            else:
+                # The "json" tag keeps this apart from a string column holding the same text.
+                scalars.append((name, "json", encoded))
         visit(value)
     prompt = row.get("prompt", None)
     text = repr((_unsloth_grpo_npr_text(prompt), scalars, sorted(media)))
@@ -8779,15 +9060,28 @@ def _unsloth_grpo_npr_sampler(trainer, sampler):
             stacklevel = 2,
         )
         return sampler
+    from unsloth.utils.repeat_sampler import install_npr_checkpointing
+
+    install_npr_checkpointing(trainer)
     base = type(sampler)
 
     class _UnslothNPRSampler(base):
         def _unsloth_npr_indexes(self):
+            previous, rng = trainer.__dict__.pop("_unsloth_npr_replay", (None, None))
+            # Prompts solved during this epoch affect only the NEXT permutation.
+            solved = (
+                trainer.__dict__.get("_unsloth_npr_solved", ()) if previous is None else previous
+            )
+            solved = frozenset(solved)
+            generator = self.generator if self.shuffle else None
+            if generator is not None and rng is not None:
+                generator.set_state(torch.tensor(rng, dtype = torch.uint8, device = "cpu"))
+            start_rng = generator.get_state() if self.shuffle else None
+            trainer._unsloth_npr_epoch = (solved, generator, start_rng)
             if self.shuffle:
                 indexes = torch.randperm(self.num_samples, generator = self.generator).tolist()
             else:
                 indexes = list(range(self.num_samples))
-            solved = trainer.__dict__.get("_unsloth_npr_solved", None)
             if not solved:
                 return indexes
             keys = self.__dict__.setdefault("_unsloth_npr_keys", {})
@@ -8861,7 +9155,7 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
     if rate <= threshold:
         return
     step = int(getattr(trainer.state, "global_step", 0))
-    max_length = getattr(trainer.args, "max_completion_length", None)
+    limit_name, max_length = _unsloth_grpo_completion_limit(trainer)
     masked = getattr(trainer, "mask_truncated_completions", None)
     if masked is None:
         masked = getattr(trainer.args, "mask_truncated_completions", False)
@@ -8871,9 +9165,9 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         if not trainer.__dict__.get("_unsloth_truncation_all_masked_warned", False):
             trainer._unsloth_truncation_all_masked_warned = True
             _unsloth_logger.warning(
-                f"Unsloth: every completion hit max_completion_length = {max_length} at step {step} and "
+                f"Unsloth: every completion hit {limit_name} = {max_length} at step {step} and "
                 "mask_truncated_completions = True masks every row, so this step learns nothing (loss and "
-                "gradients are 0). Raise max_completion_length or set mask_truncated_completions = False. "
+                f"gradients are 0). Raise {limit_name} or set mask_truncated_completions = False. "
                 "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
             )
         return
@@ -8882,12 +9176,12 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         return
     trainer._unsloth_truncation_warned_step = step
     advice = (
-        "raise max_completion_length (mask_truncated_completions = True already drops these rows from the loss)"
+        f"raise {limit_name} (mask_truncated_completions = True already drops these rows from the loss)"
         if masked
-        else "raise max_completion_length or set mask_truncated_completions = True"
+        else f"raise {limit_name} or set mask_truncated_completions = True"
     )
     _unsloth_logger.warning(
-        f"Unsloth: {rate:.0%} of completions hit max_completion_length = "
+        f"Unsloth: {rate:.0%} of completions hit {limit_name} = "
         f"{max_length} at step {step} "
         f"(warning above {threshold:.0%}). Truncation rates of 10-15% destabilise RL training (ScaleRL, "
         f"arXiv 2510.13786): {advice}. "
@@ -9160,10 +9454,13 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_forward_returns_h
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_hidden_states_signal))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_get_mm_token_id))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_fix_mm_token_type_ids))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_completion_limit))
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_grpo_completion_limit))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_tail_cut_scope))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_sleep_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_accumulation_steps))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_metric_values))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_sequence_level))
@@ -10590,7 +10887,9 @@ def _unsloth_gkd_head_hooks(head):
 
 def _unsloth_gkd_dense_head(model):
     """The output head when it is a plain dense ``[vocab, hidden]`` projection the chunked loss can read directly.
-    Rejects bnb heads (``nn.Linear`` subclasses with packed weights), PEFT heads and ZeRO-3 partitioned weights.
+    Rejects bnb heads (``nn.Linear`` subclasses with packed weights), PEFT tuner heads and ZeRO-3 partitioned weights;
+    unwraps an unhooked PEFT ``ModulesToSaveWrapper`` to its currently active ``nn.Linear`` (or ``original_module``
+    when adapters are disabled / on ``AdapterOffTeacher``).
     """
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     if not callable(get_output_embeddings):
@@ -10602,6 +10901,40 @@ def _unsloth_gkd_dense_head(model):
         head = get_output_embeddings()
     except Exception:
         return None
+    _force_base = bool(getattr(model, "_unsloth_adapter_off_teacher", False))
+
+    def _unwrap_saved(mod):
+        saved = getattr(mod, "modules_to_save", None)
+        orig = getattr(mod, "original_module", None)
+        if not isinstance(saved, torch.nn.ModuleDict) or not isinstance(orig, torch.nn.Module):
+            return mod
+        if (
+            hasattr(mod, "_hf_hook")
+            or "forward" in vars(mod)
+            or mod._forward_hooks
+            or mod._forward_pre_hooks
+            or mod._backward_hooks
+            or getattr(mod, "_backward_pre_hooks", None)
+        ):
+            return None
+        if _force_base or getattr(mod, "disable_adapters", False):
+            return orig
+        active = getattr(mod, "active_adapters", None)
+        if active is None:
+            active = getattr(mod, "active_adapter", ())
+        if isinstance(active, str):
+            active = (active,)
+        active = list(active or ())
+        names = getattr(mod, "_adapters", None)
+        names = saved if names is None else names
+        # PEFT runs original_module unless every active adapter has a saved copy, then copy [0].
+        if not active or any(name not in names or name not in saved for name in active):
+            return orig
+        return saved[active[0]] if len(active) == 1 else None
+
+    head = _unwrap_saved(head)
+    if head is None:
+        return None
     head_bases = type(head).__bases__
     # FSDP2 turns a head sharded as its own unit into FSDP<cls>(FSDPModule, cls); its weight is checked below.
     if type(head) is not torch.nn.Linear and not (
@@ -10612,8 +10945,10 @@ def _unsloth_gkd_dense_head(model):
         return None
     # An lm_head that is not the output embeddings runs before them (ModernBERT decoder, RoBERTa-style heads).
     lm_head = getattr(model, "lm_head", None)
-    if isinstance(lm_head, torch.nn.Module) and lm_head is not head:
-        return None
+    if isinstance(lm_head, torch.nn.Module):
+        lm_head = _unwrap_saved(lm_head)
+        if lm_head is not head:
+            return None
     weight = getattr(head, "weight", None)
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2 or weight.numel() == 0:
         return None

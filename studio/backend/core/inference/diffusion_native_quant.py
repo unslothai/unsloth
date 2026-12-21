@@ -50,6 +50,8 @@ NATIVE_INT8_OUT_BUFFER_ENV = "UNSLOTH_NATIVE_INT8_OUT_BUFFER"
 NATIVE_FP8_FORMATS = ("float8_e4m3fn", "float8_e5m2")
 # ``0`` quantises host-resident linears on the host again instead of one at a time on the card.
 NATIVE_QUANT_ON_DEVICE_ENV = "UNSLOTH_NATIVE_QUANT_ON_DEVICE"
+# Unstaged ROCm uploads read a shared view: a copy from the private mapping makes its pages anonymous (+24 GiB).
+NATIVE_QUANT_SHARED_SOURCE_ENV = "UNSLOTH_NATIVE_QUANT_SHARED_SOURCE"
 _HOST_QUANT_DEVICE: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_native_host_quant_device", default = None
 )
@@ -1368,6 +1370,7 @@ class _HostLinearMover:
         self.up_bytes = 0
         self.started = time.perf_counter()
         self.failed: Optional[str] = None
+        self._sources: Any = None
 
     def _staging(self, slot: str, nbytes: int) -> Any:
         import torch
@@ -1392,12 +1395,29 @@ class _HostLinearMover:
         nbytes = tensor.numel() * tensor.element_size()
         buf = self._staging("up", nbytes) if tensor.is_contiguous() else None
         if buf is None:
-            return tensor.to(self.device)
+            shared = self._shared_source(tensor)
+            return (shared if shared is not None else tensor).to(self.device)
         host = buf[:nbytes].view(tensor.dtype).view(tensor.shape)
         host.copy_(tensor)
         out = torch.empty(tensor.shape, dtype = tensor.dtype, device = self.device)
         out.copy_(host, non_blocking = True)
         return out
+
+    def _shared_source(self, tensor: Any) -> Any:
+        if os.environ.get(NATIVE_QUANT_SHARED_SOURCE_ENV, "").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return None
+        if self._sources is None:
+            try:
+                from .rocm_shared_mapping import SharedCopySources
+                self._sources = SharedCopySources()
+            except Exception:  # noqa: BLE001
+                self._sources = False
+        return self._sources.view(tensor) if self._sources else None
 
     def _to_host(self, tensor: Any) -> Any:
         import torch
@@ -1447,14 +1467,21 @@ class _HostLinearMover:
 
     def close(self, logger: Any = None) -> None:
         self._pinned.clear()
+        shared = self._sources.views if self._sources else 0
+        shared_bytes = self._sources.bytes if self._sources else 0
+        if self._sources:
+            self._sources.close()
         if logger is None or not (self.layers or self.failed):
             return
         logger.info(
-            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s",
+            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s%s",
             self.layers,
             self.device,
             self.up_bytes / 1e9,
             time.perf_counter() - self.started,
+            f"; {shared} uploads ({shared_bytes / 1e9:.1f} GB) read a shared read-only mapping of the checkpoint"
+            if shared
+            else "",
             f"; the rest on the host ({self.failed})" if self.failed else "",
         )
 

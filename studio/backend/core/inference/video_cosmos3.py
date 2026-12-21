@@ -21,7 +21,11 @@ from typing import Any, Iterable, Optional
 from loggers import get_logger
 from utils.utils import hf_env_offline
 
+from .video_frames import default_video_track
+
 logger = get_logger(__name__)
+
+_DEFAULT_TRACK_ENV = "UNSLOTH_COSMOS3_DEFAULT_VIDEO_TRACK"
 
 SAFETY_CHECKER_ENV = "UNSLOTH_COSMOS3_SAFETY_CHECKER"
 # Passed as None to from_pretrained: Studio renders video only.
@@ -422,6 +426,7 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
 
     import av
 
+    from .video_cosmos3_timing import frame_interval
     from .video_minimax_h3 import _open_reference_media
 
     picked: Any = [] if keep == "first" else collections.deque(maxlen = count)
@@ -432,7 +437,8 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
     with container:
         if not container.streams.video:
             raise ValueError("That clip carries no video track.")
-        stream = container.streams.video[0]
+        track = default_video_track(container, _DEFAULT_TRACK_ENV)
+        stream = container.streams.video[track]
         source_fps = float(stream.average_rate or stream.guessed_rate or fps)
         if source_fps <= 0:
             source_fps = float(fps)
@@ -450,15 +456,16 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
                 next_target += 1
 
         try:
-            for index, frame in enumerate(container.decode(video = 0)):
+            for index, frame in enumerate(container.decode(video = track)):
                 decoded = index + 1
                 stamp = frame.time if frame.time is not None else index / source_fps
                 if origin is None:
                     origin = stamp
+                start, duration = frame_interval(frame, stamp - origin, source_fps)
                 # Count and timestamps both: a VFR clip's average rate can understate a long gap.
                 if (
                     decoded > max_source_frames
-                    or stamp - origin + 1 / source_fps > CONTINUATION_MAX_SECONDS + 1e-6
+                    or start + duration > CONTINUATION_MAX_SECONDS + 1e-6
                 ):
                     raise ValueError(
                         f"The clip to continue runs longer than {CONTINUATION_MAX_SECONDS:g} seconds. Trim it first."
@@ -470,11 +477,10 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
                     )
                 # "first" still decodes to the end, so both ends are held to the same limits.
                 if held is not None:
-                    _take(held, max(stamp - origin, 0.0))
+                    _take(held, max(start, 0.0))
                 held = frame
             if held is not None:
-                # The last frame lasts one nominal frame, as the clip's duration counts it.
-                _take(held, max(stamp - origin, 0.0) + 1 / source_fps)
+                _take(held, max(start, 0.0) + duration)
         except av.error.FFmpegError as exc:
             raise ValueError("That clip could not be decoded.") from exc
         frames = [

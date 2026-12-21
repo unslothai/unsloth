@@ -585,6 +585,20 @@ def test_docx_reads_tracked_insertions_not_deletions(tmp_path):
     assert text == "The fee is twelve euros."
 
 
+def test_docx_skips_explicitly_hidden_runs(tmp_path):
+    text = _docx_from_xml(
+        tmp_path,
+        f"<w:p>{_r('Launch date: ')}"
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:t>April 2</w:t><w:tab/></w:r>"
+        '<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>June 9</w:t></w:r>'
+        f"{_r('.')}</w:p>",
+        "<w:tbl><w:tr><w:tc><w:p>"
+        '<w:r><w:rPr><w:vanish w:val="on"/></w:rPr><w:t>3000</w:t></w:r>'
+        f"{_r('5000')}</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert text == "Launch date: June 9.\n5000"
+
+
 def test_docx_reads_content_controls_fields_and_smart_tags(tmp_path):
     text = _docx_from_xml(
         tmp_path,
@@ -966,6 +980,7 @@ def test_docx_numbers_visible_note_references_and_marks_the_body(tmp_path):
     section.addprevious(
         parse_xml(
             f"<w:p {_DOCX_XMLNS}><w:del w:id=\"9\">{ref('footnote', 4)}</w:del>"
+            f'<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="5"/></w:r>'
             f"{_r('First.')}{ref('footnote', 2)}"
             f"{_r(' Second.')}{ref('footnote', 1)}{ref('endnote', 1)}"
             f"{_r(' ' + chr(0xE000) + '7' + chr(0xE001))}</w:p>"
@@ -979,7 +994,8 @@ def test_docx_numbers_visible_note_references_and_marks_the_body(tmp_path):
             note("footnote", 1, "Source: LATER")
             + note("footnote", 2, "Source: EARLIER")
             + note("footnote", 3, "Source: UNREFERENCED")
-            + note("footnote", 4, "Source: DELETED"),
+            + note("footnote", 4, "Source: DELETED")
+            + note("footnote", 5, "Source: HIDDEN"),
         ),
         ("endnote", CT.WML_ENDNOTES, RT.ENDNOTES, note("endnote", 1, "Source: ENDNOTEBODY")),
     ):
@@ -1463,6 +1479,55 @@ def test_html_keeps_declarative_shadow_root_text(tmp_path):
 def test_html_template_blocks_do_not_split_visible_text(tmp_path):
     text = _parse_html(tmp_path, "<p>Hello <template><div>hidden</div></template>world</p>")
     assert text == "Hello world"
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ('<p>inter<span epub:type="pagebreak" id="p12">12</span>rupted</p>', "interrupted"),
+        ('<p>quick<a role="doc-pagebreak"> <b>Page 12</b> </a>brown</p>', "quick brown"),
+        ('<p>quick<span role="doc-pagebreak">12 </span>brown</p>', "quick brown"),
+        ('<pre>A<span role="doc-pagebreak"> 12\n </span>B</pre>', "A \n B"),
+        ('A<div epub:type="pagebreak">13</div>B', "A\nB"),
+        ('<ol><li><span epub:type="pagebreak">12</span>Start</li></ol>', "1. Start"),
+        (
+            '<p>A <span epub:type="pagebreak"><span role="doc-pagebreak">1</span>2</span> B</p>',
+            "A B",
+        ),
+        ('<p>A <span role="doc-pagebreak">Read this</span> B</p>', "A Read this B"),
+        ('<p>A <span epub:type="pagebreak">12 B</p>', "A 12 B"),
+        ('<p>A <span epub:type="pagebreak">12</p><p>B</p>', "A 12\nB"),
+        ('<p role="doc-pagebreak">12<p>B</p>', "12\nB"),
+        ('<p role="doc-pagebreak">12<p hidden>Skip</p><p>B</p>', "12\nB"),
+        ('<div role="doc-pagebreak"><p>12</p><p>B</p></div>', "12\nB"),
+        # a second <a> ends the first in a browser, so the marker's end is unknown
+        ('Amount <a role="doc-pagebreak">12<a href="#amount">34</a></a> USD', "Amount 1234 USD"),
+        ('Amount <a role="doc-pagebreak">12<a hidden>skip</a>34</a> USD', "Amount 1234 USD"),
+        (
+            '<p>Total <a href="#t"><span role="doc-pagebreak">12<a href="#x">34</a></span>'
+            "</a> due</p>",
+            "Total 1234 due",
+        ),
+        (
+            '<p>quick <span epub:type="pagebreak"><a href="#p12">12</a></span>brown</p>',
+            "quick brown",
+        ),
+        (
+            "<p>Read <math><semantics><mi>y</mi><annotation>duplicate</annotation></semantics></math> and "
+            '<math><semantics><mi>x</mi><annotation><b><span role="doc-pagebreak">12</span>'
+            "A</b></annotation></semantics></math> now.</p>",
+            "Read y and xA now.",
+        ),
+    ],
+)
+def test_html_print_page_markers_preserve_prose_and_spacing(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize("tag", ["textarea", "plaintext"])
+def test_html_print_page_markers_keep_literal_text(tmp_path, tag):
+    body = f'<{tag}>A<span epub:type="pagebreak">12</span>B</{tag}>'
+    assert "12" in _parse_html(tmp_path, body)
 
 
 @pytest.mark.parametrize(

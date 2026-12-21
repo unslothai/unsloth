@@ -150,9 +150,25 @@ _PATHS = {
 }
 
 
-def _ask(monkeypatch, path: str, stream: bool, stop_sequences):
+def _mlx_backend(monkeypatch, stop_sequences):
+    from .test_sf_client_tools_passthrough import _install, _ToolLoopBackend
+
+    text, extra = _llama_server_reply({"stop": stop_sequences, "verbose": True})
+    stats = {"finish_reason": "stop", "stop_sequence": extra["__verbose"]["stopping_word"] or None}
+    backend = _ToolLoopBackend(lambda *_a: [text], stats = stats)
+    backend.models["sf-model"]["is_mlx"] = True
+    _install(monkeypatch, backend)
+    monkeypatch.setattr(inf_mod, "_peek_inference_backend", lambda: backend)
+    monkeypatch.setattr(inf_mod, "_maybe_auto_switch_model", lambda *a, **k: asyncio.sleep(0))
+    return backend
+
+
+def _ask(monkeypatch, path: str, stream: bool, stop_sequences, mlx: bool):
     bodies: list = []
-    _llama_backend(monkeypatch, bodies)
+    if mlx:
+        bodies = _mlx_backend(monkeypatch, stop_sequences).calls
+    else:
+        _llama_backend(monkeypatch, bodies)
     payload = AnthropicMessagesRequest(
         max_tokens = 32,
         messages = [{"role": "user", "content": "Count from 1 to 6."}],
@@ -193,7 +209,7 @@ def _text(message) -> str:
 @pytest.mark.parametrize("stream", [False, True], ids = ["json", "sse"])
 @pytest.mark.parametrize("path", list(_PATHS))
 def test_a_matched_stop_sequence_is_reported(monkeypatch, path, stream):
-    message = _ask(monkeypatch, path, stream, ["5", "zz"])
+    message = _ask(monkeypatch, path, stream, ["5", "zz"], False)
 
     assert _text(message).strip() == "1, 2, 3, 4,"
     assert message["stop_reason"] == "stop_sequence"
@@ -204,8 +220,17 @@ def test_a_matched_stop_sequence_is_reported(monkeypatch, path, stream):
 @pytest.mark.parametrize("path", list(_PATHS))
 @pytest.mark.parametrize("stop_sequences", [None, ["zz"]], ids = ["no-stops", "unmatched"])
 def test_a_natural_finish_stays_end_turn(monkeypatch, path, stream, stop_sequences):
-    message = _ask(monkeypatch, path, stream, stop_sequences)
+    message = _ask(monkeypatch, path, stream, stop_sequences, False)
 
     assert _text(message).strip() == _REPLY
     assert message["stop_reason"] == "end_turn"
     assert message["stop_sequence"] is None
+
+
+@pytest.mark.parametrize("stream", [False, True], ids = ["json", "sse"])
+@pytest.mark.parametrize("path", ["plain", "server-tools"])
+def test_an_mlx_reply_reports_its_stop_sequence(monkeypatch, path, stream):
+    matched = _ask(monkeypatch, path, stream, ["5", "zz"], True)
+    natural = _ask(monkeypatch, path, stream, ["zz"], True)
+    assert (matched["stop_reason"], matched["stop_sequence"]) == ("stop_sequence", "5")
+    assert (natural["stop_reason"], natural["stop_sequence"]) == ("end_turn", None)

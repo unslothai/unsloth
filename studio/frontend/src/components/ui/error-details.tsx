@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { useT } from "@/i18n";
 
 export function ErrorDetails({
@@ -14,7 +15,7 @@ export function ErrorDetails({
       className="min-w-0 max-w-full"
       onToggle={(event) => onToggle?.(event.currentTarget.open)}
     >
-      <summary className="cursor-pointer font-medium text-xs">{label}</summary>
+      <DisclosureSummary className="w-fit font-medium text-xs">{label}</DisclosureSummary>
       <pre
         tabIndex={0}
         aria-label={label}

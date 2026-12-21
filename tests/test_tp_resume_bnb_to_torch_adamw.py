@@ -47,3 +47,39 @@ def test_bitsandbytes_adamw_state_resumes_into_torch_adamw(bits):
     before = param.detach().clone()
     opt.step()
     assert not torch.equal(param.detach(), before)
+
+
+@pytest.mark.parametrize("bits", [8, 32])
+def test_bitsandbytes_adamw_state_resumes_into_adamw_bf16(bits):
+    bnb = pytest.importorskip("bitsandbytes")
+    from unsloth.models.fsdp2_bnb_optim import _dequantize, bnb_steps_cpu_tensors
+    from unsloth.optimizers import AdamWBF16
+
+    if not bnb_steps_cpu_tensors():
+        pytest.skip("this bitsandbytes does not step CPU tensors")
+
+    torch.manual_seed(0)
+    n = 256 * 3 + 17
+    saved_param = torch.nn.Parameter(torch.randn(n))
+    optim = bnb.optim.AdamW8bit if bits == 8 else bnb.optim.AdamW
+    saved_opt = optim([saved_param], lr = 1e-2, weight_decay = 0.01, min_8bit_size = 0)
+    for _ in range(3):
+        saved_param.grad = torch.randn(n)
+        saved_opt.step()
+    raw = saved_opt.state[saved_param]
+    moments = {key: _dequantize(raw, key, torch.device("cpu")) for key in ("state1", "state2")}
+    saved = tpn._optimizer_local_state(saved_opt)
+
+    param = torch.nn.Parameter(saved_param.detach().to(torch.bfloat16))
+    opt = AdamWBF16([param], lr = 1e-2, weight_decay = 0.01, seed = 3407)
+    tpn._load_optimizer_local_state(opt, saved)
+    state = opt.state[param]
+    assert torch.equal(state["exp_avg"].float(), moments["state1"])
+    assert torch.equal(state["exp_avg_sq"].float(), moments["state2"])
+    assert float(state["step"]) == 3.0
+    assert "optim_bits" not in opt.param_groups[0] and opt.param_groups[0].get("seed") == 3407
+
+    param.grad = torch.randn(n).to(torch.bfloat16)
+    before = param.detach().clone()
+    opt.step()
+    assert not torch.equal(param.detach(), before) and int(state["step"]) == 4

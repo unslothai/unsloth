@@ -2,10 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, plusOffText, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat";
 import { useT } from "@/i18n";
-import { Tick02Icon } from "@/lib/tick-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
@@ -25,15 +25,18 @@ export function BrowserAgentMenuItem() {
   const disabled = useBrowserAgentDisabled();
   const enabled = useBrowserAgentStore((state) => state.enabled);
   const on = enabled && !disabled;
+  const toggle = usePlusToggle();
   return (
     <DropdownMenuItem
       disabled={disabled}
       className={on ? "text-primary font-medium" : undefined}
-      onSelect={() => useBrowserAgentStore.getState().setEnabled(!enabled)}
+      onSelect={() => useBrowserAgentStore.getState().setEnabled(toggle(enabled))}
     >
       <HugeiconsIcon icon={CursorInWindowIcon} strokeWidth={2} />
-      {t("settings.chat.menu.browserUse")}
-      {on ? <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" /> : null}
+      <PlusItemText
+        label={t("settings.chat.menu.browserUse")}
+        description={on ? plusOffText("Browser use") : PLUS_ITEM_DESCRIPTIONS.browserUse}
+      />
     </DropdownMenuItem>
   );
 }

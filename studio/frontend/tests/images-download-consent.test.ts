@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import ts from "@typescript/typescript6";
+import type { DiffusionDownloadPlan, DiffusionLoadRequest } from "../src/features/images/api.ts";
+import type {
+  ImageDownloadChoice,
+  ImageDownloadPlan,
+} from "../src/components/image-download-consent-dialog.tsx";
+import type { useImageDownloadConsent } from "../src/features/images/image-download-consent.tsx";
+import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gate.ts";
+import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
+import {
+  canChooseImageEncoder,
+  diffusionStagingEntries,
+  stagedDownloadLabel,
+} from "../src/lib/diffusion-pipeline-load-target.ts";
+import { readSrc } from "./helpers/kit.ts";
+
+type Consent = Parameters<ReturnType<typeof useImageDownloadConsent>["requestConsent"]>[0];
+type Settings = Partial<DiffusionLoadRequest>;
+const repo = "unsloth/Qwen-Image-2.1-GGUF";
+const gguf = { kind: "gguf", filename: "Q4.gguf" };
+const checkpoint = { repo_id: repo, gguf_filename: gguf.filename, files: [gguf.filename], bytes: 10, checkpoint: true };
+const companion = { repo_id: "unsloth/Qwen-Image-2.1-FP8", gguf_filename: null, files: ["vae/model.safetensors"], bytes: 2, checkpoint: false };
+const encoder = { ...companion, files: ["Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors"], bytes: 9_300_000_000 };
+const cached = { reused_text_encoder: "fp8" } as const;
+
+// Execute the page callback with a fake backend, staged-download manager and dialog.
+const source = readSrc("features/images/images-page.tsx");
+const callback = source.slice(source.indexOf("const loadOrStage = useCallback("), source.indexOf("const loadOrStageRef"));
+const { outputText } = ts.transpileModule(callback + "\nreturn loadOrStage;", {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+});
+
+function setup(
+  plan: Partial<DiffusionDownloadPlan>,
+  options: {
+    advanced?: Settings;
+    downloadOnly?: boolean;
+    planError?: boolean;
+    upgradeReady?: Promise<void>;
+    choose?: (request: Consent) => Promise<ImageDownloadChoice | null>;
+  } = {},
+) {
+  const prompts: Consent[] = [];
+  const loads: Settings[] = [];
+  const plans: Settings[] = [];
+  const targets: string[] = [];
+  const staged: ImageDownloadPlan["entries"][] = [];
+  const errors: string[] = [];
+  const notifications: string[] = [];
+  const pendingStagedLoad = { current: null as { advanced: Settings } | null };
+  const pickGuard = createPickGuard();
+  const noOp = () => {};
+  const scope = {
+    useCallback: (fn: unknown) => fn,
+    modelSelectionAction: options.downloadOnly ? "download" : "load",
+    oversizedLoadOnce: { current: false },
+    pendingConsent: { current: null },
+    pickSeq: { current: 0 },
+    pendingStagedLoad,
+    pendingLoadEntries: { current: null },
+    stagedLoadDeferred: { current: false },
+    stagedQuantRevert: { current: null },
+    quantRevert: { current: null },
+    stagedPlan: { current: null },
+    downloadOnlyPlans: { current: [] },
+    queuedDownloadKeys: () => new Set(),
+    planKey: JSON.stringify,
+    pickGuard,
+    pickReleasedWhileNewest,
+    offerLoadAnyway: noOp,
+    dismissLoadAnyway: noOp,
+    revertPick: noOp,
+    pickToast: {
+      dismiss: (id?: string) => { if (id) notifications.push("dismiss"); },
+      dismissAll: noOp,
+      show: () => { notifications.push("prepare"); return "pick"; },
+      setPhase: (_id: string, phase: string) => notifications.push(phase),
+    },
+    pickComponentFiles: () => null,
+    currentLoadAdvanced: () => options.advanced ?? {},
+    isRetiredCopySnapshot: () => false,
+    sendsEngine: () => true,
+    engineFor: () => "auto",
+    downloadRepoIdFor: () => repo,
+    IMAGE_CATALOG: [],
+    withSettledVramBudget: (run: () => unknown) => run(),
+    requestDownloadPlan: async (_repo: string, _opts: unknown, advanced: Settings) => {
+      targets.push(_repo);
+      plans.push(advanced);
+      if (options.planError) throw new Error("Hub unavailable");
+      if (_repo === "other/repo") return { entries: [checkpoint], total_bytes: checkpoint.bytes };
+      if (plans.length === 2) {
+        await options.upgradeReady;
+        return { entries: [encoder], total_bytes: encoder.bytes };
+      }
+      return { entries: [], total_bytes: 0, ...plan };
+    },
+    requestConsent: async (request: Consent) => {
+      notifications.push("prompt");
+      prompts.push(request);
+      return options.choose ? options.choose(request) : { ...request, upgrade: false };
+    },
+    canChooseImageEncoder,
+    diffusionStagingEntries,
+    stagedDownloadLabel,
+    setPlannedPrecisionOptions: noOp,
+    gpuSelectionKey: noOp,
+    VramBudgetSaveError: class extends Error {},
+    toast: { error: (message: string) => errors.push(message), info: noOp },
+    stage: (entries: ImageDownloadPlan["entries"]) => staged.push(entries),
+    handleLoadRef: { current: async (_repo: string, _opts: unknown, advanced: Settings) => {
+      loads.push(advanced);
+      return true;
+    } },
+  };
+  const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+}
+
+test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
+  const flow = setup({ ...cached, entries: [] });
+  assert.equal(await flow.run(repo, gguf), true);
+  assert.equal(flow.prompts.length, 1);
+  assert.equal(flow.staged.length, 0);
+  assert.equal(flow.loads.length, 1);
+  assert.deepEqual(flow.notifications, ["prepare", "dismiss", "prompt"]);
+  assert.equal(flow.loads[0].require_cached_text_encoder, "fp8");
+  assert.equal(flow.loads[0].text_encoder_quant, undefined);
+  assert.equal(flow.loads[0].local_files_only, true);
+});
+
+test("selecting INT8 replans the same settings, stages only the accepted files and pins the load", async () => {
+  const flow = setup({ ...cached, entries: [companion] }, {
+    advanced: { gpu_ids: [1], memory_mode: "balanced" },
+    choose: async ({ getUpgrade }) => {
+      assert.ok(getUpgrade);
+      return { ...await getUpgrade(), upgrade: true };
+    },
+  });
+  await flow.run(repo, gguf);
+  assert.deepEqual(flow.plans[1], { ...flow.plans[0], text_encoder_quant: "int8" });
+  assert.deepEqual(flow.staged, [diffusionStagingEntries([encoder], repo, gguf)]);
+  assert.deepEqual(flow.notifications, ["prepare", "dismiss", "prompt", "prepare", "downloading"]);
+  assert.equal(flow.loads.length, 0);
+  assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
+    ...flow.plans[1], require_cached_text_encoder: "int8", local_files_only: true,
+  });
+});
+
+test("cancelling a cached or new model's companion download starts neither a job nor a load", async () => {
+  for (const entries of [[companion], [checkpoint, companion]]) {
+    const flow = setup({ entries }, { choose: async () => null });
+    assert.equal(await flow.run(repo, gguf), false);
+    assert.equal(flow.prompts.length, 1);
+    assert.equal(flow.staged.length, 0);
+    assert.equal(flow.loads.length, 0);
+    assert.equal(flow.pendingStagedLoad.current, null);
+    assert.deepEqual(flow.errors, []);
+    assert.deepEqual(flow.notifications, ["prepare", "dismiss", "prompt"]);
+  }
+});
+
+test("a later pick retires an unanswered prompt even if the old dialog returns acceptance", async () => {
+  let finish!: (choice: ImageDownloadChoice) => void;
+  const flow = setup({ entries: [companion] }, {
+    choose: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  const old = flow.run(repo, gguf, "hub", flow.pickGuard.claim());
+  await new Promise((resolve) => setImmediate(resolve));
+  const request = flow.prompts[0];
+  assert.equal(request.signal?.aborted, false);
+  await flow.run("other/repo", gguf, "hub", flow.pickGuard.claim());
+  assert.equal(request.signal?.aborted, true);
+  const notifications = [...flow.notifications];
+  finish({ ...request, upgrade: false });
+  await old;
+  assert.deepEqual(flow.notifications, notifications);
+  assert.equal(flow.staged.length, 1);
+  assert.equal(flow.prompts.length, 1);
+});
+
+test("explicit encoder or native picks keep their settings and never offer an upgrade", async () => {
+  for (const advanced of [{ text_encoder_quant: "fp8" }, { text_encoder_file: ["mine"] }, { engine: "sd_cpp" }] as const) {
+    const flow = setup({ ...cached, entries: [companion] }, { advanced: { ...advanced } as Settings });
+    await flow.run(repo, gguf);
+    assert.equal(flow.prompts.length, 1);
+    assert.equal(flow.prompts[0].getUpgrade, undefined);
+    assert.equal(flow.pendingStagedLoad.current?.advanced.require_cached_text_encoder, undefined);
+    assert.deepEqual(flow.pendingStagedLoad.current?.advanced, { ...flow.plans[0], local_files_only: true });
+  }
+});
+
+test("Download only and model-only plans keep their existing single-step behavior", async () => {
+  for (const flow of [setup({ entries: [companion] }, { downloadOnly: true }), setup({ entries: [checkpoint] })]) {
+    await flow.run(repo, gguf);
+    assert.equal(flow.prompts.length, 0);
+    assert.equal(flow.staged.length, 1);
+    assert.equal(flow.loads.length, 0);
+  }
+});
+
+test("local GGUFs can require companions, while local pipelines load directly", async () => {
+  const flow = setup({ entries: [companion] }, { choose: async () => null });
+  assert.equal(await flow.run("/models", gguf, "local"), false);
+  await flow.run("/models", { kind: "pipeline" }, "local");
+  assert.equal(flow.prompts.length, 1);
+  assert.equal(flow.loads.length, 1);
+  assert.equal(flow.plans.length, 1);
+});
+
+test("an incomplete online plan or failed dialog never starts an unapproved Qwen transfer", async () => {
+  for (const flow of [
+    setup({ plan_failed: true, entries: [companion] }),
+    setup({ entries: [companion] }, { choose: async () => { throw new Error("dismissed"); } }),
+  ]) {
+    assert.equal(await flow.run(repo, gguf), false);
+    assert.equal(flow.errors.length, 1);
+    assert.equal(flow.staged.length, 0);
+    assert.equal(flow.loads.length, 0);
+  }
+});
+
+test("empty, incomplete or unavailable plans may only try cached files, including local GGUFs", async () => {
+  for (const source of ["hub", "local"]) {
+    for (const flow of [setup({}), setup({ plan_failed: true }), setup({}, { planError: true })]) {
+      assert.equal(await flow.run(source === "hub" ? repo : "/models", gguf, source), true);
+      assert.equal(flow.loads.length, 1);
+      assert.equal(flow.loads[0].local_files_only, true);
+      assert.equal(flow.prompts.length, 0);
+      assert.equal(flow.staged.length, 0);
+    }
+  }
+});
+
+test("a pinned local pipeline never offers the logical Hub encoder", async () => {
+  const flow = setup({ ...cached, entries: [checkpoint] });
+  await flow.run("/cache/snapshot", { kind: "pipeline", displayRepoId: repo });
+  assert.equal(flow.prompts.length, 0);
+  assert.equal(flow.staged.length, 0);
+  assert.equal(flow.loads[0].local_files_only, true);
+  assert.equal(flow.loads[0].require_cached_text_encoder, undefined);
+});
+
+test("leaving Images during an INT8 lookup prevents the late result from staging or loading", async () => {
+  let finish!: () => void;
+  const flow = setup(cached, {
+    upgradeReady: new Promise<void>((resolve) => { finish = resolve; }),
+    choose: async (request) => ({ ...await request.getUpgrade!(), upgrade: true }),
+  });
+  const pending = flow.run(repo, gguf, "hub", flow.pickGuard.claim());
+  await new Promise((resolve) => setImmediate(resolve));
+  flow.pickGuard.release();
+  flow.consent.current?.abort();
+  assert.equal(flow.prompts[0].signal?.aborted, true);
+  finish();
+  await pending;
+  assert.equal(flow.plans[1].text_encoder_quant, "int8");
+  assert.equal(flow.staged.length, 0);
+  assert.equal(flow.loads.length, 0);
+  assert.equal(flow.pendingStagedLoad.current, null);
+});
+
+function reloadCallback() {
+  const tree = ts.createSourceFile("images-page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let loader = "";
+  function find(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "handleLoad"
+      && node.initializer && ts.isCallExpression(node.initializer)) {
+      loader = node.initializer.arguments[0].getText(tree);
+    }
+    ts.forEachChild(node, find);
+  }
+  find(tree);
+  assert.ok(loader);
+  const body = ts.transpileModule("return " + loader, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return body;
+}
+
+test("an Auto LoRA reload replans dense weights before a cache-only load", async () => {
+  const body = reloadCallback();
+  const advanced = { loras: [{ id: "style", weight: 0.5 }] };
+  const dense = { ...checkpoint, gguf_filename: null, files: ["transformer/model.safetensors"] };
+  for (const accept of [false, true]) {
+    const flow = setup({ entries: [dense] }, {
+      choose: async (request) => accept ? { ...request, upgrade: false } : null,
+    });
+    const pending = { current: { load: "next" } };
+    const load = new Function(
+      "pendingRecalledGeneration", "replanReloadRef", "status", "setExternalModelId", body,
+    )(
+      pending,
+      { current: (id: string, opts: unknown, snapshot: Settings) =>
+        flow.run(id, opts, "hub", undefined, true, undefined, true, snapshot) },
+      { resolved: { transformer_quant: { source: "auto" } } },
+      () => assert.fail("reload bypassed the download plan"),
+    );
+    assert.equal(await load("org/model", { kind: "pipeline" }, advanced, undefined, true), accept);
+    assert.deepEqual(flow.plans[0].loras, advanced.loras);
+    assert.equal(flow.prompts.length, 1);
+    assert.equal(flow.staged.length, accept ? 1 : 0);
+    assert.equal(flow.loads.length, 0);
+    if (accept) {
+      assert.equal(flow.pendingStagedLoad.current?.advanced.local_files_only, true);
+      assert.deepEqual(flow.staged[0][0].files, dense.files);
+    } else {
+      assert.equal(pending.current, null);
+    }
+  }
+});
+
+test("an Auto reload that overrides encoder or VAE files replans before a cache-only load", async () => {
+  const body = reloadCallback();
+  for (const advanced of [{ text_encoder_file: ["te/model.safetensors"] }, { vae_file: "vae.safetensors" }]) {
+    const replanned: unknown[] = [];
+    const load = new Function(
+      "pendingRecalledGeneration", "replanReloadRef", "status", "setExternalModelId", body,
+    )(
+      { current: null },
+      { current: async (_id: string, _opts: unknown, snapshot: unknown) => (replanned.push(snapshot), true) },
+      { resolved: { transformer_quant: { source: "auto" } } },
+      () => assert.fail("reload bypassed the download plan"),
+    );
+    assert.equal(await load("org/model", { kind: "pipeline" }, advanced, undefined, true), true);
+    assert.deepEqual(replanned, [advanced]);
+  }
+});
+
+test("a local pipeline plans new adapters against the local path", async () => {
+  const adapter = { ...companion, repo_id: "org/style", files: ["style.safetensors"] };
+  const opts = { kind: "pipeline", displayRepoId: "org/model" };
+  const snapshot = { loras: [{ id: adapter.repo_id, weight: 1 }] };
+  const flow = setup({ entries: [adapter] });
+  await flow.run("/cache/model", opts, "local", undefined, true, undefined, true, snapshot);
+  assert.deepEqual(flow.targets, ["/cache/model"]);
+  assert.deepEqual(flow.plans[0].loras, snapshot.loras);
+  assert.equal(flow.prompts.length, 1);
+  assert.equal(flow.loads.length, 0);
+  assert.equal(flow.staged[0][0].repoId, "org/style");
+});
+
+test("a remembered model or LoRA reload preserves its precision and files through consent", async () => {
+  const body = reloadCallback();
+  const advanced = {
+    text_encoder_quant: "int8",
+    loras: [{ id: "style", weight: 0.5 }],
+    family_override: "qwen-image-2.1",
+    vae_file: "vae.safetensors",
+  };
+  for (const accept of [false, true]) {
+    const flow = setup({ entries: [encoder] }, {
+      choose: async (request) => accept ? { ...request, upgrade: false } : null,
+    });
+    const pending = { current: { load: 2 } };
+    const load = new Function("pendingRecalledGeneration", "replanReloadRef", body)(
+      pending, { current: (id: string, opts: unknown, snapshot: Settings) =>
+        flow.run(id, opts, "hub", undefined, true, undefined, true, snapshot) },
+    );
+    assert.equal(await load(repo, gguf, advanced, undefined, true), accept);
+    assert.equal(flow.prompts.length, 1);
+    assert.equal(flow.prompts[0].getUpgrade, undefined);
+    assert.equal(flow.staged.length, accept ? 1 : 0);
+    assert.equal(flow.loads.length, 0);
+    assert.deepEqual(flow.plans[0], { ...advanced, engine: "auto" });
+    if (accept) {
+      assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
+        ...advanced, engine: "auto", local_files_only: true,
+      });
+    } else {
+      assert.equal(pending.current, null);
+    }
+  }
+});
+
+test("Auto carries a planned BF16 encoder through both staged and already cached loads", async () => {
+  const dense = { ...companion, files: ["text_encoder/model.safetensors"] };
+  for (const entries of [[], [dense], [{ ...dense, checkpoint: true }]]) {
+    const flow = setup({ planned_te_bf16_auto: true, entries });
+    await flow.run("unsloth/Qwen-Image-2.1", { kind: "pipeline" });
+    const settings = flow.pendingStagedLoad.current?.advanced ?? flow.loads[0];
+    assert.equal(settings.local_files_only, true);
+    assert.equal(settings.planned_te_bf16_auto, true);
+    assert.equal(settings.text_encoder_quant, undefined);
+  }
+});

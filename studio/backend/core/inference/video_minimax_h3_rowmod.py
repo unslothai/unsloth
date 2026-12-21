@@ -5,9 +5,7 @@
 ``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
 with explicit-rounding PTX (no FMA contraction); on ROCm plain fp32 ops built with ``enable_fp_fusion=False`` (every
 product is rounded to the activation dtype before its add, so there is nothing to contract either way). Engages per (device, dtype, hidden) only after a bit-exact check and
-a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs. ``UNSLOTH_H3_ROW_MOD=0``
-disables it; ``UNSLOTH_H3_ROW_MOD_ROCM=0`` disables only the ROCm form.
-"""
+a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs."""
 
 from __future__ import annotations
 
@@ -22,11 +20,20 @@ from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
-from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
+from .diffusion_probe_cache import (
+    TRITON_KERNEL_ENVS,
+    CardStore,
+    RaceRecheck,
+    race_clear,
+    race_recheck_enabled,
+)
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 ROW_MOD_ROCM_ENV = "UNSLOTH_H3_ROW_MOD_ROCM"
+# "0": streamed (offloaded, uncompiled) denoisers keep the stock row ops instead of the fused ones under the hooks.
+ROW_MOD_STREAMED_ENV = "UNSLOTH_H3_ROW_MOD_STREAMED"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
+_HOOK_TARGET_ATTR = "_unsloth_h3_row_mod_hook"
 _BLOCK = 1024
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
@@ -36,6 +43,7 @@ _PERSIST_VERSION = 1
 PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
 _CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
 _ERRORED: set = set()  # keys whose cold probe raised: stock until the next install() probes again
+_RECHECK = RaceRecheck()
 
 
 def row_mod_enabled() -> bool:
@@ -49,6 +57,10 @@ def _env_on(name: str) -> bool:
 def rocm_refused(torch: Any) -> bool:
     """ROCm build with the ROCm form switched off (``UNSLOTH_H3_ROW_MOD_ROCM=0``)."""
     return is_rocm_torch(torch) and not _env_on(ROW_MOD_ROCM_ENV)
+
+
+def row_mod_streamed_enabled() -> bool:
+    return _env_on(ROW_MOD_STREAMED_ENV)
 
 
 def _launch_opts() -> dict:
@@ -380,9 +392,44 @@ def _persisted_check(index: int, device: Any, dtype: Any, dim: int) -> dict:
     if found is None:
         errors = _CHECK_ERRORS[0]
         found = _check(device, dtype, dim)
-        if _CHECK_ERRORS[0] == errors and _storable(found):
-            _STORE.put(index, slot, found)
+        if _CHECK_ERRORS[0] == errors:
+            if _lost_exact(found) and race_recheck_enabled():
+                return {**found, "use": True, "recheck": True}
+            if _storable(found):
+                _STORE.put(index, slot, found)
     return found
+
+
+def _lost_exact(found: Any) -> bool:
+    return bool(isinstance(found, dict) and found.get("exact") is True and not found.get("use"))
+
+
+def _recheck(key: tuple, x: Any, found: dict) -> dict:
+    import torch
+    if not _RECHECK.due(key):
+        return found
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return found
+        with _LOCK:
+            found = _VERDICTS.get(key, found)
+            if not (found.get("recheck") and _RECHECK.due(key)):
+                return found
+            errors = _CHECK_ERRORS[0]
+            again = _check(x.device, x.dtype, int(x.shape[-1]))
+            if _CHECK_ERRORS[0] != errors:
+                _RECHECK.clear(key)
+                _ERRORED.add(key)
+                _VERDICTS[key] = again
+                return again
+            if _lost_exact(again) and _RECHECK.lost_again(key):
+                again = {**again, "use": True, "recheck": True}
+            else:
+                _RECHECK.clear(key)
+                if _storable(again):
+                    _STORE.put(key[0], f"{key[1]}|{key[2]}", again)
+            _VERDICTS[key] = again
+            return again
 
 
 def verdict(x: Any) -> Optional[dict]:
@@ -393,6 +440,8 @@ def verdict(x: Any) -> Optional[dict]:
     key = (index, x.dtype, int(x.shape[-1]))
     found = _VERDICTS.get(key)
     if found is not None:
+        if _RECHECK and found.get("recheck"):
+            return _recheck(key, x, found)
         return found
     # capture query reads the current device: ask on the operand's card
     with torch.cuda.device(x.device):
@@ -403,6 +452,9 @@ def verdict(x: Any) -> Optional[dict]:
             if found is None:
                 errors = _CHECK_ERRORS[0]
                 found = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
+                if found.get("recheck") and not _RECHECK.arm(key):
+                    found = {k: v for k, v in found.items() if k != "recheck"}
+                    found["use"] = False
                 _VERDICTS[key] = found
                 if _CHECK_ERRORS[0] != errors:
                     _ERRORED.add(key)
@@ -575,8 +627,35 @@ def matches_stock_block(block: Any) -> bool:
     return tuple(_norm(s) for s in body) == tuple(_norm(s) for s in _STOCK_BODY)
 
 
+def _is_stock_bound_forward(fn: Any, block: Any) -> bool:
+    return (
+        getattr(fn, "__func__", None) is type(block).forward
+        and getattr(fn, "__self__", None) is block
+    )
+
+
+def _hook_forward_target(block: Any) -> Optional[Any]:
+    import functools
+
+    registry = getattr(block, "_diffusers_hook", None)
+    fn_refs = list(getattr(registry, "_fn_refs", None) or ())
+    if not fn_refs:
+        return None
+    fwd = block.__dict__.get("forward")
+    if not isinstance(fwd, functools.partial):
+        return None
+    closure = getattr(getattr(fwd, "func", None), "__closure__", None) or ()
+    if not any(cell.cell_contents is fn_refs[-1] for cell in closure):
+        return None
+    if any(getattr(ref, "original_forward", None) is not None for ref in fn_refs):
+        return None
+    return next(
+        (ref for ref in fn_refs if _is_stock_bound_forward(getattr(ref, "forward", None), block)),
+        None,
+    )
+
+
 def install(transformer: Any, logger: Any = None) -> int:
-    """Swap every matching block's forward for the row-op form; returns the count. Never raises."""
     with _LOCK:
         for key in _ERRORED:
             _VERDICTS.pop(key, None)
@@ -593,19 +672,36 @@ def install(transformer: Any, logger: Any = None) -> int:
     # a ``triton`` stub without ``jit`` (e.g. some Windows ROCm installs) is not Triton
     if not callable(getattr(triton, "jit", None)):
         return 0
+    streamed_ok = row_mod_streamed_enabled()
     n = 0
+    hooked = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
-        if block.__dict__.get(_FORWARD_MARK) or "forward" in block.__dict__:
-            continue  # an instance forward someone else installed: leave it
+        if block.__dict__.get(_FORWARD_MARK):
+            continue
+        if "forward" in block.__dict__:
+            if not streamed_ok:
+                continue
+            target = _hook_forward_target(block)
+            if target is None or not matches_stock_block(block):
+                continue
+            original = target.forward
+            target.forward = types.MethodType(_row_mod_block_forward, block)
+            block.__dict__[_HOOK_TARGET_ATTR] = (target, original)
+            block.__dict__[_FORWARD_MARK] = True
+            n += 1
+            hooked += 1
+            continue
         if not matches_stock_block(block):
             continue
         block.forward = types.MethodType(_row_mod_block_forward, block)
         block.__dict__[_FORWARD_MARK] = True
         n += 1
     if n and logger is not None:
+        suffix = f" ({hooked} below offload hooks)" if hooked else ""
         logger.info(
-            "video.h3_rowmod: per-row AdaLN modulation + gated residual without gathers on %d blocks",
+            "video.h3_rowmod: per-row AdaLN modulation + gated residual without gathers on %d blocks%s",
             n,
+            suffix,
         )
     return n
 
@@ -614,6 +710,21 @@ def uninstall(transformer: Any) -> int:
     n = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
         if block.__dict__.pop(_FORWARD_MARK, None):
-            block.__dict__.pop("forward", None)
+            saved = block.__dict__.pop(_HOOK_TARGET_ATTR, None)
+            if saved is not None:
+                target, original = saved
+                if (
+                    getattr(getattr(target, "forward", None), "__func__", None)
+                    is _row_mod_block_forward
+                ):
+                    target.forward = original
+                # a removed offload hook hands its forward (the row-op form) back to the block itself
+                if (
+                    getattr(block.__dict__.get("forward"), "__func__", None)
+                    is _row_mod_block_forward
+                ):
+                    block.__dict__.pop("forward", None)
+            else:
+                block.__dict__.pop("forward", None)
             n += 1
     return n

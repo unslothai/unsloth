@@ -183,9 +183,14 @@ def _on_rocm(device: Any) -> bool:
 
 def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
     """As the generic image load (this one never reaches ``apply_speed_optims``); process-global, so not under the
-    speed switch."""
+    speed switch. Also seeds the shipped MIOpen user db before H3-Image's first conv locks MIOpen's db path."""
     if not _on_rocm(device):
         return False
+    try:
+        from . import diffusion_rocm_miopen_db as rocm_miopen_db
+        rocm_miopen_db.seed_process(device, logger)
+    except Exception:  # noqa: BLE001 - MIOpen keeps its own db
+        pass
     try:
         from .diffusion_speed import _enable_miopen_immediate
         return _enable_miopen_immediate(logger)

@@ -9,7 +9,7 @@ partial is always a contiguous prefix and resumes after a SIGKILL exactly as wit
 Anything unexpected (Range ignored, 404, auth failure, no progress for ``NO_PROGRESS_LIMIT``) or RAM / CPU
 pressure (see ``_Pressure``) hands the rest of the file to the stock single-stream ``http_get`` at the right
 ``resume_size``. Off under a download speed
-limit (that path paces one stream), on huggingface_hub < 1.0, or with ``UNSLOTH_HTTP_RANGES=0``.
+limit (that path paces one stream), on huggingface_hub other than 1.x / 2.x, or with ``UNSLOTH_HTTP_RANGES=0``.
 """
 
 from __future__ import annotations
@@ -76,13 +76,24 @@ def _connections() -> int:
     return max(2, min(32, n))
 
 
-def _hub_supported(file_download) -> bool:
-    # 0.x streams through requests, 2.x through httpx2; the chunk fetcher is written against the 1.x httpx session.
-    try:
-        import httpx  # noqa: F401
-        from huggingface_hub import __version__
+def _http_module():
+    """The module whose Client ``get_session()`` returns (1.x httpx, 2.x httpx2), or None for an unsupported hub."""
+    from huggingface_hub import __version__
 
-        if int(__version__.split(".")[0]) != 1:
+    major = int(__version__.split(".")[0])
+    if major == 1:
+        import httpx
+        return httpx
+    if major == 2:
+        import httpx2
+        return httpx2
+    return None
+
+
+def _hub_supported(file_download) -> bool:
+    # 0.x streams through requests; 1.x and 2.x stream through httpx / httpx2, which share the API used below.
+    try:
+        if _http_module() is None:
             return False
         params = inspect.signature(file_download.http_get).parameters
         bar = inspect.signature(file_download._get_progress_bar_context).parameters
@@ -233,9 +244,9 @@ def _parallel(
     pressure = None,
 ) -> int:
     """Return the absolute size written (``resume_size`` plus appended bytes)."""
-    import httpx
     from huggingface_hub.utils import get_session
 
+    httpx = _http_module()
     session = get_session()
     base_headers = copy.deepcopy(headers) or {}
     base_headers["Accept-Encoding"] = "identity"

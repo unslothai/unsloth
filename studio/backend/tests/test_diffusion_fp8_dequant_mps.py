@@ -11,6 +11,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+# torch 2.16 dropped the public torch.jit.trace.
+_jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
+
 import core.inference.diffusion_fp8_dequant as fd  # noqa: E402
 import core.inference.diffusion_fp8_dequant_mps as mk  # noqa: E402
 import core.inference.diffusion_native_quant as nq  # noqa: E402
@@ -347,7 +350,7 @@ def test_traced_fake_or_mode_calls_never_launch(monkeypatch, how):
             got.append(out)
             return s if out is None else out
 
-        torch.jit.trace(fn, (codes, scale), check_trace = False)
+        _jit_trace(fn, (codes, scale), check_trace = False)
     assert got and all(o is None for o in got)
     assert lib.calls == 1
 

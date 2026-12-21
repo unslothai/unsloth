@@ -41,11 +41,17 @@ def test_async_delete_handlers_dispatch_sqlite_to_the_threadpool():
         for route in chat_history.router.routes
         if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
     )
-    assert coroutine_handlers == ["clear_history", "delete_project", "delete_threads"]
+    assert coroutine_handlers == [
+        "clear_history",
+        "delete_project",
+        "delete_threads",
+        "get_memory_context",
+    ]
     for handler in (
         chat_history.clear_history,
         chat_history.delete_project,
         chat_history.delete_threads,
+        chat_history.get_memory_context,
     ):
         assert "run_in_threadpool" in inspect.getsource(handler)
 
@@ -1764,3 +1770,40 @@ def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeyp
     conn.close()
     studio_db.reclaim_free_space()
     assert path.stat().st_size < before // 3
+
+
+def test_project_memory_mode_is_set_at_create_and_changed_only_by_patch():
+    from storage import studio_db
+
+    created = chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "memory-mode", name = "M", memoryMode = "project_only", createdAt = 1, updatedAt = 1
+        ),
+        current_subject = "test-user",
+    )
+    assert created.memoryMode == "project_only"
+    # A resave or reimport keeps the chosen mode, even one that names another.
+    studio_db.upsert_chat_project(
+        {"id": "memory-mode", "name": "Renamed", "createdAt": 1, "updatedAt": 2}
+    )
+    chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "memory-mode", name = "M", memoryMode = "default", createdAt = 1, updatedAt = 3
+        ),
+        current_subject = "test-user",
+    )
+    assert studio_db.get_chat_project("memory-mode")["memoryMode"] == "project_only"
+    patched = chat_history.patch_project(
+        "memory-mode", chat_history.ChatProjectPatch(memoryMode = "off"), current_subject = "test-user"
+    )
+    assert patched.memoryMode == "off"
+    with pytest.raises(HTTPException) as err:
+        chat_history.patch_project(
+            "memory-mode",
+            chat_history.ChatProjectPatch(memoryMode = None),
+            current_subject = "test-user",
+        )
+    assert err.value.status_code == 400
+    with pytest.raises(ValidationError):
+        chat_history.ChatProjectPatch(memoryMode = "personal")
+    assert studio_db.get_chat_project("memory-mode")["memoryMode"] == "off"

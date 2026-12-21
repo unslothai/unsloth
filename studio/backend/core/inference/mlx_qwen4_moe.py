@@ -38,7 +38,7 @@ _VISION_TYPES = ("qwen4_moe", "qwen4_moe_vision")
 _LM_MODULE = "mlx_lm.models.qwen4_moe"
 _EXPERT_RE = re.compile(r"^(.*\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$")
 # Outside the language model (vision tower, MTP head): the layout checks skip them and conversions pass them through.
-_PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "mtp.")
+_PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "model.vision_tower.", "mtp.")
 
 
 def _normalize_text_config(text_config: dict) -> dict:
@@ -339,8 +339,11 @@ def _from_mlx_lm_layout(model, weights):
     out, derived = {}, []
     for k, v in weights.items():
         if k.startswith(_PASSTHROUGH_PREFIXES):
-            # Not in mlx-lm's layout; mlx-vlm maps or drops these itself.
-            out[k] = v
+            # Mapped as mlx-vlm 0.8.5 maps them: converting first would hide them from it.
+            if k.startswith("mtp."):
+                out[k] = v
+            elif hasattr(model, "vision_tower"):
+                out[k.removeprefix("model.") if k.startswith("model.vision_tower.") else k] = v
             continue
         if k.endswith(_LM_FOLDED_NORMS):
             v = v.astype(mx.float32) - 1

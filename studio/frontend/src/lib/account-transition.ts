@@ -68,6 +68,7 @@ export const ACCOUNT_CHROME_KEYS = new Set([
   "unsloth_loaded_models_collapsed",
   "unsloth_loaded_models_dismissed",
   "unsloth-rag-preview-width",
+  "unsloth_holiday",
   "unsloth_window_material",
   // The OS's languages, not the account's: the spell check `--lang` survives a switch.
   SYSTEM_LANGUAGES_STORAGE_KEY,
@@ -80,6 +81,7 @@ export const ACCOUNT_KEYED_PREFIXES = [
   "unsloth_scheduled_tasks_seen:",
   "unsloth_scheduled_tasks_unseen:",
   "unsloth_model_picker_intro_dismissed:",
+  "unsloth_plus_menu_intro_dismissed:",
   "unsloth_plus_menu_hint:",
 ] as const;
 /** Per-tab flags about the browser session, not the account. Never add content. */

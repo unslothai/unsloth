@@ -513,6 +513,35 @@ def resolve_hf_cache_realpath(repo_dir: Path) -> Optional[str]:
         return None
 
 
+def main_or_newest_checkpoint(repo_dir: Path, newest: Optional[Path]) -> Optional[Path]:
+    """*newest*, unless both it and refs/main's snapshot hold a whole safetensors checkpoint and *newest* no
+    GGUF quant (which only it may hold): a later fetch into an older revision bumps its mtime, and a
+    row then describes the copy an update left."""
+    main = default_ref_snapshot(repo_dir)
+    if main is None or newest is None:
+        return newest
+
+    def whole(snapshot: Path) -> bool:
+        weights = any(
+            p.suffix == ".safetensors"
+            and _weight_family_kind(p.name) == "base"
+            and not p.name.startswith("._")
+            for p in snapshot.iterdir()
+        )
+        return (
+            weights
+            and (snapshot / "config.json").is_file()
+            and snapshot_holds_a_complete_payload(snapshot, quants = False)
+        )
+
+    try:
+        if main == newest.resolve() or _offered_gguf_quants(newest):
+            return newest
+        return main if whole(main) and whole(newest) else newest
+    except OSError:
+        return newest
+
+
 def resolve_snapshot_dir_for_scan(
     repo_type: str,
     repo_id: str,

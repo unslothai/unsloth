@@ -51,6 +51,51 @@ def windows_hidden_subprocess_kwargs() -> dict[str, object]:
     return kwargs
 
 
+_PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
+_POWER_THROTTLING_EXECUTION_SPEED = 0x1
+_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = (
+    0x4  # Windows 11; Windows 10 refuses the call with it set
+)
+
+
+def windows_disable_power_throttling(process) -> int:
+    """Opt a started child (a subprocess.Popen) out of Windows power throttling (EcoQoS): full execution speed, and timer
+    resolution requests honoured while it has no visible window. Returns the ControlMask Windows accepted (0x5 on
+    Windows 11, 0x1 on Windows 10), 0 off Windows or when refused. The opt-out lasts for the life of the process."""
+    if sys.platform != "win32":
+        return 0
+    handle = getattr(process, "_handle", None)
+    if handle is None:
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    class _PowerThrottlingState(ctypes.Structure):
+        _fields_ = [
+            ("Version", wintypes.ULONG),
+            ("ControlMask", wintypes.ULONG),
+            ("StateMask", wintypes.ULONG),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+    set_info = kernel32.SetProcessInformation
+    set_info.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    set_info.restype = wintypes.BOOL
+    for mask in (
+        _POWER_THROTTLING_EXECUTION_SPEED | _POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        _POWER_THROTTLING_EXECUTION_SPEED,
+    ):
+        state = _PowerThrottlingState(1, mask, 0)
+        if set_info(
+            wintypes.HANDLE(int(handle)),
+            _PROCESS_POWER_THROTTLING,
+            ctypes.byref(state),
+            ctypes.sizeof(state),
+        ):
+            return mask
+    return 0
+
+
 def _apply_held_error_mode(kernel32) -> None:
     flags = 0
     for held in _ERROR_MODE.held.values():

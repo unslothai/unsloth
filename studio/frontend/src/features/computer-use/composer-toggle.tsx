@@ -2,12 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Cursor02Icon } from "@hugeicons/core-free-icons";
+import { afterPlusPanelCloses, PlusItemText, PLUS_ITEM_DESCRIPTIONS, plusOffText, usePlusToggle } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat";
 import { parseExternalModelId } from "@/features/chat/external-providers";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useT } from "@/i18n";
-import { Tick02Icon } from "@/lib/tick-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect } from "react";
 import { computerUseReady, refreshComputerUseStatus, useComputerUseStore } from "./store";
@@ -35,6 +35,7 @@ export function ComputerUseMenuItem() {
   const status = useComputerUseStatus();
   const enabled = useComputerUseStore((state) => state.enabled);
   const problem = useModelProblem();
+  const toggle = usePlusToggle();
   // Unavailable offers nothing; switched off sends the owner to the switch.
   if (!status?.available) return null;
   const ready = computerUseReady(status);
@@ -45,15 +46,17 @@ export function ComputerUseMenuItem() {
       className={on ? "text-primary font-medium" : undefined}
       onSelect={() => {
         if (!ready) {
-          useSettingsDialogStore.getState().openDialog("computer-use");
+          afterPlusPanelCloses(() => useSettingsDialogStore.getState().openDialog("computer-use"));
           return;
         }
-        useComputerUseStore.getState().setEnabled(!enabled);
+        useComputerUseStore.getState().setEnabled(toggle(enabled));
       }}
     >
       <HugeiconsIcon icon={Cursor02Icon} strokeWidth={2} />
-      {t("computerUse.label")}
-      {on ? <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="ml-auto" /> : null}
+      <PlusItemText
+        label={t("computerUse.label")}
+        description={on ? plusOffText(t("computerUse.label")) : PLUS_ITEM_DESCRIPTIONS.computerUse}
+      />
     </DropdownMenuItem>
   );
 }

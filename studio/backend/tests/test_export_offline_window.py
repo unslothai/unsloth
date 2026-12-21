@@ -14,8 +14,8 @@ from unittest.mock import patch
 def _run_worker(monkeypatch, commands, unreachable):
     """Run the command loop with a stub export that makes a real Hub client call. Returns
     (offline flag, request reached the transport) per export, and the export responses."""
-    import httpx
     from huggingface_hub import HfApi, constants
+    from huggingface_hub.utils import _http as hub_http
     from huggingface_hub.errors import OfflineModeIsEnabled
     from core.export import worker
     from core import import_guards
@@ -24,6 +24,8 @@ def _run_worker(monkeypatch, commands, unreachable):
     from utils import transformers_version
     from utils.utils import force_hf_offline
 
+    # The httpx flavour huggingface_hub's client is built on: httpx on 1.x, httpx2 on 2.x.
+    httpx = getattr(hub_http, "httpx2", None) or getattr(hub_http, "httpx")
     calls = []
 
     def handle_request(self, request):

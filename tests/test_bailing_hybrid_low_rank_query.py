@@ -61,6 +61,12 @@ def test_low_rank_query_replaces_q_proj():
     assert "model.layers.3.self_attn.q_proj.weight" not in keys
     attention = _mla(model)
     assert attention.q_b_proj.weight.shape == (2 * 12, 12)
+    if attention.q_proj is None:
+        # transformers >= 5.27 builds the low-rank query itself (`q_proj = None`); the patch must stay off
+        assert not getattr(
+            modeling.BailingHybridAttention.__init__, "_unsloth_low_rank_query", False
+        )
+        return
     x = torch.randn(1, 5, 32)
     expected = attention.q_b_proj(attention.q_a_layernorm(attention.q_a_proj(x)))
     torch.testing.assert_close(attention.q_proj(x), expected)
@@ -83,7 +89,8 @@ def test_full_rank_query_is_untouched():
     model = BailingHybridForCausalLM(_config(None))
     attention = _mla(model)
     assert isinstance(attention.q_proj, torch.nn.Linear)
-    assert not hasattr(attention, "q_a_proj")
+    # transformers >= 5.27 keeps the attribute as None for a full-rank query
+    assert getattr(attention, "q_a_proj", None) is None
 
 
 def test_patch_is_idempotent():
