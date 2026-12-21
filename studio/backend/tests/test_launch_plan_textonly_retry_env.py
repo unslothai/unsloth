@@ -14,7 +14,7 @@ import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason = "Launch harness requires os.fork")
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
