@@ -88,6 +88,13 @@ export function ProfilePersonalizationPanel() {
   const [draftNickname, setDraftNickname] = useState(nickname);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [editingName, setEditingName] = useState(false);
+  // Set by a cancel so the field's unmount blur doesn't save the discarded draft.
+  const nameEditCancelled = useRef(false);
+  const cancelNameEdit = () => {
+    nameEditCancelled.current = true;
+    setDraftName(displayName);
+    setEditingName(false);
+  };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastDisplayNameRef = useRef(displayName);
   const lastNicknameRef = useRef(nickname);
@@ -261,6 +268,13 @@ export function ProfilePersonalizationPanel() {
             <DialogContent
               className="max-h-[85vh] w-[calc(460px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto overscroll-contain rounded-[28px] p-7 pt-10 [--scroll-radius:28px] [scrollbar-width:none]! [&::-webkit-scrollbar]:w-0! [&::-webkit-scrollbar]:hidden"
               data-profile-avatar-picker=""
+              // Radix takes Escape in the capture phase, before the field sees it: while
+              // renaming, Escape cancels the edit and keeps the sheet open.
+              onEscapeKeyDown={(e) => {
+                if (!editingName) return;
+                e.preventDefault();
+                cancelNameEdit();
+              }}
             >
               <DialogTitle className="sr-only">
                 {t("settings.profile.pictureOptions")}
@@ -282,24 +296,22 @@ export function ProfilePersonalizationPanel() {
                     aria-label={t("settings.profile.displayName")}
                     onChange={(e) => setDraftName(e.target.value)}
                     onBlur={() => {
+                      if (nameEditCancelled.current) return;
                       saveName();
                       setEditingName(false);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") e.currentTarget.blur();
-                      if (e.key === "Escape") {
-                        // Keep Escape for the field, not the dialog.
-                        e.stopPropagation();
-                        setDraftName(displayName);
-                        setEditingName(false);
-                      }
                     }}
                     className="mt-4 w-full border-0 bg-transparent p-0 text-center font-heading text-ui-30 font-semibold tracking-[-0.02em] caret-foreground shadow-none outline-none ring-0 placeholder:text-muted-foreground focus:outline-none focus-visible:ring-0"
                   />
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setEditingName(true)}
+                    onClick={() => {
+                      nameEditCancelled.current = false;
+                      setEditingName(true);
+                    }}
                     title={t("settings.profile.displayName")}
                     className="mt-4 max-w-full cursor-text truncate rounded-full px-3 font-heading text-ui-30 font-semibold tracking-[-0.02em] transition-colors hover:bg-nav-surface-hover"
                   >
