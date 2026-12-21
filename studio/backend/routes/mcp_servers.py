@@ -669,7 +669,10 @@ def list_mcp_servers(
     if via_api_key or no_credential:
         # url/headers hold argv/env secrets; blanking url allows bogus commands on update.
         rows = [row for row in rows if not is_stdio(row["url"])]
-    return [_row_to_response(row, include_headers = not no_credential) for row in rows]
+    return [
+        _row_to_response(row, include_headers = not (via_api_key or no_credential))
+        for row in rows
+    ]
 
 
 @router.get("/research-tools")
@@ -993,7 +996,9 @@ async def _apply_server_update(old, payload, via_api_key, no_credential):
     if changed:
         # Narrowed by env: another row sharing the command with a different env keeps its sessions.
         await _close_server_sessions(old)
-    return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
+    return _row_to_response(
+        mcp_servers_db.get_server(server_id), include_headers = not (via_api_key or no_credential)
+    )
 
 
 @router.delete("/{server_id}", status_code = 204)
@@ -2057,7 +2062,9 @@ async def sign_out_mcp_server(
     await _retire_oauth_grant(server)
     invalidate_tool_cache(server_id)
     await _close_server_sessions(server)
-    return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
+    return _row_to_response(
+        mcp_servers_db.get_server(server_id), include_headers = not (via_api_key or no_credential)
+    )
 
 
 @public_router.get("/oauth/callback", include_in_schema = False)
