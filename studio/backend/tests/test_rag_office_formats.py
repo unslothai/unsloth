@@ -1244,6 +1244,29 @@ def test_word_extension_on_another_package_is_refused(tmp_path):
         parsers.parse(str(tmp_path / "sheet.docm"))
 
 
+@pytest.mark.parametrize(
+    "params, body, expected",
+    [
+        ("format=flowed", "Hi\r\n From the \r\nwarehouse\r\nNext", "Hi\nFrom the warehouse\nNext"),
+        ('charset=utf-8; format=Flowed; DelSp="Yes"', "ID: AB- \r\n123", "ID: AB-123"),
+        ("format=fixed", "ID: AB- \r\n123", "ID: AB- \n123"),
+    ],
+)
+def test_eml_joins_only_flowed_plain_text(tmp_path, params, body, expected):
+    path = tmp_path / "mail.eml"
+    path.write_bytes(f"Content-Type: text/plain; {params}\r\n\r\n{body}".encode())
+    assert _text(path).strip() == expected
+
+
+def test_eml_flowed_respects_quote_depth_and_signature(tmp_path):
+    path = tmp_path / "reply.eml"
+    path.write_bytes(
+        b"Content-Type: text/plain; format=flowed\r\n\r\n"
+        b"> Original \r\n> request \r\nApproved \r\n-- \r\nSam"
+    )
+    assert _text(path).strip() == "> Original request \nApproved \n-- \nSam"
+
+
 def test_mhtml_reads_the_page_and_skips_resources(tmp_path):
     text = _text(build_mhtml(tmp_path / "page.mhtml"))
     assert "Zebramarker on the page." in text

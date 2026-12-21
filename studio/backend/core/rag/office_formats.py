@@ -1093,6 +1093,25 @@ def epub(path: str, html_text) -> list[Section]:
         return sections
 
 
+def _unflow_email(text: str, delsp: bool) -> str:
+    """Join RFC 3676 soft breaks within a paragraph of the same quote depth."""
+    parts = []
+    flowed_depth = None
+    for line in re.split(r"\r\n?|\n", text):
+        # Count quotes before removing a stuffing space: " >" starts with a literal ">".
+        depth = len(line) - len(line.lstrip(">"))
+        body = line[depth:].removeprefix(" ")
+        signature = body == "-- "
+        if depth != flowed_depth or signature:
+            if parts:
+                parts.append("\n")
+            if depth:
+                parts.append(">" * depth + " ")
+        flowed_depth = depth if body.endswith(" ") and not signature else None
+        parts.append(body[:-1] if delsp and flowed_depth is not None else body)
+    return "".join(parts)
+
+
 def eml(path: str, html_text) -> list[Section]:
     with open(path, "rb") as f:
         message = email.message_from_binary_file(f, policy = email.policy.default)
@@ -1131,8 +1150,12 @@ def _email_parts(part, html_text) -> list[str]:
             return [html_text(raw)]
         from .parsers import _decode_text
 
-        return [_decode_text(raw)]
-    return [html_text(content.encode("utf-8")) if is_html else content]
+        content = _decode_text(raw)
+    if is_html:
+        return [html_text(content.encode("utf-8"))]
+    if part.get_param("format", "").lower() == "flowed":
+        content = _unflow_email(content, part.get_param("delsp", "").lower() == "yes")
+    return [content]
 
 
 def _email_text(message, html_text) -> str:
