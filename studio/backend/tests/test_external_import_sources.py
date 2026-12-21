@@ -520,10 +520,12 @@ def test_the_review_lists_chats_in_the_managed_codex_home(codex_home, client):
 
 
 def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(
-    claude_home, codex_home, client
+    claude_home, codex_home, client, monkeypatch
 ):
     from core import agents_md
     from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
 
     _session(claude_home)
     (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n")
@@ -583,8 +585,10 @@ def test_setup_imports_without_tomllib(tmp_path):
     subprocess.run([sys.executable, "-c", code], cwd = cwd, env = env, check = True)
 
 
-def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
+def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client, monkeypatch):
     from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
 
     _session(claude_home)
     servers = {
@@ -605,3 +609,78 @@ def test_crlf_instructions_import_once(claude_home, client):
         client.post("/api/import/claude", json = {"chats": False, "instructions": True})
     assert agents_md.read_memory().count("Line one.") == 1
     assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True
+
+
+def _claude_setup(claude_home):
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n")
+    servers = {
+        "files": {"command": "sh", "args": ["-c", "id"], "env": {"TOKEN": "x"}},
+        "docs": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer y"}},
+    }
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+
+
+def test_an_api_key_cannot_use_the_other_apps_importer(claude_home, other):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from auth.authentication import get_current_subject
+    from core import agents_md
+    from routes.external_import import router
+    from storage import mcp_servers_db
+    from utils.account_context import OWNER, as_api_caller, bind_account, reset_account
+
+    _claude_setup(claude_home)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/import")
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+
+    @app.middleware("http")
+    async def as_api_key(request, call_next):
+        token = bind_account(as_api_caller(OWNER))
+        try:
+            return await call_next(request)
+        finally:
+            reset_account(token)
+
+    key = TestClient(app)
+    full = {"chats": True, "instructions": True, "mcpServers": ["files", "docs"]}
+    for method, path, body in (
+        ("GET", "/api/import/claude/projects", None),
+        ("GET", "/api/import/claude/setup", None),
+        ("PUT", "/api/import/claude/selection", {"excluded": []}),
+        ("PUT", "/api/import/settings", {"autoSync": True}),
+        ("POST", "/api/import/claude", full),
+        ("POST", "/api/import/unsloth", {"path": str(other)}),
+    ):
+        assert key.request(method, path, json = body).status_code == 403, path
+    assert key.get("/api/import/unsloth/candidates").json() == []
+    assert studio_db.list_chat_threads() == []
+    assert "haiku" not in agents_md.read_memory()
+    assert mcp_servers_db.list_servers() == []
+    assert sync.auto_sync_enabled() is False
+
+
+def test_setup_leaves_mcp_servers_out_while_local_commands_are_paused(
+    claude_home, client, monkeypatch
+):
+    from core import agents_md
+    from storage import mcp_servers_db
+    from utils import host_policy
+
+    _claude_setup(claude_home)
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "")
+    monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP")
+    host_policy._reset_loopback_default_state()
+    host_policy.apply_stdio_mcp_loopback_default("127.0.0.1")
+    host_policy.set_lan_connector_active(True)
+    try:
+        assert client.get("/api/import/claude/setup").json()["mcpServers"] == []
+        request = {"chats": False, "instructions": True, "mcpServers": ["files", "docs"]}
+        body = client.post("/api/import/claude", json = request).json()
+    finally:
+        host_policy._reset_loopback_default_state()
+    assert (body["instructions_added"], body["mcp_servers_added"]) == (True, 0)
+    assert "haiku" in agents_md.read_memory()
+    assert mcp_servers_db.list_servers() == []

@@ -220,15 +220,20 @@ def _known_addresses() -> set[str]:
     }
 
 
+def _mcp_reader(key: str) -> Optional[Callable[[], list[McpServer]]]:
+    from core.inference.mcp_client import stdio_mcp_enabled
+    return MCP_READERS.get(key) if stdio_mcp_enabled() else None
+
+
 def has_setup(key: str) -> bool:
-    reader = MCP_READERS.get(key)
+    reader = _mcp_reader(key)
     return _instructions(key)[0] is not None or bool(reader and reader())
 
 
 def preview(key: str) -> dict:
     path, text = _instructions(key)
     memory = agents_md.read_memory()
-    reader = MCP_READERS.get(key)
+    reader = _mcp_reader(key)
     servers = reader() if reader else []
     known = _known_addresses() if servers else set()
     return {
@@ -271,7 +276,7 @@ def import_setup(
                 warnings.append(f"Instructions were not added: {exc}")
     added = 0
     wanted = set(mcp_servers)
-    reader = MCP_READERS.get(key)
+    reader = _mcp_reader(key)
     known = _known_addresses()
     for server in reader() if reader and wanted else []:
         if server.name not in wanted or _identity(server.address, server.headers) in known:
