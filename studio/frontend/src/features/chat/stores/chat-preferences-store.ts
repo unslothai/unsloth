@@ -139,7 +139,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       foldToolActivityIntoThinking: false,
       setFoldToolActivityIntoThinking: (foldToolActivityIntoThinking) =>
         set({ foldToolActivityIntoThinking }),
-      followUpQuestions: true,
+      followUpQuestions: false,
       setFollowUpQuestions: (followUpQuestions) => set({ followUpQuestions }),
       pastedTextMinChars: PASTED_TEXT_DEFAULT_MIN_CHARS,
       setPastedTextMinChars: (pastedTextMinChars) =>
@@ -204,7 +204,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ),
           foldToolActivityIntoThinking:
             saved?.foldToolActivityIntoThinking ?? false,
-          followUpQuestions: saved?.followUpQuestions !== false,
+          followUpQuestions: saved?.followUpQuestions === true,
           pastedTextMinChars: normalisePastedTextMinChars(
             saved?.pastedTextMinChars,
           ),

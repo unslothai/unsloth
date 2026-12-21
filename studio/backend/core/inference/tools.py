@@ -14564,16 +14564,10 @@ ASK_USER_TOOL = {
     "function": {
         "name": "ask_user",
         "description": (
-            "Ask the user one multiple-choice question and wait for the answer. Use it when "
-            "the request leaves out a key choice that changes what you would do, such as "
-            "which kind, what budget or what goal, and you would otherwise have to guess or "
-            "write a list of questions. Ask only the single most important question, with 2 "
-            "to 4 short options; the user can also type their own answer. Your response ends "
-            "after this call and the answer arrives as the user's next message. Do not use "
-            "it when the request is clear or has a sensible default, when the user told you "
-            "to decide, when the user has just answered your question, for greetings, or to "
-            "offer follow-ups after you have answered. To ask for text or a file the user "
-            "has to paste, ask in a plain reply instead."
+            "Ask one essential multiple-choice question with 2 to 4 short options. "
+            "Ends this turn until the user picks or types a reply. Use only when "
+            "a missing decision changes the work and has no sensible default. "
+            "Request files or pasted text in a plain reply."
         ),
         "parameters": {
             "type": "object",

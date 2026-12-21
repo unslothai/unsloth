@@ -6445,14 +6445,8 @@ _TOOL_RESEARCH_TIP = (
 )
 
 _TOOL_ASK_USER_TIP = (
-    "If a request leaves out a key choice you need, such as which kind, what budget or "
-    "what goal, do not write a list of questions in your reply: call ask_user with the "
-    "single most important question and 2 to 4 short options, and write nothing else. "
-    "For example, for 'recommend me a laptop' call ask_user with the question 'What "
-    "will you mainly use it for?' and options such as 'Work', 'Gaming' and 'Study'. Do "
-    "not ask when the request is clear or has a sensible default, when the user told "
-    "you to decide or has just answered your question, or after you have already "
-    "answered."
+    "Use ask_user only for a decision that blocks progress. Proceed when the user "
+    "has answered, delegated the choice, or provided enough detail."
 )
 
 _TOOL_ARTIFACT_TIP = (
