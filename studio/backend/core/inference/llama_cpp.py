@@ -12530,7 +12530,7 @@ def _gemma_hip_auto_launch(
     return trial, {**env, **_GEMMA_HIP_AUTO_ENV}
 
 
-# NemoChonk sidecar MTP on one 32 GB CUDA card: the drafter (1..2 tokens) shares the target's compute buffers at
+# NemoChonk sidecar MTP on one 32 GB CUDA or ROCm card: the drafter (1..2 tokens) shares the target's compute buffers at
 # ubatch 256, so --moe-cache-mib auto gets ~1.5 GB more. Not on 24 GB cards: shared buffers cut pp8k 41% there.
 _NEMOCHONK_MTP_SLIM_SWITCH = "UNSLOTH_NEMOCHONK_MTP_SLIM"
 _NEMOCHONK_MTP_SLIM_VRAM_MIB = (30 * 1024, 40 * 1024)
@@ -51939,7 +51939,7 @@ class LlamaCppBackend:
                                 and _fit_devices == 1
                                 and len(_detected_gpus or ()) == 1
                                 and len(_pin_gpu_ids) == 1
-                                and _nc_backend == "cuda"
+                                and _nc_backend in ("cuda", "rocm")
                                 and (
                                     _nc_slim := _nemochonk_mtp_slim_launch(
                                         _spawn_argv,
@@ -51955,8 +51955,9 @@ class LlamaCppBackend:
                             ):
                                 _spawn_argv, _attempt_env = _nc_slim
                                 logger.info(
-                                    "NemoChonk CUDA MTP: drafter shares compute buffers, draft ubatch %d "
+                                    "NemoChonk %s MTP: drafter shares compute buffers, draft ubatch %d "
                                     "(set %s=0 to keep the stock launch).",
+                                    "ROCm" if _nc_backend == "rocm" else "CUDA",
                                     _NEMOCHONK_MTP_SLIM_DRAFT_UBATCH,
                                     _NEMOCHONK_MTP_SLIM_SWITCH,
                                 )
