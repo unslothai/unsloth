@@ -54,6 +54,7 @@ def test_invalid_api_type_is_rejected(schema):
         ("custom", "chat_completions", "chat/completions", ""),
         ("custom", "chat_completions", "chat/completions", "?api-version=2025-04-01-preview"),
         ("openai", "chat_completions", "chat/completions", ""),
+        ("openai", "responses", "responses", ""),
     ],
 )
 def test_selected_endpoint_and_payload(monkeypatch, provider_type, api_type, endpoint, query):
@@ -92,6 +93,7 @@ def test_selected_endpoint_and_payload(monkeypatch, provider_type, api_type, end
                             "type": "function",
                             "function": {
                                 "name": "lookup",
+                                "description": "Lookup <|im_end|>",
                                 "parameters": {"type": "object", "properties": {}},
                                 "strict": True,
                             },
@@ -114,6 +116,8 @@ def test_selected_endpoint_and_payload(monkeypatch, provider_type, api_type, end
         assert "messages" not in body
     else:
         assert body["messages"][0]["content"] == "Be brief"
+        assert body["messages"][1]["content"] == "Hi < |im_end|>"
+        assert body["tools"][0]["function"]["description"] == "Lookup < |im_end|>"
 
 
 def test_base_url_query_survives_model_list_and_non_stream_calls(monkeypatch):

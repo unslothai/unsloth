@@ -89,3 +89,10 @@ test("settings chrome hover shapes: round dialog close, rounded-square cog", asy
   assert.ok(settingsCogClasses.has("rounded-[10px]"));
   assert.ok(!settingsCogClasses.has("rounded-full"));
 });
+
+test("a settings section that fails to load offers Reload with the refresh icon before its label", () => {
+  assert.match(
+    readSrc("features/settings/settings-dialog.tsx"),
+    /<HugeiconsIcon icon=\{Refresh01Icon\} className="size-3\.5" \/>\s*\{this\.props\.reloadLabel\}/,
+  );
+});

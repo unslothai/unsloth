@@ -1588,22 +1588,30 @@ def test_stdio_arguments_update_preserves_untouched_bytes_then_invalidates_once(
     assert closed == [(original_url, env)]
 
 
-def test_update_disable_evicts_tool_cache(tmp_path, monkeypatch):
-    """Disabling a server must drop its cached tools, not leave them unread."""
+def test_update_disable_keeps_tool_cache_out_of_the_catalog(tmp_path, monkeypatch):
     from core.inference import mcp_client
+    from core.inference import tools as tools_mod
     from models.mcp_servers import McpServerUpdate
     import asyncio
     import routes.mcp_servers as routes_mcp
 
     _reset_db(tmp_path, monkeypatch)
 
+    closed: list[tuple] = []
+    monkeypatch.setattr(routes_mcp, "close_mcp_sessions", lambda *args: closed.append(args))
     monkeypatch.setattr(mcp_client, "_tool_cache", {"s1": _one_tool()})
     mcp_servers_db.create_server(id = "s1", display_name = "A", url = "https://x/mcp", is_enabled = True)
+    assert [s["function"]["name"] for s in tools_mod.cached_mcp_tools()[0]] == ["mcp__s1__echo"]
 
     asyncio.run(
         routes_mcp.update_mcp_server("s1", McpServerUpdate(is_enabled = False), current_subject = "u")
     )
-    assert mcp_client.get_cached_tools("s1") is None
+    assert mcp_client.get_cached_tools("s1") == _one_tool()
+    assert routes_mcp.list_mcp_server_tools("s1", current_subject = "u")[0]["name"] == "echo"
+    assert tools_mod.cached_mcp_tools()[0] == []
+    assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
+    assert "is disabled" in tools_mod.execute_tool("mcp__s1__echo", {})
+    assert closed == [("https://x/mcp", None)]
 
 
 def test_delete_evicts_tool_cache(tmp_path, monkeypatch):

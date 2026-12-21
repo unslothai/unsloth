@@ -130,6 +130,33 @@ def _gguf_load_module(path):
     return module
 
 
+def _stdlib_sibling_imports(tree, models_dir):
+    """What loader.py imports at module level from a sibling module needing only the standard library, loaded for
+    real: a helper moved out of loader.py into such a module (#23752 moved _fold_rope_parameters) keeps working."""
+    found = {}
+    for node in tree.body:
+        if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
+            continue
+        source = models_dir / f"{node.module.replace('.', '/')}.py"
+        if not source.exists():
+            continue
+        roots = set()
+        for top in ast.parse(source.read_text("utf-8")).body:
+            if isinstance(top, ast.Import):
+                roots.update(alias.name.split(".")[0] for alias in top.names)
+            elif isinstance(top, ast.ImportFrom):
+                roots.add(top.module.split(".")[0] if top.level == 0 and top.module else ".")
+        if not roots <= set(sys.stdlib_module_names):
+            continue
+        spec = importlib.util.spec_from_file_location(f"_unsloth_{node.module}_for_tests", source)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for alias in node.names:
+            if hasattr(module, alias.name):
+                found[alias.asname or alias.name] = getattr(module, alias.name)
+    return found
+
+
 def _module_definitions(tree):
     """loader.py's own top-level functions and literal constants, by name."""
     defined = {}
@@ -295,6 +322,9 @@ def loader():
         env.setdefault(name, RuntimeError if name[0].isupper() else (lambda *args, **kwargs: False))
     for name in _tiling_names(tree):
         env.setdefault(name, lambda *args, **kwargs: None)
+    # Real helpers loader.py imports from standard-library-only siblings (_rope_scaling, ...); every stub above wins.
+    for name, value in _stdlib_sibling_imports(tree, path.parent).items():
+        env.setdefault(name, value)
     # Real loader_utils helpers (e.g. the fp8 dequantize check from #14516) where no stub is given.
     env.setdefault("inspect", inspect)
     flags = __future__.annotations.compiler_flag  # annotations such as Union stay unevaluated

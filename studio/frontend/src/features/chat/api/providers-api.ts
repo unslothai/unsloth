@@ -36,6 +36,9 @@ export interface ProviderRegistryEntry {
   api_key_url?: string | null;
   base_url_editable?: boolean;
   model_ids_editable?: boolean;
+  /** Listed for the owner while Claude Agent is off, so Add connection can turn it on. */
+  // biome-ignore lint/style/useNamingConvention: API schema
+  available_but_off?: boolean;
 }
 
 export type ProviderApiType = "chat_completions" | "responses";
@@ -58,6 +61,7 @@ export interface ProviderConfig {
   manual_models?: string[];
   max_output_tokens?: number | null;
   auto_compact_tokens?: number | null;
+  first_token_timeout_minutes?: number | null;
   auto_compact_percent?: number | null;
   auto_compact_percent_by_model?: Record<string, number>;
   compaction_mode?: ProviderCompactionMode | null;
@@ -77,6 +81,7 @@ export interface ProviderModelInfo {
   owned_by?: string | null;
   /** Only the ChatGPT plan catalog reports this; the registry describes the rest. */
   vision?: boolean | null;
+  fast?: boolean;
   /** Only Ollama's /api/tags reports these; absent is not the same as none. */
   capabilities?: string[] | null;
 }
@@ -244,6 +249,7 @@ export async function createProviderConfig(payload: {
   manualModels?: string[];
   maxOutputTokens?: number | null;
   autoCompactTokens?: number | null;
+  firstTokenTimeoutMinutes?: number | null;
   autoCompactPercent?: number | null;
   autoCompactPercentByModel?: Record<string, number>;
   compactionMode?: ProviderCompactionMode | null;
@@ -273,6 +279,9 @@ export async function createProviderConfig(payload: {
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -324,6 +333,7 @@ export async function updateProviderConfig(
     manualModels?: string[];
     maxOutputTokens?: number | null;
     autoCompactTokens?: number | null;
+    firstTokenTimeoutMinutes?: number | null;
     autoCompactPercent?: number | null;
     autoCompactPercentByModel?: Record<string, number>;
     compactionMode?: ProviderCompactionMode | null;
@@ -357,6 +367,9 @@ export async function updateProviderConfig(
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -451,6 +464,43 @@ export async function testProviderConnection(payload: {
   });
 }
 
+export interface ClaudeAgentModel {
+  id: string;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  display_name?: string | null;
+  alias?: boolean;
+  efforts?: string[];
+  // biome-ignore lint/style/useNamingConvention: API schema
+  thinking_off?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  context_window?: number | null;
+}
+
+export interface ClaudeAgentStatus {
+  ready: boolean;
+  version: string | null;
+  account: string | null;
+  models: Array<ClaudeAgentModel | string>;
+  message: string | null;
+  problem?: "sdk_missing" | "cli_missing" | "signed_out" | "failed" | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  sdk_missing?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  host_os?: "windows" | "unix";
+}
+
+export async function getClaudeAgentStatus(): Promise<ClaudeAgentStatus> {
+  const response = await authFetch("/api/providers/claude-agent/status");
+  return parseJsonOrThrow<ClaudeAgentStatus>(response);
+}
+
+export async function installClaudeAgentSdk(): Promise<ClaudeAgentStatus> {
+  const response = await authFetch("/api/providers/claude-agent/install-sdk", {
+    method: "POST",
+  });
+  return parseJsonOrThrow<ClaudeAgentStatus>(response);
+}
+
 export async function listProviderModels(payload: {
   providerType: string;
 
@@ -508,6 +558,17 @@ export async function listProviderModelCapabilities(payload: {
   });
 }
 
+
+export interface CodexUsageWindow {
+  used_percent: number;
+  seconds: number | null;
+  reset_at: number | null;
+}
+
+export async function fetchCodexUsage(providerId: string): Promise<CodexUsageWindow[]> {
+  const response = await authFetch(`/api/providers/${providerId}/codex/usage`);
+  return (await parseJsonOrThrow<{ windows: CodexUsageWindow[] }>(response)).windows;
+}
 
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];

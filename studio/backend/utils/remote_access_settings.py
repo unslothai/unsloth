@@ -230,18 +230,24 @@ def remote_access_status(app_state) -> dict:
     # Only a stop worker that advanced the generation, left the tunnel off, and has nothing pending did the teardown.
     if generation_advanced and status["state"] == "off" and not status.get("stop_pending"):
         stopping = False
+    launch_managed = bool(getattr(app_state, "remote_access_launch_managed", False))
     if stopping:
         status.update(state = "stopping", managed_by = "settings", url = None, error = None)
     elif starting and status["state"] in {"off", "error"}:
-        status.update(state = "starting", managed_by = "settings", url = None, error = None)
+        status.update(
+            state = "starting",
+            managed_by = "launch" if launch_managed else "settings",
+            url = None,
+            error = None,
+        )
 
     intent = getattr(app_state, "remote_access_intent", "disabled")
     is_colab = bool(getattr(app_state, "remote_access_is_colab", False))
-    launch_managed = bool(getattr(app_state, "remote_access_launch_managed", False))
     ready = bool(getattr(app_state, "remote_access_ready", False))
     owner = status["managed_by"]
     state = status["state"]
     stop_pending = bool(status.get("stop_pending"))
+    launch_retry = launch_managed and owner == "launch" and state == "error" and not stop_pending
     # Reported separately: a higher-precedence block hides it, but the UI still offers the fix.
     password_pending = not _admin_password_ready()
     block_reason = None
@@ -251,11 +257,11 @@ def remote_access_status(app_state) -> dict:
         block_reason = "colab_managed" if owner == "colab" else "colab"
     elif intent == "disabled":
         block_reason = "explicitly_disabled"
-    elif launch_managed:
+    elif launch_managed and not launch_retry:
         block_reason = "launch_managed"
     elif password_pending:
         block_reason = "admin_password_change_required"
-    elif owner in {"launch", "colab"}:
+    elif owner in {"launch", "colab"} and not launch_retry:
         block_reason = f"{owner}_managed"
 
     controllable = block_reason is None
@@ -309,7 +315,7 @@ def _settings_tunnel_origin(app_state) -> tuple[int, str]:
 
 
 def start_remote_access(app_state) -> dict:
-    """Schedule a settings-owned start. Repeated requests are idempotent."""
+    """Schedule a settings-owned start, or a retry of a failed launch tunnel. Repeated settings starts are idempotent."""
     global _start_worker, _start_worker_admission
     from cloudflare_tunnel import (
         capture_studio_tunnel_start_admission,
@@ -331,12 +337,14 @@ def start_remote_access(app_state) -> dict:
     port, origin_host = _settings_tunnel_origin(app_state)
     if get_studio_tunnel_control_token() != admission:
         raise RuntimeError("server_lifecycle_changed")
+    # Under a launch policy, can_start only means retrying its own failed tunnel.
+    owner = "launch" if getattr(app_state, "remote_access_launch_managed", False) else "settings"
 
     def _start() -> None:
         from cloudflare_tunnel import start_studio_tunnel
         url = start_studio_tunnel(
             port,
-            managed_by = "settings",
+            managed_by = owner,
             admission = admission,
             origin_host = origin_host,
         )
@@ -418,6 +426,9 @@ def stop_remote_access(app_state) -> dict:
 
 def maybe_auto_start_remote_access(app_state) -> bool:
     """Schedule persisted auto-start when current launch policy permits it."""
+    # A failed launch tunnel restarts only by a manual Retry, never by Settings auto-start.
+    if getattr(app_state, "remote_access_launch_managed", False):
+        return False
     if not get_remote_access_auto_start():
         return False
     try:

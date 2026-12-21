@@ -2,13 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { AdvancedGpuSlider } from "./advanced-gpu-slider";
+import { AdvancedGpuSlider, GpuSliderStackedContext } from "./advanced-gpu-slider";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
-import { ArrowTurnBackwardIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowTurnBackwardIcon,
+  Cancel01Icon,
+  DragDropVerticalIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
-import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
+import { engineForModel, ggufOnManagedEngine, isGgufEngine } from "@/lib/managed-engine";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
@@ -264,7 +268,16 @@ import {
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
 } from "../model-config/per-model-config";
-import { type EngramTableDetail, formatBytes, listGgufVariants } from "@/features/hub";
+import { withSavedSizing } from "../model-config/loaded-config-sizing";
+import {
+  DeleteConfirmDialog,
+  type EngramTableDetail,
+  deleteEngramTable,
+  formatBytes,
+  listGgufVariants,
+  useGgufVariantsCacheVersion,
+} from "@/features/hub";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
   isNpuModelId,
@@ -536,6 +549,8 @@ function ChatTemplateSetting({
   );
 }
 
+const formatCount = (v: number) => v.toLocaleString();
+
 function MaxSeqLengthSetting({
   value,
   max,
@@ -591,6 +606,7 @@ function MaxSeqLengthSetting({
           step={MAX_SEQ_LENGTH_STEP}
           onChange={onChange}
           displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}
+          formatValue={formatCount}
           derived={isMlx && !pinned && !dragging}
           ariaLabel={label}
           className={NUMBER_INPUT_CLASS}
@@ -722,6 +738,7 @@ function GgufContextLengthSetting({
         step={1}
         onChange={onChange}
         displayValue={isAuto ? t("modelConfigPage.common.auto") : undefined}
+        formatValue={formatCount}
         emptyOnFocus={isAuto && autoValue == null}
         placeholder={isAuto ? t("modelConfigPage.common.auto") : undefined}
         ariaLabel={t("modelConfigPage.context.label")}
@@ -880,12 +897,85 @@ function GpuMemorySettings({
         : [...orderedGpuIds, index],
     );
   };
-  const orderedPinnableDevices = [
-    ...orderedGpuIds
-      .map((id) => pinnableDevices.find((d) => d.index === id))
-      .filter((d): d is SystemGpuDevice => d !== undefined),
-    ...pinnableDevices.filter((d) => !orderedGpuIds.includes(d.index)),
-  ];
+  const [dragOrder, setDragOrder] = useState<number[] | null>(null);
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const gpuListRef = useRef<HTMLDivElement>(null);
+  const shownGpuOrder = dragOrder ?? orderedGpuIds;
+  const gpuDrag = useRef<{ row: HTMLElement; grab: number; clientY: number } | null>(null);
+  const placeDraggedGpu = () => {
+    const list = gpuListRef.current;
+    const drag = gpuDrag.current;
+    if (!list || !drag) return;
+    const rows = [...list.querySelectorAll<HTMLElement>("[data-gpu-row]")].filter((el) =>
+      shownGpuOrderRef.current.includes(Number(el.dataset.gpuRow)),
+    );
+    const min = Math.min(...rows.map((el) => el.offsetTop));
+    const max = Math.max(...rows.map((el) => el.offsetTop + el.offsetHeight)) - drag.row.offsetHeight;
+    const pointerTop = drag.clientY - list.getBoundingClientRect().top - drag.grab;
+    const top = Math.min(max, Math.max(min, pointerTop));
+    drag.row.style.transform = `translateY(${top - drag.row.offsetTop}px)`;
+    // Slot from the unclamped pointer: clamped centres tie at the ends.
+    return { rows, center: pointerTop + drag.row.offsetHeight / 2 };
+  };
+  const shownGpuOrderRef = useRef(shownGpuOrder);
+  shownGpuOrderRef.current = shownGpuOrder;
+  // Same frame as the reorder, so the row never flashes at its new slot.
+  useLayoutEffect(() => {
+    placeDraggedGpu();
+  });
+  // Not motion's Reorder: its layout projection misplaced the cards inside the scrolling panel.
+  const startGpuDrag = (id: number, event: React.PointerEvent<HTMLButtonElement>) => {
+    const list = gpuListRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-gpu-row="${id}"]`);
+    if (!list || !row) return;
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    gpuDrag.current = {
+      row,
+      grab: event.clientY - row.getBoundingClientRect().top,
+      clientY: event.clientY,
+    };
+    let order = [...orderedGpuIds];
+    setDraggingId(id);
+    const move = (e: PointerEvent) => {
+      if (!gpuDrag.current) return;
+      gpuDrag.current.clientY = e.clientY;
+      const placed = placeDraggedGpu();
+      if (!placed) return;
+      const others = order.filter((gpu) => gpu !== id);
+      const at = placed.rows.filter(
+        (el) => Number(el.dataset.gpuRow) !== id && el.offsetTop + el.offsetHeight / 2 < placed.center,
+      ).length;
+      const next = [...others.slice(0, at), id, ...others.slice(at)];
+      if (next.some((gpu, i) => gpu !== order[i])) {
+        order = next;
+        setDragOrder(next);
+      }
+    };
+    const end = () => {
+      if (!gpuDrag.current) return;
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      handle.removeEventListener("lostpointercapture", end);
+      gpuDrag.current = null;
+      row.style.transform = "";
+      setDraggingId(null);
+      commitDragOrder(order);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+    handle.addEventListener("lostpointercapture", end);
+  };
+  const commitDragOrder = (next: number[]) => {
+    setDragOrder(null);
+    if (next.every((id, i) => id === orderedGpuIds[i])) return;
+    commitGpuIds(
+      next,
+      splitIsCustom ? next.map((id) => tensorSplit[orderedGpuIds.indexOf(id)]) : null,
+    );
+  };
   const moveGpu = (index: number, delta: -1 | 1) => {
     const from = orderedGpuIds.indexOf(index);
     const to = from + delta;
@@ -1000,85 +1090,141 @@ function GpuMemorySettings({
               </button>
             )}
           </div>
-          <div className="flex flex-col gap-2">
-            {orderedPinnableDevices.map((d, position) => (
-              <div
-                key={d.index}
-                className="flex items-center justify-between gap-3"
-              >
-                <span className="min-w-0 break-words text-ui-12 text-muted-foreground">
-                  {t("modelConfigPage.gpus.device", { index: d.index, name: d.name })}
-                  {d.memoryTotalGb
-                    ? ` · ${Math.round(d.memoryTotalGb)} GiB`
-                    : ""}
-                  {(d.pcieLinkWidth || d.pcieLinkGen) ? (
-                    <span className="whitespace-nowrap">
-                      {" · PCIe"}{d.pcieLinkGen ? ` Gen${d.pcieLinkGen}` : ""}
-                      {d.pcieLinkWidth ? ` ×${d.pcieLinkWidth}` : ""}
-                    </span>
-                  ) : null}
-                </span>
-                {showSplit && isGpuChecked(d.index) && (
-                  <div className="ml-auto flex shrink-0 items-center gap-1">
-                    <NumericValueInput
-                      value={splitShares[orderedGpuIds.indexOf(d.index)] ?? 0}
-                      min={0}
-                      max={splitScale}
-                      step={1}
-                      onChange={(v) => setSplitShare(d.index, v)}
-                      derived={!splitIsCustom}
-                      ariaLabel={
-                        splitIsPercent
-                          ? t("modelConfigPage.gpus.sharePercentAria", { index: d.index })
-                          : t("modelConfigPage.gpus.splitWeightAria", { index: d.index })
-                      }
-                      className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0"
-                      fixedWidth={true}
-                      size={4}
-                    />
-                    <span className="w-[3.25em] text-ui-12 text-muted-foreground">
-                      {splitIsPercent ? "%" : t("modelConfigPage.gpus.share")}
-                    </span>
+          <div ref={gpuListRef} className="relative flex flex-col gap-1.5">
+            {[
+              ...shownGpuOrder
+                .map((id) => pinnableDevices.find((d) => d.index === id))
+                .filter((d): d is SystemGpuDevice => d !== undefined),
+              ...pinnableDevices.filter((d) => !orderedGpuIds.includes(d.index)),
+            ].map((d) => {
+              const checked = isGpuChecked(d.index);
+              const details = [
+                d.memoryTotalGb ? `${Math.round(d.memoryTotalGb)} GiB` : "",
+                d.pcieLinkWidth || d.pcieLinkGen
+                  ? `PCIe${d.pcieLinkGen ? ` Gen${d.pcieLinkGen}` : ""}${d.pcieLinkWidth ? ` ×${d.pcieLinkWidth}` : ""}`
+                  : "",
+              ].filter(Boolean).join(" · ");
+              // Not for diffusion: that runner orders GPUs by id, so a drag would move only the row.
+              const reorderable = checked && !singleGpuInUse && !isDiffusion;
+              return (
+                <GpuRow
+                  key={d.index}
+                  value={d.index}
+                  draggable={reorderable}
+                  dimmed={!checked}
+                  dragging={draggingId === d.index}
+                  onDragStart={(e) => startGpuDrag(d.index, e)}
+                  handleLabel={t("modelConfigPage.gpus.orderAria", { index: d.index })}
+                  onHandleKey={(delta) => moveGpu(d.index, delta)}
+                >
+                  <div
+                    className="min-w-0 flex-1"
+                    title={t("modelConfigPage.gpus.device", { index: d.index, name: d.name })}
+                  >
+                    <div className="truncate text-ui-13 text-foreground">
+                      {gpuShortName(d.name)}
+                    </div>
+                    <div className="truncate text-ui-11 text-muted-foreground">
+                      {`GPU ${d.index}${details ? ` · ${details}` : ""}`}
+                    </div>
                   </div>
-                )}
-                {/* Not for diffusion: that runner uses the lowest id, or splits in id
-                    order, so the arrows would move a row without moving the model, under
-                    help text promising the opposite. */}
-                {isGpuChecked(d.index) && !singleGpuInUse && !isDiffusion && (
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      className="rounded px-1 text-ui-12 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                      aria-label={t("modelConfigPage.gpus.moveEarlier", { index: d.index })}
-                      disabled={position === 0}
-                      onClick={() => moveGpu(d.index, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded px-1 text-ui-12 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                      aria-label={t("modelConfigPage.gpus.moveLater", { index: d.index })}
-                      disabled={position >= orderedGpuIds.length - 1}
-                      onClick={() => moveGpu(d.index, 1)}
-                    >
-                      ↓
-                    </button>
-                  </div>
-                )}
-                <Switch
-                  className="shrink-0"
-                  checked={isGpuChecked(d.index)}
-                  onCheckedChange={() => toggleGpu(d.index)}
-                  disabled={isGpuChecked(d.index) && singleGpuInUse}
-                />
-              </div>
-            ))}
+                  {showSplit && checked && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <NumericValueInput
+                        value={splitShares[orderedGpuIds.indexOf(d.index)] ?? 0}
+                        min={0}
+                        max={splitScale}
+                        step={1}
+                        onChange={(v) => setSplitShare(d.index, v)}
+                        derived={!splitIsCustom}
+                        ariaLabel={
+                          splitIsPercent
+                            ? t("modelConfigPage.gpus.sharePercentAria", { index: d.index })
+                            : t("modelConfigPage.gpus.splitWeightAria", { index: d.index })
+                        }
+                        className="panel-field h-7 w-[calc(48px*var(--ui-space-scale,1))] shrink-0"
+                        fixedWidth={true}
+                        size={4}
+                      />
+                      {splitIsPercent && (
+                        <span className="text-ui-12 text-muted-foreground">%</span>
+                      )}
+                    </div>
+                  )}
+                  <Switch
+                    className="shrink-0"
+                    checked={checked}
+                    onCheckedChange={() => toggleGpu(d.index)}
+                    disabled={checked && singleGpuInUse}
+                  />
+                </GpuRow>
+              );
+            })}
           </div>
         </div>
       )}
     </>
   );
+}
+
+function GpuRow({
+  value,
+  draggable,
+  dimmed,
+  dragging,
+  onDragStart,
+  handleLabel,
+  onHandleKey,
+  children,
+}: {
+  value: number;
+  draggable: boolean;
+  dimmed: boolean;
+  dragging: boolean;
+  onDragStart: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  handleLabel: string;
+  onHandleKey: (delta: -1 | 1) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-gpu-row={value}
+      className={cn(
+        "group/gpu relative flex items-center gap-3 rounded-lg border border-border/60 bg-background py-2 pr-2 pl-3",
+        dimmed && "opacity-60",
+        dragging && "z-10 shadow-[0_6px_20px_rgb(0_0_0/0.16)]",
+      )}
+    >
+      {children}
+      {draggable ? (
+        <button
+          type="button"
+          aria-label={handleLabel}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            onDragStart(e);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            e.preventDefault();
+            onHandleKey(e.key === "ArrowUp" ? -1 : 1);
+          }}
+          className={cn(
+            "flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 active:cursor-grabbing group-hover/gpu:opacity-100 group-focus-within/gpu:opacity-100",
+            dragging && "opacity-100",
+          )}
+        >
+          <HugeiconsIcon icon={DragDropVerticalIcon} strokeWidth={1.75} className="size-4" />
+        </button>
+      ) : (
+        <span aria-hidden="true" className="w-5 shrink-0" />
+      )}
+    </div>
+  );
+}
+
+function gpuShortName(name: string): string {
+  return name.replace(/^(NVIDIA|AMD|Intel\(R\)|Intel)\s+/i, "");
 }
 
 const MLX_KV_QUANT_AUTO = "auto";
@@ -2066,8 +2212,11 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
   const repoId = source?.repoId ?? null;
   const ggufVariant = source?.ggufVariant ?? null;
   const hfToken = source?.hfToken ?? null;
+  const variantsVersion = useGgufVariantsCacheVersion(repoId);
   useEffect(() => {
     setListing(null);
+  }, [repoId, ggufVariant, hfToken]);
+  useEffect(() => {
     if (!repoId || !ggufVariant) return;
     const controller = new AbortController();
     // Not preferLocalCache: a cache-only answer has no Hub listing, so it cannot name the tables.
@@ -2079,7 +2228,10 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
           (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
         );
         const own = variant?.engram_precision ?? null;
-        if (tables.length === 0 || !variant || !own) return;
+        if (tables.length === 0 || !variant || !own) {
+          setListing(null);
+          return;
+        }
         setListing({
           tables,
           own,
@@ -2090,7 +2242,7 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [repoId, ggufVariant, hfToken]);
+  }, [repoId, ggufVariant, hfToken, variantsVersion]);
   return listing;
 }
 
@@ -2106,6 +2258,10 @@ function EngramTableRow({
   const t = useT();
   const noteId = useId();
   const listing = useEngramTables(source);
+  const isAccountOwner = useIsAccountOwner();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<EngramTableDetail | null>(null);
+  const [deleting, setDeleting] = useState(false);
   if (!listing) return null;
   const { tables, own, ready, quantDownloaded, supported } = listing;
   const chosen = config.engramPrecision ?? null;
@@ -2143,6 +2299,8 @@ function EngramTableRow({
         </div>
         <Select
           value={selected}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
           disabled={supported === false && !swapped}
           onValueChange={(v) =>
             update({ engramPrecision: sameEngramPrecision(v, own) ? null : v })
@@ -2161,8 +2319,28 @@ function EngramTableRow({
             {tables.map((e) => {
               const builtIn = sameEngramPrecision(e.precision, own);
               const downloaded = !builtIn && e.downloaded;
+              // Deleting is owner-only server side.
+              const deletable =
+                isAccountOwner &&
+                downloaded &&
+                e.deletable === true &&
+                !sameEngramPrecision(e.precision, selected);
               return (
-                <SelectItem key={e.precision} value={e.precision}>
+                <SelectItem
+                  key={e.precision}
+                  value={e.precision}
+                  aria-keyshortcuts={deletable ? "Delete" : undefined}
+                  onKeyDown={
+                    deletable
+                      ? (ev) => {
+                          if (ev.key !== "Delete") return;
+                          ev.preventDefault();
+                          setMenuOpen(false);
+                          setPendingDelete(e);
+                        }
+                      : undefined
+                  }
+                >
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span>{e.precision}</span>
                     <span className="text-ui-12 tabular-nums text-muted-foreground">
@@ -2174,6 +2352,24 @@ function EngramTableRow({
                           : ""}
                     </span>
                   </span>
+                  {deletable && (
+                    // Radix selects on pointer up; keyboard users press Delete on the row.
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t("modelConfigPage.engram.deleteAria", { precision: e.precision })}
+                      className="ml-auto flex size-5 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground/80 transition-colors hover:bg-destructive/10 hover:text-destructive"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onPointerUp={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setMenuOpen(false);
+                        setPendingDelete(e);
+                      }}
+                    >
+                      <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
+                    </button>
+                  )}
                 </SelectItem>
               );
             })}
@@ -2185,6 +2381,41 @@ function EngramTableRow({
           {note}
         </p>
       )}
+      <DeleteConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+        title={t("modelConfigPage.engram.deleteTitle", {
+          precision: pendingDelete?.precision ?? "",
+        })}
+        description={
+          pendingDelete
+            ? t("modelConfigPage.engram.deleteDescription", {
+                precision: pendingDelete.precision,
+                size: formatBytes(pendingDelete.size_bytes),
+              })
+            : ""
+        }
+        deleting={deleting}
+        onConfirm={() => {
+          if (!pendingDelete || !source) return;
+          setDeleting(true);
+          deleteEngramTable(source.repoId, pendingDelete.precision)
+            .then(() => {
+              toast.success(
+                t("modelConfigPage.engram.deleted", { precision: pendingDelete.precision }),
+              );
+              setPendingDelete(null);
+            })
+            .catch((err: unknown) =>
+              toast.error(
+                err instanceof Error ? err.message : t("modelConfigPage.engram.deleteFailed"),
+              ),
+            )
+            .finally(() => setDeleting(false));
+        }}
+      />
     </div>
   );
 }
@@ -2305,10 +2536,10 @@ function GgufAdvancedSettings({
       />
 
       {!isDiffusion && (
-        <VisionRow config={config} update={update} hint={GGUF_VISION_HINT} />
+        <EngramTableRow config={config} update={update} source={engramSource} />
       )}
       {!isDiffusion && (
-        <EngramTableRow config={config} update={update} source={engramSource} />
+        <VisionRow config={config} update={update} hint={GGUF_VISION_HINT} />
       )}
       </AdvancedGroup>
       )}
@@ -2721,7 +2952,7 @@ function LoraAdapterRow({
                     setOtherOpen(false);
                   }
                 }}
-                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
+                className="panel-field h-8 min-w-0 flex-1 truncate"
               />
               {pathDraft.trim() ? (
                 <Button
@@ -2965,6 +3196,7 @@ interface ModelConfigPageProps {
   variant?: "page" | "sidebar";
   showHeader?: boolean;
   focusField?: ModelConfigFocus;
+  saveOnly?: boolean;
 }
 
 export function ModelConfigPage({
@@ -2978,6 +3210,7 @@ export function ModelConfigPage({
   variant = "page",
   showHeader = true,
   focusField,
+  saveOnly = false,
 }: ModelConfigPageProps) {
   const t = useT();
   const saveStatusId = useId();
@@ -3037,8 +3270,9 @@ export function ModelConfigPage({
     (s) => s.defaultChatTemplate,
   );
   const npuContextFit = useChatRuntimeStore((s) => s.loadedNpuContextFit);
-  const loadedMaxContextLength = useChatRuntimeStore(
-    (s) => s.maxContextLength,
+  // Strata reports its loaded window here, not a memory estimate.
+  const loadedMaxContextLength = useChatRuntimeStore((s) =>
+    isGgufEngine(s.loadedEngine) ? null : s.maxContextLength,
   );
   const configId = target.configId ?? target.id;
   const targetIsNpu = isNpuModelId(target.id);
@@ -3063,7 +3297,14 @@ export function ModelConfigPage({
   const resolveInitial = () => {
     const resolved = resolveInitialConfig(configId, target.ggufVariant);
     if (loadedConfig) {
-      return { config: loadedConfig, remembered: resolved.remembered };
+      return {
+        config: withSavedSizing(
+          loadedConfig,
+          resolved.remembered ? resolved.config : null,
+          getRunSettingsLoadedOnce(configId, target.ggufVariant)?.sent ?? null,
+        ),
+        remembered: resolved.remembered,
+      };
     }
     if (initialConfig) {
       return {
@@ -3777,7 +4018,7 @@ export function ModelConfigPage({
     }
   }, [resolvedIsDiffusion]);
   const fixedLayerPin = fixedLayerContextPin({
-    isGguf: target.isGguf === true,
+    isGguf: target.isGguf === true && !onManagedEngine,
     gpuMemoryMode: loadableConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
     gpuLayers: loadableConfig.gpuLayers,
     customContextLength: loadableConfig.customContextLength,
@@ -3845,6 +4086,7 @@ export function ModelConfigPage({
           selectedGpuIds: runtimeConfig.selectedGpuIds ?? null,
           tensorSplit: target.isGguf ? (runtimeConfig.tensorSplit ?? null) : null,
           llamaExtraArgs: runtimeConfig.llamaExtraArgs ?? null,
+          loadMode: target.isGguf ? (runtimeConfig.loadMode ?? null) : null,
         }
       : null;
   const estimateGpuDevices = gpuSelectionContext.indexKind
@@ -4194,6 +4436,7 @@ export function ModelConfigPage({
     const pendingPatch: Partial<PerModelConfig> = {};
     if (committedContext != null) {
       pendingPatch.customContextLength = committedContext;
+      pendingPatch.maxSeqLength = null;
     }
     if (committedMaxSeqLength != null) {
       Object.assign(
@@ -4236,7 +4479,8 @@ export function ModelConfigPage({
           };
     // Recompute from effectiveConfig: the same-click GPU Layers draft was not yet committed.
     const effectiveFixedLayerPin = fixedLayerContextPin({
-      isGguf: target.isGguf === true,
+      isGguf:
+        target.isGguf === true && !ggufOnManagedEngine(true, effectiveConfig.engine),
       gpuMemoryMode: effectiveConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
       gpuLayers: effectiveConfig.gpuLayers,
       customContextLength: effectiveConfig.customContextLength,
@@ -4651,6 +4895,7 @@ export function ModelConfigPage({
   };
 
   return (
+    <GpuSliderStackedContext.Provider value={variant === "sidebar"}>
     <div
       className="hint-on-hover flex flex-col"
       onChange={(event) => {
@@ -4804,7 +5049,10 @@ export function ModelConfigPage({
               activeLoadedContext={autoQuote.loaded}
               refitsLoadedContext={autoQuote.refits}
               inputRef={contextInputRef}
-              onChange={(v) => update({ customContextLength: v === 0 ? null : v })}
+              // API auto-switch reads maxSeqLength first, so one left by the non-GGUF control would win.
+              onChange={(v) =>
+                update({ customContextLength: v === 0 ? null : v, maxSeqLength: null })
+              }
               stacked={variant === "sidebar"}
               renderWarning={(v) =>
                 resolvedIsDiffusion ? (
@@ -4826,11 +5074,6 @@ export function ModelConfigPage({
                 )
               }
             />
-
-            {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
-            {isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
-              <LoraAdapterRow config={config} update={update} />
-            )}
 
             <AdvancedSettingsToggle
               checked={advancedExpanded}
@@ -4873,6 +5116,11 @@ export function ModelConfigPage({
                     : null
                 }
               />
+            )}
+
+            {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
+            {showAdvanced && isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
+              <LoraAdapterRow config={config} update={update} />
             )}
           </>
         )}
@@ -5044,7 +5292,7 @@ export function ModelConfigPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!pleTable && (
+          {!(pleTable || saveOnly) && (
             <Button
               variant="dark"
               type="button"
@@ -5068,8 +5316,13 @@ export function ModelConfigPage({
           {/* Saves without loading; an edited Default becomes its custom setting. */}
           <Button
             type="button"
-            variant="outline"
+            variant={saveOnly ? "dark" : "outline"}
             size="sm"
+            className={
+              saveOnly
+                ? "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+                : undefined
+            }
             // Same gates as Load: an unclassified model or an in-flight budget PUT would persist
             // settings the load path strips or has already captured.
             disabled={
@@ -5236,5 +5489,6 @@ export function ModelConfigPage({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+    </GpuSliderStackedContext.Provider>
   );
 }

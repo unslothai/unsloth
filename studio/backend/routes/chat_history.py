@@ -18,6 +18,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     field_serializer,
@@ -153,17 +154,20 @@ class ChatThreadSettings(BaseModel):
     # Reject NaN: it would be stored as a token strict readers can't parse.
     model_config = ConfigDict(extra = "forbid", allow_inf_nan = False)
 
+    codexFastMode: Optional[bool] = None
     reasoningEnabled: Optional[bool] = None
     reasoningEffort: Optional[
         Literal["none", "minimal", "low", "medium", "high", "max", "xhigh"]
     ] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
     artifactsEnabled: Optional[bool] = None
     mcpEnabledForChat: Optional[bool] = None
+    mcpChatServerIds: Optional[list[str]] = None
     # Never "full": Full access granted to this chat is the separate flag below.
     permissionMode: Optional[Literal["ask", "auto", "off"]] = None
     fullAccess: Optional[bool] = None
@@ -193,6 +197,7 @@ class ChatThreadSettings(BaseModel):
     topKEdited: Optional[bool] = None
     minPEdited: Optional[bool] = None
     presencePenaltyEdited: Optional[bool] = None
+    autoCompactPercent: Optional[int] = Field(default = None, ge = 10, le = 100)
     seed: SamplingSeed = None
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
@@ -341,6 +346,9 @@ class ChatMessage(BaseModel):
     createdAt: SqliteInt
 
 
+ProjectMemoryMode = Literal["default", "project_only", "off"]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
@@ -355,6 +363,8 @@ class ChatProject(BaseModel):
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
     sandboxWorkingFolder: bool = False
+    # Default: personal and project facts; project_only: this project's facts only; off: none.
+    memoryMode: ProjectMemoryMode = "default"
     archived: bool = False
     createdAt: SqliteInt
     updatedAt: SqliteInt
@@ -436,6 +446,7 @@ class ChatProjectPatch(BaseModel):
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
     sandboxWorkingFolder: Optional[bool] = None
+    memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
@@ -666,6 +677,7 @@ class ChatSettingsPayload(BaseModel):
     reasoningEnabled: Optional[bool] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -702,6 +714,13 @@ class ChatSettingsPayload(BaseModel):
     fitOnDeviceOnly: Optional[bool] = None
     # Off omits context_overflow, so a full window errors. contextPolicy/headroom override UNSLOTH_CONTEXT_POLICY and ROLLING_COMPACTION_HEADROOM_RATIO.
     autoCompactEnabled: Optional[bool] = None
+    autoCompactPercent: Optional[int] = Field(default = None, ge = 0, le = 100)
+    autoCompactPercentByModel: Optional[
+        dict[
+            Annotated[str, StringConstraints(min_length = 1, max_length = 1024)],
+            Annotated[int, Field(ge = 0, le = 100)],
+        ]
+    ] = None
     # Off: a chat or Deep Research run stops once no tab follows it (state/unattended_runs.py).
     keepRunningWhenTabClosed: Optional[bool] = None
     contextPolicy: Optional[Literal["inherit", "checkpoint", "rolling"]] = None
@@ -1161,9 +1180,24 @@ async def delete_threads(
     removed, kept = await _remove_sandboxes(payload.ids, payload.delete_files)
     # Archives and uploads are keyed by thread id; drop them so each deleted chat does not leak a scope.
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
+    await run_in_threadpool(_forget_claude_agent_sessions, payload.ids)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
+
+
+def _forget_claude_agent_sessions(thread_ids) -> None:
+    if not is_owner_context():
+        return
+    try:
+        from core.inference import claude_agent_sessions
+    except Exception:
+        return
+    for thread_id in thread_ids or []:
+        try:
+            claude_agent_sessions.forget(str(thread_id))
+        except Exception:
+            logger.warning("Could not remove the Claude Agent session for %s", thread_id)
 
 
 def _archive_cutoff() -> str:
@@ -1615,7 +1649,14 @@ def patch_project(
     current_subject: str = Depends(get_current_subject),
 ):
     patch = payload.model_dump(exclude_unset = True)
-    for field in ("name", "archived", "sandboxWorkingFolder", "createdAt", "updatedAt"):
+    for field in (
+        "name",
+        "archived",
+        "sandboxWorkingFolder",
+        "memoryMode",
+        "createdAt",
+        "updatedAt",
+    ):
         if field in patch and patch[field] is None:
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
     # Sandboxed code can reach loopback as a keyless caller; it must not lift its own boundary.
@@ -1905,6 +1946,7 @@ async def delete_project(
         logger.warning("failed to delete RAG sources for project %s", project_id, exc_info = True)
     # The project's chats go with it, so their archives and documents have to as well.
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
+    await run_in_threadpool(_forget_claude_agent_sessions, member_ids)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
@@ -2530,6 +2572,9 @@ async def clear_history(
     # Same cleanup as DELETE /threads, or cleared chats stay searchable in rag.db.
     await run_in_threadpool(
         _remove_thread_rag_data, list(dict.fromkeys(thread_ids + cleared)), cutoff = cutoff
+    )
+    await run_in_threadpool(
+        _forget_claude_agent_sessions, list(dict.fromkeys(thread_ids + cleared))
     )
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)

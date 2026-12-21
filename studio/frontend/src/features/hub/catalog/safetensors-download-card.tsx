@@ -37,6 +37,7 @@ import {
   DownloadActionButton,
   DownloadCard,
   ModelRunActionButton,
+  useConfigureIntent,
 } from "./download-card";
 import { QuantOptionsMenu } from "./gguf-download-card";
 import { MlxUpdateAction, useMlxRootUpdate } from "./mlx-update-action";
@@ -74,6 +75,8 @@ export function SafetensorsDownloadCard({
   cachePath,
   knownBytes,
   onRun,
+  onConfigure,
+  configureIntent,
   onRunCheckpoint,
   runPending = false,
   onChange,
@@ -95,6 +98,8 @@ export function SafetensorsDownloadCard({
   cachePath?: string | null;
   knownBytes?: number | null;
   onRun?: () => void;
+  onConfigure?: () => void;
+  configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
   runPending?: boolean;
   onChange?: () => void;
@@ -235,6 +240,10 @@ export function SafetensorsDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && !checkpoint && onConfigure ? onConfigure : null,
+  );
   const mlxRootStale = useMlxRootUpdate(
     repoId,
     loadId,
@@ -337,8 +346,6 @@ export function SafetensorsDownloadCard({
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
-            {/* Same 3-dots menu as GGUF, at repo level (no quant); pinning is
-                omitted here. Managed HF-cache repos only. */}
             {(isDownloaded ||
               ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
               !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
@@ -348,7 +355,6 @@ export function SafetensorsDownloadCard({
                 downloaded={isDownloaded}
                 canDelete={canDelete}
                 onDelete={() => setDeleteRepoOpen(true)}
-                showPin={false}
                 buttonClassName="ml-0.5 size-7"
                 iconClassName="size-4"
               />
@@ -387,6 +393,7 @@ export function SafetensorsDownloadCard({
             label={`Configure and run ${checkpoint?.filename ?? repoId}`}
             onClick={run}
             loading={runPending}
+            onConfigure={checkpoint ? undefined : onConfigure}
           />
         )}
       </DownloadCard>

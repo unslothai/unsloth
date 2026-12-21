@@ -31,8 +31,13 @@ def path_for(thread_id: str) -> Optional[str]:
         return None
 
 
-def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
-    """Plain text; window-cut thought labelled, closed by the model's marker. Path, or None."""
+def write(
+    thread_id: Optional[str],
+    messages: list[dict],
+    *,
+    locate_cut: bool = False,
+) -> Optional[str]:
+    """Return the exported path, optionally annotated for the recovery prompt."""
     if not thread_id:
         return None
     path = path_for(thread_id)
@@ -43,7 +48,13 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
     cut = cut_thought.recent(thread_id)
     try:
         lines = [f"# Chat transcript ({thread_id})", ""]
-        shown = False
+        # Keep the range stable when a later fit rewrites a different subset of the branch.
+        if cut is not None:
+            emitted = cut.emitted.replace("\r\n", "\n").replace("\r", "\n")
+            original = emitted.strip()
+            lines += ["## assistant (thinking, stopped by the context window)", ""]
+            first = sum(line.count("\n") + 1 for line in lines) + 1
+            lines += [emitted + cut.close_marker, ""]
         for message in messages:
             role = str(message.get("role") or "")
             if role in ("system", "developer"):
@@ -51,10 +62,7 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
             text = _text(message.get("content"))
             reasoning = message.get("reasoning_content")
             reasoning = reasoning.strip() if isinstance(reasoning, str) else ""
-            if cut is not None and reasoning == cut.thought:
-                shown = True
-                lines += _cut_section(role, cut)
-            elif reasoning:
+            if reasoning and (cut is None or reasoning not in (cut.thought, original)):
                 lines += [f"## {role} (thinking)", "", reasoning, ""]
             if role == "tool":
                 name = message.get("name") or message.get("tool_call_id") or ""
@@ -73,9 +81,13 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
                     arguments or "",
                     "",
                 ]
-        if cut is not None and not shown:
-            lines += _cut_section("assistant", cut)
         _replace_file(path, "\n".join(lines))
+        if locate_cut and cut is not None:
+            last = first + emitted.count("\n")
+            location = f"{path} (lines {first}-{last}"
+            if len(emitted) > 2048:
+                location += f", last 1024 characters at section offset {len(emitted) - 1024}"
+            return location + ")"
         return path
     except Exception:  # noqa: BLE001 -- the search still works without it
         return None
@@ -124,15 +136,6 @@ def link_in_block(messages: list[dict], path: str) -> list[dict]:
         out[index] = {**message, "content": content[:end] + " " + sentence + content[end:]}
         return out
     return messages
-
-
-def _cut_section(role: str, cut) -> list[str]:
-    return [
-        f"## {role} (thinking, stopped by the context window)",
-        "",
-        cut.thought + (cut.close_marker or ""),
-        "",
-    ]
 
 
 def _text(content) -> str:

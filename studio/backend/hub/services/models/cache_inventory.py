@@ -18,6 +18,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from core.inference.lfm3_speech import has_lfm3_codec
 from loggers import get_logger
 from utils.scan_memo import in_scan_memo
 
@@ -104,6 +105,11 @@ _last_confirmed_inventory: dict[str, list[dict]] = {}
 
 # Identity for a cached file with no HF blob: on Windows without Developer Mode hf moves the blob into snapshots/ and leaves blobs/ empty.
 _LOCAL_SIZE_IDENTITY_PREFIX = "size:"
+
+
+def _prequant_stands_in(repo_id: str) -> bool:
+    from core.inference.diffusion_prequant import cached_prequant_stands_in
+    return cached_prequant_stands_in(repo_id)
 
 
 def _account_access():
@@ -1257,6 +1263,10 @@ def _cached_model_local_metadata(repo_path: Path, snapshot: Optional[Path] = Non
 
     result: dict = {}
     config = _read_json_object(snapshot / "config.json")
+    if has_lfm3_codec(snapshot, config.get("model_type")):
+        # A secondary workflow, never a speech-only task: keep the checkpoint in Chat.
+        result["audio_type"] = "audio_vlm"
+        result["audio_workflows"] = ["speak"]
     if _is_whisper_model_config(config):
         result["_hidden_stt"] = True
     elif _is_mlx_stt_model_config(config) and not _ships_custom_code(snapshot):
@@ -1400,6 +1410,9 @@ def _scan_cached_models(
                 companion_only = (
                     not artifact_checkpoint
                     and hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
+                    # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                    # a snapshot path (a secondary cache) is validated as a local pipeline and refused.
+                    and not (identity.load_id == cached_id and _prequant_stands_in(cached_id))
                 ) or hf_cache_scan.snapshot_is_encoder_companion(
                     cached_id, repo_path, load_snapshot
                 )
@@ -1418,6 +1431,10 @@ def _scan_cached_models(
                 if folders is not None:
                     precision_folder = folders.get(preferred_precision_folder(folders))
                     snapshot_partial = precision_folder is None
+                    if precision_folder is not None:
+                        config = _read_json_object(precision_folder / "config.json")
+                        if has_lfm3_codec(precision_folder, config.get("model_type")):
+                            local_metadata.update(audio_type = "audio_vlm", audio_workflows = ["speak"])
                 try:
                     from core.inference.native_audio import native_audio_type_from_local_path
                     native_audio_type = native_audio_type_from_local_path(str(load_snapshot or ""))

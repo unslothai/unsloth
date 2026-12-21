@@ -25,7 +25,7 @@ if str(_BACKEND) not in sys.path:
 
 huggingface_hub = pytest.importorskip("huggingface_hub")
 if int(huggingface_hub.__version__.split(".")[0]) < 1:
-    pytest.skip("parallel Range downloads need huggingface_hub 1.x", allow_module_level = True)
+    pytest.skip("parallel Range downloads need huggingface_hub >= 1.0", allow_module_level = True)
 
 from huggingface_hub import file_download
 
@@ -248,10 +248,22 @@ def test_opt_out_and_speed_limit_keep_the_stock_writer(monkeypatch):
     assert file_download.http_get is stock
 
 
-@pytest.mark.parametrize("version", ["0.36.2", "2.0.0"])
+@pytest.mark.parametrize("version", ["0.36.2", "3.0.0"])
 def test_other_hub_majors_keep_the_stock_writer(monkeypatch, version):
     monkeypatch.setattr(huggingface_hub, "__version__", version)
     assert parallel_http._hub_supported(file_download) is False
+
+
+def test_installed_hub_is_supported_with_its_own_http_client():
+    # 1.x sessions are httpx Clients, 2.x httpx2 Clients: the chunk fetcher must use the session's own module.
+    from huggingface_hub.utils import get_session
+
+    assert parallel_http._hub_supported(file_download) is True
+    module = parallel_http._http_module()
+    assert isinstance(get_session(), module.Client)
+    assert (
+        module.__name__ == {1: "httpx", 2: "httpx2"}[int(huggingface_hub.__version__.split(".")[0])]
+    )
 
 
 class _FakePsutil:

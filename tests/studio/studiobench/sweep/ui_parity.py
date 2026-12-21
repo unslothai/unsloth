@@ -2019,8 +2019,8 @@ def cross_side_mismatch(
 
 
 def shards_of(pattern: str) -> list[Path]:
-    root = Path(pattern).parent if "/" in pattern else Path(".")
-    stem = Path(pattern).name
+    path = Path(pattern)
+    root, stem = path.parent, path.name
     return sorted(p / "payload.jsonl" for p in root.glob(stem) if (p / "payload.jsonl").exists())
 
 

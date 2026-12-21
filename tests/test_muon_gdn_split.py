@@ -12,6 +12,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
@@ -31,7 +32,7 @@ from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 
 LR = 2e-3
 # On a GPU host the gated delta net binds fla's Triton kernels, which cannot read CPU tensors.
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
 
 
 def _model():

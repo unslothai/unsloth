@@ -552,6 +552,10 @@ async def logout(
         storage.revoke_user_refresh_tokens(current_subject, account_id = _key_account_scope())
     except Exception:
         pass
+    from state import resumable_streams
+    from utils.account_context import current_account_id
+
+    resumable_streams.cancel_owner((current_account_id(), current_subject))
     if current_subject == storage.DEFAULT_ADMIN_USERNAME:
         try:
             request.app.state.bootstrap_password = None

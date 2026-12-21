@@ -738,10 +738,16 @@ def test_residual_init_export_before_training_is_the_checkpoint(tmp_path, init):
     # PiSSA / OLoRA subtract the initial adapter from the live base. The writer rereads the original checkpoint, so
     # it must add the delta relative to it (zero before training), not the adapter's full contribution.
     import unsloth  # noqa: F401
-    from unsloth.models._utils import snapshot_residual_lora_init
+    from unsloth.models._utils import lora_relative_to_original_base, snapshot_residual_lora_init
 
     model = _export_setup(tmp_path, init_lora_weights = init)
     snapshot_residual_lora_init(model, init)
+    # Exactly zero before the bf16 cast too: a delta that only cancels to the GEMM's rounding moves a near-zero
+    # weight by an ulp on CPUs whose BLAS accumulates in another order, which this host's rounding may hide.
+    deltas = _inkling2()._inkling2_lora_deltas(model)
+    with lora_relative_to_original_base(model):
+        residue = {k: float(f().abs().max()) for k, f in deltas.items()}
+    assert residue and not any(residue.values()), max(residue.items(), key = lambda kv: kv[1])
     _inkling2().save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
     original, merged = _checkpoint(tmp_path / "base"), _checkpoint(tmp_path / "merged")
     assert original.keys() == merged.keys()
@@ -870,6 +876,62 @@ def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
         )
         got = deltas[f"{inkling2._peft_name(name)}.{module.parameter_name}"]()
         assert torch.allclose(got, expected), name
+
+
+def test_expert_delta_relative_to_residual_snapshot(tmp_path):
+    # Experts subtract the snapshot themselves: exactly zero while the factors equal it, s B A - s0 B0 A0 after.
+    from peft.tuners.lora.layer import ParamWrapper
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    torch.manual_seed(5)
+    wrappers = {n: m for n, m in model.named_modules() if isinstance(m, ParamWrapper)}
+    assert wrappers
+    for module in wrappers.values():
+        for factor in (module.lora_A["default"].weight, module.lora_B["default"].weight):
+            factor.data.normal_(0, 0.1)
+        module._unsloth_initial_lora = {
+            "default": (
+                module.lora_A["default"].weight.detach().clone(),
+                module.lora_B["default"].weight.detach().clone(),
+                module.scaling["default"],
+            )
+        }
+    from unsloth.models._utils import lora_relative_to_original_base
+
+    inkling2 = _inkling2()
+    deltas = inkling2._inkling2_lora_deltas(model)
+    keys = {n: f"{inkling2._peft_name(n)}.{m.parameter_name}" for n, m in wrappers.items()}
+    # Evaluated inside the swap, as the writer does: the expert terms are bound before it.
+    with lora_relative_to_original_base(model):
+        assert all(not deltas[k]().any() for k in keys.values())
+    for name, module in wrappers.items():
+        A0, B0, s0 = module._unsloth_initial_lora["default"]
+        module.lora_A["default"].weight.data.add_(torch.randn_like(A0) * 0.01)
+        module.lora_B["default"].weight.data.add_(torch.randn_like(B0) * 0.01)
+        module.scaling["default"] = s0 * 1.5
+        E = module.num_experts
+        pattern = (
+            "o r e, e r i -> e o i"
+            if getattr(module, "_did_swap_in_out_features", False)
+            else "o r e, e r i -> e i o"
+        )
+
+        def product(A, B):
+            A, B = A.detach().double(), B.detach().double()
+            return torch.einsum(
+                pattern, B.reshape(B.shape[0], -1, E), A.reshape(E, -1, A.shape[-1])
+            )
+
+        expected = (
+            product(module.lora_A["default"].weight, module.lora_B["default"].weight) * (s0 * 1.5)
+            - product(A0, B0) * s0
+        )
+        bound = inkling2._inkling2_lora_deltas(model)[keys[name]]
+        with lora_relative_to_original_base(model):
+            got, sliced = bound().double(), bound([0]).double()
+        assert expected.abs().max() > 1e-4
+        assert torch.allclose(got, expected, atol = 1e-6, rtol = 0), name
+        assert torch.allclose(sliced, expected[:1], atol = 1e-6, rtol = 0)
 
 
 def test_float32_export_writes_float32_merge(tmp_path):
@@ -1160,20 +1222,22 @@ def test_message_checkpoint_inlines_only_the_stock_norm(monkeypatch):
     m = _inkling2()
     model = _tiny(loop = True)
     norm = model.model.language_model.message_input.norm
-    assert m._message_norm(norm) == float(norm.eps)
+    # transformers 5.24 stores it as eps, later releases as variance_epsilon.
+    eps = float(getattr(norm, "eps", getattr(norm, "variance_epsilon", None)))
+    assert m._message_norm(norm) == eps
     handle = norm.register_forward_hook(lambda *_: None)
     assert m._message_norm(norm) is norm
     handle.remove()
     monkeypatch.setattr(norm, "forward", lambda x: x)
     assert m._message_norm(norm) is norm
     monkeypatch.delattr(norm, "forward")
-    assert m._message_norm(norm) == float(norm.eps)
+    assert m._message_norm(norm) == eps
     # The inlined eps and the module call give the same values bit for bit.
     x = torch.randn(2, 3, 4, 8, generator = torch.Generator().manual_seed(0))
     q = torch.randn(1, 3, 1, 8, generator = torch.Generator().manual_seed(1))
     args = (x[..., :3, :], x[..., 3, :], 0)
     assert torch.equal(
-        m._message_input_math(q, float(norm.eps), 8**-0.5, *args),
+        m._message_input_math(q, eps, 8**-0.5, *args),
         m._message_input_math(q, norm, 8**-0.5, *args),
     )
 

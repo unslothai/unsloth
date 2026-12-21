@@ -289,6 +289,139 @@ def test_vectors_superseded_mid_encode_are_not_written_over_the_new_index(models
         assert c.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0] == 3
 
 
+def test_an_upload_pinned_before_a_switch_leaves_the_new_index_alone(models, tmp_path):
+    kb, thread = store.kb_scope("K13"), store.thread_scope("T13")
+    _ingest(tmp_path, kb, "a.txt", "alpha bravo")
+    models["model"] = NEW
+    (tmp_path / "b.txt").write_text("kilo lima mike", encoding = "utf-8")
+    fresh = ingestion.start_ingestion(
+        kb, None, None, "b.txt", str(tmp_path / "b.txt"), background = False
+    )[0]
+    late = _ingest(tmp_path, thread, "c.txt", "golf hotel")  # pinned to OLD before the switch
+
+    def top_hit(scope, query):
+        with _connect() as c:
+            return retrieval.retrieve_dense(c, scope, query, k = 5, model_name = NEW)[0].chunk_id
+
+    with _connect() as c:
+        # The selected model's write resized the table; the late write did not.
+        assert rag_db.vec_table_dim(c) == WIDTHS[NEW]
+        assert store.get_document(c, late)["status"] == "completed"
+        assert [cid for cid, _ in store.search_lexical(c, thread, "golf", 5)] == [f"{late}:0"]
+    assert top_hit(kb, "kilo lima mike") == f"{fresh}:0"
+    assert _row(late)[0] == rag_db.VECTORS_DROPPED + embeddings.embedding_identity(OLD)
+    assert reembed.stale_counts() == {"documents": 2, "archived": 0}
+    assert _run_job()["done"] == 2
+    assert top_hit(thread, "golf hotel") == f"{late}:0"
+
+
+def test_web_ranking_pinned_before_a_switch_keeps_the_new_index(models, tmp_path):
+    from core.rag import web_rank
+
+    kb = store.kb_scope("K14")
+    _ingest(tmp_path, kb, "a.txt", "alpha bravo")
+    models["model"] = NEW
+    (tmp_path / "b.txt").write_text("kilo lima mike", encoding = "utf-8")
+    fresh = ingestion.start_ingestion(
+        kb, None, None, "b.txt", str(tmp_path / "b.txt"), background = False
+    )[0]
+    text, _ = web_rank.retrieve_web_chunks(
+        [{"title": "page", "text": "golf hotel india"}],
+        "golf",
+        top_n = 3,
+        min_score = 0.0,
+        model_name = OLD,
+    )
+    assert "golf hotel india" in text  # keyword ranking still answers
+    with _connect() as c:
+        assert rag_db.vec_table_dim(c) == WIDTHS[NEW]
+        hits = retrieval.retrieve_dense(c, kb, "kilo lima mike", k = 5, model_name = NEW)
+    assert hits[0].chunk_id == f"{fresh}:0"
+
+
+def _resize_attempt(old_model, identity = None):
+    """The selected model writes first; then ``old_model`` writes at another width. Returns the table
+    width and whether the second document was left for Re-embed."""
+    with _connect() as c:
+        for doc, model, width in (("d1", NEW, WIDTHS[NEW]), ("d2", old_model, WIDTHS[OLD])):
+            store.create_document(
+                c,
+                scope = "kb_x",
+                filename = doc,
+                sha256 = doc,
+                document_id = doc,
+                embedding_model = identity if doc == "d2" else None,
+            )
+            chunk = chunking.Chunk(f"text {doc}", 2, None, 0, 0, 0, 6)
+            store.add_chunks(c, "kb_x", doc, [chunk], [[0.5] * width], model_name = model)
+        dropped = (store.get_document(c, "d2")["embedding_model"] or "").startswith(
+            rag_db.VECTORS_DROPPED
+        )
+        return rag_db.vec_table_dim(c), dropped
+
+
+def test_an_unreadable_setting_never_resizes_the_table(models, monkeypatch):
+    def stale_cache(fresh = False):  # the cache still holds the model from before the switch
+        if fresh:
+            raise OSError("settings store locked")
+        return OLD
+
+    monkeypatch.setattr(config, "effective_embedding_model", stale_cache)
+    assert _resize_attempt(OLD) == (WIDTHS[NEW], True)
+
+
+def test_a_connection_moved_to_another_server_never_resizes_the_table(models, monkeypatch):
+    from core.rag import embed_connection
+
+    models["model"] = NEW
+    monkeypatch.setattr(config, "is_connection_model", lambda name: name == NEW)
+    monkeypatch.setattr(
+        embed_connection, "connection_identity", lambda name: "connection:new-server"
+    )
+    # The same saved name, encoded against the server it pointed at before the edit.
+    assert _resize_attempt(NEW, identity = "connection:old-server") == (WIDTHS[NEW], True)
+
+
+def test_a_resize_cannot_slip_between_the_width_check_and_the_write(models, monkeypatch):
+    # The selected model switched to NEW after web ranking pinned OLD, whose width the table still has.
+    with _connect() as c:
+        rag_db.ensure_vec(c, WIDTHS[OLD])
+        c.commit()
+    models["model"] = NEW
+    checked, resized = threading.Event(), threading.Event()
+    real = rag_db.vec_table_dim
+
+    def pause_after_the_check(conn):
+        width = real(conn)
+        if threading.current_thread() is threading.main_thread() and not checked.is_set():
+            checked.set()
+            resized.wait(2)  # gives the selected model's writer its chance to resize here
+        return width
+
+    def selected_writer():
+        assert checked.wait(5)
+        with _connect() as c:
+            store.create_document(c, scope = "kb_n", filename = "n", sha256 = "n", document_id = "n")
+            chunk = chunking.Chunk("text n", 2, None, 0, 0, 0, 6)
+            store.add_chunks(c, "kb_n", "n", [chunk], [[0.5] * WIDTHS[NEW]], model_name = NEW)
+        resized.set()
+
+    monkeypatch.setattr(rag_db, "vec_table_dim", pause_after_the_check)
+    writer = threading.Thread(target = selected_writer)
+    writer.start()
+    with _connect() as c:
+        store.create_document(c, scope = "kb_o", filename = "o", sha256 = "o", document_id = "o")
+        assert not c.in_transaction  # as web ranking calls it
+        chunk = chunking.Chunk("text o", 2, None, 0, 0, 0, 6)
+        store.add_chunks(c, "kb_o", "o", [chunk], [[0.5] * WIDTHS[OLD]], model_name = OLD)
+    writer.join(10)
+    monkeypatch.setattr(rag_db, "vec_table_dim", real)
+    with _connect() as c:
+        assert rag_db.vec_table_dim(c) == WIDTHS[NEW]
+        assert store.get_document(c, "n")["embedding_model"] is None
+        assert c.execute("SELECT chunk_id FROM chunks_vec").fetchall()[0][0] == "n:0"
+
+
 def test_documents_a_width_change_stripped_stay_stale_after_switching_back(models, tmp_path):
     ids = [_ingest(tmp_path, store.kb_scope("K9"), f"{n}.txt", f"text {n}") for n in "ab"]
     models.update(model = NEW, fail = lambda t: t == ["text a"] and reembed.cancel() and False)

@@ -12,6 +12,8 @@ import pytest
 
 from models.inference import ChatCompletionRequest, ChatMessage
 from routes.inference import _client_catalog_keeps_passthrough as _keeps, openai_chat_completions
+from state import resumable_streams
+from utils.account_context import current_account_id
 from core.inference.api_monitor import ApiMonitor
 from core.inference.mcp_images import count_image_parts
 
@@ -1131,6 +1133,8 @@ def test_streaming_generator_error_closes_cleanly(monkeypatch):
 
 def test_streaming_disconnect_resets_once(monkeypatch):
     class _DisconnectRequest(_Request):
+        headers = {}
+
         async def is_disconnected(self):
             return True
 
@@ -1146,6 +1150,38 @@ def test_streaming_disconnect_resets_once(monkeypatch):
 
     asyncio.run(_run())
     assert backend.reset_count == 1
+
+
+def test_resumable_ui_stream_survives_disconnect(monkeypatch):
+    stream_id = "b" * 32
+
+    class _DisconnectRequest(_Request):
+        headers = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": stream_id}
+
+        async def is_disconnected(self):
+            return True
+
+    backend = _ScriptedBackend(_fixed("a", "ab", "abc"))
+    payload = _request(tools = [LOOKUP_TOOL], stream = True)
+    _install(monkeypatch, backend)
+
+    async def _run():
+        resp = await openai_chat_completions(
+            payload, request = _DisconnectRequest(), current_subject = "u"
+        )
+        first = await resp.body_iterator.__anext__()
+        await resp.body_iterator.aclose()
+        stream = resumable_streams._STREAMS[stream_id]
+        await stream.task
+        owner = (current_account_id(), "u")
+        rest = resumable_streams.resume(stream_id, owner, len(first))
+        tail = b"".join([c async for c in rest])
+        return first, tail
+
+    first, tail = asyncio.run(_run())
+    assert backend.reset_count == 0
+    assert b"[DONE]" in first + tail
+    assert tail
 
 
 def test_mlx_uses_same_path(monkeypatch):
@@ -2587,6 +2623,29 @@ def test_audio_beside_a_clip_is_refused_before_any_dispatch(monkeypatch):
     assert exc.value.status_code == 400
     assert exc.value.detail == inf._AUDIO_VIDEO_INPUT_DETAIL
     assert backend.calls == []
+
+
+@pytest.mark.parametrize("constrained", [False, True])
+def test_mlx_chat_dispatches_audio_with_video(monkeypatch, constrained):
+    import routes.inference as inf
+
+    backend = _vision_backend("a plain answer")
+    backend.models["sf-model"]["has_video_input"] = True
+    payload = _request(video_base64 = "AAAAGGZ0eXBtcDQy", audio_base64 = "AAAA", stream = False)
+    backend.models["sf-model"].update(is_mlx = True, chat_audio = True, has_audio_input = True)
+    monkeypatch.setattr(inf, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inf, "_decode_audio_clips", lambda clips: [[0.0]] * len(clips))
+    schema = {"type": "json_schema", "json_schema": {"name": "a", "schema": {"type": "object"}}}
+    if constrained:
+        pytest.importorskip("llguidance.mlx")
+    lone = payload.model_copy(
+        update = {"response_format": schema if constrained else None, "messages": []}
+    )
+    _call(lone, monkeypatch, backend)
+    call = backend.calls[0]
+    assert call["videos"] and call["audios"] == [[0.0]]
+    assert bool(call.get("response_format")) == constrained
+    assert call["messages"][-1]["content"] == [{"type": "audio"}]
 
 
 def test_inkling_nudge_retry_keeps_literal_think_tags(monkeypatch):

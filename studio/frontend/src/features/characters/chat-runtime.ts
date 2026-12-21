@@ -201,6 +201,7 @@ export async function prepareCharacterRun(
     /** Resolved once per send, so the speaker cannot change between its model and its prompt. */
     turn?: CharacterTurn | null;
     model?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
+    modelName?: string;
   },
 ): Promise<CharacterRun | null> {
   const { threadId, messages } = args;
@@ -216,6 +217,7 @@ export async function prepareCharacterRun(
     scene: scene.settings,
     ...input,
     options,
+    model: args.modelName,
   });
   const byId = new Map(chat.map((m, index) => [m.id, built.texts[index]]));
   const unsent = new Set(chat.filter((_m, index) => !built.sent[index]).map((m) => m.id));

@@ -147,11 +147,12 @@ def test_gpu_loader_uses_the_shared_rope_helpers():
     assert set(_HELPERS) <= imported
     for call in (
         "_user_rope_scaling(model_config, rope_scaling)",
-        "_extended_rope_scaling(model_config, factor)",
+        "_extended_rope_scaling(model_config, factor, gguf_native_type)",
         "factor = max_seq_length / model_max_seq_length",
         "max_position_embeddings = max(max_seq_length, model_max_seq_length)",
     ):
-        assert call in source, call
+        # Whitespace-blind: the formatter wraps a call that grows past the line length.
+        assert "".join(call.split()) in "".join(source.split()), call
 
 
 def test_rope_module_is_loadable_by_file_without_torch():
@@ -293,6 +294,12 @@ def test_only_the_fastllamamodel_family_gets_automatic_scaling():
     llama = transformers.LlamaConfig(max_position_embeddings = 512)
     assert rope.load_rope_overrides(llama, None, 2048)["max_position_embeddings"] == 2048
     gemma3 = transformers.Gemma3TextConfig(max_position_embeddings = 512)
-    if rope._per_layer_type_rope(gemma3):
+    if (
+        isinstance(getattr(gemma3, "rope_parameters", None), dict)
+        and "full_attention" in gemma3.rope_parameters
+    ):
+        # A caller's flat dict goes to full attention; sliding attention keeps its own RoPE.
         caller = {"rope_type": "linear", "factor": 4.0}
-        assert "rope_scaling" not in rope.load_rope_overrides(gemma3, caller, 256)
+        applied = rope.load_rope_overrides(gemma3, caller, 256)["rope_scaling"]
+        assert applied["sliding_attention"] == gemma3.rope_parameters["sliding_attention"]
+        assert applied["full_attention"]["rope_type"] == "linear"

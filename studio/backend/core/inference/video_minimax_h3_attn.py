@@ -557,8 +557,14 @@ def install_strided_attention(
 # Use a ragged length so timing includes the last partial key tile.
 _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
-# {(card index, flash load, native backend): INT8 won}
+GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
+GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
 _GFX1151_VIDEO_RACES: dict = {}
+
+
+def _video_race_layout(index: int) -> tuple:
+    """Read per call: flipping any of these re-races this card."""
+    return (_i8.vblk_enabled(), _i8.native_p_enabled(), (index, 128, "triton") in _i8._VBLK_BROKEN)
 
 
 def _video_race_won(ms: dict, flash: bool) -> bool:
@@ -567,15 +573,18 @@ def _video_race_won(ms: dict, flash: bool) -> bool:
     return 0 < ms["int8"] < 0.85 * incumbent
 
 
+_GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
+
+
 def install_gfx1151_video_auto(
     transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
 ) -> int:
-    """Race only the resident, hosted Linux H3 video blocks. Leave the refiner alone."""
     import sys
     import torch
 
+    windows = sys.platform == "win32" and os.environ.get(GFX1151_WIN_RACE_ENV) == "1"
     if (
-        sys.platform != "linux"
+        (sys.platform != "linux" and not windows)
         or not _enabled(GFX1151_VIDEO_RACE_ENV)
         or dtype != torch.bfloat16
         or not is_rocm_torch(torch)
@@ -613,24 +622,29 @@ def install_gfx1151_video_auto(
             return 0
         flash = "flash" in backends
         native = None if None in backends else "native"
-        with torch.no_grad(), torch.cuda.device(dev):
-            check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
-            if not check.get("ok") or not (check.get("long") or {}).get("ok"):
-                return 0
-            # One race per card and incumbent per process: a reload reuses it
-            key = (index, flash, native)
-            if key not in _GFX1151_VIDEO_RACES:
-                q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
-                arms = {
-                    "native": lambda: _video_dispatch(q, k, v, native),
-                    "int8": lambda: _i8.int8_attention(q, k, v),
-                }
-                if flash:
-                    arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
-                ms = _i8._median_ms(arms)
-                del q, k, v, arms
-                _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
-                logger.info("video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms)
+        key = (index, flash, native) + _video_race_layout(index)
+        deferred = windows and key not in _GFX1151_VIDEO_RACES
+        if deferred:
+            check = {"ok": True, "impl": "triton", "deferred": "to the first render"}
+        else:
+            with torch.no_grad(), torch.cuda.device(dev):
+                check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
+                if not check.get("ok") or not (check.get("long") or {}).get("ok"):
+                    return 0
+                if key not in _GFX1151_VIDEO_RACES:
+                    q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
+                    arms = {
+                        "native": lambda: _video_dispatch(q, k, v, native),
+                        "int8": lambda: _i8.int8_attention(q, k, v),
+                    }
+                    if flash:
+                        arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
+                    ms = _i8._median_ms(arms)
+                    del q, k, v, arms
+                    _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
+                    logger.info(
+                        "video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms
+                    )
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 
@@ -654,6 +668,9 @@ def install_gfx1151_video_auto(
             return 0
         for m in modules:
             m.processor._unsloth_gfx1151_video = True
+        transformer.__dict__[_GFX1151_STOCK_ATTR] = saved
+        if deferred:
+            transformer.__dict__[GFX1151_WIN_PROBE_ATTR] = (key, dev, dtype)
         installed = True
         return count
     except Exception as exc:  # noqa: BLE001 - an unavailable probe keeps the entire stock path
@@ -663,6 +680,44 @@ def install_gfx1151_video_auto(
         if not installed:
             for m, proc in saved.items():
                 m.set_processor(proc)
+
+
+def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bool]:
+    """Run the deferred Windows INT8 check once. Untimed: a race flips on noise at INT8's ~15% margin."""
+    import torch
+
+    state = getattr(transformer, "__dict__", None)
+    pending = state.pop(GFX1151_WIN_PROBE_ATTR, None) if state is not None else None
+    if pending is None:
+        return None
+    key, dev, dtype = pending
+    log = logger if logger is not None else _i8._log()
+    try:
+        with torch.no_grad(), torch.cuda.device(dev):
+            check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
+            won = bool(check.get("ok")) and bool((check.get("long") or {}).get("ok"))
+            if won:
+                q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
+                first = _i8.int8_attention(q, k, v)
+                won = bool(torch.isfinite(first).all()) and torch.equal(
+                    first, _i8.int8_attention(q, k, v)
+                )
+                del q, k, v, first
+    except Exception as exc:  # noqa: BLE001
+        log.info("video.h3_attn: gfx1151 video Windows INT8 probe raised: %s", exc)
+        won = False
+    _GFX1151_VIDEO_RACES[key] = won
+    log.info("video.h3_attn: gfx1151 video Windows opt-in, race skipped, INT8 probe ok=%s", won)
+    stock = state.pop(_GFX1151_STOCK_ATTR, {})
+    if not won:
+        remove_int8_exact_start(transformer)
+        _i8.remove_int8_attention(transformer)
+        for m, proc in stock.items():
+            m.set_processor(proc)
+        log.warning(
+            "video.h3_attn: gfx1151 video Windows INT8 probe failed, INT8 attention off for this load"
+        )
+    return won
 
 
 def _video_dispatch(q: Any, k: Any, v: Any, backend: Optional[str]) -> Any:
@@ -930,6 +985,10 @@ def finish_h3_int8_auto(
         if not install_int8_exact_start(transformer, pipe, steps, logger = logger):
             raise RuntimeError("no INT8 attention processor took it")
         reason = f"{_i8.resolved_entry(policy, status_pipe)[2]}, the first {int(steps)} denoise steps on 16-bit attention"
+        state = getattr(transformer, "__dict__", {})
+        # keep the stock processors while a Windows probe is pending: it may take INT8 off
+        if GFX1151_WIN_PROBE_ATTR not in state:
+            state.pop(_GFX1151_STOCK_ATTR, None)
         return modules, reason
     except Exception as exc:  # noqa: BLE001 -- back to 16-bit attention
         try:
@@ -937,6 +996,8 @@ def finish_h3_int8_auto(
         except Exception:  # noqa: BLE001
             pass
         _i8.remove_int8_attention(transformer)
+        for m, proc in getattr(transformer, "__dict__", {}).pop(_GFX1151_STOCK_ATTR, {}).items():
+            m.set_processor(proc)
         if logger is not None:
             logger.warning(
                 "video.h3_attn: INT8 attention exact start failed, INT8 attention off: %s", exc

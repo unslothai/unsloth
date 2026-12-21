@@ -47,6 +47,7 @@ def _exchange(
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured["path"] = request.url.path
+        captured["headers"] = request.headers
         captured["body"] = json.loads(request.content.decode("utf-8"))
         if request.url.path.endswith("/responses"):
             content = (
@@ -188,6 +189,17 @@ def test_regional_openai_hosts_keep_responses_wire_behavior(base_url):
     )
     assert [part["type"] for part in built[0]["content"]] == ["text", "reasoning"]
     assert [part["type"] for part in built[1]["content"]] == ["text", "input_document"]
+
+
+@pytest.mark.parametrize("suffix", ["openai.azure.com", "services.ai.azure.com"])
+@pytest.mark.parametrize("root_dot", ["", "."])
+def test_azure_responses_auth_and_sampling_ignore_the_dns_root_dot(suffix, root_dot):
+    base = f"https://team.{suffix}{root_dot}/openai/v1"
+    sent = _exchange("custom", base, "responses", temperature = 0.5, top_p = 0.9)
+    assert sent["path"] == "/openai/v1/responses"
+    assert sent["headers"].get("api-key") == "sk-test"
+    assert "Authorization" not in sent["headers"]
+    assert "temperature" not in sent["body"] and "top_p" not in sent["body"]
 
 
 def test_saved_openai_responses_opt_in_survives_the_configuration_pipeline(tmp_path, monkeypatch):

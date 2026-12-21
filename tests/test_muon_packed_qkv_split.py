@@ -68,6 +68,19 @@ def _model(arch):
     return transformers.AutoModelForCausalLM.from_config(_config(arch)).float()
 
 
+def _trainable_model(arch):
+    model = _model(arch)
+    if arch == "dbrx":
+        # Some transformers releases (5.5.x) size the DBRX router on ffn_hidden_size instead of
+        # d_model, so plain transformers cannot run a forward pass when the two differ.
+        router = [m for n, m in model.named_modules() if n.endswith("router.layer")]
+        if router and router[0].in_features != H:
+            pytest.skip(
+                f"transformers {transformers.__version__} builds the DBRX router on ffn_hidden_size"
+            )
+    return model
+
+
 _LAYOUTS = {
     "mpt": [("Wqkv.weight", 0, (H, H, H))],
     "dbrx": [
@@ -147,7 +160,7 @@ def test_dbrx_backend_subclass_is_matched():
 @pytest.mark.parametrize("split", [True, False])
 @pytest.mark.parametrize("arch", list(_LAYOUTS))
 def test_trainer_kwargs_split_packed_matches_fp64_oracle(arch, split):
-    model = _model(arch)
+    model = _trainable_model(arch)
     flag = "true" if split else "false"
     cls, kwargs = M.get_muon_cls_and_kwargs(
         _args(f"momentum_8bit=false,ns_dtype=float32,split_fused={flag}"), model
@@ -179,7 +192,7 @@ def test_8bit_momentum_split_packed(arch, monkeypatch):
     # The row-wise 8-bit momentum cannot be sliced by column, so GPT-2's c_attn stays one matrix.
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "0")
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_SR", "0")
-    model = _model(arch)
+    model = _trainable_model(arch)
     cls, kwargs = M.get_muon_cls_and_kwargs(_args("momentum_8bit=true,ns_dtype=float32"), model)
     opt = cls([p for p in model.parameters() if p.requires_grad], **kwargs)
     ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))

@@ -101,20 +101,20 @@ test("the scan's gguf_adapter reaches the chat store", () => {
   );
 });
 
-test("GGUF run settings offer a LoRA Adapter row outside Advanced", () => {
+test("GGUF run settings offer a LoRA Adapter row inside Advanced", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );
   assert.match(page, /function LoraAdapterRow\(/);
   const row = page.indexOf("<LoraAdapterRow");
-  const toggle = page.indexOf("<AdvancedSettingsToggle", row);
+  const toggle = page.lastIndexOf("<AdvancedSettingsToggle", row);
   assert.ok(
-    row > 0 && toggle > row,
-    "the row renders before the Advanced toggle",
+    toggle > 0 && row > toggle,
+    "the row renders after the Advanced toggle",
   );
   assert.match(
     page,
-    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    /\{showAdvanced && isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
   assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);
