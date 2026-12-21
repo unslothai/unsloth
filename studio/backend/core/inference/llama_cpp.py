@@ -37974,9 +37974,18 @@ class LlamaCppBackend:
             model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get(
                 "LLAMA_ARG_MODEL"
             )
-            if not model:
-                return frozenset(), frozenset()
-            return _gguf_weight_types(model)
+            experts, other = _gguf_weight_types(model) if model else (frozenset(), frozenset())
+            # A local draft / MTP GGUF (-md) runs MMQ prefill in the same process, so its FP4 tensors count too.
+            draft, draft_remote = _extra_args_mtp_draft_source(cmd, env)
+            if draft and not draft_remote and os.path.isfile(draft):
+                try:
+                    draft_experts, draft_other = _gguf_weight_types(draft)
+                except Exception as exc:  # noqa: BLE001
+                    # an unreadable draft must not drop the main model's decision
+                    logger.debug("%s draft probe failed: %s", _CUDA_MMQ_PREC_ENV, exc)
+                else:
+                    experts, other = experts | draft_experts, other | draft_other
+            return experts, other
 
         value = _fp4_act_prec_value(
             env,
