@@ -88,7 +88,7 @@ export function withSandboxAttachmentPaths<
       const path = JSON.stringify(copy.path);
       // By content, not name: an .epub sent before its text was inlined still holds only a placeholder.
       const note = image || (isToolOnlyAttachmentName(name) && !hasInlineText(content))
-        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${image && canViewImages ? ". To catch small details or take a closer look, crop it and view the crops" : ""}]`
+        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${image && canViewImages ? ". To catch small details or take a closer look, you can crop it and *view* the crops" : ""}]`
         : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}]`;
       return {
         ...(attachment as object),
