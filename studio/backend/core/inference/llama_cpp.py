@@ -812,7 +812,6 @@ class _StreamingJsonData:
 
     def __init__(self):
         self.prefix = ""
-        self.after_header = False
         self.opener = ""
         self.closer = ""
         self.depth = 0
@@ -822,7 +821,6 @@ class _StreamingJsonData:
     def _start(self, text: str) -> int:
         # Step past complete scalar fields ({"v":1,"rows":[...); keys are decoded (na\u006de)
         # and any malformed field is left to the classifier's recovery.
-        self.after_header = False
         if not text.startswith("{"):
             return -1
         decoder = json.JSONDecoder()
@@ -859,7 +857,6 @@ class _StreamingJsonData:
                 i += 1
             if not text.startswith(",", i):
                 return -1
-            self.after_header = True
             i += 1
         return -1
 
@@ -60843,10 +60840,8 @@ class LlamaCppBackend:
                 and len(probe) >= _MAX_BARE_JSON_BUFFER
                 and _json_data.incomplete(probe)
             ):
-                if not _json_data.after_header:
-                    return cleaned
-                # Preserve the pending-key hold even on mismatched delimiters.
-                # It counts both bracket types, while the name scan counts just one.
+                # Preserve the pending-key hold even on mismatched delimiters, also for a
+                # first-field container: it counts both bracket types, the name scan just one.
                 kept = answer
             else:
                 kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
