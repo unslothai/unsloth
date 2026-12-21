@@ -13707,6 +13707,22 @@ def _edit_file_parse_edits(raw) -> "tuple[list[tuple[str, str, bool]], str]":
     return edits, ""
 
 
+def _edit_match_examples(text: str, old: str, start: int) -> str:
+    examples = []
+    cursor, line = 0, 1
+    while start >= 0 and len(examples) < 3:
+        line += text.count("\n", cursor, start)
+        left, right = _edit_file_line_window(text, start, 2)
+        sample = text[max(left, start - 72) : min(right, start + 72)]
+        examples.append(f"line {line}: {json.dumps(sample, ensure_ascii = False)}")
+        cursor = start
+        start = text.find(old, start + 1)
+    count = "at least 4" if start >= 0 else str(len(examples))
+    return f"{count} places. Include more context to select one. File excerpts:\n" + "\n".join(
+        examples
+    )
+
+
 def _edit_file_apply_all(
     before: str, edits: "list[tuple[str, str, bool]]", name: str
 ) -> "tuple[str, int, str, str, int, str]":
@@ -13726,8 +13742,8 @@ def _edit_file_apply_all(
                     "may be empty, and only to create the file."
                 ),
             )
-        count = before.count(old)
-        if count == 0:
+        start = before.find(old)
+        if start < 0:
             return (
                 "",
                 0,
@@ -13740,7 +13756,8 @@ def _edit_file_apply_all(
                     "copy the text to replace out of it."
                 ),
             )
-        if count > 1 and not replace_all:
+        # str.count misses overlapping candidates, e.g. two blank lines in a run of three.
+        if not replace_all and before.find(old, start + 1) >= 0:
             return (
                 "",
                 0,
@@ -13748,12 +13765,11 @@ def _edit_file_apply_all(
                 "",
                 0,
                 (
-                    f"Error: edit {index}'s 'old_string' matches {count} places in {name}. "
-                    "Include surrounding lines to make it unique, or set replace_all on that "
-                    f"entry to change all {count}."
+                    f"Error: edit {index}'s 'old_string' in {name} matches "
+                    + _edit_match_examples(before, old, start)
                 ),
             )
-        # One entry needs no spans; str.replace avoids millions of span tuples.
+        count = before.count(old) if replace_all else 1
         if replace_all and len(edits) == 1:
             after = before.replace(old, new)
             first = before.find(old)
@@ -13772,7 +13788,6 @@ def _edit_file_apply_all(
                     "'old_string'."
                 ),
             )
-        start = before.find(old)
         while start >= 0:
             spans.append((start, start + len(old), new, index))
             if not replace_all:
