@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import math
 import operator
 import os
 import sys
@@ -117,15 +118,77 @@ _XFORMERS_FP32_UNSUPPORTED = (
 )
 
 
+# ROCm with both AOTriton kernels refused (gfx1200) leaves the math backend, whose (..., Lq, Lk) scores
+# ran out of memory at step 1 on a 16 GB card at 8k context. Big calls run in row chunks instead,
+# each recomputed in backward, so only one chunk's scores are live.
+_ROCM_MATH_SCORES_BUDGET = 256 << 20
+_SDPA_ARG_NAMES = ("query", "key", "value", "attn_mask", "dropout_p", "is_causal", "scale", "enable_gqa")
+
+
+def _sdpa_rows(sdpa, query, key, value, attn_mask, is_causal, start, stop, kwargs):
+    query = query[..., start:stop, :]
+    if is_causal:
+        # Top-left causal, as SDPA's is_causal: row i sees keys 0..i.
+        keys = min(stop, key.shape[-2])
+        key, value = key[..., :keys, :], value[..., :keys, :]
+        rows = torch.arange(start, stop, device = query.device)
+        attn_mask = rows[:, None] >= torch.arange(keys, device = query.device)[None, :]
+    elif isinstance(attn_mask, Tensor) and attn_mask.dim() >= 2 and attn_mask.shape[-2] != 1:
+        attn_mask = attn_mask[..., start:stop, :]
+    return sdpa(query, key, value, attn_mask = attn_mask, **kwargs)
+
+
+def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
+    """sdpa(*args, **kwargs) in query-row chunks when its scores exceed the budget, else None."""
+    if len(args) > len(_SDPA_ARG_NAMES) or torch.compiler.is_compiling():
+        return None
+    call = dict(zip(_SDPA_ARG_NAMES, args))
+    if set(call) & set(kwargs) or set(kwargs) - set(_SDPA_ARG_NAMES):
+        return None
+    call.update(kwargs)
+    query, key, value = call.pop("query", None), call.pop("key", None), call.pop("value", None)
+    if not all(isinstance(t, Tensor) and t.dim() >= 2 and not t.is_nested for t in (query, key, value)):
+        return None
+    if call.pop("dropout_p", 0.0):
+        return None
+    attn_mask = call.pop("attn_mask", None)
+    is_causal = bool(call.pop("is_causal", False))
+    if is_causal and attn_mask is not None:
+        return None
+    q_len = query.shape[-2]
+    row_bytes = math.prod(query.shape[:-2]) * key.shape[-2] * 4
+    if row_bytes * q_len <= _ROCM_MATH_SCORES_BUDGET:
+        return None
+    chunk = max(1, _ROCM_MATH_SCORES_BUDGET // row_bytes)
+    inputs = (query, key, value) + ((attn_mask,) if isinstance(attn_mask, Tensor) else ())
+    recompute = torch.is_grad_enabled() and any(t.requires_grad for t in inputs)
+    outs = []
+    for start in range(0, q_len, chunk):
+        part = (sdpa, query, key, value, attn_mask, is_causal, start, min(start + chunk, q_len), call)
+        if recompute:
+            outs.append(torch.utils.checkpoint.checkpoint(_sdpa_rows, *part, use_reentrant = False))
+        else:
+            outs.append(_sdpa_rows(*part))
+    return torch.cat(outs, dim = -2)
+
+
+def _rocm_guarded_sdpa(sdpa, index, args, kwargs):
+    with _sdpa_kernel(_CUDNN_FREE_BACKENDS[index]):
+        if index == 4:  # math only
+            out = _rocm_chunked_math_sdpa(sdpa, args, kwargs)
+            if out is not None:
+                return out
+        return sdpa(*args, **kwargs)
+
+
 def scaled_dot_product_attention(*args, **kwargs):
     """The only SDPA entry point here (tests/utils/test_rocm_sdpa_check.py enforces it), so ROCm
     kernels refused by rocm_sdpa_check stay out of every call."""
     # Resolved per call: context_parallel monkey patches torch.nn.functional.
     if _ROCM_SDPA_GUARD and args and isinstance(args[0], Tensor) and args[0].is_cuda:
-        backends = _CUDNN_FREE_BACKENDS[_rocm_sdpa_index(args[0].device.index)]
-        if backends is not None:
-            with _sdpa_kernel(backends):
-                return F.scaled_dot_product_attention(*args, **kwargs)
+        index = _rocm_sdpa_index(args[0].device.index)
+        if _CUDNN_FREE_BACKENDS[index] is not None:
+            return _rocm_guarded_sdpa(F.scaled_dot_product_attention, index, args, kwargs)
     return F.scaled_dot_product_attention(*args, **kwargs)
 
 
@@ -3322,10 +3385,9 @@ def _install_rocm_sdpa_guard():
     def guarded(*args, **kwargs):
         query = args[0] if args else kwargs.get("query")
         if isinstance(query, Tensor) and query.is_cuda:
-            backends = _CUDNN_FREE_BACKENDS[_rocm_sdpa_index(query.device.index)]
-            if backends is not None:
-                with _sdpa_kernel(backends):
-                    return original(*args, **kwargs)
+            index = _rocm_sdpa_index(query.device.index)
+            if _CUDNN_FREE_BACKENDS[index] is not None:
+                return _rocm_guarded_sdpa(original, index, args, kwargs)
         return original(*args, **kwargs)
 
     guarded.__wrapped__ = original
