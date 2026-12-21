@@ -7672,9 +7672,7 @@ def _dsv41_expert_first_ok(
 
 
 def _dspark_spill_extras_ok(extra_args: Sequence[str]) -> bool:
-    """These sampling defaults and CPU thread counts do not change the expert VRAM estimate.
-
-    UNSLOTH_DSPARK_SPILL_EXTRAS=0 restores the old behaviour (any extra argument skips the estimate)."""
+    """Seed, thread and sampling flags leave the expert VRAM estimate unchanged (=0 env: any extra skips it)."""
     if os.environ.get("UNSLOTH_DSPARK_SPILL_EXTRAS", "").strip() == "0":
         return False
     args = iter(extra_args)
