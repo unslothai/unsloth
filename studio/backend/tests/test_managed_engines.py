@@ -634,9 +634,12 @@ def test_only_driver_directories_survive_the_library_path(tmp_path):
         folder.mkdir(parents = True)
         (folder / library).write_bytes(b"")
     joined = os.pathsep.join([str(runtime), "", "lib64-nvidia", str(driver)])
-    assert install.driver_library_path({"LD_LIBRARY_PATH": joined}) == str(driver)
-    assert install.driver_library_path({"LD_LIBRARY_PATH": str(runtime)}) is None
-    assert install.driver_library_path({}) is None
+    assert install.driver_library_path({"LD_LIBRARY_PATH": joined}) == [str(driver)]
+    assert install.driver_library_path({"LD_LIBRARY_PATH": str(runtime)}) == []
+    assert install.driver_library_path({}) == []
+    assert install.loader_library_path({"LD_LIBRARY_PATH": joined}) == str(driver)
+    assert install.loader_library_path({"LD_LIBRARY_PATH": str(runtime)}) is None
+    assert install.loader_library_path({}) is None
 
 
 def test_installer_keeps_the_driver_its_checks_import(monkeypatch, tmp_path):

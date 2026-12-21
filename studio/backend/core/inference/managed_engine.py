@@ -28,12 +28,11 @@ from utils.hardware.hardware import resolve_requested_gpu_ids
 from .engine_install import (
     ENGINE_NAMES,
     built_for_this_gpu,
-    driver_library_path,
     engine_lease,
     installed,
+    loader_library_path,
     profile,
     profile_digest,
-    rocm_library_path,
     rocm_loads_quantization,
     stale,
     support_reason,
@@ -1120,8 +1119,8 @@ class ManagedEngine:
                     child_env.pop("VIRTUAL_ENV", None)
                     child_env.pop("LD_PRELOAD", None)
                     child_env.pop("LD_LIBRARY_PATH", None)
-                    if driver := driver_library_path(env):
-                        child_env["LD_LIBRARY_PATH"] = driver
+                    if loader := loader_library_path(env):
+                        child_env["LD_LIBRARY_PATH"] = loader
                     child_env["PATH"] = os.pathsep.join(
                         [
                             info["path"] + "/bin",
@@ -1319,8 +1318,8 @@ class ManagedEngine:
         child_env = child_env_without_native_path_secret(child_env)
         for name in ("VIRTUAL_ENV", "LD_PRELOAD", "LD_LIBRARY_PATH"):
             child_env.pop(name, None)
-        if driver := next((driver_library_path(env), rocm_library_path(env)), None):
-            child_env["LD_LIBRARY_PATH"] = driver
+        if loader := loader_library_path(env):
+            child_env["LD_LIBRARY_PATH"] = loader
         child_env["PATH"] = os.pathsep.join(
             [info["path"] + "/bin", child_env.get("PATH", os.defpath)]
         )
