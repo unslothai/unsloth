@@ -1431,6 +1431,10 @@ def _scan_cached_models(
                 if folders is not None:
                     precision_folder = folders.get(preferred_precision_folder(folders))
                     snapshot_partial = precision_folder is None
+                    if precision_folder is not None:
+                        config = _read_json_object(precision_folder / "config.json")
+                        if has_lfm3_codec(precision_folder, config.get("model_type")):
+                            local_metadata.update(audio_type = "audio_vlm", audio_workflows = ["speak"])
                 try:
                     from core.inference.native_audio import native_audio_type_from_local_path
                     native_audio_type = native_audio_type_from_local_path(str(load_snapshot or ""))
