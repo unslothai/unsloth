@@ -38,6 +38,7 @@ from utils.account_context import (
     account_thread,
     current_account_id,
     is_owner_context,
+    via_api_key_context,
 )
 
 from core.inference import mcp_images
@@ -1317,7 +1318,7 @@ def _oauth(
     _serialize_token_refresh(auth, oauth_refresh_lock(auth.mcp_url))
     if oauth_web is not None:
         _use_web_sign_in(auth, oauth_web)
-    elif oauth_flow == OAUTH_FLOW_WEB:
+    elif oauth_flow == OAUTH_FLOW_WEB or via_api_key_context():
         _refuse_interactive_sign_in(
             auth, None if oauth_isolated else oauth_server_id, oauth_session
         )
