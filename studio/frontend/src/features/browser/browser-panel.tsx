@@ -834,7 +834,7 @@ function TabStrip({
         })}
       </div>
       <NewTabContextMenu>
-        <IconButton label={t("browser.newTab")} onClick={newTab} className={STRIP_BUTTON}>
+        <IconButton label={t("browser.newTab")} onClick={newTab} className={cn(STRIP_BUTTON, "me-1")}>
           <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.1)]" />
         </IconButton>
       </NewTabContextMenu>
