@@ -54,6 +54,7 @@ from utils.current_date_prompt_settings import strip_current_date_update_note
 
 # "rolling" is the old window, kept as A/B arm and escape hatch.
 CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().lower()
+_INTERRUPTED_THOUGHT = "[Reasoning interrupted by the context limit.]"
 
 # Oversized instructions are excluded whole: half an instruction reads as complete.
 MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
@@ -688,7 +689,7 @@ def fit_checkpoint_context(
     # Spent only on the turn in progress a reset holds, so the next tool call does not reset and re-prefill it again.
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
-    recovering_thought: bool = False,
+    recovering_thought: bool | str = False,
     sticky_manual: bool = False,
     sticky_exchanges: Optional[int] = None,
     # The request as the client sent it, when ``messages`` is a tool loop's conversation.
@@ -732,7 +733,7 @@ def fit_checkpoint_context(
     ) -> tuple[list[dict], str]:
         if spans:
             gap = (
-                "[Reasoning interrupted by the context limit.]"
+                _INTERRUPTED_THOUGHT
                 if recovering_thought and force_reset
                 else _OMITTED_TOOL_EXCHANGE
             )
@@ -802,6 +803,29 @@ def fit_checkpoint_context(
         for span in spans:
             for variant in _recap_forms(messages, span):
                 candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
+                if (
+                    force_reset
+                    and isinstance(recovering_thought, str)
+                    and len(variant) == 1
+                    and candidate[-1] is messages[-1]
+                    and _text_of(candidate[-1]) == recovering_thought
+                    and candidate[-2].get("content") == _INTERRUPTED_THOUGHT
+                    and all(
+                        m.get("role") in ("system", "developer")
+                        and isinstance(m.get("content"), str)
+                        for m in candidate[:-3]
+                    )
+                ):
+                    # Leave the real request last. Only the server notice belongs in system.
+                    candidate = candidate[:-2]
+                    if len(candidate) == 1:
+                        candidate.insert(0, {"role": "system", "content": recovering_thought})
+                    else:
+                        first = candidate[0]
+                        candidate[0] = {
+                            **first,
+                            "content": f"{_text_of(first)}\n\n{recovering_thought}",
+                        }
                 try:
                     candidate_tokens = count_tokens(candidate)
                 except (RuntimeError, ValueError):

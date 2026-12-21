@@ -59344,7 +59344,7 @@ class LlamaCppBackend:
         chat_template_kwargs: Optional[dict] = None,
         record_cut_thought: bool = True,
         stream_answer: bool = False,
-        recovering_thought: bool = False,
+        recovering_thought: bool | str = False,
         _retry_can_reset: bool = False,
     ) -> Generator[Union[str, dict], None, None]:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
@@ -59809,7 +59809,7 @@ class LlamaCppBackend:
                         and (max_tokens is None or _spent < max_tokens)
                     ):
                         saved = self._mark_cut_thought(
-                            thread_id, resumed_reasoning + reasoning_text, recovering_thought
+                            thread_id, resumed_reasoning + reasoning_text, bool(recovering_thought)
                         )
                         if saved or recovering_thought:
                             checkpoint = saved
@@ -60100,7 +60100,7 @@ class LlamaCppBackend:
         mcp_match_exchange: Optional[dict] = None,
         record_cut_thought: bool = True,
         client_tool_names: Optional[frozenset] = None,
-        recovering_thought: bool = False,
+        recovering_thought: bool | str = False,
     ) -> Generator[dict, None, None]:
         """
         Agentic loop: let the model call tools, execute them, and continue.
@@ -62364,7 +62364,7 @@ class LlamaCppBackend:
                                         _thought_before_retries,
                                         _resumed_reasoning + reasoning_accum,
                                     ),
-                                    recovering_thought,
+                                    bool(recovering_thought),
                                 )
                             )
                             if not saved:

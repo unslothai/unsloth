@@ -647,10 +647,12 @@ def test_reset_restores_long_request_without_the_cut_reasoning(
     task = "Retain the existing CLI.\n" + "\n".join(f"Check invoice {i}." for i in range(60))
     payload.messages[0].content = task
     _marked(_LONG_THOUGHT)
-    _, _, resuming = inference._recover_cut_thought(payload)
+    note, _, resuming = inference._recover_cut_thought(payload)
+    assert resuming
     _, messages, _ = inference._extract_content_parts(payload.messages)
     if multipart:
         messages[0]["content"] = [{"type": "text", "text": task}]
+        messages.insert(0, {"role": "system", "content": "Report costs in euros."})
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
     monkeypatch.setattr(
@@ -668,14 +670,17 @@ def test_reset_restores_long_request_without_the_cut_reasoning(
             thread_id = THREAD,
             context_overflow = payload.context_overflow,
             compact_context = payload.compact_context,
-            recovering_thought = resuming,
+            recovering_thought = note,
             context_policy = "checkpoint",
         )
     )
     assert any(event.get("checkpoint_started") for event in events)
     fitted = sent[0]["messages"]
-    assert [m["role"] for m in fitted] == ["user", "assistant", "user"]
-    assert fitted[0]["content"] == messages[0]["content"] and "reasoning_content" not in fitted[1]
+    assert [m["role"] for m in fitted] == ["system", "user"]
+    assert fitted[0]["content"].count(note) == 1 and "invoice" not in fitted[0]["content"]
+    if multipart:
+        assert fitted[0]["content"].startswith("Report costs in euros.")
+    assert fitted[-1] == messages[-3]
 
 
 @pytest.mark.parametrize("run", [_plain, _with_tools])
