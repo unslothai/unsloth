@@ -284,7 +284,10 @@ function collect() {
     };
     if (navigator.locks) {
       const signal = controller.signal;
-      void navigator.locks.request(key, {signal, ifAvailable:true}, async lock => {
+      // Web Locks forbids combining ifAvailable and signal. Only the queued
+      // request can be aborted, so check lifetime again inside the probe.
+      void navigator.locks.request(key, {ifAvailable:true}, async lock => {
+        if (cancelled) return;
         if (lock) return run();
         // Follow the current session when ownership moves between live tabs.
         return navigator.locks.request(key, {signal}, () => {

@@ -29,24 +29,39 @@ import {createRouter,createRootRoute,createMemoryHistory,RouterProvider} from "@
 import {TooltipProvider} from "./src/components/ui/tooltip";
 import {SettingsDialog} from "./src/features/settings/settings-dialog";
 import {useSettingsDialogStore} from "./src/features/settings/stores/settings-dialog-store";
-import {usePower} from "./src/features/monitor/energy-collector";
+import {usePower,EnergyCollector,changePlan} from "./src/features/monitor/energy-collector";
 import {initial,preset,addZone} from "./src/features/monitor/electricity";
 import "./src/index.css";
+if(location.search.includes("sampler")) {
+  const view=createRoot(document.querySelector("#root"));
+  usePower.subscribe(s=>{
+    if (s.error || (s.tracking && s.sample)) {
+      document.title=s.error?"failed":"sampling";
+      navigator.sendBeacon("/settled");
+    }
+  });
+  changePlan({...initial,enabled:true},0).then(()=>view.render(<EnergyCollector/>));
+} else {
 usePower.setState({plan:addZone({...initial,enabled:true,rates:["8.50","9.25","11.00"],slots:preset(3)})});
 useSettingsDialogStore.getState().openDialog("resources");
 const route=createRootRoute({component:()=> <TooltipProvider><SettingsDialog/></TooltipProvider>});
 const router=createRouter({routeTree:route,history:createMemoryHistory({initialEntries:["/"]})});
 createRoot(document.querySelector("#root")).render(<RouterProvider router={router}/>);
+}
 `;
 const page = `<!doctype html><html class="dark"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">CSS<style>*{animation:none!important;transition:none!important}</style><body><div id="root"></div><script>
 window.fetch=async()=>new Response("{}",{status:503});
 window.onerror=(msg)=>parent.postMessage({error:String(msg)},location.origin);
 let n=0;
-const poll=setInterval(()=>{
+const poll=location.search.includes("sampler")?null:setInterval(()=>{
  const form=document.querySelector(".energy-form"),scroll=document.querySelector("[data-settings-main-scroll]");
  if(!form||!scroll){if(++n>80){clearInterval(poll);parent.postMessage({error:document.body.innerText.slice(0,200)||"no dialog"},location.origin)}return}
  clearInterval(poll);
- setTimeout(()=>{
+ // Let the mounted tab finish its layout effect and font-dependent scroll.
+ // A fixed delay under Chromium virtual time can elapse before the first paint.
+ requestAnimationFrame(async()=>{
+ await document.fonts.ready;
+ await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
  const rows=[...form.querySelectorAll(".energy-row")], rect=x=>x.getBoundingClientRect();
  const box=rect(form),pane=rect(scroll),dialog=rect(document.querySelector('[role=dialog]'));
  const cuts=[...form.querySelectorAll('input,button,select,.energy-grid')].filter(x=>x.offsetWidth&&(x.scrollWidth>x.clientWidth+1||x.scrollHeight>x.clientHeight+1)).map(x=>x.outerHTML.slice(0,80));
@@ -64,17 +79,20 @@ const poll=setInterval(()=>{
  const anchor=location.search.includes("schedule")?form.querySelector(":scope > strong"):form.closest("section");
  if(location.search.includes("schedule"))scroll.scrollTop+=rect(anchor).top-pane.top-18;
  setTimeout(()=>parent.postMessage(r,location.origin),150);
- },300);
+ });
 },50)
 </script><script type=module src="/entry.js"></script>`;
 let css = "";
+// Keep Chrome loading until layout and fonts settle or a real lock is granted.
+// Virtual time may expire before the next animation frame or lock callback.
+let release = () => {};
 const server = createServer((req, res) => {
   const url = new URL(req.url, "http://localhost");
   if (url.pathname === "/") {
     const [w, h] = url.searchParams.get("size").split("x").map(Number);
     res.setHeader("Content-Type", "text/html;charset=utf-8");
     res.end(
-      '<body style="margin:0;overflow:hidden"><script>addEventListener("message",e=>{if(e.origin===location.origin)document.title=JSON.stringify(e.data)})</script><iframe style="border:0;width:' +
+      '<body style="margin:0;overflow:hidden"><img hidden alt="" src="/wait-for-sample"><script>addEventListener("message",e=>{if(e.origin===location.origin){document.title=JSON.stringify(e.data);navigator.sendBeacon("/settled")}})</script><iframe style="border:0;width:' +
         w +
         "px;height:" +
         h +
@@ -84,9 +102,21 @@ const server = createServer((req, res) => {
     );
     return;
   }
+  if (url.pathname === "/wait-for-sample") {
+    const timeout = setTimeout(() => res.end(), 6000);
+    release = () => { clearTimeout(timeout); res.end(); release = () => {}; };
+    return;
+  }
+  if (url.pathname === "/settled") {
+    release();
+    res.end();
+    return;
+  }
   if (url.pathname === "/test") {
     res.setHeader("Content-Type", "text/html");
-    res.end(page.replace("CSS", () => css));
+    const html = page.replace("CSS", () => css);
+    res.end(url.search.includes("sampler")
+      ? html.replace("<body>", '<body><img alt="" src="/wait-for-sample">') : html);
     return;
   }
   const file = resolve(dist, "." + url.pathname);
@@ -187,9 +217,14 @@ try {
         "--force-device-scale-factor=1",
         "--user-data-dir=" + join(base, "profile"),
         "--window-size=" + w + "," + h,
-        "--virtual-time-budget=6500",
       ];
       const options = { windowsHide: true, timeout: 30000, maxBuffer: 5000000 };
+      if (!results.length) {
+        const smoke = await run(process.env.CHROMIUM,
+          [...args, "--dump-dom", new URL("/test?sampler", url).href], options);
+        assert.equal(smoke.stdout.match(/<title>(.*?)<\/title>/)?.[1], "sampling",
+          "sampler must acquire a real browser lock");
+      }
       const { stdout } = await run(
         process.env.CHROMIUM,
         [...args, "--dump-dom", url + "form"],

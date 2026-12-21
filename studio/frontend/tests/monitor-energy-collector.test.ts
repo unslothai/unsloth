@@ -25,7 +25,12 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     localStorage: {getItem:(k:string)=>items.get(k)??null,
       setItem:(k:string,v:string)=>items.set(k,v),removeItem:(k:string)=>items.delete(k)}});
   Object.defineProperty(navigator,"locks",{configurable:true,value:{
-    request:async (_:string,...args: Array<(lock:object) => void>) => args.at(-1)!({}),
+    request:async (_:string,options: {ifAvailable?:boolean;signal?:AbortSignal} | (()=>void),
+      fn?:(lock:object)=>void) => {
+        if(typeof options === "function") return options();
+        if(options.signal && options.ifAvailable) throw Error("Incompatible Web Locks options");
+        return fn!({});
+    },
   }});
   t.mock.method(Date,"now",()=>now);
   t.mock.method(performance,"now",()=>now);
