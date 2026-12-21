@@ -15080,8 +15080,7 @@ def _spill_mtp_paging_stands_down(
 ) -> bool:
     """Whether Auto drops a spilled MoE's embedded MTP because, with no expert cache, the experts left on the CPU
     (``host_need_bytes``) outgrow available RAM less the headroom and page from disk. Unreadable RAM keeps MTP.
-    ROCm keeps MTP unless the switch is set to 1: on an RX 9060 XT 16 GB at 16 GiB available, dropping it cost
-    15% (d0) and 26% (chat) decode with the same page faults per token."""
+    ROCm keeps MTP unless the switch is 1: measured faster there (#24781)."""
     if host_need_bytes is None or host_avail_mib is None or host_need_bytes <= 0:
         return False
     env = os.environ if env is None else env

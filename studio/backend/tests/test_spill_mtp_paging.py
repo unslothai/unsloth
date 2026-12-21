@@ -180,7 +180,6 @@ def test_unpriced_keeps_mtp(need, avail):
 
 
 def test_rocm_keeps_mtp_unless_forced():
-    # RX 9060 XT 16 GB, 16 GiB available: dropping MTP lost 15% / 26% decode on ROCm.
     assert not lc._spill_mtp_paging_stands_down(16 * GIB, 14 * 1024, env = {}, backend = "rocm")
     assert lc._spill_mtp_paging_stands_down(16 * GIB, 14 * 1024, env = {SWITCH: "1"}, backend = "rocm")
     assert not lc._spill_mtp_paging_stands_down(
