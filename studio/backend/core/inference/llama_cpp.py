@@ -14185,7 +14185,7 @@ class _PinOptIn:
     value: str = "1"
     # ggml types, at least one tensor of which must run on the CPU (_cpu_runs_weight_types); =on never lifts it
     cpu_types: frozenset = frozenset()
-    # output layer must run on a GPU (CPU-only hosts, binaries, -ngl 0); =on never lifts it
+    # output layer must run on a GPU; =on never lifts it
     gpu_only: bool = False
 
 
@@ -14433,7 +14433,6 @@ _PIN_OPT_INS = (
         # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
         when = _moe_cache_on_mapped,
     ),
-    # CUDA only (llama.cpp keeps device top-k off elsewhere); a CPU output layer takes the untimed host scan tier.
     _PinOptIn(
         "LLAMA_DEV_TOPK_NUCLEUS",
         "UNSLOTH_DEV_TOPK_NUCLEUS",
@@ -14441,13 +14440,12 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,
     ),
-    # Only AVX-512 VNNI CPU builds ship the Q4_K kernel; spilled GPU plans were not timed.
     _PinOptIn(
         "GGML_CPU_Q4K_ROUTE4",
         "UNSLOTH_CPU_Q4K_ROUTE4",
         _GGML_CPU_FP4_LIB_GLOBS,
         _GEMMA4_ARCHS,
-        backends = frozenset(),  # host-side kernel: the GPU backend does not change it
+        backends = frozenset(),
         single_gpu = False,
         host = lambda: _cpu_has_avx512_vnni(),  # late bound: tests swap the probe
         cpu_types = frozenset({_GGML_TYPE_Q4_K}),
@@ -14459,7 +14457,6 @@ _PIN_OPT_INS = (
         _NEMOCHONK_ARCHS,
         when = _moe_cache_on,
     ),
-    # Measured only stacked on GGML_ALLOC_NEMO_PAIR.
     _PinOptIn(
         "LLAMA_NEMOCHONK_LM_MIX",
         "UNSLOTH_NEMOCHONK_LM_MIX",
@@ -14474,7 +14471,6 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
-    # No arch or plan gate: llama-server engages it only for layer-major prompts, one slot per batch, no drafter or an MTP one.
     _PinOptIn(
         "LLAMA_SERVER_LM_TAIL_MERGE",
         "UNSLOTH_SERVER_LM_TAIL_MERGE",

@@ -510,7 +510,6 @@ def test_nucleus_gates(tmp_path, monkeypatch):
     old = tmp_path / "old"
     old.mkdir()
     assert _run(_build(old), [], arch = "llama") == ([], {})
-    # Measured on one GPU; an unknown count is not a refusal.
     assert _run(binary, [], arch = "llama", n_gpus = 2) == ([], {})
     assert NUCLEUS in _run(binary, [], arch = "llama", n_gpus = None)[0]
     for value in ("0", "", "1"):
@@ -625,7 +624,6 @@ def test_route4_needs_avx512_vnni(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: False)
     assert _route4(binary, model, on_cpu = True) == ([], {})
-    # =on never lifts the host gate.
     monkeypatch.setenv("UNSLOTH_CPU_Q4K_ROUTE4", "on")
     assert _route4(binary, model, on_cpu = True) == ([], {})
 

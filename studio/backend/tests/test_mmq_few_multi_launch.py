@@ -96,7 +96,6 @@ def test_other_models_and_stock_builds_are_left_alone(plans):
 
 
 def test_only_env_changes(plans):
-    # The nucleus and tail-merge rows also land on this launch; leave them out of the comparison.
     on = {
         k: v
         for k, v in (plans["m32"]["env_added"] or {}).items()
