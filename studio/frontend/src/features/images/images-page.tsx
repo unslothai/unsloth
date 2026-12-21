@@ -3024,7 +3024,6 @@ export function ImagesPage({
     stripEpoch.current += 1;
     // No setSelectedId inside a setImages updater: that would run a side effect during dispatch.
     const at = galleryCache.images.findIndex((i) => i.id === id);
-    pendingGallery.current?.remove(id, discardBlob ? undefined : galleryCache.images[at]);
     const next = removeGalleryItem(galleryCache.images, id);
     galleryCache.images = next;
     setImages(next);
@@ -3043,6 +3042,7 @@ export function ImagesPage({
         toast.error(err instanceof Error ? err.message : "Failed to delete image");
         return;
       }
+      pendingGallery.current?.remove(id);
       dropFromStrip(id, true);
       pendingShelfMutations.current -= 1;
     },
@@ -3204,7 +3204,9 @@ export function ImagesPage({
       stripEpoch.current += 1;
       pendingShelfMutations.current += 1;
       try {
-        await setGalleryImageFlags(id, { archived: true });
+        const archived = await setGalleryImageFlags(id, { archived: true });
+        // A concurrent refresh may already have removed the record from the strip.
+        pendingGallery.current?.remove(id, archived);
       } catch (err) {
         pendingShelfMutations.current -= 1;
         toast.error(err instanceof Error ? err.message : "Failed to archive image");
