@@ -41,6 +41,11 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.provider_retry import (
+    MAX_RETRIES as _PROVIDER_MAX_RETRIES,
+    ProviderRetryState,
+    is_retryable_status,
+)
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -2024,6 +2029,85 @@ class _StreamBounds:
             await lines.aclose()
 
 
+# Local engines own their availability and recovery paths; replaying a refused connection
+# here would only delay the error the user needs to see.
+_NON_RETRYING_PROVIDER_TYPES = frozenset(
+    {"llama_cpp", "vllm", "ollama", "lemonade", "unsloth_studio"}
+)
+
+
+@contextlib.asynccontextmanager
+async def _stream_with_retries(
+    bounds: "_StreamBounds",
+    request_factory: Callable[[], Any],
+    *,
+    provider_type: str,
+    model: str,
+    retry_transient: bool = True,
+):
+    """Open a streaming request, resending transient failures until headers arrive.
+
+    Covers 408/409/429 (except account quota caps) and 5xx responses, plus connection and
+    timeout failures before any response header. Once a 200 response is yielded this never
+    retries: output already delivered to the client cannot be taken back. The last failed
+    response or transport error passes through unchanged.
+    """
+    if not retry_transient or provider_type in _NON_RETRYING_PROVIDER_TYPES:
+        async with bounds.opened(request_factory()) as response:
+            yield response
+        return
+
+    state = ProviderRetryState()
+    while True:
+        delivered = False
+        retry_status: Optional[int] = None
+        retry_error_text = ""
+        delay: Optional[float] = None
+        try:
+            async with bounds.opened(request_factory()) as response:
+                if not is_retryable_status(response.status_code):
+                    delivered = True
+                    yield response
+                    return
+                error_text = (await response.aread()).decode("utf-8", errors = "replace")
+                delay = state.next_http_delay(response.status_code, response.headers, error_text)
+                if delay is None:
+                    delivered = True
+                    yield response
+                    return
+                retry_status = response.status_code
+                retry_error_text = error_text
+        except httpx.TransportError as exc:
+            if delivered:
+                raise
+            delay = state.next_transport_delay(exc)
+            if delay is None:
+                raise
+            logger.warning(
+                "%s connection failed for %s (%s: %s); retry %d/%d in %.1fs",
+                provider_type,
+                model,
+                type(exc).__name__,
+                exc,
+                state.attempt,
+                _PROVIDER_MAX_RETRIES,
+                delay,
+            )
+            await asyncio.sleep(delay)
+            continue
+        logger.warning(
+            "%s returned %d for %s (%s); retry %d/%d in %.1fs",
+            provider_type,
+            retry_status,
+            model,
+            retry_error_text[:300],
+            state.attempt,
+            _PROVIDER_MAX_RETRIES,
+            delay,
+        )
+        await asyncio.sleep(delay)
+
+
 class ExternalProviderClient:
     """Async proxy for OpenAI-compatible external APIs."""
 
@@ -2592,16 +2676,23 @@ class ExternalProviderClient:
 
         try:
             bounds = self._stream_bounds(read_timeout)
-            async with bounds.opened(
-                _stream_post_with_compat_fallbacks(
-                    _loopback_http_client
-                    if getattr(self, "_managed_loopback", False)
-                    else _client(),
+            request_client = (
+                _loopback_http_client
+                if getattr(self, "_managed_loopback", False)
+                else _client()
+            )
+            async with _stream_with_retries(
+                bounds,
+                lambda: _stream_post_with_compat_fallbacks(
+                    request_client,
                     url,
                     body,
                     headers = headers,
                     timeout = bounds.timeout,
-                )
+                ),
+                provider_type = self.provider_type,
+                model = model,
+                retry_transient = not getattr(self, "_managed_loopback", False),
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -2884,14 +2975,17 @@ class ExternalProviderClient:
         reasoning_parts: list[str] = []
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
+            async with _stream_with_retries(
+                bounds,
+                lambda: _client().stream(
                     "POST",
                     url,
                     json = body,
                     headers = self._auth_headers(),
                     timeout = bounds.timeout,
-                )
+                ),
+                provider_type = self.provider_type,
+                model = model,
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -2982,14 +3076,17 @@ class ExternalProviderClient:
             fallback_body["stream_options"] = {"include_usage": True}
             try:
                 bounds = self._stream_bounds()
-                async with bounds.opened(
-                    _client().stream(
+                async with _stream_with_retries(
+                    bounds,
+                    lambda: _client().stream(
                         "POST",
                         url,
                         json = fallback_body,
                         headers = self._auth_headers(),
                         timeout = bounds.timeout,
-                    )
+                    ),
+                    provider_type = self.provider_type,
+                    model = model,
                 ) as response:
                     if response.status_code != 200:
                         error_body = await response.aread()
@@ -3089,14 +3186,17 @@ class ExternalProviderClient:
         # Keep the tool on the second call so the model can search again mid-turn.
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
+            async with _stream_with_retries(
+                bounds,
+                lambda: _client().stream(
                     "POST",
                     url,
                     json = followup_body,
                     headers = self._auth_headers(),
                     timeout = bounds.timeout,
-                )
+                ),
+                provider_type = self.provider_type,
+                model = model,
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -3820,14 +3920,17 @@ class ExternalProviderClient:
 
         try:
             bounds = self._stream_bounds(read_timeout)
-            async with bounds.opened(
-                _client().stream(
+            async with _stream_with_retries(
+                bounds,
+                lambda: _client().stream(
                     "POST",
                     url,
                     json = body,
                     headers = request_headers,
                     timeout = bounds.timeout,
-                )
+                ),
+                provider_type = self.provider_type,
+                model = model,
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -6726,14 +6829,17 @@ class ExternalProviderClient:
             while True:
                 attempt_body = _build_body(attempt_container_id)
                 bounds = self._stream_bounds(read_timeout)
-                async with bounds.opened(
-                    _client().stream(
+                async with _stream_with_retries(
+                    bounds,
+                    lambda request_body = attempt_body: _client().stream(
                         "POST",
                         url,
-                        json = attempt_body,
+                        json = request_body,
                         headers = self._chat_headers(thread_id),
                         timeout = bounds.timeout,
-                    )
+                    ),
+                    provider_type = self.provider_type,
+                    model = model,
                 ) as response:
                     if response.status_code != 200:
                         error_body = await response.aread()

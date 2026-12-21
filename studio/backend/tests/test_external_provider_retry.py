@@ -1,0 +1,342 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Transient cloud-provider failures are retried before a stream starts."""
+
+from __future__ import annotations
+
+import asyncio
+import email.utils
+import json
+import ssl
+import time
+from typing import Any, Callable
+
+import httpx
+import pytest
+
+from core.inference import external_provider as ep_mod
+from core.inference import provider_retry as retry_mod
+from core.inference.external_provider import ExternalProviderClient
+
+_active_mock_clients: list[httpx.AsyncClient] = []
+
+
+def _drive(coro):
+    # Fresh loop per drive; close clients and asyncgens in it to avoid py3.13 'aclose never awaited'.
+    loop = asyncio.new_event_loop()
+    try:
+        result = loop.run_until_complete(coro)
+        while _active_mock_clients:
+            mock_client = _active_mock_clients.pop()
+            loop.run_until_complete(mock_client.aclose())
+        return result
+    finally:
+        try:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            loop.close()
+
+
+def _mock_http(monkeypatch, handler):
+    mock_client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    monkeypatch.setattr(ep_mod, "_http_client", mock_client)
+    _active_mock_clients.append(mock_client)
+
+
+def _sse(content: str = "ok") -> bytes:
+    chunk = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "choices": [
+            {"index": 0, "delta": {"content": content}, "finish_reason": None}
+        ],
+    }
+    return (f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n").encode("utf-8")
+
+
+def _capacity_error() -> dict[str, Any]:
+    return {
+        "error": {
+            "code": 429,
+            "message": "provider capacity is exhausted",
+            "metadata": {"error_type": "provider_overloaded"},
+        }
+    }
+
+
+def _stream(
+    monkeypatch,
+    handler: Callable[[httpx.Request, int], httpx.Response],
+    *,
+    provider_type: str = "custom",
+    base_url: str = "https://gateway.example/v1",
+    api_type: str = "chat_completions",
+    model: str = "test-model",
+):
+    requests: list[httpx.Request] = []
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    def wrapped(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return handler(request, len(requests))
+
+    monkeypatch.setattr(ep_mod.asyncio, "sleep", fake_sleep)
+    _mock_http(monkeypatch, wrapped)
+
+    async def run():
+        client = ExternalProviderClient(
+            provider_type = provider_type,
+            base_url = base_url,
+            api_key = "k",
+            api_type = api_type,
+        )
+        lines = [
+            line
+            async for line in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}], model = model
+            )
+        ]
+        await client.close()
+        return "\n".join(lines)
+
+    return requests, sleeps, _drive(run())
+
+
+def test_capacity_429_is_retried_until_the_stream_starts(monkeypatch):
+    def handler(request, attempt):
+        if attempt < 3:
+            return httpx.Response(429, json = _capacity_error())
+        return httpx.Response(
+            200, content = _sse(), headers = {"content-type": "text/event-stream"}
+        )
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 3
+    assert len(sleeps) == 2
+    assert 1.6 <= sleeps[0] <= 2.4
+    assert 3.2 <= sleeps[1] <= 4.8
+    assert '"content": "ok"' in out
+    assert "capacity is exhausted" not in out
+
+
+def test_capacity_429_surfaces_the_last_error_after_the_retry_budget(monkeypatch):
+    def handler(request, attempt):
+        return httpx.Response(429, json = _capacity_error())
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == retry_mod.MAX_RETRIES + 1
+    assert len(sleeps) == retry_mod.MAX_RETRIES
+    assert "provider capacity is exhausted" in out
+    assert '"code": "429"' in out
+
+
+def test_retry_after_seconds_is_honoured(monkeypatch):
+    def handler(request, attempt):
+        if attempt == 1:
+            return httpx.Response(429, json = _capacity_error(), headers = {"Retry-After": "3"})
+        return httpx.Response(
+            200, content = _sse(), headers = {"content-type": "text/event-stream"}
+        )
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 2
+    assert sleeps == [3.0]
+    assert '"content": "ok"' in out
+
+
+def test_retry_after_http_date_is_honoured(monkeypatch):
+    when = email.utils.formatdate(time.time() + 60, usegmt = True)
+
+    def handler(request, attempt):
+        if attempt == 1:
+            return httpx.Response(429, json = _capacity_error(), headers = {"Retry-After": when})
+        return httpx.Response(
+            200, content = _sse(), headers = {"content-type": "text/event-stream"}
+        )
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 2
+    assert len(sleeps) == 1 and 30.0 <= sleeps[0] <= 65.0
+    assert '"content": "ok"' in out
+
+
+def test_long_retry_after_surfaces_instead_of_waiting(monkeypatch):
+    def handler(request, attempt):
+        return httpx.Response(429, json = _capacity_error(), headers = {"Retry-After": "3600"})
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 1 and sleeps == []
+    assert '"retry_after": "3600"' in out
+
+
+def test_quota_429_is_not_retried(monkeypatch):
+    def handler(request, attempt):
+        return httpx.Response(
+            429,
+            json = {
+                "error": {
+                    "code": "insufficient_quota",
+                    "message": "You exceeded your current quota, please check your plan.",
+                }
+            },
+        )
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 1 and sleeps == []
+    assert "exceeded your current quota" in out
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+def test_deterministic_status_is_not_retried(monkeypatch, status):
+    def handler(request, attempt):
+        return httpx.Response(status, json = {"error": {"message": "rejected"}})
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 1 and sleeps == []
+    assert f'"code": "{status}"' in out
+
+
+def test_connect_error_is_retried_before_the_stream_starts(monkeypatch):
+    def handler(request, attempt):
+        if attempt < 3:
+            raise httpx.ConnectError("connection refused", request = request)
+        return httpx.Response(
+            200, content = _sse(), headers = {"content-type": "text/event-stream"}
+        )
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 3
+    assert len(sleeps) == 2
+    assert '"content": "ok"' in out
+
+
+def test_persistent_connect_error_surfaces_502(monkeypatch):
+    def handler(request, attempt):
+        raise httpx.ConnectError("connection refused", request = request)
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == retry_mod.MAX_RETRIES + 1
+    assert len(sleeps) == retry_mod.MAX_RETRIES
+    assert '"code": "502"' in out
+
+
+def test_timeouts_have_a_separate_retry_budget(monkeypatch):
+    def handler(request, attempt):
+        raise httpx.ReadTimeout("no response headers", request = request)
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == retry_mod.MAX_TIMEOUT_RETRIES + 1
+    assert len(sleeps) == retry_mod.MAX_TIMEOUT_RETRIES
+    assert '"code": "504"' in out
+
+
+def test_certificate_failure_is_not_retried(monkeypatch):
+    def handler(request, attempt):
+        try:
+            raise ssl.SSLCertVerificationError("certificate verify failed")
+        except ssl.SSLCertVerificationError as cert_error:
+            raise httpx.ConnectError("certificate verify failed", request = request) from cert_error
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 1 and sleeps == []
+    assert '"code": "502"' in out
+
+
+def test_local_engine_is_not_retried(monkeypatch):
+    def handler(request, attempt):
+        return httpx.Response(503, json = {"error": {"message": "server busy"}})
+
+    requests, sleeps, out = _stream(
+        monkeypatch,
+        handler,
+        provider_type = "llama_cpp",
+        base_url = "http://provider.example/v1",
+    )
+
+    assert len(requests) == 1 and sleeps == []
+    assert '"code": "503"' in out
+
+
+def test_anthropic_transient_status_is_retried(monkeypatch):
+    def handler(request, attempt):
+        if request.url.path.endswith("/models/test-model"):
+            return httpx.Response(404, json = {"error": {"message": "not found"}})
+        assert request.url.path.endswith("/messages")
+        if request.method == "POST" and request.content and b'"messages"' in request.content:
+            if not getattr(handler, "seen_messages", False):
+                handler.seen_messages = True
+                return httpx.Response(503, json = {"error": {"message": "overloaded"}})
+        return httpx.Response(400, json = {"error": {"message": "bad request"}})
+
+    requests, sleeps, out = _stream(
+        monkeypatch,
+        handler,
+        provider_type = "anthropic",
+        base_url = "https://api.anthropic.com/v1",
+    )
+
+    messages = [request for request in requests if request.url.path.endswith("/messages")]
+    assert len(messages) == 2 and len(sleeps) == 1
+    assert '"code": "400"' in out
+
+
+def test_openai_responses_transient_status_is_retried(monkeypatch):
+    def handler(request, attempt):
+        assert request.url.path.endswith("/responses")
+        if attempt == 1:
+            return httpx.Response(503, json = {"error": {"message": "overloaded"}})
+        return httpx.Response(400, json = {"error": {"message": "bad request"}})
+
+    requests, sleeps, out = _stream(
+        monkeypatch,
+        handler,
+        provider_type = "custom",
+        base_url = "https://gateway.example/v1",
+        api_type = "responses",
+    )
+
+    assert len(requests) == 2 and len(sleeps) == 1
+    assert '"code": "400"' in out
+
+
+class _BrokenAfterFirstChunk(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        chunk = {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "choices": [
+                {"index": 0, "delta": {"content": "partial"}, "finish_reason": None}
+            ],
+        }
+        yield f"data: {json.dumps(chunk)}\n\n".encode("utf-8")
+        raise httpx.ReadError("connection reset")
+
+
+def test_error_after_output_started_is_not_retried(monkeypatch):
+    def handler(request, attempt):
+        return httpx.Response(
+            200,
+            headers = {"content-type": "text/event-stream"},
+            stream = _BrokenAfterFirstChunk(),
+        )
+
+    requests, sleeps, out = _stream(monkeypatch, handler)
+
+    assert len(requests) == 1 and sleeps == []
+    assert "partial" in out
+    assert '"code": "502"' in out
