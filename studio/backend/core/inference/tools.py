@@ -7253,6 +7253,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "update_memory",
         "read_skill",
         "deep_research",
+        "ask_user",
         "mcp_tool_search",
         "view_image",
         # Reads, waits for or stops only the python/terminal calls this chat already started.
@@ -7267,8 +7268,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 
 def never_needs_approval(name: str) -> bool:
-    """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory", "background_task"}
+    """search_conversation only reads this chat's own compacted turns (#11671); ask_user only shows a question."""
+    return name in {"search_conversation", "update_memory", "background_task", "ask_user"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -13707,6 +13708,22 @@ def _edit_file_parse_edits(raw) -> "tuple[list[tuple[str, str, bool]], str]":
     return edits, ""
 
 
+def _edit_match_examples(text: str, old: str, start: int) -> str:
+    examples = []
+    cursor, line = 0, 1
+    while start >= 0 and len(examples) < 3:
+        line += text.count("\n", cursor, start)
+        left, right = _edit_file_line_window(text, start, 2)
+        sample = text[max(left, start - 72) : min(right, start + 72)]
+        examples.append(f"line {line}: {json.dumps(sample, ensure_ascii = False)}")
+        cursor = start
+        start = text.find(old, start + 1)
+    count = "at least 4" if start >= 0 else str(len(examples))
+    return f"{count} places. Include more context to select one. File excerpts:\n" + "\n".join(
+        examples
+    )
+
+
 def _edit_file_apply_all(
     before: str, edits: "list[tuple[str, str, bool]]", name: str
 ) -> "tuple[str, int, str, str, int, str]":
@@ -13726,8 +13743,8 @@ def _edit_file_apply_all(
                     "may be empty, and only to create the file."
                 ),
             )
-        count = before.count(old)
-        if count == 0:
+        start = before.find(old)
+        if start < 0:
             return (
                 "",
                 0,
@@ -13740,7 +13757,8 @@ def _edit_file_apply_all(
                     "copy the text to replace out of it."
                 ),
             )
-        if count > 1 and not replace_all:
+        # str.count misses overlapping candidates, e.g. two blank lines in a run of three.
+        if not replace_all and before.find(old, start + 1) >= 0:
             return (
                 "",
                 0,
@@ -13748,12 +13766,11 @@ def _edit_file_apply_all(
                 "",
                 0,
                 (
-                    f"Error: edit {index}'s 'old_string' matches {count} places in {name}. "
-                    "Include surrounding lines to make it unique, or set replace_all on that "
-                    f"entry to change all {count}."
+                    f"Error: edit {index}'s 'old_string' in {name} matches "
+                    + _edit_match_examples(before, old, start)
                 ),
             )
-        # One entry needs no spans; str.replace avoids millions of span tuples.
+        count = before.count(old) if replace_all else 1
         if replace_all and len(edits) == 1:
             after = before.replace(old, new)
             first = before.find(old)
@@ -13772,7 +13789,6 @@ def _edit_file_apply_all(
                     "'old_string'."
                 ),
             )
-        start = before.find(old)
         while start >= 0:
             spans.append((start, start + len(old), new, index))
             if not replace_all:
@@ -14551,6 +14567,94 @@ DEEP_RESEARCH_TOOL = {
         },
     },
 }
+
+
+ASK_USER_MAX_OPTIONS = 4
+_ASK_USER_OPTION_CHARS = 120
+_ASK_USER_QUESTION_CHARS = 200
+
+# Not in ALL_TOOLS: only the Studio chat can show the card; the route offers it by name.
+ASK_USER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "ask_user",
+        "description": (
+            "Ask one essential multiple-choice question with 2 to 4 short options. "
+            "Ends this turn until the user picks or types a reply. Use only when "
+            "a missing decision changes the work and has no sensible default. "
+            "Request files or pasted text in a plain reply."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "One short question for the user.",
+                },
+                "options": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 2,
+                    "maxItems": ASK_USER_MAX_OPTIONS,
+                    "description": (
+                        f"2 to {ASK_USER_MAX_OPTIONS} short, distinct answers the user can "
+                        "pick from."
+                    ),
+                },
+            },
+            "required": ["question", "options"],
+        },
+    },
+}
+
+
+def _well_formed(text: str) -> str:
+    # A lone surrogate (half an emoji from an escaped JSON string) cannot be encoded as UTF-8.
+    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
+def ask_user_options(raw) -> list[str]:
+    if isinstance(raw, str):
+        text = raw.strip()
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            raw = re.split(r"\s*(?:\n|\|)\s*", text)
+    if not isinstance(raw, list):
+        return []
+    options: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            item = item.get("label") or item.get("text") or item.get("value") or ""
+        if not isinstance(item, (str, int, float)) or isinstance(item, bool):
+            continue
+        option = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)]|[A-Da-d][.)])\s+", "", _well_formed(str(item)))
+        option = " ".join(option.split())[:_ASK_USER_OPTION_CHARS]
+        if option and option.casefold() not in {o.casefold() for o in options}:
+            options.append(option)
+    return options[:ASK_USER_MAX_OPTIONS]
+
+
+def _ask_user_result(arguments: dict) -> str:
+    question = " ".join(_well_formed(str(arguments.get("question") or "")).split())
+    options = ask_user_options(arguments.get("options"))
+    if not question:
+        return "Error: ask_user needs a short question for the user."
+    if len(question) > _ASK_USER_QUESTION_CHARS or "\n" in str(arguments.get("question")).strip():
+        return (
+            "Error: ask_user takes one short single-line question, and this one was not "
+            "shown. Ask only the most important question, or answer without asking."
+        )
+    if len(options) < 2:
+        return (
+            f"Error: ask_user needs 2 to {ASK_USER_MAX_OPTIONS} distinct short options for the "
+            "user to pick from. Ask again with an options list, or answer without asking."
+        )
+    listed = "; ".join(options)
+    return (
+        f"Asked the user: {question} Options: {listed}. Your "
+        "response ended here; the user's answer is their next message. Continue from it."
+    )
 
 
 # OpenAI's function.name regex; MCP names that violate it would 400 the whole request, so they ship under an alias.
@@ -16045,7 +16149,11 @@ def execute_tool(
         return _fit_result_to_room(result, name)
     if name == "update_memory":
         from core.chat_memory import execute
-        return execute(arguments, thread_id)
+
+        result = execute(arguments, thread_id)
+        if "lookup" in arguments and not _model_text_fits(result):
+            return "Error: Memory result does not fit."
+        return result
 
     if is_computer_tool(name):
         return execute_computer_tool(
@@ -16330,6 +16438,8 @@ def execute_tool(
                 oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
             )
         return fitted
+    if name == "ask_user":
+        return _ask_user_result(arguments if isinstance(arguments, dict) else {})
     if name == "deep_research":
         if not str(arguments.get("question") or "").strip():
             return "Error: deep_research needs a question to investigate."
@@ -20203,6 +20313,36 @@ def _note_text_search_outcome(found: bool, error, timeout) -> None:
         _text_search_failed_at = None if empty else time.monotonic()
 
 
+def _search_snippets(parts, footer):
+    separator = "\n\n---\n\n"
+    room = _request_result_room()
+    if room is not None and len(parts) > 1:
+        cap = _other_tool_result_char_budget("web_search")
+        overhead = len(footer) + len(separator) * (len(parts) - 1)
+        overhead += sum(_charged_quarters(header) for header, _ in parts)
+        sizes = [_charged_quarters(body) for _, body in parts]
+        if (
+            room * 4 * _UNMEASURED_ROOM_MARGIN < min(cap, overhead + sum(sizes))
+            and _loaded_token_counter(_window_context_tokens() or 0) is None
+        ):
+            room = int(room * _UNMEASURED_ROOM_MARGIN)
+        remaining = min(cap, room * 4) - overhead
+        if remaining < min(len(footer), sum(sizes)):
+            short = separator + 'Use web_search({"url":"..."})'
+            remaining += len(footer) - len(short)
+            footer = short
+        if 3 * len(parts) < remaining < sum(sizes):
+            # Satisfy short hits first so an encyclopedia extract cannot hide later sources.
+            for count, i in enumerate(sorted(range(len(parts)), key = sizes.__getitem__)):
+                share = remaining // (len(parts) - count)
+                if sizes[i] > share:
+                    header, body = parts[i]
+                    keep = _dense_prefix_chars(body, (share - 3) / 4)
+                    parts[i] = header, body[:keep] + "..."
+                remaining -= min(sizes[i], share)
+    return separator.join(header + body for header, body in parts) + footer
+
+
 def _web_search(
     query: str,
     max_results: int = 5,
@@ -20359,7 +20499,7 @@ def _web_search(
                 continue
             title = " ".join(str(r.get("title") or href).split())
             snippet = " ".join(str(r.get("body") or "").split())
-            parts.append(f"Title: {title}\nURL: {href}\nSnippet: {snippet}")
+            parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
         if not parts:
             return _empty_result_with_requested_images(
                 EMPTY_SEARCH_RESULTS[1],
@@ -20370,18 +20510,18 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        text = "\n\n---\n\n".join(parts)
+        footer = (
+            "\n\n---\n\nIMPORTANT: These are only short snippets. "
+            "To get the full page content, call web_search with "
+            'the url parameter (e.g. {"url": "<URL>"}).'
+        )
+        text = _search_snippets(parts, footer)
         if wikipedia_fallback:
             text = (
                 "General web search was unavailable or returned no usable results. "
                 "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
                 + text
             )
-        text += (
-            "\n\n---\n\nIMPORTANT: These are only short snippets. "
-            "To get the full page content, call web_search with "
-            'the url parameter (e.g. {"url": "<URL>"}).'
-        )
         if include_images and subjects:
             # named subjects require one image each rather than a generic image batch.
             found = _image_search_or_none(subjects, timeout, cancel_event, website_policy, sweep)
@@ -24002,6 +24142,9 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+_FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
+
+
 def _truncate(
     text: str,
     limit: int | None = None,
@@ -24014,15 +24157,13 @@ def _truncate(
     session_id: str | None = None,
     reader: str | None = None,
     task = None,
+    failed_command: bool = False,
 ) -> str:
-    # Resolved per call: an import-time default freezes before any model loads.
     if limit is None:
         limit = _tool_result_char_budget()
-    # `omitted` is the (chars, lines) the drain dropped between its head and tail, so only the head may be shown.
     size = len(text) + omitted[0]
     if omitted[0]:
         limit = min(limit, _SPILL_MAX_BYTES)
-    # Reserve room for text the loop or caller appends later, so that room is not spent twice.
     cap, cost = limit, _appended_by_the_loop(text) + reserve_tokens
     if hint:
         # Priced in tokens and capped at half the room; dense paths cost more than their length.
@@ -24036,14 +24177,12 @@ def _truncate(
             limit, hint, cost = plain, "", _appended_by_the_loop(text) + reserve_tokens
     else:
         limit = _dense_char_limit(text, limit, cost)
-    # Mode-neutral and byte-identical with or without an output_callback (tested invariant).
     if len(text) <= limit:
         return text + hint
-    # Charged only if certain and only against a priced room; legacy caps appended it past cap.
     if _request_result_room() is not None:
-        limit = _dense_char_limit(text, cap, cost + _RESULT_NOTICE_RESERVE)
+        cost += _RESULT_NOTICE_RESERVE
+        limit = _dense_char_limit(text, cap, cost)
     if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
-        # Before the spill: no file for output that is never cut.
         return text + hint
     if reader in _TOOL_TEXT_READERS:
         spill, complete = _save_reader_output(text, session_id, None)
@@ -24058,18 +24197,31 @@ def _truncate(
     if spill and task is not None and task.handed_off.is_set():
         task.output_notice = _spill_phrase(spill, complete)
     if limit <= 0:
-        # No room: a one-line stub keeps the thread servable so the next fit can recover.
         stub = _zero_room_stub(size, spill, complete)
-        # The call already ran: without its exit status a failure reads as a success (#19352).
         status = _EXIT_STATUS_LINE.match(text)
         if status:
             stub = status.group(0) + stub
-        # A short result costs less than any notice about it; a longer rewording saves nothing.
         return (stub if len(stub) < len(text) else text) + hint
     head, on_boundary = _head_whole_lines(text, limit)
+    preview = head
+    if failed_command and limit >= 128 and not omitted[0]:
+        prefix, boundary = _head_whole_lines(text, limit // 3)
+        marker = "\n... [output omitted] ...\n"
+        tail_chars = limit - len(prefix) - len(marker)
+        # Include one complete diagnostic without scanning a multi-MB log.
+        hidden_end = len(text) - tail_chars
+        match = _FAILURE_LINE.search(text, len(prefix), min(hidden_end, 65536))
+        if match and limit >= 512:
+            end = text.find("\n", match.end(), min(hidden_end, match.start() + limit // 4))
+            if end >= 0:
+                marker += text[match.start() : end] + marker
+                tail_chars = limit - len(prefix) - len(marker)
+        split = prefix + marker + text[-tail_chars:]
+        if _dense_char_limit(split, cap, cost) >= len(split):
+            head, on_boundary, preview = prefix, boundary, split
     if spill is None:
         return (
-            head
+            preview
             + (
                 f"\n\n... (truncated to {limit} chars for the model; {size} chars "
                 "total. The full output is not retained here; any files the code wrote "
@@ -24077,7 +24229,6 @@ def _truncate(
             )
             + hint
         )
-    # Name the exact paging command, or the model re-runs and truncates identically.
     if on_boundary:
         # No +1 when the head ends in a newline, or the hint skips a line.
         shown = 0 if not head else head.count("\n") + (0 if head.endswith("\n") else 1)
@@ -24087,21 +24238,18 @@ def _truncate(
     else:
         # Cut mid-line: resume by byte offset, which is what `tail -c` counts.
         offset = len(head.encode("utf-8", "surrogatepass"))
-        # Byte length of the next chunk's characters so `head -c` never splits a code point.
         chunk = text[len(head) : len(head) * 2 or None]
         span = len(chunk.encode("utf-8", "surrogatepass"))
         resume = f"tail -c +{offset + 1} {spill} | head -c {max(1, span)}"
         where = f"showing the first {len(head)} chars of {size}"
-    # Always kept: the only thing telling the model its written files survive.
     common = (
         f"\n\n... (truncated to {limit} chars for the model; {where}, {size} chars "
         f"total. {_capitalise(_spill_phrase(spill, complete))}, and any files the code "
         "wrote persist in the working directory"
     )
     if not _posix_tools_available():
-        # cmd-only Windows lacks sed/tail/head; do not promise paging.
-        return head + common + ".)" + hint
-    return head + common + f" -- continue with:\n  {resume})" + hint
+        return preview + common + ".)" + hint
+    return preview + common + f" -- continue with:\n  {resume})" + hint
 
 
 def _model_text_fits(text: str) -> bool:
@@ -26126,7 +26274,13 @@ def _python_exec(
         result = _defuse_sentinels(result)
         result = (
             _truncate(
-                result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted, task = task
+                result,
+                workdir = spill_dir,
+                scope = spill_scope,
+                hint = hint,
+                omitted = omitted,
+                task = task,
+                failed_command = proc.returncode != 0,
             )
             if result.strip()
             else "(no output)" + hint
@@ -26463,7 +26617,13 @@ def _bash_exec(
         result = _defuse_sentinels(result)  # before the fit; see _python_exec
         result = (
             _truncate(
-                result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted, task = task
+                result,
+                workdir = spill_dir,
+                scope = spill_scope,
+                hint = hint,
+                omitted = omitted,
+                task = task,
+                failed_command = proc.returncode != 0,
             )
             if result.strip()
             else "(no output)" + hint

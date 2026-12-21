@@ -1225,6 +1225,8 @@ def _case_teardown_abort(rank, world, tmp):
     """Stands in for a C++ thread that aborts the interpreter's teardown after the work is done."""
     import atexit
 
+    # This case has no collective to keep rank 0 alive while peers finish Gloo setup.
+    torch.distributed.barrier()
     atexit.register(os.abort)
     return {"rank": rank}
 

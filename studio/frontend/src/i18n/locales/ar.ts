@@ -646,6 +646,12 @@ export const ar = {
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
   },
+  askUser: {
+    label: "سؤال",
+    typeOwn: "أو اكتب إجابتك الخاصة",
+    skip: "تخطي",
+    skipMessage: "تخطَّ، قرّر أنت",
+  },
   computerUse: {
     label: "استخدام الحاسوب",
     pill: "الحاسوب",
@@ -705,7 +711,7 @@ export const ar = {
   },
   managedEngines: {
     strataFullInstall: "يتطلب Strata التثبيت الكامل لـ Unsloth.",
-    useLlamaCpp: "استخدام llama.cpp",
+    useLlamaCpp: "استخدام Unsloth optimized llama.cpp",
     gpu: "وحدات GPU",
     gpuHelp: "اختر وحدات GPU التي تريد استخدامها.",
     parallelism: "وضع تعدد وحدات GPU",
@@ -2742,6 +2748,13 @@ export const ar = {
         menuBarIconDescription:
           "إظهار أيقونة Unsloth في شريط القوائم في macOS. عند إخفائها، يبقى Unsloth في الـ Dock، حتى عند بدء التشغيل عند تسجيل الدخول.",
         menuBarIconSaveError: "تعذّر تحديث إعداد أيقونة شريط القوائم.",
+        hideFromDock: "إخفاء من الـ Dock",
+        hideFromDockDescription:
+          "إزالة أيقونة الـ Dock وإدخال Cmd-Tab أثناء إغلاق نافذة Unsloth، ليعمل Unsloth من شريط القوائم. يعودان أثناء فتح النافذة.",
+        hideFromDockNeedsMenuBar:
+          "فعّل «إظهار في شريط القوائم» أولًا: بدون أيقونة شريط القوائم، تكون أيقونة الـ Dock هي الطريق الوحيد للعودة إلى Unsloth.",
+        hideFromDockSaveError:
+          "تعذّر تحديث إعداد الإخفاء من الـ Dock.",
         loadError: "تعذر تحميل إعداد التشغيل عند تسجيل الدخول.",
         saveError: "تعذر تحديث إعداد التشغيل عند تسجيل الدخول.",
       },
@@ -2806,7 +2819,7 @@ export const ar = {
         speedLimitDescription:
           "لا حد ما لم يُحدَّد رقم. يستخدم التنزيل المحدود HTTPS.",
         speedLimitNoLimit: "بلا حد",
-        speedLimitInvalid: "أدخل عددًا بوحدة Mbit/s أو اترك الحقل فارغًا.",
+        speedLimitInvalid: "أدخل عددًا بوحدة {unit} أو اترك الحقل فارغًا.",
         speedLimitUsesHttps: "تستخدم التنزيلات HTTPS ما دام حد السرعة مضبوطًا. لا تزال الملفات التي يتجاوز حجمها 50 غيغابايت تستخدم Xet من دون الحد.",
       },
       uploads: {
@@ -3403,7 +3416,7 @@ export const ar = {
         sharedWithSystemRam: "مشتركة مع ذاكرة النظام",
         estimatedAvailable: "المتاح تقديريًا: {value}",
         alsoSystemRam: "يمكنه أيضًا استعارة ما يصل إلى {value} من ذاكرة النظام",
-        llamaCppBuild: "إصدار llama.cpp لـ {backend}",
+        llamaCppBuild: "إصدار Unsloth optimized llama.cpp لـ {backend}",
         ggufInference: "ذاكرة نماذج GGUF",
         unavailable: "غير متاح",
         detecting: "جارٍ البحث عن وحدات GPU...",
@@ -3440,25 +3453,25 @@ export const ar = {
       llamaBackend: {
         title: "محرك استدلال GGUF",
         label: "خلفية الحوسبة",
-        description: "الخلفية التي يستخدمها llama.cpp لتشغيل نماذج GGUF.",
-        runningOn: "يعمل llama.cpp حاليًا على {backend}.",
-        hint: "يثبّت إصدار llama.cpp الخاص بهذه الخلفية ويحافظ عليه عبر التحديثات. مفيد عندما ينهار الاختيار التلقائي أو لا يدعمه تعريف كرت الشاشة لديك. تظهر فقط الخلفيات التي يتوفر لها إصدار لهذا الجهاز، والتدريب لا يتأثر.",
+        description: "الخلفية التي يستخدمها Unsloth optimized llama.cpp لتشغيل نماذج GGUF.",
+        runningOn: "يعمل Unsloth optimized llama.cpp حاليًا على {backend}.",
+        hint: "يثبّت إصدار Unsloth optimized llama.cpp الخاص بهذه الخلفية ويحافظ عليه عبر التحديثات. مفيد عندما ينهار الاختيار التلقائي أو لا يدعمه تعريف كرت الشاشة لديك. تظهر فقط الخلفيات التي يتوفر لها إصدار لهذا الجهاز، والتدريب لا يتأثر.",
         autoWith: "تلقائي ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm غير مثبت",
           rocmNoAccess: "لا يوجد وصول إلى وحدة GPU",
-          otherRelease: "يحتاج إلى تحديث llama.cpp",
+          otherRelease: "يحتاج إلى تحديث Unsloth optimized llama.cpp",
           checkFailed: "تعذر التحقق",
           noBuild: "لا يوجد إصدار لهذا الجهاز",
         },
         apply: "تطبيق",
         applying: "جارٍ التثبيت...",
-        applyHint: "ينزّل الإصدار الجديد ويعيد تشغيل llama.cpp. سيتم تفريغ النموذج المحمّل.",
-        applyHintWithSize: "ينزّل {size} ويعيد تشغيل llama.cpp. سيتم تفريغ النموذج المحمّل.",
-        switchedTo: "يعمل llama.cpp الآن على {backend}.",
-        switchFailed: "تعذّر تغيير خلفية llama.cpp.",
+        applyHint: "ينزّل الإصدار الجديد ويعيد تشغيل Unsloth optimized llama.cpp. سيتم تفريغ النموذج المحمّل.",
+        applyHintWithSize: "ينزّل {size} ويعيد تشغيل Unsloth optimized llama.cpp. سيتم تفريغ النموذج المحمّل.",
+        switchedTo: "يعمل Unsloth optimized llama.cpp الآن على {backend}.",
+        switchFailed: "تعذّر تغيير خلفية Unsloth optimized llama.cpp.",
         switchInterrupted: "توقفت عملية التبديل قبل اكتمالها.",
         envLocked: "تم ضبطها على {backend} عبر متغيّر البيئة UNSLOTH_LLAMA_CPP_BACKEND، وهو يتجاوز هذا الإعداد.",
         customPath: {
@@ -3466,7 +3479,7 @@ export const ar = {
           description: "استخدم إصدار llama-server الخاص بك.",
           hint: "اختر مجلد llama.cpp الذي يحتوي على llama-server، أو إصدارًا يوجد فيه ضمن build/bin. يُستخدم وقت التشغيل المخصّص لمحادثة GGUF والتضمينات ونماذج الصوت المدعومة. تبقى لمتغيرات البيئة الأولوية.",
           automatic: "تلقائي (مضمّن)",
-          bundled: "يستخدم وقت تشغيل llama.cpp الذي ثبّته Unsloth.",
+          bundled: "يستخدم وقت تشغيل Unsloth optimized llama.cpp الذي ثبّته Unsloth.",
           active: "سيُستخدم llama-server المخصّص عند تحميل النموذج التالي.",
           environmentManaged: "تديره متغير البيئة {variable}.",
           missingBinary: "لم يعد llama-server متاحًا في هذا المجلد. اختر مجلدًا آخر أو استخدم وقت التشغيل المضمّن.",
@@ -3488,7 +3501,7 @@ export const ar = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "لم يُعثر على تثبيت llama.cpp مُدار، لذا لا توجد خلفية لتبديلها.",
+          notInstalled: "لم يُعثر على تثبيت Unsloth optimized llama.cpp مُدار، لذا لا توجد خلفية لتبديلها.",
           localLink: "llama.cpp مجلد محلي ربطته بنفسك، ولن يستبدله Unsloth.",
           sourceBuild: "بُني هذا الإصدار من llama.cpp من الشيفرة المصدرية، لذا لا يمكن تبديل خلفيته من هنا.",
           customPath: "تم تحديد مجلد llama.cpp مخصّص. يحدد هذا الإصدار خلفية الحوسبة.",
@@ -3497,7 +3510,7 @@ export const ar = {
             "عمليات التحقق من التحديثات معطّلة (UNSLOTH_DISABLE_UPDATE_CHECK=1)، لذلك لا يتم البحث عن الخلفيات المتاحة.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf استدلال cuda rocm hip vulkan metal cpu gpu مسرّع prebuilt تبديل محرك",
+          "Unsloth optimized llama.cpp backend gguf استدلال cuda rocm hip vulkan metal cpu gpu مسرّع prebuilt تبديل محرك",
       },
       modelMemory: {
         title: "تحميل النموذج",
@@ -3697,6 +3710,10 @@ export const ar = {
       configurationFlagsSuffix: "لمعرفة الخيارات (flags).",
       modelNote:
         "يتطلب Claude Code وCodex نموذج GGUF يقدّمه llama-server أو نموذج MLX. أما الوكلاء الآخرون فيمكنهم استخدام النماذج المبنية على transformers أيضًا؛ احذف ‎--model لاستخدام النموذج المُحمَّل بالفعل في Unsloth.",
+      health: {
+        notDetected: "لم يُكتشف",
+        terminal: "تحقّق من إعداد {agent} في الطرفية.",
+      },
       subagent: {
         title: "استخدام نموذج محلي كوكيل فرعي",
         description:
@@ -3705,7 +3722,7 @@ export const ar = {
         copySetupCommand: "نسخ أمر إعداد الوكيل الفرعي",
         usagePrompt: "ثم اكتب في {agent}:",
         copyUsagePrompt: "نسخ موجّه استخدام الوكيل الفرعي",
-        defaultPrompt: "شغّل وكيلًا محليًا لتنفيذ هذه الدالة.",
+        defaultPrompt: "اطلب من وكيل محلي شرح كيفية عمل هذه الدالة.",
         opencodePrompt: "@unsloth ابحث عن سبب فشل هذا الاختبار",
       },
       quickstart: {
@@ -3743,7 +3760,7 @@ export const ar = {
         launch: "يشغّل الوكيل، أو يكتفي بطباعة الأمر والبيئة.",
         persist: "يحتفظ بمساحة تخزين الوكيل التي يديرها Unsloth بين عمليات التشغيل.",
         asSubagent:
-          "يبقي الوكيل الأصلي على نموذجه الحالي ويسجّل Unsloth كوكيل فرعي محلي (Claude Code وCodex وOpenCode وPi).",
+          "يبقي الوكيل الأصلي على نموذجه الحالي ويسجّل Unsloth كوكيل فرعي محلي (Claude Code وCodex وOpenClaw، Hermes، DeepSeek Harness، Mistral Vibe، OpenCode وPi).",
         apiKey: "يمرّر مفتاح API الخاص بـ Unsloth (أو اضبط UNSLOTH_API_KEY).",
         reasoning:
           "استخدام الاستدلال في المحادثة: on أو off أو auto. ويتبع auto قالب المحادثة الخاص بالنموذج، وهو غالبًا on.",
@@ -4016,6 +4033,9 @@ export const ar = {
         visibility: "استدعاءات الأدوات",
         visibilityDescription:
           "كيفية فتح نشاط الأدوات. لا يزال بإمكانك توسيع أو طي أي استدعاء بنفسك.",
+        followUpQuestions: "أسئلة المتابعة",
+        followUpQuestionsDescription:
+          "اسمح للنموذج بطرح سؤال سريع متعدد الخيارات عندما يكون الطلب غير واضح.",
         foldIntoThinking: "تجميع استدعاءات الأدوات ضمن التفكير",
         foldIntoThinkingDescription:
           "عرض استدعاءات الأدوات في الدور داخل كتلة التفكير بدلًا من صفوف مستقلة.",
@@ -4595,7 +4615,7 @@ export const ar = {
       packageVersion: "إصدار الحزمة",
       backendVersion: "إصدار الواجهة الخلفية",
       desktopAppVersionUnavailable: "غير متاح",
-      llamaCppVersion: "إصدار llama.cpp",
+      llamaCppVersion: "إصدار Unsloth optimized llama.cpp",
       audioCppVersion: "إصدار audio.cpp",
       mlxVersion: "إصدار MLX",
       fastflowlmVersion: "إصدار FastFlowLM",
@@ -7251,7 +7271,7 @@ export const ar = {
     noItemisedNotes:
       "هذا الإصدار أقدم من ملاحظات الإصدار المفصّلة بنودًا، لذا لا يمكن مقارنة تغييراته.",
     compareFailed: "تعذّرت مقارنة هذه الإصدارات.",
-    llamaChangesLabel: "تغييرات llama.cpp الجديدة من {from} إلى {to}",
+    llamaChangesLabel: "تغييرات Unsloth optimized llama.cpp الجديدة من {from} إلى {to}",
     showingChanges: "عرض {shown} من أصل {total} تغيير",
     noCarriedChanges: "لا توجد تغييرات جديدة مُدرجة لهذا الإصدار.",
     notesFor: "ملاحظات الإصدار {release}",
@@ -7822,9 +7842,9 @@ export const ar = {
       information: "معلومات",
     },
     llama: {
-      update: "تحديث llama.cpp",
+      update: "تحديث Unsloth optimized llama.cpp",
       updating: "جارٍ التحديث...",
-      updated: "تم تحديث llama.cpp إلى {tag}.",
+      updated: "تم تحديث Unsloth optimized llama.cpp إلى {tag}.",
       latestBuild: "أحدث إصدار",
       modelReloaded: "أُعيد تحميل نموذجك.",
       reloadToEnable: "أعد تحميل نموذجك لتفعيل {drafter}.",
@@ -7855,9 +7875,9 @@ export const ar = {
       mtpNotFoundLocal:
         "هذا النموذج المحلي يدعم MTP، لكن لم يُعثر على ملف مسودّة مطابق. ضع ملف mtp-*.gguf الخاص به بجانب النموذج أو في مجلد MTP التابع له ثم أعد تحميل النموذج.",
       mtpNotFoundRemote:
-        "هذا النموذج يدعم MTP، لكن تعذّر تنزيل ملف المسودّة الخاص به، لذا MTP متوقف ويُستعاض عنه بالفك التخميني بطريقة n-gram حيثما يدعمه إصدار llama.cpp. تحقق من اتصالك بالشبكة أو من الوصول إلى Hugging Face ثم أعد تحميل النموذج لإعادة محاولة تنزيل المسودّة.",
-      notInBuild: "{drafter} غير متاح في إصدار llama.cpp المثبّت، لذا يعمل هذا النموذج دونه.",
-      updateToEnable: "حدّث llama.cpp لتفعيله.",
+        "هذا النموذج يدعم MTP، لكن تعذّر تنزيل ملف المسودّة الخاص به، لذا MTP متوقف ويُستعاض عنه بالفك التخميني بطريقة n-gram حيثما يدعمه إصدار Unsloth optimized llama.cpp. تحقق من اتصالك بالشبكة أو من الوصول إلى Hugging Face ثم أعد تحميل النموذج لإعادة محاولة تنزيل المسودّة.",
+      notInBuild: "{drafter} غير متاح في إصدار Unsloth optimized llama.cpp المثبّت، لذا يعمل هذا النموذج دونه.",
+      updateToEnable: "حدّث Unsloth optimized llama.cpp لتفعيله.",
     },
     context: {
       aboveFreeMemory:
@@ -8427,8 +8447,8 @@ export const ar = {
       anePrefillHint: "يقرأ الموجّهات الطويلة أسرع بتشغيل جزء من كل طبقة على Neural Engine بجانب GPU. قد تتغير الإجابات قليلًا. يستغرق التحميل وقتًا أطول في المرة الأولى أثناء قياس أداء جهاز Mac هذا.",
     },
     engram: {
-      unsupportedSwapped: "لا يستطيع إصدار llama.cpp هذا تحميل جدول منفصل، لذا سيفشل التحميل التالي. حدّث llama.cpp، أو اختر الجدول المدمج.",
-      unsupported: "يتطلب تبديل الجدول إصدارًا أحدث من llama.cpp. حدّثه لاختيار دقة أخرى.",
+      unsupportedSwapped: "لا يستطيع إصدار Unsloth optimized llama.cpp هذا تحميل جدول منفصل، لذا سيفشل التحميل التالي. حدّث Unsloth optimized llama.cpp، أو اختر الجدول المدمج.",
+      unsupported: "يتطلب تبديل الجدول إصدارًا أحدث من Unsloth optimized llama.cpp. حدّثه لاختيار دقة أخرى.",
       downloadsTable: "سينزّل التحميل التالي جدول {precision} ({size}).",
       builtInNotNeeded: "جدول {precision} المدمج ({size}) غير مطلوب.",
       downloadsBuiltIn: "سينزّل التحميل التالي جدول {precision} المدمج ({size}).",

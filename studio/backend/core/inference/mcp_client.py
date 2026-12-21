@@ -3219,7 +3219,7 @@ def _same_json_value(decoded: Any, value: Any) -> bool:
 
 
 def _mirrors_structured_result(text: str, structured: Any, wrapped: Any) -> bool:
-    if text == wrapped or text == structured:
+    if text == wrapped or text == structured or structured == {"content": text}:
         return True
     if isinstance(structured, dict) and wrapped is _MIRRORED and not text.lstrip().startswith("{"):
         return False
@@ -3249,6 +3249,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
     seed = []
     unshown = []
     payloads = set()
+    block_images = set()
     omitted = 0
     structured = getattr(result, "structured_content", None)
     # FastMCP wraps non-object results under "result".
@@ -3279,6 +3280,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
         if image is not None:
             data, mime = image
             payloads.add(data)
+            block_images.add((data, mime))
             if len(data) > budget:
                 omitted += 1
                 continue
@@ -3307,6 +3309,9 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
         parts.append(str(structured))
     # After the block images: the widget hands images out positionally to the image blocks in its seed.
     for data, mime in lifted:
+        # Some servers send the same image as a block and again inside JSON text.
+        if (data, mime) in block_images:
+            continue
         if len(data) > budget:
             omitted += 1
             continue

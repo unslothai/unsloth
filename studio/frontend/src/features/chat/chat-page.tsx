@@ -5891,7 +5891,9 @@ export function ChatPage({
                               ? contextBreakdown
                               : null
                           }
-                          className="h-[var(--studio-chat-control-height,34px)]"
+                          // The 30px of the header's icon buttons: the 33px control height centred them
+                          // on a half pixel, which WebKit snaps a pixel low.
+                          className="h-[calc(30px*var(--ui-space-scale,1))]"
                         />,
                         contextMeterHost,
                       )}

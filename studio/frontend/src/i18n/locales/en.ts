@@ -643,6 +643,12 @@ export const en = {
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
   },
+  askUser: {
+    label: "Question",
+    typeOwn: "Or type your own answer",
+    skip: "Skip",
+    skipMessage: "Skip, you decide",
+  },
   computerUse: {
     label: "Computer use",
     pill: "Computer",
@@ -716,7 +722,7 @@ export const en = {
     description: "Extra engines for GPUs (Beta). They may run models faster, especially for batched inference. Install here, then choose in model's run settings.",
     picker: "Inference engine",
     strataFullInstall: "Strata requires the full install of Unsloth.",
-    useLlamaCpp: "Use llama.cpp",
+    useLlamaCpp: "Use Unsloth optimized llama.cpp",
     precision: "Precision",
     precisionAuto: "Model default",
     precisionHelp: "Model default preserves stored precision. Other options convert unquantized weights when loading.",
@@ -2777,6 +2783,13 @@ export const en = {
         menuBarIconDescription:
           "Show the Unsloth icon in the macOS menu bar. When hidden, Unsloth stays in the Dock instead, including when it starts at login.",
         menuBarIconSaveError: "Failed to update the menu bar icon setting.",
+        hideFromDock: "Hide from Dock",
+        hideFromDockDescription:
+          "Remove the Dock icon and the Cmd-Tab entry while the Unsloth window is closed, so Unsloth runs from the menu bar. They come back while the window is open.",
+        hideFromDockNeedsMenuBar:
+          "Turn on Show in menu bar first: without the menu bar icon, the Dock icon is the only way back to Unsloth.",
+        hideFromDockSaveError:
+          "Failed to update the hide from Dock setting.",
         loadError: "Failed to load the launch at login setting.",
         saveError: "Failed to update the launch at login setting.",
       },
@@ -2841,7 +2854,7 @@ export const en = {
         speedLimitDescription:
           "No limit unless a figure is set. A limited download uses HTTPS.",
         speedLimitNoLimit: "No limit",
-        speedLimitInvalid: "Enter a number of Mbit/s, or leave the field empty.",
+        speedLimitInvalid: "Enter a number in {unit} or leave the field empty.",
         speedLimitUsesHttps: "Downloads use HTTPS while a speed limit is set. Files over 50 GB still use Xet, without the limit.",
       },
       uploads: {
@@ -3421,7 +3434,7 @@ export const en = {
         sharedWithSystemRam: "Shared with system RAM",
         estimatedAvailable: "Estimated available: {value}",
         alsoSystemRam: "Can also borrow up to {value} of system RAM",
-        llamaCppBuild: "llama.cpp {backend} build",
+        llamaCppBuild: "Unsloth optimized llama.cpp {backend} build",
         ggufInference: "GGUF model memory",
         unavailable: "unavailable",
         detecting: "Checking for GPUs...",
@@ -3457,25 +3470,25 @@ export const en = {
       llamaBackend: {
         title: "GGUF inference engine",
         label: "Compute backend",
-        description: "The backend llama.cpp uses to run GGUF models.",
-        runningOn: "llama.cpp currently runs on {backend}.",
-        hint: "Installs the llama.cpp build for this backend and keeps it across updates. Useful when the automatic choice crashes or your GPU driver does not support it. Backends your GPUs could use but that cannot install yet are greyed out with the reason; training is unaffected.",
+        description: "The backend Unsloth optimized llama.cpp uses to run GGUF models.",
+        runningOn: "Unsloth optimized llama.cpp currently runs on {backend}.",
+        hint: "Installs the Unsloth optimized llama.cpp build for this backend and keeps it across updates. Useful when the automatic choice crashes or your GPU driver does not support it. Backends your GPUs could use but that cannot install yet are greyed out with the reason; training is unaffected.",
         autoWith: "Automatic ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm not installed",
           rocmNoAccess: "no access to the GPU",
-          otherRelease: "needs a llama.cpp update",
+          otherRelease: "needs an Unsloth optimized llama.cpp update",
           checkFailed: "could not check",
           noBuild: "no build for this machine",
         },
         apply: "Apply",
         applying: "Installing...",
-        applyHint: "Installs the new build and restarts llama.cpp. A loaded model is unloaded.",
-        applyHintWithSize: "Downloads {size} and restarts llama.cpp. A loaded model is unloaded.",
-        switchedTo: "llama.cpp now runs on {backend}.",
-        switchFailed: "Could not change the llama.cpp backend.",
+        applyHint: "Installs the new build and restarts Unsloth optimized llama.cpp. A loaded model is unloaded.",
+        applyHintWithSize: "Downloads {size} and restarts Unsloth optimized llama.cpp. A loaded model is unloaded.",
+        switchedTo: "Unsloth optimized llama.cpp now runs on {backend}.",
+        switchFailed: "Could not change the Unsloth optimized llama.cpp backend.",
         switchInterrupted: "The switch was interrupted before completion.",
         envLocked: "Set to {backend} by the UNSLOTH_LLAMA_CPP_BACKEND environment variable, which overrides this setting.",
         customPath: {
@@ -3483,7 +3496,7 @@ export const en = {
           description: "Use your own llama-server build.",
           hint: "Choose the llama.cpp folder containing llama-server, or a build where it is under build/bin. The custom runtime is used for GGUF chat, embeddings, and supported voice models. Environment variables still take priority.",
           automatic: "Automatic (bundled)",
-          bundled: "Uses the llama.cpp runtime installed by Unsloth.",
+          bundled: "Uses the bundled Unsloth optimized llama.cpp runtime.",
           active: "Your custom llama-server will be used for the next model load.",
           environmentManaged: "Managed by the {variable} environment variable.",
           missingBinary: "llama-server is no longer available in this folder. Choose another folder or use the bundled runtime.",
@@ -3505,7 +3518,7 @@ export const en = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "No managed llama.cpp install was found, so there is no backend to switch.",
+          notInstalled: "Unsloth optimized llama.cpp is not installed, so there is no backend to switch.",
           localLink: "llama.cpp is a local directory you linked yourself, so Unsloth will not replace it.",
           sourceBuild: "This llama.cpp was built from source, so its backend cannot be switched from here.",
           customPath: "A custom llama.cpp folder is selected. Its build decides the compute backend.",
@@ -3515,7 +3528,7 @@ export const en = {
         },
         // Not rendered: extra settings-search terms.
         llamaBackendKeywords:
-          "llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
+          "Unsloth optimized llama.cpp backend gguf inference cuda rocm hip vulkan metal cpu gpu accelerator prebuilt switch engine custom path folder directory llama-server executable binary",
       },
       modelMemory: {
         title: "Model loading",
@@ -3717,6 +3730,10 @@ export const en = {
       configurationFlagsSuffix: "for flags.",
       modelNote:
         "Claude Code and Codex need a GGUF model served by llama-server, or an MLX model. Other agents can also use transformer-backed models; remove --model to use the model already loaded in Unsloth.",
+      health: {
+        notDetected: "Not detected",
+        terminal: "Check your {agent} setup in the terminal.",
+      },
       subagent: {
         title: "Use a local model as a subagent",
         description:
@@ -3725,7 +3742,7 @@ export const en = {
         copySetupCommand: "Copy subagent setup command",
         usagePrompt: "Then in {agent}, type:",
         copyUsagePrompt: "Copy subagent usage prompt",
-        defaultPrompt: "Spawn a local agent to implement this function.",
+        defaultPrompt: "Ask a local agent to explain how this function works.",
         opencodePrompt: "@unsloth find the cause of this test failure",
       },
       quickstart: {
@@ -3762,7 +3779,7 @@ export const en = {
         launch: "Launch the agent, or just print the command and environment.",
         persist: "Keep Unsloth-managed agent storage between runs.",
         asSubagent:
-          "Keep the parent on its current model and register Unsloth as a local subagent (Claude Code, Codex, OpenCode, and Pi).",
+          "Keep the parent on its current model and register Unsloth as a local subagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, and Pi).",
         apiKey: "Provide your Unsloth API key (or set UNSLOTH_API_KEY).",
         reasoning:
           "Use reasoning in the chat: on, off, or auto. Auto follows the model's chat template, which usually means on.",
@@ -4035,6 +4052,9 @@ export const en = {
         visibility: "Tool calls",
         visibilityDescription:
           "How tool activity opens. You can still expand or collapse any call yourself.",
+        followUpQuestions: "Follow-up questions",
+        followUpQuestionsDescription:
+          "Let the model ask a quick multiple-choice question when a request is unclear.",
         foldIntoThinking: "Group tool calls under Thinking",
         foldIntoThinkingDescription:
           "Show a turn's tool calls inside its Thinking block instead of on their own rows.",
@@ -4612,7 +4632,7 @@ export const en = {
       packageVersion: "Package Version",
       backendVersion: "Backend Version",
       desktopAppVersionUnavailable: "Unavailable",
-      llamaCppVersion: "llama.cpp Version",
+      llamaCppVersion: "Unsloth optimized llama.cpp Version",
       audioCppVersion: "audio.cpp Version",
       mlxVersion: "MLX Version",
       fastflowlmVersion: "FastFlowLM Version",
@@ -7381,7 +7401,7 @@ export const en = {
     noItemisedNotes:
       "This build predates itemised release notes, so its changes cannot be compared.",
     compareFailed: "Could not compare these releases.",
-    llamaChangesLabel: "New llama.cpp changes from {from} to {to}",
+    llamaChangesLabel: "New Unsloth optimized llama.cpp changes from {from} to {to}",
     showingChanges: "Showing {shown} of {total} changes",
     noCarriedChanges: "No new carried changes are listed for this build.",
     notesFor: "Release notes for {release}",
@@ -7885,9 +7905,9 @@ export const en = {
       information: "Information",
     },
     llama: {
-      update: "Update llama.cpp",
+      update: "Update Unsloth optimized llama.cpp",
       updating: "Updating...",
-      updated: "llama.cpp updated to {tag}.",
+      updated: "Unsloth optimized llama.cpp updated to {tag}.",
       latestBuild: "the latest build",
       modelReloaded: "Your model was reloaded.",
       reloadToEnable: "Reload your model to enable {drafter}.",
@@ -7918,10 +7938,10 @@ export const en = {
       mtpNotFoundLocal:
         "This local model supports MTP, but no matching drafter file was found. Place its mtp-*.gguf beside the model or in its MTP folder, then reload the model.",
       mtpNotFoundRemote:
-        "This model supports MTP, but its drafter file could not be downloaded, so MTP is off and it falls back to n-gram speculative decoding where the llama.cpp build supports it. Check your network connection or Hugging Face access, then reload the model to retry the drafter.",
+        "This model supports MTP, but its drafter file could not be downloaded, so MTP is off and it falls back to n-gram speculative decoding where the Unsloth optimized llama.cpp build supports it. Check your network connection or Hugging Face access, then reload the model to retry the drafter.",
       notInBuild:
-        "{drafter} is not available in the installed llama.cpp build, so this model is running without it.",
-      updateToEnable: "Update llama.cpp to enable it.",
+        "{drafter} is not available in the installed Unsloth optimized llama.cpp build, so this model is running without it.",
+      updateToEnable: "Update Unsloth optimized llama.cpp to enable it.",
     },
     context: {
       aboveFreeMemory:
@@ -8491,8 +8511,8 @@ export const en = {
       anePrefillHint: "Reads long prompts faster by running part of each layer on the Neural Engine beside the GPU. Answers can change slightly. Loading takes longer the first time while it measures this Mac.",
     },
     engram: {
-      unsupportedSwapped: "This llama.cpp build cannot load a separate table, so the next load fails. Update llama.cpp, or pick the built-in table.",
-      unsupported: "Swapping the table needs a newer llama.cpp. Update it to choose another precision.",
+      unsupportedSwapped: "This Unsloth optimized llama.cpp build cannot load a separate table, so the next load fails. Update it, or pick the built-in table.",
+      unsupported: "Swapping the table needs a newer Unsloth optimized llama.cpp. Update it to choose another precision.",
       downloadsTable: "The next load downloads the {precision} table ({size}).",
       builtInNotNeeded: "The built-in {precision} table ({size}) is not needed.",
       downloadsBuiltIn: "The next load downloads the built-in {precision} table ({size}).",

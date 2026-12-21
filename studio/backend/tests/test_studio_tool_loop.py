@@ -2363,7 +2363,8 @@ def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):
     assert transport.requests[1]["tools"] == [search, ping]
 
 
-def test_a_searched_mcp_tool_called_as_text_is_healed(monkeypatch, executed):
+@pytest.mark.parametrize("arguments", [{}, {"query": "ping"}])
+def test_a_searched_mcp_tool_called_as_text_is_healed(monkeypatch, executed, arguments):
     from core.inference import tool_loop_controller as controller_mod
 
     search = _tool("mcp_tool_search")
@@ -2377,23 +2378,19 @@ def test_a_searched_mcp_tool_called_as_text_is_healed(monkeypatch, executed):
         "id": "search",
         "function": {"name": "mcp_tool_search", "arguments": '{"query":"ping"}'},
     }
+    call = json.dumps({"name": "mcp__srv1__ping", "arguments": arguments})
     transport = FakeTransport(
         [
             [_sse({"tool_calls": [search_call]}), _sse(finish = "tool_calls"), _DONE],
-            [
-                _sse(
-                    {
-                        "content": '<tool_call>{"name": "mcp__srv1__ping", "arguments": {}}</tool_call>'
-                    }
-                ),
-                _sse(finish = "stop"),
-                _DONE,
-            ],
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
             [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
         ]
     )
     _run(transport, tools = [search])
-    assert [call["name"] for call in executed][-1] == "mcp__srv1__ping"
+    expected = [("mcp_tool_search", {"query": "ping"})]
+    if arguments:
+        expected.append(("mcp__srv1__ping", arguments))
+    assert [(c["name"], c["arguments"]) for c in executed] == expected
 
 
 def test_each_python_call_runs_with_the_analysis_its_own_classification_made(executed, monkeypatch):

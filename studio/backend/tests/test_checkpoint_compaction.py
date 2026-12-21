@@ -235,6 +235,77 @@ def test_an_irreducible_request_returns_the_original_messages():
     assert truncation["irreducible_tokens"] > truncation["prompt_target"]
 
 
+def test_visible_continuation_at_the_context_limit_replays_the_opening_and_cutoff():
+    from copy import deepcopy
+
+    from core.inference import llama_cpp
+
+    partial = (
+        "Migration report\n"
+        + "".join(f"Step {i}: updated table_{i}.\n" for i in range(533))
+        + "Next,"
+    )
+    messages = [
+        {"role": "system", "content": "Report each change."},
+        {"role": "user", "content": "List the migration steps in order."},
+        {"role": "assistant", "content": partial},
+    ]
+    original = deepcopy(messages)
+
+    def with_tools(candidate):
+        return 1961 + sum(len(m["content"].split()) for m in candidate if m["role"] == "assistant")
+
+    assert with_tools(messages) == 4096
+    fitted, report = llama_cpp._fit_with_instruction_pins(
+        messages,
+        context_length = 4096,
+        max_tokens = 1024,
+        count_tokens = with_tools,
+        continue_final_message = True,
+        keeps_boundary = True,
+        context_policy = "checkpoint",
+        can_reset = True,
+        archive_health = {"degraded": False},
+    )
+    assert report["fits"] and report["prompt_tokens_after"] == with_tools(fitted) <= 3072
+    assert messages == original
+    assert fitted[:-1] == original[:-1] and fitted[-1]["role"] == "assistant"
+    assert fitted[-1]["content"].startswith("Migration report\n")
+    assert fitted[-1]["content"].endswith(partial[-256:])
+    assert not llama_cpp._records_boundary(report)
+    assert not llama_cpp._needs_archive(report)
+
+
+@pytest.mark.parametrize("case", ["thought", "tool", "fits", "unsaved", "fixed", "other"])
+def test_continuation_does_not_shorten_unrelated_or_servable_turns(case):
+    from core.inference import llama_cpp
+
+    last = {"role": "assistant", "content": "result " * 512}
+    if case == "thought":
+        last["reasoning_content"] = last.pop("content")
+    if case == "tool":
+        last["tool_calls"] = [{"id": "a", "function": {"name": "read_file", "arguments": "{}"}}]
+    rows = [{"role": "user", "content": "What changed?"}, last]
+
+    def count(rows):
+        if case == "fixed":
+            return 4200
+        text = rows[-1].get("content") or rows[-1].get("reasoning_content") or ""
+        return len(text) + (511 if case == "fits" else 512)
+
+    fitted, report = llama_cpp._fit_with_instruction_pins(
+        rows,
+        context_length = 4096,
+        max_tokens = 1024,
+        compaction_percent = 60,
+        count_tokens = count,
+        continue_final_message = case != "other",
+        keeps_boundary = case != "unsaved",
+    )
+    assert fitted == rows
+    assert report["prompt_tokens_after"] == count(rows)
+
+
 def _exchange(index, result):
     return [
         {
