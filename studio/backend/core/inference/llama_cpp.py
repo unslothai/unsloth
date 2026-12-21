@@ -34952,8 +34952,8 @@ class LlamaCppBackend:
         if LlamaCppBackend._is_bundled_llama_library(lib):
             if LlamaCppBackend._is_unsloth_managed_binary(binary):
                 return (
-                    f"llama-server could not start: {lib} is part of Unsloth's own "
-                    "llama.cpp runtime and is missing from the install. Run "
+                    f"llama-server could not start: {lib} is part of the Unsloth optimized llama.cpp "
+                    "runtime and is missing from the install. Run "
                     "`unsloth studio update` to reinstall it, then load the model "
                     "again."
                 )
@@ -35031,7 +35031,7 @@ class LlamaCppBackend:
     def _runtime_remedy(binary: Optional[str]) -> str:
         """Pinned or PATH llama-server binaries get a rebuild hint; update cannot touch them."""
         return (
-            "run `unsloth studio update` to reinstall the llama.cpp runtime"
+            "run `unsloth studio update` to reinstall the Unsloth optimized llama.cpp runtime"
             if LlamaCppBackend._is_unsloth_managed_binary(binary)
             else "reinstall or rebuild that custom llama.cpp"
         )
@@ -35532,7 +35532,7 @@ class LlamaCppBackend:
             build = LlamaCppBackend._installed_release_tag(binary)
             installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
             remedy = (
-                "Update llama.cpp in Settings > About > Engines, or run `unsloth studio update`."
+                "Update Unsloth optimized llama.cpp in Settings > About > Engines, or run `unsloth studio update`."
                 if LlamaCppBackend._is_unsloth_managed_binary(binary)
                 else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime."
             )
@@ -35636,7 +35636,7 @@ class LlamaCppBackend:
         if returncode == 127:
             # The updater cannot touch a pinned binary.
             _remedy = (
-                "run `unsloth studio update` to reinstall the llama.cpp runtime"
+                "run `unsloth studio update` to reinstall the Unsloth optimized llama.cpp runtime"
                 if LlamaCppBackend._is_unsloth_managed_binary(binary)
                 else "reinstall or rebuild that custom llama.cpp"
             )
@@ -36368,7 +36368,7 @@ class LlamaCppBackend:
             "(GGML_ASSERT(*cur_backend_id != -1)): no backend can place part of this model's "
             "graph. Either this llama.cpp build lacks an operation the model needs on this "
             "device (common for new attention types on CPU), or the model does not fit in "
-            "memory. Try `unsloth studio update` for a newer llama.cpp, a smaller "
+            "memory. Try `unsloth studio update` for a newer Unsloth optimized llama.cpp, a smaller "
             "quantization, a lower context length, or turning off speculative decoding."
         )
 
@@ -37941,7 +37941,9 @@ class LlamaCppBackend:
             # In-app update swapping binaries: refuse fast (set under this lock,
             # so any in-flight load has drained) instead of using a half-swapped one.
             if getattr(self, "_llama_update_in_progress", False):
-                raise RuntimeError("llama.cpp is updating; try again in a moment.")
+                raise RuntimeError(
+                    "Unsloth optimized llama.cpp is updating; try again in a moment."
+                )
 
             intent = self._preserve_cpu_fallback_intent(intent)
             tensor_parallel = intent.tensor_parallel
@@ -53490,7 +53492,7 @@ class LlamaCppBackend:
                                 return False
                             _raise_terminal_load_failure(
                                 "The prior Vulkan CPU fallback could not be reconstructed; run "
-                                "`unsloth studio update` to repair the managed llama.cpp runtime."
+                                "`unsloth studio update` to repair the Unsloth optimized llama.cpp runtime."
                             )
                         cmd, _spawn_cwd, _replay_pageable_note = prepared
                         # The override is new since the replay's argv was built, so it is appended to the recorded notice.

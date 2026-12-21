@@ -678,7 +678,7 @@ def _reject_unresumable_thought(payload, llama_backend, reject) -> None:
         raise reject(
             400,
             "This llama.cpp build cannot resume a response that stopped mid-thought. "
-            "Update Unsloth Studio for a newer llama.cpp, or use Retry.",
+            "Update Unsloth Studio for a newer Unsloth optimized llama.cpp, or use Retry.",
         )
 
 

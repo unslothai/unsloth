@@ -32,11 +32,11 @@ function llamaRuntimeFolder(): string {
 }
 
 export function runtimeRepairFailureMessage(error: string): string {
-  return `Unsloth could not repair its llama.cpp runtime. Antivirus may be blocking the download or removing files as they are installed. Allow the runtime folder, usually ${llamaRuntimeFolder()}, in your antivirus, or check your connection, then retry. Repair error: ${error}`;
+  return `Unsloth could not repair its Unsloth optimized llama.cpp runtime. Antivirus may be blocking the download or removing files as they are installed. Allow the runtime folder, usually ${llamaRuntimeFolder()}, in your antivirus, or check your connection, then retry. Repair error: ${error}`;
 }
 
 export function runtimeRepairRecurrenceMessage(): string {
-  return `Unsloth's llama.cpp runtime is missing files again soon after a repair. Antivirus may be removing them. Allow the runtime folder, usually ${llamaRuntimeFolder()}, in your antivirus, then press Retry to reinstall it.`;
+  return `The Unsloth optimized llama.cpp runtime is missing files again soon after a repair. Antivirus may be removing them. Allow the runtime folder, usually ${llamaRuntimeFolder()}, in your antivirus, then press Retry to reinstall it.`;
 }
 
 export function preflightStaleMessage(
@@ -60,7 +60,7 @@ export function preflightStaleMessage(
   // The install is current but files are gone (usually quarantine), so "too old" would mislead.
   if (isLlamaRuntimeReason(kind)) {
     // Names the default root (UNSLOTH_LLAMA_CPP_PATH can move it), hence "usually".
-    return `Unsloth's llama.cpp runtime is missing files, which usually means security software quarantined them. Run \`unsloth studio update\` to reinstall it, and allow the folder it installs into, usually ${llamaRuntimeFolder()}, in your antivirus if it happens again.`;
+    return `The Unsloth optimized llama.cpp runtime is missing files, which usually means security software quarantined them. Run \`unsloth studio update\` to reinstall it, and allow the folder it installs into, usually ${llamaRuntimeFolder()}, in your antivirus if it happens again.`;
   }
   if (disposition === "owned_stale") {
     return "Desktop-owned Unsloth backend is too old for this desktop app. Run `unsloth studio update`, then restart Unsloth.";

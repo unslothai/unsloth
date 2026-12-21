@@ -711,7 +711,7 @@ export const fr = {
   },
   managedEngines: {
     strataFullInstall: "Strata nécessite l’installation complète d’Unsloth.",
-    useLlamaCpp: "Utiliser llama.cpp",
+    useLlamaCpp: "Utiliser Unsloth optimized llama.cpp",
     gpu: "GPU",
     gpuHelp: "Choisissez les GPU à utiliser.",
     parallelism: "Mode multi-GPU",
@@ -3444,7 +3444,7 @@ export const fr = {
         sharedWithSystemRam: "Partagée avec la RAM système",
         estimatedAvailable: "Disponibilité estimée : {value}",
         alsoSystemRam: "Peut aussi emprunter jusqu'à {value} de RAM système",
-        llamaCppBuild: "llama.cpp, build {backend}",
+        llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
         ggufInference: "Mémoire pour les modèles GGUF",
         unavailable: "indisponible",
         detecting: "Recherche de GPU...",
@@ -3482,25 +3482,25 @@ export const fr = {
       llamaBackend: {
         title: "Moteur d'inférence GGUF",
         label: "Backend de calcul",
-        description: "Le backend utilisé par llama.cpp pour exécuter les modèles GGUF.",
-        runningOn: "llama.cpp fonctionne actuellement sur {backend}.",
-        hint: "Installe la version de llama.cpp pour ce backend et la conserve lors des mises à jour. Utile si le choix automatique plante ou si votre pilote GPU ne le prend pas en charge. Seuls les backends disposant d'une version pour cette machine sont proposés ; l'entraînement n'est pas affecté.",
+        description: "Le backend utilisé par Unsloth optimized llama.cpp pour exécuter les modèles GGUF.",
+        runningOn: "Unsloth optimized llama.cpp fonctionne actuellement sur {backend}.",
+        hint: "Installe la version de Unsloth optimized llama.cpp pour ce backend et la conserve lors des mises à jour. Utile si le choix automatique plante ou si votre pilote GPU ne le prend pas en charge. Seuls les backends disposant d'une version pour cette machine sont proposés ; l'entraînement n'est pas affecté.",
         autoWith: "Automatique ({backend})",
         unavailableOption: "{backend} ({reason})",
         unavailableHint: "{backend}: {hint}",
         unavailable: {
           rocmNotInstalled: "ROCm n'est pas installé",
           rocmNoAccess: "pas d'accès au GPU",
-          otherRelease: "nécessite une mise à jour de llama.cpp",
+          otherRelease: "nécessite une mise à jour de Unsloth optimized llama.cpp",
           checkFailed: "vérification impossible",
           noBuild: "aucun build pour cette machine",
         },
         apply: "Appliquer",
         applying: "Installation...",
-        applyHint: "Télécharge la nouvelle version et redémarre llama.cpp. Un modèle chargé sera déchargé.",
-        applyHintWithSize: "Télécharge {size} et redémarre llama.cpp. Un modèle chargé sera déchargé.",
-        switchedTo: "llama.cpp fonctionne maintenant sur {backend}.",
-        switchFailed: "Impossible de changer le backend llama.cpp.",
+        applyHint: "Télécharge la nouvelle version et redémarre Unsloth optimized llama.cpp. Un modèle chargé sera déchargé.",
+        applyHintWithSize: "Télécharge {size} et redémarre Unsloth optimized llama.cpp. Un modèle chargé sera déchargé.",
+        switchedTo: "Unsloth optimized llama.cpp fonctionne maintenant sur {backend}.",
+        switchFailed: "Impossible de changer le backend Unsloth optimized llama.cpp.",
         switchInterrupted: "Le changement a été interrompu avant d’être terminé.",
         envLocked: "Fixé à {backend} par la variable d'environnement UNSLOTH_LLAMA_CPP_BACKEND, qui prévaut sur ce réglage.",
         customPath: {
@@ -3508,7 +3508,7 @@ export const fr = {
           description: "Utilisez votre propre build de llama-server.",
           hint: "Choisissez le dossier llama.cpp contenant llama-server, ou un build où il se trouve sous build/bin. Le runtime personnalisé est utilisé pour le chat GGUF, les embeddings et les modèles vocaux compatibles. Les variables d'environnement restent prioritaires.",
           automatic: "Automatique (fourni)",
-          bundled: "Utilise le runtime llama.cpp installé par Unsloth.",
+          bundled: "Utilise le runtime Unsloth optimized llama.cpp installé par Unsloth.",
           active: "Votre llama-server personnalisé sera utilisé au prochain chargement de modèle.",
           environmentManaged: "Géré par la variable d'environnement {variable}.",
           missingBinary: "llama-server n'est plus disponible dans ce dossier. Choisissez un autre dossier ou utilisez le runtime fourni.",
@@ -3530,7 +3530,7 @@ export const fr = {
           metal: "Metal",
         },
         unsupported: {
-          notInstalled: "Aucune installation llama.cpp gérée n'a été trouvée, il n'y a donc pas de backend à changer.",
+          notInstalled: "Aucune installation Unsloth optimized llama.cpp gérée n'a été trouvée, il n'y a donc pas de backend à changer.",
           localLink: "llama.cpp est un dossier local que vous avez lié vous-même ; Unsloth ne le remplacera pas.",
           sourceBuild: "Ce llama.cpp a été compilé depuis les sources, son backend ne peut pas être changé ici.",
           customPath: "Un dossier llama.cpp personnalisé est sélectionné. Son build détermine le backend de calcul.",
@@ -3539,7 +3539,7 @@ export const fr = {
             "Les vérifications de mise à jour sont désactivées (UNSLOTH_DISABLE_UPDATE_CHECK=1), les backends disponibles ne sont donc pas recherchés.",
         },
         llamaBackendKeywords:
-          "llama.cpp backend gguf inférence cuda rocm hip vulkan metal cpu gpu accélérateur prebuilt changer moteur",
+          "Unsloth optimized llama.cpp backend gguf inférence cuda rocm hip vulkan metal cpu gpu accélérateur prebuilt changer moteur",
       },
       modelMemory: {
         title: "Chargement du modèle",
@@ -4662,7 +4662,7 @@ export const fr = {
       packageVersion: "Version du paquet",
       backendVersion: "Version du backend",
       desktopAppVersionUnavailable: "Indisponible",
-      llamaCppVersion: "Version de llama.cpp",
+      llamaCppVersion: "Version de Unsloth optimized llama.cpp",
       audioCppVersion: "Version d'audio.cpp",
       mlxVersion: "Version de MLX",
       fastflowlmVersion: "Version de FastFlowLM",
@@ -7354,7 +7354,7 @@ export const fr = {
     noItemisedNotes:
       "Ce build est antérieur aux notes de version détaillées, ses modifications ne peuvent donc pas être comparées.",
     compareFailed: "Impossible de comparer ces versions.",
-    llamaChangesLabel: "Nouvelles modifications de llama.cpp de {from} à {to}",
+    llamaChangesLabel: "Nouvelles modifications de Unsloth optimized llama.cpp de {from} à {to}",
     showingChanges: "{shown} modifications affichées sur {total}",
     noCarriedChanges: "Aucune nouvelle modification reprise n'est répertoriée pour ce build.",
     notesFor: "Notes de version de {release}",
@@ -7942,9 +7942,9 @@ export const fr = {
       information: "Informations",
     },
     llama: {
-      update: "Mettre à jour llama.cpp",
+      update: "Mettre à jour Unsloth optimized llama.cpp",
       updating: "Mise à jour...",
-      updated: "llama.cpp mis à jour vers {tag}.",
+      updated: "Unsloth optimized llama.cpp mis à jour vers {tag}.",
       latestBuild: "la dernière version",
       modelReloaded: "Votre modèle a été rechargé.",
       reloadToEnable: "Rechargez votre modèle pour activer {drafter}.",
@@ -7975,10 +7975,10 @@ export const fr = {
       mtpNotFoundLocal:
         "Ce modèle local prend en charge MTP, mais aucun fichier de drafter correspondant n'a été trouvé. Placez son mtp-*.gguf à côté du modèle ou dans son dossier MTP, puis rechargez le modèle.",
       mtpNotFoundRemote:
-        "Ce modèle prend en charge MTP, mais son fichier de drafter n'a pas pu être téléchargé. MTP est donc désactivé et le modèle se rabat sur le décodage spéculatif n-gram lorsque la version de llama.cpp le permet. Vérifiez votre connexion réseau ou l'accès à Hugging Face, puis rechargez le modèle pour réessayer avec le drafter.",
+        "Ce modèle prend en charge MTP, mais son fichier de drafter n'a pas pu être téléchargé. MTP est donc désactivé et le modèle se rabat sur le décodage spéculatif n-gram lorsque la version de Unsloth optimized llama.cpp le permet. Vérifiez votre connexion réseau ou l'accès à Hugging Face, puis rechargez le modèle pour réessayer avec le drafter.",
       notInBuild:
-        "{drafter} n'est pas disponible dans la version de llama.cpp installée, ce modèle s'exécute donc sans lui.",
-      updateToEnable: "Mettez à jour llama.cpp pour l'activer.",
+        "{drafter} n'est pas disponible dans la version de Unsloth optimized llama.cpp installée, ce modèle s'exécute donc sans lui.",
+      updateToEnable: "Mettez à jour Unsloth optimized llama.cpp pour l'activer.",
     },
     context: {
       aboveFreeMemory:
@@ -8557,8 +8557,8 @@ export const fr = {
       anePrefillHint: "Lit plus vite les longs prompts en exécutant une partie de chaque couche sur le Neural Engine en plus du GPU. Les réponses peuvent légèrement changer. Le premier chargement est plus long, le temps de mesurer les performances de ce Mac.",
     },
     engram: {
-      unsupportedSwapped: "Cette version de llama.cpp ne peut pas charger de table séparée : le prochain chargement échouera donc. Mettez à jour llama.cpp ou choisissez la table intégrée.",
-      unsupported: "Changer de table nécessite une version plus récente de llama.cpp. Mettez-la à jour pour choisir une autre précision.",
+      unsupportedSwapped: "Cette version de Unsloth optimized llama.cpp ne peut pas charger de table séparée : le prochain chargement échouera donc. Mettez à jour Unsloth optimized llama.cpp ou choisissez la table intégrée.",
+      unsupported: "Changer de table nécessite une version plus récente de Unsloth optimized llama.cpp. Mettez-la à jour pour choisir une autre précision.",
       downloadsTable: "Le prochain chargement téléchargera la table {precision} ({size}).",
       builtInNotNeeded: "La table intégrée {precision} ({size}) n'est pas nécessaire.",
       downloadsBuiltIn: "Le prochain chargement téléchargera la table intégrée {precision} ({size}).",
