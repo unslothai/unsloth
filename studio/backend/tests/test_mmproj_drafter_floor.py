@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -152,6 +153,23 @@ def muse_plans(tmp_path_factory):
             os.path.basename(t) if os.sep in t else t for t in H.normalize(row["argv"], None)
         )
 
+    out = {}
+    # These cells pin the projector floor itself. Muse's default ngram-mod chain prices 64 more verify rows per slot,
+    # which moves cuda-linux 24 GB onto the cuda-win path (the BF16 projector misses the 8K floor, see
+    # test_mmproj_small_sibling.py); the golden table covers that plan. The chain's kill switch keeps the floor cells.
+    _prev_env = os.environ.get("LAUNCH_PLAN_ENV")
+    os.environ["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
+    try:
+        out = _muse_plans(H, argv, tmp_path_factory)
+    finally:
+        if _prev_env is None:
+            os.environ.pop("LAUNCH_PLAN_ENV", None)
+        else:
+            os.environ["LAUNCH_PLAN_ENV"] = _prev_env
+    return out
+
+
+def _muse_plans(H, argv, tmp_path_factory):
     out = {}
     for only in (
         "muse_glimmer_q4kxl|v24|g4|r64",

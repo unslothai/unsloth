@@ -8848,6 +8848,51 @@ _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7}
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
+# Resident single-GPU dense DFlash + ngram-mod chain: llama-server runs the n-gram drafter first and DFlash2 only when it
+# offers nothing, so ngram-mod (n_min 48) drafts the long verbatim copies and DFlash2 the rest. DFlash2 alone gives up
+# ngram-mod's copy speed. Muse Glimmer 1.5 30B, RTX 5090 (WSL2, r14.2, Studio's 4-slot v32 argv, 3 rounds, 12-21):
+# chain vs DFlash2 alone d16k copy +142%, code edits +46%, 4-user copy slot +707%, 4-user aggregate +12%; d0 / chat /
+# long / 4-user fresh inside the A/A band (long -1.8%, band 2.2%); 0 hard text divergences vs spec off.
+# Default on only where that was measured: Auto picks DFlash2 for Muse on a discrete CUDA card. ROCm / Vulkan / Metal /
+# unified are unmeasured and stay on DFlash2 alone. UNSLOTH_DFLASH_NGRAM_CHAIN=0 turns it off, =1 opts any resident
+# single-GPU dense DFlash target in. The planner prices the ngram-mod verify rows (64 per slot) on top of the DFlash
+# reserve.
+_DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
+_DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
+_DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda"})
+
+
+def _dflash_ngram_chain_default(
+    *, auto: bool, arch: Optional[str], backend: str, gpus: bool
+) -> bool:
+    """Studio's own default: Auto picked DFlash2 for a measured target on a measured backend."""
+    return (
+        bool(auto)
+        and bool(gpus)
+        and arch in _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS
+        and backend in _DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS
+    )
+
+
+def _dflash_ngram_chain_wanted(
+    *,
+    dense: bool,
+    spilled: bool,
+    split: bool,
+    default: bool = False,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """True when ngram-mod should chain before a resident, single-GPU dense DFlash: UNSLOTH_DFLASH_NGRAM_CHAIN=0 off,
+    =1 on, unset follows `default`."""
+    raw = (
+        str((os.environ if env is None else env).get(_DFLASH_NGRAM_CHAIN_ENV) or "").strip().lower()
+    )
+    if raw in ("0", "false", "no", "off"):
+        return False
+    wanted = raw in ("1", "true", "yes", "on") or (raw == "" and bool(default))
+    return wanted and dense and not spilled and not split
+
+
 _AUTO_DFLASH_ENV = "UNSLOTH_AUTO_DFLASH"
 _AUTO_DFLASH_SPILL_MARGIN = 1.1
 _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
@@ -41408,6 +41453,25 @@ class LlamaCppBackend:
                             _extra_args_ngram_rows_n_max(extra_args, named, spec_default),
                         )
 
+                    def _dflash_chain_priced() -> bool:
+                        _caps = self.probe_server_capabilities(binary) or {}
+                        if not (
+                            _caps.get("supports_ngram_mod")
+                            and _caps.get("ngram_mod_flavor") == "new"
+                        ):
+                            return False
+                        return _dflash_ngram_chain_wanted(
+                            dense = int(self.n_moe_layers or 0) <= 0,
+                            spilled = False,
+                            split = False,
+                            default = _dflash_ngram_chain_default(
+                                auto = _spec_canon_requested == "auto",
+                                arch = getattr(self, "_architecture", None),
+                                backend = self._dflash_draft_gpu_backend(binary),
+                                gpus = bool(_detected_gpus),
+                            ),
+                        )
+
                     def _spec_rows_n_max() -> int:
                         # Draft depth whose verify rows no drafter reserve prices: ngram-mod / --spec-default
                         # (also Auto's stand-in once a drafter is dropped). Read at call time.
@@ -41426,6 +41490,10 @@ class LlamaCppBackend:
                         if _spec_canon == "ngram-simple":
                             return _wide_rows_n_max({"ngram-simple"}, False)
                         if _spec_canon in ("ngram", "mtp+ngram"):
+                            return _wide_rows_n_max({"ngram-mod"}, True)
+                        # ngram-mod chained before DFlash2: the DFlash reserve prices n-max + 1 rows, the chained
+                        # ngram-mod verifies up to 64 more; priced even if the plan later splits (the chain is off there).
+                        if _mtp_effective == "dflash" and _dflash_chain_priced():
                             return _wide_rows_n_max({"ngram-mod"}, True)
                         # An engaged drafter's verify rows sit in its own reserve.
                         return 0 if _mtp_will_engage else _wide_rows_n_max({"ngram-mod"}, True)
@@ -56363,7 +56431,7 @@ class LlamaCppBackend:
             _emit_dspark()
             return flags
 
-        def _emit_dflash() -> None:
+        def _emit_dflash(*, auto: bool = False) -> None:
             """Appends --model-draft <sidecar> for draft-dflash; Auto picks it when bundled."""
             if not dflash_fit_sized:
                 # Like DSpark: the sidecar ships no token_embd/output and borrows the target's, so
@@ -56378,16 +56446,42 @@ class LlamaCppBackend:
                 )
             draft_n_max = _resolved_draft_n_max()
             n_max_flag = caps.get("spec_draft_n_max_flag") or "--spec-draft-n-max"
+            ngram_knobs: list[str] = []
+            if (
+                caps.get("supports_ngram_mod")
+                and not _extra_args_set_spec_type(extra_args)
+                and _dflash_ngram_chain_wanted(
+                    dense = int(self.n_moe_layers or 0) <= 0,
+                    spilled = bool(spilled),
+                    split = bool(split_across_gpus),
+                    default = _dflash_ngram_chain_default(
+                        auto = auto,
+                        arch = getattr(self, "_architecture", None),
+                        backend = self._dflash_draft_gpu_backend(binary),
+                        gpus = bool(gpus),
+                    ),
+                )
+            ):
+                # Only the new knobs give ngram-mod its own depth: the legacy --draft-max is the DFlash depth.
+                ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True)
+                if "--spec-ngram-mod-n-max" not in ngram_knobs:
+                    ngram_knobs = []
             flags.extend(
                 [
                     "--model-draft",
                     dflash_draft_path,
                     "--spec-type",
-                    "draft-dflash",
+                    "ngram-mod,draft-dflash" if ngram_knobs else "draft-dflash",
                     str(n_max_flag),
                     str(draft_n_max),
                 ]
             )
+            flags.extend(ngram_knobs)
+            if ngram_knobs:
+                logger.info(
+                    "Spec decoding: ngram-mod chained before draft-dflash (%s=0 turns it off)",
+                    _DFLASH_NGRAM_CHAIN_ENV,
+                )
             if (
                 gpus
                 and spec_draft_n_max is None
@@ -56701,7 +56795,7 @@ class LlamaCppBackend:
             _emit_dspark()
         elif dflash_draft_path and caps.get("supports_dflash"):
             # MLA embedded MTP regresses, so Auto uses ngram-mod; UNSLOTH_MLA_MTP_ENABLED=1 re-enables it.
-            _emit_dflash()
+            _emit_dflash(auto = True)
         elif _auto_mla_embedded_mtp:
             # MLA embedded-MTP (GLM-5.2 et al.): the MTP path regresses vs spec-off
             # on llama.cpp today, so Auto drops it and falls back to ngram-mod (or
