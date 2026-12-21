@@ -49455,34 +49455,27 @@ class LlamaCppBackend:
                         else None
                     ),
                 )
+                # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
+                _spill_mtp_cached = bool(
+                    _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
+                )
+                _spill_mtp_under_floor = _spill_mtp_below_floor(
+                    _spill_mtp_share, cached = _spill_mtp_cached
+                )
                 # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
                 _spill_mtp_stands_down = (
                     _spec_canon == "auto"
                     and spec_draft_n_max is None
                     and _extra_args_spec_draft_n_max(extra_args) is None
                     and (
-                        _spill_mtp_below_floor(
-                            _spill_mtp_share,
-                            # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
-                            cached = bool(
-                                _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
-                            ),
-                        )
+                        _spill_mtp_under_floor
                         or _spill_mtp_host_too_weak(
                             _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
                         )
                         or _spill_mtp_paging_now
                     )
                 )
-                _spill_mtp_cached = bool(
-                    _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
-                )
-                if (
-                    _spill_mtp_stands_down
-                    and not _spill_mtp_paging_now
-                    and isinstance(_spill_mtp_share, (int, float))
-                    and _spill_mtp_below_floor(_spill_mtp_share, cached = _spill_mtp_cached)
-                ):
+                if _spill_mtp_stands_down and _spill_mtp_under_floor and not _spill_mtp_paging_now:
                     # The generic "Hybrid Mamba ... partial CPU offload" line below hides this reason.
                     logger.info(
                         "Auto: the routed experts keep a %.3f resident share on the GPU, under the %.2f "

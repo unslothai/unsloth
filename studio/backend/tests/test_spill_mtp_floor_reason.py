@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""When Auto stands a spilled Qwen4 MTP head down because the routed experts keep too small a resident share on the
-GPU, the log names that share and the floor. Before, the only line was the generic "Hybrid Mamba target requires
-partial CPU offload", which reads as if MTP could never run on a spilled plan."""
+"""Auto standing a spilled Qwen4 MTP head down under the resident-share floor logs the share and the floor."""
 
 import glob
 import json
@@ -37,7 +35,6 @@ def test_ctx_policy_switch_takes_the_old_floor(monkeypatch):
 
 @pytest.mark.timeout(600)
 def test_12gb_rocm_plan_logs_the_share_and_floor(tmp_path):
-    """The R9700 pod held to 12 GB: the plan is unchanged (MTP off), and the log says why."""
     here = os.path.dirname(os.path.abspath(__file__))
     out = tmp_path / "plan.json"
     r = subprocess.run(
