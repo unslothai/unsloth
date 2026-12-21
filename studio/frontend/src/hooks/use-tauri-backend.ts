@@ -4,6 +4,7 @@
 import {
   type SetStateAction,
   useEffect,
+  useLayoutEffect,
   useState,
   useCallback,
   useRef,
@@ -126,7 +127,7 @@ function externalConflictMessage(preflight: DesktopPreflightResult) {
     : "An Unsloth server for this install is already running from a terminal. Stop that server, or run `unsloth studio update` from that terminal before using the desktop app.";
 }
 
-export function useTauriBackend() {
+export function useTauriBackend(shellReady = false) {
   const [status, setStatus] = useState<BackendStatus>("checking");
   const statusRef = useRef<BackendStatus>(status);
   const [logs, setLogLines] = useState<string[]>([]);
@@ -149,17 +150,19 @@ export function useTauriBackend() {
   const [startupMessage, setStartupMessageState] = useState<StartupMessage>(
     INITIAL_STARTUP_MESSAGE,
   );
-  // Output arrives one event per line, hundreds at a time: one state update per frame, not a
-  // TauriWrapper render per line.
   const [logBuffer] = useState(() => new BackendLogBuffer());
+  const logsHidden = useRef(false);
   const lineFlushRef = useRef<{ frame: number; timer: number } | null>(null);
-  const flushLogLines = useCallback(() => {
+  const cancelLogFlush = useCallback(() => {
     const scheduled = lineFlushRef.current;
     if (scheduled) {
       cancelAnimationFrame(scheduled.frame);
       window.clearTimeout(scheduled.timer);
       lineFlushRef.current = null;
     }
+  }, []);
+  const flushLogLines = useCallback(() => {
+    cancelLogFlush();
     const flushed = logBuffer.flush();
     if (!flushed) return;
     setLogLines(flushed.kept);
@@ -167,7 +170,13 @@ export function useTauriBackend() {
     if (startupLines.length > 0) {
       setStartupMessageState((current) => startupLines.reduce(startupMessageFromLog, current));
     }
-  }, [logBuffer]);
+  }, [cancelLogFlush, logBuffer]);
+  const showApp = shellReady && status === "running";
+  useLayoutEffect(() => {
+    logsHidden.current = showApp;
+    if (showApp) cancelLogFlush();
+    else flushLogLines();
+  }, [showApp, cancelLogFlush, flushLogLines]);
   // Lines already received land before a reset, as they did when each line set state itself.
   const setLogs = useCallback(
     (next: SetStateAction<string[]>) => {
@@ -188,7 +197,7 @@ export function useTauriBackend() {
   const queueLogLine = useCallback(
     (line: string, startup: boolean) => {
       logBuffer.push(line, startup);
-      if (lineFlushRef.current) return;
+      if (logsHidden.current || lineFlushRef.current) return;
       // The timer covers a hidden window, where animation frames do not run.
       lineFlushRef.current = {
         frame: requestAnimationFrame(flushLogLines),
@@ -925,12 +934,7 @@ export function useTauriBackend() {
     return () => {
       disposed = true;
       cleanup.forEach((fn) => fn());
-      const scheduled = lineFlushRef.current;
-      if (scheduled) {
-        cancelAnimationFrame(scheduled.frame);
-        window.clearTimeout(scheduled.timer);
-        lineFlushRef.current = null;
-      }
+      cancelLogFlush();
       stopExternalServerPoll();
       stopManagedEnvironmentWait();
     };

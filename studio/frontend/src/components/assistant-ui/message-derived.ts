@@ -5,7 +5,7 @@
 // any change and keeps the same array otherwise, so the array identity is the revision key.
 
 import { isRenderableRenderHtmlToolPart } from "../../features/chat/artifacts/html-fences.ts";
-import { searchImagesSignature } from "../../features/chat/search-images/search-images.ts";
+import { placedImageTokens, searchImagesSignature } from "../../features/chat/search-images/search-images.ts";
 import {
   type CompactionMarker,
   type ContextTruncation,
@@ -49,11 +49,14 @@ export const partsHaveRenderableRenderHtmlTool = memoOnArray(
   (parts: readonly unknown[]) => parts.some(isRenderableRenderHtmlToolPart),
 );
 
-export const partsTextKey = memoOnArray((parts: readonly PartLike[]) =>
-  JSON.stringify(
-    parts.filter((part) => part.type === "text").map((part) => part.text),
-  ),
-);
+export const partsImageTokens = memoOnArray((parts: readonly PartLike[]) => {
+  let tokens = "";
+  for (const part of parts) {
+    if (part.type === "text" && typeof part.text === "string")
+      tokens += placedImageTokens(part.text);
+  }
+  return tokens;
+});
 
 export const partsHaveNonEmptyText = memoOnArray((parts: readonly PartLike[]) =>
   parts.some(

@@ -9,6 +9,8 @@
  * does, so the two match to within rounding. Anything that moves or changes switches back to the live blur first.
  */
 
+import { visibleInterval } from "../../lib/visible-interval.ts";
+
 export const STATIC_GLASS_ATTR = "data-glass-static";
 const HOST = '[data-slot="sidebar-inner"]';
 // Pinned under the Desktop title bar (Windows, Linux) the glass is the frame's 100vw ::before, masked to the column and strip.
@@ -324,11 +326,11 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
   document.addEventListener("transitionrun", moving, opts);
   document.addEventListener("animationstart", moving, opts);
   window.addEventListener("resize", changed);
-  const poll = window.setInterval(sync, POLL_MS);
+  const stopPoll = visibleInterval(sync, POLL_MS);
   sync();
 
   return () => {
-    window.clearInterval(poll);
+    stopPoll();
     clearTimeout(settle);
     wallpaperObserver.disconnect();
     rootObserver.disconnect();
