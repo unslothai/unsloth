@@ -432,6 +432,7 @@ PNG_B64_STAMP = "_studio_png_b64"
 
 
 def _audio_parts(messages) -> list:
+    """Every ``{"type": "audio"}`` part, in document order."""
     return [
         part
         for message in messages
@@ -442,6 +443,7 @@ def _audio_parts(messages) -> list:
 
 
 def _audio_clip_bytes(clips) -> list:
+    """Raw float32 bytes per clip; far cheaper to pickle than tolist()."""
     import numpy as np
     return [np.asarray(clip, dtype = np.float32).tobytes() for clip in clips]
 

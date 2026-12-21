@@ -10854,6 +10854,7 @@ def _target_accepts_audio_input(load_path: str) -> bool:
 
 
 def _target_hears_audio_in_chat(load_path: str) -> bool:
+    """An MLX omni target hears clips in its chat; Whisper-style targets take the audio-input path."""
     from utils.models.model_config import detect_audio_type
 
     # An MLX tag's lease builds its checkpoint for the probe to read.
@@ -14078,7 +14079,8 @@ async def _maybe_auto_switch_model(
                 and resolved is not None
                 and not _mlx_chat_audio(audio_preflight)
             ):
-                _refuse_non_gguf_endpoint()
+                _refuse_non_gguf_endpoint()  # only a chat that hears clips replays them
+            # The audio-input path reads only the newest turn's picture; MLX chat reads them all.
             if not _mlx_chat_audio(audio_preflight):
                 target_requires_image = bool(audio_preflight.get("has_image"))
         target_requires_vision = gguf_requires_vision if target_is_gguf else require_vision
@@ -32228,6 +32230,8 @@ def _mlx_omni_chat_hears_audio(model_info: dict, payload) -> bool:
 
 
 def _mark_chat_audio(payload, chat_messages: list) -> list:
+    """One ``{"type": "audio"}`` part per clip after the text of its user turn: each replayed
+    recording on its own turn, ``audio_base64`` and its extras on the newest."""
     clips = [
         sum(isinstance(part, InputAudioContentPart) and part.studio_replay for part in msg.content)
         if isinstance(msg.content, list)

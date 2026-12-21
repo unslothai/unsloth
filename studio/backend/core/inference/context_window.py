@@ -323,7 +323,7 @@ def messages_without_unpriced_media(
     messages: list[dict], priced: frozenset = frozenset()
 ) -> list[dict]:
     """Text-only lower bound: ``/apply-template`` misses tokens the multimodal processor adds later.
-    The request still sends every media part; ``priced`` types are kept for the caller to count."""
+    The request still sends every media part. ``priced`` part types are kept: the caller counts them."""
     stripped = [_message_without_unpriced_media(message, priced) for message in messages]
     return (
         messages if all(before is after for before, after in zip(messages, stripped)) else stripped

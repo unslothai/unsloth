@@ -3984,6 +3984,7 @@ def _image_placeholder(
     processor,
     attr = "image_token",
 ):
+    """The model's own image (or ``attr``) placeholder, when it names one."""
     for source in (processor, tokenizer):
         token = getattr(source, attr, None)
         if isinstance(token, str) and token:
@@ -8695,7 +8696,7 @@ class MLXInferenceBackend:
         audios = None,
     ) -> int:
         """Prompt tokens this model would receive for these messages. Renders and tokenizes exactly
-        as generation does."""
+        as generation does. ``audios`` are the clips the messages' audio parts carry, in order."""
         if self._model is None:
             raise RuntimeError("No model loaded")
         if audios and not self._reads_audio():
