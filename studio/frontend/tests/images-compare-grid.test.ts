@@ -442,7 +442,7 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   assert.match(page, /for \(let i = 0; i < runTotal; i\+\+\)/);
   assert.match(page, /return compareRequest\(compare, i, baseSeed, \{/);
   assert.match(page, /generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\)/);
-  assert.match(page, /compare\?\.onImages\(i, res\.images\)/);
+  assert.match(page, /compare\?\.onImages\(i, visibleImages\)/);
   // The lost-response branch also reports the cell, from the records the gallery gained.
   assert.match(
     page,

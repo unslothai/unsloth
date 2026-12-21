@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { lastSeedOf } from "../src/features/images/lib/seed-controls.ts";
 import { createGalleryIdleRefresh } from "../src/features/images/lib/gallery-idle-refresh.ts";
 
 test("a pending POST refreshes once when generation goes idle, never on startup idle", () => {
@@ -39,4 +40,12 @@ test("a delayed response keeps only batch results still eligible for display and
   assert.deepEqual(pending.remaining(images), [images[1]]);
   assert.deepEqual(pending.remaining([images[0]]), []);
   assert.deepEqual(createGalleryIdleRefresh(() => {}).remaining(images), images);
+});
+
+test("removing the only visible image preserves the completed run's seed", () => {
+  const pending = createGalleryIdleRefresh(() => {});
+  const images = [{ id: "archived", seed: 12, created_at: 1 }];
+  pending.removed.add("archived");
+  assert.deepEqual(pending.remaining(images), []);
+  assert.equal(lastSeedOf(images), 12);
 });

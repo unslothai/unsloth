@@ -6220,12 +6220,11 @@ export function ImagesPage({
         // would regenerate batch-mates.
         const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
         let res: DiffusionGenerateResponse;
+        const pending = createGalleryIdleRefresh(refreshLoadedGallery);
         try {
-          const pending = createGalleryIdleRefresh(refreshLoadedGallery);
           pendingGallery.current = pending;
           try {
             res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
-            res = { ...res, images: pending.remaining(res.images) };
           } finally {
             pendingGallery.current = null;
           }
@@ -6254,9 +6253,10 @@ export function ImagesPage({
         // Sorted, not prepended: new images are unpinned and go after the pinned group.
         stripEpoch.current += 1;
         // Deduplicated: a resync may already have fetched the record.
-        setImages((prev) => mergeGenerated(prev, res.images));
+        const visibleImages = pending.remaining(res.images);
+        setImages((prev) => mergeGenerated(prev, visibleImages));
         res.images.forEach((image) => knownIds.add(image.id));
-        if (res.images[0] && !pickedDuringRunRef.current) setSelectedId(res.images[0].id);
+        if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
         // A late reply never replaces the seed of a queued run that finished after it.
@@ -6269,7 +6269,7 @@ export function ImagesPage({
           const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
           if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
         }
-        res.images.forEach((image) => void ensureSrc(image));
+        visibleImages.forEach((image) => void ensureSrc(image));
         const detailFailed = detailerErrors(res.images);
         if (detailFailed.length > 0) {
           toast.warning("The Detailer did not run on this image", {
@@ -6277,7 +6277,7 @@ export function ImagesPage({
             description: detailFailed.join("; "),
           });
         }
-        compare?.onImages(i, res.images);
+        compare?.onImages(i, visibleImages);
         setGenDone(i + 1);
       }
     } catch (err) {
