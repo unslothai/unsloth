@@ -74,7 +74,7 @@ test("only interactive chats can opt into follow-up questions", () => {
     "utf8",
   );
   assert.equal(
-    adapter.match(/\.\.\.askUserTool\(messages\),/g)?.length,
+    adapter.match(/\.\.\.askUserTool\(rawMessages\),/g)?.length,
     1,
   );
   assert.equal(
@@ -139,15 +139,14 @@ test("a choice sends only itself and gives the draft back after the reply", () =
   );
   assert.match(card, /composer\.setText\(option\);/);
   assert.doesNotMatch(card, /\$\{option\}\\n\\n/);
-  assert.match(
-    card,
-    /if \(injected\.current === null \|\| text\.trim\(\) !== injected\.current\) \{\s+keptDraft\.current = text;/,
+  assert.match(card, /prior\.option === text \? prior\.draft : text/);
+  assert.match(card, /if \(composer\.getState\(\)\.text === option\) composer\.setText\(draft\)/);
+  const thread = readFileSync(
+    new URL("../src/components/assistant-ui/thread.tsx", import.meta.url),
+    "utf8",
   );
-  assert.match(
-    card,
-    /if \(answer === null\) return;[\s\S]*?if \(!composer\.getState\(\)\.text\.trim\(\)\) composer\.setText\(draft\);/,
-  );
-  assert.match(card, /if \(composer\.getState\(\)\.text === option && keptDraft\.current\)/);
+  assert.match(thread, /reply\.option === sentText[\s\S]*?submittedChoice\.current = reply/);
+  assert.match(thread, /!composerText && choice\.draft[\s\S]*?setText\(choice\.draft\)/);
 });
 
 test("options are cut by code point, never through an emoji", () => {

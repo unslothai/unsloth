@@ -25,7 +25,7 @@ import {
   MessageQuestionIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { toolArgText } from "./tool-arg-text";
 
 function visibleComposerForm(): HTMLFormElement | undefined {
@@ -43,8 +43,6 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   const t = useT();
   const aui = useAui();
   const [sent, setSent] = useState<string | null>(null);
-  const injected = useRef<string | null>(null);
-  const keptDraft = useRef<string | null>(null);
   const question = toolArgText((args as { question?: unknown })?.question);
   const options = askUserOptions((args as { options?: unknown })?.options);
   const isRunning = status?.type === "running";
@@ -62,16 +60,6 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
       .trim();
   });
   const isLast = useAuiState(({ message }) => message.isLast);
-
-  useEffect(() => {
-    if (answer === null) return;
-    const draft = keptDraft.current;
-    keptDraft.current = null;
-    injected.current = null;
-    if (!draft?.trim()) return;
-    const composer = aui.thread().composer();
-    if (!composer.getState().text.trim()) composer.setText(draft);
-  }, [answer, aui]);
 
   useEffect(() => {
     if (sent === null) return;
@@ -99,26 +87,21 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     // aui.composer() inside a message is that message's edit composer, not the thread's.
     const composer = aui.thread().composer();
     const text = composer.getState().text;
-    if (injected.current === null || text.trim() !== injected.current) {
-      keptDraft.current = text;
-    }
-    injected.current = option;
-    askUserDrafts.set(form, {
-      threadId: aui.threadListItem().getState().id,
-      option,
-      draft: keptDraft.current ?? "",
-    });
+    const threadId = aui.threadListItem().getState().id;
+    const prior = askUserDrafts.get(form);
+    const draft = prior?.threadId === threadId && prior.option === text ? prior.draft : text;
+    const reply = { threadId, option, draft };
+    askUserDrafts.set(form, reply);
     composer.setText(option);
     setSent(option);
     // Two frames, so the composer has rendered the text it now sends.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        if (askUserDrafts.get(form) !== reply || composer.getState().text !== option) return;
         markAskUserLiteralReply(() => {
+          if (askUserDrafts.get(form) !== reply) return;
           askUserDrafts.delete(form);
-          if (composer.getState().text === option && keptDraft.current) {
-            composer.setText(keptDraft.current);
-          }
-          injected.current = keptDraft.current = null;
+          if (composer.getState().text === option) composer.setText(draft);
           setSent(null);
         });
         try {
