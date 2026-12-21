@@ -680,6 +680,12 @@ export const zhTW = {
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
   },
+  askUser: {
+    label: "問題",
+    typeOwn: "或輸入你自己的回答",
+    skip: "略過",
+    skipMessage: "略過，你來決定",
+  },
   computerUse: {
     label: "電腦操作",
     pill: "電腦",
@@ -2877,7 +2883,7 @@ export const zhTW = {
         speedLimitDescription:
           "未設定數值時不限速。限速下載使用 HTTPS。",
         speedLimitNoLimit: "不限速",
-        speedLimitInvalid: "請輸入 Mbit/s 數值，或留空。",
+        speedLimitInvalid: "請輸入 {unit} 數值，或留空。",
         speedLimitUsesHttps: "設定速度限制時，下載會使用 HTTPS。超過 50 GB 的檔案仍使用 Xet，不受限制。",
       },
       uploads: {
@@ -3766,6 +3772,10 @@ export const zhTW = {
       configurationFlagsSuffix: "以了解可用旗標。",
       modelNote:
         "Claude Code 和 Codex 需要由 llama-server 提供的 GGUF 模型，或 MLX 模型。其他代理程式也可以使用以 Transformers 為後端的模型；移除 --model 即可使用 Unsloth 中已載入的模型。",
+      health: {
+        notDetected: "未偵測到",
+        terminal: "在終端機中檢查 {agent} 設定。",
+      },
       subagent: {
         title: "將本機模型用作子代理程式",
         description:
@@ -3774,7 +3784,7 @@ export const zhTW = {
         copySetupCommand: "複製子代理程式設定指令",
         usagePrompt: "接著在 {agent} 中輸入：",
         copyUsagePrompt: "複製子代理程式使用提示詞",
-        defaultPrompt: "派出一個本機代理程式來實作這個函式。",
+        defaultPrompt: "請讓本機代理程式說明這個函式的運作方式。",
         opencodePrompt: "@unsloth 找出這個測試失敗的原因",
       },
       quickstart: {
@@ -3810,7 +3820,7 @@ export const zhTW = {
         launch: "啟動代理程式，或只列印指令和環境變數。",
         persist: "在每次執行之間保留由 Unsloth 管理的代理程式儲存資料。",
         asSubagent:
-          "讓上層代理程式繼續使用目前的模型，並將 Unsloth 註冊為本機子代理程式（Claude Code、Codex、OpenCode 和 Pi）。",
+          "讓上層代理程式繼續使用目前的模型，並將 Unsloth 註冊為本機子代理程式（Claude Code、Codex、OpenClaw、Hermes、DeepSeek Harness、Mistral Vibe、OpenCode 和 Pi）。",
         apiKey: "提供您的 Unsloth API 金鑰（或設定 UNSLOTH_API_KEY）。",
         reasoning:
           "在聊天中使用推理：on、off 或 auto。auto 會依照模型的聊天範本，通常代表開啟。",
@@ -4097,6 +4107,9 @@ export const zhTW = {
         visibility: "工具呼叫",
         visibilityDescription:
           "工具活動的展開方式。您仍可自行展開或收合任何呼叫。",
+        followUpQuestions: "追問",
+        followUpQuestionsDescription:
+          "當請求不明確時，允許模型提出一個簡短的選擇題。",
         foldIntoThinking: "將工具呼叫歸入「思考」之下",
         foldIntoThinkingDescription:
           "將一個回合的工具呼叫顯示在其「思考」區塊內，而不是各自獨立成列。",

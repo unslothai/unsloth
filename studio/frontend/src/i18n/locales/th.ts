@@ -682,6 +682,12 @@ export const th = {
     readOnly: "{path} (อ่านอย่างเดียว)",
     writable: "{path} (เขียนได้)",
   },
+  askUser: {
+    label: "คำถาม",
+    typeOwn: "หรือพิมพ์คำตอบของคุณเอง",
+    skip: "ข้าม",
+    skipMessage: "ข้าม คุณตัดสินใจเลย",
+  },
   computerUse: {
     label: "การใช้คอมพิวเตอร์",
     pill: "คอมพิวเตอร์",
@@ -2900,7 +2906,7 @@ export const th = {
         speedLimitDescription:
           "ไม่จำกัดจนกว่าจะตั้งค่าตัวเลข การดาวน์โหลดที่ถูกจำกัดจะใช้ HTTPS",
         speedLimitNoLimit: "ไม่จำกัด",
-        speedLimitInvalid: "กรอกตัวเลขเป็น Mbit/s หรือเว้นว่างไว้",
+        speedLimitInvalid: "กรอกตัวเลขเป็น {unit} หรือเว้นว่างไว้",
         speedLimitUsesHttps: "การดาวน์โหลดจะใช้ HTTPS ขณะที่ตั้งค่าขีดจำกัดความเร็วไว้ ไฟล์ที่ใหญ่กว่า 50 GB ยังคงใช้ Xet โดยไม่จำกัดความเร็ว",
       },
       uploads: {
@@ -3797,6 +3803,10 @@ export const th = {
       configurationFlagsSuffix: "สำหรับแฟล็ก",
       modelNote:
         "Claude Code และ Codex ต้องใช้โมเดล GGUF ที่ให้บริการโดย llama-server หรือโมเดล MLX เอเจนต์อื่นใช้โมเดลที่ทำงานด้วย transformers ได้ด้วย นำ --model ออกเพื่อใช้โมเดลที่โหลดอยู่ใน Unsloth แล้ว",
+      health: {
+        notDetected: "ตรวจไม่พบ",
+        terminal: "ตรวจสอบการตั้งค่า {agent} ในเทอร์มินัล",
+      },
       subagent: {
         title: "ใช้โมเดลภายในเครื่องเป็นเอเจนต์ย่อย",
         description:
@@ -3805,7 +3815,7 @@ export const th = {
         copySetupCommand: "คัดลอกคำสั่งตั้งค่าเอเจนต์ย่อย",
         usagePrompt: "จากนั้นใน {agent} ให้พิมพ์:",
         copyUsagePrompt: "คัดลอกพรอมต์การใช้งานเอเจนต์ย่อย",
-        defaultPrompt: "สร้างเอเจนต์ภายในเครื่องเพื่อเขียนฟังก์ชันนี้",
+        defaultPrompt: "ขอให้เอเจนต์ในเครื่องอธิบายการทำงานของฟังก์ชันนี้",
         opencodePrompt: "@unsloth หาสาเหตุที่การทดสอบนี้ล้มเหลว",
       },
       quickstart: {
@@ -3841,7 +3851,7 @@ export const th = {
         launch: "เปิดเอเจนต์ หรือแสดงเฉพาะคำสั่งและสภาพแวดล้อม",
         persist: "เก็บพื้นที่จัดเก็บของเอเจนต์ที่ Unsloth จัดการไว้ระหว่างการรันแต่ละครั้ง",
         asSubagent:
-          "ให้เอเจนต์หลักใช้โมเดลปัจจุบันต่อไป และลงทะเบียน Unsloth เป็นเอเจนต์ย่อยภายในเครื่อง (Claude Code, Codex, OpenCode และ Pi)",
+          "ให้เอเจนต์หลักใช้โมเดลปัจจุบันต่อไป และลงทะเบียน Unsloth เป็นเอเจนต์ย่อยภายในเครื่อง (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode และ Pi)",
         apiKey: "ระบุคีย์ API ของ Unsloth (หรือตั้งค่า UNSLOTH_API_KEY)",
         reasoning:
           "ใช้การให้เหตุผลในแชท: on, off หรือ auto โดย auto จะเป็นไปตามเทมเพลตแชทของโมเดล ซึ่งโดยปกติหมายถึง on",
@@ -4126,6 +4136,9 @@ export const th = {
         visibility: "การเรียกใช้เครื่องมือ",
         visibilityDescription:
           "วิธีแสดงกิจกรรมของเครื่องมือ คุณยังขยายหรือยุบการเรียกใช้ใดก็ได้ด้วยตนเอง",
+        followUpQuestions: "คำถามติดตาม",
+        followUpQuestionsDescription:
+          "ให้โมเดลถามคำถามแบบหลายตัวเลือกสั้น ๆ เมื่อคำขอไม่ชัดเจน",
         foldIntoThinking: "จัดกลุ่มการเรียกใช้เครื่องมือไว้ใต้การคิด",
         foldIntoThinkingDescription:
           "แสดงการเรียกใช้เครื่องมือของเทิร์นภายในบล็อกการคิดแทนการแสดงเป็นแถวแยก",

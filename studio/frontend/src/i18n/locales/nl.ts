@@ -712,6 +712,12 @@ export const nl = {
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
   },
+  askUser: {
+    label: "Vraag",
+    typeOwn: "Of typ je eigen antwoord",
+    skip: "Overslaan",
+    skipMessage: "Overslaan, beslis jij",
+  },
   computerUse: {
     label: "Computergebruik",
     pill: "Computer",
@@ -3043,7 +3049,7 @@ export const nl = {
         speedLimitDescription:
           "Geen limiet zolang er geen waarde is ingesteld. Een beperkte download gebruikt HTTPS.",
         speedLimitNoLimit: "Geen limiet",
-        speedLimitInvalid: "Voer een getal in Mbit/s in of laat het veld leeg.",
+        speedLimitInvalid: "Voer een getal in {unit} in of laat het veld leeg.",
         speedLimitUsesHttps: "Zolang er een snelheidslimiet is ingesteld, gebruiken downloads HTTPS. Bestanden groter dan 50 GB gebruiken nog steeds Xet, zonder de limiet.",
       },
       uploads: {
@@ -3964,6 +3970,10 @@ export const nl = {
       configurationFlagsSuffix: "voor flags.",
       modelNote:
         "Claude Code en Codex vereisen een GGUF-model dat door llama-server wordt aangeboden, of een MLX-model. Andere agents kunnen ook modellen op basis van Transformers gebruiken; verwijder --model om het model te gebruiken dat al in Unsloth is geladen.",
+      health: {
+        notDetected: "Niet gedetecteerd",
+        terminal: "Controleer de instellingen van {agent} in de terminal.",
+      },
       subagent: {
         title: "Een lokaal model als subagent gebruiken",
         description:
@@ -3973,7 +3983,7 @@ export const nl = {
         usagePrompt: "Typ daarna in {agent}:",
         copyUsagePrompt: "Gebruiksprompt voor subagent kopiëren",
         defaultPrompt:
-          "Start een lokale agent om deze functie te implementeren.",
+          "Vraag een lokale agent om uit te leggen hoe deze functie werkt.",
         opencodePrompt: "@unsloth zoek de oorzaak van deze mislukte test",
       },
       quickstart: {
@@ -4014,7 +4024,7 @@ export const nl = {
           "De agent starten, of alleen de opdracht en omgeving weergeven.",
         persist: "Door Unsloth beheerde agentopslag bewaren tussen runs.",
         asSubagent:
-          "Houd de bovenliggende agent op zijn huidige model en registreer Unsloth als lokale subagent (Claude Code, Codex, OpenCode en Pi).",
+          "Houd de bovenliggende agent op zijn huidige model en registreer Unsloth als lokale subagent (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode en Pi).",
         apiKey: "Geef je Unsloth-API-sleutel op (of stel UNSLOTH_API_KEY in).",
         reasoning:
           "Redeneren gebruiken in de chat: aan, uit of automatisch. Automatisch volgt het chatsjabloon van het model, wat meestal aan betekent.",
@@ -4312,6 +4322,9 @@ export const nl = {
         visibility: "Toolaanroepen",
         visibilityDescription:
           "Hoe toolactiviteit wordt geopend. Je kunt elke aanroep nog steeds zelf uit- of samenvouwen.",
+        followUpQuestions: "Vervolgvragen",
+        followUpQuestionsDescription:
+          "Laat het model een korte meerkeuzevraag stellen als een verzoek onduidelijk is.",
         foldIntoThinking: "Toolaanroepen groeperen onder Denken",
         foldIntoThinkingDescription:
           "De toolaanroepen van een beurt in het Denken-blok tonen in plaats van op eigen rijen.",

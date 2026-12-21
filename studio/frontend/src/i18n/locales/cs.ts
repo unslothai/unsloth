@@ -708,6 +708,12 @@ export const cs = {
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
   },
+  askUser: {
+    label: "Otázka",
+    typeOwn: "Nebo napište vlastní odpověď",
+    skip: "Přeskočit",
+    skipMessage: "Přeskoč, rozhodni sám",
+  },
   computerUse: {
     label: "Ovládání počítače",
     pill: "Počítač",
@@ -3023,7 +3029,7 @@ export const cs = {
         speedLimitDescription:
           "Bez limitu, dokud nezadáte hodnotu. Omezené stahování používá HTTPS.",
         speedLimitNoLimit: "Bez limitu",
-        speedLimitInvalid: "Zadejte počet Mbit/s nebo nechte pole prázdné.",
+        speedLimitInvalid: "Zadejte počet {unit} nebo nechte pole prázdné.",
         speedLimitUsesHttps: "Když je nastaven limit rychlosti, stahování používá HTTPS. Soubory nad 50 GB stále používají Xet, bez limitu.",
       },
       uploads: {
@@ -3943,6 +3949,10 @@ export const cs = {
       configurationFlagsSuffix: "s popisem příznaků.",
       modelNote:
         "Claude Code a Codex vyžadují model GGUF obsluhovaný přes llama-server nebo model MLX. Ostatní agenti mohou používat i modely založené na transformers; odeberte --model, chcete-li použít model, který je už načtený v Unsloth.",
+      health: {
+        notDetected: "Nenalezeno",
+        terminal: "Zkontrolujte nastavení {agent} v terminálu.",
+      },
       subagent: {
         title: "Použít místní model jako subagenta",
         description:
@@ -3951,7 +3961,7 @@ export const cs = {
         copySetupCommand: "Kopírovat příkaz pro nastavení subagenta",
         usagePrompt: "Pak v agentovi {agent} napište:",
         copyUsagePrompt: "Kopírovat prompt pro použití subagenta",
-        defaultPrompt: "Spusť místního agenta, který implementuje tuto funkci.",
+        defaultPrompt: "Požádej místního agenta o vysvětlení této funkce.",
         opencodePrompt: "@unsloth najdi příčinu tohoto selhání testu",
       },
       quickstart: {
@@ -3990,7 +4000,7 @@ export const cs = {
         persist:
           "Zachovat úložiště agenta spravované aplikací Unsloth mezi běhy.",
         asSubagent:
-          "Ponechat nadřazeného agenta na jeho současném modelu a zaregistrovat Unsloth jako místního subagenta (Claude Code, Codex, OpenCode a Pi).",
+          "Ponechat nadřazeného agenta na jeho současném modelu a zaregistrovat Unsloth jako místního subagenta (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode a Pi).",
         apiKey: "Zadat váš klíč API Unsloth (nebo nastavit UNSLOTH_API_KEY).",
         reasoning:
           "Používat v chatu uvažování: on, off nebo auto. Auto se řídí šablonou chatu modelu, což obvykle znamená zapnuto.",
@@ -4286,6 +4296,9 @@ export const cs = {
         visibility: "Volání nástrojů",
         visibilityDescription:
           "Jak se aktivita nástrojů otevírá. Jakékoli volání můžete i tak sami rozbalit nebo sbalit.",
+        followUpQuestions: "Doplňující otázky",
+        followUpQuestionsDescription:
+          "Povolit modelu položit rychlou otázku s výběrem možností, když je požadavek nejasný.",
         foldIntoThinking: "Seskupit volání nástrojů pod Přemýšlení",
         foldIntoThinkingDescription:
           "Zobrazovat volání nástrojů dané odpovědi uvnitř jeho bloku Přemýšlení místo na samostatných řádcích.",

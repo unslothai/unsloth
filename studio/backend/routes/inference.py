@@ -611,7 +611,9 @@ def _recover_cut_thought(payload) -> Optional[tuple[str, bool, bool]]:
     from core.inference import compaction_transcript
 
     transcript = compaction_transcript.write(
-        thread_id, [message.model_dump(exclude_none = True) for message in messages]
+        thread_id,
+        [message.model_dump(exclude_none = True) for message in messages],
+        locate_cut = True,
     )
     note = cut_thought.note(searchable, transcript)
     if resuming:
@@ -2662,12 +2664,12 @@ def _openai_llama_admission_reserve(
             if payload is not None
             else None
         )
-    # reserve() binds a waiter to the running loop, so it must stay on the loop.
     reservation = get_llama_admission_queue(key).reserve(
         capacity = capacity,
         config = config,
         budget = budget,
         tokens = tokens,
+        background = getattr(payload, "unsloth_background", False) is True,
     )
     return reservation, config
 
@@ -4183,6 +4185,7 @@ from core.inference.passthrough_healing import (
     nudge_enabled,
     nudge_messages,
     nudge_should_retry,
+    discourage_tool_loop,
     response_has_promotable_calls,
 )
 from core.inference.engine_specs import is_managed_engine
@@ -5211,6 +5214,8 @@ def _selects_only_provider_hosted_tools(
     if getattr(payload, "deep_research_armed", False):
         return False
     enabled = getattr(payload, "enabled_tools", None)
+    if isinstance(enabled, list):
+        enabled = [name for name in enabled if name != "ask_user"]
     # None means every local tool; an empty list selects none. Neither is a hosted-tool request.
     if not enabled or not isinstance(enabled, list):
         return False
@@ -6440,6 +6445,11 @@ _TOOL_RESEARCH_TIP = (
     "vague to research well, ask one short clarifying question first."
 )
 
+_TOOL_ASK_USER_TIP = (
+    "Use ask_user only for a decision that blocks progress. Proceed when the user "
+    "has answered, delegated the choice, or provided enough detail."
+)
+
 _TOOL_ARTIFACT_TIP = (
     "For HTML, CSS, or JavaScript canvas requests, call render_html once when "
     "it is available with one complete self-contained HTML document in the code "
@@ -6549,8 +6559,18 @@ def _build_tool_action_nudge(
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
+    ask_tip = _TOOL_ASK_USER_TIP if "ask_user" in tool_names else ""
+    if memory_tip and any(
+        "lookup" in (tool["function"].get("parameters") or {}).get("properties", {})
+        for tool in tools
+        if isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "update_memory"
+    ):
+        memory_tip = (
+            "Some saved facts did not fit. Use update_memory with scope and lookup to read a "
+            "missing fact if needed. Only change durable facts the user states, corrects or forgets."
+        )
     if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return memory_tip
+        return " ".join(tip for tip in (memory_tip, ask_tip) if tip)
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
     compact = model_size_b is not None and model_size_b < 9
@@ -6577,6 +6597,7 @@ def _build_tool_action_nudge(
             tips.append(_TOOL_RESEARCH_TIP)
         if has_skills:
             tips.append(skill_tip)
+        tips.append(ask_tip)
         return " ".join(tip for tip in tips if tip)
 
     compact_web_tip = compact
@@ -6597,6 +6618,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(_TOOL_RESEARCH_TIP)
     if has_skills:
         tool_tip_parts.append(skill_tip)
+    if ask_tip:
+        tool_tip_parts.append(ask_tip)
     if memory_tip:
         tool_tip_parts.append(memory_tip)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
@@ -6912,6 +6935,38 @@ def _computer_use_tool(
     return computer_tool(mode)
 
 
+_ASK_USER_STREAK_LIMIT = 2
+
+
+def _message_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    return "".join(str(getattr(part, "text", None) or "") for part in content or []).strip()
+
+
+def _ask_user_streak(messages) -> int:
+    streak = 0
+    asked = seen_reply = answered = False
+    for message in reversed(messages or []):
+        role = getattr(message, "role", None)
+        if role == "user":
+            if seen_reply:
+                if not asked:
+                    return streak
+                streak += 1
+                asked = seen_reply = answered = False
+            continue
+        if role not in ("assistant", "tool"):
+            continue
+        seen_reply = True
+        text = _message_text(getattr(message, "content", None))
+        if role == "tool":
+            asked = asked or (not answered and text.startswith("Asked the user:"))
+        elif text and not asked:
+            answered = True
+    return streak + (1 if seen_reply and asked else 0)
+
+
 def _with_create_image_note(tools: list[dict], server_id: str) -> list[dict]:
     """Appends the Create image hint to that server's generate_image, copying the cached dicts."""
     from core.inference.generate_image_tool import _CREATE_IMAGE_NOTE
@@ -7088,6 +7143,18 @@ async def _select_request_tools(
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [DEEP_RESEARCH_TOOL]
+    if (
+        tools
+        and ui_events
+        and payload.enabled_tools is not None
+        and "ask_user" in payload.enabled_tools
+        and (tools_on or getattr(payload, "deep_research_armed", None))
+        and _ask_user_streak(payload.messages) < _ASK_USER_STREAK_LIMIT
+    ):
+        from core.inference.tools import ASK_USER_TOOL
+        from state.tool_policy import get_tool_policy
+        if get_tool_policy() is not False:
+            tools = tools + [ASK_USER_TOOL]
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]
@@ -7914,6 +7981,7 @@ class _StreamingDisplayStrip:
         "_marked",
         "_mentions",
         "_args_checked",
+        "_pipe_checked",
         "_param_skips",
         "_fast_logged",
         "_hold_out",
@@ -7942,6 +8010,13 @@ class _StreamingDisplayStrip:
         if self._mentions is not None:
             self._mentions.names = self._names
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
+        self._pipe_checked = (
+            0
+            if _STREAM_NONCALL_MARKERS
+            and _STREAM_SCAN_FAST
+            and _stream_call_filter.STREAM_PIPE_CALLS
+            else -1
+        )
         self._param_skips = None
         self._fast_logged = False
         self._hold_out = None
@@ -8119,6 +8194,10 @@ class _StreamingDisplayStrip:
                 return text
         if self._mentions is not None and self._marked and self._mentions.unchanged(text):
             return text
+        if self._marked and self._pipe_checked >= 0:
+            self._pipe_checked = _stream_call_filter.pipe_text_until(self._pipe_checked, text)
+            if self._pipe_checked == len(text):
+                return text
         if self._hold_out is not None:
             if self._hold_clean(text):
                 return self._hold_out
@@ -8331,9 +8410,11 @@ def _monitor_usage(
                 )
     # isinstance, not truthiness: a non-dict usage would raise into the stream.
     if isinstance(usage, dict) and usage:
+        details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
         api_monitor.set_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
+            included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
@@ -22964,6 +23045,8 @@ async def _load_model_impl(
                     has_audio_input = _model_info.get("has_audio_input", False),
                     has_video_input = _model_info.get("has_video_input", False),
                     speaks = bool(_model_info.get("speaks", False)),
+                    audio_workflows = _model_info.get("audio_workflows"),
+                    audio_options = _model_info.get("audio_options"),
                     is_mlx = bool(_model_info.get("is_mlx", False)),
                     mlx_kv_quant = _model_info.get("mlx_kv_quant"),
                     mlx_kv_quant_requested = _model_info.get("mlx_kv_quant_requested"),
@@ -26643,6 +26726,47 @@ def _status_is_embedding(llama_backend) -> bool:
     return value
 
 
+def _gguf_context_status(backend):
+    if getattr(backend, "is_diffusion", False):
+        return {}
+    total = _positive_int_or_none(getattr(backend, "_kv_cache_context_total", None))
+    unified = getattr(backend, "_kv_cache_unified", None)
+    fit = _positive_int_or_none(getattr(backend, "vram_fit_context_length", None))
+    slots = _positive_int_or_none(getattr(backend, "effective_parallel_slots", None))
+    native = _positive_int_or_none(getattr(backend, "native_context_length", None))
+    requested = getattr(backend, "requested_n_ctx", None)
+    served = _positive_int_or_none(getattr(backend, "context_length", None))
+    if requested:
+        reason = f"Explicit request for {requested:,} tokens."
+    elif requested is None:
+        reason = "The original context request is unknown."
+    elif total and total == native:
+        reason = "Auto selected the native context."
+    elif fit and total == fit:
+        reason = "Auto selected the estimated GPU memory fit."
+    elif fit and native and fit < native:
+        reason = f"Auto sizing estimated {fit:,} tokens would fit in GPU memory."
+    else:
+        reason = "Auto used the local backend's context allocation."
+    if getattr(backend, "_gpu_offload_active", None) is False:
+        reason += " The model is running on CPU."
+    elif getattr(backend, "offloaded_layers", None) and getattr(
+        backend, "offload_total_layers", None
+    ):
+        reason += f" GPU offload covers {backend.offloaded_layers} of {backend.offload_total_layers} layers."
+    if slots and slots > 1 and unified is not None:
+        layout = "shared" if unified else "split"
+        reason += f" KV cache is {layout} across {slots} slots."
+    if served:
+        reason += f" Each request can use up to {served:,} tokens including output."
+    return dict(
+        kv_cache_context_total = total,
+        kv_cache_unified = unified,
+        vram_fit_context_length = fit,
+        context_sizing_reason = reason,
+    )
+
+
 async def _slot_status(current_subject: str):
     """Reports whichever backend (Unsloth or llama-server) is active."""
     on_primary = routed_slot.get() is None
@@ -26770,6 +26894,7 @@ async def _slot_status(current_subject: str):
                 inference = _inference_cfg,
                 **_runtime_fields,
                 requested_context_length = llama_backend.requested_n_ctx,
+                **_gguf_context_status(llama_backend),
                 llama_cpp_supports_mtp = _supports_mtp,
                 spec_fallback_binary_changed = _spec_fallback_binary_changed(llama_backend),
                 spec_probe_retry_pending = _spec_probe_retry_pending(llama_backend),
@@ -27171,6 +27296,15 @@ def _apply_builtin_voice(payload, voice: Optional[str], options) -> None:
         payload.audio_options = {**(payload.audio_options or {}), "voice": voice}
 
 
+def _chat_model_reads_aloud(info: dict) -> bool:
+    # MLX spoken replies alone do not guarantee a standalone TTS decoder.
+    return (
+        info.get("audio_type") == "audio_vlm"
+        and bool(info.get("speaks"))
+        and (not info.get("is_mlx") or "speak" in (info.get("audio_workflows") or ()))
+    )
+
+
 async def _generate_tts_wav(
     text: str,
     payload: ChatCompletionRequest,
@@ -27265,12 +27399,7 @@ async def _generate_tts_wav(
                 headers = problem_headers("not_loaded", kind = "audio"),
             )
         model_info = backend.models.get(backend.active_model_name, {})
-        # A chat model that speaks (LFM3) reads aloud too; the MLX backend has no TTS mode for it.
-        chat_speaks = (
-            model_info.get("audio_type") == "audio_vlm"
-            and bool(model_info.get("speaks"))
-            and not model_info.get("is_mlx")
-        )
+        chat_speaks = _chat_model_reads_aloud(model_info)
         if not model_info.get("is_audio") and not chat_speaks:
             raise HTTPException(status_code = 400, detail = "Active model is not an audio model.")
         model_name = _orchestrator_public_model_id(backend)
@@ -28003,6 +28132,8 @@ def _resident_audio_workflows() -> list[str]:
     backend = _peek_inference_backend()
     active = getattr(backend, "active_model_name", None)
     info = (backend.models.get(active) or {}) if active else {}
+    if _chat_model_reads_aloud(info):
+        return ["speak"]
     workflows = (
         list(info.get("audio_workflows") or status_audio_workflows(True, info.get("audio_type")))
         if info.get("is_audio")
@@ -37575,6 +37706,30 @@ async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
         yield
 
 
+class CompactChatRequest(BaseModel):
+    messages: list[ChatMessage]
+    context_length: int
+    max_tokens: int
+    preserve_indices: list[int] = []
+
+
+@router.post("/chat/compact")
+def compact_chat(payload: CompactChatRequest, current_subject: str = Depends(get_current_subject)):
+    """Fit a copy of a client-owned transcript. Keep the originals for retrieval by zero-based index."""
+    from core.inference.checkpoint import compact_client_history
+
+    window = min(payload.context_length, _monitor_context_length() or payload.context_length)
+    if not payload.messages or not 0 < payload.max_tokens < window:
+        raise HTTPException(422, "Supply messages and a positive reply budget below the window.")
+    messages = [message.model_dump(exclude_unset = True) for message in payload.messages]
+    try:
+        return compact_client_history(
+            messages, window, payload.max_tokens, payload.preserve_indices
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.post("/chat/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 @account_access.gpu_busy_route
 async def openai_chat_completions(
@@ -38990,6 +39145,11 @@ async def produce_openai_chat_completions(
     if _cut_recovery is not None:
         # The recovery rewrote the messages an auto-switch may already have parsed.
         _pre_parsed = None
+    _resume_note = (
+        _cut_recovery[0].partition("\nOriginal request:")[0]
+        if _cut_recovery and _cut_recovery[2]
+        else False
+    )
 
     # ── Parse messages (handles multimodal content parts) ─────
     # Reuse the pre-hook parse when an auto-switch already did it; otherwise parse the messages here.
@@ -39471,7 +39631,8 @@ async def produce_openai_chat_completions(
                     compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                     compaction_percent = _request_compaction_percent(payload),
                     compact_context = getattr(payload, "compact_context", None) is True,
-                    record_cut_thought = _cut_recovery is None and _cut_thought_recoverable(payload),
+                    record_cut_thought = _cut_thought_recoverable(payload),
+                    recovering_thought = _resume_note,
                 )
 
             _tool_admission_mode = "chat_tool_stream" if payload.stream else "chat_tool_nonstream"
@@ -39623,6 +39784,7 @@ async def produce_openai_chat_completions(
                     _stream_usage = None
                     _stream_timings = None
                     _stream_finish = None
+                    checkpoint = None
                     approval_flush_pending = False
 
                     def _release_held_mention():
@@ -39792,6 +39954,7 @@ async def produce_openai_chat_completions(
                             _stream_usage = event.get("usage")
                             _stream_timings = event.get("timings")
                             _stream_finish = event.get("finish_reason")
+                            checkpoint = event.get("reasoning_checkpoint")
                             continue
 
                         if event["type"] == "client_tool_calls":
@@ -39868,19 +40031,15 @@ async def produce_openai_chat_completions(
                     for chunk in _release_held_mention() + _flush_reasoning_extractor():
                         yield chunk
 
-                    final_chunk = ChatCompletionChunk(
-                        id = completion_id,
-                        created = created,
-                        model = model_name,
-                        choices = [
-                            ChunkChoice(
-                                delta = ChoiceDelta(),
-                                finish_reason = _clamp_finish_reason(_stream_finish),
-                            )
-                        ],
+                    yield _chat_final_chunk(
+                        completion_id,
+                        created,
+                        model_name,
+                        _clamp_finish_reason(_stream_finish),
+                        {"reasoning_checkpoint": checkpoint}
+                        if _ui_events and checkpoint is not None
+                        else None,
                     )
-                    # finish_reason chunk must precede the usage chunk and [DONE] for OpenAI clients.
-                    yield f"data: {final_chunk.model_dump_json(exclude_none = True)}\n\n"
                     usage_line = _openai_stream_usage_chunk(
                         payload,
                         completion_id,
@@ -40274,6 +40433,7 @@ async def produce_openai_chat_completions(
                     monitor_id,
                     {
                         "prompt_tokens": _prompt_tokens,
+                        "prompt_tokens_details": _usage.get("prompt_tokens_details"),
                         "completion_tokens": _completion_tokens,
                         "total_tokens": _prompt_tokens + _completion_tokens,
                     },
@@ -40420,8 +40580,8 @@ async def produce_openai_chat_completions(
                 # Tell the epoch gate tools are withheld; it cannot see that from process policy.
                 tools_withheld = _tool_loop_unusable,
                 chat_template_kwargs = _extra_chat_template_kwargs(payload),
-                # Once per thread: a recovery whose own thought is cut ends as before.
-                record_cut_thought = _cut_recovery is None,
+                record_cut_thought = _cut_thought_recoverable(payload),
+                recovering_thought = _resume_note,
                 stream_answer = bool(payload.stream),
             )
 
@@ -40479,6 +40639,7 @@ async def produce_openai_chat_completions(
                     _stream_usage = None
                     _stream_timings = None
                     _stream_finish = None
+                    checkpoint = None
                     while True:
                         if cancel_event.is_set():
                             mark_current_response_failed()
@@ -40512,6 +40673,7 @@ async def produce_openai_chat_completions(
                                 _stream_usage = cumulative.get("usage")
                                 _stream_timings = cumulative.get("timings")
                                 _stream_finish = cumulative.get("finish_reason")
+                                checkpoint = cumulative.get("reasoning_checkpoint")
                             elif cumulative.get("type") == "quote_cut":
                                 if _ui_events:
                                     yield _quote_cut_sse_chunk(completion_id, model_name)
@@ -40565,20 +40727,15 @@ async def produce_openai_chat_completions(
                     if _image_prefix and _stream_finish == "stop" and not cancel_event.is_set():
                         remember_image_answer(_image_prefix, prev_text)
 
-                    # Final chunk
-                    final_chunk = ChatCompletionChunk(
-                        id = completion_id,
-                        created = created,
-                        model = model_name,
-                        choices = [
-                            ChunkChoice(
-                                delta = ChoiceDelta(),
-                                finish_reason = _clamp_finish_reason(_stream_finish),
-                            )
-                        ],
+                    yield _chat_final_chunk(
+                        completion_id,
+                        created,
+                        model_name,
+                        _clamp_finish_reason(_stream_finish),
+                        {"reasoning_checkpoint": checkpoint}
+                        if _ui_events and checkpoint is not None
+                        else None,
                     )
-                    # finish_reason chunk must precede the usage chunk and [DONE].
-                    yield f"data: {final_chunk.model_dump_json(exclude_none = True)}\n\n"
                     usage_line = _openai_stream_usage_chunk(
                         payload,
                         completion_id,
@@ -41029,6 +41186,7 @@ async def produce_openai_chat_completions(
                     monitor_id,
                     {
                         "prompt_tokens": _prompt_tokens,
+                        "prompt_tokens_details": _prompt_details,
                         "completion_tokens": _sum_completion,
                         "total_tokens": _prompt_tokens + _sum_completion,
                     },
@@ -41412,7 +41570,9 @@ async def produce_openai_chat_completions(
         _sf_reply["ends"] += 1
         _sf_reply["turns"] += 1
 
-    def _sf_mark_cut_thought(reasoning: str, visible: str, stats, cancelled: bool) -> None:
+    def _sf_mark_cut_thought(
+        reasoning: str, visible: str, stats, cancelled: bool
+    ) -> Optional[bool]:
         """Hold an MLX thought the window cut, with no answer, whole (the parent has no MLX tokenizer)."""
         usage = (stats or {}).get("usage") or {}
         spent = (stats or {}).get("turn_completion_tokens") or usage.get("completion_tokens") or 0
@@ -41420,8 +41580,6 @@ async def produce_openai_chat_completions(
         thought = (_sf_resumed_reasoning if _sf_reply["first"] else "") + reasoning
         if (
             not _sf_model_info.get("is_mlx")
-            # Once per thread: a recovery whose own thought is cut ends as before.
-            or _cut_recovery is not None
             or _wants_multiple_choices(payload)
             # The text must be the last turn's: exactly one turn end after it, none before any turn.
             or _sf_reply["ends"] != (1 if _sf_reply["turns"] else 0)
@@ -41441,8 +41599,9 @@ async def produce_openai_chat_completions(
             return
         from core.inference import cut_thought
 
-        if cut_thought.mark(payload.thread_id, thought):
-            logger.info("MLX thought cut by the context window; the thread's next request compacts")
+        continuing = bool(_cut_recovery and _cut_recovery[2])
+        saved = cut_thought.mark(payload.thread_id, thought, continuing = continuing)
+        return saved if saved or continuing else None
 
     def _new_sf_reasoning_extractor(think_provenance = None):
         prefilled, parse = _sf_reasoning_prefilled, _sf_parse_think
@@ -41733,6 +41892,7 @@ async def produce_openai_chat_completions(
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                 compaction_percent = _request_compaction_percent(payload),
                 compact_context = getattr(payload, "compact_context", None) is True,
+                recovering_thought = _resume_note,
                 **_sf_website_policy_kwargs,
                 **_sf_tool_progress_kwargs,
                 **({"client_tool_names": _sf_client_tool_names} if _sf_client_tool_names else {}),
@@ -41962,10 +42122,11 @@ async def produce_openai_chat_completions(
                 _stats = _sf_stats_holder.get("stats")
                 # The last turn's budget decides: an earlier capped turn does not truncate this answer.
                 _sf_finish = "stop" if cancel_event.is_set() else _stats_finish_reason(_stats)
+                checkpoint = None
                 if _sf_client_calls and not cancel_event.is_set():
                     _sf_finish = "tool_calls"
                 else:
-                    _sf_mark_cut_thought(
+                    checkpoint = _sf_mark_cut_thought(
                         _sf_reply["reasoning"], _sf_reply["visible"], _stats, cancel_event.is_set()
                     )
                 yield _chat_final_chunk(
@@ -41973,7 +42134,9 @@ async def produce_openai_chat_completions(
                     created,
                     model_name,
                     _sf_finish,
-                    _stopping_word_fields(
+                    {"reasoning_checkpoint": checkpoint}
+                    if _ui_events and checkpoint is not None
+                    else _stopping_word_fields(
                         _sf_reports_stop and not cancel_event.is_set(), _stats, _sf_finish
                     ),
                 )
@@ -42525,6 +42688,7 @@ async def produce_openai_chat_completions(
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
                 compaction_percent = _request_compaction_percent(payload),
                 force_reset = getattr(payload, "compact_context", None) is True,
+                recovering_thought = _resume_note,
                 max_tokens = effective_max_tokens,
                 thread_id = payload.thread_id,
                 cancel_event = cancel_event,
@@ -43920,7 +44084,10 @@ def _slot_model_objects() -> list[dict]:
             entry["context_length"] = _ctx
         audio_type = model_info.get("audio_type")
         is_sep = audio_type == AUDIO_CPP_SEP_AUDIO_TYPE
-        if (
+        if _chat_model_reads_aloud(model_info):
+            entry["audio_workflows"] = ["speak"]
+            _add_audio_voices(entry, model_info.get("audio_options"))
+        elif (
             not model_info.get("is_mlx")
             and model_info.get("is_audio")
             and (audio_type in _TRANSFORMERS_TTS_AUDIO_TYPES or is_sep)
@@ -50736,6 +50903,14 @@ def _count_response(
     passthrough = False,
 ):
     content = {"input_tokens": int(total), "model": model}
+    reserve = getattr(payload, "reserve_output_tokens", None)
+    if reserve is not None:
+        window = _positive_int_or_none(context_length)
+        content.update(
+            context_length = window,
+            available_output_tokens = max(0, window - total) if window else None,
+            fits_context = total + reserve <= window if window else None,
+        )
     if parts is not None:
         from core.inference.context_window import local_fit_limits, prompt_budget
         content.update(
@@ -53155,6 +53330,7 @@ async def anthropic_messages(
                 tool_choice = openai_tool_choice,
                 response_format = response_format,
                 chat_template_kwargs = template_kwargs,
+                auto_heal_tool_calls = payload.auto_heal_tool_calls,
                 backend_ctx = llama_backend.context_length,
                 markup = getattr(llama_backend, "markup_profile", None),
             )
@@ -54429,6 +54605,7 @@ def _build_passthrough_payload(
     stream_options = None,
     markup = None,
     thinking_budget_tokens = None,
+    auto_heal_tool_calls = None,
 ):
     from core.inference.chat_template_helpers import (
         forced_tool_catalog,
@@ -54458,6 +54635,10 @@ def _build_passthrough_payload(
         body["tools"] = llama_grammar_tools(_llama_compatible_tools(safe_tools))
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
+        if tool_choice in (None, "auto"):
+            body["messages"] = discourage_tool_loop(
+                body["messages"], safe_tools, auto_heal_tool_calls, response_format
+            )
     _apply_seeded_llama_request(body, seed)
     if stream and stream_options is not None:
         body["stream_options"] = stream_options
@@ -54570,6 +54751,7 @@ async def _anthropic_passthrough_stream(
         top_k,
         max_tokens,
         True,
+        auto_heal_tool_calls = auto_heal_tool_calls,
         stop = stop,
         min_p = min_p,
         repetition_penalty = repetition_penalty,
@@ -55058,6 +55240,7 @@ async def _anthropic_passthrough_non_streaming(
         top_k,
         max_tokens,
         False,
+        auto_heal_tool_calls = auto_heal_tool_calls,
         stop = stop,
         min_p = min_p,
         repetition_penalty = repetition_penalty,
@@ -55128,7 +55311,7 @@ async def _anthropic_passthrough_non_streaming(
         if (
             _allowed_tools
             and nudge_enabled(nudge_tool_calls, response_format = body.get("response_format"))
-            and nudge_should_retry(data, _allowed_tools, _healing_tools)
+            and nudge_should_retry(data, _allowed_tools, _healing_tools, messages = body["messages"])
         ):
             first_data = data
             retry_body = {
@@ -55739,6 +55922,7 @@ def _build_openai_passthrough_body(
         # Honor max_completion_tokens on the tools/response_format passthrough too.
         _effective_openai_max_tokens(payload),
         payload.stream,
+        auto_heal_tool_calls = getattr(payload, "auto_heal_tool_calls", None),
         stop = payload.stop,
         min_p = payload.min_p,
         repetition_penalty = payload.repetition_penalty,
@@ -56890,7 +57074,7 @@ async def _openai_passthrough_non_streaming_upstream(
     if (
         _allowed_tools
         and nudge_enabled(payload.nudge_tool_calls, response_format = body.get("response_format"))
-        and nudge_should_retry(data, _allowed_tools, body.get("tools"))
+        and nudge_should_retry(data, _allowed_tools, body.get("tools"), messages = body["messages"])
     ):
         first_data = data
         retry_body = {

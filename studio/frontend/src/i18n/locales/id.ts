@@ -708,6 +708,12 @@ export const id = {
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
   },
+  askUser: {
+    label: "Pertanyaan",
+    typeOwn: "Atau ketik jawaban Anda sendiri",
+    skip: "Lewati",
+    skipMessage: "Lewati, kamu yang putuskan",
+  },
   computerUse: {
     label: "Penggunaan komputer",
     pill: "Komputer",
@@ -3005,7 +3011,7 @@ export const id = {
         speedLimitDescription:
           "Tanpa batas kecuali ada angka yang diatur. Unduhan yang dibatasi memakai HTTPS.",
         speedLimitNoLimit: "Tanpa batas",
-        speedLimitInvalid: "Masukkan angka dalam Mbit/s, atau biarkan kolom kosong.",
+        speedLimitInvalid: "Masukkan angka dalam {unit}, atau biarkan kolom kosong.",
         speedLimitUsesHttps: "Unduhan menggunakan HTTPS selama batas kecepatan diatur. File di atas 50 GB tetap menggunakan Xet, tanpa batas.",
       },
       uploads: {
@@ -3927,6 +3933,10 @@ export const id = {
       configurationFlagsSuffix: "untuk flag.",
       modelNote:
         "Claude Code dan Codex memerlukan model GGUF yang dilayani oleh llama-server, atau model MLX. Agen lain juga dapat menggunakan model berbasis transformer; hapus --model untuk menggunakan model yang sudah dimuat di Unsloth.",
+      health: {
+        notDetected: "Tidak terdeteksi",
+        terminal: "Periksa pengaturan {agent} di terminal.",
+      },
       subagent: {
         title: "Gunakan model lokal sebagai subagen",
         description:
@@ -3936,7 +3946,7 @@ export const id = {
         usagePrompt: "Lalu di {agent}, ketik:",
         copyUsagePrompt: "Salin prompt penggunaan subagen",
         defaultPrompt:
-          "Jalankan agen lokal untuk mengimplementasikan fungsi ini.",
+          "Minta agen lokal menjelaskan cara kerja fungsi ini.",
         opencodePrompt: "@unsloth temukan penyebab kegagalan tes ini",
       },
       quickstart: {
@@ -3974,7 +3984,7 @@ export const id = {
         persist:
           "Pertahankan penyimpanan agen yang dikelola Unsloth di antara proses.",
         asSubagent:
-          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenCode, dan Pi).",
+          "Biarkan induk tetap menggunakan model saat ini dan daftarkan Unsloth sebagai subagen lokal (Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, dan Pi).",
         apiKey: "Berikan kunci API Unsloth Anda (atau atur UNSLOTH_API_KEY).",
         reasoning:
           "Gunakan penalaran di chat: on, off, atau auto. Auto mengikuti template chat model, yang biasanya berarti on.",
@@ -4272,6 +4282,9 @@ export const id = {
         visibility: "Panggilan alat",
         visibilityDescription:
           "Cara aktivitas alat dibuka. Anda tetap dapat meluaskan atau menciutkan panggilan mana pun sendiri.",
+        followUpQuestions: "Pertanyaan lanjutan",
+        followUpQuestionsDescription:
+          "Izinkan model mengajukan pertanyaan pilihan ganda singkat saat permintaan tidak jelas.",
         foldIntoThinking: "Kelompokkan panggilan alat di bawah Berpikir",
         foldIntoThinkingDescription:
           "Tampilkan panggilan alat suatu giliran di dalam blok Berpikir-nya, alih-alih di baris tersendiri.",

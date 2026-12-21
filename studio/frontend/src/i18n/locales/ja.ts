@@ -647,6 +647,12 @@ export const ja = {
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
   },
+  askUser: {
+    label: "質問",
+    typeOwn: "または自分で回答を入力",
+    skip: "スキップ",
+    skipMessage: "スキップ、おまかせします",
+  },
   computerUse: {
     label: "コンピュータ操作",
     pill: "コンピュータ",
@@ -2783,7 +2789,7 @@ export const ja = {
         speedLimitDescription:
           "値を設定しない限り制限はありません。制限中のダウンロードは HTTPS を使用します。",
         speedLimitNoLimit: "制限なし",
-        speedLimitInvalid: "Mbit/s の数値を入力するか、空欄のままにしてください。",
+        speedLimitInvalid: "{unit} の数値を入力するか、空欄のままにしてください。",
         speedLimitUsesHttps: "速度制限が設定されている間、ダウンロードは HTTPS を使用します。50 GB を超えるファイルは引き続き Xet を使用し、制限は適用されません。",
       },
       uploads: {
@@ -3663,6 +3669,10 @@ export const ja = {
       configurationFlagsSuffix: "を参照してください。",
       modelNote:
         "Claude Code と Codex には、llama-server が提供する GGUF モデルか MLX モデルが必要です。他のエージェントは transformers ベースのモデルも利用できます。Unsloth に読み込み済みのモデルを使うには --model を外してください。",
+      health: {
+        notDetected: "未検出",
+        terminal: "ターミナルで {agent} の設定を確認します。",
+      },
       subagent: {
         title: "ローカルモデルをサブエージェントとして使う",
         description:
@@ -3672,7 +3682,7 @@ export const ja = {
         usagePrompt: "続いて {agent} で次のように入力します:",
         copyUsagePrompt: "サブエージェントの利用プロンプトをコピー",
         defaultPrompt:
-          "ローカルエージェントを起動して、この関数を実装してください。",
+          "ローカルエージェントにこの関数の仕組みを説明してもらってください。",
         opencodePrompt: "@unsloth このテスト失敗の原因を調べて",
       },
       quickstart: {
@@ -3713,7 +3723,7 @@ export const ja = {
         persist:
           "Unsloth が管理するエージェントのストレージを実行間で保持します。",
         asSubagent:
-          "親エージェントを現在のモデルのままにし、Unsloth をローカルのサブエージェントとして登録します (Claude Code、Codex、OpenCode、Pi)。",
+          "親エージェントを現在のモデルのままにし、Unsloth をローカルのサブエージェントとして登録します (Claude Code、Codex、OpenClaw、Hermes、DeepSeek Harness、Mistral Vibe、OpenCode、Pi)。",
         apiKey:
           "Unsloth の API キーを指定します (または UNSLOTH_API_KEY を設定)。",
         reasoning:
@@ -3986,6 +3996,9 @@ export const ja = {
         visibility: "ツール呼び出し",
         visibilityDescription:
           "ツールの動作の開き方。個々の呼び出しは手動で展開・折りたたみできます。",
+        followUpQuestions: "確認の質問",
+        followUpQuestionsDescription:
+          "依頼があいまいなとき、モデルが選択式の短い質問をできるようにします。",
         foldIntoThinking: "ツール呼び出しを思考にまとめる",
         foldIntoThinkingDescription:
           "そのターンのツール呼び出しを独立した行ではなく思考ブロック内に表示します。",

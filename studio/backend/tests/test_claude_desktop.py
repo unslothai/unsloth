@@ -591,15 +591,12 @@ def test_connect_mints_no_key_for_a_credential_rotated_meanwhile(client):
     ],
 )
 def test_an_npu_model_is_never_offered_to_claude_desktop(monkeypatch, listed, picked):
-    monkeypatch.setitem(
-        sys.modules,
-        "routes.inference",
-        SimpleNamespace(
-            _slot_model_objects = lambda: listed,
-            get_llama_cpp_backend = lambda: SimpleNamespace(is_loaded = False),
-            _status_is_embedding = lambda _: False,
-        ),
+    from routes import inference
+
+    monkeypatch.setattr(
+        inference, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
     )
+    monkeypatch.setattr(inference, "_slot_model_objects", lambda: listed)
     assert (route._model() or {}).get("id") == picked
 
 
@@ -616,17 +613,17 @@ def test_desktop_does_not_offer_embedding_only_gguf(monkeypatch):
 
 def test_a_model_kept_next_to_an_empty_main_slot_is_not_offered(monkeypatch):
     from core.inference import model_slots
+    from routes import inference
 
     kept = {"id": "unsloth/kept", "context_length": 131072}
-    monkeypatch.setitem(
-        sys.modules,
-        "routes.inference",
-        SimpleNamespace(
-            _openai_model_objects = lambda: [kept],
-            get_llama_cpp_backend = lambda: SimpleNamespace(is_loaded = False),
-            _status_is_embedding = lambda _: False,
-            _slot_model_objects = lambda: [] if model_slots.routed_slot.get() is None else [kept],
-        ),
+    monkeypatch.setattr(
+        inference, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
+    )
+    monkeypatch.setattr(inference, "_openai_model_objects", lambda: [kept])
+    monkeypatch.setattr(
+        inference,
+        "_slot_model_objects",
+        lambda: [] if model_slots.routed_slot.get() is None else [kept],
     )
     assert route._model() is None
 

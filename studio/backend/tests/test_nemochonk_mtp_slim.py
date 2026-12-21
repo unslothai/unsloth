@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_nemochonk_mtp_slim_launch: NemoChonk sidecar MTP on one 32 GB CUDA card shares the target's compute buffers and
+"""_nemochonk_mtp_slim_launch: NemoChonk sidecar MTP on one 32 GB CUDA or ROCm card shares the target's compute buffers and
 drafts at ubatch 256, so the MoE cache gets the freed VRAM. Default on; UNSLOTH_NEMOCHONK_MTP_SLIM=0 keeps the stock launch."""
 
 from __future__ import annotations
@@ -139,6 +139,21 @@ def _capture(root):
     ]
     (root / "w").mkdir()
     rows = h.run_group("cuda-linux", cells, str(models), str(root / "w"), jobs = 1)
+    # Single-GPU ROCm (R9700 32 GB): same gate; 24 GB and the kill switch stay stock.
+    rocm = [
+        dict(
+            id = f"rocm{vram}-{p}",
+            group = "rocm-linux",
+            model = "nemochonk_95b_a7b_q4kxl",
+            vram_gb = vram,
+            ram_gb = 128,
+            gen = 4,
+            profile = p,
+        )
+        for vram, p in ((32, "slim"), (24, "slim"), (32, "slim_off"))
+    ]
+    (root / "r").mkdir()
+    rows.update(h.run_group("rocm-linux", rocm, str(models), str(root / "r"), jobs = 1))
     (root / "plans.json").write_text(json.dumps(rows))
 
 
@@ -151,9 +166,13 @@ def test_launch_plan_engages_only_on_32gb(tmp_path):
     # r142 alone lacks the shared-buffer markers; the other cells miss one gate each.
     subprocess.run([sys.executable, __file__, str(tmp_path)], check = True, timeout = 300)
     rows = json.loads((tmp_path / "plans.json").read_text())
-    assert len(rows) == 5
+    assert len(rows) == 8
     for name, row in rows.items():
         assert not row["error"] and "--model-draft" in row["argv"], (name, row)
-        slim = name == "32-slim"
+        assert "--moe-cache-mib" in row["argv"] or not name.startswith("rocm32"), (
+            name,
+            row["argv"],
+        )
+        slim = name in ("32-slim", "rocm32-slim")
         assert ("--spec-draft-n-ubatch" in row["argv"]) is slim, (name, row["argv"])
         assert ((row.get("env_added") or {}).get("LLAMA_SHARE_COMPUTE_BUFFERS") == "1") is slim

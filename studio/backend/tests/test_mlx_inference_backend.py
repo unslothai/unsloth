@@ -5784,6 +5784,65 @@ def test_mlx_spoken_reply(monkeypatch, samples, cancel_at, reply):
     }
 
 
+@pytest.mark.parametrize("stop, samples", [(False, 4), (False, 0), (True, 4)])
+def test_mlx_reads_text_without_an_input_clip(monkeypatch, stop, samples):
+    from core.inference import mlx_inference
+    from core.inference.audio_errors import (
+        AudioBackendUnsupportedError,
+        AudioGenerationCancelledError,
+    )
+
+    cancel = threading.Event()
+    backend = mlx_inference.MLXInferenceBackend()
+    backend._model, backend._processor = SimpleNamespace(), _audio_processor()
+    backend.active_model_name = "m"
+    backend.models = {"m": {"audio_type": "audio_vlm", "speaks": True}}
+    with pytest.raises(AudioBackendUnsupportedError):
+        backend.generate_audio_response("Bonjour")
+    backend.models["m"]["audio_workflows"] = ["speak"]
+
+    def render(processor, model, messages, num_images):
+        assert num_images == 0
+        assert messages == [
+            {"role": "system", "content": "Perform TTS in French using a male voice."},
+            {"role": "user", "content": "Bonjour"},
+        ]
+        return "rendered"
+
+    def generate(model, processor, prompt, audio, generation_mode, max_tokens):
+        assert (prompt, audio, generation_mode, max_tokens) == ("rendered", None, "audio", 64)
+        if stop:
+            cancel.set()
+        return SimpleNamespace(
+            audio = SimpleNamespace(size = samples),
+            sample_rate = 24000,
+            prompt_tokens = 1,
+            prompt_tps = 1,
+            generation_tokens = 1,
+            generation_tps = 1,
+            finish_reason = "length",
+            to_wav_bytes = lambda: pytest.fail("unexpected WAV")
+            if stop or not samples
+            else b"RIFFwav",
+        )
+
+    monkeypatch.setattr(mlx_inference, "_render_registered_vlm_prompt", render)
+    monkeypatch.setitem(sys.modules, "mlx_vlm.generate", SimpleNamespace(generate_audio = generate))
+    args = dict(
+        text = "Bonjour",
+        language = "fr",
+        audio_options = {"voice": "male"},
+        max_new_tokens = 64,
+        cancel_event = cancel,
+    )
+    if stop or not samples:
+        with pytest.raises(AudioGenerationCancelledError if stop else RuntimeError):
+            backend.generate_audio_response(**args)
+    else:
+        assert backend.generate_audio_response(**args) == (b"RIFFwav", 24000)
+        assert backend.last_generation_stats["truncated"] is True
+
+
 @pytest.mark.parametrize(
     ("config", "served", "zoo", "expected"),
     [

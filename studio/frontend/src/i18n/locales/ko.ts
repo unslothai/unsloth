@@ -646,6 +646,12 @@ export const ko = {
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
   },
+  askUser: {
+    label: "질문",
+    typeOwn: "또는 직접 답변 입력",
+    skip: "건너뛰기",
+    skipMessage: "건너뛰고 알아서 정해 줘",
+  },
   computerUse: {
     label: "컴퓨터 사용",
     pill: "컴퓨터",
@@ -2790,7 +2796,7 @@ export const ko = {
         speedLimitDescription:
           "값을 설정하지 않으면 제한이 없습니다. 제한된 다운로드는 HTTPS를 사용합니다.",
         speedLimitNoLimit: "제한 없음",
-        speedLimitInvalid: "Mbit/s 단위의 숫자를 입력하거나 비워 두세요.",
+        speedLimitInvalid: "{unit} 단위의 숫자를 입력하거나 비워 두세요.",
         speedLimitUsesHttps: "속도 제한이 설정되어 있는 동안 다운로드는 HTTPS를 사용합니다. 50GB를 넘는 파일은 여전히 Xet을 사용하며 제한이 적용되지 않습니다.",
       },
       uploads: {
@@ -3676,6 +3682,10 @@ export const ko = {
       configurationFlagsSuffix: "참고하세요.",
       modelNote:
         "Claude Code와 Codex에는 llama-server가 제공하는 GGUF 모델 또는 MLX 모델이 필요합니다. 다른 에이전트는 transformers 기반 모델도 사용할 수 있습니다. Unsloth에 이미 로드된 모델을 사용하려면 --model을 제거하세요.",
+      health: {
+        notDetected: "감지되지 않음",
+        terminal: "터미널에서 {agent} 설정을 확인하세요.",
+      },
       subagent: {
         title: "로컬 모델을 서브에이전트로 사용",
         description:
@@ -3684,7 +3694,7 @@ export const ko = {
         copySetupCommand: "서브에이전트 설정 명령 복사",
         usagePrompt: "그런 다음 {agent}에서 다음과 같이 입력하세요:",
         copyUsagePrompt: "서브에이전트 사용 프롬프트 복사",
-        defaultPrompt: "로컬 에이전트를 실행해 이 함수를 구현해 줘.",
+        defaultPrompt: "로컬 에이전트에게 이 함수가 어떻게 작동하는지 설명해 달라고 해 줘.",
         opencodePrompt: "@unsloth 이 테스트 실패의 원인을 찾아줘",
       },
       quickstart: {
@@ -3722,7 +3732,7 @@ export const ko = {
         persist:
           "Unsloth가 관리하는 에이전트 저장소를 실행 사이에 유지합니다.",
         asSubagent:
-          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenCode, Pi).",
+          "상위 에이전트는 현재 모델을 유지하고 Unsloth를 로컬 서브에이전트로 등록합니다(Claude Code, Codex, OpenClaw, Hermes, DeepSeek Harness, Mistral Vibe, OpenCode, Pi).",
         apiKey:
           "Unsloth API 키를 지정합니다(또는 UNSLOTH_API_KEY 환경 변수를 설정합니다).",
         reasoning:
@@ -3994,6 +4004,9 @@ export const ko = {
         visibility: "도구 호출",
         visibilityDescription:
           "도구 활동이 열리는 방식. 각 호출은 직접 펼치거나 접을 수 있습니다.",
+        followUpQuestions: "후속 질문",
+        followUpQuestionsDescription:
+          "요청이 불분명할 때 모델이 간단한 객관식 질문을 할 수 있게 합니다.",
         foldIntoThinking: "도구 호출을 사고 과정으로 묶기",
         foldIntoThinkingDescription:
           "해당 턴의 도구 호출을 별도 행 대신 사고 과정 블록 안에 표시합니다.",

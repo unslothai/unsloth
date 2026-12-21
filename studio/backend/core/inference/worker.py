@@ -1197,7 +1197,7 @@ def _abandon_one(cmd: dict, resp_queue: Any) -> None:
     _send_response(
         resp_queue,
         {
-            "type": "gen_done",
+            "type": "audio_error" if cmd.get("type") == "generate_audio" else "gen_done",
             "request_id": cmd.get("request_id", ""),
             "cancelled": True,
             "stats": None,
@@ -2554,13 +2554,27 @@ def run_inference_process(
                         _StopWhileItRuns(cancel_event, stops, cmd.get("request_id", "")),
                     )
                 elif cmd_type == "generate_audio":
-                    # Codec checkpoints still reach this loop; answer or the parent waits 120s.
+                    active = getattr(backend, "active_model_name", None)
+                    entry = backend.models.get(active, {}) if active else {}
+                    if "speak" in (entry.get("audio_workflows") or ()):
+                        if _teardown_skip(cmd, resp_queue, pending_teardowns):
+                            continue
+                        if _drain_skip_generate(cmd, resp_queue, drain_event, audio = True):
+                            continue
+                        if batch.rows_in_flight or (deferred and not from_deferred):
+                            deferred.append(cmd)
+                            continue
+                        batch.close()
+                        if _prepare_generate_audio(cmd, resp_queue, cancel_event, drain_event):
+                            _handle_generate_audio(backend, cmd, resp_queue, cancel_event)
+                        continue
+                    # Other codec checkpoints still reach this loop; answer or the parent waits 120s.
                     _send_response(
                         resp_queue,
                         {
                             "type": "audio_error",
                             "request_id": cmd.get("request_id"),
-                            "error": "Text-to-speech is not supported on the MLX backend yet.",
+                            "error": "Text-to-speech is not supported for this model on the MLX backend.",
                             # Lets the parent raise a typed error, not a generic 500.
                             "code": AUDIO_UNSUPPORTED_CODE,
                             # Only some TTS families ship GGUF, so the non-MLX host is the general fix; GGUF is conditional.
@@ -2667,7 +2681,7 @@ def run_inference_process(
                     _payload["type"] = "error"
                 _send_response(resp_queue, _payload)
             finally:
-                if cmd_type in ("generate", "generate_audio_input"):
+                if cmd_type in ("generate", "generate_audio_input", "generate_audio"):
                     warmth.active()
         return
 

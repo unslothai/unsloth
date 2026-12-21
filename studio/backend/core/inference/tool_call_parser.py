@@ -1926,6 +1926,7 @@ class StreamingMarkupStripper:
         "_seen_tail",
         "_mentions",
         "_args_checked",
+        "_pipe_checked",
         "_gate_on",
         "_gate_out",
         "_gate_dead",
@@ -1963,6 +1964,13 @@ class StreamingMarkupStripper:
         if self._mentions is not None:
             self._mentions.names = self._enabled_tool_names
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
+        self._pipe_checked = (
+            0
+            if _STREAM_NONCALL_MARKERS
+            and _STREAM_SCAN_FAST
+            and _stream_call_filter.STREAM_PIPE_CALLS
+            else -1
+        )
         self._seen_len = -1
         self._seen_head = ""
         self._seen_mid = ""
@@ -2190,6 +2198,12 @@ class StreamingMarkupStripper:
                 return out
 
         if self._degenerate:
+            # Keep the original first sentinel and settled prefix. A later
+            # mention or partial opener must see exactly the same history.
+            if not self._floor and self._pipe_checked >= 0:
+                self._pipe_checked = _stream_call_filter.pipe_text_until(self._pipe_checked, text)
+                if self._pipe_checked == len(text):
+                    return self._unchanged(text)
             # Guard on ``_floor``: with nothing settled both arms match, so the check would only add two scans.
             if self._floor and not self._needs_whole_buffer(text):
                 seg = self._full_strip(text[self._floor :])

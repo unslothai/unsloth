@@ -78,8 +78,6 @@ def _run_mlx_loop(
 
 
 def test_mlx_loop_refuses_a_tts_command_instead_of_dropping_it(monkeypatch):
-    """`generate_audio` has no MLX handler. Falling through leaves the parent
-    blocked for the full 120s deadline with nothing to report."""
     sent = _run_mlx_loop(monkeypatch, [{"type": "generate_audio", "request_id": "r1"}])
 
     errors = [m for m in sent if m.get("type") in ("audio_error", "error")]
@@ -88,6 +86,33 @@ def test_mlx_loop_refuses_a_tts_command_instead_of_dropping_it(monkeypatch):
         errors[0]["request_id"] == "r1"
     ), "the reply must carry the request_id or the direct-reader mailbox drops it"
     assert "MLX" in errors[0]["error"]
+
+
+def test_mlx_tts_uses_the_audio_start_and_finish_protocol(monkeypatch):
+    def generate(text, language, audio_options, **kwargs):
+        assert (text, language, audio_options) == ("Bonjour", "fr", {"voice": "male"})
+        return b"RIFFwav", 24000
+
+    backend = SimpleNamespace(
+        active_model_name = "m",
+        models = {"m": {"audio_workflows": ["speak"]}},
+        generate_audio_response = generate,
+    )
+    cmd = dict(
+        type = "generate_audio",
+        request_id = "tts",
+        text = "Bonjour",
+        language = "fr",
+        audio_options = {"voice": "male"},
+    )
+    sent = _run_mlx_loop(monkeypatch, [cmd], backend = backend)
+    replies = [m for m in sent if m.get("request_id") == "tts"]
+    assert [m["type"] for m in replies] == ["audio_started", "audio_done"]
+    assert (replies[-1]["wav_base64"], replies[-1]["sample_rate"]) == ("UklGRndhdg==", 24000)
+
+    queue = _RespQueue()
+    worker._abandon_one(cmd, queue)
+    assert queue.sent[0]["type"] == "audio_error" and queue.sent[0]["cancelled"]
 
 
 def test_mlx_loop_reports_an_unknown_command(monkeypatch):

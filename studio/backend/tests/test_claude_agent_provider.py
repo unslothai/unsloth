@@ -180,7 +180,6 @@ def _fake_sdk(turns, server_info, connect_error, windows):
             self.player = asyncio.ensure_future(self._play(turns.pop(0) if turns else []))
 
         async def _play(self, turn):
-            # Like Claude Code: a tool call blocks the turn until its handler returns.
             for step in turn:
                 if step[0] == "wait":
                     await asyncio.Event().wait()
@@ -228,7 +227,6 @@ def _fake_sdk(turns, server_info, connect_error, windows):
 
         async def interrupt(self):
             self.interrupted = True
-            # Claude Code ends an interrupted turn with an error result.
             if self.player is not None and not self.player.done():
                 stopped = _result(subtype = "error_during_execution", is_error = True)
                 self.queue.put_nowait(sdk.ResultMessage(**stopped[1]))
@@ -298,7 +296,6 @@ def _fresh_catalog(monkeypatch):
     monkeypatch.setattr(claude_agent, "_catalog", {"version": None, "models": {}})
 
 
-# shutil.which on Windows only finds names with a PATHEXT extension.
 _CLI = "claude.exe" if sys.platform == "win32" else "claude"
 
 
@@ -876,7 +873,6 @@ def test_sdk_control_error_closes_the_client_and_reports_failure(monkeypatch, tm
 
 
 def test_windows_runs_the_exe_behind_an_npm_shim(monkeypatch, tmp_path):
-    # claude-agent-sdk refuses .cmd/.bat CLIs on Windows.
     npm = tmp_path / "npm"
     exe = npm / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
     exe.parent.mkdir(parents = True)
@@ -894,7 +890,6 @@ def test_windows_runs_the_exe_behind_an_npm_shim(monkeypatch, tmp_path):
 
 
 def test_a_native_install_off_the_path_is_still_found(monkeypatch, tmp_path):
-    # The native installer writes ~/.local/bin/claude, which a Studio started earlier may not have on PATH.
     _install(monkeypatch, tmp_path, cli = False)
     assert claude_agent.find_cli() is None
     native = tmp_path / "home" / ".local" / "bin" / _CLI
@@ -989,6 +984,25 @@ def _replay(messages, lines, *results):
     return replayed
 
 
+def _tool_exchange(
+    messages,
+    *results,
+    thread_id = None,
+    retained = None,
+    **options,
+):
+    async def run():
+        transport = ClaudeAgentTransport(model = "haiku", thread_id = thread_id)
+        try:
+            first = await _round(transport, messages)
+            replay = _replay(messages[:retained], first, *results)
+            return first, await _round(transport, replay, **options)
+        finally:
+            await transport.aclose()
+
+    return asyncio.run(run())
+
+
 def test_mcp_tools_the_search_can_load_are_registered_at_launch(monkeypatch, tmp_path):
     from core.inference import tools as studio_tools
 
@@ -1041,14 +1055,7 @@ def test_tool_round_trip_keeps_one_session(monkeypatch, tmp_path):
     )
     messages = [{"role": "user", "content": "Time in Paris?"}]
 
-    async def run():
-        transport = ClaudeAgentTransport(model = "haiku")
-        first = await _round(transport, messages)
-        second = await _round(transport, _replay(messages, first, "12:00"))
-        await transport.aclose()
-        return first, second
-
-    first, second = asyncio.run(run())
+    first, second = _tool_exchange(messages, "12:00")
     assert _content(first) == "Checking."
     assert _calls(first) == [
         {
@@ -1087,14 +1094,7 @@ def test_a_tool_result_still_reaches_claude_after_earlier_turns_are_trimmed(monk
     image = {"role": "user", "content": [{"type": "text", "text": "Earlier picture."}]}
     messages = [{"role": "user", "content": "Time in Paris?"}, image, image]
 
-    async def run():
-        transport = ClaudeAgentTransport(model = "haiku")
-        first = await _round(transport, messages)
-        # The image cap deleted both earlier turns as this round's result came in.
-        await _round(transport, _replay(messages[:1], first, "12:00"))
-        await transport.aclose()
-
-    asyncio.run(run())
+    _tool_exchange(messages, "12:00", retained = 1)
     assert sdk.clients[0].results["toolu_1"] == {
         "content": [{"type": "text", "text": "12:00"}],
         "is_error": False,
@@ -1117,17 +1117,7 @@ def test_two_calls_in_one_turn_and_a_denied_one(monkeypatch, tmp_path):
     )
     messages = [{"role": "user", "content": "Time and weather?"}]
 
-    async def run():
-        transport = ClaudeAgentTransport(model = "haiku")
-        first = await _round(transport, messages)
-        second = await _round(
-            transport,
-            _replay(messages, first, "17:42", "The user declined to run this tool call."),
-        )
-        await transport.aclose()
-        return first, second
-
-    first, second = asyncio.run(run())
+    first, second = _tool_exchange(messages, "17:42", "The user declined to run this tool call.")
     assert [(c["index"], c["id"], c["function"]["name"]) for c in _calls(first)] == [
         (0, "toolu_1", "get_time"),
         (1, "toolu_2", "get_weather"),
@@ -1243,16 +1233,7 @@ def test_withdrawn_tools_are_answered_inside_the_session(monkeypatch, tmp_path):
     )
     messages = [{"role": "user", "content": "Time?"}]
 
-    async def run():
-        transport = ClaudeAgentTransport(model = "haiku")
-        first = await _round(transport, messages)
-        second = await _round(
-            transport, _replay(messages, first, "12:00"), tools = None, tool_choice = "none"
-        )
-        await transport.aclose()
-        return second
-
-    second = asyncio.run(run())
+    _, second = _tool_exchange(messages, "12:00", tools = None, tool_choice = "none")
     assert _calls(second) == []
     assert _content(second) == "Rome is at noon."
     assert sdk.clients[0].results["toolu_2"]["is_error"] is True
@@ -1351,43 +1332,22 @@ def test_studio_loop_retries_with_a_fresh_client(monkeypatch, tmp_path, executed
         assert "RESULT<get_time:Paris>" in str(sdk.clients[1].sent)
 
 
-def test_studio_loop_runs_claude_tool_calls(monkeypatch, tmp_path, executed):
-    sdk = _install(
-        monkeypatch,
-        tmp_path,
-        turns = [
-            _tool_turn([("toolu_1", "get_time", {"city": "Paris"})])
-            + _tool_turn([("toolu_2", "get_time", {"city": "Rome"})])
-            + [_text("Both are at noon."), _result()]
-        ],
-    )
-    lines = _loop(ClaudeAgentTransport(model = "haiku"))
+@pytest.mark.parametrize("budget, answer", [(25, "Both are at noon."), (1, "Only Paris.")])
+def test_studio_loop_enforces_the_tool_budget(monkeypatch, tmp_path, executed, budget, answer):
+    calls = [("get_time", {"city": city}) for city in ("Paris", "Rome")]
+    turn = _tool_turn([("toolu_1", *calls[0])]) + _tool_turn([("toolu_2", *calls[1])])
+    sdk = _install(monkeypatch, tmp_path, turns = [turn + [_text(answer), _result()]])
+    lines = _loop(ClaudeAgentTransport(model = "haiku"), max_calls = budget)
 
-    assert executed == [("get_time", {"city": "Paris"}), ("get_time", {"city": "Rome"})]
-    ended = [p["tool_call_id"] for p in _payloads(lines) if p.get("type") == "tool_end"]
-    assert ended == ["toolu_1", "toolu_2"]
-    assert "Both are at noon." in _content(lines)
+    assert executed == calls[:budget]
+    assert answer in _content(lines)
     client = sdk.clients[0]
-    assert client.results["toolu_2"]["content"][0]["text"].startswith("RESULT<get_time:Rome>")
-    assert client.disconnected is True
-
-
-def test_studio_loop_budget_ends_with_an_error_result(monkeypatch, tmp_path, executed):
-    sdk = _install(
-        monkeypatch,
-        tmp_path,
-        turns = [
-            _tool_turn([("toolu_1", "get_time", {"city": "Paris"})])
-            + _tool_turn([("toolu_2", "get_time", {"city": "Rome"})])
-            + [_text("Only Paris."), _result()]
-        ],
-    )
-    lines = _loop(ClaudeAgentTransport(model = "haiku"), max_calls = 1)
-
-    assert executed == [("get_time", {"city": "Paris"})]
-    assert "Only Paris." in _content(lines)
-    client = sdk.clients[0]
-    assert client.results["toolu_2"]["is_error"] is True
+    result = client.results["toolu_2"]
+    assert result["is_error"] is (budget == 1)
+    if budget > 1:
+        ended = [p["tool_call_id"] for p in _payloads(lines) if p.get("type") == "tool_end"]
+        assert ended == ["toolu_1", "toolu_2"]
+        assert result["content"][0]["text"].startswith("RESULT<get_time:Rome>")
     assert client.disconnected is True
 
 
@@ -1415,6 +1375,7 @@ def _record(thread = "t1"):
 
 
 U1 = {"role": "user", "content": "My name is Ada."}
+A1 = {"role": "assistant", "content": "Hi Ada."}
 U2 = {"role": "user", "content": "What is my name?"}
 U3 = {"role": "user", "content": "Spell it."}
 
@@ -1425,22 +1386,12 @@ def test_a_follow_up_resumes_the_chat_session_and_sends_only_the_new_turn(monkey
         tmp_path,
         turns = [_reply("Hi Ada.", thinking = "Greet."), _reply("Ada."), _reply("A-D-A.")],
     )
-    first = _content(_stream([{"role": "system", "content": "Be terse."}, U1], thread_id = "t1"))
+    history = [{"role": "system", "content": "Be terse."}, U1]
+    first = _content(_stream(history, thread_id = "t1"))
     assert first == "<think>Greet.</think>Hi Ada."
-    # Studio sends the reply back without its thinking, and spaced its own way.
-    a1 = {"role": "assistant", "content": "Hi  Ada.\n"}
-    _stream([{"role": "system", "content": "Be terse."}, U1, a1, U2], thread_id = "t1")
-    _stream(
-        [
-            {"role": "system", "content": "Be terse."},
-            U1,
-            a1,
-            U2,
-            {"role": "assistant", "content": "Ada."},
-            U3,
-        ],
-        thread_id = "t1",
-    )
+    history += [{"role": "assistant", "content": "Hi  Ada.\n"}, U2]
+    _stream(history, thread_id = "t1")
+    _stream(history + [{"role": "assistant", "content": "Ada."}, U3], thread_id = "t1")
 
     one, two, three = sdk.clients
     assert one.options.extra_args == {}
@@ -1449,7 +1400,6 @@ def test_a_follow_up_resumes_the_chat_session_and_sends_only_the_new_turn(monkey
     assert two.options.resume == session and three.options.resume == session
     assert _sent(two) == [{"type": "text", "text": "What is my name?"}]
     assert _sent(three) == [{"type": "text", "text": "Spell it."}]
-    # Byte-identical system text on every turn, so it stays cached.
     assert (
         one.options.system_prompt["append"]
         == two.options.system_prompt["append"]
@@ -1458,7 +1408,6 @@ def test_a_follow_up_resumes_the_chat_session_and_sends_only_the_new_turn(monkey
     record = _record()
     assert record["claude_session_id"] == session
     (saved,) = (tmp_path / "studio" / "cache" / "claude-agent" / "sessions").iterdir()
-    # Windows has no POSIX mode bits.
     assert sys.platform == "win32" or saved.stat().st_mode & 0o777 == 0o600
     assert len(record["checkpoints"]) == 6 and record["interrupted"] is False
     assert record["checkpoints"][-1]["uuid"] == sdk.sessions[session][-1].uuid
@@ -1470,12 +1419,11 @@ def test_regenerate_forks_the_session_after_the_last_shared_reply(monkeypatch, t
         tmp_path,
         turns = [_reply("Hi Ada."), _reply("Ada."), _reply("Your name is Ada.")],
     )
-    a1 = {"role": "assistant", "content": "Hi Ada."}
     _stream([U1], thread_id = "t1")
-    _stream([U1, a1, U2], thread_id = "t1")
+    _stream([U1, A1, U2], thread_id = "t1")
     original = sdk.clients[0].options.session_id
     edited = {"role": "user", "content": "Who am I?"}
-    _stream([U1, a1, edited], thread_id = "t1")
+    _stream([U1, A1, edited], thread_id = "t1")
 
     third = sdk.clients[2]
     assert third.options.resume not in (None, original)
@@ -1501,10 +1449,9 @@ def test_editing_the_first_message_starts_a_fresh_session(monkeypatch, tmp_path)
 
 def test_turns_another_model_answered_are_caught_up_in_one_checkpoint(monkeypatch, tmp_path):
     sdk = _install(monkeypatch, tmp_path, turns = [_reply("Hi Ada."), _reply("A-D-A.")])
-    a1 = {"role": "assistant", "content": "Hi Ada."}
     _stream([U1], thread_id = "t1")
     other = {"role": "assistant", "content": "<think>Easy.</think>You are Ada."}
-    _stream([U1, a1, U2, other, U3], thread_id = "t1")
+    _stream([U1, A1, U2, other, U3], thread_id = "t1")
 
     two = sdk.clients[1]
     assert two.options.resume == sdk.clients[0].options.session_id
@@ -1521,7 +1468,7 @@ def test_turns_another_model_answered_are_caught_up_in_one_checkpoint(monkeypatc
 
 def test_a_chat_without_a_record_starts_fresh_with_the_whole_history(monkeypatch, tmp_path):
     sdk = _install(monkeypatch, tmp_path, turns = [_reply("Ada.")])
-    _stream([U1, {"role": "assistant", "content": "Hi Ada."}, U2], thread_id = "t1")
+    _stream([U1, A1, U2], thread_id = "t1")
 
     (client,) = sdk.clients
     assert client.options.extra_args == {} and client.options.session_id
@@ -1538,9 +1485,8 @@ def test_a_resume_that_fails_falls_back_to_a_fresh_session_silently(monkeypatch,
         ),
     ]
     sdk = _install(monkeypatch, tmp_path, turns = [_reply("Hi Ada."), failed, _reply("Ada.")])
-    a1 = {"role": "assistant", "content": "Hi Ada."}
     _stream([U1], thread_id = "t1")
-    lines = _stream([U1, a1, U2], thread_id = "t1")
+    lines = _stream([U1, A1, U2], thread_id = "t1")
 
     assert not any("error" in p for p in _payloads(lines))
     assert _content(lines) == "Ada."
@@ -1558,7 +1504,7 @@ def test_a_missing_session_file_starts_fresh_without_trying_to_resume(monkeypatc
     sdk = _install(monkeypatch, tmp_path, turns = [_reply("Hi Ada."), _reply("Ada.")])
     _stream([U1], thread_id = "t1")
     sdk.sessions.clear()
-    lines = _stream([U1, {"role": "assistant", "content": "Hi Ada."}, U2], thread_id = "t1")
+    lines = _stream([U1, A1, U2], thread_id = "t1")
 
     assert _content(lines) == "Ada."
     two = sdk.clients[1]
@@ -1566,8 +1512,11 @@ def test_a_missing_session_file_starts_fresh_without_trying_to_resume(monkeypatc
     assert "My name is Ada." in _sent(two)[0]["text"]
 
 
-def test_a_stopped_reply_continues_the_same_session(monkeypatch, tmp_path):
-    sdk = _install(monkeypatch, tmp_path, turns = [[_text("Hi A"), ("wait",)], _reply("Ada.")])
+@pytest.mark.parametrize(
+    "partial, answer", [("Hi A", "Ada."), ("Hi Bob, you said your name is Bob.", "Bob.")]
+)
+def test_only_an_unedited_stopped_reply_resumes(monkeypatch, tmp_path, partial, answer):
+    sdk = _install(monkeypatch, tmp_path, turns = [[_text("Hi A"), ("wait",)], _reply(answer)])
 
     async def stop_mid_reply():
         cancel = threading.Event()
@@ -1580,35 +1529,17 @@ def test_a_stopped_reply_continues_the_same_session(monkeypatch, tmp_path):
 
     asyncio.run(stop_mid_reply())
     assert _record()["interrupted"] is True
-    # Studio kept its own copy of the partial reply; Claude keeps the one it wrote.
-    _stream([U1, {"role": "assistant", "content": "Hi A"}, U2], thread_id = "t1")
+    _stream([U1, {"role": "assistant", "content": partial}, U2], thread_id = "t1")
 
     one, two = sdk.clients
     assert one.interrupted is True
-    assert two.options.resume == one.options.session_id
-    assert _sent(two) == [{"type": "text", "text": "What is my name?"}]
+    if partial == "Hi A":
+        assert two.options.resume == one.options.session_id
+        assert _sent(two) == [{"type": "text", "text": "What is my name?"}]
+    else:
+        assert getattr(two.options, "resume", None) is None
+        assert partial in json.dumps(_sent(two))
     assert _record()["interrupted"] is False
-
-
-def test_an_edited_stopped_reply_is_sent_instead_of_resumed(monkeypatch, tmp_path):
-    sdk = _install(monkeypatch, tmp_path, turns = [[_text("Hi A"), ("wait",)], _reply("Bob.")])
-
-    async def stop_mid_reply():
-        cancel = threading.Event()
-        transport = ClaudeAgentTransport(model = "haiku", thread_id = "t1")
-        async for _ in transport.stream(
-            messages = [U1], tools = None, tool_choice = None, cancel_event = cancel
-        ):
-            cancel.set()
-        await transport.aclose()
-
-    asyncio.run(stop_mid_reply())
-    edited = "Hi Bob, you said your name is Bob."
-    _stream([U1, {"role": "assistant", "content": edited}, U2], thread_id = "t1")
-
-    two = sdk.clients[1]
-    assert getattr(two.options, "resume", None) is None
-    assert edited in json.dumps(_sent(two))
 
 
 def test_deleting_a_chat_forgets_its_claude_session(monkeypatch, tmp_path):
@@ -1703,13 +1634,7 @@ def test_tool_rounds_are_recorded_and_the_next_turn_resumes(monkeypatch, tmp_pat
     )
     messages = [{"role": "user", "content": "Time in Paris?"}]
 
-    async def run():
-        transport = ClaudeAgentTransport(model = "haiku", thread_id = "t1")
-        first = await _round(transport, messages)
-        await _round(transport, _replay(messages, first, "12:00"))
-        await transport.aclose()
-
-    asyncio.run(run())
+    _tool_exchange(messages, "12:00", thread_id = "t1")
     replayed = messages + [
         {
             "role": "assistant",
@@ -1759,10 +1684,9 @@ def test_a_trimmed_history_still_resumes(monkeypatch, tmp_path):
     sdk = _install(
         monkeypatch, tmp_path, turns = [_reply("Hi Ada."), _reply("Ada."), _reply("A-D-A.")]
     )
-    a1 = {"role": "assistant", "content": "Hi Ada."}
     a2 = {"role": "assistant", "content": "Ada."}
     _stream([U1], thread_id = "t1")
-    _stream([U1, a1, U2], thread_id = "t1")
+    _stream([U1, A1, U2], thread_id = "t1")
     _stream([U2, a2, U3], thread_id = "t1")
 
     three = sdk.clients[2]
