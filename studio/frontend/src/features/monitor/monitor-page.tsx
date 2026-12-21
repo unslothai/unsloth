@@ -540,6 +540,7 @@ function CpuCard({
             {
               label: "CPU",
               color: COLORS.primary,
+              sensor: "cpu",
               values: samples.map((s) => s.cpu),
             },
           ]}
@@ -632,6 +633,7 @@ function MemoryCard({
             {
               label: "In use",
               color: COLORS.secondary,
+              sensor: "ramUsedGb",
               values: samples.map((s) => s.ramUsedGb),
             },
           ]}
@@ -775,11 +777,13 @@ function GpuCard({
               ? {
                   label: "Load",
                   color: COLORS.warm,
+                  sensor: "load:" + sampleKey,
                   values: series((gpu) => gpu.load),
                 }
               : {
                   label: "Memory",
                   color: COLORS.warm,
+                  sensor: "vramUsedGb:" + sampleKey,
                   values: series((gpu) => gpu.vramUsedGb),
                 },
           ]}

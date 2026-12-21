@@ -590,3 +590,24 @@ test("chart lookups follow device keys across sparse and changing GPU lists", ()
   assert.equal(sampleGpu({...row,gpus:[a]},"0"),undefined);
   assert.equal(sampleGpu({...row,gpus:[]},"3"),undefined);
 });
+
+test("compressed CPU, RAM, GPU load and VRAM series keep independent breaks",async()=>{
+  const {readFileSync}=await import("node:fs");
+  const source=(file:string)=>readFileSync(new URL("../src/features/monitor/"+file,import.meta.url),"utf8");
+  const raw=Array.from({length:7200},(_,i)=>{
+    const row=sample(i*1000,100);
+    row.cpu=30; row.ramUsedGb=24;
+    if(i>=2541&&i<2545){
+      row.cpu=null; row.ramUsedGb=null;
+      row.gpus[0].load=null;row.gpus[0].vramUsedGb=null;
+    }
+    return row;
+  });
+  const reduced=thinSamples(raw,900);
+  for(const name of ["cpu","ramUsedGb","load:0","vramUsedGb:0"])
+    assert.ok(reduced.some(s=>s.seriesBreaks?.includes(name)&&!s.breakBefore));
+  const page=source("monitor-page.tsx");
+  for(const metric of ['"cpu"','"ramUsedGb"','"load:" + sampleKey','"vramUsedGb:" + sampleKey'])
+    assert.ok(page.includes("sensor: "+metric),metric);
+  assert.ok(source("monitor-detailed.tsx").includes('sensor: "vramUsedGb:" + key'));
+});

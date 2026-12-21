@@ -278,6 +278,7 @@ export function sensorWidgets({
                   {
                     label: "VRAM",
                     color: COLORS.secondary,
+                    sensor: "vramUsedGb:" + key,
                     values: gpuSeries(samples, key, (gpu) => gpu.vramUsedGb),
                   },
                 ]}
