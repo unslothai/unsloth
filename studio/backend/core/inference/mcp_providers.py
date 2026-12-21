@@ -329,6 +329,22 @@ def provider_server(url, headers, use_oauth, oauth):
     return server
 
 
+_DISCORD_MEDIA = {"attachments", "embeds", "stickers"}
+_DISCORD_LINK_PREVIEWS = ("link", "article", "image", "video", "gifv")
+
+
+def _discord_media(row):
+    files = [_pick(a, "filename content_type size") for a in row.get("attachments") or []]
+    embeds = [
+        {k: str(v)[:300] for k, v in _pick(e, "title description url").items()}
+        for e in row.get("embeds") or []
+        if e.get("type") not in _DISCORD_LINK_PREVIEWS
+    ]
+    stickers = [s["name"] for s in row.get("sticker_items") or row.get("stickers") or []]
+    media = {"attachments": files, "embeds": [e for e in embeds if e], "stickers": stickers}
+    return {k: v for k, v in media.items() if v}
+
+
 def _discord_tools(api, read):
     @read
     async def list_servers(after: str = ""):
@@ -375,21 +391,29 @@ def _discord_tools(api, read):
         if before:
             params["before"] = _discord_id(before)
         rows = await api.request(f"/channels/{channel}/messages", params = params)
+        messages = [
+            {
+                **_pick(m, "id timestamp content"),
+                "author": m["author"]["username"],
+                **_discord_media(m),
+            }
+            for m in rows
+        ]
         if rows and not any(m.get("content") for m in rows):
             # Attachment-only and content-restricted pages still have usable message IDs.
             attachments = sum(len(m.get("attachments") or []) for m in rows)
+            media = [m for m in messages if _DISCORD_MEDIA & m.keys()]
             notice = "No text available."
-            if not attachments:
+            if not attachments and not any("embeds" in m for m in media):
                 notice += " Check Message Content Intent and Read Message History."
             return {
                 "notice": notice,
                 "message_count": len(rows),
                 "visible_attachments": attachments,
                 "before": rows[-1]["id"],
+                **({"messages": media} if media else {}),
             }
-        return [
-            {**_pick(m, "id timestamp content"), "author": m["author"]["username"]} for m in rows
-        ]
+        return messages
 
 
 _TELEGRAM_EMPTY = (
@@ -400,6 +424,32 @@ _TELEGRAM_FULL = (
     "Telegram returned only the oldest 100 waiting updates; newer messages are not shown. "
     "Studio does not clear them, since that would delete them for this bot."
 )
+
+
+# First match wins: animations also carry a document, and venues a location.
+_TELEGRAM_MEDIA = {
+    "animation": "file_name duration",
+    "document": "file_name",
+    "audio": "file_name title performer duration",
+    "video": "file_name duration",
+    "photo": "",
+    "voice": "duration",
+    "video_note": "duration",
+    "sticker": "emoji",
+    "contact": "first_name last_name phone_number",
+    "venue": "title address",
+    "location": "latitude longitude",
+    "poll": "question",
+    "dice": "emoji value",
+}
+
+
+def _telegram_media(row):
+    for kind, keys in _TELEGRAM_MEDIA.items():
+        if kind in row:
+            detail = row[kind] if isinstance(row[kind], dict) else {}
+            return {"attachments": [{"type": kind, **_pick(detail, keys)}]}
+    return {}
 
 
 def _telegram_result(api, rows):
@@ -439,6 +489,7 @@ def _telegram_tools(api, read, write):
                     "from": (m.get("from") or {}).get("username")
                     or (m.get("from") or {}).get("first_name"),
                     "text": m.get("text") or m.get("caption") or "",
+                    **_telegram_media(m),
                 }
                 for m in rows
             ],
