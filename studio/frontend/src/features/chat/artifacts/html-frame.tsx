@@ -143,6 +143,7 @@ export function ArtifactHtmlFrame({
   onFixWithModel,
   onFrameReady,
   kind = "html",
+  chatPreview = false,
 }: {
   code: string;
   title?: string;
@@ -157,6 +158,7 @@ export function ArtifactHtmlFrame({
   onFixWithModel?: (prompt: string) => void;
   // A React preview runs compiled code, so its runtime line numbers aren't shown.
   kind?: "html" | "react";
+  chatPreview?: boolean;
   onFrameReady?: (frame: HTMLIFrameElement) => (() => void) | undefined;
 }) {
   const t = useT();
@@ -493,7 +495,7 @@ export function ArtifactHtmlFrame({
                   <Button
                     size="xs"
                     className={NOTICE_PRIMARY}
-                    onClick={() => onFixWithModel(buildCanvasFixPrompt(title, errors, kind))}
+                    onClick={() => onFixWithModel(buildCanvasFixPrompt(title, errors, kind, chatPreview))}
                     title={t("settings.chat.artifacts.errorHint")}
                   >
                     {t("settings.chat.artifacts.errorBannerAction")}
