@@ -8517,17 +8517,24 @@ def torchless_cuda_llama_host(llama_backend: Optional[str] = None) -> bool:
         return False
 
 
+def _torchless_cuda_can_pin() -> bool:
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    # Even if Vulkan lists only the CUDA cards, narrowing CUDA_VISIBLE_DEVICES
+    # lets llama.cpp pick up the excluded cards again through Vulkan.
+    return "vulkan" not in LlamaCppBackend._installed_ggml_backends()
+
+
 def torchless_cuda_gpu_ids() -> Optional[list[int]]:
     """None delegates to torch. An empty list rejects all explicit picks."""
     if not torchless_cuda_llama_host():
         return None
+    if not _torchless_cuda_can_pin():
+        return []
     try:
         devices = _nvidia_inference_devices(launcher_orders_pci = True)
     except Exception as e:
         logger.debug("CUDA inference GPU query failed: %s", e)
-        return []
-    # Never fall back to the raw parent mask when no usable cards remain.
-    if not devices or get_mixed_vulkan_inference_gpu_info({"backend": "cuda", "devices": devices}):
         return []
     return [d["index"] for d in devices if d["index_kind"] == "physical"]
 
@@ -8577,7 +8584,7 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
         "devices": devices,
         "index_kind": "physical",
         # Beside a ROCm / XPU torch these ids would clash with torch's numbering.
-        "gguf_gpu_ids_supported": torchless,
+        "gguf_gpu_ids_supported": torchless and _torchless_cuda_can_pin(),
     }
 
 

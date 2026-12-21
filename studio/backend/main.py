@@ -3123,9 +3123,6 @@ def _get_cached_system_gpu_info(
                     mixed_info = get_mixed_vulkan_inference_gpu_info(inference_gpu_info)
                 if mixed_info is not None:
                     inference_gpu_info = mixed_info
-                    if cross_vendor_info is not None:
-                        # A CUDA pin cannot restrict cards reachable only through Vulkan.
-                        inference_gpu_info["gguf_gpu_ids_supported"] = False
 
         combined_info = (gpu_info, inference_gpu_info)
         _system_gpu_cache = (time.monotonic(), combined_info)

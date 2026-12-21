@@ -438,7 +438,8 @@ def _assert_pin_rejected(monkeypatch, index):
     assert not asyncio.run(route._override_gpu_ids_still_resolve([index]))
 
 
-def test_torchless_mixed_inventory_keeps_capacity_but_disables_pins(monkeypatch):
+@pytest.mark.parametrize("overlap", [False, True], ids = ["extra-card", "same-cards"])
+def test_torchless_mixed_inventory_keeps_capacity_but_disables_pins(monkeypatch, overlap):
     from core.inference.llama_cpp import LlamaCppBackend
 
     _torchless_host(monkeypatch, _TWO_CARDS)
@@ -456,10 +457,13 @@ def test_torchless_mixed_inventory_keeps_capacity_but_disables_pins(monkeypatch)
         "total_mib": 24576,
         "free_mib": 23552,
     }
-    monkeypatch.setattr(LlamaCppBackend, "vulkan_device_inventory", staticmethod(lambda: [extra]))
+    rows = [extra]
+    if overlap:
+        rows = [{**extra, "index": i, "name": name} for i, (name, _) in enumerate(_TWO_CARDS)]
+    monkeypatch.setattr(LlamaCppBackend, "vulkan_device_inventory", staticmethod(lambda: rows))
 
     _, info = _system()
-    assert info["backend"] == "cuda+vulkan"
-    assert len(info["devices"]) == 3
+    assert info["backend"] == ("cuda" if overlap else "cuda+vulkan")
+    assert len(info["devices"]) == (2 if overlap else 3)
     assert info["gguf_gpu_ids_supported"] is False
     _assert_pin_rejected(monkeypatch, 0)
