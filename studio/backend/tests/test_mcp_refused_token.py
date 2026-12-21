@@ -334,9 +334,7 @@ def test_an_imported_server_that_forbids_access_is_not_sent_to_sign_in(vault):
 def test_an_imported_url_that_is_a_command_is_never_run(vault, tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
     marker = tmp_path / "ran"
-    command = mcp_client.join_stdio_command(
-        [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
-    )
+    command = mcp_client.join_stdio_command([sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
     request = McpServerImportRequest(config = {"mcpServers": {"cmd": {"url": command}}})
     asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u", via_api_key = True))
     assert not marker.exists()
