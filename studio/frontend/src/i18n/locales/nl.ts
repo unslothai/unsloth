@@ -2977,6 +2977,13 @@ export const nl = {
           "Het Unsloth-symbool tonen in de menubalk van macOS. Wanneer het verborgen is, blijft Unsloth in plaats daarvan in het Dock staan, ook wanneer het bij inloggen start.",
         menuBarIconSaveError:
           "Kan de instelling voor het menubalksymbool niet bijwerken.",
+        hideFromDock: "Verbergen in Dock",
+        hideFromDockDescription:
+          "Verwijdert het Dock-symbool en de Cmd-Tab-vermelding zolang het Unsloth-venster gesloten is, zodat Unsloth vanuit de menubalk draait. Ze komen terug zolang het venster open is.",
+        hideFromDockNeedsMenuBar:
+          "Schakel eerst Tonen in menubalk in: zonder het menubalksymbool is het Dock-symbool de enige weg terug naar Unsloth.",
+        hideFromDockSaveError:
+          "Kan de instelling Verbergen in Dock niet bijwerken.",
         loadError: "Kan de instelling voor starten bij inloggen niet laden.",
         saveError:
           "Kan de instelling voor starten bij inloggen niet bijwerken.",

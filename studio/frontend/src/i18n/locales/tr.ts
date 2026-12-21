@@ -2936,6 +2936,13 @@ export const tr = {
         menuBarIconDescription:
           "Unsloth simgesini macOS menü çubuğunda gösterin. Gizlendiğinde Unsloth, oturum açılışında başladığında da dahil olmak üzere bunun yerine Dock'ta kalır.",
         menuBarIconSaveError: "Menü çubuğu simgesi ayarı güncellenemedi.",
+        hideFromDock: "Dock'ta gizle",
+        hideFromDockDescription:
+          "Unsloth penceresi kapalıyken Dock simgesini ve Cmd-Tab girişini kaldırır; böylece Unsloth menü çubuğundan çalışır. Pencere açıkken geri gelirler.",
+        hideFromDockNeedsMenuBar:
+          "Önce Menü çubuğunda göster'i açın: menü çubuğu simgesi olmadan Unsloth'a dönmenin tek yolu Dock simgesidir.",
+        hideFromDockSaveError:
+          "Dock'ta gizleme ayarı güncellenemedi.",
         loadError: "Oturum açıldığında başlatma ayarı yüklenemedi.",
         saveError: "Oturum açıldığında başlatma ayarı güncellenemedi.",
       },

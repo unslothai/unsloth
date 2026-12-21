@@ -2881,6 +2881,13 @@ export const sv = {
           "Visa Unsloth-ikonen i menyraden i macOS. När den är dold ligger Unsloth kvar i Dock i stället, även när programmet startar vid inloggning.",
         menuBarIconSaveError:
           "Det gick inte att uppdatera inställningen för menyradsikonen.",
+        hideFromDock: "Dölj från Dock",
+        hideFromDockDescription:
+          "Tar bort Dock-symbolen och Cmd-Tab-posten när Unsloth-fönstret är stängt, så att Unsloth körs från menyraden. De kommer tillbaka när fönstret är öppet.",
+        hideFromDockNeedsMenuBar:
+          "Slå först på Visa i menyraden: utan menyradsikonen är Dock-symbolen det enda sättet att komma tillbaka till Unsloth.",
+        hideFromDockSaveError:
+          "Det gick inte att uppdatera inställningen för att dölja från Dock.",
         loadError:
           "Det gick inte att läsa in inställningen för start vid inloggning.",
         saveError:

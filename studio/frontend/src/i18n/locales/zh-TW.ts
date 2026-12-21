@@ -2814,6 +2814,13 @@ export const zhTW = {
         menuBarIconDescription:
           "在 macOS 選單列中顯示 Unsloth 圖示。隱藏時，Unsloth 會改為保留在 Dock 中，包括登入時自動啟動的情況。",
         menuBarIconSaveError: "無法更新選單列圖示設定。",
+        hideFromDock: "從 Dock 隱藏",
+        hideFromDockDescription:
+          "Unsloth 視窗關閉時，移除 Dock 圖示和 Cmd-Tab 中的項目，讓 Unsloth 從選單列執行。視窗開啟時會重新出現。",
+        hideFromDockNeedsMenuBar:
+          "請先開啟「在選單列中顯示」：沒有選單列圖示時，Dock 圖示是回到 Unsloth 的唯一途徑。",
+        hideFromDockSaveError:
+          "無法更新從 Dock 隱藏設定。",
         loadError: "無法載入「登入時啟動」設定。",
         saveError: "無法更新「登入時啟動」設定。",
       },

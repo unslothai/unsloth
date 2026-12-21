@@ -119,7 +119,15 @@ const CLOSE_TO_TRAY_PREFERENCE_FILE: &str = "close-to-tray-v1";
 /// Absent or unreadable = shown, so a hidden start never loses its only way back (see `.setup`).
 const TRAY_ICON_VISIBLE_PREFERENCE_FILE: &str = "tray-icon-visible-v1";
 
+/// macOS only, and only honoured while the menu bar icon is shown: without it the Dock icon is
+/// the only way back to a hidden window.
+const HIDE_FROM_DOCK_PREFERENCE_FILE: &str = "hide-from-dock-v1";
+
 const TRAY_ID: &str = "main";
+
+/// Whether the menu bar icon is on screen now, as last applied, not as stored.
+#[cfg(target_os = "macos")]
+static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// The user's answer to "Run Unsloth at login", kept beside the OS entry rather than derived
 /// from it. The Windows entry is one HKCU Run value that outside things delete without asking:
@@ -334,6 +342,90 @@ fn stored_tray_icon_visible_preference(app: &tauri::AppHandle) -> bool {
         })
 }
 
+fn hide_from_dock_preference_path(config_dir: &Path) -> PathBuf {
+    config_dir.join(HIDE_FROM_DOCK_PREFERENCE_FILE)
+}
+
+fn read_hide_from_dock_preference(config_dir: &Path) -> bool {
+    let path = hide_from_dock_preference_path(config_dir);
+    match fs::read_to_string(&path) {
+        Ok(value) => value.trim().parse::<bool>().unwrap_or_else(|error| {
+            warn!(
+                "Ignoring invalid hide-from-Dock preference {}: {error}",
+                path.display()
+            );
+            false
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            warn!(
+                "Could not read hide-from-Dock preference {}: {error}",
+                path.display()
+            );
+            false
+        }
+    }
+}
+
+fn write_hide_from_dock_preference(config_dir: &Path, enabled: bool) -> Result<(), String> {
+    fs::create_dir_all(config_dir).map_err(|error| {
+        format!(
+            "Failed to create app configuration directory {}: {error}",
+            config_dir.display()
+        )
+    })?;
+    let path = hide_from_dock_preference_path(config_dir);
+    fs::write(&path, format!("{enabled}\n")).map_err(|error| {
+        format!(
+            "Failed to save hide-from-Dock preference {}: {error}",
+            path.display()
+        )
+    })
+}
+
+/// Whether hiding the main window should also drop the Dock icon. The window, while shown,
+/// always keeps it (see `show_main_window`), so the app menu and Cmd-Tab work as usual.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn hide_dock_icon_with_window(hide_from_dock: bool, tray_icon_visible: bool) -> bool {
+    hide_from_dock && tray_icon_visible
+}
+
+#[cfg(target_os = "macos")]
+fn should_hide_dock_icon_with_window(app: &tauri::AppHandle) -> bool {
+    let hide_from_dock = app
+        .path()
+        .app_config_dir()
+        .map(|dir| read_hide_from_dock_preference(&dir))
+        .unwrap_or(false);
+    hide_dock_icon_with_window(hide_from_dock, TRAY_ICON_SHOWN.load(Ordering::SeqCst))
+}
+
+#[tauri::command]
+fn get_hide_from_dock(app: tauri::AppHandle) -> Result<Option<bool>, String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
+    Ok(Some(read_hide_from_dock_preference(&config_dir)))
+}
+
+/// Takes effect the next time the main window is hidden; the window is open while this runs.
+#[tauri::command]
+fn set_hide_from_dock(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Hiding from the Dock is only available on macOS".to_string());
+    }
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
+    write_hide_from_dock_preference(&config_dir, enabled)?;
+    Ok(enabled)
+}
+
 fn launch_at_login_preference_path(config_dir: &Path) -> PathBuf {
     config_dir.join(LAUNCH_AT_LOGIN_PREFERENCE_FILE)
 }
@@ -451,6 +543,8 @@ fn get_tray_icon_visible(app: tauri::AppHandle) -> Option<bool> {
 fn apply_tray_icon_visible(tray: &tauri::tray::TrayIcon, visible: bool) -> tauri::Result<()> {
     tray.set_visible(visible)?;
     #[cfg(target_os = "macos")]
+    TRAY_ICON_SHOWN.store(visible, Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
     if visible {
         if let Err(error) = macos_tray::install_appearance_observer(tray) {
             // The template icon remains visible and adaptive if native observation is unavailable.
@@ -473,6 +567,11 @@ fn set_tray_icon_visible(app: tauri::AppHandle, enabled: bool) -> Result<bool, S
     let previous = stored_tray_icon_visible_preference(&app);
     apply_tray_icon_visible(&tray, enabled)
         .map_err(|error| format!("Could not update the menu bar icon: {error}"))?;
+    // A window closed while this was in flight may have dropped the Dock icon already.
+    #[cfg(target_os = "macos")]
+    if !enabled {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
     let persisted = app
         .path()
         .app_config_dir()
@@ -1630,7 +1729,8 @@ fn setup_unix_termination_signals(app: &tauri::App) -> Result<(), Box<dyn std::e
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
-    // Hidden login starts run as an accessory app (no Dock icon); restore the regular policy.
+    // Hidden login starts and "Hide from Dock" run as an accessory app (no Dock icon) while the
+    // window is hidden; restore the regular policy.
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     // Not get_webview_window: that is None while browser views are children of the window.
@@ -2771,6 +2871,8 @@ fn main() {
             set_launch_at_login,
             get_tray_icon_visible,
             set_tray_icon_visible,
+            get_hide_from_dock,
+            set_hide_from_dock,
             set_tray_server_status,
             ];
             handler(invoke)
@@ -2891,6 +2993,12 @@ fn main() {
                     MainWindowCloseAction::Hide => {
                         let _ = window.hide();
                         browser_webview::window_changed(window.app_handle(), None);
+                        #[cfg(target_os = "macos")]
+                        if should_hide_dock_icon_with_window(window.app_handle()) {
+                            let _ = window
+                                .app_handle()
+                                .set_activation_policy(tauri::ActivationPolicy::Accessory);
+                        }
                     }
                     MainWindowCloseAction::Quit => request_quit(window.app_handle()),
                 }
@@ -3212,6 +3320,25 @@ media-src 'self' https:"
         assert!(!read_tray_icon_visible_preference(dir.path()));
         write_tray_icon_visible_preference(dir.path(), true).unwrap();
         assert!(read_tray_icon_visible_preference(dir.path()));
+    }
+
+    #[test]
+    fn hide_from_dock_preference_defaults_off_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(!read_hide_from_dock_preference(dir.path()));
+        write_hide_from_dock_preference(dir.path(), true).unwrap();
+        assert!(read_hide_from_dock_preference(dir.path()));
+        fs::write(hide_from_dock_preference_path(dir.path()), b"maybe\n").unwrap();
+        assert!(!read_hide_from_dock_preference(dir.path()));
+    }
+
+    #[test]
+    fn dock_icon_is_only_hidden_while_the_menu_bar_icon_is_shown() {
+        assert!(hide_dock_icon_with_window(true, true));
+        assert!(!hide_dock_icon_with_window(true, false));
+        assert!(!hide_dock_icon_with_window(false, true));
+        assert!(!hide_dock_icon_with_window(false, false));
     }
 
     #[test]
