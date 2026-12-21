@@ -369,6 +369,14 @@ PROFILES["gfx1151_hip"] = {
 PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
+# Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
+PROFILES["r9700_hip_igpu"] = {"hc_lib": True, "second_gpu": "AMD Radeon Graphics|15340|15336"}
+PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
+# 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
+_POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
+PROFILES["r9700x_hip"] = dict(_POD_9700X)
+PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
+PROFILES["r9700x_hip_mask"] = {**_POD_9700X, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -646,8 +654,10 @@ def cells(full = None):
         for profile in ("gfx1151_hip", "gfx1151_hip_off"):
             add("rocm-win", model, 100, 4, 128, profile)
     for group in ("rocm-linux", "rocm-win"):
-        for profile in ("r9700_hip", "r9700_hip_torch"):
+        for profile in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
             add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
+    for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -741,6 +751,9 @@ if "--list-devices" in a:
     if g and "{kind}":
         n, t, f = g.split("|")[:3]
         print("  {kind}0: %s (%s MiB, %s MiB free)" % (n, t, f))
+        g2 = os.environ.get("FAKE_GPU2", "")
+        if g2:
+            print("  {kind}1: %s (%s MiB, %s MiB free)" % tuple(g2.split("|")[:3]))
     sys.exit(0)
 sys.stderr.write("fake llama-server: plan-only, refusing to run\n"); sys.exit(1)
 """
@@ -1190,6 +1203,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.environ["FAKE_GPU"] = spec
     else:
         os.environ.pop("FAKE_GPU", None)
+    if PROFILES[cell["profile"]].get("second_gpu"):
+        os.environ["FAKE_GPU2"] = PROFILES[cell["profile"]]["second_gpu"]
+    else:
+        os.environ.pop("FAKE_GPU2", None)
     cpus = PROFILES[cell["profile"]].get("cpus", 16)
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
