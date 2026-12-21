@@ -48,6 +48,7 @@ NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
 ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 KV_LEND = "LLAMA_KV_LEND"
+KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 PINS = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
@@ -134,7 +135,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     on = {
         k: v
         for k, v in (plans["g12"]["env_added"] or {}).items()
-        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND)
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY)
     }
     assert on == stock
     # Same plan (context, batch, fit, cache, spec): the rows only add env.
@@ -236,6 +237,28 @@ def test_kv_lend_reaches_spilled_16gb_gemma_and_qwen4_launches(plans):
     assert _env(plans["q4_16_nomark"], KV_LEND) is None
 
 
+def test_kv_lend_carry_reaches_the_rocm_16gb_gemma_lend_launch_only(plans):
+    for key in ("g16_rocm", "g16_rocm_hip"):
+        assert _env(plans[key], KV_LEND) == "20480", key
+        assert _env(plans[key], KV_LEND_CARRY) == "1", key
+    # Qwen4 on ROCm (measured slower), Gemma 4 on CUDA 16 GB (unmeasured), 12 / 24 GB, CPU, stock builds.
+    for key in (
+        "q4_rocm16",
+        "q4_rocm16_nomark",
+        "g16",
+        "q4_16",
+        "g12",
+        "g12_off",
+        "g12_ot",
+        "g24",
+        "ink12",
+        "g_cpu",
+        "g12_stock",
+        "g16_rocm_hip_stock",
+    ):
+        assert _env(plans[key], KV_LEND_CARRY) is None, key
+
+
 def test_rocm_16gb_gemma_lends_instead_of_sharing_compute_buffers(plans):
     share = "LLAMA_SHARE_COMPUTE_BUFFERS"
     # Without the opt-in build the Auto launch still shares; with it, lending replaces the sharing.
@@ -246,7 +269,7 @@ def test_rocm_16gb_gemma_lends_instead_of_sharing_compute_buffers(plans):
     lend = {
         k: v
         for k, v in plans["g16_rocm_hip"]["env_added"].items()
-        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND)
+        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY)
     }
     assert lend == stock
     plain = {**plans["g16_rocm_hip"], "env_added": {}}

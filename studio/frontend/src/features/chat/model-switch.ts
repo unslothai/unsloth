@@ -50,6 +50,25 @@ export function messageModelStamp(message: MessageLike): ModelStamp | null {
   };
 }
 
+export type ReplyModel = { name: string; quant?: string };
+
+/** The details sheet's name and the GGUF quant; audio replies have only a stamp. */
+export function replyModel(message: MessageLike): ReplyModel | undefined {
+  const details = record(record(record(message.metadata)?.custom)?.responseDetails);
+  const stamp = messageModelStamp(message);
+  const name = (
+    text(details?.modelLabel) ??
+    text(details?.responseModelId) ??
+    stamp?.label ??
+    stamp?.modelId
+  )?.trim();
+  if (!name) return undefined;
+  const quant = stamp?.ggufVariant?.trim();
+  if (!quant || name.toLowerCase().includes(quant.toLowerCase())) return { name };
+  // The quant already says it is a GGUF.
+  return { name: name.replace(/-GGUF$/i, "") || name, quant };
+}
+
 export function sameModel(a: ModelStamp, b: ModelStamp): boolean {
   if (a.modelId !== b.modelId) return false;
   return (

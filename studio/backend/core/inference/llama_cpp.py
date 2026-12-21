@@ -14536,6 +14536,8 @@ _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 # builds read LLAMA_KV_LEND but refuse llama_memory_hybrid_idx, so lending would be a no-op.
 _KV_LEND_HYBRID_IDX_MARKER = b"_iswa / _idx only"
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
+# unslothai/llama.cpp#796 with the LLAMA_KV_LEND_CARRY commit logs this when a growth refills the new MoE cache.
+_KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
 
 
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation ("<func>: KV lend: on, ..." / "<func>: KV lend off: <reason>").
@@ -14556,6 +14558,16 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if raw is None:
         raw = env.get("LLAMA_ARG_CTX_SIZE")
     return int(str(raw or "0").strip()) >= 2 * _KV_LEND_CELLS
+
+
+def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A KV lend launch whose env lends (LLAMA_KV_LEND > 0): the carry only acts at a lend growth."""
+    if not _kv_lend_launch(cmd, env):
+        return False
+    try:
+        return int(str(env.get("LLAMA_KV_LEND") or "0").strip()) > 0
+    except ValueError:
+        return False
 
 
 def _linux_amd_x86() -> bool:
@@ -14746,6 +14758,17 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         markers = (_KV_LEND_HYBRID_IDX_MARKER,),
+    ),
+    # Measured a win on ROCm Gemma 4 only: Qwen4 was slower (cheap refill), CUDA unmeasured (#24831).
+    _PinOptIn(
+        "LLAMA_KV_LEND_CARRY",
+        "UNSLOTH_KV_LEND_CARRY",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_carry_launch,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        markers = (_KV_LEND_CARRY_MARKER,),
     ),
 )
 

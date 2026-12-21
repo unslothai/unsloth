@@ -37,6 +37,8 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    # 16 GB Gemma 4 on ROCm, beside LLAMA_KV_LEND
+    "LLAMA_KV_LEND_CARRY",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {

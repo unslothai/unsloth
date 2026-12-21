@@ -20,6 +20,9 @@ export {
 
 export type ConversationHtmlMessage = ConversationMarkdownMessage & {
   readonly images?: readonly string[];
+  /** Replaces the role heading, so a chat that switched models shows which answered what. */
+  readonly model?: string;
+  readonly quant?: string;
 };
 
 export type NamedConversationHtml = {
@@ -101,21 +104,26 @@ function renderMessages(
   messages: readonly ConversationHtmlMessage[],
 ): string {
   return messages
-    .map(({ role, content, images = [] }) => ({
+    .map(({ role, content, images = [], model, quant }) => ({
       role,
       content,
+      model,
+      quant,
       pictures: images
         .filter(isDataImage)
         .map((src) => `<p><img src="${escapeHtml(src)}" alt=""></p>`)
         .join(""),
     }))
     .filter(({ content, pictures }) => content.trim() || pictures)
-    .map(({ role, content, pictures }) => {
+    .map(({ role, content, pictures, model, quant }) => {
       const html =
         role === "user" || role === "system"
           ? escapeHtml(content)
           : `\n${markdownToHtml(content)}`;
-      return `<section class="message ${roleClass(role)}">\n<h3 class="role">${escapeHtml(roleLabel(role))}</h3>\n<div class="content">${pictures}${html}</div>\n</section>`;
+      const heading = model
+        ? `<h3 class="role model-name">${escapeHtml(model)}${quant ? ` <span class="quant">${escapeHtml(quant)}</span>` : ""}</h3>`
+        : `<h3 class="role">${escapeHtml(roleLabel(role))}</h3>`;
+      return `<section class="message ${roleClass(role)}">\n${heading}\n<div class="content">${pictures}${html}</div>\n</section>`;
     })
     .join("\n");
 }
@@ -148,6 +156,8 @@ h1 { font-size: 18pt; margin: 0 0 4pt 0; }
 .message.system { border-left-color: #bf8700; }
 .message.tool { border-left-color: #8250df; }
 .role { font-size: 9pt; text-transform: uppercase; letter-spacing: 0.04em; color: #57606a; margin: 0 0 4pt 0; }
+.model-name { text-transform: none; letter-spacing: normal; }
+.quant { font-weight: normal; }
 .content h1, .content h2, .content h3, .content h4 { font-size: 12pt; margin: 10pt 0 4pt 0; }
 p { margin: 0 0 6pt 0; }
 pre { background-color: #f6f8fa; padding: 6pt 8pt; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt; white-space: pre-wrap; word-wrap: break-word; }
