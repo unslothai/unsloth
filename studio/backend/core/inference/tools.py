@@ -20327,6 +20327,10 @@ def _search_snippets(parts, footer):
         ):
             room = int(room * _UNMEASURED_ROOM_MARGIN)
         remaining = min(cap, room * 4) - overhead
+        if remaining < min(len(footer), sum(sizes)):
+            short = separator + 'Use web_search({"url":"..."})'
+            remaining += len(footer) - len(short)
+            footer = short
         if 3 * len(parts) < remaining < sum(sizes):
             # Satisfy short hits first so an encyclopedia extract cannot hide later sources.
             for count, i in enumerate(sorted(range(len(parts)), key = sizes.__getitem__)):
