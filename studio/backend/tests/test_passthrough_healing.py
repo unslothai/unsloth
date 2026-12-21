@@ -59,12 +59,18 @@ def test_invalid_arguments_are_text_in_both_modes(bad):
 
 @pytest.mark.parametrize(
     "values, valid",
-    [([3.0, "px"], True), ([3.5, "px"], False), ([3, 4], False), ([3, "px", 4], False)],
+    [
+        ([3.0, "px"], True),
+        ([3, None], True),
+        ([3.5, "px"], False),
+        ([3, 4], False),
+        ([3, "px", 4], False),
+    ],
 )
 def test_tuple_schema_in_both_modes(values, valid):
     pair = {
         "type": "array",
-        "prefixItems": [{"type": "integer"}, {"type": "string"}],
+        "prefixItems": [{"type": "integer"}, {"type": "string", "nullable": True}],
         "items": False,
     }
     schema = {"type": "object", "properties": {"limit": pair}}

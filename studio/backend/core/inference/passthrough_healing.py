@@ -173,7 +173,7 @@ def _matches_schema(
     }.get(type(value))
     if kind == "number" and value.is_integer():
         kind = "integer"
-    if types is not None:
+    if types is not None and not (value is None and schema.get("nullable") is True):
         types = types if isinstance(types, list) else [types]
         if kind not in types and not (kind == "integer" and "number" in types):
             return False
