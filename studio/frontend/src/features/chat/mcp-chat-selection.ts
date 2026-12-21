@@ -52,3 +52,26 @@ export async function setMcpEnabledForChat(enabled: boolean): Promise<boolean> {
     return false;
   }
 }
+
+export async function addMcpServersToChat(ids: string[], chatEpoch: number | null): Promise<void> {
+  const state = useChatRuntimeStore.getState();
+  if (!ids.length || state.mcpChatEpoch !== chatEpoch) return;
+  if (state.mcpEnabledForChat && !state.mcpChatServerIds) return;
+  let projectIds: string[] | null | undefined;
+  try {
+    const projectId = await resolveProjectId(state.activeThreadId ?? undefined, undefined, {
+      composerProjectId: state.activeProjectId, rethrowReadFailure: true,
+    });
+    projectIds = projectId ? (await getChatProject(projectId))?.mcpServerIds : null;
+  } catch {
+    toast.error("Could not load apps for this chat.");
+    return;
+  }
+  const current = useChatRuntimeStore.getState();
+  if (current.mcpChatEpoch !== chatEpoch || current.activeProjectId !== state.activeProjectId) return;
+  const assistantIds = mcpServerScope(current.activeThreadId).mcp_server_ids;
+  for (const id of ids) {
+    if ((projectIds && !projectIds.includes(id)) || (assistantIds && !assistantIds.includes(id))) continue;
+    if (!current.includeMcpServer(id)) return;
+  }
+}

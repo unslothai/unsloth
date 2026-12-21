@@ -411,6 +411,34 @@ test("dialog closure is blocked while a CRUD mutation is in flight", () => {
   );
 });
 
+test("servers switched on, added or imported from a chat join that chat's apps", () => {
+  assert.match(
+    CHAT_MCP_SERVERS_DIALOG,
+    /const chatEpoch = useChatRuntimeStore\.getState\(\)\.mcpChatEpoch;\s*await updateMcpServer\(server\.id, \{ isEnabled: next \}\);\s*if \(next\) void addMcpServersToChat\(\[server\.id\], chatEpoch\);/,
+  );
+  assert.match(
+    CHAT_MCP_SERVERS_DIALOG,
+    /const created = await createMcpServer\(\{[\s\S]*?\}\);\s*void addMcpServersToChat\(\[created\.id\], chatEpoch\);/,
+  );
+  assert.match(
+    CHAT_MCP_SERVERS_DIALOG,
+    /const result = await importMcpServers\(config\);\s*void addMcpServersToChat\(\s*result\.created\.filter\(\(server\) => server\.is_enabled\)\.map\(\(server\) => server\.id\),\s*chatEpoch,/,
+  );
+  assert.match(
+    MCP_COMPOSER_BUTTON,
+    /useConnectorsDeepLink\.setState\(serverId \? \{ serverId, signIn, chatEpoch \} : \{ chatEpoch \}\)/,
+  );
+  assert.match(MCP_COMPOSER_BUTTON, /useConnectorsDeepLink\.setState\(\{ entryId, chatEpoch \}\)/);
+  assert.match(
+    MCP_COMPOSER_BUTTON,
+    /if \(!settingsOpen\) useConnectorsDeepLink\.setState\(\{ chatEpoch: null \}\)/,
+  );
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.match(page, /const chatEpoch = useConnectorsDeepLink\(\(state\) => state\.chatEpoch\);/);
+  assert.equal(page.match(/void addMcpServersToChat\(\[[a-z_.]+\], chatEpoch\)/g)?.length, 7);
+  assert.doesNotMatch(readSrc("components/assistant-ui/tool-fallback.tsx"), /chatEpoch/);
+});
+
 test("composer applies new presets and keeps existing app choices local to the chat", () => {
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /updateMcpServer\(/);
   assert.match(

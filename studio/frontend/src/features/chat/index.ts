@@ -32,6 +32,7 @@ export {
 } from "./api/mcp-servers-api";
 export { broadcastMcpServerChange, subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
 export { ConnectionStatusLine } from "./connection-row";
+export { addMcpServersToChat } from "./mcp-chat-selection";
 export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
