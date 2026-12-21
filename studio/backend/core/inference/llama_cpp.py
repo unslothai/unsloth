@@ -13123,12 +13123,11 @@ _MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
 _LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
 # llama.cpp LLAMA_MOE_CPU_MISS: compute expert-cache misses on a CPU pool, promote to VRAM after LLAMA_MOE_CPU_POOL_PROMOTE
 # uses. Wins on spilled Qwen4 only behind a slow host link (PR #24792 has the per-host table); not bit-identical (KLD 0.023).
-# UNSLOTH_MOE_CPU_MISS 1 forces it for any expert-cache model, 0 disables; a user LLAMA_MOE_CPU_MISS / _PROMOTE wins.
 _MOE_CPU_MISS_SWITCH_ENV = "UNSLOTH_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
 _MOE_CPU_MISS_PROMOTE = "4"
-# Only 12 / 16 GB cards on Linux were measured (8 GB takes another plan); PCIe 3 x16 / 4 x8 = 15.75 GB/s qualify.
+# Measured only on 12 / 16 GB Linux cards (8 GB takes another plan).
 _MOE_CPU_MISS_MAX_LINK_GBPS = 16.0
 _MOE_CPU_MISS_MIN_PHYSICAL_CORES = 8
 _MOE_CPU_MISS_MIN_VRAM_MIB = 11 * 1024
@@ -13142,7 +13141,6 @@ def _moe_cpu_miss_host_wins(
     vram_total_mib: Optional[float],
     platform: str,
 ) -> bool:
-    """Whether CPU-computed expert misses should beat uploading them on this host. Unknown link or cores = False."""
     if not any(str(platform or "").startswith(p) for p in _MOE_CPU_MISS_PLATFORMS):
         return False
     if link_gbps is None or link_gbps <= 0 or link_gbps > _MOE_CPU_MISS_MAX_LINK_GBPS:

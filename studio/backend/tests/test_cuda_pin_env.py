@@ -1239,16 +1239,16 @@ PCIE4_X16 = 1.969 * 16
 @pytest.mark.parametrize(
     "link, cores, platform, want",
     [
-        (PCIE3_X16, 8, "linux", True),  # PCIe 3 x16 = 15.76, at the core edge
-        (1.969 * 8, 16, "linux", True),  # PCIe 4 x8
-        (0.985 * 8, 12, "linux", True),  # PCIe 3 x8
-        (16.0, 8, "linux", True),  # link edge is inclusive
+        (PCIE3_X16, 8, "linux", True),
+        (1.969 * 8, 16, "linux", True),
+        (0.985 * 8, 12, "linux", True),
+        (16.0, 8, "linux", True),
         (16.01, 8, "linux", False),
-        (PCIE4_X16, 16, "linux", False),  # PCIe 4 x16
-        (3.938 * 8, 16, "linux", False),  # PCIe 5 x8
-        (PCIE3_X16, 7, "linux", False),  # one core short
+        (PCIE4_X16, 16, "linux", False),
+        (3.938 * 8, 16, "linux", False),
+        (PCIE3_X16, 7, "linux", False),
         (PCIE3_X16, None, "linux", False),
-        (None, 16, "linux", False),  # unknown link
+        (None, 16, "linux", False),
         (0, 16, "linux", False),
         (PCIE3_X16, 16, "win32", False),
         (PCIE3_X16, 16, "darwin", False),
@@ -1261,15 +1261,15 @@ def test_cpu_miss_host_rule(link, cores, platform, want):
 @pytest.mark.parametrize(
     "vram, want",
     [
-        (12282, True),  # 12 GB card
-        (16311, True),  # 16 GB card
-        (11 * 1024, True),  # lower edge, inclusive
-        (17 * 1024, True),  # upper edge, inclusive
+        (12282, True),
+        (16311, True),
+        (11 * 1024, True),
+        (17 * 1024, True),
         (11 * 1024 - 1, False),
         (17 * 1024 + 1, False),
-        (8188, False),  # 8 GB: another plan, not measured
-        (24564, False),  # 24 GB: not measured
-        (None, False),  # unknown
+        (8188, False),
+        (24564, False),
+        (None, False),
         (0, False),
     ],
 )
@@ -1330,7 +1330,7 @@ def test_cpu_miss_auto_uses_launch_gpu_total(miss_lib):
     assert MISS not in _miss(miss_lib, vram = 8188)
     assert MISS not in _miss(miss_lib, vram = 24564)
     assert MISS not in _miss(miss_lib, vram = None)
-    assert MISS not in _miss(miss_lib, vram = 0)  # caller's unknown total
+    assert MISS not in _miss(miss_lib, vram = 0)
     assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, vram = 24564)[MISS] == "1"
 
 
@@ -1361,7 +1361,7 @@ def test_cpu_miss_keeps_user_env(miss_lib):
 def test_cpu_miss_dormant_without_lib_marker(miss_lib):
     on = {"UNSLOTH_MOE_CPU_MISS": "1"}
     assert MISS not in _miss(None, on)
-    (miss_lib / "libllama.so").write_bytes(b"\0nothing\0")  # r14.2: a libllama without the switch
+    (miss_lib / "libllama.so").write_bytes(b"\0nothing\0")
     assert MISS not in _miss(miss_lib)
     assert MISS not in _miss(miss_lib, on)
 
