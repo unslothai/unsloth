@@ -14474,7 +14474,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
-    # No arch or plan gate: llama-server engages it only for layer-major prompts, one slot per batch, no drafter/MTP.
+    # No arch or plan gate: llama-server engages it only for layer-major prompts, one slot per batch, no drafter or an MTP one.
     _PinOptIn(
         "LLAMA_SERVER_LM_TAIL_MERGE",
         "UNSLOTH_SERVER_LM_TAIL_MERGE",
