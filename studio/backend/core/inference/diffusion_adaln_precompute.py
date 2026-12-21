@@ -317,13 +317,33 @@ def _nbytes(t: Any) -> int:
         return 0
 
 
+def _param_to(t: Any, device: Any) -> Any:
+    """``t`` on ``device``. ``detach()`` drops a bitsandbytes ``Params4bit``'s quant_state, and its own ``.to`` moves
+    that state in place, so a 4-bit weight is moved through a copy holding its own state."""
+    import copy
+
+    state = getattr(t, "quant_state", None)
+    if state is None:
+        return t.detach().to(device, non_blocking = True)
+    state = copy.copy(state)
+    if state.state2 is not None:  # double quantisation: the nested state is moved in place too
+        state.state2 = copy.copy(state.state2)
+    own = copy.copy(t)
+    own.quant_state = state
+    return own.to(device, non_blocking = True)
+
+
+def _bnb_int8(mod: Any) -> bool:
+    """bitsandbytes ``Linear8bitLt`` keeps its weight in a per-module ``state``, which a ``_device_clone`` would share."""
+    return any(type(t).__name__ == "Int8Params" for t in _tensors(mod))
+
+
 def _device_clone(mod: Any, device: Any) -> Any:
     import copy
 
     clone = copy.copy(mod)
     clone._parameters = {
-        n: (None if t is None else t.detach().to(device, non_blocking = True))
-        for n, t in mod._parameters.items()
+        n: (None if t is None else _param_to(t, device)) for n, t in mod._parameters.items()
     }
     clone._buffers = {
         n: (None if t is None else t.to(device, non_blocking = True)) for n, t in mod._buffers.items()
@@ -336,13 +356,14 @@ def _device_clone(mod: Any, device: Any) -> Any:
 
 def _host_copy(mod: Any) -> Any:
     """Deep host copy of ``mod``. GGUFParameter's deepcopy rebuilds it without its quant_type (KeyError), so those
-    are copied through the memo (``.to`` keeps the subclass and quant_type); the rest deep-copies as before."""
+    are copied through the memo (``.to`` keeps the subclass and quant_type); the rest deep-copies as before, including
+    a bitsandbytes ``Params4bit``, which has a quant_type too but loses its quant_state in ``detach()``."""
     import copy
 
     memo = {
         id(t): t.detach().to("cpu", copy = True)
         for t in _tensors(mod)
-        if getattr(t, "quant_type", None) is not None
+        if getattr(t, "quant_type", None) is not None and not hasattr(t, "quant_state")
     }
     return copy.deepcopy(mod, memo).to("cpu")
 
@@ -771,10 +792,13 @@ def install(
             )
         return False
 
-    # NVFP4 per-step protected layers and hook-bound layers stay live (a row would ignore the step's mode).
+    # NVFP4 per-step protected layers and hook-bound layers stay live (a row would ignore the step's mode), and so do
+    # bitsandbytes int8 layers (not cloneable).
     def _stays_live(mod: Any) -> bool:
-        return _hook_bound(mod) or any(
-            getattr(m, "protect", None) is not None for m in mod.modules()
+        return (
+            _hook_bound(mod)
+            or _bnb_int8(mod)
+            or any(getattr(m, "protect", None) is not None for m in mod.modules())
         )
 
     live = [
@@ -786,7 +810,7 @@ def install(
         sites = [site for site in sites if site[0] not in set(live)]
         if logger is not None:
             logger.info(
-                "diffusion.adaln_precompute: %d step-protected modulation layer(s) stay live",
+                "diffusion.adaln_precompute: %d modulation layer(s) stay live (step-protected, hook-bound or bnb int8)",
                 len(live),
             )
         if not sites:
@@ -808,7 +832,9 @@ def install(
     st = _State(model, adapter, sites, stands, pipe)
     st.host_bytes = moved
     try:
-        st.tte_host = _host_copy(model.time_text_embed)
+        # int8 cannot be cloned onto the card: without a host copy an offloaded call restores the stock modules
+        if not _bnb_int8(model.time_text_embed):
+            st.tte_host = _host_copy(model.time_text_embed)
     except Exception as exc:  # noqa: BLE001
         st.tte_host = None
         if logger is not None:
