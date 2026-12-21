@@ -13900,12 +13900,14 @@ _PIN_OPT_INS = (
     ),
     # The unslothai/llama.cpp pin adding LLAMA_MOE_CACHE_INGRAPH_MAPPED: with the experts mmap-loaded (CPU_Mapped)
     # the MoE cache also uses the in-graph lookup + async fill for them (stock: off). Studio argv, NemoChonk on one
-    # RTX 4090: decode d0 +13.9%, d16k +23.2%, greedy output identical (18/18). Read in libllama, any architecture.
+    # RTX 4090: decode d0 +13.9%, d16k +23.2%, greedy output identical (18/18); Qwen4-35B-A3B UD-Q4_K_XL mmap plans
+    # at 24 / 16 GB: decode +9..+17%, 36/36 identical (pp8k -2.4% at 24 GB). Gemma 4 never engages (its experts carry
+    # per-expert scales, so the lookup stays on the host) and other MoE families are unmeasured: measured archs only.
     _PinOptIn(
         "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
         "UNSLOTH_MOE_CACHE_INGRAPH_MAPPED",
         _LLAMA_LIB_GLOBS,
-        None,
+        frozenset({"nemochonk", "qwen4exp"}),
         # CUDA only: the in-graph cache ops (fill / assign / book) are built without GGML_USE_HIP, so on ROCm the
         # switch never engages and could only move the direct-I/O choice. HIP stays off until a HIP in-graph
         # cache-ops pin ships.
