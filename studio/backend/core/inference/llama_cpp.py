@@ -7793,6 +7793,9 @@ _DSV41_EXPERT_FIRST_24G_ENV = "UNSLOTH_DSV41_EXPERT_FIRST_24G"
 _DSV41_EXPERT_FIRST_24G_VRAM_MIB = (23 * 1024, 24 * 1024)
 _DSV41_EXPERT_FIRST_MIN_HOST_MIB = 240 * 1024
 _DSV41_FIXED_EXPERT_FIRST_ENV = "UNSLOTH_DSV41_FIXED_EXPERT_FIRST"
+_DSV41_FIXED_EXPERT_FIRST_MAX_CTX = 160768
+# 24 GB cards: the #24828 Auto fit on an RTX 4090; DSpark's own fit there is 176896, so it cannot serve these lengths.
+_DSV41_FIXED_EXPERT_FIRST_24G_MAX_CTX = 189440
 
 
 def _dsv41_fixed_expert_first_ok(
@@ -7801,13 +7804,22 @@ def _dsv41_fixed_expert_first_ok(
     effective_ctx: int,
     gpu_free_mib: float,
     host_available_mib: Optional[int],
+    gpu_total_mib: Optional[float] = None,
+    env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Fixed lengths from 128 Ki tokens up to the largest Auto fit measured on these hosts."""
+    """Fixed lengths from 128 Ki tokens up to the Auto fit measured on 32 GB (31 GiB free) or 24 GB (23 GiB free) cards."""
+    if requested_ctx != effective_ctx or (host_available_mib or 0) < 230 * 1024:
+        return False
+    if 131072 <= requested_ctx <= _DSV41_FIXED_EXPERT_FIRST_MAX_CTX and gpu_free_mib >= 31 * 1024:
+        return True
+    env = os.environ if env is None else env
+    lo24, hi24 = _DSV41_EXPERT_FIRST_24G_VRAM_MIB
     return (
-        131072 <= requested_ctx <= 160768
-        and requested_ctx == effective_ctx
-        and gpu_free_mib >= 31 * 1024
-        and (host_available_mib or 0) >= 230 * 1024
+        gpu_total_mib is not None
+        and lo24 <= gpu_total_mib <= hi24
+        and gpu_free_mib >= lo24
+        and 131072 <= requested_ctx <= _DSV41_FIXED_EXPERT_FIRST_24G_MAX_CTX
+        and _moe_switch(_DSV41_EXPERT_FIRST_24G_ENV, env) != "off"
     )
 
 
@@ -42791,6 +42803,7 @@ class LlamaCppBackend:
                                         requested_ctx = requested_ctx,
                                         effective_ctx = effective_ctx,
                                         gpu_free_mib = gpus[0][1],
+                                        gpu_total_mib = total_by_idx.get(gpus[0][0], 0),
                                         host_available_mib = self._available_system_memory_mib(),
                                     )
                                 )
