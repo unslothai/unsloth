@@ -3,7 +3,7 @@
 
 """A scan with more pages than OCR can reach fails before any OCR work, with the same error."""
 
-from core.rag import captioner, config
+from core.rag import captioner, config, folder_sync, parsers
 
 from .test_pdf_local_ocr import local_ocr, scanned_pdf  # noqa: F401
 from .test_rag_ocr_fallback import _ingest
@@ -19,6 +19,32 @@ def test_a_scan_past_the_ocr_cap_fails_without_ocr(
     assert result["status"] == "failed"
     assert "Could not read scanned PDF pages: 3, 4, 5." in result["error"]
     assert result["num_chunks"] == 0
+    assert local_ocr == []
+
+
+def test_unlink_during_parse_cancels_over_limit_scan(
+    rag_conn, stub_embeddings, tmp_path, monkeypatch, local_ocr
+):
+    path = tmp_path / "unlink.pdf"
+    scanned_pdf(path, scans = 2)
+    monkeypatch.setattr(config, "OCR_MAX_PAGES", 1)
+    monkeypatch.setattr(folder_sync._worker_state, "folder_id", "unlink", raising = False)
+    parse = parsers.parse
+
+    def unlink(path):
+        pages = parse(path)
+        folder_sync.request_cancel("unlink")
+        return pages
+
+    monkeypatch.setattr(parsers, "parse", unlink)
+    try:
+        doc = _ingest(rag_conn, "unlink", path.name, path)
+    finally:
+        folder_sync.clear_cancel("unlink")
+    status = rag_conn.execute(
+        "SELECT status FROM ingestion_jobs WHERE document_id = ?", (doc["id"],)
+    ).fetchone()[0]
+    assert status == "cancelled"
     assert local_ocr == []
 
 

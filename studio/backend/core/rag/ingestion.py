@@ -647,13 +647,16 @@ def _run(
         scanned_pages = {p.page_number for p in pages if p.needs_ocr}
         ocred: set[int] = set()
         caption_on = config.CAPTION_IMAGES if caption is None else caption
-        limit = config.OCR_MAX_PAGES if (config.OCR_SCANNED if ocr is None else ocr) else 0
+        ocr_on = config.OCR_SCANNED if ocr is None else ocr
+        limit = config.OCR_MAX_PAGES if ocr_on else 0
         if is_pdf and 0 <= limit < len(scanned_pages):
             uncovered = sorted(scanned_pages)[limit:]
             if caption_on and captioner.vision_endpoint() is not None:
                 # pages_with_figures checks the limit after appending the first page.
                 uncovered = uncovered[max(1, config.CAPTION_MAX_PAGES) :]
             if uncovered:
+                if ocr_on:
+                    _progress(conn, job_id, "ocr", 0.25)
                 if _abort_if_document_deleted(conn, job_id, document_id):
                     return
                 if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
