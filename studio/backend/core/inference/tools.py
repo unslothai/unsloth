@@ -24175,7 +24175,6 @@ def _truncate(
     head, on_boundary = _head_whole_lines(text, limit)
     preview = head
     if failed_command and limit >= 128 and not omitted[0]:
-        # A dense traceback may cost more than the prefix it replaces.
         prefix, boundary = _head_whole_lines(text, limit // 3)
         marker = "\n... [output omitted] ...\n"
         tail_chars = limit - len(prefix) - len(marker)
