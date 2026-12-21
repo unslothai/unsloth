@@ -35,7 +35,6 @@ def test_left_padding_side_restores(padding_side, processor, fail):
     source = types.SimpleNamespace(padding_side = padding_side)
     if processor:
         from transformers import ProcessorMixin
-
         class _Processor(ProcessorMixin):
             attributes = ["tokenizer"]
             tokenizer_class = "PreTrainedTokenizerFast"
