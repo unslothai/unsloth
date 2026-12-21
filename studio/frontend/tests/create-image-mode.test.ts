@@ -10,6 +10,7 @@ import {
   readSrc,
   registerBundlerResolver,
 } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 registerBundlerResolver();
 installLocalStorageFake();
@@ -18,8 +19,11 @@ const {
   deferImageLoadToTurn,
   ensureUnslothToolsServer,
   findUnslothToolsServer,
+  imageChoiceKey,
   imageModelChoices,
   imageQuantRows,
+  isLoadedChoice,
+  localImageChoices,
   splitDownloaded,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
@@ -343,6 +347,109 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
     recommended.map((r) => r.repoId),
     ["p/P", "a/A"],
   );
+});
+
+const localFile = (path: string, extra = {}) => ({
+  id: path,
+  display_name: path.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, ""),
+  source: "custom",
+  task: "text-to-image",
+  ...extra,
+});
+
+test("the picker lists on-device models the catalog does not have, each as its own load", () => {
+  const rows = localImageChoices(
+    {
+      cachedGguf: [
+        { repo_id: "someone/Merge-GGUF", task: "text-to-image" },
+        { repo_id: "unsloth/Z-Image-Turbo-GGUF", task: "text-to-image" },
+        { repo_id: "someone/Chat-GGUF", task: "text-generation" },
+        { repo_id: "someone/Torn-GGUF", task: "text-to-image", partial: true },
+      ],
+      cachedModels: [
+        { repo_id: "unsloth/New-Pipeline", task: "text-to-image" },
+        { repo_id: "unsloth/Lone-File", task: "text-to-image", single_file: true },
+        { repo_id: "someone/Pipeline", task: "text-to-image" },
+      ],
+      localModels: [
+        localFile("D:\\ComfyUI\\models\\checkpoints\\a-merge.safetensors"),
+        localFile("D:\\ComfyUI\\models\\checkpoints\\b-merge.safetensors"),
+        localFile("/comfy/unet/flux-Q8_0.gguf", { model_format: "gguf" }),
+        localFile("/comfy/quants", { model_format: "gguf" }),
+        localFile("/comfy/diffusers/pipe"),
+        localFile("/comfy/unet/qwen-image-edit.safetensors"),
+        localFile("/comfy/video.safetensors", { task: "text-to-video" }),
+        localFile("/cache/snapshots/abc", { source: "hf_cache", model_id: "unsloth/New-Pipeline" }),
+      ],
+    },
+    new Set(["unsloth/z-image-turbo-gguf"]),
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.name, r.repoId, r.kind, r.filename, r.format]),
+    [
+      ["a-merge", "D:\\ComfyUI\\models\\checkpoints", "single_file", "a-merge.safetensors", "checkpoint"],
+      ["b-merge", "D:\\ComfyUI\\models\\checkpoints", "single_file", "b-merge.safetensors", "checkpoint"],
+      ["flux-Q8_0", "/comfy/unet", "gguf", "flux-Q8_0.gguf", "gguf"],
+      ["Merge-GGUF", "someone/Merge-GGUF", "gguf", undefined, "gguf"],
+      ["New-Pipeline", "unsloth/New-Pipeline", "pipeline", undefined, "checkpoint"],
+      ["pipe", "/comfy/diffusers/pipe", "pipeline", undefined, "checkpoint"],
+      ["quants", "/comfy/quants", "gguf", undefined, "gguf"],
+    ],
+  );
+  assert.equal(new Set(rows.map(imageChoiceKey)).size, rows.length);
+  assert.deepEqual(splitDownloaded(rows, new Set()), { onDevice: rows, recommended: [] });
+  // Two files in one folder: only the loaded one is Loaded, whichever way the path is written.
+  const loaded = { repoId: "D:/ComfyUI/models/checkpoints", filename: "b-merge.safetensors" };
+  assert.deepEqual(rows.filter((r) => isLoadedChoice(r, loaded)).map((r) => r.name), ["b-merge"]);
+  assert.equal(rows.some((r) => isLoadedChoice(r, null)), false);
+});
+
+test("a turn with no saved pick uses the model the server would swap in", async () => {
+  const store = {
+    enabled: true,
+    generator: null as string | null,
+    setGenerator: (generator: string | null) => {
+      store.generator = generator;
+    },
+  };
+  let reads: boolean[] = [];
+  let swapModel: string | null = "/comfy:a.safetensors";
+  let onSwapRead = () => {};
+  const { createImageGeneratorForTurn } = loadWithStubs<{
+    createImageGeneratorForTurn: () => Promise<string | null>;
+  }>(new URL("../src/features/chat/create-image-ready.ts", import.meta.url), {
+    "@/features/images/api": {
+      getDiffusionStatus: async (_signal: unknown, options?: { explicitImage?: boolean }) => {
+        const explicit = options?.explicitImage === true;
+        reads.push(explicit);
+        if (explicit) onSwapRead();
+        return { loaded: false, chat_swap_model: explicit ? swapModel : null };
+      },
+    },
+    "@/lib/model-lifecycle-events": {},
+    "@/lib/toast": {},
+    "@/features/auth/login-client": {},
+    "@/features/auth/account-session": {},
+    "./stores/chat-runtime-store": {},
+    "./stores/create-image-store": { useCreateImageStore: { getState: () => store } },
+  });
+  assert.equal(await createImageGeneratorForTurn(), "/comfy:a.safetensors");
+  // Not saved as a pick: the server's answer can change before the next turn.
+  assert.equal(store.generator, null);
+  swapModel = null;
+  assert.equal(await createImageGeneratorForTurn(), null);
+  // A saved pick wins without the second read.
+  store.generator = "org/flux";
+  reads = [];
+  assert.equal(await createImageGeneratorForTurn(), "org/flux");
+  assert.deepEqual(reads, [false]);
+  // Turned off during the read.
+  store.generator = null;
+  swapModel = "org/flux";
+  onSwapRead = () => {
+    store.enabled = false;
+  };
+  assert.equal(await createImageGeneratorForTurn(), null);
 });
 
 test("without an image model, Create image swaps the panel for the model picker", () => {

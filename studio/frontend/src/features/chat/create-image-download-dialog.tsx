@@ -27,6 +27,7 @@ import {
   MODEL_LOAD_TOAST_CLASSNAMES,
   ModelLoadDescription,
 } from "./components/model-load-status";
+import { looksLikeLocalPath } from "@/lib/local-path";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { toast } from "@/lib/toast";
 import {
@@ -324,7 +325,7 @@ export function CreateImageDownloads() {
         };
       }}
       onResolve={confirm}
-      details={
+      details={looksLikeLocalPath(pending.repoId) ? undefined : (
         <Button
           type="button"
           variant="muted"
@@ -351,7 +352,7 @@ export function CreateImageDownloads() {
           />
           View model details
         </Button>
-      }
+      )}
     />
   );
 }

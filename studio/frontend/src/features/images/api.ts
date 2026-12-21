@@ -41,6 +41,8 @@ export interface DiffusionStatus {
   load_id?: string | null;
   resident_load_id?: string | null;
   chat_swap_available?: boolean;
+  /** What a chat swap loads when the chat names no model. Answered to `explicitImage` only. */
+  chat_swap_model?: string | null;
   loaded: boolean;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;

@@ -6858,6 +6858,11 @@ class DiffusionStatusResponse(BaseModel):
     """Current diffusion backend state."""
 
     chat_swap_available: bool = False
+    chat_swap_model: Optional[str] = Field(
+        None,
+        description = "The image model a chat swap loads when the chat names none. Only answered to "
+        "explicit_image, and only when a swap is available.",
+    )
 
     load_id: Optional[str] = Field(
         None,

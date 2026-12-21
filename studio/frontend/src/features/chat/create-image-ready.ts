@@ -48,7 +48,13 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
   const status = await getDiffusionStatus().catch(() => null);
   // An Eject that landed during the read wins: this turn must not load the model back.
   if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
-  if (!status?.loaded) return stored;
+  if (!status?.loaded) {
+    if (stored) return stored;
+    // Ejected, or evicted by a chat load before any turn saw it: the server still knows the last one.
+    const swap = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
+    if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
+    return swap?.chat_swap_model ?? null;
+  }
   if (!localMediaReadyFromStatus(status, null).image) return null;
   const repoId = status.display_repo_id ?? status.repo_id ?? null;
   if (!repoId) return stored;

@@ -562,6 +562,38 @@ def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPic
     return None if pick is _AMBIGUOUS else pick
 
 
+def generator_name(model: str, filename: Optional[str]) -> str:
+    """How chat names a loaded generator: a local folder needs ``:<file>``, since the folder can hold several."""
+    from core.inference.local_model_resolver import _is_abs_path_id
+    return f"{model}:{filename}" if filename and _is_abs_path_id(model) else model
+
+
+def resolve_local_media_path(name: str, *, task: str) -> Optional[MediaModelPick]:
+    """The model at a ``<folder>`` or ``<folder>:<file>`` name, which the index leaves out of its keys.
+
+    The scan answers first: it covers a network folder without another disk probe. The pick keeps the
+    folder as its id, as a load from the Images page does."""
+    from utils.paths.path_utils import is_network_or_device_path
+
+    for pick in _cached_index(task).values():
+        if pick is _AMBIGUOUS or not os.path.isabs(pick.model_path):
+            continue
+        if same_identity(name, generator_name(pick.model_path, pick.gguf_filename)):
+            return replace(pick, model_id = pick.model_path)
+    if is_network_or_device_path(name):
+        return None
+    if _loadable_directory(Path(name)):
+        return MediaModelPick(name, name)
+    for cut, char in enumerate(name):
+        folder, filename = name[:cut], name[cut + 1 :]
+        kind = {".gguf": "gguf", ".safetensors": "single_file"}.get(Path(filename).suffix.lower())
+        if char != ":" or kind is None or not os.path.isabs(folder) or not os.path.isdir(folder):
+            continue
+        if _loader_can_open(folder, filename):
+            return MediaModelPick(folder, folder, filename, kind)
+    return None
+
+
 def available_media_model_ids(task: str) -> list[str]:
     """Sorted ids a request may name for *task*, for a "not found" error to list."""
     return sorted(

@@ -16,6 +16,7 @@ import {
   listGgufVariants,
 } from "@/features/hub";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
+import { useChatPickerInventory } from "@/features/model-picker";
 import {
   IMAGE_CATALOG,
   catalogToModelOptions,
@@ -27,6 +28,7 @@ import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
+import { looksLikeLocalPath } from "@/lib/local-path";
 import { cn, formatCompact } from "@/lib/utils";
 import {
   CheckmarkCircle02Icon,
@@ -41,8 +43,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type ImageModelChoice,
   type ImageQuantRow,
+  imageChoiceKey,
   imageModelChoices,
   imageQuantRows,
+  isLoadedChoice,
+  localImageChoices,
   splitDownloaded,
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
@@ -231,6 +236,13 @@ function QuantRow({
   );
 }
 
+// Every catalog artifact, not only the offerable ones: a build this machine cannot run stays hidden.
+const CATALOG_IDS: ReadonlySet<string> = new Set(
+  IMAGE_CATALOG.flatMap((group) => group.artifacts.map((artifact) => artifact.repoId.toLowerCase())),
+);
+
+const isQuantFolder = (c: ImageModelChoice) => c.kind === "gguf" && !c.filename;
+
 type QuantListing =
   | { status: "loading" }
   // partial: the on-device quants, shown while the Hub's list is still on its way.
@@ -245,6 +257,9 @@ function readQuants(
 ): Promise<ImageQuantRow[]> {
   const rows = (listing: Awaited<ReturnType<typeof listGgufVariants>> | null | undefined) =>
     imageQuantRows(listing?.variants ?? [], listing?.default_variant);
+  // A folder on this device has no Hub listing to merge.
+  if (looksLikeLocalPath(repoId))
+    return listGgufVariants(repoId, undefined, { localOnly: true, localPath: repoId }).then(rows);
   return loadPickerGgufVariants(
     (localOnly) => listGgufVariants(repoId, hfApiToken(getHfToken()), { localOnly }),
     { onDevice, canDiscoverRemote: () => !isHuggingFaceOffline() },
@@ -295,18 +310,21 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   } | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [quants, setQuants] = useState<Record<string, QuantListing>>({});
+  const { cachedGguf, cachedModels, localModels } = useChatPickerInventory();
   const choices = useMemo(() => {
     const offerable = new Set(
       catalogToModelOptions(IMAGE_CATALOG, host, denseQuantSchemes).map(
         (option) => option.id,
       ),
     );
-    return imageModelChoices(IMAGE_CATALOG, offerable, (id) =>
-      curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes),
-    );
-  }, [host, denseQuantSchemes]);
-  const isLoaded = (c: ImageModelChoice) =>
-    loaded !== null && loaded.repoId.toLowerCase() === c.repoId.toLowerCase();
+    return [
+      ...localImageChoices({ cachedGguf, cachedModels, localModels }, CATALOG_IDS),
+      ...imageModelChoices(IMAGE_CATALOG, offerable, (id) =>
+        curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes),
+      ),
+    ];
+  }, [host, denseQuantSchemes, cachedGguf, cachedModels, localModels]);
+  const isLoaded = (c: ImageModelChoice) => isLoadedChoice(c, loaded);
   const loadedChoice = choices.find(isLoaded) ?? null;
   const { onDevice, recommended } = splitDownloaded(
     choices.filter((c) => !isLoaded(c)),
@@ -364,7 +382,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const awaitingRef = useRef<ImageModelChoice | null>(null);
 
   const ggufKey = choices
-    .filter((c) => c.kind === "gguf" && !c.filename)
+    .filter(isQuantFolder)
     .map((c) => c.repoId)
     .join("|");
   useEffect(() => {
@@ -414,14 +432,14 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
 
   const rows = (list: ImageModelChoice[], onDeviceRows: boolean) =>
     list.map((choice) => {
-      const open = expanded === choice.repoId;
+      const open = isQuantFolder(choice) && expanded === choice.repoId;
       const listing = open ? quants[choice.repoId] : undefined;
       return [
         <ImageModelRow
-          key={choice.repoId}
+          key={imageChoiceKey(choice)}
           choice={choice}
           downloaded={onDeviceRows}
-          loaded={loaded?.repoId.toLowerCase() === choice.repoId.toLowerCase()}
+          loaded={isLoaded(choice)}
           expanded={open}
           quantCount={(() => {
             const known = quants[choice.repoId];

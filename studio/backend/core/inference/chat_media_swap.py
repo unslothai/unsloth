@@ -611,18 +611,12 @@ class StudioImage:
         from core.inference.gpu_arbiter import DIFFUSION
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
         from core.inference.media_locality import is_edit_only
-        from core.inference.media_model_index import IMAGE_TASK
-        from utils.paths.path_utils import is_network_or_device_path
+        from core.inference.media_model_index import IMAGE_TASK, resolve_local_media_path
 
         pick = await asyncio.to_thread(_resolve_pick, DIFFUSION, name, IMAGE_TASK)
-        # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
-        if (
-            pick is None
-            and not is_network_or_device_path(name)
-            and os.path.isfile(os.path.join(name, "model_index.json"))
-        ):
-            from core.inference.media_model_index import MediaModelPick
-            pick = MediaModelPick(name, name, None, "pipeline")
+        if pick is None:
+            # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
+            pick = await asyncio.to_thread(resolve_local_media_path, name, task = IMAGE_TASK)
         if pick is None:
             raise SwapUnavailable(f"Error: no downloaded image model matches '{name}'.")
         pick = _retired_copy_as_base(pick)
@@ -633,7 +627,7 @@ class StudioImage:
     async def load(self, name: str, should_abort) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
         from core.inference.media_auto_switch import _start_load
-        from core.inference.media_model_index import resident_is_pick
+        from core.inference.media_model_index import generator_name, resident_is_pick
         from core.inference.media_switch_backends import backend_for
 
         if self._prepared is None or self._prepared[0] != name:
@@ -654,7 +648,7 @@ class StudioImage:
                 status = await asyncio.to_thread(backend.status)
                 if resident_is_pick(status, name, pick):
                     if not request_image_model.get():
-                        remember_image_model(pick.model_id)
+                        remember_image_model(generator_name(pick.model_id, pick.gguf_filename))
                     return
                 raise RuntimeError(f"'{pick.model_id}' was replaced by another load")
             if time.monotonic() >= deadline:

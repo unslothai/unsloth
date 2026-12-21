@@ -11,6 +11,7 @@ import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
+import { generatorName } from "./stores/create-image-store.ts";
 
 export function findUnslothToolsServer(
   servers: readonly McpServerConfig[],
@@ -109,7 +110,25 @@ export type ImageModelChoice = {
   format: "gguf" | "checkpoint";
   kind: LoadKind;
   filename?: string;
+  /** On this device but not in the catalog. */
+  local?: boolean;
 };
+
+/** One folder can hold several checkpoints, so the repo id alone does not name a row. */
+export function imageChoiceKey(choice: Pick<ImageModelChoice, "repoId" | "filename">): string {
+  return generatorName(choice.repoId, choice.filename);
+}
+
+const sameId = (a: string, b: string) =>
+  a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+
+export function isLoadedChoice(
+  choice: ImageModelChoice,
+  loaded: { repoId: string; filename: string | null } | null,
+): boolean {
+  if (!loaded || !sameId(loaded.repoId, choice.repoId)) return false;
+  return !choice.local || !choice.filename || !loaded.filename || sameId(loaded.filename, choice.filename);
+}
 
 export function imageModelChoices(
   catalog: readonly CatalogGroup[],
@@ -147,11 +166,83 @@ export function imageModelChoices(
   return choices;
 }
 
+type DeviceRepo = {
+  repo_id: string;
+  task?: string | null;
+  partial?: boolean;
+  single_file?: boolean;
+};
+
+export type DeviceImageModels = {
+  cachedGguf: readonly DeviceRepo[];
+  cachedModels: readonly DeviceRepo[];
+  localModels: readonly {
+    id: string;
+    display_name: string;
+    source: string;
+    model_id?: string | null;
+    model_format?: string | null;
+    task?: string | null;
+    partial?: boolean;
+  }[];
+};
+
+// Edit checkpoints are tagged text-to-image too, but need an input image a chat prompt never carries.
+const EDIT_NAME = /(?:^|[-_. ])(?:edit|kontext|inpaint|layered)(?:$|[-_. ])/i;
+
+/** The Images page's on-device models that the catalog does not list. */
+export function localImageChoices(
+  device: DeviceImageModels,
+  catalogIds: ReadonlySet<string>,
+): ImageModelChoice[] {
+  const choices = new Map<string, ImageModelChoice>();
+  const add = (choice: Omit<ImageModelChoice, "tags" | "description" | "format" | "local">) => {
+    if (EDIT_NAME.test(choice.name)) return;
+    const key = imageChoiceKey(choice).toLowerCase();
+    if (choices.has(key)) return;
+    choices.set(key, {
+      ...choice,
+      tags: [],
+      description: choice.filename ? `${choice.repoId}/${choice.filename}` : choice.repoId,
+      format: choice.kind === "gguf" ? "gguf" : "checkpoint",
+      local: true,
+    });
+  };
+  const usable = (m: { task?: string | null; partial?: boolean }) =>
+    m.task === "text-to-image" && !m.partial;
+  const repos = new Set<string>();
+  const addRepo = (repo: DeviceRepo, kind: LoadKind) => {
+    const id = repo.repo_id.toLowerCase();
+    if (!usable(repo) || catalogIds.has(id)) return;
+    repos.add(id);
+    add({ repoId: repo.repo_id, name: repo.repo_id.split("/").pop() || repo.repo_id, kind });
+  };
+  for (const repo of device.cachedGguf) addRepo(repo, "gguf");
+  // As on the Images page: a hosted pipeline loads from the unsloth org only, and never as a lone file.
+  for (const repo of device.cachedModels)
+    if (/^unsloth\//i.test(repo.repo_id) && !repo.single_file) addRepo(repo, "pipeline");
+  for (const model of device.localModels) {
+    if (!usable(model)) continue;
+    const modelId = model.model_id?.toLowerCase();
+    if (model.source === "hf_cache" && modelId && (repos.has(modelId) || catalogIds.has(modelId))) continue;
+    const file = /^(.*)[\\/]([^\\/]+\.(gguf|safetensors))$/i.exec(model.id);
+    if (file)
+      add({
+        repoId: file[1],
+        name: model.display_name,
+        kind: file[3].toLowerCase() === "gguf" ? "gguf" : "single_file",
+        filename: file[2],
+      });
+    else add({ repoId: model.id, name: model.display_name, kind: model.model_format === "gguf" ? "gguf" : "pipeline" });
+  }
+  return [...choices.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function splitDownloaded(
   choices: readonly ImageModelChoice[],
   downloaded: ReadonlySet<string>,
 ): { onDevice: ImageModelChoice[]; recommended: ImageModelChoice[] } {
-  const has = (c: ImageModelChoice) => downloaded.has(c.repoId.toLowerCase());
+  const has = (c: ImageModelChoice) => c.local === true || downloaded.has(c.repoId.toLowerCase());
   return {
     onDevice: choices.filter(has),
     recommended: choices.filter((c) => !has(c)),
