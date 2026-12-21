@@ -6712,11 +6712,16 @@ def _async_grpo_end_of_turn_stop(async_module, model, train_dataset, processing_
         eos_token_ids = [eos_token_ids]
     if end_of_turn_id in eos_token_ids:
         return None
-    generation_config.eos_token_id = [*eos_token_ids, end_of_turn_id]
+    # Build the message before changing the EOS set: the caller only restores it once this returns.
     tokenizer = getattr(processing_class, "tokenizer", processing_class)
+    try:
+        token = f"{tokenizer.decode([end_of_turn_id])!r} "
+    except Exception:
+        token = ""
+    generation_config.eos_token_id = [*eos_token_ids, end_of_turn_id]
     print(
         f"Unsloth: AsyncGRPOTrainer also stops rollouts on the chat template's end-of-turn token "
-        f"{tokenizer.decode([end_of_turn_id])!r} (id {end_of_turn_id})."
+        f"{token}(id {end_of_turn_id})."
     )
     return end_of_turn_id
 

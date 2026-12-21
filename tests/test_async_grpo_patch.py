@@ -1493,3 +1493,17 @@ def test_failed_server_start_keeps_the_checkpoint_eos(fake_trl, conversational):
             peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Tokenizer()
         )
     assert peft.generation_config.eos_token_id == QWEN_EOS
+
+
+def test_undecodable_end_of_turn_token_still_stops_rollouts(fake_trl, conversational):
+    # The log line decodes the id; a decode error must not leave the EOS set changed without a restore.
+    class _Undecodable(_Tokenizer):
+        def decode(self, ids):
+            raise ValueError("no vocab")
+
+    mod, ns = _fast_inference_fixture(fake_trl)
+    peft = _qwen_base_fast_inference_peft()
+    mod.AsyncGRPOTrainer(
+        peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Undecodable()
+    )
+    assert peft.generation_config.eos_token_id == [QWEN_EOS, QWEN_IM_END]
