@@ -280,9 +280,9 @@ export function ProfilePersonalizationPanel() {
                   value={avatarShape}
                   onChange={setAvatarShape}
                   options={[
-                    { value: "none", kind: "none", label: t("settings.profile.avatarShapeNone") },
-                    { value: "circle", kind: "circle", label: t("settings.profile.avatarShapeCircle") },
-                    { value: "rounded", kind: "rounded", label: t("settings.profile.avatarShapeRounded") },
+                    { value: "none", label: t("settings.profile.avatarShapeNone") },
+                    { value: "circle", label: t("settings.profile.avatarShapeCircle") },
+                    { value: "rounded", label: t("settings.profile.avatarShapeRounded") },
                   ]}
                 />
               </div>
