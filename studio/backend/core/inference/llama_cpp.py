@@ -21702,6 +21702,9 @@ class LlamaCppBackend:
             is_rocm = LlamaCppBackend._torch_is_rocm(torch)
         except Exception:
             is_rocm = False
+        if not is_rocm:
+            # A HIP-only child reads a HIP / ROCR mask too, and the HIP inventory sizes under it.
+            is_rocm = LlamaCppBackend._child_runtime_is_hip()
         if is_rocm:
             hip_v = os.environ.get("HIP_VISIBLE_DEVICES")
             # ROCR_VISIBLE_DEVICES is Linux-only: on Windows a stray ROCR var masks nothing and must not be read as the ordinal to physical mapping.
@@ -21761,7 +21764,7 @@ class LlamaCppBackend:
             # An inherited LLAMA_ARG_DEVICE or LLAMA_ARG_MAIN_GPU naming a device that no longer enumerates makes llama.cpp exit rather than use CPU.
             LlamaCppBackend._clear_device_placement_env(env)
         try:
-            if LlamaCppBackend._child_runtime_is_hip():
+            if LlamaCppBackend._child_runtime_is_hip(env):
                 if prefer_rocr and pinned != "-1" and sys.platform != "win32":
                     env["ROCR_VISIBLE_DEVICES"] = pinned
                     env.pop("HIP_VISIBLE_DEVICES", None)
@@ -21777,16 +21780,21 @@ class LlamaCppBackend:
             logger.debug("Failed to set ROCm visibility env vars for child: %s", e)
 
     @staticmethod
-    def _child_runtime_is_hip() -> bool:
-        """Whether the child's GPU runtime is HIP: a ROCm torch, or a HIP-only llama.cpp build, whatever
-        other torch is installed (hip_device_inventory sizes it beside a CUDA torch too)."""
+    def _child_runtime_is_hip(env: Optional[Mapping[str, str]] = None) -> bool:
+        """Whether the child's GPU runtime is HIP: a ROCm torch, or a HIP-only llama.cpp build under an
+        inherited HIP / ROCR mask, whatever other torch is installed. Without one, HIP reads
+        CUDA_VISIBLE_DEVICES, so the CUDA-only pin already holds."""
         try:
             import torch as _torch
             if LlamaCppBackend._torch_is_rocm(_torch):
                 return True
         except Exception:  # noqa: BLE001 - no torch is the chat-only case
             pass
-        if _env_switch_off(_HIP_MASKED_INVENTORY_SWITCH):
+        env = os.environ if env is None else env
+        if _env_switch_off(_HIP_MASKED_INVENTORY_SWITCH) or (
+            env.get("HIP_VISIBLE_DEVICES") is None
+            and (sys.platform == "win32" or env.get("ROCR_VISIBLE_DEVICES") is None)
+        ):
             return False
         try:
             backends = LlamaCppBackend._installed_ggml_backends()

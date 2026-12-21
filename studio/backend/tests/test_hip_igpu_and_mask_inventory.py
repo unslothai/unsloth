@@ -196,6 +196,12 @@ def test_a_cuda_torch_beside_a_hip_build_still_masks_rocr(host, monkeypatch):
     assert env["CUDA_VISIBLE_DEVICES"] == "0"
 
 
+@pytest.mark.parametrize("name", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"])
+def test_the_shared_resolver_reads_the_hip_mask_the_inventory_sized_under(host, monkeypatch, name):
+    monkeypatch.setenv(name, "1")
+    assert LlamaCppBackend._resolve_visible_physical_ids() == [1]
+
+
 def test_a_cuda_build_child_pin_is_unchanged(host, monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend,
