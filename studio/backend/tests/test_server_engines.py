@@ -1999,6 +1999,13 @@ def test_a_launch_carries_the_driver_and_amd_runtime_directories_in_loader_order
         "get_hf_cache_paths",
         lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
     )
+    # Hold the host's own ROCm wheels and WSL state out of the expected path.
+    monkeypatch.setattr(engine_install, "_wsl_dxg", lambda: True)
+    monkeypatch.setattr(
+        engine_install.sys,
+        "path",
+        [entry for entry in sys.path if not os.path.isdir(os.path.join(entry, "_rocm_sdk_core"))],
+    )
     driver = tmp_path / "driver"
     bridge = tmp_path / "dxg"
     runtime = tmp_path / "rocm"

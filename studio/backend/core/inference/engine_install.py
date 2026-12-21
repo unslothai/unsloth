@@ -1385,17 +1385,30 @@ def driver_library_path(env: dict[str, str]) -> list[str]:
     ]
 
 
+def _wsl_dxg() -> bool:
+    if not os.path.exists("/dev/dxg"):
+        return False
+    try:
+        with open("/proc/version", encoding = "utf-8", errors = "replace") as fh:
+            return "microsoft" in fh.read().lower()
+    except OSError:
+        return False
+
+
 def rocm_library_path(env: dict[str, str]) -> list[str]:
-    """ROCm and its DXG bridge go to the loader together: the HSA runtime finds AMD GPUs only
-    through the librocdxg bridge, so an engine that needs one needs the other. Directories that
-    hold libhsa-runtime64.so.1 or the librocdxg.so.1 bridge are kept in the order they were
-    inherited, and the ROCm wheels Studio's environment installed (found by walking sys.path,
-    core first) are appended so their HSA runtime shadows an older one an engine bundle carries."""
+    """WSL2 DXG only: the HSA runtime finds AMD GPUs there only through the librocdxg bridge, so
+    ROCm and the bridge go to the loader together. Inherited directories holding either keep their
+    order, then the ROCm wheels on sys.path (core first) so their HSA runtime shadows an older one
+    an engine bundle carries. Native Linux gets nothing: an engine's own ROCm must not be shadowed."""
+    if not _wsl_dxg():
+        return []
     kept = [
         entry
         for entry in _inherited_library_dirs(env)
-        if (Path(entry) / "libhsa-runtime64.so.1").exists()
-        or (Path(entry) / "librocdxg.so.1").exists()
+        if any(
+            (Path(entry) / name).exists()
+            for name in ("libhsa-runtime64.so.1", "librocdxg.so.1", "librocdxg.so")
+        )
     ]
     for entry in sys.path:
         if not entry:
