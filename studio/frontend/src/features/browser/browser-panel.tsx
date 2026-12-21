@@ -839,13 +839,13 @@ function TabStrip({
         </IconButton>
       </NewTabContextMenu>
       {/* New tab follows the last tab, as in a browser; the panel's controls keep to the row's end. */}
-      <span aria-hidden={true} className="-me-1.5 flex-1" />
+      <span aria-hidden={true} className="-me-1 flex-1" />
       {allowFullView ? (
         <IconButton
           label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
           shortcut={fullViewShortcut}
           onClick={() => setFullView(!fullView)}
-          className={STRIP_BUTTON}
+          className={cn(STRIP_BUTTON, "-me-1")}
         >
           {/* Its marks sit inside the box, so it reads smaller than the plus at this size. */}
           <HugeiconsIcon
