@@ -296,6 +296,7 @@ function CatalogRow({
         type="button"
         aria-label={label}
         onClick={onClick}
+        data-pinned-row-press=""
         className={cn(
           "absolute inset-0 cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
           card ? "rounded-2xl" : "rounded-md",

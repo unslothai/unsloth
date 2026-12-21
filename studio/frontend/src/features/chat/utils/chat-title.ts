@@ -12,6 +12,7 @@ import {
   normalizeCustomReasoningConfig,
 } from "../custom-reasoning";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   type ExternalProviderConfig,
   getExternalProviderApiKey,
   isCustomProviderType,
@@ -245,6 +246,7 @@ export function resolveExternalRouting(
   const keyOptional =
     Boolean(provider.hasApiKey) ||
     provider.authKind === "chatgpt_oauth" ||
+    provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE ||
     isCustomProviderType(provider.providerType) ||
     (provider.providerType === "gemini" &&
       isGeminiCustomOpenAICompatBase(provider.baseUrl));
@@ -532,6 +534,25 @@ export function buildTitleRefreshRequest(
 }
 
 export async function buildTitleRequest(
+  checkpoint: string,
+  prompt: string,
+  systemPrompt: string = TITLE_SYSTEM_PROMPT,
+): Promise<OpenAIChatCompletionsRequest | null> {
+  const routing = resolveExternalRouting(checkpoint);
+  // Each request starts a whole Claude Code process, so its chats take the local title.
+  if (
+    routing.kind === "external" &&
+    routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE
+  ) {
+    return null;
+  }
+  const request = await buildShortRequest(checkpoint, prompt, systemPrompt);
+  if (request && routing.kind === "local") request.unsloth_background = true;
+  return request;
+}
+
+/** A short, tool-free completion request; Translate uses it for every connection. */
+export async function buildShortRequest(
   checkpoint: string,
   prompt: string,
   systemPrompt: string = TITLE_SYSTEM_PROMPT,

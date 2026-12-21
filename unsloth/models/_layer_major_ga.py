@@ -252,15 +252,12 @@ def _trainer_ok(trainer):
     return True
 
 
-# Instance-level method wrappers known to run outside every training step, so the window cannot reorder them, as
-# Unsloth's SFT trainer installs them: train (prepare_for_training_mode), _prepare_dataset (the one-shot packing
-# guard, unsloth/trainer.py), _load_optimizer_and_scheduler (portable resume, unsloth/models/portable_resume.py) and
-# get_train_dataloader (UNSLOTH_TOKEN_BALANCE, on by default under DDP: it only regroups rows, once per epoch).
-# Any other instance-level override keeps the step standard.
+# These wrappers run outside training steps, so a layer-major window cannot reorder them.
 _INSTANCE_OK = (
     "train",
     "_prepare_dataset",
     "_load_optimizer_and_scheduler",
+    "_save_optimizer_and_scheduler",
     "get_train_dataloader",
     # optimizers/auto_fit.py: builds the optimizer; an in-backward step it engages is refused on its own.
     "create_optimizer",

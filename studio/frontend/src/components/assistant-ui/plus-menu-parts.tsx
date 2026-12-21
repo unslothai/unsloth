@@ -12,6 +12,7 @@ import type { PlusMenuItemId } from "@/features/chat/stores/plus-menu-prefs-stor
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { type TranslationKey, useT } from "@/i18n";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
+import { isSubmenuClosing } from "@/lib/submenu-placement";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -95,6 +96,7 @@ export function PlusSubContent({
     const trigger = document.querySelector<HTMLElement>(
       `[aria-controls="${CSS.escape(element.id)}"]`,
     );
+    if (isSubmenuClosing(element, trigger)) return;
     const chevron = trigger?.querySelector(":scope > svg:last-child");
     let next = 0;
     if (trigger && chevron) {

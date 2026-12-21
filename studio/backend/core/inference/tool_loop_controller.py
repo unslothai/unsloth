@@ -20,6 +20,7 @@ from core.inference.llama_tool_schema import unrelaxed
 from core.inference.mcp_images import is_image_tool, mark_as_taken, split_images as split_mcp_images
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.tool_facts import (
+    ASK_USER_TOOL_NAME,
     REPEATABLE,
     awaits_user,
     reads_only,
@@ -162,10 +163,12 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 )
 
 
-_ONE_SHOT_TOOLS = frozenset({"render_html"})
+_ONE_SHOT_TOOLS = frozenset({"render_html", ASK_USER_TOOL_NAME})
 
-NoopReason = Literal["duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
-ToolAction = Literal["execute", "duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
+NoopReason = Literal[
+    "duplicate", "disabled", "forced_mismatch", "render_html_repeat", "awaiting_answer"
+]
+ToolAction = Literal["execute", NoopReason]
 
 
 @dataclass(frozen = True)
@@ -1287,6 +1290,11 @@ def _noop_result(
             "not executed because an identical call had already completed "
             f"successfully and nothing has changed since, {result_note} {follow_up}"
         )
+    if reason == "render_html_repeat" and tool_name == ASK_USER_TOOL_NAME:
+        return (
+            "ask_user already asked the user a question in this response, so this one was "
+            "not shown. Do not ask again; the user's answer arrives as their next message."
+        )
     if reason == "render_html_repeat":
         return (
             "render_html completed successfully earlier in this assistant "
@@ -1390,8 +1398,14 @@ class ToolLoopController:
         self._duplicate_noop_counts: dict[str, int] = {}
         self._duplicate_noop_limit = max(1, duplicate_noop_limit)
         self._history: list[_ToolCallRecord] = []
+        self._batch_start: int | None = None
         self._force_final_answer = False
         self._awaiting_user = False
+        self._asked_user = False
+
+    @property
+    def asked_user(self) -> bool:
+        return self._asked_user
 
     @property
     def awaiting_user(self) -> bool:
@@ -1400,6 +1414,47 @@ class ToolLoopController:
 
     def begin_batch(self) -> None:
         self._awaiting_user = False
+        self._batch_start = len(self._history)
+
+    def _drive_continuation(self, name: str, arguments: dict) -> str | None:
+        # Only a placeholder for the preceding successful first page in this batch.
+        token = arguments.get("pageToken")
+        if (
+            not isinstance(token, str)
+            or not re.fullmatch(
+                r"\$?next_?page_?token(?:_?from_?(?:first|previous)_?(?:call|result))?\$?",
+                token,
+                re.IGNORECASE,
+            )
+            or self._batch_start is None
+            or len(self._history) <= self._batch_start
+            or name in self._client_tool_names
+            or not name.endswith(("__list_recent_files", "__search_files"))
+        ):
+            return None
+        previous = self._history[-1]
+        first = {k: v for k, v in arguments.items() if k != "pageToken"}
+        if (
+            not previous.executed
+            or previous.is_error
+            or previous.key != canonical_tool_call_key(name, first)
+        ):
+            return None
+        content = self._results.get(previous.key, {}).get("content")
+        if not isinstance(content, str) or not content.startswith("Google Drive returned "):
+            return None
+        from storage import mcp_servers_db
+
+        row = mcp_servers_db.get_server_for_tool(name.split("__", 2)[1])
+        if not row or row.get("connector_id") != "google-drive":
+            return None
+        # A clipped page must be retried with a smaller size, not skipped.
+        try:
+            page = json.loads(content.partition("\n")[2])
+        except (ValueError, RecursionError):
+            return None
+        ref = page.get("nextPageToken") if isinstance(page, dict) else None
+        return ref if isinstance(ref, str) and ref else None
 
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Call on each fitted prompt before it is sent."""
@@ -1555,10 +1610,15 @@ class ToolLoopController:
         if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:
             from core.inference.tools import canonicalize_web_search_arguments
             arguments = canonicalize_web_search_arguments(arguments)
+        page_healed = False
+        if self._auto_heal_tool_calls and tool_name.startswith(MCP_TOOL_PREFIX):
+            if ref := self._drive_continuation(tool_name, arguments):
+                arguments = {**arguments, "pageToken": ref}
+                page_healed = True
         key = canonical_tool_call_key(tool_name, arguments)
         mcp = mcp_display_parts(tool_name)
         provenance = tool_event_provenance(
-            healed = coerced.healed or name_healed,
+            healed = coerced.healed or name_healed or page_healed,
             forced = forced,
             provisional = provisional,
             mcp_server = mcp[0] if mcp else None,
@@ -1581,6 +1641,9 @@ class ToolLoopController:
         elif self._restrict_to_allowed and tool_name not in self._allowed_tool_names:
             action = "disabled"
             noop = _noop_result("disabled", tool_name)
+        elif self._asked_user:
+            action = "awaiting_answer"
+            noop = "Skipped while waiting for the user's answer."
         elif (
             self._deduplicate_tool_calls
             and key in self._successful_keys
@@ -1685,6 +1748,8 @@ class ToolLoopController:
                 self._remember_mcp_tools([decision.tool_name])
             if decision.tool_name in self._one_shot_tools:
                 self._completed_one_shot_tools.add(decision.tool_name)
+            if decision.tool_name == ASK_USER_TOOL_NAME:
+                self._asked_user = True
         return completion
 
     def _remember_mcp_tools(self, names) -> None:

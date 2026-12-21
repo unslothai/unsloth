@@ -106,8 +106,7 @@ env:
 jobs:
   # ═════════════════════════════════════════════════════════════════════
   # Job 1: connection. One runner per shard: install Unsloth and serve the model once, then per
-  # agent, in turn: preflight the dialect, install, run the start.py recipe, assert a non-empty
-  # reply. Every agent runs even when an earlier one fails; the job fails if any did.
+  # agent, in turn. Every agent runs even when an earlier one fails; the job fails if any did.
   # Per agent: its own npm prefix (on PATH only for that agent), GITHUB_PATH file, work dir and
   # Node (22, or 24 for openclaw). OpenCode stable and V2 sit in different shards: `unsloth start
   # opencode` prefers an opencode2 binary whenever it can find one.
@@ -408,7 +407,7 @@ jobs:
           retention-days: 7
 
   # ═════════════════════════════════════════════════════════════════════
-  # Job 2: file-edit. Deterministic 2-turn hello.py test on Qwen3.5-4B; slow, so weekly + dispatch only.
+  # Slow, so weekly + dispatch only.
   # ═════════════════════════════════════════════════════════════════════
   file-edit:
     name: file-edit (${{ matrix.agent }})
@@ -747,7 +746,6 @@ jobs:
           retention-days: 7
 
   # ═════════════════════════════════════════════════════════════════════
-  # Turn-2 cached_tokens > 0; Claude hits the cache only with CLAUDE_CODE_ATTRIBUTION_HEADER=0.
   # ═════════════════════════════════════════════════════════════════════
   prompt-cache:
     name: prompt-cache (gemma-3-270m)
@@ -826,8 +824,7 @@ jobs:
             --port "$STUDIO_PORT" --log-dir logs \
             --extra "--seed $UNSLOTH_SEED --temp 0"
 
-      # Hard gate: llama.cpp KV reuse must surface as cached_tokens on /v1/chat/completions.
-      - name: Server prompt-cache sanity (cached_tokens > 0)
+      - name: Server prompt-cache reuse on the second request
         run: bash .github/scripts/assert-prompt-cache.sh api "$UNSLOTH_BASE_URL" "$UNSLOTH_API_KEY"
 
       - name: Install Claude Code (class-b isolation)
@@ -835,9 +832,7 @@ jobs:
           AGENT: claude
         run: bash .github/scripts/agent-guides-install.sh claude
 
-      # Non-blocking: depends on llama-server log wording and claude --continue prefix reuse.
-      - name: Claude attribution A/B (HIT with header=0, MISS without)
-        continue-on-error: true
+      - name: Check Claude prefix reuse with attribution off and on
         run: bash .github/scripts/agent-guides-drive.sh attribution-ab claude
 
       - name: Collect server logs (debug)

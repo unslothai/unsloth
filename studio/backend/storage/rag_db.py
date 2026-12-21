@@ -653,6 +653,15 @@ def restore_dropped_identity(conn: sqlite3.Connection, document_id: str) -> None
     )
 
 
+def mark_vectors_dropped(conn: sqlite3.Connection, document_id: str) -> None:
+    """Prefix ``document_id``'s identity with ``VECTORS_DROPPED``: it has no vectors in the current table."""
+    conn.execute(
+        "UPDATE documents SET embedding_model=? || COALESCE(embedding_model, '') "
+        "WHERE id=? AND COALESCE(embedding_model, '') NOT LIKE ?",
+        (VECTORS_DROPPED, document_id, VECTORS_DROPPED + "%"),
+    )
+
+
 def vec_table_exists(conn: sqlite3.Connection) -> bool:
     """True if the dense ``chunks_vec`` table exists."""
     row = conn.execute(

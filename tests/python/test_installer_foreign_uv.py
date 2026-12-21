@@ -91,11 +91,13 @@ def _install_version_check() -> str:
         [
             _function(INSTALL_SH, "version_ge"),
             re.search(r"^UV_MIN_VERSION=.*$", INSTALL_SH, re.M).group(0),
+            re.search(r"^UV_CAP_VERSION=.*$", INSTALL_SH, re.M).group(0),
             _function(INSTALL_SH, "_uv_signal_target"),
             _function(INSTALL_SH, "_uv_probe_terminate"),
             _function(INSTALL_SH, "_uv_probe_exec"),
             _function(INSTALL_SH, "_uv_is_astral"),
             _function(INSTALL_SH, "_uv_version_ok"),
+            _function(INSTALL_SH, "_uv_below_cap"),
         ]
     )
 

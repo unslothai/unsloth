@@ -219,7 +219,7 @@ def test_generate_wires_pairs_only_behind_rows_alone():
     import inspect
 
     src = inspect.getsource(D.DiffusionBackend.generate)
-    assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)" in src
+    assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)" in src
     assert "rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)" in src
     assert "flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2)" in src
 

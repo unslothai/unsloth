@@ -1120,3 +1120,264 @@ def test_qwen38_near_slot_pin_leaves_user_values_alone(inherited):
 def test_qwen38_near_slot_pin_names_exist_in_the_shipped_libraries():
     assert lc._KV_ROWS_DISABLE_ENV == "LLAMA_KV_ROWS_DISABLE"
     assert lc._CUDA_FA_Q8_VERIFY6_ENV == "GGML_CUDA_FA_Q8_VERIFY6"
+
+
+INLINE = {"GGML_CUDA_FA_Q8_INLINE": "1"}
+
+
+@pytest.fixture
+def inline_lib(tmp_path):
+    (tmp_path / "libggml-cuda.so").write_bytes(b"x\0GGML_CUDA_FA_Q8_INLINE\0")
+    return tmp_path
+
+
+def _inline(
+    cmd,
+    env = None,
+    *,
+    lib_dir,
+    backend = "cuda",
+    single = True,
+    gemma4 = True,
+    qwen4 = False,
+    switch = None,
+):
+    return lc._cuda_pin_env(
+        cmd,
+        {} if env is None else env,
+        gpu_backend = backend,
+        single_gpu = single,
+        gemma4 = gemma4,
+        qwen4 = qwen4,
+        switch_env = {**NO_COMPACT, **({} if switch is None else switch)},
+        lib_dir = lib_dir,
+    )
+
+
+def test_gemma_q8_mtp_single_slot_gets_fa_q8_inline(inline_lib):
+    env = {"A": "1"}
+    assert _inline(GEMMA_CMD, env, lib_dir = inline_lib) == {"A": "1", **GEMMA, **INLINE}
+    assert env == {"A": "1"}
+
+
+def test_fa_q8_inline_needs_the_lib_to_read_it(tmp_path):
+    (tmp_path / "libggml-cuda.so").write_bytes(b"x\0GGML_CUDA_FA_Q8_SPLIT_D\0")
+    assert _inline(GEMMA_CMD, lib_dir = tmp_path) == GEMMA
+    assert _inline(GEMMA_CMD, lib_dir = None) == GEMMA
+
+
+@pytest.mark.parametrize("value", ["0", "off"])
+def test_fa_q8_inline_kill_switch(inline_lib, value):
+    switch = {"UNSLOTH_GEMMA_FA_Q8_INLINE": value}
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, switch = switch) == GEMMA
+    split_off = {"UNSLOTH_GEMMA_Q8_SPLIT_D": value}
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, switch = split_off) == {**MASK, **INLINE}
+
+
+def test_fa_q8_inline_kill_switch_read_from_process_env(inline_lib, monkeypatch):
+    def run():
+        return lc._cuda_pin_env(
+            GEMMA_CMD,
+            {},
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = True,
+            qwen4 = False,
+            lib_dir = inline_lib,
+        )
+
+    monkeypatch.delenv("UNSLOTH_GEMMA_FA_Q8_INLINE", raising = False)
+    assert run() == {**GEMMA, **INLINE}
+    monkeypatch.setenv("UNSLOTH_GEMMA_FA_Q8_INLINE", "0")
+    assert run() == GEMMA
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_fa_q8_inline_value_wins(inline_lib, value):
+    env = {"GGML_CUDA_FA_Q8_INLINE": value}
+    assert _inline(GEMMA_CMD, dict(env), lib_dir = inline_lib) == {**env, **GEMMA}
+
+
+def test_fa_q8_inline_decided_apart_from_user_split_d(inline_lib):
+    env = {"GGML_CUDA_FA_Q8_SPLIT_D": "0"}
+    assert _inline(GEMMA_CMD, dict(env), lib_dir = inline_lib) == {**env, **MASK, **INLINE}
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda c: [a if a != "q8_0" else "f16" for a in c],  # F16 K/V
+        lambda c: c[: c.index("--cache-type-v")],  # V stays F16
+        lambda c: [a if a != "mtp" else "none" for a in c],  # no MTP
+        lambda c: [*c, "--parallel", "2"],  # two slots
+    ],
+)
+def test_fa_q8_inline_needs_q8_kv_mtp_and_one_slot(inline_lib, edit):
+    assert _inline(edit(list(GEMMA_CMD)), lib_dir = inline_lib) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_fa_q8_inline_needs_plain_cuda(inline_lib, backend):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, backend = backend) is None
+
+
+def test_fa_q8_inline_needs_one_device(inline_lib):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, single = False) is None
+
+
+def test_fa_q8_inline_skips_other_models(inline_lib):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, gemma4 = False) is None
+    assert _inline(QWEN4_CMD, lib_dir = inline_lib, gemma4 = False, qwen4 = True) == QWEN4
+
+
+MISS = "LLAMA_MOE_CPU_MISS"
+PROMOTE = "LLAMA_MOE_CPU_POOL_PROMOTE"
+PCIE3_X16 = 0.985 * 16
+PCIE4_X16 = 1.969 * 16
+
+
+@pytest.mark.parametrize(
+    "link, cores, platform, want",
+    [
+        (PCIE3_X16, 8, "linux", True),
+        (1.969 * 8, 16, "linux", True),
+        (0.985 * 8, 12, "linux", True),
+        (16.0, 8, "linux", True),
+        (16.01, 8, "linux", False),
+        (PCIE4_X16, 16, "linux", False),
+        (3.938 * 8, 16, "linux", False),
+        (PCIE3_X16, 7, "linux", False),
+        (PCIE3_X16, None, "linux", False),
+        (None, 16, "linux", False),
+        (0, 16, "linux", False),
+        (PCIE3_X16, 16, "win32", False),
+        (PCIE3_X16, 16, "darwin", False),
+    ],
+)
+def test_cpu_miss_host_rule(link, cores, platform, want):
+    assert lc._moe_cpu_miss_host_wins(link, cores, 12288, platform) is want
+
+
+@pytest.mark.parametrize(
+    "vram, want",
+    [
+        (12282, True),
+        (16311, True),
+        (11 * 1024, True),
+        (17 * 1024, True),
+        (11 * 1024 - 1, False),
+        (17 * 1024 + 1, False),
+        (8188, False),
+        (24564, False),
+        (None, False),
+        (0, False),
+    ],
+)
+def test_cpu_miss_host_rule_vram_bounds(vram, want):
+    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, vram, "linux") is want
+
+
+def test_cpu_miss_link_of_the_launch_gpu(monkeypatch):
+    links = {0: 0.985 * 8, 1: PCIE4_X16}
+    monkeypatch.setattr(lc.LlamaCppBackend, "_nvidia_host_links", staticmethod(lambda: links))
+    assert lc._moe_cpu_miss_link_gbps(0, True) == pytest.approx(0.985 * 8)
+    assert lc._moe_cpu_miss_link_gbps(1, True) == pytest.approx(PCIE4_X16)
+    assert lc._moe_cpu_miss_link_gbps(2, True) is None
+    assert lc._moe_cpu_miss_link_gbps(0, None) is None  # ordinals and the cards disagree
+    links.pop(1)
+    assert lc._moe_cpu_miss_link_gbps(None, None) == pytest.approx(0.985 * 8)
+    links.clear()
+    assert lc._moe_cpu_miss_link_gbps(0, True) is None
+
+
+@pytest.fixture
+def miss_lib(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    (tmp_path / "libllama.so").write_bytes(b"\0LLAMA_MOE_CPU_MISS\0")
+    return tmp_path
+
+
+def _miss(
+    lib,
+    switch = None,
+    env = None,
+    cmd = QWEN4_CMD,
+    qwen4 = True,
+    link = PCIE3_X16,
+    cores = 16,
+    vram = 12282,
+):
+    return (
+        lc._cuda_pin_env(
+            cmd,
+            {} if env is None else env,
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = not qwen4,
+            qwen4 = qwen4,
+            switch_env = {**NO_COMPACT, **(switch or {})},
+            lib_dir = lib,
+            gpu_total_mib = vram,
+            host_link_gbps = lambda: link,
+            physical_cores = lambda: cores,
+        )
+        or {}
+    )
+
+
+def test_cpu_miss_auto_uses_launch_gpu_total(miss_lib):
+    assert _miss(miss_lib, vram = 16311)[MISS] == "1"
+    assert MISS not in _miss(miss_lib, vram = 8188)
+    assert MISS not in _miss(miss_lib, vram = 24564)
+    assert MISS not in _miss(miss_lib, vram = None)
+    assert MISS not in _miss(miss_lib, vram = 0)
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, vram = 24564)[MISS] == "1"
+
+
+def test_cpu_miss_auto_follows_host_rule(miss_lib):
+    for switch in ({}, {"UNSLOTH_MOE_CPU_MISS": "auto"}, {"UNSLOTH_MOE_CPU_MISS": ""}):
+        out = _miss(miss_lib, switch)
+        assert out[MISS] == "1" and out[PROMOTE] == "4"
+        assert MISS not in _miss(miss_lib, switch, link = PCIE4_X16)
+        assert MISS not in _miss(miss_lib, switch, cores = 6)
+        assert MISS not in _miss(miss_lib, switch, link = None)
+
+
+def test_cpu_miss_override_values(miss_lib):
+    for value in ("1", "on"):
+        out = _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": value}, link = PCIE4_X16, cores = 4)
+        assert out[MISS] == "1" and out[PROMOTE] == "4"
+    for value in ("0", "off"):
+        assert MISS not in _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": value})
+
+
+def test_cpu_miss_keeps_user_env(miss_lib):
+    assert _miss(miss_lib, env = {MISS: "0"}).get(MISS) == "0"
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, env = {MISS: "0"}).get(MISS) == "0"
+    out = _miss(miss_lib, env = {PROMOTE: "2"})
+    assert out[MISS] == "1" and out[PROMOTE] == "2"
+
+
+def test_cpu_miss_dormant_without_lib_marker(miss_lib):
+    on = {"UNSLOTH_MOE_CPU_MISS": "1"}
+    assert MISS not in _miss(None, on)
+    (miss_lib / "libllama.so").write_bytes(b"\0nothing\0")
+    assert MISS not in _miss(miss_lib)
+    assert MISS not in _miss(miss_lib, on)
+
+
+def test_cpu_miss_other_models_need_force(miss_lib):
+    gemma_cache = [*GEMMA_CMD, "--moe-cache-mib", "auto"]
+    assert MISS not in _miss(miss_lib, cmd = gemma_cache, qwen4 = False)
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, cmd = gemma_cache, qwen4 = False)[MISS] == "1"
+    no_cache = [a for a in QWEN4_CMD if a != "--moe-cache-mib"]
+    if "--moe-cache-mib" in QWEN4_CMD:
+        i = QWEN4_CMD.index("--moe-cache-mib")
+        no_cache = QWEN4_CMD[:i] + QWEN4_CMD[i + 2 :]
+    assert MISS not in _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, cmd = no_cache)
+
+
+def test_cpu_miss_non_linux_default_off(miss_lib, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert MISS not in _miss(miss_lib)
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"})[MISS] == "1"

@@ -122,7 +122,8 @@ def test_a_one_row_call_draws_the_single_render_noise():
     """A row alone is called with ``generator=[g]`` and one image: diffusers draws the same latents as the single
     render's ``generator=g`` (so each image equals the N1 render of its seed)."""
     import torch
-    from diffusers.utils.torch_utils import randn_tensor
+
+    randn_tensor = pytest.importorskip("diffusers.utils.torch_utils").randn_tensor
 
     shape = (1, 16, 32, 32)
     solo = randn_tensor(shape, generator = torch.Generator().manual_seed(7), dtype = torch.float32)
@@ -130,16 +131,24 @@ def test_a_one_row_call_draws_the_single_render_noise():
     assert torch.equal(solo, row)
 
 
-def _torch_stub(monkeypatch, *, hip, cuda, device):
+def _torch_stub(
+    monkeypatch,
+    *,
+    hip,
+    cuda,
+    device,
+    version = "2.9.0+cu128",
+):
     import torch
 
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    monkeypatch.setattr(torch, "__version__", version)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
     param = SimpleNamespace(device = SimpleNamespace(type = device))
     pipe = _Pipe()
     pipe.transformer = SimpleNamespace(parameters = lambda: iter([param]))
     # a stub transformer has no Z-Image CFG split to report: only the device gate decides here
-    monkeypatch.setattr(D, "_zimage_rows_spread", lambda pipe: False, raising = False)
+    monkeypatch.setattr(D, "_zimage_rows_spread", lambda pipe, guided = True: False, raising = False)
     return pipe
 
 
@@ -148,6 +157,7 @@ def _torch_stub(monkeypatch, *, hip, cuda, device):
     [
         (None, True, "cuda", True),  # NVIDIA CUDA: rows one per call
         ("6.4", True, "cuda", False),  # ROCm (gfx1151): no measurement, batched call kept
+        ("", True, "cuda", False),  # AMD SDK / Radeon wheel: hip unset, rocm in the version tag
         (None, False, "mps", False),  # Apple MPS: batched call kept
         (None, True, "cpu", False),  # a CPU-placed denoiser: batched call kept
     ],
@@ -156,7 +166,8 @@ def test_rows_alone_is_limited_to_nvidia_cuda(monkeypatch, hip, cuda, device, ex
     monkeypatch.undo()
     monkeypatch.delenv("UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL", raising = False)
     monkeypatch.setattr(D.batch_idle_race, "racing", lambda: False)
-    pipe = _torch_stub(monkeypatch, hip = hip, cuda = cuda, device = device)
+    version = "2.9.0+rocm7.0" if hip == "" else "2.9.0+cu128"
+    pipe = _torch_stub(monkeypatch, hip = hip or None, cuda = cuda, device = device, version = version)
     assert D._zimage_rows_nvidia(pipe) is expected
     assert _rows_alone(SERIAL, pipe = pipe) is expected
 

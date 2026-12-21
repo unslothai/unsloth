@@ -173,3 +173,26 @@ test("eject checks running chats on the quant it unloads", () => {
 test("a refresh renames a loaded row whose id the server changed", () => {
   assert.match(SOURCE, /return prev && prev\.id === id && prev\.quant === quant/);
 });
+
+test("while a character's load displaced the chat's model, every refresh keeps the chat's pick", () => {
+  assert.doesNotMatch(SOURCE, /keepChatSelection/, "a per-request flag misses focus and wake refreshes");
+  const keep = SYNC.slice(SYNC.indexOf("isDisplacedChatSelection(selectedCheckpoint, variantNow) &&"), SYNC.indexOf("if (\n      chatActiveModel"));
+  assert.match(keep, /resolveInferenceCheckpointId\(statusRes\) !== selectedCheckpoint/);
+  assert.match(keep, /useChatRuntimeStore\.setState\(\{ residentCheckpoint: null \}\);\s*return;/);
+  assert.doesNotMatch(keep, /setCheckpoint|clearCheckpoint/);
+  assert.doesNotMatch(keep, /chatActiveModel/);
+  assert.ok(SYNC.indexOf("isDisplacedChatSelection(") < SYNC.indexOf("clearCheckpoint()"));
+});
+
+test("the displaced mark matches only the exact pick and clears only itself", async () => {
+  const mark = await import("../src/features/chat/lib/displaced-chat-model.ts");
+  const qwen = { checkpoint: "unsloth/Qwen3-0.6B-GGUF", variant: "Q4_K_M" };
+  mark.markChatModelDisplaced(qwen);
+  assert.equal(mark.isDisplacedChatSelection(qwen.checkpoint, "Q4_K_M"), true);
+  assert.equal(mark.isDisplacedChatSelection(qwen.checkpoint, "Q8_0"), false);
+  assert.equal(mark.isDisplacedChatSelection("other/model", null), false);
+  mark.clearChatModelDisplaced({ ...qwen });
+  assert.equal(mark.displacedChatModel(), qwen, "a stale handle must not clear a newer mark");
+  mark.clearChatModelDisplaced(qwen);
+  assert.equal(mark.displacedChatModel(), null);
+});

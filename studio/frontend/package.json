@@ -143,7 +143,7 @@
     "rolldown": "1.0.3",
     "typescript": "7.0.2",
     "typescript-eslint": "^8.55.0",
-    "vite": "^8.3.4"
+    "vite": "~8.3.8"
   },
   "allowScripts": {
     "@biomejs/biome@1.9.4": true,
