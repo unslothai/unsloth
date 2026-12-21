@@ -366,9 +366,34 @@ def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch):
     [call] = calls
     assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
     assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")
-    assert call["enable_thinking"] is False and endpoint == (captioner._IN_PROCESS, "mlx-vlm")
+    assert call.get("enable_thinking") is None and endpoint == (captioner._IN_PROCESS, "mlx-vlm")
+    flags = {"supports_reasoning": True, "reasoning_style": "enable_thinking"}
+    backend.models["mlx-vlm"]["chat_template_info"] = {"renderer_reasoning": flags}
+    assert captioner.describe_image(png.getvalue(), endpoint) == "TEXT: Revenue"
+    assert calls[-1]["enable_thinking"] is False
     backend.models["mlx-vlm"]["is_vision"] = False
     assert captioner.vision_endpoint() is None
     switch = lambda **_kw: iter([setattr(backend, "active_model_name", "b") or "TEXT: b"])  # noqa: E731
     backend.generate_chat_response = switch
     assert captioner.describe_image(png.getvalue(), endpoint) is None
+
+
+def test_mlx_ocr_indexes_only_the_answer(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from PIL import Image
+    from routes import inference
+
+    flags = {"supports_reasoning": True, "reasoning_always_on": True}
+    info = {"is_vision": True, "chat_template_info": {"renderer_reasoning": flags}}
+    replies = iter(["<think>reading</think> Total", "<think>unfinished"])
+    backend = SimpleNamespace(
+        active_model_name = "vlm",
+        models = {"vlm": info},
+        _serves_mlx = lambda: True,
+        generate_chat_response = lambda **kwargs: iter([next(replies)]),
+    )
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
+    Image.new("RGB", (4, 4)).save(png := io.BytesIO(), format = "PNG")
+    pages = {1: png.getvalue(), 2: png.getvalue()}
+    assert captioner.ocr_pages(pages, endpoint = (captioner._IN_PROCESS, "vlm")) == {1: "Total"}

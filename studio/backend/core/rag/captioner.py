@@ -175,12 +175,19 @@ def _mlx_vision_complete(
     from PIL import Image
 
     try:
+        from core.inference.llama_cpp import _text_outside_think
         from core.inference.orchestrator import GenStreamError
-        from routes.inference import _peek_inference_backend
+        from routes.inference import _peek_inference_backend, _sf_rendered_features
 
         backend = _peek_inference_backend()
         if backend is None or backend.active_model_name != model or not backend._serves_mlx():
             return None
+        features, _ = _sf_rendered_features(backend, backend.models[model])
+        can_disable = (
+            features.get("supports_reasoning")
+            and not features.get("reasoning_always_on")
+            and features.get("reasoning_style") in ("enable_thinking", "enable_thinking_effort")
+        )
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     except Exception:  # noqa: BLE001
         logger.debug("MLX vision request failed", exc_info = True)
@@ -197,7 +204,7 @@ def _mlx_vision_complete(
                     image = image,
                     temperature = temperature,
                     max_new_tokens = max_tokens,
-                    enable_thinking = False,
+                    enable_thinking = False if can_disable else None,
                     cancel_event = cancel,
                 ):
                     if isinstance(chunk, GenStreamError):
@@ -206,7 +213,9 @@ def _mlx_vision_complete(
                         text = chunk
             # The slot can free after a switch: another model's reply is not this one's caption.
             if backend.active_model_name == model:
-                reply.append(text)
+                reply.append(
+                    _text_outside_think(text) if features.get("supports_reasoning") else text
+                )
         except Exception:  # noqa: BLE001
             logger.debug("MLX vision request failed", exc_info = True)
 
