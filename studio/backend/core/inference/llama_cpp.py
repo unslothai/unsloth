@@ -15425,14 +15425,17 @@ def _moe_cache_cpu_share_tokens(
     return ["--moe-cache-cpu-share", f"{share:g}"]
 
 
-def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
+def _spill_mtp_floor(*, cached: bool = False) -> float:
+    """Resident expert share below which Auto stands a spilled Qwen4 MTP head down."""
     if _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off":
-        floor = _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
-    elif cached:
-        floor = _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE
-    else:
-        floor = _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
-    return resident_share is not None and resident_share < floor
+        return _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    if cached:
+        return _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE
+    return _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
+
+
+def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
+    return resident_share is not None and resident_share < _spill_mtp_floor(cached = cached)
 
 
 # With the expert cache refused and the CPU experts outgrowing RAM they page from disk, and each drafted token reads
@@ -49596,25 +49599,36 @@ class LlamaCppBackend:
                         else None
                     ),
                 )
+                # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
+                _spill_mtp_cached = bool(
+                    _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
+                )
+                _spill_mtp_under_floor = _spill_mtp_below_floor(
+                    _spill_mtp_share, cached = _spill_mtp_cached
+                )
                 # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
                 _spill_mtp_stands_down = (
                     _spec_canon == "auto"
                     and spec_draft_n_max is None
                     and _extra_args_spec_draft_n_max(extra_args) is None
                     and (
-                        _spill_mtp_below_floor(
-                            _spill_mtp_share,
-                            # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
-                            cached = bool(
-                                _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
-                            ),
-                        )
+                        _spill_mtp_under_floor
                         or _spill_mtp_host_too_weak(
                             _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
                         )
                         or _spill_mtp_paging_now
                     )
                 )
+                if _spill_mtp_stands_down and _spill_mtp_under_floor and not _spill_mtp_paging_now:
+                    # The generic "Hybrid Mamba ... partial CPU offload" line below hides this reason.
+                    logger.info(
+                        "Auto: the routed experts keep a %.3f resident share on the GPU, under the %.2f "
+                        "spilled MTP floor (%s the expert cache); standing the MTP head down. "
+                        "Choose MTP explicitly, or set a draft depth, to force it.",
+                        _spill_mtp_share,
+                        _spill_mtp_floor(cached = _spill_mtp_cached),
+                        "with" if _spill_mtp_cached else "without",
+                    )
                 if _spill_mtp_paging_now and _spill_mtp_stands_down:
                     logger.info(
                         "Auto: no expert cache, and the %.1f GB of experts left on the CPU do not fit in "
