@@ -204,6 +204,7 @@ from .vision import (
     _resolve_offload_embedding,
     gguf_input_embedding_on_host,
     offload_input_embedding,
+    restore_embedding_for_trained_tokens,
     restore_input_embedding,
     settle_gguf_host_embedding,
 )
@@ -6005,6 +6006,7 @@ class FastLlamaModel:
         lora_config = LoraConfig(**arguments)
         if train_embed_tokens and restore_input_embedding(model):
             print("Unsloth: Moved the offloaded input embedding back to the GPU to train it.")
+        restore_embedding_for_trained_tokens(model, lora_config)
         input_embeddings_device = model.get_input_embeddings().weight.device
         if is_classification:
             output_embeddings_device = model.score.weight.device

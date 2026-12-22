@@ -1351,9 +1351,11 @@ def _input_side_embeddings(model):
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     head = _head_weight_no_decode(out_embed)
     found = [main]
+    # trainable_token_indices reads this table past the offload hooks, so it stays on the card.
+    trained_table = getattr(getattr(main, "token_adapter", None), "base_layer", None)
     for module in model.modules():
         # Embeddings only: `weight` on a packed Linear decodes it.
-        if module is main or not isinstance(module, torch.nn.Embedding):
+        if module in (main, trained_table) or not isinstance(module, torch.nn.Embedding):
             continue
         weight = getattr(module, "weight", None)
         if (
@@ -1535,6 +1537,12 @@ def offload_spare_embeddings(model, require_frozen = True):
             continue
         candidates.append(embedding)
     return offload_input_embedding(model, candidates) if candidates else 0
+
+
+def restore_embedding_for_trained_tokens(model, lora_config):
+    """PEFT's trainable_token_indices looks rows up in the table itself, past the offload hooks: it must be on the card."""
+    if getattr(lora_config, "trainable_token_indices", None) and restore_input_embedding(model):
+        print("Unsloth: Moved the offloaded input embedding back to the GPU to train its tokens.")
 
 
 def restore_input_embedding(model):
@@ -7473,6 +7481,7 @@ class FastBaseModel:
         lora_config = LoraConfig(
             **{k: v for k, v in local_variables.items() if k in allowed_parameters},
         )
+        restore_embedding_for_trained_tokens(model, lora_config)
         from .loader_utils import enable_composite_gradient_checkpointing
         from .remote_moe_shims import prepare_remote_moe_for_training
 
