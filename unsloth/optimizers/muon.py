@@ -809,7 +809,7 @@ _FUSED_APPLY_MIN_NUMEL = 1 << 18
 
 
 def _fused_apply_ok(device, targets):
-    if device.type != "cuda" or torch.version.hip is not None or _FUSED_APPLY_BROKEN:
+    if device.type != "cuda" or _is_rocm_torch(torch) or _FUSED_APPLY_BROKEN:
         return False
     if os.environ.get(_FUSED_APPLY_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
         return False

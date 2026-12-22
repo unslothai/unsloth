@@ -222,6 +222,7 @@ def test_muon_gates_recognise_rocm_tagged_builds(monkeypatch):
     assert muon._ns_dtype(dev, None) == torch.bfloat16
     assert muon._gram_stack_bytes(dev, 512, 2048, torch.bfloat16) == 0
     assert muon._gram_gpu_planned_rows(dev) is None
+    assert muon._fused_apply_ok(dev, [torch.zeros(1024, 1024)]) is False
     with torch.no_grad():
         assert (
             muon._use_half_gram(torch.empty(2048, 2056, dtype = torch.bfloat16), torch.bfloat16)
@@ -242,6 +243,7 @@ def test_muon_gates_recognise_rocm_tagged_builds(monkeypatch):
     assert muon._ns_dtype(dev, None) == torch.float16
     assert muon._gram_stack_bytes(dev, 512, 2048, torch.bfloat16) > 0
     assert muon._gram_gpu_planned_rows(dev) is not None
+    assert muon._fused_apply_ok(dev, [torch.zeros(1024, 1024)]) is True
     with torch.no_grad():
         assert (
             muon._use_half_gram(torch.empty(2048, 2056, dtype = torch.bfloat16), torch.bfloat16)
