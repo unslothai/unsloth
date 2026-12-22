@@ -13223,14 +13223,13 @@ def _moe_cpu_miss_host_wins(
     physical_cores: Optional[int],
     vram_total_mib: Optional[float],
     platform: str,
-    min_cores: int = _MOE_CPU_MISS_MIN_PHYSICAL_CORES,
 ) -> bool:
     """Whether CPU-computed expert misses should beat uploading them on this host. Unknown link or cores = False."""
     if not any(str(platform or "").startswith(p) for p in _MOE_CPU_MISS_PLATFORMS):
         return False
     if link_gbps is None or link_gbps <= 0 or link_gbps > _MOE_CPU_MISS_MAX_LINK_GBPS:
         return False
-    if physical_cores is None or physical_cores < min_cores:
+    if physical_cores is None or physical_cores < _MOE_CPU_MISS_MIN_PHYSICAL_CORES:
         return False
     return vram_total_mib is not None and (
         _MOE_CPU_MISS_MIN_VRAM_MIB <= vram_total_mib <= _MOE_CPU_MISS_MAX_VRAM_MIB
@@ -13248,10 +13247,10 @@ def _moe_cpu_miss_link_gbps(
     return values.pop() if len(values) == 1 else None
 
 
-# ROCm CPU misses (unslothai/llama.cpp#799); 6 cores = the measured host.
+# ROCm CPU misses (unslothai/llama.cpp#799), opt-in: on an RX 9060 XT behind a PCIe 3 slot Qwen4 UD-IQ3_XXS decodes 11 to
+# 19% slower with them.
 _HIP_CPU_EXPERTS_ENV = "GGML_HIP_CPU_EXPERTS"
 _LLAMA_MOE_CPU_MISS_DEV_SHARE_ENV = "LLAMA_MOE_CPU_MISS_DEV_SHARE"
-_MOE_CPU_MISS_ROCM_MIN_PHYSICAL_CORES = 6
 # Every string #799 adds: a build missing any one predates the fix (without DEV_SHARE a full cache freezes).
 _ROCM_CPU_MISS_LLAMA_STRINGS = (
     _LLAMA_MOE_CPU_MISS_ENV,
@@ -13262,74 +13261,6 @@ _ROCM_CPU_MISS_LLAMA_STRINGS = (
     "ggml_backend_host_alloc_coherent",
 )
 _ROCM_CPU_MISS_HIP_STRINGS = (_HIP_CPU_EXPERTS_ENV, "ggml_backend_host_alloc_coherent")
-_PCIE_GTS_GEN = {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5, 64.0: 6}
-_PCI_BDF_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$")
-
-
-def _sysfs_read(path: str) -> Optional[str]:
-    try:
-        with open(path, "r", encoding = "utf-8", errors = "replace") as f:
-            return f.read().strip()
-    except OSError:
-        return None
-
-
-def _sysfs_link_caps(dev_dir: str) -> Optional[tuple[int, int]]:
-    """(PCIe gen, lanes) from max_link_*: the current_link_* values drop at idle."""
-    speed = _sysfs_read(os.path.join(dev_dir, "max_link_speed"))
-    width = _sysfs_read(os.path.join(dev_dir, "max_link_width"))
-    try:
-        gts = float(str(speed).split()[0])
-        lanes = int(str(width))
-    except (ValueError, IndexError):
-        return None
-    gen = _PCIE_GTS_GEN.get(gts)
-    return (gen, lanes) if gen and lanes > 0 else None
-
-
-def _amd_host_link_gbps(
-    total_mib: Optional[float] = None, sysfs_root: str = "/sys"
-) -> Optional[float]:
-    """Slowest PCIe hop (GB/s) from the AMD GPU to the root complex, else None. An RDNA card's on-board switch reports 32 GT/s whatever the slot, so each hop is capped by its slower end."""
-    if not sys.platform.startswith("linux"):
-        return None
-    base = os.path.join(sysfs_root, "bus", "pci", "devices")
-    try:
-        names = sorted(os.listdir(base))
-    except OSError:
-        return None
-    cards = []
-    for name in names:
-        dev = os.path.realpath(os.path.join(base, name))
-        if _sysfs_read(os.path.join(dev, "vendor")) != "0x1002":
-            continue
-        if not str(_sysfs_read(os.path.join(dev, "class")) or "").startswith("0x03"):
-            continue
-        vram = _sysfs_read(os.path.join(dev, "mem_info_vram_total"))
-        try:
-            vram_mib = int(vram) / (1024 * 1024) if vram is not None else None
-        except ValueError:
-            vram_mib = None
-        if vram_mib is None:
-            continue
-        if total_mib is not None and abs(vram_mib - float(total_mib)) > 512:
-            continue
-        cards.append(dev)
-    if len(cards) != 1:
-        return None
-    gbps: Optional[float] = None
-    node = cards[0]
-    while _PCI_BDF_RE.match(os.path.basename(node)):
-        parent = os.path.dirname(node)
-        if not _PCI_BDF_RE.match(os.path.basename(parent)):
-            break
-        mine, theirs = _sysfs_link_caps(node), _sysfs_link_caps(parent)
-        if mine is None or theirs is None:
-            return None
-        hop = _PCIE_LANE_GBPS[min(mine[0], theirs[0])] * min(mine[1], theirs[1])
-        gbps = hop if gbps is None else min(gbps, hop)
-        node = parent
-    return gbps
 
 
 def _moe_cpu_miss_physical_cores() -> Optional[int]:
@@ -13870,10 +13801,6 @@ def _hip_pin_env(
     lib_dir: Optional[Path] = None,
     switch_env: Optional[Mapping[str, str]] = None,
     cmd: Optional[Sequence[str]] = None,
-    qwen4: bool = False,
-    gpu_total_mib: Optional[float] = None,
-    host_link_gbps: Optional[Union[float, Callable[[], Optional[float]]]] = None,
-    physical_cores: Optional[Union[int, Callable[[], Optional[int]]]] = None,
 ) -> Optional[dict]:
     """``env`` plus the default-on ROCm pins this launch qualifies for, or None. ``arch`` is the one GPU's base gfx
     target (a callable is only asked once the backend and device count qualify); without ROCm torch, ``listed``
@@ -13883,42 +13810,17 @@ def _hip_pin_env(
         return None
     hip_libs = _GGML_GPU_LIB_GLOBS["hip"]
     added: dict = {}
-    _cpu_miss_switch = _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env)
     if (
         cmd is not None
-        and (qwen4 or _cpu_miss_switch == "on")
-        and _cpu_miss_switch != "off"
+        and _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env) == "on"
         and _argv_moe_cache_enabled(cmd)
         and _LLAMA_MOE_CPU_MISS_ENV not in env
         and _HIP_CPU_EXPERTS_ENV not in env
         and all(_lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, s) for s in _ROCM_CPU_MISS_LLAMA_STRINGS)
         and all(_lib_reads_env(lib_dir, hip_libs, s) for s in _ROCM_CPU_MISS_HIP_STRINGS)
     ):
-        if _cpu_miss_switch == "on":
-            _cpu_miss_on = True
-        else:
-            _link = host_link_gbps() if callable(host_link_gbps) else host_link_gbps
-            _cores = physical_cores() if callable(physical_cores) else physical_cores
-            _cpu_miss_on = _moe_cpu_miss_host_wins(
-                _link,
-                _cores,
-                gpu_total_mib,
-                sys.platform,
-                min_cores = _MOE_CPU_MISS_ROCM_MIN_PHYSICAL_CORES,
-            )
-            logger.info(
-                "ROCm MoE CPU misses: %s by the host rule (AMD slot link %s GB/s, limit %.2f; %s physical cores, min %d; "
-                "set %s=1 or 0 to override).",
-                "on" if _cpu_miss_on else "off",
-                "unknown" if _link is None else f"{_link:.2f}",
-                _MOE_CPU_MISS_MAX_LINK_GBPS,
-                "unknown" if _cores is None else _cores,
-                _MOE_CPU_MISS_ROCM_MIN_PHYSICAL_CORES,
-                _MOE_CPU_MISS_SWITCH_ENV,
-            )
-        if _cpu_miss_on:
-            added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
-            added[_HIP_CPU_EXPERTS_ENV] = "1"
+        added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
+        added[_HIP_CPU_EXPERTS_ENV] = "1"
     if (
         _moe_switch(_HIP_INPUT_BATCH_SWITCH, switch_env) != "off"
         and _CUDA_INPUT_BATCH_ENV not in env
@@ -53884,12 +53786,6 @@ class LlamaCppBackend:
                                 ),
                                 lib_dir = _llama_lib_dir(binary) if binary else None,
                                 cmd = run_cmd,
-                                qwen4 = self._is_qwen4_model(model_path),
-                                gpu_total_mib = total_by_idx.get(_pin_gpu_ids[0]),
-                                host_link_gbps = lambda _t = total_by_idx.get(
-                                    _pin_gpu_ids[0]
-                                ): _amd_host_link_gbps(_t),
-                                physical_cores = _moe_cpu_miss_physical_cores,
                             )
                         )
                         if _hip_env is not None:

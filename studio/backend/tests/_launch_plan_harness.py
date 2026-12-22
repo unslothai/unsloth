@@ -187,18 +187,20 @@ PROFILES = {
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
     # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
     "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
-    # ROCm build with the #799 HIP CPU expert switch and the pin opt-ins; "_nofix": no device-lookup share.
+    # ROCm build with the #799 HIP CPU expert switch and the pin opt-ins; "_on": the user's switch, "_on_nofix": without the
+    # device-lookup share.
     "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
-    "hip_cpu_miss_lib_nofix": {
+    "hip_cpu_miss_lib_on_nofix": {
         "pin_oi_lib": True,
         "hip_cpu_miss_lib": "nofix",
         "rocm_torch": "gfx1201",
+        "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
-    "hip_cpu_miss_lib_off": {
+    "hip_cpu_miss_lib_on": {
         "pin_oi_lib": True,
         "hip_cpu_miss_lib": True,
         "rocm_torch": "gfx1201",
-        "env": {"UNSLOTH_MOE_CPU_MISS": "0"},
+        "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
@@ -505,7 +507,7 @@ def cells(full = None):
     for group in ("rocm-linux", "cuda-linux"):
         for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
-    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_nofix", "hip_cpu_miss_lib_off"):
+    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_on_nofix", "hip_cpu_miss_lib_on"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
     add("rocm-linux", "qwen4_35b_a3b_iq3xxs", 16, 4, 64, "hip_cpu_miss_lib")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
@@ -1871,8 +1873,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
             d, g, name, *a, **k
         )
-        L._amd_host_link_gbps = lambda *a, **k: 15.76
-        L._moe_cpu_miss_physical_cores = lambda: 6
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = (
