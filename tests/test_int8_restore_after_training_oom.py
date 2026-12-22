@@ -263,3 +263,42 @@ def test_every_trainer_builds_from_the_template(tmp_path):
     built = next(line for line in run.stdout.splitlines() if line.startswith("BUILT")).split()[1:]
     for name in ("SFT", "DPO", "GRPO", "KTO", "Reward", "RLOO", "ORPO", "CPO"):
         assert f"Unsloth{name}Trainer" in built, (trl.__version__, built)
+
+
+def test_a_layer_without_room_on_the_gpu_merges_on_the_cpu(monkeypatch):
+    """A partly restored layer hands in its int8 / fp8 state as the quant state: its host weight is what merges."""
+    from unsloth import save
+
+    gpu = torch.device("cuda", 0)
+
+    class OnGPU(torch.Tensor):
+        device = property(lambda self: gpu)
+
+        def cpu(self):
+            return self.as_subclass(torch.Tensor)
+
+    class Host(torch.Tensor):
+        def to(self, *args, **kwargs):
+            if gpu in args:
+                raise torch.cuda.OutOfMemoryError("no room")
+            return self.as_subclass(torch.Tensor).to(*args, **kwargs)
+
+    class State:
+        _unsloth_packed_weight_state = True
+        dtype = torch.bfloat16
+
+        def dequantize(self, W):
+            return W.to(gpu)
+
+    base = torch.nn.Linear(4, 6, bias = False, dtype = torch.bfloat16)
+    base.__dict__["_unsloth_fp8_lora"] = state = State()
+    layer = save.Peft_Linear.__new__(save.Peft_Linear)
+    torch.nn.Module.__init__(layer)
+    layer.base_layer = base
+    W, A, B = base.weight.detach(), torch.randn(2, 4), torch.randn(6, 2)
+    parts = (W.as_subclass(Host), state, A.as_subclass(OnGPU), B.as_subclass(OnGPU), 2.0, None)
+    monkeypatch.setattr(save, "get_lora_master_parameters_bias", lambda layer: parts)
+    merged, _ = save._merge_lora(layer, "proj")
+    expected = (W.float() + 2.0 * (B @ A)).to(torch.bfloat16)
+    assert merged.dtype == torch.bfloat16 and merged.device.type == "cpu"
+    torch.testing.assert_close(merged, expected)
