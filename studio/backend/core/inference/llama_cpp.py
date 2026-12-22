@@ -12411,6 +12411,19 @@ def _resident_moe_ubatch_entry(
     return None
 
 
+# The CUDA/HIP probe lists no GPU on a Mac, so all-Metal Qwen4 kept -ub 512 where the rule above raises it to 2048.
+# M5 Max: prompts +12 to +16%, logits equal to -ub 512, decode level. The compute buffers of the target and the MTP head
+# grew from 1,153 to 4,159 MiB together, far more than _estimate_compute_buffer_bytes says there.
+_METAL_MOE_UBATCH_ENV = "UNSLOTH_METAL_MOE_UBATCH"
+_METAL_MOE_UBATCH_GROWTH_MIB = 3072
+_METAL_MOE_UBATCH_SPARE_MIB = 1024
+
+
+def _metal_moe_ubatch_fits(footprint_mib: float, budget_mib: float) -> bool:
+    """Whether a launch of ``footprint_mib`` at -ub 512 leaves room for the larger compute buffers and some spare."""
+    return footprint_mib + _METAL_MOE_UBATCH_GROWTH_MIB + _METAL_MOE_UBATCH_SPARE_MIB <= budget_mib
+
+
 def _resident_moe_batch_ubatch(
     n_batch: Optional[int],
     n_ubatch: Optional[int],
@@ -46328,6 +46341,57 @@ class LlamaCppBackend:
                             _metal_fit_target_floor_mib = self._metal_fit_target_floor_mib()
                             if _metal_fit_target_floor_mib > 0:
                                 _metal_fit_target_floor_mib += _metal_media_wired_mib
+
+                        # After the context is final, so the larger micro-batch never shortens it.
+                        if (
+                            getattr(self, "_architecture", None) == "qwen4exp"
+                            and self._is_qwen4_model(model_path)
+                            and _moe_switch(_METAL_MOE_UBATCH_ENV) != "off"
+                            and not _user_named_batch
+                            and effective_ctx > 0
+                            and self._can_estimate_kv()
+                            and gpu_memory_mode != "manual"
+                            and not _paravirtual_cpu_forced
+                            and not _arch_gate_forced_cpu
+                            and self._moe_spill_batch_restore is None
+                            and not _device_selection_is_cpu(extra_args, os.environ)
+                            and not _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
+                            and _layer_count_keeps_every_layer_on_gpu(
+                                extra_args, os.environ, self.n_layers
+                            )
+                        ):
+                            _metal_ub_budget_mib = _apple_resident_budget_mib
+                            if _apple_wired is not None:
+                                _metal_ub_budget_mib = min(
+                                    _metal_ub_budget_mib,
+                                    _apple_wired_left_mib(_apple_wired)
+                                    * max(0.0, 1.0 - _flat_mtp_reserve),
+                                )
+                            _metal_ub_footprint_mib = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            )
+                            if _metal_moe_ubatch_fits(
+                                _metal_ub_footprint_mib, _metal_ub_budget_mib
+                            ):
+                                n_batch, n_ubatch = _resident_moe_batch_ubatch(
+                                    n_batch,
+                                    n_ubatch,
+                                    architecture = self._architecture,
+                                    experts_resident = True,
+                                    user_named_batch = False,
+                                )
+                                _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                model_size_fit += _METAL_MOE_UBATCH_GROWTH_MIB * 1024 * 1024
+                                _apple_model_size_fit += _METAL_MOE_UBATCH_GROWTH_MIB * 1024 * 1024
+                                logger.info(
+                                    "Metal: --ubatch-size %s for faster Qwen4 prompts (%s=0 keeps 512); "
+                                    "%.0f of %.0f MiB at context %d.",
+                                    _effective_ubatch,
+                                    _METAL_MOE_UBATCH_ENV,
+                                    _metal_ub_footprint_mib + _METAL_MOE_UBATCH_GROWTH_MIB,
+                                    _metal_ub_budget_mib,
+                                    effective_ctx,
+                                )
 
                         if (
                             intent.refuse_partial_gpu_fit
