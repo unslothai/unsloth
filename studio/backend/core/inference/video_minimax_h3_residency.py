@@ -494,6 +494,15 @@ def _env_on(name: str) -> bool:
     return str(os.environ.get(name, "")).strip().lower() not in ("0", "off", "false", "no")
 
 
+def _on_rocm() -> bool:
+    """The partial deferral and the staged promotion are unmeasured on AMD, which keeps the up-front pin."""
+    import torch
+
+    from .rocm_bf16 import is_rocm_torch
+
+    return is_rocm_torch(torch)
+
+
 def h3_deferred_prefix(
     top_bytes: int, block_bytes: list, budget_bytes: int
 ) -> Optional[tuple[int, int]]:
@@ -508,10 +517,19 @@ def h3_deferred_prefix(
         n += 1
     held = sum(block_bytes[:n])
     if n < len(block_bytes) and (
-        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < H3_DEFER_PARTIAL_MIN_BYTES
+        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < H3_DEFER_PARTIAL_MIN_BYTES or _on_rocm()
     ):
         return None
     return n, int(top_bytes) + held
+
+
+def h3_initial_fit_budget(deferred: Optional[int], whole: bool, read: Any) -> int:
+    """Budget of the initial fit. A partial deferral pins for seconds after ``deferred`` was read, so free VRAM is read
+    again: a stale budget could OOM the promotion, which leaves the denoiser fully streamed until the next load."""
+    if deferred is not None and whole:
+        return deferred
+    now = read()
+    return now if deferred is None else min(deferred, now)
 
 
 class _HostCopies:
@@ -541,7 +559,7 @@ def _staged_promote(
         if getattr(group, _PIN_DEFERRED_ATTR, False) and not is_resident(group)
         for host in (getattr(group, "cpu_param_dict", None) or {}).values()
     ]
-    if not tensors or not _env_on(H3_STAGED_PROMOTE_ENV):
+    if not tensors or not _env_on(H3_STAGED_PROMOTE_ENV) or _on_rocm():
         return nullcontext(0)
     from .diffusion_fast_load import fast_upload
 

@@ -16139,9 +16139,11 @@ class VideoBackend:
                         from .video_minimax_h3_residency import (
                             H3Residency,
                             h3_dit_resident_enabled,
+                            h3_initial_fit_budget,
                         )
 
                         pin_deferred = False
+                        pin_deferred_whole = False
                         pin_deferred_budget = 0
 
                         if denoiser_streamed in ("stream", "stream_lazy"):
@@ -16182,6 +16184,7 @@ class VideoBackend:
                                     residency = None
                                 elif not any(g.low_cpu_mem_usage for g in residency.blocks):
                                     # every block is promoted and released by the fit below
+                                    pin_deferred_whole = True
                                     denoiser_streamed = "stream"
                                     denoiser_single_host_copy = True
                             if denoiser_streamed == "stream_lazy":
@@ -16262,17 +16265,19 @@ class VideoBackend:
                                         fam.resolution_presets, key = lambda wh: wh[0] * wh[1]
                                     )
                                     residency.fit(
-                                        pin_deferred_budget
-                                        if pin_deferred
-                                        else _h3_residency_budget_bytes(
-                                            residency,
-                                            device,
-                                            width = big_w,
-                                            height = big_h,
-                                            frames = fam.default_num_frames,
-                                            te_streamed = bool(te_streamed),
-                                            te_scheme = text_encoder_quant_engaged,
-                                            pipe = pipe,
+                                        h3_initial_fit_budget(
+                                            pin_deferred_budget if pin_deferred else None,
+                                            pin_deferred_whole,
+                                            lambda: _h3_residency_budget_bytes(
+                                                residency,
+                                                device,
+                                                width = big_w,
+                                                height = big_h,
+                                                frames = fam.default_num_frames,
+                                                te_streamed = bool(te_streamed),
+                                                te_scheme = text_encoder_quant_engaged,
+                                                pipe = pipe,
+                                            ),
                                         ),
                                         initial = True,
                                     )

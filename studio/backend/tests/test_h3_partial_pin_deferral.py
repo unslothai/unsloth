@@ -225,9 +225,13 @@ def test_the_rest_pins_up_front_only_with_room(monkeypatch, ring, budget_mib, up
     assert res.streamed_rest_pins_up_front(r) is up_front
 
 
-def test_a_failed_promotion_leaves_every_block_streamed_and_pinned(monkeypatch, ring):
-    """The loader's own recovery: release_all, then pin what was deferred."""
-    r = _residency(monkeypatch, 5)
+@pytest.mark.parametrize("int8", [False, True])
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_failed_promotion_leaves_every_block_streamed_and_pinned(monkeypatch, ring, moved, int8):
+    """The loader's own recovery: release_all, then pin what was deferred; also when the block's weights had moved."""
+    if int8:
+        pytest.importorskip("torchao")
+    r = _residency(monkeypatch, 5, int8 = int8)
     budget = sum(r.block_bytes[:3])
     assert res.defer_resident_block_pins(r, budget)
     assert res.pin_streamed_block_groups(torch.nn.Module()) == (2, 2)
@@ -235,6 +239,8 @@ def test_a_failed_promotion_leaves_every_block_streamed_and_pinned(monkeypatch, 
 
     def failing(group):
         if group is r.blocks[1]:
+            if moved:
+                promote(group)
             raise torch.cuda.OutOfMemoryError("no room")
         promote(group)
 
@@ -268,3 +274,31 @@ def test_the_background_pin_takes_only_the_streamed_blocks(monkeypatch, ring):
     pipe = types.SimpleNamespace()
     assert res.defer_streamed_block_pins(pipe, torch.nn.Module(), "cuda") is not None
     assert seen == r.blocks[3:]
+
+
+def test_a_partial_deferral_reads_free_vram_again_before_the_fit():
+    reads: list = []
+
+    def read(value):
+        return lambda: reads.append(value) or value
+
+    assert (
+        res.h3_initial_fit_budget(10, False, read(7)) == 7
+    )  # another program took VRAM while the rest was pinned
+    assert res.h3_initial_fit_budget(10, False, read(12)) == 10
+    assert res.h3_initial_fit_budget(None, False, read(5)) == 5
+    assert reads == [7, 12, 5]
+    assert res.h3_initial_fit_budget(10, True, read(7)) == 10 and reads == [7, 12, 5]
+
+
+def test_amd_keeps_the_up_front_pin_and_the_per_tensor_copies(monkeypatch, ring):
+    import core.inference.rocm_bf16 as rocm
+
+    monkeypatch.setattr(rocm, "is_rocm_torch", lambda _torch: True)
+    assert res.h3_deferred_prefix(0, [4, 4], 4) is None
+    assert res.h3_deferred_prefix(0, [4, 4], 8) == (2, 8)  # a whole fit was deferred before too
+    r = _residency(monkeypatch, 2)
+    assert res.defer_resident_block_pins(r, sum(r.block_bytes))
+    with res._staged_promote(r.blocks, "cuda") as staged:
+        assert staged == 0
+    assert ring == []
