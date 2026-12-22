@@ -19,10 +19,7 @@ import {
 } from "../download-manager/download-manager-state";
 import type { ScanFolderStatus } from "../lib/scan-folder-status";
 import type { LocalSource } from "./constants";
-import {
-  bumpGgufVariantsCacheVersion,
-  getGgufVariantsCacheVersion,
-} from "./gguf-variants-cache-events";
+import { bumpGgufVariantsCacheVersion } from "./gguf-variants-cache-events";
 
 export type ModelInventoryFormat =
   | "gguf"
@@ -564,6 +561,9 @@ interface GgufVariantsCacheEntry {
 }
 
 const ggufVariantsCache = new Map<string, GgufVariantsCacheEntry>();
+/** The running batch that may still store its answer under a key: any later request for it, or an
+ *  invalidation, takes that away, as the batch may have read the disk before a change. */
+const ggufVariantsBatches = new Map<string, symbol>();
 
 function pruneGgufVariantsCache(now = Date.now()): void {
   for (const [key, entry] of ggufVariantsCache) {
@@ -618,6 +618,7 @@ function shareGgufVariants(
     }
     return result;
   });
+  ggufVariantsBatches.delete(key);
   ggufVariantsCache.delete(key);
   ggufVariantsCache.set(key, {
     expiresAt: now + GGUF_VARIANTS_TTL_MS,
@@ -700,10 +701,12 @@ export async function listLocalGgufVariants(
   targets: { id: string; localPath: string | null }[],
   hfToken?: string,
 ): Promise<(GgufVariantsResponse | null)[]> {
-  const asked = targets.map(({ id, localPath }) => {
+  const token = Symbol("batch");
+  const keys = targets.map(({ id, localPath }) => {
     const key = ggufVariantsCacheKey(id, hfToken, "offline", localPath, true);
     ggufVariantsCache.delete(key);
-    return { key, version: getGgufVariantsCacheVersion(id) };
+    ggufVariantsBatches.set(key, token);
+    return key;
   });
   const batch = withHubTimeout(GGUF_VARIANTS_TIMEOUT_MS, async (signal) => {
     const response = await authFetch("/api/hub/gguf-variants/local", {
@@ -728,11 +731,13 @@ export async function listLocalGgufVariants(
     (answer) => answer.results,
     () => [],
   );
-  return targets.map(({ id }, i) => {
+  return keys.map((key, i) => {
     const listing = results[i] ?? null;
-    // Invalidated meanwhile: the answer may predate the change, so later readers ask again.
-    if (listing && getGgufVariantsCacheVersion(id) === asked[i].version) {
-      void shareGgufVariants(asked[i].key, true, Promise.resolve(listing));
+    if (ggufVariantsBatches.get(key) === token) {
+      ggufVariantsBatches.delete(key);
+      if (listing) {
+        void shareGgufVariants(key, true, Promise.resolve(listing));
+      }
     }
     return listing;
   });
@@ -765,13 +770,16 @@ export async function checkCheckpointUpdate(
 export function invalidateGgufVariantsCache(repoId?: string): void {
   if (!repoId) {
     ggufVariantsCache.clear();
+    ggufVariantsBatches.clear();
     bumpGgufVariantsCacheVersion();
     return;
   }
   const repoPrefix = `${repoId}::`.toLowerCase();
-  for (const key of ggufVariantsCache.keys()) {
-    if (key.toLowerCase().startsWith(repoPrefix)) {
-      ggufVariantsCache.delete(key);
+  for (const entries of [ggufVariantsCache, ggufVariantsBatches]) {
+    for (const key of entries.keys()) {
+      if (key.toLowerCase().startsWith(repoPrefix)) {
+        entries.delete(key);
+      }
     }
   }
   bumpGgufVariantsCacheVersion(repoId);

@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import * as cacheEvents from "../src/features/hub/inventory/gguf-variants-cache-events.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Listing = { repo_id: string; variants: { quant: string; downloaded: boolean }[] };
@@ -47,7 +46,7 @@ function loadApi(reply: (url: string, init: RequestInit) => Reply | Promise<Repl
     "@/features/hub/stores/inventory-events": { bumpInventoryVersion: () => undefined },
     "@/lib/model-lifecycle-events": {},
     "../download-manager/download-manager-state": {},
-    "./gguf-variants-cache-events": cacheEvents,
+    "./gguf-variants-cache-events": { bumpGgufVariantsCacheVersion: () => undefined },
   });
   return { api, requests };
 }
@@ -162,4 +161,56 @@ test("a batch answer from before an invalidation is not shared", async () => {
   assert.equal((await batch)[0]?.repo_id, "o/a");
   await api.listGgufVariants("o/a", undefined, { localOnly: true, includeCacheLocations: true });
   assert.equal(requests.length, 2);
+});
+
+for (const newer of ["batch", "single"] as const) {
+  test(`a delayed batch cannot replace a newer ${newer} listing`, async () => {
+    const id = "org/Model-GGUF";
+    const fresh = listing(id);
+    fresh.variants[0].quant = "Q8_0";
+    let release!: (reply: Reply) => void;
+    const pending = new Promise<Reply>((resolve) => {
+      release = resolve;
+    });
+    const { api } = loadApi((_url, init) => {
+      if (!init.body) return { ok: true, body: fresh };
+      if (sentIds(init).length > 1) return pending;
+      return { ok: true, body: { results: [fresh] } };
+    });
+    const single = () =>
+      api.listGgufVariants(id, undefined, {
+        localOnly: true,
+        includeCacheLocations: true,
+      });
+    // The first scan finished reading Q4, but another folder delayed its response.
+    const older = api.listLocalGgufVariants([target(id), target("org/slow")]);
+    const current = newer === "batch"
+      ? (await api.listLocalGgufVariants([target(id)]))[0]
+      : await single();
+    assert.equal(current?.variants[0].quant, "Q8_0");
+    release({ ok: true, body: { results: [listing(id), null] } });
+    await older;
+    assert.equal((await single()).variants[0].quant, "Q8_0");
+  });
+}
+
+test("a delayed batch stays replaced after the newer answer leaves the cache", async () => {
+  let release: () => void = () => undefined;
+  const { api, requests } = loadApi((url, init) => {
+    if (!init.body) return { ok: true, body: listing("o/a") };
+    return sentIds(init).includes("o/slow")
+      ? new Promise<Reply>((resolve) => {
+          release = () => resolve(answerAll(url, init));
+        })
+      : answerAll(url, init);
+  });
+  const older = api.listLocalGgufVariants([target("o/a"), target("o/slow")]);
+  await api.listLocalGgufVariants([target("o/a")]);
+  // The shared cache holds 64 models: a larger library pushes the newer answer out.
+  await api.listLocalGgufVariants(Array.from({ length: 70 }, (_, i) => target(`o/${i}`)));
+  release();
+  await older;
+  const before = requests.length;
+  await api.listGgufVariants("o/a", undefined, { localOnly: true, includeCacheLocations: true });
+  assert.equal(requests.length, before + 1);
 });
