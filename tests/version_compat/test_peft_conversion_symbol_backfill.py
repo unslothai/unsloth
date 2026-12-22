@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.version_compat._fetch import NETWORK_ERRORS, read_url
+
 
 def _load_import_fixes():
     """Loads import_fixes.py by path: importing unsloth runs _gpu_init.py, which needs NumPy."""
@@ -180,13 +182,12 @@ def _peft_converter_source():
         if token:
             request.add_header("Authorization", f"Bearer {token}")
         try:
-            with urllib.request.urlopen(request, timeout = 15) as response:
-                return response.read().decode("utf-8", errors = "replace")
+            return read_url(request, 15).decode("utf-8", errors = "replace")
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 pytest.skip(f"GitHub fetch failed ({exc.code}) for {url}")
             return None
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except NETWORK_ERRORS as exc:
             pytest.skip(f"GitHub fetch failed ({exc}) for {url}")
 
     flat = fetch(base + "transformers_weight_conversion.py")
@@ -999,7 +1000,6 @@ def _fetch_conversion_mapping_source():
     """Fetches the upstream conversion map over the network so the canary also runs in the
     pytest-only job, where transformers is absent and local comparisons skip."""
     import os
-    import urllib.error
     import urllib.request
 
     url = (
@@ -1011,9 +1011,8 @@ def _fetch_conversion_mapping_source():
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout = 15) as response:
-            return response.read().decode("utf-8", errors = "replace")
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
+        return read_url(request, 15).decode("utf-8", errors = "replace")
+    except NETWORK_ERRORS:
         return None
 
 
