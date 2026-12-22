@@ -48,6 +48,7 @@ import {
   newSideChatId,
   saveSideChat,
   sideChatTitle,
+  tabSideChatTemporary,
   useSideChatHistory,
 } from "../stores/side-chat-history";
 
@@ -138,7 +139,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     else bindSideChatTab(tabId, null);
     let named: string | null = null;
     const name = () => {
-      const title = temporary ? "" : threadTitle(aui.thread().getState().messages);
+      const title = temporary || tabSideChatTemporary(tabId) ? "" : threadTitle(aui.thread().getState().messages);
       if (title === named) return;
       named = title;
       useBrowserStore.getState().updateTab(tabId, { title });
@@ -198,8 +199,9 @@ function threadTitle(messages: readonly unknown[]): string {
 function useReopen(tabId: string): (session: SideChatSession) => void {
   const aui = useAui();
   return (session) => {
-    aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+    // Bound first: the import saves under whatever the tab is bound to.
     bindSideChatTab(tabId, session.id);
+    aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
   };
 }
 

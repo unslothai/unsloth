@@ -13,6 +13,7 @@ import {
   saveSideChat,
   sideChatTitle,
   storedSideChats,
+  tabSideChatTemporary,
   useSideChatHistory,
 } from "../src/features/chat/stores/side-chat-history.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
@@ -51,11 +52,17 @@ test("a temporary chat's side chats never reach storage, even saved before it tu
   bindSideChatTab("tab1", "kept");
   assert.deepEqual(closed("new:x"), ["n1"]);
   assert.deepEqual(stored().sessions.map((session) => session.id), ["kept"]);
+  // Reopened once its chat is no longer temporary, it saves unmarked.
+  bindSideChatTab("tab2", "n1");
+  assert.equal(tabSideChatTemporary("tab2"), true);
+  save("n1", "new:x");
+  assert.deepEqual(stored().sessions.map((session) => session.id), ["kept"]);
   // A new window restores no tabs to release a binding.
   assert.equal("open" in stored(), false);
   const side = readSrc("features/chat/components/side-chat.tsx");
   assert.doesNotMatch(side, /temporary = (false|state\.incognito)/);
-  assert.match(side, /const title = temporary \? "" : threadTitle\(/);
+  assert.match(side, /const title = temporary \|\| tabSideChatTemporary\(tabId\) \? "" : threadTitle\(/);
+  assert.match(side, /bindSideChatTab\(tabId, session\.id\);\s*aui\.thread\(\)\.import\(session\.repo/);
 });
 
 test("a side chat is named after its first question and says how long ago it was", async () => {

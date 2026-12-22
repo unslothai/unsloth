@@ -128,8 +128,19 @@ export function newSideChatId(): string {
   return `side-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function saveSideChat(session: SideChatSession): void {
+/** The side chat a tab shows was asked while its chat was temporary. */
+export function tabSideChatTemporary(tabId: string): boolean {
+  const { open, sessions } = useSideChatHistory.getState();
+  return sessions.some(
+    (session) => session.id === open[tabId] && session.temporary === true,
+  );
+}
+
+export function saveSideChat(given: SideChatSession): void {
   useSideChatHistory.setState((state) => {
+    const before = state.sessions.find((entry) => entry.id === given.id);
+    // For good: reopened later, it must not reach storage.
+    const session = before?.temporary ? { ...given, temporary: true } : given;
     const others = state.sessions.filter((entry) => entry.id !== session.id);
     const sessions = [session, ...others];
     const perChat = new Map<string, number>();
