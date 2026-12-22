@@ -1389,7 +1389,11 @@ def refuse_training_host_tables(
             names = [names]
         if isinstance(names, (list, tuple, set, dict)):
             asked += [str(name) for name in names]
+    # PEFT matches a string target_modules against the whole module name as a regex.
+    pattern = target_modules if isinstance(target_modules, str) else None
     for table in tables:
+        if pattern not in (None, "all-linear") and re.fullmatch(pattern, table):
+            asked.append(table)
         for name in asked:
             if table == name or table.endswith("." + name):
                 raise ValueError(

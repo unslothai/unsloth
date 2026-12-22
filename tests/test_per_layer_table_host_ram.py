@@ -169,6 +169,7 @@ def test_the_table_keeps_its_dtype_and_its_rows_follow_the_model(dtype):
     [
         dict(modules_to_save = ["embed_tokens_per_layer"], target_modules = ["q_proj"]),
         dict(modules_to_save = None, target_modules = ["q_proj", "embed_tokens_per_layer"]),
+        dict(modules_to_save = None, target_modules = r"(.*\.)?(q_proj|embed_tokens_per_layer)"),
         dict(
             modules_to_save = None,
             target_modules = "all-linear",
@@ -183,4 +184,5 @@ def test_training_a_table_in_host_ram_is_refused(asked):
     with pytest.raises(ValueError, match = "kept in host RAM"):
         vision.refuse_training_host_tables(model, **asked)
     vision.refuse_training_host_tables(model, ["embed_tokens", "lm_head"], ["q_proj"])
+    vision.refuse_training_host_tables(model, None, r"(.*\.)?(q_proj|embed_tokens)")
     vision.refuse_training_host_tables(_Decoder(), **asked)
