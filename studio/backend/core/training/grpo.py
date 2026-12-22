@@ -151,9 +151,10 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
 
 
 # A fraction is one number: grade it by its value, not by its denominator.
+_INTEGER = r"[+-]?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
 _FRACTION = _re.compile(
-    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
-    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+    rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
+    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
 
 
@@ -163,10 +164,11 @@ def _trailing_fraction(text: str, number_end: int):
         top, bottom, sign, latex_top, latex_bottom = match.groups()
         if match.end(2 if top is not None else 5) != number_end:
             continue
+        if top is None:
+            top, bottom = latex_top, latex_bottom
         try:
-            if top is not None:
-                return int(top) / int(bottom)
-            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+            value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
+            return -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
             return None
     return False

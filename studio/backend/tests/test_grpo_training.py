@@ -198,7 +198,7 @@ def test_numeric_match_compares_whole_fractions():
             "1,000/4",
             "Use 1/2 cup.",
         ],
-        ["2", "0.5", "3", "2.5", "4", "0.5"],
+        ["2", "0.5", "3", "2.5", "250", "0.5"],
     ) == [0, 1, 1, 1, 1, 1]
     assert _score({**spec, "extract": "last_line"}, ["work\nAnswer: 3/4"], ["0.75"]) == [1]
 
@@ -212,6 +212,28 @@ def test_numeric_match_keeps_fractions_before_a_comma(mode):
         [half, half, "1/0, undefined", "0.5", "1/2,500"],
         ["0.5", "2", "0", "1/2, exactly", "0.5"],
     ) == [1, 0, 0, 1, 0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "fraction, value, denominator",
+    [
+        ("1,000/2", "500", "2"),
+        ("1/2,500, roughly", "0.0004", "2500"),
+        ("-3,000 / 1,000,", "-3", "1000"),
+        (r"-\frac{1,500}{3}", "-500", "3"),
+        (r"$\frac{1}{1,000}$", "0.001", "1000"),
+    ],
+)
+def test_numeric_match_reads_thousands_separators_in_fractions(mode, fraction, value, denominator):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [fraction, fraction, value, denominator]
+    assert _score(spec, completions, [value, denominator, fraction, fraction]) == [1, 0, 1, 0]
+
+
+def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
+    parse_number = _grpo_module().parse_number
+    assert [parse_number(t) for t in ("12,34/2", "1/2,50", "1/2,5000")] == [2, 250, 25000]
 
 
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
