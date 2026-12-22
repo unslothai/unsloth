@@ -1319,6 +1319,7 @@ def _miss(
     link = PCIE3_X16,
     cores = 16,
     vram = 12282,
+    cpu_share = False,
 ):
     return (
         lc._cuda_pin_env(
@@ -1333,6 +1334,7 @@ def _miss(
             gpu_total_mib = vram,
             host_link_gbps = lambda: link,
             physical_cores = lambda: cores,
+            cpu_share = cpu_share,
         )
         or {}
     )
@@ -1394,3 +1396,13 @@ def test_cpu_miss_non_linux_default_off(miss_lib, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert MISS not in _miss(miss_lib)
     assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"})[MISS] == "1"
+
+
+def test_cpu_miss_keeps_workers_pinned(miss_lib):
+    pin = "GGML_CPU_EXPERT_PIN"
+    share = {"cmd": SHARE_CMD, "cpu_share": True}
+    out = _miss(miss_lib, **share)
+    assert out[MISS] == out["LLAMA_MOE_CPU_POOL"] == "1" and pin not in out
+    assert pin not in _miss(None, env = {MISS: "1"}, **share)
+    assert _miss(miss_lib, link = PCIE4_X16, **share)[pin] == "0"
+    assert _miss(miss_lib, env = {MISS: "0"}, **share)[pin] == "0"

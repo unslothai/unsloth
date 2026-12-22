@@ -13203,8 +13203,7 @@ def _argv_fit_on_max_target(cmd: Sequence[str], env: Mapping[str, str], max_mib:
 # 69.0 vs 68.8 (the split path: 70.3 and 61.4).
 _MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
 _LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
-# The pool pins each worker to one CPU, so other work on one of those CPUs stalls every job. Qwen4-35B-A3B Q4 on an RTX 5060 Ti
-# held to 8 GB, 16 cores, 8 of them busy: 6.9 tok/s pinned, 79.3 with 0. Idle CPU: 79.7 and 79.6, same text.
+# 0 = the pool's workers may change CPU: pinned, other work fixed to one of their CPUs stalls every job (6.9 vs 79.3 tok/s).
 _GGML_CPU_EXPERT_PIN_ENV = "GGML_CPU_EXPERT_PIN"
 # llama.cpp LLAMA_MOE_CPU_MISS: compute expert-cache misses on a CPU pool, promote to VRAM after LLAMA_MOE_CPU_POOL_PROMOTE
 # uses. Wins on spilled Qwen4 only behind a slow host link (PR #24792 has the per-host table); not bit-identical (KLD 0.023).
@@ -13726,8 +13725,6 @@ def _cuda_pin_env(
         and _argv_moe_cpu_share(cmd) > 0
     ):
         added[_LLAMA_MOE_CPU_POOL_ENV] = "1"
-        if _GGML_CPU_EXPERT_PIN_ENV not in env:
-            added[_GGML_CPU_EXPERT_PIN_ENV] = "0"
     _cpu_miss_switch = _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env)
     if (
         (qwen4 or _cpu_miss_switch == "on")
@@ -13758,6 +13755,13 @@ def _cuda_pin_env(
             added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
             if _LLAMA_MOE_CPU_POOL_PROMOTE_ENV not in env:
                 added[_LLAMA_MOE_CPU_POOL_PROMOTE_ENV] = _MOE_CPU_MISS_PROMOTE
+    if (
+        _LLAMA_MOE_CPU_POOL_ENV in added
+        and _GGML_CPU_EXPERT_PIN_ENV not in env
+        # CPU misses run the pool with other worker defaults, measured only pinned.
+        and added.get(_LLAMA_MOE_CPU_MISS_ENV, env.get(_LLAMA_MOE_CPU_MISS_ENV)) in (None, "", "0")
+    ):
+        added[_GGML_CPU_EXPERT_PIN_ENV] = "0"
     qwen38_spilled_mtp = (
         qwen38_gqa6
         and (gpu_total_mib or 0) >= _QWEN38_PACK_MIN_TOTAL_MIB
