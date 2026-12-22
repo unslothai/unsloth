@@ -314,6 +314,7 @@ from .diffusion_memory import (
     stop_background_pins,
     refine_balanced_plan_for_components,
     refine_memory_plan_for_components,
+    stream_two_tower_plan,
     refine_plan_from_loaded_weights,
     prefer_whole_module_offload,
     whole_tier_request_costs,
@@ -15879,6 +15880,7 @@ class DiffusionBackend:
                     # Apply planned placement; apply_memory_plan returns what actually engaged, so status stays honest.
                     self._raise_if_load_cancelled(_load_token)
                     # a refinement may have re-tiered the plan; routed encoders need group offload
+                    plan = stream_two_tower_plan(pipe, plan, logger)
                     plan = self._small_host_plan(pipe, plan, fam, logger)
                     plan = refine_plan_for_multigpu(pipe, plan, logger)
                     from .diffusion_tp2 import engage_for_plan as _tp2_engage

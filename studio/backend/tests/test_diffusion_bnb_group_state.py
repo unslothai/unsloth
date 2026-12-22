@@ -6,6 +6,8 @@
 Ideogram 4 nf4 has 4-bit layers outside its blocks. Their group has no stream, so diffusers offloads it with
 ``module.to("cpu")``, which also moves the scales, and onloads ``.data`` alone."""
 
+import types
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -74,3 +76,43 @@ def test_the_group_parameters_of_a_model_are_covered_too():
     )
     group._offload_to_memory()
     assert weight.quant_state.device == "cuda"
+
+
+def _plan(policy, backend = "cuda"):
+    return dm.MemoryPlan(
+        requested_mode = "auto",
+        offload_policy = policy,
+        vae_tiling = True,
+        vae_slicing = True,
+        device_memory = dm.DeviceMemory(backend, backend, "discrete_vram", 11600, 12288),
+        estimates = {},
+    )
+
+
+def _tower(quantized = True):
+    return _linear4bit() if quantized else torch.nn.Linear(4, 4)
+
+
+@pytest.mark.parametrize(
+    "case, streamed",
+    [
+        ("4bit", True),
+        ("dense", False),
+        ("one_tower", False),
+        ("group", False),
+        ("xpu", False),
+        ("off", False),
+    ],
+)
+def test_two_4bit_towers_stream_instead_of_whole_module_offload(case, streamed, monkeypatch):
+    if case == "off":
+        monkeypatch.setenv(dm.TWO_TOWER_STREAM_ENV, "0")
+    pipe = types.SimpleNamespace(transformer = _tower(case != "dense"))
+    if case != "one_tower":
+        pipe.unconditional_transformer = _tower(case != "dense")
+    plan = _plan("group" if case == "group" else "model", "xpu" if case == "xpu" else "cuda")
+    got = dm.stream_two_tower_plan(pipe, plan)
+    assert (got is not plan) == streamed
+    if streamed:
+        assert got.offload_policy == "group" and got.stream_text_encoders and got.stream_transformer
+        assert got.vae_tiling and "two 4-bit denoisers" in got.reasons[-1]
