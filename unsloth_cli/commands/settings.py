@@ -141,6 +141,7 @@ _MODEL_COLLECTION_KEYS: frozenset[str] = frozenset(
         "openai_api_model_aliases",
     }
 )
+_CUSTOM_TRANSLATE_MODEL = "custom"
 # Studio's limits (MAX_MODEL_ALIASES, MAX_PINNED_MODELS). It ignores every alias when there are too many.
 _MAX_ALIASES = 100
 _MAX_PINS = 512
@@ -268,7 +269,21 @@ def read_studio_settings(studio_home: Path) -> dict[str, Any]:
 def _is_local_model(entry: Any) -> bool:
     if isinstance(entry, dict):
         entry = entry.get("model")
-    return isinstance(entry, str) and _LOCAL_MODEL.match(entry) is not None
+    if not isinstance(entry, str) or not entry:
+        return False
+    if _LOCAL_MODEL.match(entry):
+        return True
+    try:
+        return Path(entry).exists()  # Studio's own rule for a relative path such as outputs/embed.
+    except (OSError, ValueError):
+        return False
+
+
+def _has_local_rag_model(settings: dict[str, Any]) -> bool:
+    # A saved default leaves the model row null and names the model in the resolution.
+    return _is_local_model(
+        settings.get("rag_embedding_model") or settings.get("rag_embedding_resolution")
+    )
 
 
 _LEFT_OUT = object()  # Not None: a stored null is a value, and travels with its group.
@@ -277,13 +292,18 @@ _LEFT_OUT = object()  # Not None: a stored null is a value, and travels with its
 def _portable_part(key: str, settings: dict[str, Any]) -> Any:
     """The setting without the models only this machine has, or `_LEFT_OUT` when nothing is left."""
     value = settings[key]
-    if key in _RAG_MODEL_KEYS and _is_local_model(settings.get("rag_embedding_model")):
+    if key in _RAG_MODEL_KEYS and _has_local_rag_model(settings):
         return _LEFT_OUT
     if key == "client_preferences" and isinstance(value, dict):
         translate = value.get("translate")
         custom = translate.get("customModel") if isinstance(translate, dict) else None
         if isinstance(custom, dict) and _is_local_model(custom.get("id")):
-            return {name: entry for name, entry in value.items() if name != "translate"}
+            rest = {name: entry for name, entry in value.items() if name != "translate"}
+            if translate.get("modelId") == _CUSTOM_TRANSLATE_MODEL:
+                return rest
+            # A built-in model is selected; the custom one is only remembered.
+            builtin = {name: entry for name, entry in translate.items() if name != "customModel"}
+            return {**rest, "translate": builtin}
         return value
     if key in _MODEL_REFERENCE_KEYS:
         return _LEFT_OUT if _is_local_model(value) else value
@@ -434,7 +454,11 @@ def plan_import(
     }
     preferences, stored = incoming.get("client_preferences"), current.get("client_preferences")
     if isinstance(preferences, dict) and isinstance(stored, dict) and "translate" in stored:
-        incoming["client_preferences"] = {"translate": stored["translate"], **preferences}
+        own = stored["translate"]
+        translate = preferences.get("translate", own)
+        if isinstance(translate, dict) and isinstance(own, dict) and own.get("customModel"):
+            translate = {"customModel": own["customModel"], **translate}
+        incoming["client_preferences"] = {**preferences, "translate": translate}
     if include_machine:
         incoming.update(sections.get("machine_specific", {}))
     if "rag_embedding_model" in incoming:

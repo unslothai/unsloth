@@ -538,3 +538,32 @@ def test_kept_local_entries_never_exceed_the_limit(key, limit, capsys):
     )
     assert changes[key] == imported + current[:1]
     assert "2 of this machine's own will be removed" in capsys.readouterr().err
+
+
+def test_a_built_in_translate_model_travels_without_the_remembered_custom_one(tmp_path):
+    def prefs(model, custom):
+        return {"client_preferences": {"translate": {"modelId": model, "customModel": custom}}}
+
+    source = prefs("hy-mt3-7b", {"id": "/models/a"})
+    dest = prefs("m1", {"id": "external::p2::own"})
+    assert _transfer(tmp_path, source, dest) == prefs("hy-mt3-7b", {"id": "external::p2::own"})
+
+
+def test_a_local_rag_default_named_only_by_its_resolution_stays_on_its_machine(tmp_path):
+    source = {
+        "rag_embedding_model": None,
+        "rag_embedding_resolution": {"model": "/models/a"},
+        "rag_embedding_gguf_repo": None,
+        "rag_embedding_backend": None,
+    }
+    dest = {"rag_embedding_model": "org/b", "rag_embedding_resolution": {"model": "org/b"}}
+    assert _transfer(tmp_path, source, dest) == dest
+
+
+def test_an_existing_relative_path_is_a_local_model(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "outputs" / "embed").mkdir(parents = True)
+    settings = {"rag_embedding_model": "outputs/embed", "chat_image_swap_model": "org/model"}
+    document = settings_cmd.build_export_document(settings, portable_only = False)
+    assert document["portable"] == {"chat_image_swap_model": "org/model"}
+    assert document["machine_specific"] == {"rag_embedding_model": "outputs/embed"}
