@@ -47,39 +47,37 @@ def scaled_matmul(
     multiply: Callable[[Any], Any],
     weight: Callable[[], Any],
     rows_at_once: int = 0,
+    version: Any = None,
 ) -> Any:
     """``layer(inputs)`` for float32 / bfloat16 ``inputs``, in their dtype, with the product taken in float16.
 
-    ``multiply`` maps float16 rows to float16 rows, bias included. The input is divided by a power of two that keeps
-    itself and the product (``|row . x| <= norm(row) * norm(x)``) inside float16; the result is multiplied back in
-    float32. ``weight`` gives the dense weight, read once per layer for its largest row norm. Nothing waits for the
-    GPU. ``rows_at_once`` bounds the float16 copies."""
+    ``multiply`` maps float16 rows to float16 rows, bias included. Each row is divided by its own power of two, which
+    keeps it and its product (``|w . x| <= norm(w) * norm(x)``) inside float16 and independent of the rows (pictures)
+    beside it; the result is multiplied back in float32. ``weight`` gives the dense weight, read for its largest row
+    norm once per ``version`` (an object replaced whenever the weight's values change). Nothing waits for the GPU.
+    ``rows_at_once`` bounds the float16 copies."""
     import torch
 
     f32 = torch.float32
     rows = inputs.reshape(-1, inputs.shape[-1])
-    norm = layer.__dict__.get(_NORM)
-    if norm is None:
+    known, norm = layer.__dict__.get(_NORM, (None, None))
+    if norm is None or known is not version:
         norm = torch.linalg.vector_norm(weight(), dim = 1, dtype = f32).amax().clamp_min_(1.0)
-        layer.__dict__[_NORM] = norm
-    bound = torch.linalg.vector_norm(rows, dim = -1, dtype = f32).amax() * (
+        layer.__dict__[_NORM] = (version, norm)
+    bound = torch.linalg.vector_norm(rows, dim = -1, keepdim = True, dtype = f32) * (
         norm.to(rows.device) / LIMIT
     )
-    # One element, not a scalar: it promotes the float16 product to float32.
-    scale = torch.exp2(torch.ceil(torch.log2(bound))).clamp_min_(_MIN_SCALE).reshape(1)
-    inverse = 1.0 / scale
-    # The product already holds the bias once, undivided.
-    bias = None if layer.bias is None else layer.bias.to(f32) * (1.0 - scale)
+    scale = torch.exp2(torch.ceil(torch.log2(bound))).clamp_min_(_MIN_SCALE)
+    bias = None if layer.bias is None else layer.bias.to(f32)
     out = torch.empty((rows.shape[0], layer.out_features), dtype = f32, device = rows.device)
     step = rows_at_once or max(1, rows.shape[0])
     for start in range(0, rows.shape[0], step):
-        part = rows[start : start + step]
+        part, by = rows[start : start + step], scale[start : start + step]
         half = torch.empty_like(part, dtype = torch.float16)
-        torch.mul(part, inverse, out = half)
+        torch.mul(part, 1.0 / by, out = half)
         product = multiply(half)
-        if bias is None:
-            torch.mul(product, scale, out = out[start : start + step])
-        else:
-            torch.addcmul(bias, product, scale, out = out[start : start + step])
+        done = torch.mul(product, by, out = out[start : start + step])
+        if bias is not None:
+            done.addcmul_(bias, 1.0 - by)  # the product already holds the bias once, undivided
         del half, product  # not beside the next part's
     return out.view(*inputs.shape[:-1], -1).to(inputs.dtype)
