@@ -17,6 +17,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .media_decode_phase import denoise_phase
 
 logger = get_logger(__name__)
 
@@ -2713,6 +2714,10 @@ class _UpsamplerOnload:
         self.moved.clear()
 
 
+# ``0``: a Stop during a stage's conditioning is seen only after the stage's first denoiser pass.
+STOP_BEFORE_DENOISE_ENV = "UNSLOTH_LTX25_STOP_BEFORE_DENOISE"
+
+
 def _render(
     pipe: Any,
     kwargs: dict[str, Any],
@@ -2834,8 +2839,22 @@ def _render(
 
     frames = int(kwargs.get("num_frames") or 121)
 
+    def _check_stop() -> None:
+        if cancel is not None and cancel.is_set():
+            from .video_families import VIDEO_CANCELLED_MSG
+            raise RuntimeError(VIDEO_CANCELLED_MSG)
+
+    # A Stop during a stage's conditioning (connectors, start frame encode) ends it there: the step callback first sees
+    # it after a whole denoiser pass.
+    before_loop = (
+        _check_stop if (os.environ.get(STOP_BEFORE_DENOISE_ENV) or "").strip() != "0" else None
+    )
+
     def _call(params: dict[str, Any]) -> Any:
-        with ltx2_audio_timing(runner, params, call_params):
+        with (
+            ltx2_audio_timing(runner, params, call_params),
+            denoise_phase(runner, before_loop = before_loop),
+        ):
             return runner(**params)
 
     if dev:
@@ -2905,9 +2924,7 @@ def _render(
         companions = (getattr(pipe, "connectors", None), upsampler)
         with ltx23_verbatim_sigmas(pipe), hold_denoiser_between_calls(pipe, runner, companions):
             video_latents, audio_latents = _call(stage1)
-        if cancel is not None and cancel.is_set():
-            from .video_families import VIDEO_CANCELLED_MSG
-            raise RuntimeError(VIDEO_CANCELLED_MSG)
+        _check_stop()
 
         with torch.inference_mode() if torch.is_inference_mode_enabled() else torch.no_grad():
             param = next(upsampler.parameters())
@@ -2947,9 +2964,7 @@ def _render(
                     onload.restore()
                 elif moved:
                     upsampler.to(home)
-        if cancel is not None and cancel.is_set():
-            from .video_families import VIDEO_CANCELLED_MSG
-            raise RuntimeError(VIDEO_CANCELLED_MSG)
+        _check_stop()
 
         stage2 = dict(
             base,
