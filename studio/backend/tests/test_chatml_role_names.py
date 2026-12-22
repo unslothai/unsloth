@@ -100,3 +100,39 @@ def test_lowercase_roles_skip_the_extra_pass():
         "user",
         "assistant",
     ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_only_human_and_gpt_are_renamed(streaming):
+    from utils.datasets.format_conversion import normalize_chatml_roles
+
+    def roles_after(roles):
+        turns = [{"role": role, "content": str(i), "name": "n"} for i, role in enumerate(roles)]
+        dataset = Dataset.from_dict({"messages": [turns], "id": [7]})
+        if streaming:
+            dataset = dataset.to_iterable_dataset()
+        (row,) = normalize_chatml_roles(dataset, "messages")
+        renamed = [message["role"] for message in row["messages"]]
+        assert row == {
+            "messages": [{**turn, "role": role} for turn, role in zip(turns, renamed)],
+            "id": 7,
+        }
+        return renamed
+
+    as_written = [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "Narrator",
+        "developer",
+        "observation",
+        None,
+    ]
+    assert roles_after(as_written) == as_written
+    assert roles_after(["Narrator", "human", "tool", "GPT "]) == [
+        "Narrator",
+        "user",
+        "tool",
+        "assistant",
+    ]
