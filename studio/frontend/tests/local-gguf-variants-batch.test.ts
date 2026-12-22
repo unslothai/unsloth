@@ -146,7 +146,7 @@ test("a model asked for while its batch waits on another folder is answered alon
   assert.equal(requests.length, 2);
 });
 
-test("a batch answer from before an invalidation is not shared", async () => {
+test("an invalidated listing is dropped before it reaches the picker", async () => {
   let answer: () => void = () => undefined;
   const { api, requests } = loadApi((url, init) =>
     init.body
@@ -158,7 +158,7 @@ test("a batch answer from before an invalidation is not shared", async () => {
   const batch = api.listLocalGgufVariants([target("o/a")]);
   api.invalidateGgufVariantsCache("o/a");
   answer();
-  assert.equal((await batch)[0]?.repo_id, "o/a");
+  assert.deepEqual(await batch, [null]);
   await api.listGgufVariants("o/a", undefined, { localOnly: true, includeCacheLocations: true });
   assert.equal(requests.length, 2);
 });
@@ -188,8 +188,10 @@ for (const newer of ["batch", "single"] as const) {
       ? (await api.listLocalGgufVariants([target(id)]))[0]
       : await single();
     assert.equal(current?.variants[0].quant, "Q8_0");
-    release({ ok: true, body: { results: [listing(id), null] } });
-    await older;
+    const slow = listing("org/slow");
+    release({ ok: true, body: { results: [listing(id), slow] } });
+    // The picker displays the batch result directly, then retries missing entries.
+    assert.deepEqual(await older, [null, slow]);
     assert.equal((await single()).variants[0].quant, "Q8_0");
   });
 }
@@ -209,7 +211,7 @@ test("a delayed batch stays replaced after the newer answer leaves the cache", a
   // The shared cache holds 64 models: a larger library pushes the newer answer out.
   await api.listLocalGgufVariants(Array.from({ length: 70 }, (_, i) => target(`o/${i}`)));
   release();
-  await older;
+  assert.equal((await older)[0], null);
   const before = requests.length;
   await api.listGgufVariants("o/a", undefined, { localOnly: true, includeCacheLocations: true });
   assert.equal(requests.length, before + 1);

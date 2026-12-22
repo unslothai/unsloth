@@ -695,7 +695,7 @@ export async function listGgufVariants(
 }
 
 /** A new `listGgufVariants` (`localOnly`, `includeCacheLocations`) of many models in one request;
- *  null where a model has no answer. Single listings share its answers once they are in: one asked
+ *  null where a model has no answer, or a later request replaced it. Single listings share its answers once they are in: one asked
  *  for meanwhile goes out alone, as the batch may be waiting on another model's slow folder. */
 export async function listLocalGgufVariants(
   targets: { id: string; localPath: string | null }[],
@@ -731,13 +731,17 @@ export async function listLocalGgufVariants(
     (answer) => answer.results,
     () => [],
   );
+  // A replaced answer is stale for the caller too: null, so it asks again and gets the newer one.
+  // Checked for every key first, as a batch can name the same model twice.
+  const current = keys.map((key) => ggufVariantsBatches.get(key) === token);
   return keys.map((key, i) => {
+    if (!current[i]) {
+      return null;
+    }
+    ggufVariantsBatches.delete(key);
     const listing = results[i] ?? null;
-    if (ggufVariantsBatches.get(key) === token) {
-      ggufVariantsBatches.delete(key);
-      if (listing) {
-        void shareGgufVariants(key, true, Promise.resolve(listing));
-      }
+    if (listing) {
+      void shareGgufVariants(key, true, Promise.resolve(listing));
     }
     return listing;
   });
