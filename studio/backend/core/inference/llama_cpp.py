@@ -39882,9 +39882,9 @@ class LlamaCppBackend:
                         "does not advertise ngram-mod)",
                         dflash_draft_path,
                         _AUTO_DFLASH_ENV,
-                        "when the model fits in CUDA VRAM"
+                        "when the model fits in GPU VRAM"
                         if _auto_dflash_only_drafter_enabled(_auto_model_arch())
-                        else f"with {_AUTO_DFLASH_ONLY_DRAFTER_ENV}=1 when the model fits in CUDA VRAM",
+                        else f"with {_AUTO_DFLASH_ONLY_DRAFTER_ENV}=1 when the model fits in GPU VRAM",
                     )
             elif (
                 _spec_canon == "auto"
