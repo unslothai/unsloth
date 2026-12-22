@@ -64,7 +64,7 @@ def _capture(root):
             )
         )
     rows = h.run_group("cuda-linux", cells, str(models), str(root), jobs = 1)
-    (root / "plans.json").write_text(json.dumps(rows))
+    (root / "plans.json").write_text(json.dumps(rows), encoding = "utf-8")
 
 
 if __name__ == "__main__":
@@ -75,7 +75,7 @@ if __name__ == "__main__":
 def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("nemo_fixed")
     subprocess.run([sys.executable, __file__, str(root)], check = True, timeout = 180)
-    rows = json.loads((root / "plans.json").read_text())
+    rows = json.loads((root / "plans.json").read_text(encoding = "utf-8"))
     assert all(not row["error"] and row.get("argv") for row in rows.values()), rows
     return rows
 
