@@ -1018,7 +1018,6 @@ def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
     if plan is not None and any(
         plan.free_bytes[d] < peak for d, used in plan.weight_bytes.items() if used
     ):
-        # Weights quantized while they load need this much beside them on every card.
         asked = kwargs.get("activation_reserve_bytes")
         kwargs["activation_reserve_bytes"] = {
             d: max(peak, _as_bytes(asked.get(d) if isinstance(asked, dict) else asked) or 0)
@@ -1029,7 +1028,7 @@ def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
                 model, max_memory = max_memory, hf_quantizer = hf_quantizer, **kwargs
             )
         except RuntimeError:
-            pass  # DeviceMapInfeasible, by a generous bound: keep the plan that fits
+            pass
     if plan is not None and dropped:
         from unsloth_zoo.device_map_planner import unmap_dropped_modules
         plan.device_map = unmap_dropped_modules(plan.device_map, model, dropped)
@@ -1351,7 +1350,7 @@ def resolve_auto_block_swap(
     try:
         from .onthefly_quant import onthefly_fp4_block_swap_planner
         plan_block_swap = onthefly_fp4_block_swap_planner(plan_block_swap)
-    except Exception:  # this function executed on its own (source-exec test harnesses)
+    except Exception:
         pass
 
     planner_kwargs = dict(planner_kwargs or {})
@@ -3728,7 +3727,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
         from unsloth.kernels.nvfp4 import NVFP4QuantState
 
         packed = self.weight_packed
-        # While its layer waits in host RAM the packed tensor is an empty stand-in without the two dimensions.
+        # An offloaded layer's packed tensor is an empty stand-in without the two dimensions.
         shape = (
             (packed.shape[0], packed.shape[1] * 2)
             if packed.dim() == 2

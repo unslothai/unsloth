@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""`offload_layers = "auto"` and `device_map = "unsloth"` plan `load_in_4bit = "nvfp4"` / `"mxfp4"` at the sizes the
-load leaves, checked against models really loaded on the CPU."""
 
 import os
 import sys
@@ -75,7 +73,6 @@ def _vision():
 
 
 def _bytes(module):
-    """Every parameter and buffer once, with the scales packed expert stacks carry as attributes."""
     found = {}
     for tensor in [*module.parameters(), *module.buffers()]:
         for t in [tensor, *vars(tensor).values()]:
@@ -159,7 +156,6 @@ def _cards(monkeypatch, count, free):
     return lu
 
 
-# 16 layers: about 1.9 GiB in 16 bit, 0.6 GiB in FP4.
 _BIG = dict(hidden_size = 2048, intermediate_size = 8192, num_hidden_layers = 16, vocab_size = 8192)
 
 
@@ -182,7 +178,6 @@ def test_auto_offload_keeps_a_model_that_fits_in_fp4(tmp_path, monkeypatch, fmt)
     assert layers(1536, 512) > 0
     with oq.onthefly_fp4_loading(fmt):
         assert layers(1536, 512) == 0
-        # Quantizing the largest weight takes more than the 16 MiB asked for: leave room for the load itself.
         assert 0 < layers(1200, 16) < layers(800, 16)
 
 
@@ -248,10 +243,8 @@ def test_from_pretrained_places_the_model_at_its_fp4_size(tmp_path, monkeypatch,
     fits = weights + meta._unsloth_load_peak_bytes
     dense = sum(p.numel() * 2 for p in planner.build_meta_model(str(tmp_path))[0].parameters())
     assert weights < 0.65 * dense
-    # The weights and the memory quantizing takes fit: nothing goes to the CPU, whatever 16 bit would need.
     assert place(fits + MiB) == {"": 0}
     assert place(fits + MiB, max_memory = {0: weights + MiB, "cpu": 2**34}) == {"": 0}
-    # Less than the weights fit: only then the CPU is used.
     assert "cpu" in place(fits - weights // 2).values()
     split = place(fits - weights // 4, cards = 2, device_map = "balanced")
     assert set(split.values()) == {0, 1}
@@ -295,7 +288,6 @@ def test_a_load_that_cannot_be_sized_is_placed_as_before(tmp_path, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(oq, "_apply_planned_sizes", fail)
             assert place(model, "sequential", None, None) == {"": "asked"}
-        # No GPU to quantize on (Apple MPS): the weights stay 16 bit, so they are placed at 16 bit.
         monkeypatch.setattr("accelerate.utils.get_max_memory", lambda _ = None: {"mps": 2**30})
         assert place(model, "sequential", None, None) == {"": "asked"}
     assert seen == [(model, "sequential", None, None)] * 2
