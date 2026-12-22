@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
 import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {

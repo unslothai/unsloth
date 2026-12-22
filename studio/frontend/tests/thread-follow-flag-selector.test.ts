@@ -18,7 +18,8 @@ const CSS = readSrc("index.css");
 
 function followSelectors(): string[] {
   const out: string[] = [];
-  const re = /([^{}]*\[data-aui-following\][^{}]*)\{/g;
+  // (?<![^{}]) starts a match only where a rule does; without it the scan is quadratic in the stylesheet.
+  const re = /(?<![^{}])([^{}]*\[data-aui-following\][^{}]*)\{/g;
   for (const m of CSS.matchAll(re)) {
     const prelude = m[1].replace(/\/\*[\s\S]*?\*\//g, "").trim();
     for (const sel of prelude.split(",")) out.push(sel.trim());
@@ -52,7 +53,7 @@ test("the hook flips the flag on the viewport, never on the portal host", () => 
 
 test("no thread rule reaches the viewport through a flagged sibling", () => {
   // `.x[attr] + .aui-thread-root ...` invalidates the whole thread in WebKit on every flip.
-  const rules = CSS.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]+\{/g) ?? [];
+  const rules = CSS.replace(/\/\*[\s\S]*?\*\//g, "").match(/(?<![^{}])[^{}]+\{/g) ?? [];
   for (const rule of rules) {
     if (!/aui-thread-(root|viewport)/.test(rule)) continue;
     assert.doesNotMatch(

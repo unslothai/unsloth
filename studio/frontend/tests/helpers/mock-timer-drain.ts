@@ -5,7 +5,7 @@
 // round count, which under-drained on Node 22 and surfaced as stale reads.
 // Do not drain on store-row quiescence: rows only change when the write lands, so it stops early.
 
-import type { TestContext } from "node:test";
+import { mock, type TestContext } from "node:test";
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 type SetTimeoutFn = typeof globalThis.setTimeout;
@@ -170,4 +170,47 @@ export async function drainMockedTimers(
       "the caller's condition never held, so the work either never ran or is not the " +
       "work this was waiting for. This is not the assertion below failing on a wrong value.",
   );
+}
+
+const ELAPSE_STEP_MS = 50;
+
+/**
+ * Mocks setTimeout for the whole file and returns a wait on the mocked clock: `await elapse(900)`
+ * runs what 900 ms would have run, without the 900 ms. It steps, so work between two timers settles
+ * as it would have, and waits for `barrier` (work with no timer, such as an import) at each step.
+ */
+export function mockElapsedTime(barrier?: Barrier): (ms: number) => Promise<void> {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  return async (ms) => {
+    for (let left = ms; left > 0; left -= ELAPSE_STEP_MS) {
+      mock.timers.tick(Math.min(ELAPSE_STEP_MS, left));
+      for (let turn = 0; turn < MICROTASK_TURNS; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (turn === BARRIER_AFTER_TURN && barrier !== undefined) await barrier();
+      }
+    }
+  };
+}
+
+/**
+ * Runs `work` with setTimeout and Date mocked, moving that clock until the work ends, so a retry
+ * ladder or a time limit costs no real time. `elapsedMs` is how long it took on the mocked clock.
+ */
+export async function onMockedClock<T>(
+  t: TestContext,
+  work: () => Promise<T>,
+): Promise<{ result: T; elapsedMs: number }> {
+  const started = Date.now();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: started });
+  let running = true;
+  const finished = work().finally(() => {
+    running = false;
+  });
+  finished.catch(() => undefined);
+  while (running) {
+    t.mock.timers.tick(10);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const result = await finished;
+  return { result, elapsedMs: Date.now() - started };
 }
