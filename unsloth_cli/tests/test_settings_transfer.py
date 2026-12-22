@@ -294,10 +294,6 @@ def test_export_refuses_to_overwrite_the_database(tmp_path, suffix):
         "/models/embed",
         "~/embed",
         "./embed",
-        "laya-ft:run",
-        "clef-ft:run",
-        "laya-local",
-        "connection:p1:org/model",
         "external::p1::m",
         r"C:\embed",
         r"\\nas\embed",
@@ -310,17 +306,17 @@ def test_local_model_paths_are_machine_specific(tmp_path, path):
         {
             "rag_embedding_model": path,
             "rag_embedding_resolution": {"model": path, "gguf_repo": None},
-            "systemone_model": "org/model",
+            "chat_image_swap_model": "org/model",
         },
     )
     out = tmp_path / "s.yaml"
     runner.invoke(app, ["export", "-o", str(out), "--studio-home", str(source)])
     document = yaml.safe_load(out.read_text())
-    assert document["portable"] == {"systemone_model": "org/model"}
+    assert document["portable"] == {"chat_image_swap_model": "org/model"}
     assert document["machine_specific"]["rag_embedding_model"] == path
 
     runner.invoke(app, ["import", str(out), "--yes", "--studio-home", str(dest)])
-    assert _rows(dest) == {"systemone_model": "org/model"}
+    assert _rows(dest) == {"chat_image_swap_model": "org/model"}
     runner.invoke(
         app, ["import", str(out), "--yes", "--include-machine", "--studio-home", str(dest)]
     )
@@ -341,6 +337,9 @@ def test_local_model_paths_are_machine_specific(tmp_path, path):
         "xoxb-" + "1" * 12,
         "AIza" + "a" * 35,
         "AKIA" + "A" * 16,
+        "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+        '"Authorization": "Token abc123"',
+        "bearer " + "a" * 20,
         ".".join(["eyJ" + "a" * 20, "b" * 20, "c" * 20]),
     ],
 )
@@ -355,12 +354,21 @@ def test_ordinary_text_is_not_mistaken_for_a_token():
         "hf_transfer is on",
         "Ask me? token=none",
         "a@b.com",
+        "Authorization: ask first",
+        "Authorization: basic checks only",
+        "bearer tokens",
     ):
         assert settings_cmd._find_secret(text, "p") is None
 
 
-def test_the_decision_api_runtime_stays_on_its_machine():
+def test_hardware_and_engine_choices_stay_on_their_machine():
     document = settings_cmd.build_export_document(
-        {"systemone_backend": "mlx", "systemone_enabled": True}, portable_only = True
+        {
+            "systemone_backend": "mlx",
+            "systemone_model": "clef-omni",
+            "openai_api_auto_switch_overrides": {"org/model": {"engine": "vllm", "gpu_ids": [1]}},
+            "systemone_enabled": True,
+        },
+        portable_only = True,
     )
     assert document["portable"] == {"systemone_enabled": True}

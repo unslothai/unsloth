@@ -77,14 +77,10 @@ PORTABLE_SETTING_KEYS: frozenset[str] = frozenset(
         "openai_api_auto_unload_idle_seconds",
         "openai_api_auto_unload_keep_kv",
         "openai_api_auto_unload_api_only",
-        "openai_api_auto_switch_overrides",
         "media_api_auto_switch_model",
         "media_auto_unload_idle_seconds",
-        # SystemOne and helper models (the device and runtime are machine-specific)
+        # SystemOne (its model and runtime are machine-specific) and helper models
         "systemone_enabled",
-        "systemone_model",
-        "systemone_native_ctx",
-        "systemone_connection_modalities",
         "helper_model_preload_on_startup",
         "ml_library_warmup_features",
         "keep_multiple_models_loaded",
@@ -110,6 +106,11 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
         "stt_device",
         "systemone_device",
         "systemone_backend",
+        "systemone_model",
+        "systemone_native_ctx",
+        "systemone_connection_modalities",
+        # Per-model engine, GPU and offload choices
+        "openai_api_auto_switch_overrides",
         "developer_mode_video_cpu",
         "lan_access_auto_start",
         "lan_access_port",
@@ -122,12 +123,10 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
 
 # Portable when they name a Hub model, machine-specific when they name something only this one has.
 _MODEL_REFERENCE_KEYS: frozenset[str] = frozenset(
-    {"rag_embedding_model", "rag_embedding_resolution", "chat_image_swap_model", "systemone_model"}
+    {"rag_embedding_model", "rag_embedding_resolution", "chat_image_swap_model"}
 )
-# Fine-tunes in this machine's outputs folder, and provider connections saved in its database.
-_LOCAL_MODEL = re.compile(
-    r"(?:(?:laya|clef)-ft:|laya-local$|connection:|external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])"
-)
+# A path, or a provider connection saved in this machine's database.
+_LOCAL_MODEL = re.compile(r"(?:external::|[/~]|\\\\|\.{1,2}[/\\]|[A-Za-z]:[/\\])")
 
 _SECTIONS = {
     "portable": PORTABLE_SETTING_KEYS,
@@ -143,6 +142,8 @@ _TOKEN_PATTERN = re.compile(
     r"|AIza[A-Za-z0-9_-]{30,}|A[KS]IA[A-Z0-9]{16}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|bearer|digest|token|apikey)\s+)[^\s\"']*[\d=][^\s\"']*"
+    r"|(?i:\bbearer\s+[a-z0-9._~+/-]{16,})"
     r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|signature)=[^&#\s])"
     r"|://[^\s/?#@]+@"  # user:password@host, also inside prose
 )
