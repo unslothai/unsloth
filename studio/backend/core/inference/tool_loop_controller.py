@@ -32,7 +32,13 @@ from core.inference.tool_facts import (
 MCP_TOOL_PREFIX = "mcp__"
 # tools.MCP_TOOL_SEARCH_NAME; tools imports this module.
 MCP_TOOL_SEARCH_NAME = "mcp_tool_search"
-from core.inference.tool_call_parser import TOOL_ERROR_NUDGE, TOOL_ERROR_PREFIXES
+from core.inference.tool_call_parser import (
+    RAG_SEARCH_TOOLS,
+    RAG_STALE_SEARCH_LIMIT,
+    RAG_STALE_SEARCH_NUDGE,
+    TOOL_ERROR_NUDGE,
+    TOOL_ERROR_PREFIXES,
+)
 
 # Never deduplicated: an identical call is new work (the page as it is now, another render).
 REPEATABLE_TOOL_NAMES = REPEATABLE
@@ -1224,6 +1230,35 @@ def strip_result_for_model(
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
         result = _strip_rag_sources_sentinel(result)
     return redact_studio_credentials(result) if redact else result
+
+
+class RagSearchProgress:
+    """Nudges a model whose searches stopped finding new passages; never blocks a search."""
+
+    __slots__ = ("_seen", "_stale")
+
+    def __init__(self) -> None:
+        self._seen: set = set()
+        self._stale = 0
+
+    def annotate(self, tool_name: str, result: Any) -> Any:
+        if tool_name not in RAG_SEARCH_TOOLS or not isinstance(result, str):
+            return result
+        from core.inference.tools import RAG_SOURCES_SENTINEL, _split_frontend_suffix
+
+        body, suffix = _split_frontend_suffix(result, tool_name)
+        _, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
+        sources = json.loads(payload) if found else []
+        # A result cut to the room left can list passages the model never received.
+        shown = {source.get("chunkId") for source in sources if (source.get("text") or "") in body}
+        if shown - self._seen:
+            self._seen |= shown
+            self._stale = 0
+        elif shown or body.startswith("No "):
+            self._stale += 1
+            if self._stale >= RAG_STALE_SEARCH_LIMIT:
+                return body + RAG_STALE_SEARCH_NUDGE + suffix
+        return result
 
 
 def deferred_nudge_text(msgs: Sequence[dict]) -> str:
