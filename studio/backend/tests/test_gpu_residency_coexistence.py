@@ -995,6 +995,59 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             self.assertEqual(self._need().weights_mib, 10585 + 8000 + 100)
             _sparse(self.root / name, 6200)
             self.assertEqual(self._need().weights_mib, 6200 + 8000 + 100)
+            (self.root / int8.candidate_filenames[0]).unlink()
+            self.assertEqual(self._need().weights_mib, 6200 + 8000 + 100)
+
+    def test_an_operator_checkpoint_is_planned_and_priced_at_its_own_size(self):
+        fam, hosted = self._fp8_repo_with_only_the_int8_denoiser(
+            "unsloth/flux-3-image-klein-FP8", 6000, 8000, 100
+        )
+        own = Path(self._tmp.name) / "own-int8.safetensors"
+        _sparse(own, 7000)
+
+        def plan(
+            _fam,
+            *,
+            transformer_prequant_path = None,
+            **_kw,
+        ):
+            # On SM103 the hosted rung is FP8; an INT8 file of the operator's falls through to INT8.
+            return "int8" if transformer_prequant_path else "fp8"
+
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch("core.inference.diffusion_prequant.resolve_prequant_source", return_value = hosted),
+            patch.object(
+                DiffusionBackend, "_pipeline_planned_denoiser_scheme", side_effect = plan
+            ) as planned,
+        ):
+            for quant in (None, "int8"):
+                need = self._need(transformer_prequant_path = str(own), transformer_quant = quant)
+                self.assertEqual(need.weights_mib, 7000 + 8000 + 100, quant)
+            # A refused file: the loader reads bf16.
+            planned.side_effect = None
+            planned.return_value = None
+            need = self._need(transformer_prequant_path = str(own), transformer_quant = "int8")
+            self.assertEqual(need.weights_mib, 10585 + 8000 + 100)
+            planned.return_value = "int8"
+            (self.root / hosted.candidate_filenames[0]).unlink()
+            need = self._need(transformer_prequant_path = str(own))
+            self.assertEqual(need.weights_mib, 7000 + 8000 + 100)
+
+    def test_an_unreadable_transformer_index_falls_back_to_the_root_denoiser(self):
+        fam, source = self._fp8_repo_with_only_the_int8_denoiser(
+            "unsloth/flux-3-image-klein-FP8", 6000, 8000, 100
+        )
+        index = self.root / "transformer" / "diffusion_pytorch_model.safetensors.index.json"
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch("core.inference.diffusion_prequant.resolve_prequant_source", return_value = source),
+        ):
+            for damaged in (b'{"weight_map": {', b'\xef\xbb\xbf{"weight_map": {}}', b"[]", b"\xff"):
+                index.write_bytes(damaged)
+                need = self._need(transformer_quant = "int8")
+                self.assertIsNotNone(need, damaged)
+                self.assertEqual(need.weights_mib, 6000 + 8000 + 100, damaged)
 
     def test_an_uncached_bf16_encoder_budget_leaves_out_the_dense_sibling(self):
         fam = self._flux3_snapshot(text_encoder_weights = False)

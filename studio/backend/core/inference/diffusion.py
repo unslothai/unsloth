@@ -3195,8 +3195,11 @@ def _transformer_folder_complete(folder: Path) -> bool:
     ]
     if indexes:
         for index in indexes:
-            with open(folder / index, encoding = "utf-8") as fh:
-                shards = set((json.load(fh).get("weight_map") or {}).values())
+            try:
+                with open(folder / index, encoding = "utf-8") as fh:
+                    shards = set((json.load(fh).get("weight_map") or {}).values())
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
             if shards and shards <= names:
                 return True
         return False

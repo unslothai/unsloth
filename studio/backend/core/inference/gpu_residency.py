@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from contextvars import ContextVar
 from types import SimpleNamespace
@@ -339,7 +340,6 @@ def _planned_root_text_encoder_files(
         kind = getattr(source, "kind", None)
         location = getattr(source, "location", None)
         if kind == "path":
-            import os
             from pathlib import Path
 
             path = Path(os.path.expanduser(str(location or "")))
@@ -455,24 +455,34 @@ def _auto_te_may_keep_bf16(
 
 
 def _prequant_transformer_bytes(
-    fam: Any,
-    request: Any,
-    dirs: list,
-    auto_scheme: str = "int8",
+    fam: Any, request: Any, dirs: list, gpu_ordinal: Optional[int]
 ) -> Optional[int]:
-    """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
-    its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
-    from core.inference.diffusion import DiffusionBackend as DB, _transformer_folder_complete
-
+    """Bytes of the denoiser a load reads for a base pipeline without its own transformer: the prequantized file its
+    plan seeds from, else the bf16 weights. None for a LoRA or a bf16 request, or when no seed is on disk."""
     quant = str(getattr(request, "transformer_quant", None) or "auto").strip().lower()
-    repos = dict(getattr(fam, "prequant_repos", ()) or ())
-    if quant not in ("auto", "int8", "fp8") or not repos or getattr(request, "loras", None):
+    path = (getattr(request, "transformer_prequant_path", None) or "").strip()
+    if quant not in ("auto", "int8", "fp8") or getattr(request, "loras", None):
+        return None
+    if not (path or getattr(fam, "prequant_repos", ())):
         return None
     if not any(_pipeline_complete(fam, d, without_transformer = True) for d in dirs):
         return None
+    scheme = _planned_seed_scheme(fam, request, gpu_ordinal)
+    if scheme and path:
+        return os.path.getsize(os.path.expanduser(path))
+    seed = _cached_seed_bytes(fam, request, scheme) if scheme else None
+    if seed or (quant != "auto" and not path):
+        return seed
+    seed = _cached_seed_bytes(fam, request, "int8") or _cached_seed_bytes(fam, request, "fp8")
+    bf16 = _bf16_component_bytes(fam, request.model_path, 0)
+    return max(seed, bf16) if seed and bf16 else None
+
+
+def _cached_seed_bytes(fam: Any, request: Any, scheme: str) -> Optional[int]:
+    """Bytes of the family's hosted ``scheme`` denoiser on disk, None when it is not."""
+    from core.inference.diffusion import DiffusionBackend as DB, _transformer_folder_complete
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
 
-    scheme = auto_scheme if quant == "auto" else quant
     try:
         source = resolve_prequant_source(
             fam, scheme, base_repo = getattr(request, "model_path", None)
@@ -482,7 +492,7 @@ def _prequant_transformer_bytes(
     location = (
         getattr(source, "location", None) if getattr(source, "kind", None) == "repo" else None
     )
-    location = location or repos.get(scheme)
+    location = location or dict(getattr(fam, "prequant_repos", ()) or ()).get(scheme)
     # A root file the loader reads (int8 ConvRot or fp8), or anything under transformer/.
     names = set(candidate_filenames_of(source)) if source is not None else set()
     sizes: dict[str, int] = {}
@@ -540,8 +550,9 @@ def _planned_seed_scheme(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> 
     """The pre-cast denoiser scheme the loader's own plan reads here (int8 or fp8); None when it fetches bf16
     (Speed off, ROCm families without an int8 row)."""
     raw = getattr(request, "transformer_quant", None)
+    path = getattr(request, "transformer_prequant_path", None)
     explicit = str(raw or "auto").strip().lower()
-    if explicit != "auto":
+    if explicit != "auto" and not path:
         return explicit
     from core.inference.diffusion import get_diffusion_backend
     from core.inference.diffusion_precision import resolve_te_quant_request
@@ -560,6 +571,7 @@ def _planned_seed_scheme(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> 
             speed_mode = getattr(request, "speed_mode", None),
             memory_mode = getattr(request, "memory_mode", None),
             cpu_offload = bool(getattr(request, "cpu_offload", False)),
+            transformer_prequant_path = path,
             gpu_ordinal = gpu_ordinal,
             repo_id = request.model_path,
             fast_accum = getattr(request, "transformer_quant_fast_accum", None),
@@ -639,25 +651,12 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         prequant = 0
         root_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
         if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
-            prequant = _prequant_transformer_bytes(fam, request, dirs)
+            prequant = _prequant_transformer_bytes(fam, request, dirs, gpu_ordinal)
             if prequant is None:
                 logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
-            scheme = _planned_seed_scheme(fam, request, gpu_ordinal)
-            if scheme == "fp8":
-                fp8 = _prequant_transformer_bytes(fam, request, dirs, "fp8")
-                prequant = max(prequant, fp8 or 0)
-                scheme = scheme if fp8 else None
-            if scheme is None:
-                bf16 = _bf16_component_bytes(fam, repo, 0)
-                if bf16 is None:
-                    logger.info(
-                        "gpu_residency: %s may load an unsized bf16 denoiser; unpriced", repo
-                    )
-                    return None
-                prequant = max(prequant, bf16)
         te_root = max(
             (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
             default = 0,
