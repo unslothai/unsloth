@@ -8284,7 +8284,7 @@ html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-browser-overlay-
   box-shadow: var(--glass-hover-rim);
 }
 /* A holed body drops its blur, so the rows beside the page carry it. */
-html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-browser-overlay-open]) [data-slot="browser-panel"] > .browser-panel-body[data-native-hole] > :not([data-browser-page]) {
+html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-browser-overlay-open]) [data-slot="browser-panel"] > .browser-panel-body[data-native-hole] > [data-browser-local] > :not([data-browser-page]) {
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }

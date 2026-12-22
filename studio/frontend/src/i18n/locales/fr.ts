@@ -131,6 +131,14 @@ export const fr = {
     removeFromMessage: "Retirer du message",
   },
   browser: {
+    observer: {
+      menu: "Autres discussions",
+      otherChat: "Autre discussion",
+      label: "Vue en lecture seule du navigateur de {owner}",
+      back: "Revenir à votre navigateur",
+      preview: "Aperçu du navigateur en lecture seule",
+      unavailable: "Cette page ne peut pas être prévisualisée pour le moment.",
+    },
     lanGrant: {
       title: "Autoriser ce site du réseau privé ?",
       description: "L’utilisation du navigateur peut lire {origin} et interagir avec ce site dans cet onglet. L’accès prend fin lorsque vous quittez le site ou fermez l’onglet.",
@@ -182,6 +190,7 @@ export const fr = {
       siteInvalid: "Saisissez un site comme example.com ou *.example.com.",
     },
     agent: {
+      sharedTarget: "Partagé avec Unsloth : {title}",
       working: "Unsloth navigue dans cet onglet",
       waiting: "Unsloth attend votre réponse dans le navigateur pour {chat}",
       otherChat: "une autre discussion",
@@ -247,6 +256,8 @@ export const fr = {
       remove: "Retirer des suggestions",
     },
     tabMenu: {
+      shareAgent: "Partager l’onglet avec cette conversation",
+      stopSharing: "Arrêter de partager l’onglet",
       duplicate: "Dupliquer l'onglet",
       closeOthers: "Fermer les autres onglets",
       pin: "Épingler dans la barre latérale",

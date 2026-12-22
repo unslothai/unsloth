@@ -131,6 +131,14 @@ export const zhCN = {
     removeFromMessage: "从消息中移除",
   },
   browser: {
+    observer: {
+      menu: "其他聊天",
+      otherChat: "其他聊天",
+      label: "{owner} 浏览器的只读视图",
+      back: "返回你的浏览器",
+      preview: "只读浏览器预览",
+      unavailable: "目前无法预览此页面。",
+    },
     lanGrant: {
       title: "允许这个私有网络站点吗？",
       description: "浏览器操作可以在此标签页中读取 {origin} 并与之交互。离开该站点或关闭标签页后，访问即结束。",
@@ -182,6 +190,7 @@ export const zhCN = {
       siteInvalid: "请输入网站，例如 example.com 或 *.example.com。",
     },
     agent: {
+      sharedTarget: "已与 Unsloth 共享：{title}",
       working: "Unsloth 正在此标签页中浏览",
       waiting: "Unsloth 需要你在 {chat} 的浏览器中回答",
       otherChat: "另一个聊天",
@@ -247,6 +256,8 @@ export const zhCN = {
       remove: "从推荐中移除",
     },
     tabMenu: {
+      shareAgent: "与此聊天共享标签页",
+      stopSharing: "停止共享标签页",
       duplicate: "复制标签页",
       closeOthers: "关闭其他标签页",
       pin: "固定到侧边栏",

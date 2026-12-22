@@ -131,6 +131,14 @@ export const de = {
     removeFromMessage: "Aus Nachricht entfernen",
   },
   browser: {
+    observer: {
+      menu: "Andere Chats",
+      otherChat: "Anderer Chat",
+      label: "Browser von {owner} nur ansehen",
+      back: "Zurück zu deinem Browser",
+      preview: "Schreibgeschützte Browservorschau",
+      unavailable: "Diese Seite kann derzeit nicht angezeigt werden.",
+    },
     lanGrant: {
       title: "Diese Website im privaten Netzwerk erlauben?",
       description: "Browsernutzung kann {origin} in diesem Tab lesen und bedienen. Der Zugriff endet, wenn du die Website verlässt oder den Tab schließt.",
@@ -182,6 +190,7 @@ export const de = {
       siteInvalid: "Gib eine Website wie example.com oder *.example.com ein.",
     },
     agent: {
+      sharedTarget: "Mit Unsloth geteilt: {title}",
       working: "Unsloth surft in diesem Tab",
       waiting: "Unsloth braucht im Browser deine Antwort für {chat}",
       otherChat: "einen anderen Chat",
@@ -247,6 +256,8 @@ export const de = {
       remove: "Aus Vorschlägen entfernen",
     },
     tabMenu: {
+      shareAgent: "Tab mit diesem Chat teilen",
+      stopSharing: "Tab nicht mehr teilen",
       duplicate: "Tab duplizieren",
       closeOthers: "Andere Tabs schließen",
       pin: "An Seitenleiste anheften",

@@ -131,6 +131,14 @@ export const id = {
     removeFromMessage: "Hapus dari pesan",
   },
   browser: {
+    observer: {
+      menu: "Chat lain",
+      otherChat: "Chat lainnya",
+      label: "Tampilan hanya baca browser {owner}",
+      back: "Kembali ke browser Anda",
+      preview: "Pratinjau browser hanya baca",
+      unavailable: "Halaman ini tidak dapat dipratinjau sekarang.",
+    },
     lanGrant: {
       title: "Izinkan situs jaringan pribadi ini?",
       description: "Penggunaan browser dapat membaca dan berinteraksi dengan {origin} di tab ini. Akses berakhir saat Anda meninggalkan situs atau menutup tab.",
@@ -189,6 +197,7 @@ export const id = {
       siteInvalid: "Masukkan situs seperti example.com atau *.example.com.",
     },
     agent: {
+      sharedTarget: "Dibagikan dengan Unsloth: {title}",
       working: "Unsloth sedang menjelajah di tab ini",
       waiting: "Unsloth memerlukan jawaban Anda di browser untuk {chat}",
       otherChat: "chat lain",
@@ -256,6 +265,8 @@ export const id = {
       remove: "Hapus dari saran",
     },
     tabMenu: {
+      shareAgent: "Bagikan tab dengan chat ini",
+      stopSharing: "Berhenti membagikan tab",
       duplicate: "Duplikat",
       closeOthers: "Tutup tab lain",
       pin: "Sematkan ke bilah sisi",

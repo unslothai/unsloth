@@ -131,6 +131,14 @@ export const ptBR = {
     removeFromMessage: "Remover da mensagem",
   },
   browser: {
+    observer: {
+      menu: "Outras conversas",
+      otherChat: "Outra conversa",
+      label: "Visualização somente leitura do navegador de {owner}",
+      back: "Voltar ao seu navegador",
+      preview: "Prévia do navegador somente leitura",
+      unavailable: "Não é possível visualizar esta página agora.",
+    },
     lanGrant: {
       title: "Permitir este site da rede privada?",
       description: "O uso do navegador pode ler {origin} e interagir com ele nesta aba. O acesso termina quando você sai do site ou fecha a aba.",
@@ -182,6 +190,7 @@ export const ptBR = {
       siteInvalid: "Digite um site como example.com ou *.example.com.",
     },
     agent: {
+      sharedTarget: "Compartilhada com Unsloth: {title}",
       working: "O Unsloth está navegando nesta aba",
       waiting: "O Unsloth precisa da sua resposta no navegador para {chat}",
       otherChat: "outro chat",
@@ -247,6 +256,8 @@ export const ptBR = {
       remove: "Remover das sugestões",
     },
     tabMenu: {
+      shareAgent: "Compartilhar aba com esta conversa",
+      stopSharing: "Parar de compartilhar aba",
       duplicate: "Duplicar aba",
       closeOthers: "Fechar outras abas",
       pin: "Fixar na barra lateral",

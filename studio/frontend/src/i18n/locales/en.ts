@@ -128,6 +128,14 @@ export const en = {
     removeFromMessage: "Remove from message",
   },
   browser: {
+    observer: {
+      menu: "Other chats",
+      otherChat: "Another chat",
+      label: "Read-only view of {owner}'s browser",
+      back: "Back to your browser",
+      preview: "Read-only browser preview",
+      unavailable: "This page cannot be previewed right now.",
+    },
     lanGrant: {
       title: "Allow this private network site?",
       description: "Browser use can read and interact with {origin} in this tab. Access ends when you leave the site or close the tab.",
@@ -198,6 +206,7 @@ export const en = {
     },
     agent: {
       working: "Unsloth is browsing in this tab",
+      sharedTarget: "Shared with Unsloth: {title}",
       waiting: "Unsloth needs your answer in the browser for {chat}",
       otherChat: "another chat",
       show: "Show",
@@ -262,6 +271,8 @@ export const en = {
       remove: "Remove from suggested",
     },
     tabMenu: {
+      shareAgent: "Share tab with this chat",
+      stopSharing: "Stop sharing tab",
       duplicate: "Duplicate",
       closeOthers: "Close other tabs",
       pin: "Pin to sidebar",

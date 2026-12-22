@@ -132,6 +132,14 @@ export const ja = {
     removeFromMessage: "メッセージから削除",
   },
   browser: {
+    observer: {
+      menu: "他のチャット",
+      otherChat: "別のチャット",
+      label: "{owner} のブラウザー（閲覧のみ）",
+      back: "自分のブラウザーに戻る",
+      preview: "読み取り専用のブラウザープレビュー",
+      unavailable: "現在、このページをプレビューできません。",
+    },
     lanGrant: {
       title: "このプライベートネットワークのサイトを許可しますか？",
       description: "ブラウザ操作はこのタブで {origin} を読み取り、操作できます。サイトを離れるかタブを閉じるとアクセスは終了します。",
@@ -183,6 +191,7 @@ export const ja = {
       siteInvalid: "example.com や *.example.com のようにサイトを入力してください。",
     },
     agent: {
+      sharedTarget: "Unsloth と共有中: {title}",
       working: "Unsloth がこのタブで操作しています",
       waiting: "{chat} のブラウザで Unsloth があなたの回答を待っています",
       otherChat: "別のチャット",
@@ -248,6 +257,8 @@ export const ja = {
       remove: "おすすめから削除",
     },
     tabMenu: {
+      shareAgent: "このチャットとタブを共有",
+      stopSharing: "タブの共有を停止",
       duplicate: "タブを複製",
       closeOthers: "他のタブを閉じる",
       pin: "サイドバーにピン留め",

@@ -132,6 +132,14 @@ export const es419 = {
     removeFromMessage: "Quitar del mensaje",
   },
   browser: {
+    observer: {
+      menu: "Otros chats",
+      otherChat: "Otro chat",
+      label: "Vista de solo lectura del navegador de {owner}",
+      back: "Volver a tu navegador",
+      preview: "Vista previa del navegador de solo lectura",
+      unavailable: "No se puede previsualizar esta página ahora.",
+    },
     lanGrant: {
       title: "¿Permitir este sitio de la red privada?",
       description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
@@ -190,6 +198,7 @@ export const es419 = {
       siteInvalid: "Escribe un sitio como example.com o *.example.com.",
     },
     agent: {
+      sharedTarget: "Compartida con Unsloth: {title}",
       working: "Unsloth está navegando en esta pestaña",
       waiting: "Unsloth necesita tu respuesta en el navegador para {chat}",
       otherChat: "otro chat",
@@ -257,6 +266,8 @@ export const es419 = {
       remove: "Quitar de sugeridos",
     },
     tabMenu: {
+      shareAgent: "Compartir pestaña con este chat",
+      stopSharing: "Dejar de compartir pestaña",
       duplicate: "Duplicar",
       closeOthers: "Cerrar otras pestañas",
       pin: "Fijar en la barra lateral",

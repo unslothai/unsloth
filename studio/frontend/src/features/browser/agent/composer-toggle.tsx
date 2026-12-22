@@ -10,7 +10,14 @@ import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 import { useBrowserPanelAvailable } from "../panel-availability";
-import { useBrowserAgentStore } from "./agent-store";
+import { useBrowserStore } from "../store";
+import { setBrowserAgentEnabled, useBrowserAgentStore } from "./agent-store";
+
+export function useCurrentBrowserAgentEnabled(): [string, boolean] {
+  const chat = useBrowserStore((state) => state.chat);
+  const enabled = useBrowserAgentStore((state) => state.chats[chat]?.enabled ?? state.enabled);
+  return [chat, enabled];
+}
 
 /** Off when the model lacks tools, as MCP is, or the chat has no panel (mobile, compare). */
 export function useBrowserAgentDisabled(): boolean {
@@ -23,14 +30,14 @@ export function useBrowserAgentDisabled(): boolean {
 export function BrowserAgentMenuItem() {
   const t = useT();
   const disabled = useBrowserAgentDisabled();
-  const enabled = useBrowserAgentStore((state) => state.enabled);
+  const [chat, enabled] = useCurrentBrowserAgentEnabled();
   const on = enabled && !disabled;
   const toggle = usePlusToggle();
   return (
     <DropdownMenuItem
       disabled={disabled}
       className={on ? "text-primary font-medium" : undefined}
-      onSelect={() => useBrowserAgentStore.getState().setEnabled(toggle(enabled))}
+      onSelect={() => setBrowserAgentEnabled(chat, toggle(enabled))}
     >
       <HugeiconsIcon icon={CursorInWindowIcon} strokeWidth={2} />
       <PlusItemText
@@ -45,13 +52,13 @@ export function BrowserAgentMenuItem() {
 export function BrowserAgentPill({ glyph }: { glyph: (icon: ReactNode) => ReactNode }) {
   const t = useT();
   const disabled = useBrowserAgentDisabled();
-  const enabled = useBrowserAgentStore((state) => state.enabled);
+  const [chat, enabled] = useCurrentBrowserAgentEnabled();
   if (!enabled) return null;
   return (
     <button
       type="button"
       disabled={disabled}
-      onClick={() => useBrowserAgentStore.getState().setEnabled(false)}
+      onClick={() => setBrowserAgentEnabled(chat, false)}
       className="composer-pill-btn"
       data-pill-label={t("chatExtras.browserUse.pill")}
       data-active={disabled ? "false" : "true"}

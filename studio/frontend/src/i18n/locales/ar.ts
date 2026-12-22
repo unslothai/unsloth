@@ -131,6 +131,14 @@ export const ar = {
     removeFromMessage: "إزالة من الرسالة",
   },
   browser: {
+    observer: {
+      menu: "المحادثات الأخرى",
+      otherChat: "محادثة أخرى",
+      label: "عرض متصفح {owner} للقراءة فقط",
+      back: "العودة إلى متصفحك",
+      preview: "معاينة المتصفح للعرض فقط",
+      unavailable: "لا يمكن معاينة هذه الصفحة الآن.",
+    },
     lanGrant: {
       title: "هل تسمح بموقع الشبكة الخاصة هذا؟",
       description: "يمكن لاستخدام المتصفح قراءة {origin} والتفاعل معه في علامة التبويب هذه. ينتهي الوصول عند مغادرة الموقع أو إغلاق علامة التبويب.",
@@ -182,6 +190,7 @@ export const ar = {
       siteInvalid: "أدخل موقعًا مثل example.com أو *.example.com.",
     },
     agent: {
+      sharedTarget: "تمت مشاركة علامة التبويب مع Unsloth: {title}",
       working: "يتصفح Unsloth في علامة التبويب هذه",
       waiting: "يحتاج Unsloth إلى ردك في المتصفح من أجل {chat}",
       otherChat: "محادثة أخرى",
@@ -247,6 +256,8 @@ export const ar = {
       remove: "إزالة من المقترحات",
     },
     tabMenu: {
+      shareAgent: "مشاركة علامة التبويب مع هذه المحادثة",
+      stopSharing: "إيقاف مشاركة علامة التبويب",
       duplicate: "تكرار علامة التبويب",
       closeOthers: "إغلاق علامات التبويب الأخرى",
       pin: "تثبيت في الشريط الجانبي",

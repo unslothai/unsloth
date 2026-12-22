@@ -131,6 +131,14 @@ export const hi = {
     removeFromMessage: "मैसेज से हटाएँ",
   },
   browser: {
+    observer: {
+      menu: "अन्य चैट",
+      otherChat: "दूसरी चैट",
+      label: "{owner} के ब्राउज़र का केवल पढ़ने योग्य दृश्य",
+      back: "अपने ब्राउज़र पर वापस जाएँ",
+      preview: "केवल पढ़ने योग्य ब्राउज़र पूर्वावलोकन",
+      unavailable: "इस पेज का पूर्वावलोकन अभी उपलब्ध नहीं है।",
+    },
     lanGrant: {
       title: "इस निजी नेटवर्क साइट को अनुमति दें?",
       description: "ब्राउज़र उपयोग इस टैब में {origin} को पढ़ और उससे इंटरैक्ट कर सकता है। साइट छोड़ने या टैब बंद करने पर एक्सेस खत्म हो जाता है।",
@@ -182,6 +190,7 @@ export const hi = {
       siteInvalid: "example.com या *.example.com जैसी साइट डालें।",
     },
     agent: {
+      sharedTarget: "Unsloth के साथ साझा: {title}",
       working: "Unsloth इस टैब में ब्राउज़ कर रहा है",
       waiting: "Unsloth को {chat} के लिए ब्राउज़र में आपका जवाब चाहिए",
       otherChat: "किसी अन्य चैट",
@@ -247,6 +256,8 @@ export const hi = {
       remove: "सुझावों से हटाएँ",
     },
     tabMenu: {
+      shareAgent: "इस चैट के साथ टैब साझा करें",
+      stopSharing: "टैब साझा करना बंद करें",
       duplicate: "टैब डुप्लिकेट करें",
       closeOthers: "दूसरे टैब बंद करें",
       pin: "साइडबार में पिन करें",

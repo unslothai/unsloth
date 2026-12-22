@@ -29,7 +29,7 @@ test("the browser's glass frosts the tab strip and panel body, never the section
   for (const [, selector] of frosted) {
     for (const part of selector.split(",")) {
       if (part.trim().endsWith('[data-windows-browser="web"]::before')) continue;
-      assert.match(part.trim(), /\[data-slot="browser-panel"\](?::not\(\[data-windows-browser\]\))?(:not\(\[data-browser-document\]\))? > \.browser-(chrome|panel-body)( ?\[data-native-hole\] > :not\(\[data-browser-page\]\))?$/);
+      assert.match(part.trim(), /\[data-slot="browser-panel"\](?::not\(\[data-windows-browser\]\))?(:not\(\[data-browser-document\]\))? > \.browser-(chrome|panel-body)( ?\[data-native-hole\] > \[data-browser-local\] > :not\(\[data-browser-page\]\))?$/);
     }
   }
 });

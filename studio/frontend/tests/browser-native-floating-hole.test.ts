@@ -56,7 +56,8 @@ test("switching between docked and floating shuts the cut until the page is move
   const sync = NATIVE.slice(start, NATIVE.indexOf("\n  };\n", start));
   assert.match(sync, /layered !== null && element && resized[^\n]*floats\(element\) !== floats\(resized\)\) \{\s*if \(layered\) shutHole\(\);/);
   assert.match(sync, /shutHole\(\);[\s\S]*?motionUntil = performance\.now\(\) \+ MOTION_MS;\s*\}/);
-  const apply = body("applyView");
+  assert.match(body("applyView"), /withNativeView\(desired\.tabId, \(\) => showNativeView\(desired, started\)\)/);
+  const apply = body("showNativeView");
   const call = 'await call("browser_view_zoom", { tabId, zoom });';
   const show = apply.indexOf('await call("browser_view_show", { tabId, url:');
   const zoom = apply.indexOf(call, show);
