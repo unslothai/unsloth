@@ -951,6 +951,8 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         return fam, source
 
     def test_speed_off_is_never_priced_below_the_bf16_denoiser_the_loader_reads(self):
+        import json
+
         from core.inference.diffusion import DiffusionBackend
 
         # MiB of the published files: int8 denoiser, bf16 denoiser, dense encoder, VAE.
@@ -981,8 +983,17 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                     ),
                 ):
                     need = self._need(speed_mode = "off")
-                self.assertIsNotNone(need)
-                self.assertGreaterEqual(need.weights_mib, bf16 + dense_te + vae)
+                    folder = self.root / "transformer"
+                    stem = "diffusion_pytorch_model"
+                    shards = [f"{stem}-0000{n}-of-00002.safetensors" for n in (1, 2)]
+                    (folder / f"{stem}.safetensors.index.json").write_text(
+                        json.dumps({"weight_map": dict(zip("ab", shards))})
+                    )
+                    _sparse(folder / shards[0], 128)
+                    leftover = self._need(speed_mode = "off")
+                for priced in (need, leftover):
+                    self.assertIsNotNone(priced)
+                    self.assertGreaterEqual(priced.weights_mib, bf16 + dense_te + vae)
 
     def test_a_root_only_transformer_with_root_only_encoder_stays_unpriced(self):
         fam = self._flux3_snapshot(text_encoder_weights = False)

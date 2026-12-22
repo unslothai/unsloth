@@ -450,7 +450,7 @@ def _auto_te_may_keep_bf16(
 def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
     """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
     its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
-    from core.inference.diffusion import DiffusionBackend as DB
+    from core.inference.diffusion import DiffusionBackend as DB, _transformer_folder_complete
 
     quant = str(getattr(request, "transformer_quant", None) or "auto").strip().lower()
     repos = dict(getattr(fam, "prequant_repos", ()) or ())
@@ -474,8 +474,10 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
     # A root file the loader reads (int8 ConvRot or fp8), or anything under transformer/.
     names = set(candidate_filenames_of(source)) if source is not None else set()
     sizes: dict[str, int] = {}
+    complete: list[bool] = []
 
     def grab(d):
+        complete.append(_transformer_folder_complete(d / "transformer"))
         found = {
             rel: size
             for rel, size in DB._local_dir_weight_sizes(d, exclude_transformer = False).items()
@@ -487,7 +489,12 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
 
     if location:
         DB._union_over_cached_revs(location, grab)
-    folder = sum(size for rel, size in sizes.items() if rel.startswith("transformer/"))
+    # A shard left by an interrupted download is not a denoiser.
+    folder = (
+        sum(size for rel, size in sizes.items() if rel.startswith("transformer/"))
+        if any(complete)
+        else 0
+    )
     # The loader reads one root checkpoint (a .pt and its .safetensors successor may both be cached).
     return folder or max((size for rel, size in sizes.items() if rel in names), default = 0) or None
 
