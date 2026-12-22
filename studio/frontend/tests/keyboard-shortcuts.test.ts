@@ -932,6 +932,23 @@ test("exactly one owner exists per contested chord", () => {
   );
 });
 
+test("all shortcut listeners share one registry scan per overrides snapshot", () => {
+  let reads = 0;
+  const overrides = new Proxy({}, {
+    get() {
+      reads++;
+      return undefined;
+    },
+  });
+  assert.equal(shortcutOwningBinding(overrides, "Mod+KeyK"), "searchChats");
+  const first = reads;
+  assert.ok(first > 0);
+  assert.equal(shortcutOwningBinding(overrides, "Mod+Comma"), "openSettings");
+  assert.equal(shortcutOwningBinding(overrides, "Mod+Alt+KeyZ"), null);
+  assert.equal(reads, first);
+  assert.equal(shortcutOwningBinding({ searchChats: { disabled: true } }, "Mod+KeyK"), null);
+});
+
 test("an unbound or unclaimed chord has no owner", () => {
   assert.equal(shortcutOwningBinding({}, null), null);
   assert.equal(shortcutOwningBinding({}, "Mod+Alt+KeyZ"), null);

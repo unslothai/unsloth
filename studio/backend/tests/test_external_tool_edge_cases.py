@@ -422,6 +422,43 @@ def test_provider_error_after_short_intent_prevents_nudge(executed):
     assert lines.count(error) == 1
 
 
+_THOUGHT_ONLY = [
+    _sse({"reasoning_content": "That passed. Now I'll run the test file."}),
+    _sse(finish = "stop"),
+    _DONE,
+]
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_thought_only_turn_after_a_tool_is_nudged(executed, field):
+    thought = [_sse({field: "That passed. Now I'll run the test file."}), *_THOUGHT_ONLY[1:]]
+    transport = FakeTransport([_call_turn(), thought, _answer_turn()])
+
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert len(transport.requests) == 3
+    assert transport.requests[2]["messages"][-1]["role"] == "user"
+    assert _visible_text(lines) == "final answer"
+
+
+def test_thought_only_turn_is_not_nudged_when_nudging_is_off(executed):
+    transport = FakeTransport([_call_turn(), _THOUGHT_ONLY, _answer_turn()])
+
+    lines = _run(transport, nudge_tool_calls = False)
+
+    assert len(transport.requests) == 2
+    assert _visible_text(lines) == ""
+
+
+def test_thought_only_turn_is_nudged_once_per_message(executed):
+    other = [_sse({"reasoning_content": "Next I'll check the docs."}), *_THOUGHT_ONLY[1:]]
+    transport = FakeTransport([_call_turn(), _THOUGHT_ONLY, other, _answer_turn()])
+
+    _run(transport, nudge_tool_calls = True)
+
+    assert len(transport.requests) == 3
+
+
 @pytest.mark.parametrize("text", ["The inequality is x <", "Example: <tool_call> is reserved"])
 def test_provider_error_keeps_text_the_healer_held(executed, text):
     error = _raw({"error": _OPENROUTER_ERROR})
@@ -1244,6 +1281,29 @@ def test_approval_allow_runs_the_tool(executed, monkeypatch):
 
     assert [call["name"] for call in executed] == ["python"]
     assert _events(lines, "tool_start")[0]["awaiting_confirmation"] is True
+
+
+def test_an_app_approval_names_the_connection_it_asks_for(executed, monkeypatch):
+    monkeypatch.setattr(loop_mod, "begin_tool_decision", lambda session, approval: {"slot": True})
+    monkeypatch.setattr(
+        loop_mod, "wait_tool_decision", lambda slot, approval, cancel_event = None: "allow"
+    )
+    monkeypatch.setattr(loop_mod, "abort_tool_decision", lambda slot, approval: None)
+    monkeypatch.setattr(
+        loop_mod,
+        "bind_mcp_approval",
+        lambda slot, name: b"\x0a\x0b" if name.startswith("mcp__") else None,
+    )
+
+    token = loop_mod.connection_token(b"\x0a\x0b")
+    for name, expected in (("python", None), ("mcp__srv__whoami", token)):
+        lines = _run(
+            FakeTransport([_call_turn(name = name, arguments = '{"query":"1"}'), _answer_turn()]),
+            tools = [_tool(name)],
+            permission_mode = "ask",
+            confirm_calls = True,
+        )
+        assert _events(lines, "tool_start")[0].get("mcp_connection") == expected
 
 
 def test_approval_deny_does_not_run_the_tool(executed, monkeypatch):

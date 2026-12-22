@@ -75,7 +75,7 @@ import {
 } from "@/features/hub";
 import {
   type HfModelResult,
-  modelSearchQuery,
+  modelSearchTerms,
   modelSearchTermsFor,
   useHubModelSearch,
 } from "@/features/hub";
@@ -205,6 +205,7 @@ import {
   localAudioRowIsUndecodableGguf,
   macMlxSttRowIsRunnable,
   macTtsHubRowIsRunnable,
+  mlxSpeechRow,
   nativeAudioCheckpointIsLoadable,
   shouldDiscoverCommunityModels,
   shouldRecommendCommunityModels,
@@ -3605,9 +3606,15 @@ function passesTaskGate(
   filter: HfTaskFilter,
   catalog?: CatalogGroup[],
   activeCatalogArtifactIds?: ReadonlySet<string>,
-  localModel?: { opaque?: boolean },
+  localModel?: CachedModelRepo | LocalModelInfo,
+  servesMlx = false,
 ): boolean {
   if (filter) {
+    if (
+      localModel &&
+      taskMatchesFilter("text-to-speech", filter) &&
+      mlxSpeechRow(localModel, servesMlx)
+    ) return true;
     const exactArtifact =
       repoId && catalog ? artifactForRepoId(repoId, catalog) : null;
     return (
@@ -4051,6 +4058,7 @@ export function HubModelPicker({
     const haystack = (m: (typeof loadedModels)[number]) =>
       compactSearchHaystack(m.id);
     const terms = modelSearchTermsFor(debouncedQuery, loadedModels, haystack);
+    if (!terms.length) return loadedModels;
     return loadedModels.filter((m) =>
       compactHaystackHasTerms(haystack(m), terms),
     );
@@ -5354,10 +5362,12 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               c,
+              servesMlx,
             ) &&
             // Gate on a curated artifact, not a group-key match (base siblings fail the trust gate); unsloth
             // repos must be full pipelines, since from_pretrained fails on single-file repos.
             (!task ||
+              mlxSpeechRow(c, servesMlx) ||
               (isUnslothRepoId(c.repo_id) && !c.single_file) ||
               ((c.task === "automatic-speech-recognition" ||
                 c.task === "text-to-speech") &&
@@ -5405,6 +5415,7 @@ export function HubModelPicker({
         loadTimes,
       ),
     [
+      servesMlx,
       cachedModels,
       downloadedSort,
       loadTimes,
@@ -5439,7 +5450,7 @@ export function HubModelPicker({
     [debouncedQuery, lmStudioModels, localDirModels, customFolderModels],
   );
   const matchesLocalQuery = (m: LocalModelInfo) =>
-    compactHaystackHasTerms(localModelHaystack(m), localTerms);
+    !localTerms.length || compactHaystackHasTerms(localModelHaystack(m), localTerms);
   const sortedLmStudio = useMemo(
     () =>
       sortLocalModels(
@@ -5464,6 +5475,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
@@ -5481,6 +5493,7 @@ export function HubModelPicker({
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      servesMlx,
       lmStudioModels,
       downloadedSort,
       formatFilter,
@@ -5516,6 +5529,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             (!chatOnly ||
               Boolean(task) ||
@@ -5572,6 +5586,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
@@ -5588,6 +5603,7 @@ export function HubModelPicker({
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      servesMlx,
       customFolderModels,
       customSort,
       formatFilter,
@@ -5713,8 +5729,7 @@ export function HubModelPicker({
       .filter((m) =>
         nativeAudioCheckpointIsLoadable(m.audioType, m.exportType),
       )
-      .filter((m) => compactHaystackHasTerms(haystack(m), terms))
-      .slice()
+      .filter((m) => !terms.length || compactHaystackHasTerms(haystack(m), terms))
       .sort((a, b) => {
         const aTime = a.updatedAt ?? -1;
         const bTime = b.updatedAt ?? -1;
@@ -5736,7 +5751,7 @@ export function HubModelPicker({
     return sortedCachedGguf.filter(
       (c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter) &&
-        compactHaystackHasTerms(repoIdHaystack(c), terms),
+        (!terms.length || compactHaystackHasTerms(repoIdHaystack(c), terms)),
     );
   }, [sortedCachedGguf, showHfSection, debouncedQuery, formatFilter]);
   const visibleCachedModels = useMemo(() => {
@@ -5754,7 +5769,9 @@ export function HubModelPicker({
       repoIdHaystack,
     );
     return sortedCachedModels.filter(
-      (c) => matches(c) && compactHaystackHasTerms(repoIdHaystack(c), terms),
+      (c) =>
+        matches(c) &&
+        (!terms.length || compactHaystackHasTerms(repoIdHaystack(c), terms)),
     );
   }, [sortedCachedModels, showHfSection, debouncedQuery, formatFilter]);
 
@@ -5774,15 +5791,16 @@ export function HubModelPicker({
     );
     const matchesQuery = (
       model: (typeof additionalOnDeviceModels)[number],
-      query: string,
+      query: readonly string[],
     ) =>
+      !query.length ||
       pickerSearchMatches(
         model.id,
         [model.id],
         `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
         query,
       );
-    const query = modelSearchQuery(debouncedQuery, (typed) =>
+    const query = modelSearchTerms(debouncedQuery, (typed) =>
       additionalOnDeviceModels.some((model) => matchesQuery(model, typed)),
     );
     const seen = new Set<string>();
@@ -6099,7 +6117,7 @@ export function HubModelPicker({
     return pinnedQuantCandidates.filter(
       (entry) =>
         downloadedPinnedQuantPaths.has(pinKey(entry.repoId, entry.quant)) &&
-        compactHaystackHasTerms(haystack(entry), terms),
+        (!terms.length || compactHaystackHasTerms(haystack(entry), terms)),
     );
   }, [debouncedQuery, downloadedPinnedQuantPaths, pinnedQuantCandidates]);
 
@@ -6275,7 +6293,8 @@ export function HubModelPicker({
       ...moreRows.map((r) => r.id),
     ]);
     // What the row shows, plus the vendor id a mirror row answers to.
-    const matchesQuery = (id: string, query: string) =>
+    const matchesQuery = (id: string, query: readonly string[]) =>
+      !query.length ||
       pickerSearchMatches(
         id,
         aliasesOf(id),
@@ -6283,7 +6302,7 @@ export function HubModelPicker({
           (catalog ? curatedRow(id).name : null),
         query,
       );
-    const query = modelSearchQuery(debouncedQuery, (typed) =>
+    const query = modelSearchTerms(debouncedQuery, (typed) =>
       ids.some((id) => matchesQuery(id, typed)),
     );
     return (
@@ -6445,7 +6464,7 @@ export function HubModelPicker({
       compactSearchHaystack(model.name, model.providerName, model.id);
     const terms = modelSearchTermsFor(debouncedQuery, externalModels, haystack);
     return externalModels.filter((model) => {
-      if (!compactHaystackHasTerms(haystack(model), terms)) {
+      if (terms.length && !compactHaystackHasTerms(haystack(model), terms)) {
         return false;
       }
       if (connectedModality === "all") return true;
@@ -8161,6 +8180,7 @@ export function HubModelPicker({
                             icon={
                               <ApiProviderLogo
                                 providerType={group.providerType}
+                                providerId={group.providerId}
                                 className="size-3.5"
                                 title={group.providerName}
                               />
