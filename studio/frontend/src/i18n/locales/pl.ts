@@ -1271,8 +1271,6 @@ export const pl = {
     },
     navigation: {
       newChat: "Nowy czat",
-      returnToChat: "Wróć do czatu",
-      returnToChats: "Wróć do czatów ({count})",
       chatGenerating: "Generowanie",
       chatAwaitingApproval: "Oczekuje na zatwierdzenie",
       chatUnread: "Nieprzeczytane",

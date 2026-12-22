@@ -1167,8 +1167,6 @@ export const es = {
     },
     navigation: {
       newChat: "Nuevo chat",
-      returnToChat: "Volver al chat",
-      returnToChats: "Volver a {count} chats",
       chatGenerating: "Generando",
       chatAwaitingApproval: "Esperando aprobación",
       chatUnread: "No leído",

@@ -1216,8 +1216,6 @@ export const sv = {
     },
     navigation: {
       newChat: "Ny chatt",
-      returnToChat: "Tillbaka till chatten",
-      returnToChats: "Tillbaka till {count} chattar",
       chatGenerating: "Genererar",
       chatAwaitingApproval: "Väntar på godkännande",
       chatUnread: "Oläst",

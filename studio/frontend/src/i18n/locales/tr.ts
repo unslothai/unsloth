@@ -1258,8 +1258,6 @@ export const tr = {
     },
     navigation: {
       newChat: "Yeni sohbet",
-      returnToChat: "Sohbete dön",
-      returnToChats: "{count} sohbete dön",
       chatGenerating: "Oluşturuluyor",
       chatAwaitingApproval: "Onay bekleniyor",
       chatUnread: "Okunmadı",
