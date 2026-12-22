@@ -15,7 +15,8 @@ if not (torch.distributed.is_available() and torch.distributed.is_gloo_available
 MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "_gloo_worker_threads.py"
 
 PREAMBLE = """
-import datetime, importlib.util, os, sys
+import datetime, faulthandler, importlib.util, os, sys
+faulthandler.dump_traceback_later(150, exit = True)
 import torch, torch.distributed as dist
 spec = importlib.util.spec_from_file_location("_gloo_worker_threads", sys.argv[1])
 guard = importlib.util.module_from_spec(spec)
@@ -35,7 +36,7 @@ def options(group):
 world = options(dist.group.WORLD)
 default = options(dist.new_group([0]))
 own = dist.ProcessGroupGloo._Options()
-own._devices = [dist.ProcessGroupGloo.create_default_device()]
+own._devices = [dist.ProcessGroupGloo.create_device(hostname = "127.0.0.1")]
 own._timeout = datetime.timedelta(seconds = 55)
 explicit = dist.ProcessGroupGloo(dist.PrefixStore("explicit", store), 0, 1, own).options
 assert world._timeout == datetime.timedelta(seconds = 77), world._timeout
@@ -76,7 +77,14 @@ dist.destroy_process_group()
 """
 
 
+LOOPBACK = {"linux": "lo", "darwin": "lo0"}.get(sys.platform)
+
+
 def _run(body, tmp_path, **env):
+    if (
+        sys.platform == "darwin"
+    ):  # the default device resolves the hostname, which can be slow on CI Macs
+        env.setdefault("GLOO_SOCKET_IFNAME", LOOPBACK)
     proc = subprocess.run(
         [sys.executable, "-c", PREAMBLE + body, str(MODULE), str(tmp_path / "store")],
         env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", OMP_NUM_THREADS = "1", **env),
@@ -117,9 +125,9 @@ def test_every_group_gets_one_worker_thread(tmp_path):
     _run(GROUPS, tmp_path)
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason = "the loopback interface is called lo on Linux")
+@pytest.mark.skipif(LOOPBACK is None, reason = "no known loopback interface name on this platform")
 def test_the_socket_interface_variable_is_kept(tmp_path):
-    _run(GROUPS, tmp_path, GLOO_SOCKET_IFNAME = "lo")
+    _run(GROUPS, tmp_path, GLOO_SOCKET_IFNAME = LOOPBACK)
 
 
 def test_long_named_collectives_do_not_corrupt_the_heap(tmp_path):
