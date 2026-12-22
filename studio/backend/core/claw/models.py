@@ -28,6 +28,9 @@ class ModelKeeper:
         self.loading_task: Optional[asyncio.Task] = None
         self.start_failure_shown = False
         self.launch: Optional[tuple] = None
+        self.picked: Optional[str] = None
+        self.pick_wanted = False
+        self.pick_task: Optional[asyncio.Task] = None
 
     def internal_request(self, path: str) -> Any:
         from core.scheduled_tasks.scheduler import in_process_request
@@ -100,6 +103,13 @@ class ModelKeeper:
         claw = self.claw
         deadline = time.monotonic() + wait_s
         while True:
+            if self.picked:
+                if cancel.is_set() or not claw.running:
+                    raise TurnFailed("cancelled")
+                self.pick_wanted = True
+                self._load_pick()
+                await asyncio.sleep(0.5)
+                continue
             state = await self.model_state()
             if state["ready"]:
                 if self.notice_sent or self.start_failure_shown:
@@ -147,7 +157,58 @@ class ModelKeeper:
                 )
             await asyncio.sleep(5)
 
+    async def pick(self) -> None:
+        configured = self.claw.config.get("model")
+        if (
+            not configured
+            or is_connection(configured)
+            or await asyncio.to_thread(self.turn_model) is not None
+        ):
+            self.picked = None
+            return
+        self.picked = configured
+        self.claw.emit("model", model_state = "loading")
+        self._load_pick()
+
+    def _load_pick(self) -> None:
+        if self.pick_task is None or self.pick_task.done():
+            self.pick_task = asyncio.create_task(self._loading_pick(), name = "claw-pick")
+
+    async def _loading_pick(self) -> None:
+        claw = self.claw
+        # A turn that waits for the pick itself sets pick_wanted.
+        while self.picked and claw.running and claw.lane.turn_active and not self.pick_wanted:
+            await asyncio.sleep(0.5)
+        while claw.running and (model := self.picked):
+            try:
+                ok, detail = await self.load_model(model)
+            except Exception as exc:
+                ok, detail = False, str(exc)[:400]
+            if self.picked != model:
+                continue
+            if not ok:
+                await self._pick_failed(model, detail)
+            else:
+                await claw.studio.clear("model")
+            self.picked = None
+            claw.emit("model", model_state = "ready" if ok else "none")
+        self.pick_wanted = False
+
+    async def _pick_failed(self, model: str, detail: str) -> None:
+        claw = self.claw
+        logger.warning("claw: %s did not load: %s", model, detail)
+        state = await self.model_state()
+        text = f"Couldn't load {model_label(model)}: {(detail or 'no reason given').strip().rstrip('.')}."
+        if state.get("model"):
+            variant = state.get("variant")
+            claw.config["model"] = state["model"] + (f":{variant}" if variant else "")
+            await asyncio.to_thread(claw.persist_config)
+            claw.emit("settings")
+            text += f" Still using {model_label(state['model'])}."
+        await claw.studio.notice(text, kind = "model")
+
     async def preload(self) -> None:
+        self.picked = None
         configured = self.claw.config.get("model")
         if not configured or is_connection(configured):
             return
@@ -200,6 +261,8 @@ class ModelKeeper:
         return str(unloaded[0]) if unloaded else None
 
     def state_label(self, state: dict) -> str:
+        if self.picked:
+            return "loading"
         if state.get("ready"):
             return "ready"
         if state.get("loading") or self.preloading():
@@ -272,7 +335,6 @@ class ModelKeeper:
         if variant:
             body["gguf_variant"] = variant
         self.claw.emit("status", f"Loading {model}.")
-        # POST /load without its proxy padding: returns once the model is resident or failed.
         try:
             await load_model_gated(
                 LoadRequest.model_validate(body),

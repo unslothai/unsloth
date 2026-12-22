@@ -53,7 +53,6 @@ class TelegramChannel(Channel):
         self.connected = False
         self.last_error: Optional[str] = None
         self._typing: Optional[asyncio.Task] = None
-        # Cleared while a pairing session reads the bot's updates (one getUpdates consumer only).
         self.polling = asyncio.Event()
         self.polling.set()
 
@@ -201,7 +200,6 @@ class TelegramChannel(Channel):
         if self.client is None or self.owner_chat is None:
             return
         deny = ("Deny", f"ap:{request.key}:d")
-        # A call that would reach files outside the sandbox is approved in Studio only.
         row = [deny] if request.host_access else [("Allow", f"ap:{request.key}:a"), deny]
         request.prompts[self.name] = await self.client.send_with_buttons(
             self.owner_chat, telegram_prompt(request), [row]
@@ -353,7 +351,6 @@ class TelegramChannel(Channel):
             )
 
     async def _written_out(self, saved: dict) -> str:
-        """Polling waits for this, so the owner's messages keep their order."""
         from core.claw import voice
         from core.claw.channels.telegram import DOWNLOAD_LIMIT
 

@@ -14,6 +14,8 @@ export function NumberInput({
   className,
   title,
   unit,
+  none,
+  noneLabel,
 }: {
   value: number;
   min: number;
@@ -24,21 +26,28 @@ export function NumberInput({
   className?: string;
   title?: string;
   unit?: string;
+  none?: number;
+  noneLabel?: string;
 }): ReactElement {
-  const [draft, setDraft] = useState(String(value));
+  const text = (number: number) => (number === none ? "" : String(number));
+  const [draft, setDraft] = useState(text(value));
   const [shown, setShown] = useState(value);
   if (shown !== value) {
     setShown(value);
-    setDraft(String(value));
+    setDraft(text(value));
   }
   const commit = () => {
+    if (none !== undefined && draft.trim() === "") {
+      if (value !== none) onSave(none);
+      return;
+    }
     const parsed = Math.round(Number(draft));
     if (!Number.isFinite(parsed)) {
-      setDraft(String(value));
+      setDraft(text(value));
       return;
     }
     const clamped = Math.min(max, Math.max(min, parsed));
-    setDraft(String(clamped));
+    setDraft(text(clamped));
     if (clamped !== value) onSave(clamped);
   };
   const input = (
@@ -48,6 +57,7 @@ export function NumberInput({
       min={min}
       max={max}
       value={draft}
+      placeholder={none === undefined ? undefined : noneLabel}
       aria-label={label}
       title={title}
       onChange={(event) => setDraft(event.target.value)}
@@ -58,7 +68,7 @@ export function NumberInput({
       className={`${compact ? "h-8" : "h-control"} w-24 tabular-nums ${className ?? ""}`}
     />
   );
-  if (!unit) return input;
+  if (!unit || draft === "") return <span className="relative block">{input}</span>;
   return (
     <span className="relative block">
       {input}

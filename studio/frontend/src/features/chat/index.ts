@@ -171,11 +171,13 @@ export {
 } from "./tool-output-scope";
 export { useToolAwaitingApproval } from "./tool-approval";
 export {
+  FullAccessConfirmContent,
   FullAccessConfirmDialog,
   PermissionModeDropdown,
   useActivePermissionMode,
   usePermissionModeChoice,
   useSandboxCapability,
+  PERMISSION_MODE_OPTIONS,
 } from "./permission-mode-select";
 export { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 export { pickSandboxLevel } from "./sandbox-pick";

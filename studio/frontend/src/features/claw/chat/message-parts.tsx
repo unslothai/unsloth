@@ -22,7 +22,9 @@ import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { TelegramLogo } from "../telegram-logo";
 import { clawSentFileUrl, clawWorkspaceFileUrl } from "../api";
-import { useInClawThread } from "../claw-thread-context";
+import { useClawBubbles, useInClawThread } from "../claw-thread-context";
+import { jobTitle } from "../jobs/job-name";
+import { deliveryOf, shownBefore } from "./job-notice";
 import { downloadClawFile, sizeLabel } from "../file-download";
 import { useClawStore } from "../store";
 import { clawTime } from "../time-zone";
@@ -209,14 +211,21 @@ export const ClawDeliveryHeader: FC = () => {
   const meta = useClawMeta();
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
   const delivery = meta?.delivery;
-  if (!delivery) return null;
+  const bubbles = useClawBubbles();
+  const repeated = useAuiState(
+    ({ thread, message }) =>
+      bubbles && Boolean(delivery?.job) && deliveryOf(shownBefore(thread.messages, message.index))?.job === delivery?.job,
+  );
+  if (!delivery || repeated) return null;
   const time = typeof delivery.at === "number" ? clawTime(delivery.at, zone, locale) : "";
   const alert = delivery.kind === "alert";
   const source = delivery.jobKind;
   const who =
     source === "heartbeat" || source === "training" || source === "research"
       ? t(`claw.delivery.${source}`)
-      : t("claw.delivery.job", { name: delivery.job ?? "" });
+      : bubbles
+        ? jobTitle(delivery.job ?? "")
+        : t("claw.delivery.job", { name: delivery.job ?? "" });
   return (
     <div
       className={cn(
@@ -231,7 +240,7 @@ export const ClawDeliveryHeader: FC = () => {
         className="size-3.5"
       />
       <span className="font-medium">{who}</span>
-      {time ? <span className="opacity-80">· {time}</span> : null}
+      {time ? <span className="opacity-80" data-claw-delivery-time="">· {time}</span> : null}
       {delivery.telegram ? (
         <span
           className="flex items-center opacity-80"

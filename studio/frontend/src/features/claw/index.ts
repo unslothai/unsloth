@@ -18,6 +18,7 @@ export {
   type ChatSurface,
   useChatSurface,
   useClawThread,
+  useClawBubbles,
   useInClawThread,
 } from "./claw-thread-context";
 export { type ClawSearch, type ClawTab, validateClawSearch } from "./claw-search";
@@ -38,6 +39,23 @@ export {
   ClawSentFiles,
   ClawUserBubble,
 } from "./chat/message-parts";
+export {
+  CLAW_BUBBLE,
+  CLAW_BUBBLE_MAX,
+  CLAW_FIRST_GAP,
+  CLAW_GAP,
+  CLAW_USER_FILL,
+  ClawAskBubble,
+  ClawBubble,
+  ClawBubbleActions,
+  ClawJobNotice,
+  ClawMadeMedia,
+  ClawMessageGap,
+  ClawReplyWork,
+  ClawTyping,
+  useIsClawJobNotice,
+} from "./chat/claw-bubbles";
+export { lastTextPart } from "./chat/reply-steps";
 export { stopClawTurn } from "./api";
 export {
   useClawAttention,

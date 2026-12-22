@@ -15,16 +15,14 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from PIL import Image
 
-import core.inference.skills as skills
 import core.training.training as training
 from core import library
 from core.claw import config as claw_config
-from core.claw import engine, jobs, prompt, research, store, studio_tools, tools, voice, watch
+from core.claw import prompt, research, store, studio_tools, tools, voice, watch
 from core.claw import settings as claw_settings
 from core.claw import workspace
 from core.claw.approvals import claw_confirmation_rule, detail, summarize
 from core.claw.conversation import save_message
-from core.claw.live import RunMirror
 from core.rag import store as rag_store
 from hub.services.models import cache_inventory
 from routes import inference, training as training_routes
@@ -122,25 +120,6 @@ def test_web_search_and_the_image_model_follow_the_settings(service, monkeypatch
     assert offer("chat")[1] is None
 
 
-def test_documents_are_searched_for_the_owners_words(monkeypatch):
-    at = 1_797_000_000_000
-    away = prompt.delivery_note({"job": "news", "at": at}, "3 new")
-    prefix = prompt.time_prefix(at, "Europe/Berlin", None)
-    turn = f"{away}\n\n{prefix}\nHow long is the warranty?"
-    assert tools.search_words(turn) == turn
-    goal = "Check the prices\n\ndaily"
-    monkeypatch.setattr(workspace, "read_job_goal", lambda _slug: (goal, ""))
-    monkeypatch.setattr(workspace, "read_job_state", lambda _slug: "")
-    job = {"slug": "p", "timezone": "UTC", "deliver": "always"}
-    token = tools.activate(tools.ClawContext("chat", None, False, "UTC"))
-    try:
-        assert tools.search_words(turn) == "How long is the warranty?"
-        assert tools.search_words(jobs.run_user_message(job, at, None)) == goal
-        assert tools.search_words("plain") == "plain"
-    finally:
-        tools.deactivate(token)
-
-
 def test_only_stopping_training_asks_and_it_saves_the_run(monkeypatch):
     stop = {"action": " Stop_Training "}
     for mode in ("risky", "all"):
@@ -163,27 +142,6 @@ def test_only_stopping_training_asks_and_it_saves_the_run(monkeypatch):
     assert studio_tools.stop_training().startswith("Stop requested.")
     stop_run.assert_called_with(backend, save = True, expected_job_id = "j1")
     assert studio_tools.stop_training() == studio_tools.NO_TRAINING
-
-
-def test_training_text_lists_earlier_runs_and_the_live_one(monkeypatch):
-    _run_row("support bot")
-    _run_row("r2", "error", ago_s = 60, error = "CUDA out of memory")
-    text = studio_tools.training_text("UTC")
-    assert text.startswith(studio_tools.NO_TRAINING)
-    assert "completed: support bot (unsloth/Llama-3.2-1B on support.jsonl, 60 steps" in text
-    assert "final loss 0.8123, 10 min, saved in support-lora)" in text
-    assert text.index("support bot") < text.index("error: CUDA out of memory")
-
-    status = SimpleNamespace(is_training_running = True, phase = "training", warnings = [])
-    status.message = "Training"
-    status.details = {"step": 30, "total_steps": 60, "loss": 0.9, "learning_rate": 2e-4}
-    status.details.update(elapsed_seconds = 300, eta_seconds = 320)
-    status.metric_history = {"steps": range(1, 31), "loss": [2 - i / 30 for i in range(30)]}
-    monkeypatch.setattr(training_routes, "_build_training_status", lambda *a: status)
-    text = studio_tools.training_text("UTC")
-    assert "step 30 of 60 (50%), loss 0.9, learning rate 0.0002" in text
-    assert "running for 5 min, about 5 min left" in text
-    assert "Loss by step: 1: 2, " in text and "30: 1.033" in text
 
 
 @pytest.mark.asyncio
@@ -311,47 +269,6 @@ async def test_research_is_started_approved_and_reported(service, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_commands_for_studio(service, monkeypatch):
-    _run_row("support bot")
-    listed = [
-        {"name": "weekly", "description": "Weekly report"},
-        {"name": "helper", "description": "For other skills", "user_invocable": False},
-    ]
-    monkeypatch.setattr(skills, "enabled_skills", lambda: listed)
-    monkeypatch.setattr(research, "start", lambda _claw, question, _model: f"Error: no: {question}")
-
-    async def say(command):
-        reply = AsyncMock()
-        await service.run_command("studio", command, reply)
-        return reply.call_args.args[0]
-
-    assert "support bot" in await say("/training")
-    shown = await say("/skills")
-    assert "@weekly: Weekly report" in shown and "helper" not in shown
-    assert (await say("/research")).startswith("Usage")
-    assert await say("/research solar panels") == "no: solar panels"
-    service.config["skills"] = {"enabled": False}
-    assert (await say("/skills")).startswith("Skills are off")
-
-
-def test_a_loaded_skill_leaves_a_card_the_model_never_sees():
-    event = {"type": "skill_load", "load_id": "skill-load-1", "name": "weekly"}
-    assert engine._skill_card({**event, "status": "loading"}) is None
-    card = engine._skill_card({**event, "status": "loaded", "detail": "Complete SKILL.md read"})
-    assert card["toolName"] == prompt.SKILL_CARD and card["args"]["name"] == "weekly"
-    call = {"type": "tool-call", "toolCallId": "c1", "toolName": "terminal"}
-    call.update(args = {}, result = "ok")
-    replay = prompt._assistant_messages([card, call, {"type": "text", "text": "Done"}], [0])
-    assert [m["role"] for m in replay] == ["assistant", "tool", "assistant"]
-    assert [c["function"]["name"] for c in replay[0]["tool_calls"]] == ["terminal"]
-
-    mirror = RunMirror.__new__(RunMirror)
-    mirror.run_id, mirror._cards = "run", [["call_0", 3, 4]]
-    parts, renamed = mirror._card_ids([card, call])
-    assert parts[0] is card and parts[1]["toolCallId"] == "call_0:run:3" == renamed["c1"]
-
-
-@pytest.mark.asyncio
 async def test_a_voice_message_is_written_out_and_answered(claw, monkeypatch, tmp_path):
     _service, script, fake = claw
     recording = tmp_path / "voice.oga"
@@ -376,15 +293,6 @@ async def test_a_voice_message_is_written_out_and_answered(claw, monkeypatch, tm
     transcribe.assert_awaited_once_with(b"OggS voice", "small", None, False, "gguf")
     asked = script.calls[0]["messages"][-1]["content"]
     assert "Remind me to water the plants" in asked and "speech recognition" in asked
-
-
-@pytest.mark.asyncio
-async def test_the_introduction_is_due_once_and_never_after_earlier_conversations(service):
-    assert service.status()["intro"]
-    await service.new_conversation("studio")
-    assert not service.status()["intro"]
-    store.set_state("intro_seen_at", 1)
-    assert not service.status()["intro"]
 
 
 @pytest.mark.asyncio

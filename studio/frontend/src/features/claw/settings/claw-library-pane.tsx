@@ -11,7 +11,6 @@ import { SaveBadge } from "./claw-settings-pane";
 import { LibrarySection } from "./library-section";
 import { useClawSettings } from "./use-claw-settings";
 
-/** What the agent knows and can use (memory, skills, apps, MCP servers), then the files it made. */
 export function ClawLibraryPane(): ReactElement {
   const t = useT();
   const { settings, loadError, save, saveState } = useClawSettings();

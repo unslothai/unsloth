@@ -541,7 +541,6 @@ export function ChatSettingsPanel({
 }: ChatSettingsPanelProps) {
   const asideRef = useRef<HTMLElement>(null);
   const t = useT();
-  // The agent has its own prompt, tools and knowledge base: only the model and sampling reach it.
   const inAgent = useChatSurface() === "claw";
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);

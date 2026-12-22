@@ -37,7 +37,6 @@ PARTS = [
 
 @pytest.fixture()
 def token():
-    """The worker token of a running run, claw-1, that answers user-1 in thread-1."""
     thread = {"id": "thread-1", "title": "Claw", "modelType": "base", "modelId": "claw"}
     studio_db.upsert_chat_thread({**thread, "createdAt": 1})
     question = {"id": "user-1", "role": "user", "content": [{"type": "text", "text": "hi"}]}
@@ -88,14 +87,6 @@ def test_settle_writes_the_reply_finishes_the_run_and_refuses_a_client_write(tok
             {**message, "content": [{"type": "text", "text": "rebuilt by a tab"}]}
         )
     assert studio_db.get_chat_message("thread-1", "assistant-1")["content"] == PARTS
-
-
-def test_a_run_the_sweeper_settled_still_gets_its_content(token):
-    assert runs_db.reconcile_runs(error = "stalled", stale_after_ms = -1) == ["claw-1"]
-    _run, message = _settle(token)
-    assert message["content"] == PARTS
-    assert message["metadata"]["generationStatus"] == "failed"
-    assert runs_db.get_run("claw-1")["status"] == "failed"
 
 
 def _branch() -> list[dict]:

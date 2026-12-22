@@ -4,7 +4,7 @@
 import "@/i18n/en/surfaces";
 import {
   FavouriteIcon,
-  JusticeScale01Icon,
+  ListChecksIcon,
   LaptopIcon,
   Note01Icon,
   SmileIcon,
@@ -29,7 +29,7 @@ export const MEMORY_ICONS: Record<string, IconSvgElement> = {
   "MEMORY.md": Note01Icon,
   "IDENTITY.md": UserAccountIcon,
   "SOUL.md": SmileIcon,
-  "AGENTS.md": JusticeScale01Icon,
+  "AGENTS.md": ListChecksIcon,
   "TOOLS.md": LaptopIcon,
   "HEARTBEAT.md": FavouriteIcon,
 };

@@ -3,29 +3,20 @@
 
 import "@/i18n/en/surfaces";
 import { type ReactElement, useState } from "react";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { AlertDialog } from "@/components/ui/alert-dialog";
 import { useFullAccessAllowed } from "@/features/auth";
+import { FullAccessConfirmContent, PERMISSION_MODE_OPTIONS } from "@/features/chat";
 import { useT } from "@/i18n";
-import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
+import { cn } from "@/lib/utils";
 import { useClawStore } from "../store";
-import { ChoiceRow } from "./settings-ui";
+import type { ClawPermission } from "./permission";
 
-/** Unlike Chat's Full access, the claw's approvals still apply with full access. */
-export function ClawAccessChoice({
+export function ClawPermissionList({
   value,
   onChange,
 }: {
-  value: "sandbox" | "full";
-  onChange: (value: "sandbox" | "full") => void;
+  value: ClawPermission;
+  onChange: (value: ClawPermission) => void;
 }): ReactElement {
   const t = useT();
   const allowed = useFullAccessAllowed();
@@ -33,51 +24,72 @@ export function ClawAccessChoice({
   const [confirming, setConfirming] = useState(false);
   return (
     <>
-      <ChoiceRow
-        name="access"
-        label={t("claw.settings.access.label")}
-        value={value}
-        recommendedLabel={t("claw.settings.recommended")}
-        onChange={(next) => (next === "full" ? setConfirming(true) : onChange("sandbox"))}
-        options={[
-          {
-            value: "sandbox",
-            label: t("claw.settings.access.sandbox"),
-            description: t("claw.settings.access.hint"),
-            recommended: true,
-          },
-          {
-            value: "full",
-            label: t("claw.settings.access.full"),
-            description: allowed ? undefined : t("claw.settings.access.fullDisabled"),
-            disabled: !allowed,
-          },
-        ]}
-      />
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent className="gap-5 p-7 ring-0 data-[size=default]:sm:max-w-[calc(500px*var(--ui-space-scale,1))]">
-          <AlertDialogHeader className="gap-2">
-            <AlertDialogTitle className="flex items-center gap-2.5">
-              <ShieldAlertGlyph className="size-5 shrink-0" strokeWidth={2} />
-              {t("claw.settings.access.confirmTitle", { name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-pretty leading-relaxed" data-claw-full-access="">
-              {t("claw.settings.access.confirmBody")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="mt-1">
-            <AlertDialogCancel variant="muted">{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
+      <div
+        role="radiogroup"
+        aria-label={t("settings.general.permissions.sectionTitle")}
+        className="-mx-4 -my-1 flex flex-col overflow-hidden rounded-2xl @md:-mx-5 @xl:-mx-6"
+        data-claw-choice="permission"
+      >
+        {PERMISSION_MODE_OPTIONS.map((option) => {
+          const chosen = option.value === value;
+          const full = option.value === "full";
+          return (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={chosen}
+              disabled={full && !allowed}
               onClick={() => {
-                setConfirming(false);
-                onChange("full");
+                if (chosen) return;
+                if (full) setConfirming(true);
+                else onChange(option.value);
               }}
+              className={cn(
+                "group/permission w-full cursor-pointer px-4 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @md:px-5 @xl:px-6 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent",
+                full && "text-orange-700 dark:text-orange-400",
+              )}
+              data-claw-permission={option.value}
             >
-              {t("claw.settings.access.confirmButton")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
+              <span className="flex items-center gap-3 border-t border-border/60 py-3 group-first/permission:border-transparent">
+                <option.icon className="size-4.5 shrink-0" strokeWidth={1.75} />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-sm leading-snug font-medium">{t(option.labelKey)}</span>
+                  <span className={cn("text-xs leading-snug", full ? "opacity-80" : "text-muted-foreground")}>
+                    {full && !allowed
+                      ? t("claw.settings.access.fullDisabled")
+                      : // Unlike Chat's, a plain web search does not ask.
+                        t(option.value === "ask" ? "claw.settings.approvals.modeAllHint" : option.descriptionKey)}
+                  </span>
+                </span>
+                <span
+                  aria-hidden={true}
+                  className={cn(
+                    "flex size-4.5 shrink-0 items-center justify-center rounded-full border-[1.5px] transition-colors",
+                    chosen
+                      ? full
+                        ? "border-current"
+                        : "border-primary text-primary"
+                      : "border-muted-foreground/40 group-hover/permission:border-muted-foreground/70",
+                  )}
+                >
+                  {chosen ? <span className="size-2 rounded-full bg-current" /> : null}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <FullAccessConfirmContent
+          description={t("claw.settings.access.confirmIntro", { name })}
+          risks={t("claw.settings.access.confirmRisks")}
+          onConfirm={() => {
+            setConfirming(false);
+            onChange("full");
+          }}
+          onClose={() => setConfirming(false)}
+        />
       </AlertDialog>
     </>
   );

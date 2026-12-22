@@ -2466,7 +2466,6 @@ def get_thread_tool_result(
     tool_call_id: str,
     current_subject: str = Depends(get_current_subject),
 ):
-    """One tool call's whole stored result, for a card the display view sent as a preview."""
     message = get_chat_message(thread_id, message_id)
     found = chat_display.tool_result(message, tool_call_id) if message is not None else None
     if found is None:

@@ -98,7 +98,6 @@ class RunMirror:
         return mirror
 
     def feed(self, event: dict) -> None:
-        """One stream event, copied now: the collector changes the dict after this."""
         if self._closed:
             return
         payload = json.loads(json.dumps(event))
@@ -211,7 +210,6 @@ class RunMirror:
         await asyncio.to_thread(runs_db.discard_server_run, self.run_id, error = error)
 
     def discard_now(self, error: str) -> None:
-        """discard, from a task that is shutting down and must not await."""
         self._closed = True
         if self._task is not None:
             self._task.cancel()

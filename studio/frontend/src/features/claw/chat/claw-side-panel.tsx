@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { LeftToRightListBulletIcon, Settings01Icon, ToolboxIcon } from "@hugeicons/core-free-icons";
+import { Clock01Icon, LeftToRightListBulletIcon, Settings01Icon, BlockGameIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type CSSProperties, type ReactElement, type ReactNode, Suspense, isValidElement, lazy, useCallback, useRef, useState } from "react";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
@@ -13,11 +13,13 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
+import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { Spinner } from "@/components/ui/spinner";
 import { CLAW_PANEL_WIDTH_MIN, clampClawPanelWidth, useClawPanelWidth } from "@/hooks/use-claw-panel-width";
 import { formatTokenCount, formatTokenCountFull, useChatPreferencesStore } from "@/features/chat";
@@ -26,13 +28,13 @@ import { cn } from "@/lib/utils";
 import { saveClawSummaryOpen } from "../api";
 import type { ClawTab } from "../claw-search";
 import { keepPanelOpen, useClawStore } from "../store";
-import { type ActivityFilter, ClawActivityPane } from "./claw-activity";
+import { ClawActivityPane } from "./claw-activity";
 import { ApprovalItem } from "./claw-approval-item";
 import { clawRunState, modelLabel } from "./claw-state";
 import { useClawLifecycle } from "./use-claw-lifecycle";
 import { ClawAvatarEditor, ClawAvatarImage, ClawNameField } from "./claw-avatar";
-import { FilterLinesIcon, SummaryIcon } from "./summary-icon";
-import type { TimelineKind } from "./timeline";
+import { ClockOffIcon, FilterLinesIcon, SummaryIcon } from "./summary-icon";
+import type { TimelineFilter, TimelineStatus } from "./timeline";
 import { uncoverPanel, useSummaryCovered } from "./panel-room";
 import { useClawView } from "./use-claw-view";
 
@@ -59,7 +61,6 @@ const DOT: Record<string, string> = {
   error: "bg-destructive",
 };
 
-/** Kept with the agent, so it holds in every browser and on any port; this browser's copy avoids a flash. */
 export function setClawPanelOpen(open: boolean): void {
   const changed = useClawStore.getState().panelOpen !== open;
   useClawStore.setState({ panelOpen: open, panelChosen: true });
@@ -115,7 +116,7 @@ type VisibleTab = "activity" | "library" | "settings";
 const VISIBLE_TABS: readonly VisibleTab[] = ["activity", "library", "settings"];
 const TAB_ICONS: Record<VisibleTab, IconSvgElement> = {
   activity: LeftToRightListBulletIcon,
-  library: ToolboxIcon,
+  library: BlockGameIcon,
   settings: Settings01Icon,
 };
 const TAB_OF: Record<ClawTab, VisibleTab> = {
@@ -160,36 +161,39 @@ function FilterMenu({ active, id, children }: { active: boolean; id: string; chi
 function ActivityFilterMenu({
   value,
   onChange,
-}: { value: ActivityFilter; onChange: (next: ActivityFilter) => void }): ReactElement {
+}: { value: TimelineFilter; onChange: (next: TimelineFilter) => void }): ReactElement {
   const t = useT();
-  const kinds: [TimelineKind, TranslationKey][] = [
-    ["all", "library.tabs.all"],
-    ["chats", "characters.profile.chats"],
-    ["jobs", "claw.tabs.jobs"],
+  const { status, hideScheduled } = value;
+  const statuses: [TimelineStatus, TranslationKey][] = [
+    ["progress", "claw.panel.inProgress"],
+    ["attention", "claw.panel.needsAttention"],
+    ["completed", "claw.panel.completed"],
   ];
   return (
-    <FilterMenu id="activity" active={value.kind !== "all" || value.hideUntitled}>
-      {kinds.map(([kind, label]) => (
+    <FilterMenu id="activity" active={status !== null || hideScheduled}>
+      {statuses.map(([option, label]) => (
         <DropdownMenuCheckboxItem
-          key={kind}
-          checked={value.kind === kind}
-          onCheckedChange={() => onChange({ ...value, kind })}
+          key={option}
+          checked={status === option}
+          onCheckedChange={(checked) => onChange({ ...value, status: checked ? option : null })}
+          data-claw-filter-status={option}
         >
           {t(label)}
         </DropdownMenuCheckboxItem>
       ))}
       <DropdownMenuSeparator />
-      <DropdownMenuCheckboxItem
-        checked={value.hideUntitled}
-        onCheckedChange={(checked) => onChange({ ...value, hideUntitled: checked === true })}
+      <DropdownMenuItem
+        className="justify-between"
+        onSelect={() => onChange({ ...value, hideScheduled: !hideScheduled })}
+        data-claw-hide-scheduled=""
       >
-        {t("claw.panel.hideUntitled")}
-      </DropdownMenuCheckboxItem>
+        {t(hideScheduled ? "claw.panel.showScheduled" : "claw.panel.hideScheduled")}
+        <HugeiconsIcon icon={hideScheduled ? Clock01Icon : ClockOffIcon} strokeWidth={1.75} className="size-4" />
+      </DropdownMenuItem>
     </FilterMenu>
   );
 }
 
-/** What waits for the owner, over whichever tab is open. */
 function NeedsYou(): ReactElement | null {
   const t = useT();
   const { openSettings } = useClawView();
@@ -197,26 +201,32 @@ function NeedsYou(): ReactElement | null {
   const approvals = useClawStore((state) => state.status?.approvals);
   const open = (approvals ?? []).filter((approval) => approval.outcome === null);
   if (open.length === 0) return null;
+  const change = t("claw.approvals.change", { name });
   return (
     <section
-      className="mx-5 mb-3 flex max-h-[45%] shrink-0 flex-col overflow-hidden rounded-[20px] bg-amber-500/10"
+      className="mx-5 mb-3 flex max-h-[45%] shrink-0 flex-col overflow-hidden rounded-[20px] border border-border/60 bg-muted/50 dark:border-transparent"
       data-claw-needs-you=""
     >
-      <h2 className="px-4 pt-3 text-ui-13 font-medium text-amber-700 dark:text-amber-400">
-        {t("claw.approvals.needsYou")}
-      </h2>
-      <div className="hover-scrollbar min-h-0 overflow-y-auto px-1.5 pb-3">
+      <header className="flex items-center gap-2 pt-2.5 pr-2.5 pl-4">
+        <span aria-hidden={true} className="size-1.5 rounded-full bg-amber-500" />
+        <h2 className="flex-1 text-ui-13 font-medium text-muted-foreground">
+          {t("claw.approvals.needsYou")}
+          {open.length > 1 ? <span className="ml-1.5 font-normal tabular-nums">{open.length}</span> : null}
+        </h2>
+        <TooltipIconButton
+          tooltip={change}
+          aria-label={change}
+          onClick={() => openSettings("approvals")}
+          className="size-7 rounded-full text-muted-foreground hover:text-foreground"
+          data-claw-change-approvals=""
+        >
+          <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-3.5" />
+        </TooltipIconButton>
+      </header>
+      <div className="hover-scrollbar min-h-0 divide-y divide-border/60 overflow-y-auto px-4 pb-4">
         {open.map((approval) => (
           <ApprovalItem key={approval.key} approval={approval} />
         ))}
-        <button
-          type="button"
-          onClick={() => openSettings("approvals")}
-          className="ml-2.5 cursor-pointer text-ui-12 text-muted-foreground underline decoration-muted-foreground/40 underline-offset-3 transition-colors hover:text-foreground"
-          data-claw-change-approvals=""
-        >
-          {t("claw.approvals.change", { name })}
-        </button>
       </div>
     </section>
   );
@@ -267,7 +277,7 @@ export function ClawSidePanel(): ReactElement {
     library: t("claw.tabs.library"),
     settings: t("claw.tabs.settings"),
   };
-  const [filter, setFilter] = useState<ActivityFilter>({ kind: "all", hideUntitled: false });
+  const [filter, setFilter] = useState<TimelineFilter>({ status: null, hideScheduled: false });
   const asideRef = useRef<HTMLElement>(null);
   const { toggle } = useTogglePanel();
   const { width, max, scale, stored, setWidth, resetWidth } = useClawPanelWidth();

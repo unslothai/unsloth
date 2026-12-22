@@ -628,10 +628,13 @@ function ReasoningEndRule({ capped }: { capped: boolean }) {
   );
 }
 
-const FoldedReasoningRound: ReasoningGroupComponent = ({
+const FoldedReasoningRound = ({
   children,
   startIndex,
   endIndex,
+  alone = false,
+}: ComponentProps<ReasoningGroupComponent> & {
+  alone?: boolean;
 }) => {
   const messageId = useAuiState(({ message }) => message.id);
   const roundKey = useMessageMemo(
@@ -642,7 +645,7 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
     [startIndex],
   );
   const open = useReasoningRoundStore(
-    (state) => roundKey !== null && (state.open[roundKey] ?? false),
+    (state) => alone || roundKey !== null && (state.open[roundKey] ?? false),
   );
   const isStreaming = useAuiState(({ message }) => {
     if (message.status?.type !== "running") return false;
@@ -670,10 +673,11 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
     reasoningDocuments,
     reasoningContentRef,
   });
-  const closesTrace = useMessageMemo(
+  const endsSpan = useMessageMemo(
     (message) => endsFoldedSpan(message.parts, endIndex),
     [endIndex],
   );
+  const closesTrace = endsSpan && !alone;
   // Hidden, not unmounted, so the text keeps streaming in while the lead is closed.
   return (
     <div
@@ -681,6 +685,11 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
       data-slot="reasoning-folded-round"
       className={cn(!open && "hidden")}
     >
+      {alone && !isStreaming ? (
+        <span className="float-right ms-3">
+          <ReasoningCopyButton startIndex={startIndex} endIndex={endIndex} />
+        </span>
+      ) : null}
       <ReasoningBody
         transcript={transcript}
         messageId={messageId}
@@ -695,6 +704,10 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
     </div>
   );
 };
+
+const PlainReasoningGroup: ReasoningGroupComponent = (props) => (
+  <FoldedReasoningRound {...props} alone={true} />
+);
 
 const ReasoningGroupBlock = ({
   children,
@@ -973,6 +986,7 @@ const ReasoningGroup = memo(ReasoningGroupImpl);
 ReasoningGroup.displayName = "ReasoningGroup";
 
 export {
+  PlainReasoningGroup,
   Reasoning,
   ReasoningGroup,
   ReasoningRoot,

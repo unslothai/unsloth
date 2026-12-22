@@ -985,7 +985,6 @@ export function hasUnconfirmedLiveRun(
   });
 }
 
-/** Re-reads active runs when a stored reply names a newer run, else it reads as interrupted. */
 export async function confirmLiveRuns(
   threadId: string,
   messages: readonly { role: string; metadata?: unknown }[],

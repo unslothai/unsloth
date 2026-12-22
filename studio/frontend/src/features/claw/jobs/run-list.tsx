@@ -36,7 +36,6 @@ type OpenRun = (threadId: string, name: string) => void;
 
 const RECENT = 6;
 
-/** The latest runs, newest first; one opens its conversation. */
 export function RunHistory({
   slug,
   openRun,
@@ -198,7 +197,6 @@ function RunRow({ run, onOpen }: { run: ClawRun; onOpen: () => void }): ReactEle
   );
 }
 
-/** Every run kept, by day, with what it said or why it failed. */
 export function RunHistoryDialog({
   slug,
   title,

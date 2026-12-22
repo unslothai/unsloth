@@ -30,8 +30,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "owner_chat_id": None,
         "bot_username": "",
     },
-    "chat": {"max_tool_calls": 50},
-    "jobs": {"max_parallel": 2, "default_timeout_s": 900},
+    "chat": {"max_tool_calls": 9999},
+    "jobs": {"max_parallel": 2, "default_timeout_s": 0},
     "heartbeat": {"enabled": False, "every_minutes": 30, "quiet_start": None, "quiet_end": None},
     "notify": {"telegram": True},
     "approvals": {"mode": "risky", "jobs": "ask", "heartbeat": "deny", "timeout_minutes": 30},
@@ -78,7 +78,6 @@ def _write_private(path: Path, data: str) -> None:
 
 
 def load_config(home: Optional[Path] = None, *, apply_env: bool = True) -> dict:
-    """Save with apply_env off, so no env endpoint is stored."""
     home = home or claw_home()
     path = home / CONFIG_FILE
     try:

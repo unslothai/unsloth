@@ -28,7 +28,6 @@ import { useClawStore } from "../store";
 import { useClawView } from "./use-claw-view";
 
 const TELEGRAM = "telegram";
-// The rest are under Apps in the agent's settings.
 const POPULAR = [
   "gmail",
   TELEGRAM,
@@ -47,7 +46,6 @@ function Bubble({ children }: { children: ReactNode }): ReactElement {
   );
 }
 
-/** The hello stays; what the agent is and the apps to connect show only with `intro`. */
 export function ClawGreeting({
   running,
   intro,
@@ -86,7 +84,6 @@ function useUnconnectedApps() {
   const t = useT();
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
-  // Set by Connect: apps added from there are also turned on for the agent.
   const before = useRef<Set<string> | null>(null);
   const settingsOpen = useSettingsDialogStore((state) => state.open);
   useEffect(() => {
@@ -149,13 +146,11 @@ function useUnconnectedApps() {
   };
 }
 
-/** Popular apps not connected yet; a press opens its sign-in. */
 export function AppSuggestions({
   before,
   fallback = null,
 }: {
   before?: ReactNode;
-  /** Shown with nothing to suggest, as while the apps load. */
   fallback?: ReactElement | null;
 }): ReactElement | null {
   const t = useT();
@@ -200,7 +195,6 @@ export function AppSuggestions({
                     {description.replace(/\.$/, "")}
                   </span>
                 </span>
-                {/* Drawn as a button: the whole row is the one you press. */}
                 <span
                   className={cn(
                     buttonVariants({ variant: "outline", size: "sm" }),

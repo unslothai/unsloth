@@ -37,6 +37,7 @@ STARTED_STATE_KEY = "first_started_at"
 INTRO_STATE_KEY = "intro_seen_at"
 SUMMARY_STATE_KEY = "summary_open"
 MENU_PINS_STATE_KEY = "menu_pins"
+CHAT_VIEW_STATE_KEY = "chat_view"
 
 JOB_TOOLS = [
     "web_search",
@@ -78,7 +79,6 @@ async def autostart(app: Any, delay_s: float = 3.0) -> None:
     service = get_service(app)
     subject = await asyncio.to_thread(store.get_state, OWNER_STATE_KEY)
     try:
-        # After a quick restart, the Unsloth that is closing can still hold the claw for a moment.
         for wait_s in (*_AUTOSTART_RETRY_S, None):
             try:
                 await service.start(owner_subject = str(subject or OWNER_USERNAME))
@@ -275,6 +275,8 @@ class ClawService:
         model = self.config.get("model") if "model" not in patch else fresh.get("model")
         self.config = {**fresh, "model": model}
         self.full_access = self._full_access_flag or fresh.get("access") == "full"
+        if "model" in patch:
+            await self.models.pick()
         if "heartbeat" in patch or "timezone" in patch:
             await asyncio.to_thread(self.runner.sync_heartbeat)
             if self.runner.wake is not None:
@@ -457,7 +459,6 @@ class ClawService:
             return self.status()
 
     async def restart(self) -> dict:
-        """Stop and start in one call, so closing the page in between never leaves it off."""
         if not self.running:
             raise ClawConflict("The agent is not running.")
         if self.controller == "cli":
@@ -467,7 +468,6 @@ class ClawService:
         return await self.start(owner_subject = owner_subject)
 
     async def erase(self, remove_project: Callable[[str], Awaitable[None]]) -> dict:
-        """Back to a claw that was never started: conversations, jobs, memory, files and settings go."""
         from filelock import FileLock, Timeout
 
         from core.claw.channels import telegram_pairing
@@ -585,7 +585,7 @@ class ClawService:
             full_access = self.full_access,
             timezone = self.timezone,
             job_slug = slug,
-            default_timeout_s = int((self.config.get("jobs") or {}).get("default_timeout_s") or 900),
+            default_timeout_s = int((self.config.get("jobs") or {}).get("default_timeout_s") or 0),
             wake = wake_jobs,
             status = self.commands.status_text,
             heartbeat_on = heartbeat_on,
@@ -618,9 +618,7 @@ class ClawService:
         return bool((self.config.get("skills") or {}).get("enabled", True))
 
     def image_model(self) -> Optional[str]:
-        """None once other accounts exist: the chat route then refuses a request that names one."""
         from auth import policy
-
         if policy.installation_has_managed_accounts():
             return None
         return (self.config.get("images") or {}).get("model")
@@ -629,7 +627,6 @@ class ClawService:
         return bool((self.config.get("web") or {}).get("chat" if kind == "chat" else "jobs", True))
 
     def browser_offered(self, kind: str) -> bool:
-        """Not whether a window hosts it now: changing the tools re-reads the whole conversation."""
         return bool((self.config.get("browser") or {}).get("chat" if kind == "chat" else "jobs"))
 
     def system_prompt(
@@ -711,8 +708,6 @@ class ClawService:
         return event
 
     def confirmation_rule(self, kind: str):
-        """Read at each tool call, so a change made during a reply applies to its next call."""
-
         def rule(name: str, arguments):
             approvals = self.config.get("approvals") or {}
             trusted = trusted_prefixes(list((self.config.get("mcp") or {}).get("trusted") or []))
@@ -921,10 +916,11 @@ class ClawService:
             view["model"] = {
                 "id": configured,
                 "state": self.models.state_label(state),
-                "name": state.get("model") or self.models.pending_model(),
+                "name": self.models.picked or state.get("model") or self.models.pending_model(),
                 "context": state.get("context"),
                 "variant": state.get("variant"),
                 "loaded_instead": bool(configured)
+                and not self.models.picked
                 and bool(state.get("ready"))
                 and self.models.turn_model() is None,
             }
@@ -944,9 +940,9 @@ class ClawService:
             "enabled": bool(config.get("enabled")),
             "configured": store.get_state(STARTED_STATE_KEY) is not None,
             "intro": _intro_due(),
-            # None until the owner opens or closes it.
             "summary_open": store.get_state(SUMMARY_STATE_KEY),
             "menu_pins": store.get_state(MENU_PINS_STATE_KEY) or [],
+            "chat_view": store.get_state(CHAT_VIEW_STATE_KEY) or "simple",
             "name": name or "Slothy",
             "access": "full"
             if (self.full_access if self.running else config.get("access") == "full")
@@ -990,7 +986,6 @@ class ClawService:
 
 
 def _intro_due() -> bool:
-    """The Agent page introduces itself once: not again, nor to an owner with earlier conversations."""
     if store.get_state(INTRO_STATE_KEY):
         return False
     from storage import studio_db

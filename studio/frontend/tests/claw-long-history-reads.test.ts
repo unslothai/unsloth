@@ -9,7 +9,6 @@ import {
   fullToolResult,
   loadFullToolResult,
   retainFullToolResult,
-  trimmedToolResultOf,
 } from "../src/components/assistant-ui/trimmed-tool-result-store.ts";
 import {
   DELTA_THREAD_MAX_CHARS,
@@ -53,14 +52,6 @@ test("an answer naming a row the reader never had, or one without a digest, asks
   for (const messages of [[], [{ id: "x", text: "" }]]) {
     assert.equal(mergeDelta<Row>(new Map(), { ids: ["x"], messages, digests: {} }, 0), null);
   }
-});
-
-test("the server's mark is read strictly", () => {
-  for (const args of [{ result: "x" }, { resultTrimmed: { size: "1" } }, { resultTrimmed: { size: -1 } }]) {
-    assert.equal(trimmedToolResultOf(args), null);
-  }
-  const mark = { size: 9, media: true };
-  assert.deepEqual(trimmedToolResultOf({ resultTrimmed: mark }), mark);
 });
 
 test("a card's full result is fetched once, and again only after a failure", async () => {

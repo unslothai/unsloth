@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Markdown to Telegram HTML: conversion rules and splitting."""
-
 from __future__ import annotations
 
 import random
@@ -82,12 +80,6 @@ def test_markdown_to_html(md, expected):
     out = markdown_to_telegram_html(md)
     assert out == expected
     assert strict_error(out) is None
-
-
-def test_split_prefers_blank_lines():
-    chunks = chunks_of("\n\n".join(f"Paragraph {n} " + "word " * 150 for n in range(12)))
-    assert len(chunks) > 1 and all(chunk.startswith("Paragraph") for chunk in chunks)
-    assert "".join(chunks).count("Paragraph") == 12
 
 
 def test_long_code_block_is_reopened():

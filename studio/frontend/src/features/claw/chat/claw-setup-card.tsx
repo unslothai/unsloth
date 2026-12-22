@@ -17,7 +17,6 @@ import { cn } from "@/lib/utils";
 import { TelegramLogo } from "../telegram-logo";
 import { patchClawSettings } from "../api";
 import { ClawModelRow, ClawZonePicker } from "../pickers";
-import { ClawAccessChoice } from "../settings/access-select";
 import { SELECT_TRIGGER, SettingsRow } from "../settings/settings-ui";
 import { useClawStore } from "../store";
 import { useClawLifecycle } from "./use-claw-lifecycle";
@@ -30,7 +29,6 @@ export function ClawSetupCard(): ReactElement {
   const { busy, start } = useClawLifecycle();
   const { setPane } = useClawView();
   const [model, setModel] = useState<string | null>(status?.model.id ?? null);
-  const [access, setAccess] = useState<"sandbox" | "full">(status?.access ?? "sandbox");
   const detected = browserTimeZone();
   const [now] = useState(() => Date.now());
   const [zone, setZone] = useState(
@@ -43,7 +41,7 @@ export function ClawSetupCard(): ReactElement {
   const begin = async () => {
     setSaving(true);
     try {
-      await patchClawSettings({ model, access, timezone: zone });
+      await patchClawSettings({ model, timezone: zone });
     } catch (error) {
       toast.error(t("claw.settings.saveFailed"), {
         description: error instanceof Error ? error.message : undefined,
@@ -71,7 +69,6 @@ export function ClawSetupCard(): ReactElement {
           <CompactRowsContext.Provider value={true}>
             <div className="flex flex-col rounded-2xl bg-muted/80 p-2 dark:bg-muted/40 [&_[data-settings-label]]:px-3 [&_[data-settings-label]]:py-3">
               <ClawModelRow name={name} value={model} onChange={setModel} />
-              <ClawAccessChoice value={access} onChange={setAccess} />
               <SettingsRow label={t("claw.setup.timezone")} hint={t("claw.settings.timezone.hint")}>
                 <span className="flex items-center gap-2">
                   {zone === detected ? (

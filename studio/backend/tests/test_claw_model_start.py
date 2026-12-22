@@ -19,8 +19,6 @@ CONFIGURED = "org/model-GGUF:Q4_K_M"
 
 
 class Studio:
-    """The model side of Studio: what it serves and what it was asked to load."""
-
     def __init__(self) -> None:
         self.model = None
         self.loading = False
@@ -87,3 +85,25 @@ async def test_the_configured_model_loads_only_when_studio_serves_none(claw, mon
     assert await _model(service) == ("ready", CONFIGURED, False)
     assert studio.loads == [CONFIGURED]
     assert [n for n in service.status()["notices"] if n.get("kind") == "model"] == []
+
+    async def pick(model):
+        config = claw_config.load_config()
+        config["model"] = model
+        claw_config.save_config(config)
+        await service.apply_settings({"model": model})
+
+    await pick("owner/bigger-GGUF")
+    assert await _model(service) == ("loading", "owner/bigger-GGUF", False)
+    assert await _until(lambda: studio.model == "owner/bigger-GGUF")
+    assert await _until(lambda: service.models.picked is None)
+    assert await _model(service) == ("ready", "owner/bigger-GGUF", False)
+
+    async def too_big(_keeper, _model):
+        return False, "Not enough memory."
+
+    monkeypatch.setattr(ModelKeeper, "load_model", too_big)
+    await pick("owner/huge-GGUF")
+    assert await _until(lambda: service.models.picked is None)
+    assert service.config["model"] == claw_config.load_config()["model"] == "owner/bigger-GGUF"
+    [notice] = [n for n in service.status()["notices"] if n.get("kind") == "model"]
+    assert "huge" in notice["text"] and "Still using bigger" in notice["text"]

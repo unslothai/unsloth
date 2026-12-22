@@ -63,7 +63,8 @@ export interface ClawTelegramStatus {
   last_error: string | null;
 }
 
-export type ClawMenuPin = "run_settings" | "reboot" | "delete";
+export type ClawMenuPin = "chat_view" | "run_settings" | "reboot" | "delete";
+export type ClawChatView = "simple" | "advanced";
 
 export interface ClawStatus {
   running: boolean;
@@ -71,11 +72,10 @@ export interface ClawStatus {
   controller: "studio" | "cli" | null;
   enabled: boolean;
   configured: boolean;
-  /** The start page has not introduced the agent to the owner yet. */
   intro?: boolean;
-  /** Whether the owner left the summary open; null when they never touched it. */
   summary_open?: boolean | null;
   menu_pins?: ClawMenuPin[];
+  chat_view?: ClawChatView;
   name: string;
   access: "sandbox" | "full";
   timezone: string;
@@ -85,7 +85,6 @@ export interface ClawStatus {
     name?: string | null;
     context?: number | null;
     variant?: string | null;
-    /** A different model Studio has loaded answers instead of the chosen one. */
     loaded_instead?: boolean;
   };
   thread_id: string | null;
@@ -160,19 +159,15 @@ export interface ClawRun {
   error: string | null;
   error_code: string | null;
   delivered: boolean;
-  /** Failed before doing anything; it starts again then. */
   retry_at: number | null;
 }
 
-/** One job's runs on one day of the agent's zone. */
 export interface ClawJobDay {
   slug: string;
   title: string;
   kind: ClawJob["kind"];
-  /** When the last of them started. */
   at: number;
   count: number;
-  /** Older runs of that day were dropped, so the count is a minimum. */
   more: boolean;
   last: ClawRun;
 }
@@ -185,7 +180,6 @@ export interface ClawJob {
   kind: "job" | "heartbeat";
   spec: ClawSchedule;
   enabled: boolean;
-  /** A one-time job whose time has come. */
   finished: boolean;
   deliver: "on_finding" | "always" | "never";
   timeout_minutes: number;
@@ -245,7 +239,6 @@ export interface ClawMemoryFile {
   learned: string[];
 }
 
-/** A file the agent made, at `path` in its workspace. */
 export interface ClawMadeFile {
   name: string;
   size: number;

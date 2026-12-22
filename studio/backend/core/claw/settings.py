@@ -22,12 +22,14 @@ class TelegramSettings(_Strict):
 
 
 class ChatSettings(_Strict):
-    max_tool_calls: int = Field(default = 50, ge = 1, le = 9999)
+    # 9999 is no limit, as in Chat.
+    max_tool_calls: int = Field(default = 9999, ge = 1, le = 9999)
 
 
 class JobsSettings(_Strict):
     max_parallel: int = Field(default = 2, ge = 1, le = 8)
-    default_timeout_s: int = Field(default = 900, ge = 60, le = 7200)
+    # 0 is no limit.
+    default_timeout_s: int = Field(default = 0, ge = 0, le = 7200)
 
 
 class HeartbeatSettings(_Strict):

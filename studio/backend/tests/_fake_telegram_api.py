@@ -39,8 +39,6 @@ class _Server(ThreadingHTTPServer):
 
 
 def serve(respond: Callable[[BaseHTTPRequestHandler, bytes], Optional[tuple[int, Any]]]) -> _Server:
-    """Answer each request with respond's (status, JSON or bytes); None means it wrote the answer."""
-
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -171,7 +169,6 @@ class FakeTelegram:
 
     def _get_updates(self, params: dict) -> list[dict]:
         offset = params.get("offset") or 0
-        # As Telegram does: a poll that names no kinds gets the ones the last poll named.
         self.allowed = params.get("allowed_updates") or self.allowed
         deadline = time.time() + min(float(params.get("timeout") or 0), 30.0)
         with self._lock:

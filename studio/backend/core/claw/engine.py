@@ -159,7 +159,6 @@ async def run_turn(
         return max(0.0, min(progressed_at + _PROGRESS_TIMEOUT_S, deadline) - loop.time())
 
     if provider is not None:
-        # Swapping in an image model is for a local chat model only; the route refuses it otherwise.
         tool_fields = {k: v for k, v in tool_fields.items() if k != "image_generator"}
     request = _producer_request(app, run_id, cancel_event, timezone, loaded_only = True)
     if tool_fields.get("tool_choice") != "none":

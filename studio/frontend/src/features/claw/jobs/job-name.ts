@@ -7,14 +7,12 @@ const SKIP = new Set(
   ),
 );
 
-/** Same shape as the backend's slugs, so a job's name can be checked before it is sent. */
 const slug = (text: string) =>
   text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 
-/** A short free name from what the job does ("Send me the morning news" -> send-morning-news). */
 export function jobName(goal: string, taken: readonly string[]): string {
   const words = slug(goal.trim().split("\n")[0]).split("-").filter(Boolean);
   const telling = words.filter((word) => !SKIP.has(word));

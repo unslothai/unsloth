@@ -28,7 +28,6 @@ export interface LibraryItem {
   threadTitle: string | null;
   pairId?: string | null;
   projectId?: string | null;
-  /** Made by the agent. */
   agent?: boolean;
   runId?: string | null;
   textOnly: boolean;

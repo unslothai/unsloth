@@ -64,8 +64,10 @@ import {
   type CSSProperties,
   type ComponentProps,
   type ElementType,
+  createContext,
   memo,
   useCallback,
+  useContext,
   useRef,
   useState,
 } from "react";
@@ -84,6 +86,8 @@ import {
 import { TrimmedToolResultNotice } from "./trimmed-tool-result";
 
 const ANIMATION_DURATION = 200;
+
+export const ToolCardsOpenContext = createContext(false);
 
 export type ToolFallbackRootProps = Omit<
   ComponentProps<typeof Collapsible>,
@@ -122,10 +126,12 @@ function ToolFallbackRoot({
   }
   const lockScroll = useCollapseScrollLock(collapsibleRef, ANIMATION_DURATION + CLOSE_FALLBACK_MARGIN_MS);
 
+  const startsOpen = useContext(ToolCardsOpenContext);
+  const [shown, setShown] = useState(true);
   const isControlled = controlledOpen !== undefined;
   const isOpen =
     awaitingApproval ||
-    (isControlled ? controlledOpen : toolActivityOpen(syncedUncontrolledState));
+    (startsOpen ? shown : isControlled ? controlledOpen : toolActivityOpen(syncedUncontrolledState));
 
   // Opening by hand grows the card downward; see the same note in reasoning.tsx.
   const detachFromBottom = useDetachThreadFromBottom();
@@ -139,6 +145,7 @@ function ToolFallbackRoot({
       } else if (!messageRunning) {
         detachFromBottom();
       }
+      setShown(open);
       if (!isControlled) {
         setUncontrolledState({ ...syncedUncontrolledState, override: open });
       }

@@ -107,7 +107,6 @@ def _item(
         "threadTitle": thread_title,
         "pairId": pair_id,
         "projectId": project_id,
-        # Made by the agent, whose project no page lists.
         "agent": agent,
         "runId": run_id,
         "textOnly": text_only,

@@ -422,7 +422,6 @@ export function LibrarySection({
   }
   const action = add[tab];
   return (
-    // The line closes what is under the tabs: the files below it show on all of them.
     <div className="border-b border-border pb-7" data-claw-library={tab}>
       <StudioSettingsSection
         title={t("claw.settings.library.label")}

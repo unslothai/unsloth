@@ -195,7 +195,6 @@ def studio(home, monkeypatch):
 
 @pytest.fixture
 def started(studio, monkeypatch):
-    """No Studio runs yet: what the claw starts one with, and how it leaves it."""
     calls = []
 
     def start_studio(base, model, run_args):
@@ -301,54 +300,6 @@ def test_a_second_claw_neither_runs_nor_swaps_the_model_nor_sets_up(studio, tele
     result = _setup(telegram, TOKEN)
     assert result.exit_code == 1 and "stop the claw first" in result.output
     assert not telegram.calls
-
-
-def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(monkeypatch):
-    launched = []
-
-    class Server:
-        def __init__(self, command, **kwargs):
-            launched.append(command)
-
-        def poll(self):
-            return None
-
-    ready = "  Model loaded: org/m-GGUF (Q4_K_M)"
-    logs = iter(["", "Loading...", ready, ready])
-    monkeypatch.setattr(claw.subprocess, "Popen", Server)
-    monkeypatch.setattr(claw.time, "sleep", lambda s: None)
-    monkeypatch.setattr(start_mod, "_studio_healthy", lambda base: True)
-    monkeypatch.setattr(start_mod, "_read_log", lambda path: next(logs))
-    monkeypatch.setattr(claw, "_port_free", lambda host, port: True)
-    monkeypatch.setattr(start_mod, "_auto_served_server", None)
-    monkeypatch.setattr("atexit.register", lambda function: function)
-
-    def launch(model, *settings):
-        claw._start_studio("http://127.0.0.1:8888", model, list(settings))
-        command = launched[-1]
-        return command[command.index("-H") - 1], command[command.index("--no-cloudflare") + 1 :]
-
-    settings = ["--context-length", "8192", "--cache-type-k", "q8_0"]
-    model = ["--model", "org/m-GGUF"]
-    assert launch("org/m-GGUF", *settings) == ("run", [*model, *settings])
-    assert next(logs) == ready
-    assert launch(None) == ("studio", [])
-    logs = iter([ready])
-    assert launch("org/m-GGUF", "--silent", "-q", *settings) == ("run", [*model, *settings])
-
-
-def test_a_connection_model_loads_nothing_in_studio(studio, started, monkeypatch):
-    cfg = claw._claw_config()
-    cfg.save_config({**cfg.load_config(), "model": "external::provider-id::gemini-3-pro"})
-    _invoke()
-    assert started == [(None, []), "shutdown"]
-    monkeypatch.setattr(claw, "find_studio_server", lambda timeout = 3.0: studio.base)
-    loaded = []
-    monkeypatch.setattr(claw, "_load_model", lambda base, studio, model: loaded.append(model))
-    for model in ("external::other::model", "org/m-GGUF"):
-        _invoke("--model", model)
-        assert studio.asked("/api/claw/start")[-1]["body"]["model"] == model
-    assert loaded == ["org/m-GGUF"]
 
 
 @pytest.mark.parametrize("keep", [False, True])

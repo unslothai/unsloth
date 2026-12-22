@@ -568,7 +568,6 @@ export function TaskDialog({
             </Row>
           )}
           {menu && (
-            // One child, so no divider runs between the row and its note.
             <div>
               <Row id={`${ids}-effort`} label={t("scheduledTasks.form.reasoning")}>
                 <Select

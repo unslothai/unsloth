@@ -9,6 +9,7 @@ export interface ClawThread {
   readOnly: boolean;
   name: string;
   running: boolean;
+  bubbles: boolean;
 }
 
 export const ClawThreadContext = createContext<ClawThread | null>(null);
@@ -19,6 +20,10 @@ export function useClawThread(): ClawThread | null {
 
 export function useInClawThread(): boolean {
   return useContext(ClawThreadContext) !== null;
+}
+
+export function useClawBubbles(): boolean {
+  return useContext(ClawThreadContext)?.bubbles ?? false;
 }
 
 export type ChatSurface = "chat" | "claw";

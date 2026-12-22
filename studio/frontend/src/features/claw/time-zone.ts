@@ -25,7 +25,6 @@ export function clawTime(ms: number | null, zone: string | undefined, locale?: s
   return format({ month: "short", day: "numeric" });
 }
 
-/** A run's calendar day in the agent's zone, so a list can be headed by day. */
 export function clawDay(
   ms: number,
   zone: string | undefined,

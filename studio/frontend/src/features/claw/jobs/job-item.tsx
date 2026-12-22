@@ -48,11 +48,9 @@ export function useJobActions(reload: () => void) {
   };
 }
 
-/** Its last run went wrong, or is about to be tried again. */
 export const runFailed = (run: ClawRun | null): run is ClawRun =>
   run?.status === "failed" || Boolean(run?.retry_at);
 
-/** One line per job: a click opens it, the rest is in its menu. */
 export function JobItem({
   icon,
   title,
@@ -161,7 +159,6 @@ export function MenuRow({
   );
 }
 
-/** Why the last run failed, with a way to try it again. */
 export function FailedRun({
   reason,
   onRetry,

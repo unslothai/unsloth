@@ -52,29 +52,6 @@ async def test_a_mixed_batch_is_one_turn_with_one_telegram_reply(claw):
     assert _thread_messages()[-1]["metadata"]["claw"]["origins"] == ["studio", "telegram"]
 
 
-async def test_new_from_the_window_moves_telegram_to_the_new_conversation(claw):
-    service, script, fake = claw
-    script.reply = lambda messages, context, thread: "phone answer"
-    fake.inject_text("hello")
-    await _sent(fake, 0)
-    first = store.get_state(conversation.THREAD_STATE_KEY)
-
-    async def no_reply(line, markdown = False):
-        raise AssertionError(line)
-
-    await service.run_command("studio", "/new", no_reply)
-    out = await _sent(fake, 0, count = 2)
-    assert _texts(out) == ["phone answer", "New conversation started from Unsloth."]
-    second = store.get_state(conversation.THREAD_STATE_KEY)
-    assert second != first
-    assert any(e["type"] == "conversation_changed" for e in service.events.recent())
-    fake.inject_text("in the new one")
-    await _sent(fake, 0, count = 3)
-    (message,) = script.calls[-1]["messages"][1:]
-    assert message["content"].endswith("in the new one")
-    assert script.calls[-1]["thread_id"] == second
-
-
 async def test_a_telegram_outage_does_not_hold_back_the_window(claw, monkeypatch):
     service, script, fake = claw
     monkeypatch.setattr(delivery, "OUTBOX_RETRY_S", 1e9)

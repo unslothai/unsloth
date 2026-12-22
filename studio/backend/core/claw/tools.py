@@ -24,7 +24,7 @@ SENT_DIR = "sent"
 
 @dataclass
 class ClawContext:
-    kind: str  # chat | job | heartbeat
+    kind: str
     workspace: Optional[str]
     full_access: bool
     timezone: str
@@ -32,7 +32,7 @@ class ClawContext:
     job_slug: Optional[str] = None
     job_done: Optional[dict] = None
     refused_images: set = field(default_factory = set)
-    default_timeout_s: int = 900
+    default_timeout_s: int = 0
     wake: Optional[Callable[[], None]] = None
     status: Optional[Callable[[], str]] = None
     heartbeat_on: Optional[Callable[[], str]] = None
@@ -121,7 +121,7 @@ JOB = _fn(
         "max_minutes": {
             "type": "integer",
             "description": "For add/update: how long one run may take before it is stopped, "
-            "1 to 120 minutes. Default 15 unless the owner changed it.",
+            "1 to 120 minutes, or 0 for no limit. Leave it out unless the owner asks for a limit.",
         },
     },
     ["action"],
@@ -299,11 +299,9 @@ def after_edit(arguments: Any, result: str) -> str:
 
 
 def search_words(query: str) -> str:
-    """The automatic knowledge search's query; the claw's own turns carry times and reports around it."""
     if current() is None:
         return query
     from core.claw import prompt
-
     return prompt.asked(query)
 
 
@@ -387,7 +385,6 @@ def stage_received(workspace: Optional[str], relative: str) -> Optional[Path]:
 
 
 def made_files(limit: int = 200) -> list[dict]:
-    """The files the agent made, newest first: the ones the Library's Agent tab lists."""
     from core.claw import workspace
     from routes.inference import _sandbox_listing_names
 
@@ -413,7 +410,6 @@ def made_files(limit: int = 200) -> list[dict]:
 
 
 def _keep_outside_file(context: ClawContext, path: Path, staged: Path) -> None:
-    """A file sent from outside the workspace also goes to out/, so it is listed with the rest."""
     from core.claw import workspace
 
     if not context.workspace:
@@ -442,7 +438,7 @@ def _listing(workspace: Optional[Path], limit: int = 12) -> list[str]:
         for name in files:
             if name.startswith("."):
                 continue
-            found.append(os.path.relpath(os.path.join(base, name), workspace))
+            found.append(Path(base, name).relative_to(workspace).as_posix())
             if len(found) >= limit:
                 return found
     return found
@@ -495,7 +491,7 @@ def _send_file(context: ClawContext, args: dict) -> str:
     size = path.stat().st_size
     size_error = _size_error(raw, size)
     if size_error:
-        shutil.rmtree(path.parent, ignore_errors = True)  # it changed after the first check
+        shutil.rmtree(path.parent, ignore_errors = True)
         return size_error
     if path.suffix.lower() in PHOTO_EXTS and str(raw) not in context.refused_images:
         colour = _flat_colour(path)

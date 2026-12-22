@@ -14,11 +14,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useLocale, useT } from "@/i18n";
 import { withTimeFormat } from "@/lib/time-format";
+import { chooseChatView } from "../chat-view";
 import { ClawZonePicker } from "../pickers";
 import { useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
-import { ClawAccessChoice } from "./access-select";
+import { ClawPermissionList } from "./access-select";
 import { NumberInput } from "./fields";
+import { permissionOf, permissionSettings } from "./permission";
 import {
   ChoiceRow,
   SELECT_TRIGGER,
@@ -45,10 +47,12 @@ function NumberField({
   ...props
 }: ComponentProps<typeof NumberInput> & { minutes?: boolean }): ReactElement {
   const locale = useLocale();
+  const t = useT();
   return (
     <NumberInput
       {...props}
       className="w-full!"
+      noneLabel={t("settings.general.downloads.speedLimitNoLimit")}
       title={`${props.min}–${props.max}`}
       unit={minutes ? minuteUnit(locale) : undefined}
     />
@@ -161,7 +165,15 @@ export function ClawSettingsPane(): ReactElement {
       data-claw-pane="settings"
     >
       <div className="settings-page">
-        <ApprovalsSection settings={settings} save={save} name={name} />
+        <SettingsSection title={t("settings.general.permissions.sectionTitle")} anchor="approvals">
+          <ClawPermissionList
+            value={permissionOf(settings)}
+            onChange={(permission) => void save(permissionSettings(permission))}
+          />
+        </SettingsSection>
+        <SettingsSection title={t("claw.settings.approvals.custom")} anchor="custom-permissions">
+          <CustomPermissionRows settings={settings} save={save} />
+        </SettingsSection>
         <SettingsSection
           title={t("claw.settings.claw.label")}
           anchor="claw"
@@ -249,12 +261,33 @@ export function ClawSettingsPane(): ReactElement {
           </SettingsRow>
         </SettingsSection>
         <TelegramSection settings={settings} save={save} />
-        <SettingsSection title={t("claw.settings.limits.label")}>
+        <SettingsSection title={t("settings.chat.groups.advanced.title")} anchor="advanced">
+          <ChoiceRow
+            name="view"
+            label={t("claw.replies.view")}
+            value={status?.chat_view ?? "simple"}
+            recommendedLabel={t("claw.settings.recommended")}
+            onChange={chooseChatView}
+            options={[
+              {
+                value: "simple",
+                label: t("studio.params.mode.simple"),
+                description: t("claw.replies.viewSimple"),
+                recommended: true,
+              },
+              {
+                value: "advanced",
+                label: t("studio.params.mode.advanced"),
+                description: t("claw.replies.viewAdvanced"),
+              },
+            ]}
+          />
           <SettingsRow label={t("claw.settings.limits.toolCalls")} field={true}>
             <NumberField
               value={settings.chat.max_tool_calls}
               min={1}
               max={9999}
+              none={9999}
               label={t("claw.settings.limits.toolCalls")}
               onSave={(value) => void save({ chat: { max_tool_calls: value } })}
             />
@@ -269,6 +302,7 @@ export function ClawSettingsPane(): ReactElement {
               value={Math.round(settings.jobs.default_timeout_s / 60)}
               min={1}
               max={120}
+              none={0}
               label={t("claw.settings.limits.jobTime")}
               onSave={(value) =>
                 void save({ jobs: { default_timeout_s: value * 60 } })
@@ -282,26 +316,12 @@ export function ClawSettingsPane(): ReactElement {
   );
 }
 
-function ApprovalsSection({
-  settings,
-  save,
-  name,
-}: {
-  settings: ClawSettings;
-  save: Save;
-  name: string;
-}): ReactElement {
+function CustomPermissionRows({ settings, save }: { settings: ClawSettings; save: Save }): ReactElement {
   const t = useT();
   const recommended = t("claw.settings.recommended");
+  const full = settings.access === "full";
   return (
-    <SettingsSection
-      title={t("settings.general.permissions.sectionTitle")}
-      anchor="approvals"
-    >
-      <ClawAccessChoice
-        value={settings.access}
-        onChange={(access) => void save({ access })}
-      />
+    <>
       <ChoiceRow
         name="mode"
         label={t("claw.settings.approvals.mode")}
@@ -312,18 +332,19 @@ function ApprovalsSection({
           {
             value: "risky",
             label: t("claw.settings.approvals.modeRisky"),
-            description: t("claw.settings.approvals.modeRiskyHint"),
+            description: full ? undefined : t("claw.settings.approvals.modeRiskyHint"),
             recommended: true,
           },
           {
             value: "all",
             label: t("claw.settings.approvals.modeAll"),
-            description: t("claw.settings.approvals.modeAllHint", { name }),
+            description: t("claw.settings.approvals.modeAllHint"),
           },
           {
             value: "never",
             label: t("claw.settings.approvals.modeNever"),
-            description: t("claw.settings.approvals.modeNeverHint"),
+            // Only the sandbox blocks anything.
+            description: t(full ? "permissionMenu.descriptions.full" : "claw.settings.approvals.modeNeverHint"),
           },
         ]}
       />
@@ -381,6 +402,6 @@ function ApprovalsSection({
           }
         />
       </SettingsRow>
-    </SettingsSection>
+    </>
   );
 }

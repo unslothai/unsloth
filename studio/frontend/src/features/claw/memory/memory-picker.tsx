@@ -21,7 +21,6 @@ import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { browserTimeZone, timeZoneChoices } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 
-/** `value` is what the file gets, so the agent reads the English name. */
 type Choice = { value: string; label: string; detail: string };
 
 const languages = (): Choice[] =>
@@ -155,7 +154,6 @@ export function MemoryPicker({
               </CommandItem>
             ) : null}
             {shown.map(row)}
-            {/* The list isn't every language, so what was typed can be used as it is. */}
             {field === "Language" && typed && !shown.length
               ? row({ value: typed, label: typed, detail: "" })
               : null}

@@ -6,7 +6,6 @@ import { create } from "zustand";
 /** Lives outside the composer pill so the keyboard shortcut works before MCP is enabled. */
 interface McpServersDialogState {
   open: boolean;
-  /** The server the next opening edits, instead of starting on the list. */
   editId: string | null;
   setOpen: (open: boolean) => void;
 }

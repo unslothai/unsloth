@@ -48,7 +48,6 @@ _UPLOAD_TIMEOUT = 120.0
 _MAX_FILENAME = 120
 _MAX_FILENAME_BYTES = 200
 
-# Any "/bot<token>" path segment; the token format is not assumed.
 _BOT_PATH = re.compile(r"(/(?:file/)?bot)[^/\s\"'<>]+")
 _BARE_TOKEN = re.compile(r"\b\d{5,}:[A-Za-z0-9_-]{30,}\b")
 _UNSAFE_NAME_CHARS = re.compile(r'[<>:"/\\|?*]')

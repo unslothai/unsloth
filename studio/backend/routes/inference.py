@@ -7172,7 +7172,6 @@ async def _select_request_tools(
     tools += memory_tools
     from core.claw.tools import offered as claw_tools_offered
 
-    # Only the claw's own requests get its tools; Studio's memory is its own there.
     claw_tools = claw_tools_offered() if tools_on else None
     if claw_tools is not None:
         tools = [t for t in tools if t["function"]["name"] != "update_memory"] + claw_tools
@@ -40244,7 +40243,6 @@ async def produce_openai_chat_completions(
                             _tools_running.add(event.get("tool_call_id"))
                         elif event["type"] == "tool_end":
                             _tools_running.discard(event.get("tool_call_id"))
-                        # Not reclaimed while a tool of this round runs, nor for the pre-wait context meter.
                         if not (
                             running_start
                             or event["type"] == "context_usage"

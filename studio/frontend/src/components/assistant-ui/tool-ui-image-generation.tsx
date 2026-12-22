@@ -190,7 +190,7 @@ const loadingDots = Array.from({ length: 64 }, (_, index) => {
  * A generate_image or generate_video result: the file in the chat's sandbox, fetched with auth,
  * with Download and no Edit. The ref sits on the frame so the lazy fetch starts near the viewport.
  */
-function SandboxMediaFigure({
+export function SandboxMediaFigure({
   kind,
   url,
   filename,

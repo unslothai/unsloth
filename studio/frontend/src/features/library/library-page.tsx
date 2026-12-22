@@ -363,7 +363,6 @@ function LibraryView({
   const favoriteChats = useFavoriteChatMatches(query, tab === "favorites" && !folderId);
 
   const kindFilter = folderId ? undefined : KIND_TABS[tab];
-  // The agent makes files of every type; the other tabs of this sort hold one.
   const oneType = Boolean(kindFilter) && tab !== "agent";
   const filterMode = folderId || tab === "folders" ? "none" : oneType ? "source" : "all";
   const filters = filterMode === "none" ? EMPTY_FILTERS : chosenFilters;

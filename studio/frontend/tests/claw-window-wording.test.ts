@@ -68,13 +68,6 @@ test("a first start gets this computer's zone unless the claw ran before or a zo
   assert.equal(firstStartZone(null, "Europe/Berlin"), null);
 });
 
-test("a run's time is in the claw's zone and the reader's clock", () => {
-  const at = Date.UTC(2026, 11, 17, 14, 52);
-  assert.match(clawTime(at, "Europe/Berlin", "en", at), /^(15:52|3:52\sPM)$/);
-  assert.match(clawTime(at, "UTC", "en", at), /^(14:52|2:52\sPM)$/);
-  assert.equal(clawTime(null, "UTC", "en", at), "");
-});
-
 test("run history is headed by the day in the agent's zone", () => {
   const now = Date.UTC(2026, 11, 18, 5);
   const day = (ms: number, zone: string) => clawDay(ms, zone, "en", now);

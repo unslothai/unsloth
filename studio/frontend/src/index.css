@@ -3372,7 +3372,6 @@ html[data-chat-font] .aui-root {
 	.sidebar-more-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]) {
 		border-radius: 9999px;
 	}
-	/* Half a one-line row, so that is a pill and a row with a note keeps the menu's own corners. */
 	.pill-menu :is([role^="menuitem"], [role="option"]) {
 		border-radius: calc((1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px) / 2);
 	}
@@ -3768,7 +3767,6 @@ html[data-chat-font] .aui-root {
 		@apply gap-0 px-0;
 	}
 
-	/* The recording bar fits the pill, so starting to dictate does not nudge it. */
 	[data-composer-pill] .unsloth-dictation-wave {
 		@apply h-9;
 	}
@@ -3802,7 +3800,6 @@ html[data-chat-font] .aui-root {
 		width: 100%;
 	}
 
-	/* A textarea's placeholder ignores text-overflow, so a long one fades out. */
 	[data-composer-pill="true"] .unsloth-composer-input:placeholder-shown {
 		mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
 	}
@@ -4388,7 +4385,6 @@ html[data-chat-font] .aui-root {
 		border: 1px solid rgb(0 0 0 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
-	/* Its few rows all fit, so nothing hides below the fold. */
 	.unsloth-plus-menu.composer-plus-menu[data-slot][data-claw-menu] {
 		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(452px * var(--plus-s)));
 	}
@@ -5442,6 +5438,58 @@ html[data-chat-font] .aui-root {
 	   block, matching a text-trailing message. */
 	.aui-assistant-message-content [data-streamdown="code-block"] {
 		margin-bottom: 0 !important;
+	}
+
+	:where(.aui-assistant-message-content[data-claw-bubbles] > *):where(:not(:first-child)) {
+		margin-top: calc(0.25rem * var(--ui-space-scale, 1));
+	}
+	.aui-assistant-message-content[data-claw-bubbles] > [data-claw-delivery] {
+		margin-bottom: 0;
+		padding-inline-start: 1rem;
+	}
+	[data-claw-time] + [data-claw-bubbles] [data-claw-delivery-time] {
+		display: none;
+	}
+	[data-claw-bubble-row] > :is(.aui-assistant-reveal-sentinel, .aui-user-reveal-sentinel) {
+		position: absolute;
+		bottom: 0;
+	}
+	.claw-bubble > *:last-child,
+	.claw-bubble > *:last-child > *:last-child,
+	.claw-bubble > *:last-child > *:last-child > *:last-child,
+	.claw-bubble > *:last-child > *:last-child > *:last-child > *:last-child {
+		margin-bottom: 0;
+	}
+	.claw-bubble-actions > * {
+		animation: claw-actions-in 120ms ease-out;
+	}
+	.claw-dots {
+		display: inline-flex;
+		gap: calc(4px * var(--ui-space-scale, 1));
+	}
+	.claw-dots > span {
+		width: calc(6px * var(--ui-space-scale, 1));
+		height: calc(6px * var(--ui-space-scale, 1));
+		border-radius: 9999px;
+		background: currentColor;
+		opacity: 0.25;
+		animation: claw-dot 1.2s ease-in-out infinite;
+	}
+	.claw-dots > span:nth-child(2) {
+		animation-delay: 0.16s;
+	}
+	.claw-dots > span:nth-child(3) {
+		animation-delay: 0.32s;
+	}
+	@keyframes claw-dot {
+		0%, 60%, 100% { opacity: 0.25; }
+		30% { opacity: 0.7; }
+	}
+	@keyframes claw-actions-in {
+		from { opacity: 0; }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.claw-dots > span { animation: none; opacity: 0.45; }
 	}
 
 	/* --custom-code-font when set, else Fira Code; not KaTeX. */

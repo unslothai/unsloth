@@ -110,7 +110,6 @@ def seed_templates() -> list[str]:
 
 
 def made_by_agent(relative: str) -> bool:
-    """Whether a workspace path is the agent's work: not its memory, its jobs or what it was sent."""
     folder, _, rest = relative.partition("/")
     if not rest:
         return relative not in TEMPLATES

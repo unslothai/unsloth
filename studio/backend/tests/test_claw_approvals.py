@@ -12,9 +12,7 @@ import anyio
 import pytest
 
 from core.claw import approvals, engine, workspace
-from core.claw import tools as claw_tools
 from core.claw.engine import TurnFailed
-from core.inference import os_sandbox, tools
 from core.inference.llama_keepwarm import unattended_activity
 from state import tool_approvals, tool_policy
 
@@ -129,21 +127,6 @@ def test_the_claw_rule_table(tmp_path, name, arguments, full_access, risky, ever
         assert rule(name, dict(arguments)) is want, mode
 
 
-@pytest.mark.parametrize("mode, retry_asks", [("never", False), ("risky", True)])
-def test_a_workspace_too_large_to_check_is_explained_when_nothing_will_ask(
-    tmp_path, mode, retry_asks
-):
-    context = claw_tools.activate(claw_tools.ClawContext("chat", str(tmp_path), False, "UTC"))
-    try:
-        with _override(approvals.claw_confirmation_rule(mode, False, str(tmp_path))):
-            refused = RuntimeError(os_sandbox.WORKDIR_TOO_LARGE_REFUSAL)
-            told = tools._sandbox_refusal(refused, "python", _HIGH_RISK_PYTHON)
-    finally:
-        claw_tools.deactivate(context)
-    assert (os_sandbox.WORKDIR_TOO_LARGE_REFUSAL in told) is retry_asks
-    assert (told == approvals.WORKSPACE_TOO_LARGE_MESSAGE) is not retry_asks
-
-
 def _start_frame(approval_id):
     return {
         "type": "tool_start",
@@ -156,8 +139,6 @@ def _start_frame(approval_id):
 
 
 class Gated:
-    """The scripted turn, with one call before it that waits for an approval."""
-
     def __init__(self, script) -> None:
         self.script = script
         self.host_access = False

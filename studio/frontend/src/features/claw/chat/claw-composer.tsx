@@ -200,7 +200,6 @@ export function ClawStoppedStand(): ReactElement {
   const reason = starting ? null : (status?.last_error ?? null);
   return (
     <div
-      // The message box's own surface, so starting swaps one pill for the other in place.
       className="unsloth-composer-surface mx-auto min-h-13 max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))] flex-row! items-center gap-2.5 rounded-full! p-2!"
       data-claw-composer-stand=""
     >

@@ -57,7 +57,7 @@ import { failureReason, useWhen } from "./run-labels";
 
 const PREVIEW_DELAY_MS = 300;
 const DELIVER = ["on_finding", "always", "never"] as const;
-const TIME_LIMITS = [5, 10, 15, 30, 60, 120];
+const TIME_LIMITS = [0, 5, 10, 15, 30, 60, 120];
 
 const plainInterval = (schedule: ClawSchedule) => schedule.kind === "interval";
 
@@ -125,7 +125,7 @@ export function ClawJobDialog({
   const [deliver, setDeliver] = useState<ClawJob["deliver"]>(
     job?.deliver ?? "on_finding",
   );
-  const [limit, setLimit] = useState(job?.timeout_minutes ?? 15);
+  const [limit, setLimit] = useState(job?.timeout_minutes ?? 0);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -347,7 +347,11 @@ export function ClawJobDialog({
                         value={limit}
                         choices={TIME_LIMITS}
                         label={t("claw.jobs.timeLimit")}
-                        format={(count) => t("claw.jobs.minutes", { count })}
+                        format={(count) =>
+                          count === 0
+                            ? t("settings.general.downloads.speedLimitNoLimit")
+                            : t("claw.jobs.minutes", { count })
+                        }
                         onChange={setLimit}
                         className={BARE_SELECT}
                       />

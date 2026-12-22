@@ -15,13 +15,26 @@ import {
   useInCharacterReply,
 } from "@/features/characters";
 import {
+  CLAW_BUBBLE,
+  CLAW_BUBBLE_MAX,
+  CLAW_FIRST_GAP,
+  CLAW_GAP,
+  CLAW_USER_FILL,
+  ClawAskBubble,
+  ClawBubble,
+  ClawBubbleActions,
   ClawChannelBadge,
   ClawComposerSlot,
   ClawComposerTop,
   ClawDeliveryHeader,
   ClawComposerModel,
+  ClawJobNotice,
+  ClawMadeMedia,
   ClawMessageFiles,
+  ClawMessageGap,
   ClawReplyButton,
+  ClawReplyWork,
+  ClawTyping,
   CLAW_COMMAND_ICONS,
   CLAW_COMMANDS,
   CLAW_MENU_COMMANDS,
@@ -31,8 +44,10 @@ import {
   ClawReplyChip,
   ClawSentFiles,
   ClawUserBubble,
+  lastTextPart,
   stopClawTurn,
   useClawAnswering,
+  useClawBubbles,
   useClawComposerPlaceholder,
   useClawComposerSubmit,
   useClawImagePick,
@@ -42,6 +57,7 @@ import {
   useClawReplyDue,
   useClawTurnActive,
   useHasClawReply,
+  useIsClawJobNotice,
   useInClawThread,
 } from "@/features/claw";
 import { addressName } from "@/features/profile";
@@ -134,7 +150,7 @@ import {
   watchThreadGutter,
 } from "@/components/assistant-ui/thread-gutter";
 import { observeThreadWidthSteps } from "@/components/assistant-ui/thread-width-steps";
-import { Reasoning, ReasoningGroup } from "@/components/assistant-ui/reasoning";
+import { PlainReasoningGroup, Reasoning, ReasoningGroup } from "@/components/assistant-ui/reasoning";
 import { researchReplyOwners } from "@/components/assistant-ui/research-reply-owners";
 import { Sources, SourcesGroup } from "@/components/assistant-ui/sources";
 import {
@@ -2521,7 +2537,6 @@ export const Thread: FC<{
       // not strand a conversation opening under it a few pixels above its end.
       const draft = aui.composer().getState();
       const writing = draft.text.length > 0 || draft.attachments.length > 0;
-      // The agent's conversation moves up with the box instead, as in a messaging app.
       if (inClawThread && wasAtBottom) {
         viewportEl?.scrollTo({ top: viewportEl.scrollHeight, behavior: "instant" });
       } else if (writing && !aui.thread().getState().isRunning) {
@@ -2935,7 +2950,6 @@ const ThreadComposerDock: FC<{
       const target = Number.parseFloat(
         editor?.style.getPropertyValue("--composer-editor-height") ?? "",
       );
-      // The agent's one-row composer also eases a toolbar row in below the text.
       const row =
         Number.parseFloat(editor?.style.getPropertyValue("--composer-toolbar-row") ?? "") || 0;
       const rowNow = editor ? Number.parseFloat(getComputedStyle(editor).marginBottom) || 0 : 0;
@@ -6808,7 +6822,6 @@ const Composer: FC<{
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
         className="unsloth-composer-line"
-        // Chat's permission pill is always visible, so only the agent starts as one row.
         data-expanded={!isDictating && !composerPill ? "true" : "false"}
         data-dictating={isDictating ? "true" : undefined}
       >
@@ -8988,7 +9001,7 @@ const PartsWithRoundTail: FC<{ children: ReactNode }> = ({ children }) => {
 };
 
 // Mounted only under a running reply waiting on the model, so the thread's other messages subscribe to nothing new.
-const GeneratingStatus: FC = () => {
+const GeneratingStatus: FC<{ quiet?: boolean }> = ({ quiet }) => {
   // Keyed like DiffusionCanvas: a first turn reads "__default" until the thread persists.
   const threadKey =
     useAuiState(({ threadListItem }) => threadListItem.remoteId) ?? "__default";
@@ -9034,7 +9047,7 @@ const GeneratingStatus: FC = () => {
   const percent = prefill ? prefillPercent(prefill) : null;
   // Held at 100% until the first token: going back to Working... for that moment would flash too.
   if (prefill === null || !labelShown || percent === null || decoding) {
-    return (
+    return quiet ? null : (
       <span className="generating-glint text-sm text-muted-foreground">
         {t("generationStats.working")}
       </span>
@@ -9491,6 +9504,72 @@ const ASSISTANT_PART_COMPONENTS = {
 } as const;
 
 
+const ClawBubbleTool: ToolCallMessagePartComponent = (props) => {
+  const { toolCallId, toolName, result } = props;
+  const asking = useChatRuntimeStore((state) =>
+    Boolean(toolCallId && Object.hasOwn(state.toolConfirmations, toolCallId)),
+  );
+  if (asking && result === undefined) return <ClawAskBubble {...props} />;
+  if (toolName === "ask_user") return <AskUserToolUI {...props} />;
+  if (toolName === "render_html") return <RenderHtmlToolUIConfirmable {...props} />;
+  return <ClawMadeMedia {...props} />;
+};
+
+const ClawBubbleText: FC = () => {
+  const { part } = useAui();
+  const index = part.source === "message" && part.query.type === "index" ? part.query.index : -1;
+  const blank = useAuiState(({ part: own }) => own.type !== "text" || own.text.trim() === "");
+  const last = useAuiState(({ message }) => lastTextPart(message.parts) === index);
+  if (blank) return null;
+  return (
+    <ClawBubble
+      actions={
+        last ? (
+          <ClawBubbleActions side="start">
+            <ClawBubbleActionBar />
+          </ClawBubbleActions>
+        ) : null
+      }
+    >
+      <MarkdownText />
+    </ClawBubble>
+  );
+};
+
+const Nothing: FC = () => null;
+
+const CLAW_BUBBLE_PARTS = {
+  Text: ClawBubbleText,
+  Image: AssistantImagePart,
+  Reasoning: Nothing,
+  ReasoningGroup: Nothing,
+  Source: Nothing,
+  tools: { Override: ClawBubbleTool },
+} as const;
+
+const CLAW_WORK_PARTS = {
+  ...ASSISTANT_PART_COMPONENTS,
+  Text: Nothing,
+  Image: Nothing,
+  Source: Nothing,
+} as const;
+
+const CLAW_PLAIN_WORK_PARTS = { ...CLAW_WORK_PARTS, ReasoningGroup: PlainReasoningGroup } as const;
+
+const ClawBubbleReply: FC = () => (
+  <>
+    <ClawDeliveryHeader />
+    <CancelledIndicator />
+    <MessagePrimitive.Parts components={CLAW_BUBBLE_PARTS} unstable_showEmptyOnNonTextEnd={false} />
+    <ClawSentFiles />
+    <MessageHtmlArtifacts />
+    <ClawReplyWork parts={CLAW_WORK_PARTS} plain={CLAW_PLAIN_WORK_PARTS} note={<GeneratingStatus quiet={true} />} />
+    <SourcesGroup />
+    <ContinueMessageBar />
+    <ReplyError />
+  </>
+);
+
 // DiffusionGemma's live canvas; store-only, so the finished message keeps only the markdown.
 const DiffusionCanvas: FC = () => {
   const t = useT();
@@ -9535,6 +9614,8 @@ const AssistantMessage: FC = () => {
   const aui = useAui();
   const focusReveal = useActionBarFocusReveal();
   const inClawThread = useInClawThread();
+  const bubbles = useClawBubbles();
+  const jobNotice = useIsClawJobNotice();
   const replyRef = focusReveal.ref;
   useEffect(() => {
     if (replyRef.current) return observeReplyPaint(replyRef.current);
@@ -9619,11 +9700,16 @@ const AssistantMessage: FC = () => {
     }
   };
 
+  if (jobNotice) return <ClawJobNotice />;
   return (
     <ResearchMessageRunIdContext.Provider value={researchRunId}>
       <MessagePrimitive.Root
-      className="group/assistant-message aui-assistant-message-root relative mx-auto min-w-0 w-full max-w-(--thread-content-max-width) pt-0.5 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]"
+      className={cn(
+        "group/assistant-message aui-assistant-message-root relative mx-auto min-w-0 w-full max-w-(--thread-content-max-width) text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]",
+        bubbles ? "@container/bubbles" : "pt-0.5 pb-4",
+      )}
       data-role="assistant"
+      data-claw-bubble-row={bubbles ? "" : undefined}
       data-message-id={messageId}
       // The message is the tab stop that lets the action bar reveal fire; a tabIndex adds no DOM node,
       // and :focus-visible keeps mouse clicks unringed.
@@ -9634,7 +9720,8 @@ const AssistantMessage: FC = () => {
     >
       <CharacterReplyFrame>
       <WindowedMessageBody enabled={!isEditing && messageContent !== null && !researchRunId}>
-      <div className="aui-assistant-message-content wrap-break-word min-w-0 text-[#0f1114] dark:text-foreground leading-relaxed">
+      {bubbles ? <ClawMessageGap /> : null}
+      <div className="aui-assistant-message-content wrap-break-word min-w-0 text-[#0f1114] dark:text-foreground leading-relaxed" data-claw-bubbles={bubbles ? "" : undefined}>
         {isEditing ? (
           // Same surface as a prompt's EditComposer, at the reply's full width. Bottom gap is padding:
           // index.css zeroes the margin-bottom of the reply's last descendants.
@@ -9661,6 +9748,8 @@ const AssistantMessage: FC = () => {
               <Button type="button" size="sm" onClick={handleSave}>{t("common.save")}</Button>
             </div>
           </div>
+        ) : bubbles ? (
+          <ClawBubbleReply />
         ) : (
           <>
             <ClawDeliveryHeader />
@@ -9690,6 +9779,7 @@ const AssistantMessage: FC = () => {
         )}
       </div>
 
+      {bubbles ? null : (
       <div className="aui-assistant-message-footer mt-1.5 -ml-[var(--icon-btn-inset)] flex min-h-8 min-w-0 flex-wrap items-center gap-y-1">
         {/* First, so the action bar mounting on hover never moves it. */}
         <AssistantMessageTime />
@@ -9698,6 +9788,7 @@ const AssistantMessage: FC = () => {
         <LiveGenerationLine />
         {inClawThread ? <ClawAssistantActionBar /> : <AssistantActionBar />}
       </div>
+      )}
       </WindowedMessageBody>
       </CharacterReplyFrame>
 
@@ -10365,6 +10456,23 @@ const ClawAssistantActionBar: FC = () => {
   );
 };
 
+const CAN_HOVER = typeof window === "undefined" || (window.matchMedia?.("(hover: hover)").matches ?? true);
+
+const ClawBubbleActionBar: FC = () => {
+  const speaking = useAuiState(({ message }) => message.speech != null);
+  return (
+    <ActionBarPrimitive.Root
+      hideWhenRunning={!speaking}
+      autohide={speaking ? "never" : CAN_HOVER ? "always" : "not-last"}
+      className={cn(ASSISTANT_ACTION_BAR, "flex-nowrap gap-0.5")}
+    >
+      <ClawReplyButton />
+      <CopyButton />
+      <SpeechButtons />
+    </ActionBarPrimitive.Root>
+  );
+};
+
 const SpeechButtons: FC = () => {
   const t = useT();
   const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
@@ -10474,6 +10582,7 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
 /** Built like the real messages so the swap moves nothing. */
 const ClawAnsweringTurn: FC = () => {
   const t = useT();
+  const bubbles = useClawBubbles();
   const answering = useClawAnswering();
   const scrollToBottom = useScrollThreadToBottom();
   const sends = answering?.sends ?? [];
@@ -10493,6 +10602,30 @@ const ClawAnsweringTurn: FC = () => {
   const replyDue =
     visible.length > 0 || Boolean((answering?.turnHere || sends.length > 0) && lastRole === "user");
   if (!answering || !replyDue) return null;
+  if (bubbles) {
+    const row = "mx-auto w-full max-w-(--thread-content-max-width) text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]";
+    return (
+      <>
+        {visible.map((send, index) => (
+          <div key={send.clientId} className={cn("aui-user-message-root", row)} data-claw-answering="">
+            <div aria-hidden={true} className={index > 0 || lastRole === "user" ? "h-1" : lastRole ? CLAW_GAP : CLAW_FIRST_GAP} />
+            <div
+              dir="auto"
+              className={cn("aui-user-message-content ml-auto whitespace-pre-wrap", CLAW_BUBBLE, CLAW_BUBBLE_MAX, CLAW_USER_FILL)}
+              data-claw-bubble="user"
+            >
+              {send.text ||
+                (send.files === 1 ? t("claw.queue.filesOne") : t("claw.queue.files", { count: send.files }))}
+            </div>
+          </div>
+        ))}
+        <div className={row} data-claw-preparing="">
+          <div aria-hidden={true} className={CLAW_GAP} />
+          <ClawTyping note={<GeneratingStatus quiet={true} />} />
+        </div>
+      </>
+    );
+  }
   return (
     <>
       {visible.map((send) => (
@@ -10552,19 +10685,54 @@ const UserMessage: FC = () => {
     message.content.some((part) => part.type !== "text" || part.text.trim() !== ""),
   );
   const characterParts = useCharacterUserParts();
+  const bubbles = useClawBubbles();
   return (
     <MessagePrimitive.Root
       className={cn(
         "aui-user-message-root mx-auto flex w-full max-w-(--thread-content-max-width) flex-col items-end gap-y-2 pt-6 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]",
+        bubbles && "relative @container/bubbles gap-y-0 pt-0 pb-0",
         arriving && "fade-in slide-in-from-bottom-1 animate-in",
         characterParts && "relative block min-w-0 pt-0.5",
       )}
       data-role="user"
+      data-claw-bubble-row={bubbles ? "" : undefined}
       tabIndex={0}
       {...focusReveal}
     >
       <ModelSwitchCaption align={characterParts ? "start" : "end"} />
-      {characterParts ? (
+      {bubbles ? (
+        <WindowedMessageBody>
+          <ClawMessageGap />
+          <div className="mb-1 flex w-full flex-col items-end gap-1 empty:hidden">
+            <UserMessageMedia align="end" />
+            <ClawMessageFiles />
+          </div>
+          {hasContent ? (
+            <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
+              <ClawChannelBadge />
+              <ClawUserBubble>
+                <div className={cn("relative w-fit", CLAW_BUBBLE_MAX)}>
+                  <div
+                    dir="auto"
+                    className={cn("aui-user-message-content [&_p]:whitespace-pre-wrap!", CLAW_BUBBLE, CLAW_USER_FILL)}
+                    data-claw-bubble="user"
+                  >
+                    <MessagePrimitive.Parts />
+                  </div>
+                  <ClawBubbleActions side="end">
+                    <ActionBarPrimitive.Root
+                      autohide="always"
+                      className="aui-user-action-bar-root flex text-chat-icon-fg [&_button]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
+                    >
+                      <CopyButton />
+                    </ActionBarPrimitive.Root>
+                  </ClawBubbleActions>
+                </div>
+              </ClawUserBubble>
+            </div>
+          ) : null}
+        </WindowedMessageBody>
+      ) : characterParts ? (
         <CharacterUserMessageBody parts={characterParts} hasContent={hasContent} />
       ) : (
         <WindowedMessageBody>

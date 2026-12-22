@@ -134,7 +134,6 @@ export function Row({
   );
 }
 
-// Dark mode separates by fill, not outline: a white wash on the card surface, no border.
 export const CARD =
   "flex shrink-0 flex-col divide-y divide-border/60 overflow-hidden rounded-[20px] border border-border dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]";
 export const BARE_SELECT =
@@ -344,7 +343,6 @@ type FieldProps = {
   disabled: boolean;
 };
 
-/** When a task or an agent's job runs: how often, then only the choices that repeat needs. */
 export function ScheduleFields({
   form,
   onChange,
@@ -354,7 +352,6 @@ export function ScheduleFields({
   minutes = null,
   onMinutes,
 }: FieldProps & {
-  /** Offered with `onMinutes`: a plain interval in minutes, used instead of the form while set. */
   minutes?: number | null;
   onMinutes?: (minutes: number | null) => void;
 }) {
@@ -605,7 +602,6 @@ export function ScheduleFields({
   );
 }
 
-/** The days a schedule runs between: its start only matters every few days, weeks or months. */
 export function PeriodRows({
   form,
   onChange,

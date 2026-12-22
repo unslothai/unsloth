@@ -4,7 +4,17 @@
 import { clawDay } from "../time-zone.ts";
 import type { ClawConversation, ClawJobDay } from "../types";
 
-export type TimelineKind = "all" | "chats" | "jobs";
+export type TimelineStatus = "progress" | "attention" | "completed";
+
+export interface TimelineFilter {
+  status: TimelineStatus | null;
+  hideScheduled: boolean;
+}
+
+export interface TimelineLive {
+  working: ReadonlySet<string>;
+  waiting: ReadonlySet<string>;
+}
 
 export type TimelineItem =
   | { key: string; at: number; chat: ClawConversation }
@@ -17,13 +27,27 @@ export interface TimelineDay {
   items: TimelineItem[];
 }
 
-/** Chats and job results in one list, newest first, headed by day in the agent's zone. */
+export function chatStatus(chat: ClawConversation, { working, waiting }: TimelineLive): TimelineStatus | null {
+  if (waiting.has(chat.thread_id)) return "attention";
+  if (working.has(chat.thread_id)) return "progress";
+  return chat.titled || chat.opening ? "completed" : null;
+}
+
+/** `latest`: no later day of the same job, as a failure that has since been put right needs nobody. */
+export function jobDayStatus({ last }: ClawJobDay, latest: boolean, { waiting }: TimelineLive): TimelineStatus | null {
+  if (last.thread_id && waiting.has(last.thread_id)) return "attention";
+  if (last.status === "queued" || last.status === "running") return "progress";
+  if (last.status === "failed") return latest ? "attention" : null;
+  return "completed";
+}
+
 export function buildTimeline({
   chats,
   current,
   jobDays,
   moreChats,
-  kind,
+  filter,
+  live,
   zone,
   locale,
   now = Date.now(),
@@ -31,25 +55,29 @@ export function buildTimeline({
   chats: ClawConversation[];
   current: string | null;
   jobDays: ClawJobDay[];
-  /** Older chats are still to load. */
   moreChats: boolean;
-  kind: TimelineKind;
+  filter: TimelineFilter;
+  live: TimelineLive;
   zone?: string;
   locale?: string;
   now?: number;
 }): TimelineDay[] {
   const items: TimelineItem[] = [];
-  if (kind !== "jobs") {
-    for (const chat of chats) {
-      const at = chat.thread_id === current ? Math.max(chat.created_at, chat.updated_at ?? 0) : chat.created_at;
-      items.push({ key: chat.thread_id, at, chat });
-    }
+  const { status } = filter;
+  for (const chat of chats) {
+    if (status && chatStatus(chat, live) !== status) continue;
+    const at = chat.thread_id === current ? Math.max(chat.created_at, chat.updated_at ?? 0) : chat.created_at;
+    items.push({ key: chat.thread_id, at, chat });
   }
-  if (kind !== "chats") {
+  if (!filter.hideScheduled) {
+    const newest = new Map<string, number>();
+    for (const { slug, at } of jobDays) newest.set(slug, Math.max(at, newest.get(slug) ?? 0));
     // Results older than the last chat loaded wait for it, or the next page would land above them.
-    const from = kind === "all" && moreChats ? (chats.at(-1)?.created_at ?? 0) : 0;
+    const from = moreChats ? (chats.at(-1)?.created_at ?? 0) : 0;
     for (const jobDay of jobDays) {
-      if (jobDay.at >= from) items.push({ key: `${jobDay.slug}-${jobDay.at}`, at: jobDay.at, jobDay });
+      if (jobDay.at < from) continue;
+      if (status && jobDayStatus(jobDay, newest.get(jobDay.slug) === jobDay.at, live) !== status) continue;
+      items.push({ key: `${jobDay.slug}-${jobDay.at}`, at: jobDay.at, jobDay });
     }
   }
   items.sort((a, b) => b.at - a.at);

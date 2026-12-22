@@ -67,8 +67,9 @@ export function ClawStage({
       readOnly: !current,
       name: status?.name || t("claw.defaultName"),
       running: Boolean(status?.running),
+      bubbles: status?.chat_view !== "advanced",
     };
-  }, [threadId, status?.thread_id, status?.name, status?.running, t]);
+  }, [threadId, status?.thread_id, status?.name, status?.running, status?.chat_view, t]);
 
   if (!isOwner) {
     return (
@@ -147,7 +148,6 @@ function ClawEmptyState(): ReactElement | null {
     void markClawIntroSeen().then(refreshClawStatus, () => undefined);
   }, [due, threadId]);
   const layer = useRef<HTMLDivElement>(null);
-  // As the message box grows, the greeting ends above it and what no longer fits moves up.
   useLayoutEffect(() => {
     const el = layer.current;
     const dock = el?.parentElement?.querySelector<HTMLElement>(".aui-thread-composer-dock");

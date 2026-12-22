@@ -3534,7 +3534,6 @@ export function ComposerModelPicker({
         reasoning.supportsPreserve ||
         reasoning.supportsFast);
   const isExpanded = expanded || !chosenName || noThinking || smallScreen;
-  // Stored, so the next pick does not load into the collapsed view. Chat's own choice only.
   useEffect(() => {
     if (!pane && noThinking && !expanded) {
       setExpanded(true);
@@ -5049,7 +5048,7 @@ export function ComposerModelPicker({
     const actionClass =
       "opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[active=true]/row:opacity-100 group-data-[current=true]/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
     const rowActive = highlight && index === active;
-    const rowCurrent = isChosen || Boolean(row.loaded);
+    const rowCurrent = isChosen || (Boolean(row.loaded) && !pane?.ejectsAny);
     const rowEl = (
       <MemoRow
         key={row.key}

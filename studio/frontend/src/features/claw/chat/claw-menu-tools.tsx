@@ -58,7 +58,6 @@ function Glyph({ icon }: { icon: IconSvgElement }): ReactElement {
   return <HugeiconsIcon icon={icon} strokeWidth={2} />;
 }
 
-/** Green with "Turn … off" while on, as in Chat's menu; a search pick only turns it on. */
 function ToggleRow({
   icon,
   label,
@@ -84,7 +83,6 @@ function ToggleRow({
   );
 }
 
-/** A submenu row: stays open, green with a tick while on. */
 function PickRow({
   icon,
   label,
@@ -106,7 +104,6 @@ function PickRow({
   );
 }
 
-/** The corner button opens the agent's own settings. */
 export function ClawMenuSettingsButton(): ReactElement {
   const { setPane } = useClawView();
   return <PlusMenuSettingsButton onOpen={() => setPane("settings")} />;
@@ -182,7 +179,6 @@ export function ClawMenuTools({
 }: {
   query: string;
   insert: (text: string) => void;
-  /** Whether a search matches any row here. */
   onRows: (any: boolean) => void;
 }): ReactElement | null {
   const t = useT();
@@ -251,7 +247,6 @@ export function ClawMenuTools({
         />
       );
     });
-  // The same order as Chat's default menu, then what only the agent has.
   return (
     <>
       {shown.web ? (

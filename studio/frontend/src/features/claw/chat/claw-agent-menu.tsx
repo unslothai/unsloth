@@ -3,6 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import {
+  BubbleChatIcon,
   Clock01Icon,
   InternetIcon,
   MoreHorizontalIcon,
@@ -11,6 +12,7 @@ import {
   PowerIcon,
   ReloadIcon,
   Settings01Icon,
+  ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
@@ -32,6 +34,7 @@ import { useT } from "@/i18n";
 import { FilterHorizontalCircleIcon, PinSolidIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { saveClawMenuPins } from "../api";
+import { chooseChatView } from "../chat-view";
 import { useClawStore } from "../store";
 import type { ClawMenuPin } from "../types";
 import { useOpenPanel } from "./claw-side-panel";
@@ -40,7 +43,7 @@ import { useClawLifecycle } from "./use-claw-lifecycle";
 import { useClawView } from "./use-claw-view";
 
 const MENU = "pill-menu menu-soft-surface border-0 ring-0";
-const PINNABLE: readonly ClawMenuPin[] = ["run_settings", "reboot", "delete"];
+const PINNABLE: readonly ClawMenuPin[] = ["chat_view", "run_settings", "reboot", "delete"];
 const NO_PINS: ClawMenuPin[] = [];
 
 function Glyph({ icon }: { icon: IconSvgElement }): ReactElement {
@@ -80,12 +83,19 @@ export function ClawAgentMenu({
   const [confirming, setConfirming] = useState(false);
   const name = status?.name || t("claw.defaultName");
   const cloud = isExternalModelId(status?.model?.id);
+  const simple = status?.chat_view !== "advanced";
   const fromTerminal = status?.controller === "cli";
 
   const actions: Record<
     ClawMenuPin,
     { icon: IconSvgElement; label: string; hint?: string; disabled?: boolean; run: () => void }
   > = {
+    chat_view: {
+      icon: simple ? ViewIcon : BubbleChatIcon,
+      label: t(simple ? "claw.replies.toAdvanced" : "claw.replies.toSimple"),
+      hint: t(simple ? "claw.replies.viewAdvanced" : "claw.replies.viewSimple"),
+      run: () => chooseChatView(simple ? "advanced" : "simple"),
+    },
     run_settings: {
       icon: FilterHorizontalCircleIcon,
       label: t("runSettings.title"),

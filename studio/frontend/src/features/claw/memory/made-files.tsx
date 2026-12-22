@@ -20,7 +20,6 @@ import type { ClawMadeFile } from "../types";
 
 const RECENT = 5;
 
-/** The latest files the agent made; a press downloads one, and the Library has them all. */
 export function MadeFiles(): ReactElement | null {
   const t = useT();
   const locale = useLocale();
@@ -51,7 +50,6 @@ export function MadeFiles(): ReactElement | null {
     downloadClawFile(url, file.name).then((done) => done || failed(), failed);
   };
   return (
-    // With the heading's own leading, as much space as the line above it has over it.
     <div className="pt-6" data-claw-made-files="">
       <SettingsSection title={t("claw.panel.files")}>
         <div className={cn("mt-2", SETTINGS_CARD)}>

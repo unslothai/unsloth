@@ -3,7 +3,6 @@
 
 const EVENT = "unsloth:agent-reopened";
 
-/** Agent was clicked in the sidebar while its page was already open. */
 export function reopenAgent(): void {
   window.dispatchEvent(new Event(EVENT));
 }

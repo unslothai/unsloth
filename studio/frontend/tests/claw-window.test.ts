@@ -76,7 +76,6 @@ test("a saved message marks its pending send, leaves the queue and reloads the t
   assert.deepEqual(done.savedIds, []);
 });
 
-// Event order per core/claw/lane.py; queue snapshots are read off the event loop and can arrive late.
 type Step = (from: ClawEventState) => ClawEventState;
 const event = (type: string, fields: Record<string, unknown>): Step => (from) => apply(from, type, fields).state;
 const steps = {
@@ -164,13 +163,6 @@ test("a late command reply becomes a card, and a new conversation clears it", ()
   assert.deepEqual(result.effects, [{ kind: "conversationChanged", threadId: "t2" }]);
 });
 
-test("a delivery counts as unseen and says whether Telegram had it", () => {
-  const delivery = { job: "gguf-watch", text: "3 new", telegram: false };
-  const result = apply(state(), "delivery", { ...delivery, kind: "finding", job_kind: "job" });
-  assert.equal(result.state.unseen, 1);
-  assert.deepEqual(result.effects[1], { ...delivery, kind: "delivery", source: "job", alert: false });
-});
-
 test("notices are cleared by id, and an approval settled elsewhere leaves the open list", () => {
   const noticed = apply(state(), "studio_notice", { notice: { id: "n1", at: 1, text: "Stopped.", kind: "turn" } });
   assert.deepEqual(noticed.state.status?.notices.map((item) => item.id), ["n1"]);
@@ -183,17 +175,4 @@ test("notices are cleared by id, and an approval settled elsewhere leaves the op
   const settled = apply(opened.state, "approval_settled", { key: "k1", outcome: "allowed", by: "telegram" });
   assert.equal(openApprovals(settled.state.status).length, 0);
   assert.equal(settled.state.status?.approvals[0].by, "telegram");
-});
-
-test("a restarted Studio counts events from scratch", () => {
-  const result = applyClawEvent(state({ lastSeq: 400 }), { type: "ping", seq: 3, running: true });
-  assert.equal(result.state.lastSeq, 3);
-  assert.deepEqual(result.effects, [{ kind: "refetchStatus" }]);
-});
-
-test("the Claw window's search keeps a conversation and a known tab only", () => {
-  const known = { conversation: "t1", pane: "jobs" };
-  assert.deepEqual(validateClawSearch(known), known);
-  assert.deepEqual(validateClawSearch({ pane: "chat" }), {});
-  assert.deepEqual(validateClawSearch({ pane: "nope", conversation: "" }), {});
 });

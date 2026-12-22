@@ -12,6 +12,7 @@ import type {
   ClawJobs,
   ClawMadeFile,
   ClawMemoryFile,
+  ClawChatView,
   ClawMenuPin,
   ClawPairing,
   ClawRun,
@@ -55,9 +56,10 @@ export const rebootClaw = () => call<ClawStatus>("/restart", json("POST"));
 export const eraseClaw = () => call<ClawStatus>("/agent", json("DELETE"));
 export const saveClawMenuPins = (items: ClawMenuPin[]) =>
   call<{ items: ClawMenuPin[] }>("/menu-pins", json("PUT", { items }));
+export const saveClawChatView = (view: ClawChatView) =>
+  call<{ view: ClawChatView }>("/chat-view", json("PUT", { view }));
 export const stopClawTurn = () => call<{ stopped: boolean }>("/turn/stop", json("POST"));
 export const retryClaw = () => call<{ reply: string }>("/retry", json("POST"));
-/** `reuseEmpty` keeps a conversation that has no messages yet instead of starting another. */
 export const newClawConversation = (reuseEmpty = false) =>
   call<{ thread_id: string }>(reuseEmpty ? "/new?reuse_empty=true" : "/new", json("POST"));
 export const listClawConversations = (cursor?: string | null) =>
@@ -116,7 +118,6 @@ export const createClawJob = (job: {
 }) => call<ClawJob>("/jobs", json("POST", job));
 export const previewClawSchedule = (schedule: string) =>
   call<ClawSchedulePreview>("/schedule/preview", json("POST", { schedule }));
-/** Every run kept for the job: the agent stores the last 50. */
 export const getClawJobRuns = (slug: string) =>
   call<{ runs: ClawRun[] }>(`/jobs/${encodeURIComponent(slug)}/runs?limit=50`);
 export const clawJobAction = (slug: string, action: "run" | "pause" | "resume") =>

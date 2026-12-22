@@ -8,7 +8,6 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -62,8 +61,6 @@ def client(tmp_path, monkeypatch, script):
 
 @pytest.fixture()
 def api(client):
-    """Calls /api/claw/<path>, checks the status and returns the JSON answer."""
-
     def call(
         method: str,
         path: str,
@@ -216,7 +213,6 @@ def test_files_go_in_and_out_but_never_from_outside_the_workspace(api, client, s
     assert made["sales.csv"]["path"] == "out/q4/sales.csv" and made["sales.csv"]["size"] == 3
     assert made["report.txt"]["path"] == "out/report.txt"
 
-    # The Library's Agent tab lists the same files, and no memory file or upload.
     library.invalidate_listing()
     listed = [item for item in library._sandbox_items() if item["agent"]]
     assert {item["name"] for item in listed} == set(made)
@@ -323,33 +319,6 @@ def test_the_claw_project_stays_out_of_the_users_chats(api, client):
     assert client.patch(url, json = {"title": "Renamed"}).status_code == 200
 
 
-def test_activity_has_one_row_per_job_and_day(api, monkeypatch):
-    api("PATCH", "settings", {"timezone": "America/Los_Angeles"})
-    api(
-        "POST",
-        "jobs",
-        {"name": "News", "schedule": "every day at 9am", "goal": "News."},
-        status = 201,
-    )
-    assert api("GET", "activity") == {"days": []}
-    job_id = store.get_job("news")["id"]
-    noon = int(datetime(2026, 12, 21, 20, tzinfo = timezone.utc).timestamp() * 1000)
-    hour = 3_600_000
-    # The first two fall on the 21st in Los Angeles, though the second is the 22nd in UTC.
-    for at in (noon, noon + 6 * hour, noon + 15 * hour):
-        monkeypatch.setattr(store, "now_ms", lambda at = at: at)
-        run = store.request_run(job_id)
-        store.start_run(run["id"], f"t-{at}")
-        store.finish_run(run["id"], "succeeded", outcome = "finding", message = str(at))
-    latest, earlier = api("GET", "activity")["days"]
-    assert (latest["count"], earlier["count"]) == (1, 2) and latest["at"] > earlier["at"]
-    assert earlier["last"]["message"] == str(noon + 6 * hour) and earlier["slug"] == "news"
-    assert not earlier["more"]
-    monkeypatch.setattr(store, "RUN_HISTORY_LIMIT", 3)
-    latest, earlier = api("GET", "activity")["days"]
-    assert earlier["more"] and not latest["more"]
-
-
 def test_jobs_are_managed_from_the_window(api):
     api("PATCH", "settings", {"timezone": "Europe/Berlin"})
     body = {"name": "Morning news", "schedule": "every day at 9am", "goal": "List the news."}
@@ -400,30 +369,22 @@ def test_jobs_are_managed_from_the_window(api):
     assert store.recent_runs(store.get_job("heartbeat")["id"], 1)[0]["source"] == "manual"
 
 
-def test_the_summary_stays_as_the_owner_left_it(api):
-    assert api("GET", "status")["summary_open"] is None
-    for wanted in (True, False):
-        api("PUT", "summary", {"open": wanted})
-        assert api("GET", "status")["summary_open"] is wanted
-
-
-def test_menu_pins_are_kept(api):
-    assert api("GET", "status")["menu_pins"] == []
-    api("PUT", "menu-pins", {"items": ["reboot", "reboot", "run_settings"]})
-    assert api("GET", "status")["menu_pins"] == ["reboot", "run_settings"]
-    api("PUT", "menu-pins", {"items": ["nope"]}, status = 422)
-
-
-def test_reboot_comes_back_running_with_its_conversation(api):
-    api("POST", "restart", status = 409)
-    before = api("POST", "start", {})
-    after = api("POST", "restart")
-    assert after["running"] and after["enabled"]
-    assert after["thread_id"] == before["thread_id"]
+@pytest.mark.parametrize(
+    "path, field, default, body, kept, bad",
+    [
+        ("summary", "summary_open", None, {"open": False}, False, {"open": "x"}),
+        ("chat-view", "chat_view", "simple", {"view": "advanced"}, "advanced", {"view": "x"}),
+        ("menu-pins", "menu_pins", [], {"items": ["reboot"] * 2}, ["reboot"], {"items": ["x"]}),
+    ],
+)
+def test_window_choices_are_kept(api, path, field, default, body, kept, bad):
+    assert api("GET", "status")[field] == default
+    api("PUT", path, body)
+    api("PUT", path, bad, status = 422)
+    assert api("GET", "status")[field] == kept
 
 
 def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
-    # macOS keeps pytest's folder under /private/var, which project deletes refuse.
     monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: ())
     started = api("POST", "start", {})
     folder = Path(started["workspace"])

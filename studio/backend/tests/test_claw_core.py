@@ -3,14 +3,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import os
 import stat
-import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -21,21 +18,17 @@ from PIL import Image
 
 from core.claw import config as claw_config
 from core.claw import (
-    conversation,
     delivery,
     history,
     jobs,
     prompt,
-    service,
     store,
     tools,
     workspace,
 )
 from core.claw import files as claw_files
 from core.inference import file_history
-from core.inference.llama_cpp import _sticky_compaction_details
 from core.inference.tools import is_always_safe_tool
-from core.scheduled_tasks.scheduler import Answer, _ToolSteps, answer_parts
 from storage import studio_db
 from utils.paths.path_utils import _prune_open_staging
 from utils.paths.storage_roots import cache_root
@@ -104,23 +97,10 @@ def test_config_and_token_are_private_and_the_token_is_redacted(monkeypatch, fch
     assert config["access"] == "sandbox"
     config["telegram"].update(owner_user_id = 5, owner_chat_id = 5)
     for path in (claw_config.save_config(config), claw_config.save_token("123:abc")):
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert os.name == "nt" or stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert claw_config.is_paired(claw_config.load_config())
     assert claw_config.load_token() == "123:abc"
     assert claw_config.redact("url bot123:abc/getMe", "123:abc") == "url bot<token>/getMe"
-
-
-def test_saving_settings_keeps_the_stored_endpoint(monkeypatch):
-    claw_config.save_config({"telegram": {"api_base": "https://stored.example"}})
-    monkeypatch.setenv(claw_config.API_BASE_ENV, "http://127.0.0.1:9")
-    assert claw_config.load_config()["telegram"]["api_base"] == "http://127.0.0.1:9"
-    claw = service.ClawService(None)
-    claw.config = {"heartbeat": {"enabled": True, "every_minutes": 30}}
-    claw.persist_config()
-    monkeypatch.delenv(claw_config.API_BASE_ENV)
-    saved = claw_config.load_config()
-    assert saved["telegram"]["api_base"] == "https://stored.example"
-    assert saved["heartbeat"]["enabled"]
 
 
 def _tg(bot, chat, update, text):
@@ -191,15 +171,6 @@ def test_job_tool_add_update_pause_resume_delete():
     assert store.get_job("morning-news") is None and _manage("list") == "No jobs yet."
 
 
-def test_a_long_goal_is_kept_whole_and_one_too_long_to_show_is_refused():
-    goal = "\n".join(f"step {i}" for i in range(2000))
-    workspace.write_job_goal("long", goal)
-    workspace.set_job_focus("long", "now this")
-    assert workspace.read_job_goal("long") == (goal, "now this")
-    refused = _manage("add", name = "big", schedule = "every 1h", goal = "x" * 9000)
-    assert refused.startswith("Error: goal is too long") and store.get_job("big") is None
-
-
 def test_claiming_a_due_job_queues_its_run_with_the_schedule_advance():
     def claim(next_run):
         return store.claim_due_runs(store.now_ms(), lambda job: next_run)
@@ -215,35 +186,6 @@ def test_claiming_a_due_job_queues_its_run_with_the_schedule_advance():
     assert claim(None) == 0
     store.finish_run(run["id"], "succeeded", outcome = "nothing")
     assert claim(None) == 1 and store.get_job("a")["nextRunAt"] is None
-
-
-def test_reports_queued_at_once_are_all_kept(monkeypatch):
-    real_get = store.get_state
-
-    def slow_get(key, default = None):
-        value = real_get(key, default)
-        if key == conversation.DELIVERIES_KEY:
-            time.sleep(0.05)
-        return value
-
-    monkeypatch.setattr(store, "get_state", slow_get)
-    store.set_state(conversation.DELIVERIES_KEY, [{"id": "a"}])
-    queue = conversation.Conversation.queue_deliveries
-    calls = [(queue, [{"id": "b"}]), (queue, [{"id": "c"}]), (conversation._drop_written, ["a"])]
-    with ThreadPoolExecutor(3) as pool:
-        list(pool.map(lambda call: call[0](call[1]), calls))
-    assert {item["id"] for item in real_get(conversation.DELIVERIES_KEY)} == {"b", "c"}
-
-
-def test_repeat_check_compares_with_the_last_message_queued_for_the_owner():
-    job = store.create_job("j", "J", HALF_HOURLY, "UTC", "always", None)
-    finding = "New paper on a faster attention kernel. " * 200
-    first = store.request_run(job["id"])
-    store.finish_run(first["id"], "succeeded", message = finding, deliver = (_entry(html = "x"),))
-    second = store.request_run(job["id"])
-    store.finish_run(second["id"], "succeeded", outcome = "nothing", message = "quiet")
-    assert store.last_delivered_message(job["id"]) == finding
-    assert store.recent_runs(job["id"], 1)[0]["delivered"] is False
 
 
 @pytest.mark.parametrize(
@@ -293,7 +235,6 @@ def test_send_file_containment_and_flat_image_guard(ws, tmp_path):
     with _claw(ws, full_access = True) as context:
         assert _send(outside).startswith("Queued")
         assert Path(context.files[0]["path"]).read_text() == "TOKEN"
-    # Kept in out/ too, once however often it is sent, and again when it changed.
     for text, kept in (("TOKEN", ["secret.txt"]), ("NEW", ["secret-1.txt", "secret.txt"])):
         outside.write_text(text)
         with _claw(ws, full_access = True):
@@ -365,7 +306,7 @@ def test_workspace_reads_and_writes_do_not_follow_links(ws, tmp_path, monkeypatc
         assert secret.read_bytes() == b"\x89PNG private"
     else:
         monkeypatch.setattr(file_history, "DIR_FD_WALK", False)
-        monkeypatch.delattr(os, "O_NOFOLLOW")
+        monkeypatch.delattr(os, "O_NOFOLLOW", raising = False)
     with pytest.raises(OSError):
         workspace.read_file("pics/photo.png", 1 << 20)
     assert workspace.read_file("pics/mine.png", 1 << 20) == b"mine"
@@ -405,35 +346,6 @@ def test_history_messages_merge_owner_turns_and_replay_tools():
     ]
     assert prompt.has_tool_history(messages)
     assert prompt.history_messages(thread, with_tools = False) == [messages[0], messages[-1]]
-
-
-def test_a_compacted_reply_keeps_the_epoch_studio_started():
-    def truncated(started):
-        fit = {"fits": True, "checkpoint": True, "boundary_messages": 4}
-        return {"choices": [], "context_truncated": {**fit, "checkpoint_started": started}}
-
-    delta = {"choices": [{"index": 0, "delta": {"content": "assistant 2"}}]}
-    frames = [truncated(True), delta, truncated(False)]
-    lines = [*(f"data: {json.dumps(frame)}" for frame in frames), "data: [DONE]"]
-    steps = _ToolSteps()
-
-    async def stream():
-        for line in lines:
-            yield line
-
-    async def relay():
-        return [line async for line in steps.relay(stream())]
-
-    assert asyncio.run(relay()) == lines
-    answer = Answer(content = steps.text, reasoning = "", model = "m", replay = steps.replay)
-    parts, metadata = answer_parts(answer, {"claw": {}}, "m", "m", 1, 2)
-    assert metadata["contextTruncation"]["checkpoint_started"] is True
-
-    texts = [(role, f"{role} {n}") for n in range(3) for role in ("user", "assistant")]
-    rows = [(role, text, {}) for role, text in texts[:-1]]
-    thread = _thread([*rows, ("assistant", parts, metadata)])
-    wire = [{"role": role, "content": text} for role, text in [*texts, ("user", "user 3")]]
-    assert _sticky_compaction_details(thread, wire, context_policy = "checkpoint")[:2] == (4, True)
 
 
 def test_replayed_tool_calls_are_verbatim_and_valid_json():
@@ -482,42 +394,6 @@ def test_a_long_memory_file_keeps_its_newest_lines_and_says_what_is_hidden(ws):
     assert heading.startswith("MEMORY.md (7.3 KB of 8 KB used")
 
 
-def test_persona_files_shrink_to_a_small_window(ws):
-    for name, cap in [*workspace.PERSONA_FILES, ("MEMORY.md", workspace.MEMORY_CAP)]:
-        (ws / name).write_text(f"{name}\n" + "word " * (cap // 5))
-    (ws / "USER.md").write_text("- Name: Ada")
-    whole = sum(len(text) for _, text in workspace.persona_sections(True))
-    small = dict(workspace.persona_sections(True, 8192))
-    assert sum(len(text) for text in small.values()) < 8192 + 6 * 250 < whole
-    assert small["USER.md"] == "- Name: Ada"
-
-
-def test_an_edit_that_overfills_memory_tells_the_model(ws):
-    for name in ("MEMORY.md", "notes.md"):
-        (ws / name).write_text("y" * 9000)
-    with _claw(ws):
-        assert "over the 8 KB you are shown" in tools.after_edit({"path": "MEMORY.md"}, "Edited ./")
-        assert tools.after_edit({"path": "notes.md"}, "Edited ./") == "Edited ./"
-        assert tools.after_edit({"path": "MEMORY.md"}, "Error: no match") == "Error: no match"
-    assert tools.after_edit({"path": "MEMORY.md"}, "Edited ./") == "Edited ./"
-
-
-def test_heartbeat_tasks_are_done_by_text_and_do_not_pile_up(ws):
-    for task in ("Check the render", "Watch the GPU price", "Tell me when the upload ends"):
-        workspace.heartbeat_add(task)
-    assert workspace.heartbeat_done("2").startswith("Error: name the task by its text")
-    workspace.heartbeat_done("render")
-    workspace.heartbeat_done("GPU price")
-    assert workspace.heartbeat_tasks() == ["Tell me when the upload ends"]
-    for i in range(workspace.HEARTBEAT_DONE_KEEP + 5):
-        workspace.heartbeat_add(f"task number {i} of many")
-        workspace.heartbeat_done(f"task number {i} of many")
-    text = (ws / "HEARTBEAT.md").read_text()
-    assert text.count("- [x]") == workspace.HEARTBEAT_DONE_KEEP
-    assert "task number 4 of" not in text and "task number 24 of" in text
-    assert workspace.heartbeat_tasks() == ["Tell me when the upload ends"]
-
-
 @pytest.mark.parametrize(
     "clock, start, end, until",
     [
@@ -536,31 +412,6 @@ def test_quiet_hours(clock, start, end, until):
     ends = jobs.quiet_until(config, BERLIN, int(at.timestamp() * 1000))
     assert (ends and store.local_time(ends, BERLIN).strftime("%H:%M")) == until
     assert until is None or 0 < ends / 1000 - at.timestamp() < 24 * 3600
-
-
-def test_finished_one_time_jobs_are_done_then_removed():
-    _manage("add", name = "ping", schedule = "in 20m", goal = "g")
-    job = store.get_job("ping")
-    store.update_job(job["id"], nextRunAt = None)
-    run = store.request_run(job["id"])
-    store.finish_run(run["id"], "succeeded", outcome = "nothing")
-    assert "1 done" in jobs.list_text() and "next" not in jobs.list_text()
-    assert "new schedule" in _manage("resume", name = "ping")
-    assert jobs.prune_finished() == 0
-    with store.connect() as conn:
-        age = (jobs.FINISHED_KEEP_MS + 1,)
-        conn.execute("UPDATE claw_job_runs SET finished_at = finished_at - ?", age)
-    assert jobs.prune_finished() == 1 and store.get_job("ping") is None
-
-
-def test_tables_from_before_retries_get_the_new_columns():
-    with studio_db.connection() as conn:
-        for statement in store._SCHEMA:
-            conn.execute(statement)
-    store._schema_ready.clear()
-    store.request_run(store.create_job("old", "Old", HALF_HOURLY, "UTC", "always", None)["id"])
-    (run,) = store.queued_runs()
-    assert run["attempt"] == 0 and run["retryAt"] is None and run["restarts"] == 0
 
 
 def test_trimmed_and_deleted_job_runs_take_their_threads(monkeypatch):

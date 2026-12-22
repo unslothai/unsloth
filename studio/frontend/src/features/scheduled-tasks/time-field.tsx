@@ -21,7 +21,6 @@ import { type ReactElement, useState } from "react";
 import { clockFace, formatClock } from "./schedule";
 import { timeChoices } from "./time-choices";
 
-/** A time of day: pick a half hour, or type any time. */
 export function TimeField({
   id,
   label,

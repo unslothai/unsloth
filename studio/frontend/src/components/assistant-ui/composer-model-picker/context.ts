@@ -48,7 +48,6 @@ export interface ComposerModelPickerSource {
     reasoningPane?: ComparePaneKey;
     ggufVariant: string | null;
     loaded?: boolean;
-    /** Any resident model can be ejected here, chosen or not (the agent). */
     ejectsAny?: boolean;
     loading?: boolean;
     placeholder?: string;

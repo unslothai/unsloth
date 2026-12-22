@@ -85,16 +85,16 @@ export function TaskModelPicker({
   align = "end",
   gapAbove,
   ejects,
+  loading,
 }: {
   value: string | null;
   onChange: (model: string | null) => void;
   disabled?: boolean;
-  /** What the chip says while no model is chosen. */
   placeholder?: string;
   align?: "start" | "end";
   gapAbove?: number;
-  /** Offers Eject for the models in memory, as Chat's picker does. */
   ejects?: Pick<ComposerModelPickerSource, "eject" | "ejectAll">;
+  loading?: boolean;
 }): ReactElement {
   const t = useT();
   const modelNamesVersion = useModelDisplayNamesVersion();
@@ -203,6 +203,7 @@ export function TaskModelPicker({
       selection: {
         ...taskModelSelection(value),
         ...(eject ? { loaded, ejectsAny: true } : {}),
+        ...(loading ? { loading } : {}),
         placeholder: placeholder ?? t("scheduledTasks.form.modelLoaded"),
       },
     }),
@@ -220,6 +221,7 @@ export function TaskModelPicker({
       eject,
       ejectAll,
       loaded,
+      loading,
       t,
     ],
   );

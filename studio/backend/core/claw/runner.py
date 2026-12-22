@@ -335,14 +335,15 @@ class JobRunner:
             await asyncio.sleep(2)
             waited += 2
         deadline = clock.setdefault(
-            "deadline", time.monotonic() + float(job.get("timeoutS") or 900)
+            "deadline", time.monotonic() + (float(job.get("timeoutS") or 0) or float("inf"))
         )
         left = deadline - time.monotonic()
         if left < MIN_NUDGE_S:
             raise TurnFailed("timeout", "No time left in this run.")
+        limited = left if left != float("inf") else None
         kind = "heartbeat" if job["kind"] == "heartbeat" else "job"
         origin = "heartbeat" if kind == "heartbeat" else f"job:{job['slug']}"
-        claw.cancel_event(kind, time_left_s = left, event = cancel)
+        claw.cancel_event(kind, time_left_s = limited, event = cancel)
         model = claw.models.turn_model(job.get("model"))
         return await engine.run_turn(
             claw.app,
@@ -355,10 +356,11 @@ class JobRunner:
             model = model,
             timezone = job["timezone"],
             cancel_event = cancel,
-            timeout_s = left,
+            timeout_s = limited,
             sampling = await asyncio.to_thread(chat_sampling, thread_id, model),
             extra_fields = {
                 "thread_id": thread_id,
+                "max_tool_calls_per_message": claw.lane.chat_tool_calls(),
                 "session_id": workspace.session_id(),
                 "context_overflow": "truncate_oldest",
                 "context_policy": "rolling",
@@ -386,7 +388,6 @@ class JobRunner:
         )
 
         async def alert(text: str) -> None:
-            # Durable via the outbox: the outage that failed the run must not also lose the notice.
             deliveries.append(_delivery("alert", job, text.removeprefix("[claw] "), []))
             rows = [
                 {"channel": channel.name, "source": "notice", "steps": [{"plain": text}]}
@@ -527,7 +528,6 @@ class JobRunner:
             anchor = fields["nextRunAt"] = fields["anchorAt"] = next_run_ms(
                 schedule, claw.timezone, now
             )
-        # Recomputed from the anchor, as the quiet hours may just have changed; an overdue check stays due.
         if enabled and (fields.get("nextRunAt") or job["nextRunAt"]) > now:
             moved = {**job, "timezone": claw.timezone}
             fields["nextRunAt"] = self.after_quiet(

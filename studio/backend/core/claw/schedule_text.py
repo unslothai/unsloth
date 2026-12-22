@@ -460,7 +460,6 @@ def _describe_days(days: list[int]) -> str:
 
 
 def describe_schedule(schedule: dict) -> str:
-    """Short text that parse_schedule_text reads back to the same schedule."""
     kind = schedule.get("kind")
     clock, every = schedule.get("time"), schedule.get("every", 1)
     if kind == "interval":
@@ -496,7 +495,6 @@ def next_run_ms(
     after_ms: int,
     anchor_ms: Optional[int] = None,
 ) -> Optional[int]:
-    """First run strictly after after_ms (epoch ms), or None once a one-off has passed."""
     schedule = validate_schedule(schedule)
     if schedule["kind"] == "interval":
         _zone(tz)

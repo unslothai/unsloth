@@ -48,7 +48,7 @@ class TokenRequest(_Body):
 
 class JobPatch(_Body):
     deliver: Optional[Literal["on_finding", "always", "never"]] = None
-    timeout_minutes: Optional[int] = Field(default = None, ge = 1, le = 120)
+    timeout_minutes: Optional[int] = Field(default = None, ge = 0, le = 120)
     schedule: Optional[str] = Field(default = None, min_length = 1, max_length = 200)
     goal: Optional[str] = Field(default = None, min_length = 1, max_length = 20_000)
 
@@ -94,7 +94,11 @@ class SummaryPanel(_Body):
 
 
 class MenuPins(_Body):
-    items: list[Literal["run_settings", "reboot", "delete"]] = Field(max_length = 3)
+    items: list[Literal["chat_view", "run_settings", "reboot", "delete"]] = Field(max_length = 4)
+
+
+class ChatView(_Body):
+    view: Literal["simple", "advanced"]
 
 
 class QuestionSettled(_Body):
@@ -377,6 +381,15 @@ async def claw_menu_pins(payload: MenuPins, subject: str = Depends(owner)):
     return {"items": items}
 
 
+@router.put("/chat-view")
+async def claw_chat_view(payload: ChatView, subject: str = Depends(owner)):
+    from core.claw import store
+    from core.claw.service import CHAT_VIEW_STATE_KEY
+
+    await asyncio.to_thread(store.set_state, CHAT_VIEW_STATE_KEY, payload.view)
+    return {"view": payload.view}
+
+
 @router.delete("/notices/{notice_id}")
 async def claw_dismiss_notice(notice_id: str, subject: str = Depends(owner)):
     from core.claw.channels.studio import dismiss_notice
@@ -389,7 +402,6 @@ async def claw_conversations(
     cursor: Optional[str] = Query(default = None, max_length = 200),
     subject: str = Depends(owner),
 ):
-    """One page of the claw's conversations."""
     before = None
     if cursor is not None:
         created, _, thread_id = cursor.partition(":")
@@ -452,7 +464,6 @@ async def claw_conversation_opening(
     request: Request,
     subject: str = Depends(owner),
 ):
-    """What the window titles a conversation from, as Chat titles a chat."""
     from core.claw import titles
 
     def read() -> dict:
@@ -474,7 +485,6 @@ async def claw_delete_conversation(
     request: Request,
     subject: str = Depends(owner),
 ):
-    """Delete an earlier conversation as Chat deletes a chat."""
     from core.claw import conversation, store
     from routes.chat_history import ChatDeleteRequest, delete_threads
 
@@ -694,8 +704,6 @@ async def claw_unpair(request: Request, subject: str = Depends(owner)):
 
 @router.get("/activity")
 async def claw_activity(request: Request, subject: str = Depends(owner)):
-    """What the jobs did, by day in the agent's time zone."""
-
     def listing() -> dict:
         from core.claw import store
         days = store.runs_by_day(_time_zone(_service(request)))
@@ -730,7 +738,7 @@ def _jobs_view(service) -> dict:
             "enabled": job["enabled"],
             "finished": jobs.is_finished(job),
             "deliver": job["deliver"],
-            "timeout_minutes": max(1, int(job["timeoutS"] or 900) // 60),
+            "timeout_minutes": -(-int(job["timeoutS"] or 0) // 60),
             "next_run_at": job["nextRunAt"],
             "failures": job["consecutiveFailures"],
             "running": {"thread_id": live[0], "run_id": live[1]} if live else None,
@@ -837,7 +845,7 @@ async def claw_job_create(
                 payload.goal,
                 payload.deliver,
                 _time_zone(service),
-                timeout_s = int((config.get("jobs") or {}).get("default_timeout_s") or 900),
+                timeout_s = int((config.get("jobs") or {}).get("default_timeout_s") or 0),
             )
         except jobs.JobError as exc:
             raise HTTPException(status_code = 409, detail = str(exc)) from None
@@ -854,7 +862,6 @@ async def claw_schedule_preview(
     request: Request,
     subject: str = Depends(owner),
 ):
-    """How a typed schedule is understood and when it first runs, or why it cannot be used."""
     from core.claw import jobs
     from core.claw.schedule_text import ScheduleTextError, describe_schedule, parse_schedule_text
 
@@ -1075,7 +1082,6 @@ async def claw_write_file(
 
 @router.get("/attachments/workspace/{path:path}")
 async def claw_workspace_file(path: str, subject: str = Depends(owner)):
-    """A file in the claw's workspace (what the owner sent), read without following links."""
     from core.claw import workspace
 
     clean = path.replace("\\", "/").lstrip("/")
@@ -1102,7 +1108,6 @@ async def claw_sent_file(
     name: str,
     subject: str = Depends(owner),
 ):
-    """A file the claw sent with send_file, from its copy in the claw home."""
     from core.claw import config as claw_config
     from core.claw.tools import SENT_DIR
 

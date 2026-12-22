@@ -40,12 +40,11 @@ export function ClawHeader({
   const { shown, toggle: togglePanel } = useTogglePanel();
   const name = status?.name || t("claw.defaultName");
   const running = Boolean(status?.running);
-  // The panel opens itself when the agent browses; the button only brings a closed one back.
   const hasPages = useBrowserStore((state) =>
     state.tabs.some((tab) => tab.chat === state.chat),
   );
   const canToggle = !(status && !status.configured && !status.running);
-  const turnActive = Boolean(status?.turn.active);
+  const turnActive = Boolean(status?.turn.active) && status?.chat_view === "advanced";
   const now = useNow(turnActive ? 1000 : null);
   const working =
     turnActive &&
@@ -72,7 +71,6 @@ export function ClawHeader({
   };
   const reopened = useRef(() => {});
   reopened.current = () => {
-    // Stopped, or waiting for an answer: the current conversation is the one to see.
     if (running && !openApprovals(status).length) void newConversation(true);
     else openConversation(null);
   };

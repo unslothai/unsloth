@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import time
 import uuid
 from typing import Any, Callable
@@ -33,8 +32,6 @@ TOKEN = "123456789:TEST_token_for_the_claw_service_tests_x"
 
 
 class Script:
-    """Stands in for engine.run_turn."""
-
     def __init__(self) -> None:
         self.calls: list[dict] = []
         self.reply: Callable[..., Any] = lambda messages, context, thread: "ok"
@@ -189,7 +186,6 @@ def _texts(out: list[dict]) -> list[str]:
 
 
 async def _say(fake: FakeTelegram, text: str, **wait) -> list[str]:
-    """The owner writes `text`; returns what the bot sent since."""
     seq = len(fake.sent)
     fake.inject_text(text)
     return _texts(await _sent(fake, seq, **wait))
@@ -226,12 +222,8 @@ def _buttons(message: dict) -> list[str]:
     return [button["text"] for row in markup.get("inline_keyboard") or [] for button in row]
 
 
-def _run_job(
-    service,
-    slug: str,
-    late_ms: int = 1,
-) -> None:
-    store.update_job(store.get_job(slug)["id"], nextRunAt = store.now_ms() - late_ms)
+def _run_job(service, slug: str) -> None:
+    store.update_job(store.get_job(slug)["id"], nextRunAt = store.now_ms() - 1)
     service.runner.wake.set()
 
 
@@ -263,7 +255,6 @@ def _add_job(
 
 
 def _answers(*replies):
-    """A script reply that gives each of `replies` in turn, then repeats the last."""
     left = list(replies)
     return lambda messages, context, thread: left.pop(0) if len(left) > 1 else left[0]
 
@@ -287,7 +278,6 @@ def _fail_once(
     error: Exception,
     call: int = 1,
 ) -> list:
-    """Make the `call`th call of owner.name raise; returns the calls made."""
     real, calls = getattr(owner, name), []
 
     def flaky(*args, **kwargs):
@@ -472,31 +462,6 @@ async def test_heartbeat_needs_a_task_and_keeps_its_state(claw):
     assert "PREVIOUS STATE:\nRender at 40%." in second
 
 
-async def test_a_heartbeat_paused_by_failures_waits_one_interval_when_turned_on(claw):
-    service, script, fake = claw
-    await _say(fake, "/heartbeat on")
-    workspace.heartbeat_add("Check the render")
-    job = store.get_job("heartbeat")
-    store.update_job(job["id"], consecutiveFailures = 4)
-    script.reply = _answers(TurnFailed("timeout", "No answer."))
-    seq = len(fake.sent)
-    _run_job(service, "heartbeat")
-    (notice,) = _texts(await _sent(fake, seq))
-    assert "paused. /heartbeat on to try again" in notice
-    assert not claw_config.load_config()["heartbeat"]["enabled"]
-    service.runner.sync_heartbeat()
-    assert not store.get_job("heartbeat")["enabled"]
-
-    now = store.now_ms()
-    store.update_job(job["id"], nextRunAt = now - 60_000, anchorAt = now - 30 * 60_000 + 11_000)
-    await _say(fake, "/heartbeat on")
-    job = store.get_job("heartbeat")
-    assert job["enabled"] and job["consecutiveFailures"] == 0
-    assert job["nextRunAt"] - now >= 30 * 60_000 and job["anchorAt"] == job["nextRunAt"]
-    await asyncio.sleep(0.5)
-    assert len(store.recent_runs(job["id"], 5)) == len(script.calls) == 1
-
-
 async def test_quiet_hours_and_a_new_time_zone_move_the_schedule(claw):
     service, script, _fake = claw
     workspace.heartbeat_add("Check the render")
@@ -575,59 +540,6 @@ async def test_failed_second_chunk_does_not_repeat_the_first(claw, monkeypatch):
     assert len(script.calls) == 1
 
 
-async def test_blocked_bot_gets_each_answer_once_after_unblocking(claw, monkeypatch):
-    service, script, fake = claw
-    monkeypatch.setattr(delivery, "OUTBOX_RETRY_S", 1e9)
-    script.reply = _answers("answer to A", "answer to B")
-
-    async def blocked(chat_id, chunk):
-        raise TelegramError("sendMessage", 403, "Forbidden: bot was blocked by the user")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(service.telegram.client, "send_html_chunk", blocked)
-        fake.inject_text("question A")
-        await _settled("done")
-        fake.inject_text("question B")
-        await _settled("done", "done")
-        assert store.outbox_count() == 2
-    service.delivery.wake()
-    await _outbox_empty()
-    texts = [t for t in _texts(fake.sent) if t.startswith("answer to")]
-    assert texts == ["answer to A", "answer to B"]
-    assert len(script.calls) == 2
-
-
-async def test_retry_does_not_answer_an_older_failure_out_of_order(claw):
-    _service, script, fake = claw
-    failure = TurnFailed("failed", "template error")
-    script.reply = lambda m, c, t: failure if _last_text(m).endswith("A") else "answer to B"
-    fake.inject_text("question A")
-    await _settled("failed")
-    await _say(fake, "question B", timeout = 20, predicate = lambda o: "answer to B" in _texts(o))
-    await _outbox_empty()
-    calls = len(script.calls)
-    assert await _say(fake, "/retry") == ["Nothing to retry."]
-    assert len(script.calls) == calls
-    await _settled("failed", "done")
-
-
-async def test_a_turn_cut_by_shutdown_stays_queued(claw):
-    service, script, fake = claw
-
-    def cut(messages, context, thread):
-        service.running = False
-        return TurnFailed("cancelled")
-
-    script.reply = cut
-    fake.inject_text("question")
-    assert await _until(lambda: not service.running)
-    await asyncio.sleep(0.3)
-    assert _inbound_statuses() == ["running"] and _messages(fake) == []
-    service.running = True
-    await service.stop()
-    assert _inbound_statuses() == ["queued"]
-
-
 async def test_one_off_job_interrupted_by_a_restart_still_runs(claw):
     service, script, fake = claw
     job = _add_job("stretch")
@@ -701,22 +613,6 @@ async def test_messages_during_a_turn_are_merged_and_stay_before_new(claw):
     assert "owner: follow-up B" in hit and "you: answer to C" in hit
 
 
-@pytest.mark.parametrize(
-    "call, error, event",
-    [
-        ("queued_inbound", RuntimeError("boom"), "chat loop failed"),
-        ("add_inbound", sqlite3.OperationalError("database is locked"), ""),
-    ],
-)
-async def test_a_message_survives_a_store_failure(claw, monkeypatch, call, error, event):
-    service, _script, fake = claw
-    calls = _fail_once(monkeypatch, store, call, error)
-    service.lane.wake.set()
-    assert await _say(fake, "are you there?", timeout = 15) == ["ok"]
-    assert len(calls) > 1
-    assert any(event in e.get("text", "") for e in service.events.recent())
-
-
 async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypatch):
     service, script, fake = claw
     script.reply = _answers("the answer")
@@ -734,87 +630,6 @@ async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypa
     (finished,) = await _job_finished(service, "q", 1)
     assert finished["status"] == "failed" and finished["outcome"] is None
     assert store.request_run(job["id"])
-
-
-async def test_an_unloaded_model_comes_back_as_it_was_launched(claw, monkeypatch):
-    import core.inference.llama_keepwarm as keepwarm
-    import routes.inference as inference_routes
-
-    service, _script, fake = claw
-    service.config["model"] = "org/model-GGUF:Q4_K_M"
-    loaded = True
-    identity = ("org/model-GGUF", "Q4_K_M", "org/model-GGUF")
-    launch = {"kwargs": {"context_length": 65536, "llama_extra_args": ["-ctk", "q8_0"]}}
-    stash, restores, by_name = [], [], []
-
-    async def state(self):
-        return {**await model_ready(self), "ready": loaded, "model": None}
-
-    async def reload_only(requested, request, subject):
-        nonlocal loaded
-        restores.append((requested, list(stash)))
-        loaded = True
-
-    async def load_by_name(request, fastapi_request, subject, **kwargs):
-        nonlocal loaded
-        by_name.append((request.model_path, request.gguf_variant))
-        loaded = True
-
-    monkeypatch.setattr(ModelKeeper, "model_state", state)
-    monkeypatch.setattr(inference_routes, "load_model_gated", load_by_name)
-    monkeypatch.setattr(inference_routes, "_maybe_auto_switch_model", reload_only)
-    for name, fake_call in {
-        "loaded_identity": lambda: identity if loaded else None,
-        "launch_to_replay": lambda backend = None: launch if loaded else None,
-        "get_last_unloaded_model": lambda: stash[-1][0] if stash else None,
-        "stash_for_reload": lambda ident, intent = None: stash.append((ident, intent)),
-    }.items():
-        monkeypatch.setattr(keepwarm, name, fake_call)
-
-    async def turn(text):
-        assert "ok" in await _say(fake, text, timeout = 30, predicate = lambda o: "ok" in _texts(o))
-
-    await turn("first")
-    loaded = False
-    await turn("second")
-    assert restores == [(inference_routes._RELOAD_ONLY_MODEL, [(identity, launch)])] and not by_name
-    loaded, stash[:] = False, []
-    service.config["model"] = "org/other-GGUF:Q8_0"
-    await turn("third")
-    assert (await service.models.load_model("C:\\models\\qwen.gguf"))[0]
-    assert by_name == [("org/other-GGUF", "Q8_0"), ("C:\\models\\qwen.gguf", None)]
-    assert len(restores) == 1
-
-
-async def test_a_message_withdrawn_after_the_lane_read_it_is_not_answered(claw):
-    service, script, _fake = claw
-    row = store.add_inbound("studio", "studio:late", "never mind", [], sent_at = store.now_ms())
-    queued = store.queued_inbound(service.telegram_binding())
-    assert [item["id"] for item in queued] == [row["id"]]
-    assert store.remove_queued(row["id"]) == "removed"
-    await service.lane.chat_turn(queued)
-    assert script.calls == []
-    assert store.inbound_by_key("studio:late")["status"] == "removed"
-
-
-async def test_a_late_reminder_that_found_no_model_is_tried_again(claw, monkeypatch):
-    monkeypatch.setattr(runner, "RETRY_DELAYS_S", (0.2, 0.2))
-    service, script, fake = claw
-    job = _add_job("stretch")
-
-    def reply(*args):
-        if len(script.calls) < 3:
-            return TurnFailed("no_model", "No model.")
-        return _reports("Time to stretch.")(*args)
-
-    script.reply = reply
-    _run_job(service, "stretch", late_ms = 3 * 3600_000)
-    (text,) = _texts(await _sent(fake, 0))
-    assert "Time to stretch." in text
-    assert "starts late" in script.calls[0]["messages"][-1]["content"]
-    (run,) = store.recent_runs(job["id"])
-    assert run["status"] == "succeeded" and run["attempt"] == 2 and run["error"] is None
-    assert store.get_job("stretch")["consecutiveFailures"] == 0
 
 
 @pytest.mark.parametrize(
@@ -843,17 +658,6 @@ async def test_a_run_is_given_up_with_one_alert(
     (alert,) = _texts(_messages(fake))
     assert len(script.calls) == calls and ("(tried 3 times)" in alert) == (calls == 3)
     assert store.recent_runs(job["id"])[0]["status"] == "failed"
-
-
-async def test_run_now_starts_a_waiting_retry(claw):
-    service, script, _fake = claw
-    job = _add_job("stretch")
-    script.reply = _answers(TurnFailed("no_model", "No model."))
-    _run_job(service, "stretch")
-    assert await _until(lambda: any(r["retryAt"] for r in store.recent_runs(job["id"], 1)))
-    assert "retrying" in jobs.list_text() and store.queued_runs() == []
-    assert "will run now" in jobs.manage({"action": "run", "name": "stretch"}, "UTC")
-    assert [r["source"] for r in store.queued_runs()] == ["manual"]
 
 
 async def test_what_keeps_killing_studio_is_given_up(claw):

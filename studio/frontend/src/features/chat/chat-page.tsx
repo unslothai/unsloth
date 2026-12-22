@@ -5594,7 +5594,6 @@ export function ChatPage({
         layoutControls={hasConversationLayout}
       />
     ) : null;
-  // The panel's own Run settings card opens the settings of the page it is on.
   useEffect(() => {
     if (!(claw && active)) return;
     const chat = usePanelRunSettings.getState();

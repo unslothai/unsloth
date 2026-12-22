@@ -5710,7 +5710,6 @@ class TestGgufVisionToolRouting:
                 first = '"tool_approved"' if outcome == "allow" else '"tool_end"'
                 await asyncio.wait_for(next_frame(first), timeout = 2)
 
-                # The model waits for the slot before it writes again.
                 rest = asyncio.create_task(next_frame("next-turn-answer"))
                 await asyncio.sleep(0.2)
                 assert not rest.done(), "the model wrote while another chat held its slot"

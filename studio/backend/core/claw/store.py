@@ -276,7 +276,6 @@ def mark_inbound(ids: list[str], status: str) -> None:
 
 
 def claim_inbound(ids: list[str]) -> list[str]:
-    """Only those still queued: a withdrawal that came first wins."""
     with connect() as conn:
         return [
             i
@@ -621,7 +620,6 @@ def queued_runs() -> list[dict]:
 
 
 def requeue_running_runs() -> int:
-    """Runs past MAX_RESTARTS stay "running" for interrupted_runs."""
     with connect() as conn:
         return conn.execute(
             "UPDATE claw_job_runs SET status = 'queued', restarts = restarts + 1"
@@ -650,7 +648,6 @@ def start_run(run_id: str, thread_id: str) -> None:
             " not_before = NULL WHERE id = ?",
             (now_ms(), thread_id, run_id),
         )
-        # An earlier attempt's thread would be left with no run pointing at it.
         if before is not None and before["thread_id"]:
             delete_chat_threads_in(conn, [before["thread_id"]])
 
@@ -719,7 +716,6 @@ def recent_runs(job_id: str, limit: int = 10) -> list[dict]:
 
 
 def runs_by_day(tz: str) -> list[dict]:
-    """The runs kept, one entry per job and day in `tz`, newest first."""
     with connect() as conn:
         rows = conn.execute(
             "SELECT r.*, j.slug, j.title, j.kind, COALESCE(r.started_at, r.created_at) AS at"

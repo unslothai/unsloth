@@ -27,7 +27,6 @@ function readPanelOpen(): boolean {
   }
 }
 
-/** This browser's copy, read before the agent answers. */
 export function keepPanelOpen(open: boolean): void {
   try {
     localStorage.setItem(CLAW_PANEL_KEY, open ? "1" : "0");
@@ -47,19 +46,14 @@ interface ClawStore extends ClawEventState {
   runThreads: Record<string, string>;
   memoryFile: string | null;
   panelOpen: boolean;
-  /** Opened or closed here, or read from the agent: later status reads leave it alone. */
   panelChosen: boolean;
   replyQuote: string | null;
   settingsSection: ClawSettingsSection | null;
   skillsOpen: boolean;
-  /** The conversation the introduction showed in, where it stays until a reload. */
   introIn: string | null;
   newJobOpen: boolean;
-  /** Chat's Run settings, shown in the summary's place. */
   runSettingsOpen: boolean;
-  /** The docked browser leaves the summary no room (usePanelCrowded). */
   panelCrowded: boolean;
-  /** The skill (`source:name`) the dialog opens on. */
   skillKey: string | null;
   libraryTab: ClawLibraryTab;
   chatThreadId: string | null;
@@ -198,7 +192,6 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
   clearUnseen: () => set({ unseen: 0 }),
 }));
 
-/** After the agent is deleted: nothing of it stays on screen. */
 export function forgetClaw(): void {
   const { connection, lastSeq, panelOpen } = useClawStore.getState();
   useClawStore.setState({ ...INITIAL, connection, lastSeq, panelOpen });

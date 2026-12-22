@@ -13,7 +13,6 @@ import { patchClawSettings } from "../api";
 type Waiting = { before: unknown; chatOn: boolean };
 let waiting: Waiting | null = null;
 
-/** Chat's own image picker, with the pick kept for the agent. */
 export function openClawImagePicker(): void {
   waiting = {
     before: useCreateImageConfirmStore.getState().latest,
@@ -22,7 +21,6 @@ export function openClawImagePicker(): void {
   useCreateImagePickerStore.getState().setOpen(true);
 }
 
-/** Saves the model once it is downloaded or loading, which can be long after the menu closed. */
 export function useClawImagePick(onPicked: () => void): void {
   const picked = useRef(onPicked);
   picked.current = onPicked;

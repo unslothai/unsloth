@@ -31,7 +31,7 @@ function settledLabel(approval: ClawApproval, t: ReturnType<typeof useT>): strin
   return t(`claw.approvals.settled.${approval.outcome ?? "cancelled"}` as TranslationKey);
 }
 
-function ActionIcon({ id }: { id: string }): ReactElement {
+export function ApprovalIcon({ id }: { id: string }): ReactElement {
   const className = "size-4.5";
   switch (id) {
     case "terminal":
@@ -74,78 +74,80 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
   const whole = approval.detail ?? approval.summary;
   const origin = approvalOrigin(approval);
   const action = approvalAction(approval);
+  const from = t(`claw.approvals.origin.${origin.id}`, origin.values);
   return (
-    <div className="flex gap-3 px-2.5 py-2.5" data-claw-approval={approval.key}>
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground/80">
-        <ActionIcon id={action.id} />
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="truncate text-ui-14 font-medium text-foreground">
-          {t(`claw.approvals.action.${action.id}`, action.values)}
+    <div className="flex flex-col gap-2.5 py-3 first:pt-1.5 last:pb-0" data-claw-approval={approval.key}>
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="flex min-w-0 items-center gap-2 text-ui-14 font-medium text-foreground">
+          <ApprovalIcon id={action.id} />
+          <span className="truncate">{t(`claw.approvals.action.${action.id}`, action.values)}</span>
         </span>
         <span className="truncate text-ui-12 text-muted-foreground">
+          {approval.thread_id && approval.origin === "chat" ? (
+            <button
+              type="button"
+              title={t("claw.approvals.showInThread")}
+              onClick={() => openConversation(null)}
+              className="cursor-pointer underline-offset-2 hover:text-foreground hover:underline"
+            >
+              {from}
+            </button>
+          ) : (
+            from
+          )}
+          {" · "}
           {settled ? (
             settledLabel(approval, t)
           ) : (
-            <span className="text-amber-600 tabular-nums dark:text-amber-400" title={t("claw.approvals.expiresHint")}>
+            <span className="tabular-nums" title={t("claw.approvals.expiresHint")}>
               {t("claw.approvals.expiresIn", {
                 time: elapsedLabel(now, Math.max(now, approval.expires_at)),
               })}
             </span>
           )}
-          {" · "}
-          {t(`claw.approvals.origin.${origin.id}`, origin.values)}
         </span>
+      </div>
+      <div className="rounded-xl bg-background/60 px-3 py-2">
         <code
           className={cn(
-            "whitespace-pre-wrap break-all font-mono text-ui-12 leading-relaxed text-muted-foreground",
-            open ? "max-h-72 overflow-y-auto rounded-xl bg-muted/60 px-3 py-2" : "line-clamp-2",
+            "font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-foreground/80",
+            open ? "block max-h-72 overflow-y-auto" : "line-clamp-2",
           )}
           title={open ? undefined : approval.summary}
           data-claw-approval-detail={open ? "open" : "closed"}
         >
           {open ? whole : approval.summary}
         </code>
-        {open && approval.detail_cut ? (
-          <span className="text-ui-12 text-destructive">{t("claw.approvals.detailCut")}</span>
-        ) : null}
         {approval.detail || whole.includes("\n") || whole.length > 80 ? (
           <button
             type="button"
             aria-expanded={open}
             onClick={() => setOpen((shown) => !shown)}
-            className="w-fit cursor-pointer text-ui-12 font-medium text-foreground underline-offset-2 hover:underline"
+            className="mt-1 cursor-pointer text-ui-12 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
           >
             {open ? t("shell.navigation.showLess") : t("shell.navigation.showMore")}
           </button>
         ) : null}
-        {approval.host_access ? (
-          <span className="flex items-center gap-1.5 text-ui-12 text-destructive">
-            <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5" />
-            {t("claw.approvals.hostAccess")}
-          </span>
-        ) : null}
-        {settled ? null : (
-          <div className="mt-1.5 flex items-center gap-1">
-            <Button size="xs" variant="dark" className="rounded-full px-3" disabled={sending} onClick={() => void decide("allow")}>
-              {t("claw.approvals.allow")}
-            </Button>
-            <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={sending} onClick={() => void decide("deny")}>
-              {t("claw.approvals.deny")}
-            </Button>
-            {approval.thread_id && approval.origin === "chat" ? (
-              <Button
-                size="xs"
-                variant="ghost"
-                className="ml-auto rounded-full text-muted-foreground"
-                onClick={() => openConversation(null)}
-              >
-                {t("claw.approvals.showInThread")}
-              </Button>
-            ) : null}
-          </div>
-        )}
       </div>
+      {open && approval.detail_cut ? (
+        <span className="text-ui-12 text-destructive">{t("claw.approvals.detailCut")}</span>
+      ) : null}
+      {approval.host_access ? (
+        <span className="flex items-center gap-1.5 text-ui-12 text-destructive">
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5" />
+          {t("claw.approvals.hostAccess")}
+        </span>
+      ) : null}
+      {settled ? null : (
+        <div className="grid grid-cols-2 gap-2">
+          <Button size="sm" variant="muted" className="rounded-full border-border dark:border-transparent" disabled={sending} onClick={() => void decide("deny")}>
+            {t("claw.approvals.deny")}
+          </Button>
+          <Button size="sm" variant="dark" className="rounded-full" disabled={sending} onClick={() => void decide("allow")}>
+            {t("claw.approvals.allow")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

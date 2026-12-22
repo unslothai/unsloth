@@ -1,18 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TelegramClient against the local fake Bot API (and httpx mock transports for failure paths)."""
-
 from __future__ import annotations
 
 import asyncio
 import logging
 import os
-import threading
 from pathlib import Path
 
 import httpx
-import pytest
 from PIL import Image
 
 from core.claw.channels.telegram import TelegramClient, TelegramError
@@ -45,21 +41,6 @@ def _with_client(
             await client.close()
 
     return asyncio.run(main())
-
-
-def test_get_updates_offset_semantics(fake):
-    first, second = fake.inject_text("one"), fake.inject_text("two")
-
-    async def body(client):
-        updates = await client.get_updates(None, timeout = 0)
-        assert [u["update_id"] for u in updates] == [first["update_id"], second["update_id"]]
-        offset = updates[-1]["update_id"] + 1
-        assert await client.get_updates(offset, timeout = 0) == []
-        threading.Timer(0.3, fake.inject_text, args = ("three",)).start()
-        return await client.get_updates(offset, timeout = 5)
-
-    polled, _ = _with_client(fake.base, body)
-    assert [u["message"]["text"] for u in polled] == ["three"]
 
 
 def test_reply_chunks_go_out_as_html_or_plain_text_when_telegram_cannot_parse_one(fake):

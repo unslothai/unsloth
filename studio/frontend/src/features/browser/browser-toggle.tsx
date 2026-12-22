@@ -48,7 +48,6 @@ function watchOpening(): void {
   });
 }
 
-/** The panel on its last web page, or on a new tab when it has none. */
 export function openBrowserPage(): void {
   const state = useBrowserStore.getState();
   const page = [...chatTabs(state)].reverse().find((tab) => currentEntry(tab).kind === "web");

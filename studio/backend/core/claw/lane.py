@@ -17,7 +17,6 @@ from core.claw.channels.base import Outgoing
 from core.claw.conversation import USAGE_PREFIX
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling
 from core.claw.live import RunMirror
-from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -366,7 +365,6 @@ class ChatLane:
                 "max_tool_calls_per_message": self.chat_tool_calls(),
                 "session_id": workspace.session_id(),
                 "context_overflow": "truncate_oldest",
-                # The replayed calls came from Studio's own tool loop, not a client contract.
                 **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
             },
             claw_context = context,
@@ -382,7 +380,7 @@ class ChatLane:
         try:
             return max(1, min(9999, int(value)))
         except (TypeError, ValueError):
-            return DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+            return 9999
 
     def live_text(self, text: str) -> None:
         self.live_count += 1
@@ -444,7 +442,6 @@ def final_text(text: str) -> str:
 
 
 def reply_text(result, sent: int = 0) -> str:
-    """Every text, not only the last: one before a final tool call belongs to the reply too."""
     texts = [part.get("text") for part in result.steps if part.get("type") == "text"][sent:]
     segments = (final_text(text).strip() for text in [*texts, result.content])
     return "\n\n".join(segment for segment in segments if segment)

@@ -334,6 +334,5 @@ def quoted_chunks(
     head = f"<b>{_escape(label)}</b>"
     if not body:
         return [head]
-    # Split without the label, so the cut never falls right after it and leaves it alone.
     chunks = split_html(f"<blockquote>{body}</blockquote>", limit - _u16(head) - 1)
     return [f"{head}\n{chunks[0]}", *chunks[1:]]

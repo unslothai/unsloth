@@ -34,7 +34,6 @@ export function createPanelWidthStore({
   max: number;
   fallback: number;
   maxViewportFraction?: number;
-  /** Until the user picks a width, widen the default to this share of the window, up to `max`. */
   grow?: { viewportFraction: number; max: number };
 }): PanelWidthStore {
   function maxWidth(): number {

@@ -29,7 +29,6 @@ import { failureReason } from "./run-labels";
 const INTERVALS = [5, 10, 15, 30, 60, 120, 240, 720, 1440];
 const QUIET = `${BARE_SELECT} mr-0 rounded-full px-2 [&>svg]:hidden`;
 
-/** Each change saves itself, so there is only a way out. */
 export function HeartbeatDialog({
   beat,
   patch,

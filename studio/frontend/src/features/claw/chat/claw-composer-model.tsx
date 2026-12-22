@@ -17,7 +17,6 @@ export function ClawComposerModel(): ReactElement | null {
       <ClawModelPicker
         value={settings.model}
         onChange={(model) => void save({ model })}
-        // Clears the one-row composer's edge by the + menu's gap.
         gapAbove={Math.round(17 * scale)}
       />
     </div>

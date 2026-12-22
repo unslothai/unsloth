@@ -325,7 +325,6 @@ def _system() -> str:
 
 
 def _creations() -> list[dict]:
-    """Not chat files: they hold other conversations."""
     from core import library
     return [
         item

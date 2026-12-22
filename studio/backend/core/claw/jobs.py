@@ -12,7 +12,6 @@ from core.claw import store, workspace
 
 HOUR_MS = 3600 * 1000
 FINISHED_KEEP_MS = 7 * 24 * HOUR_MS
-# A run this late says so to the model: the goal may be about a time that has passed.
 LATE_MS = 10 * 60 * 1000
 HEARTBEAT_SLUG = "heartbeat"
 MAX_JOBS = 50
@@ -103,9 +102,13 @@ def _run_limit_s(value: Any) -> int:
     except ValueError:
         raise JobError(
             f"max_minutes must be a number of minutes, {MIN_TIMEOUT_S // 60} to "
-            f"{MAX_TIMEOUT_S // 60}."
+            f"{MAX_TIMEOUT_S // 60}, or 0 for no limit."
         ) from None
-    return max(MIN_TIMEOUT_S, min(MAX_TIMEOUT_S, round(minutes * 60)))
+    return _bounded(round(minutes * 60))
+
+
+def _bounded(seconds: int) -> int:
+    return max(MIN_TIMEOUT_S, min(MAX_TIMEOUT_S, seconds)) if seconds > 0 else 0
 
 
 class JobError(ValueError):
@@ -273,7 +276,7 @@ def create(
     deliver: Any,
     tz: str,
     *,
-    timeout_s: int = 900,
+    timeout_s: int = 0,
     model: Optional[str] = None,
     focus: Optional[str] = None,
 ) -> dict:
@@ -298,7 +301,7 @@ def create(
         tz,
         normalize_deliver(deliver),
         next_run,
-        timeout_s = max(MIN_TIMEOUT_S, min(MAX_TIMEOUT_S, int(timeout_s))),
+        timeout_s = _bounded(int(timeout_s)),
         model = model,
     )
 
@@ -307,8 +310,8 @@ def confirmation(job: dict, verb: str) -> str:
     from core.claw.schedule_text import describe_schedule
     return (
         f"Job '{job['slug']}' {verb}: {describe_schedule(job['schedule'])} ({job['timezone']}), "
-        f"next run {_local(job['nextRunAt'], job['timezone'])}, delivers {job['deliver']}, "
-        f"up to {round(job['timeoutS'] / 60)} min a run"
+        f"next run {_local(job['nextRunAt'], job['timezone'])}, delivers {job['deliver']}"
+        + (f", up to {round(job['timeoutS'] / 60)} min a run" if job["timeoutS"] else "")
         + ("" if job["enabled"] else ", paused")
         + "."
     )
@@ -318,7 +321,7 @@ def manage(
     args: dict,
     tz: str,
     *,
-    default_timeout_s: int = 900,
+    default_timeout_s: int = 0,
     wake: Optional[Callable[[], None]] = None,
 ) -> str:
     if not isinstance(args, dict):
@@ -445,7 +448,6 @@ def _run_heartbeat(job: dict, wake: Optional[Callable[[], None]]) -> str:
 
 
 def move_time_zone(tz: str) -> None:
-    """The owner's time zone changed: "daily 09:00" means 09:00 there from now on, for every job."""
     now = store.now_ms()
     for job in store.list_jobs():
         if job["kind"] != "job" or job["timezone"] == tz:
@@ -582,6 +584,5 @@ def _words(text: Optional[str]) -> list[str]:
 
 
 def is_repeat(message: str, previous: Optional[str]) -> bool:
-    """A word-for-word repeat only: the model decides what is news."""
     words = _words(message)
     return bool(words) and words == _words(previous)

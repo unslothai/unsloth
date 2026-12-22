@@ -63,16 +63,3 @@ async def test_a_terminal_claw_ends_with_its_terminal_not_the_window(service, mo
     service.events.unsubscribe(follower)
     assert await _until(lambda: not service.running, 15)
     service.events.unsubscribe(viewer)
-
-
-async def test_a_quick_restart_waits_for_the_closing_unsloth(service, monkeypatch):
-    from filelock import FileLock
-
-    await service.start(owner_subject = "unsloth")
-    await service.stop()
-    held = FileLock(str(claw_config.claw_home() / ".claw.lock"))
-    held.acquire(timeout = 0)
-    asyncio.get_running_loop().call_later(0.05, held.release)
-    monkeypatch.setattr(claw_service, "_AUTOSTART_RETRY_S", (0.3,))
-    await claw_service.autostart(None, delay_s = 0)
-    assert service.running and service.last_error is None

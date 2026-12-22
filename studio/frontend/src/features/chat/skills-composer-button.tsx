@@ -37,7 +37,6 @@ export function useSkillsSwitch(): [boolean, (on: boolean) => void] {
   return [skillsSwitchedOn(on, enabledCount), setOn];
 }
 
-/** `onEnable` lets the + panel turn Skills on along with a skill; `power` replaces Chat's own switch. */
 export function SkillsMenuBody({
   onManage,
   onEnable,

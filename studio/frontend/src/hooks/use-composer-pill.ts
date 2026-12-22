@@ -31,7 +31,6 @@ export function useComposerPill({
 }: {
   enabled: boolean;
   empty: boolean;
-  /** Autosize's last height, so a change re-checks the draft. */
   height: number;
   needsRoom: boolean;
   inputRef: RefObject<HTMLTextAreaElement | null>;
@@ -55,7 +54,6 @@ export function useComposerPill({
       setWrapped(true);
   }, [empty, pill, height, inputRef]);
 
-  // A side panel or a longer model name can narrow the row under a draft that used to fit.
   useEffect(() => {
     const editor = editorRef.current;
     if (!(pill && editor)) return;
@@ -70,7 +68,6 @@ export function useComposerPill({
     return () => observer.disconnect();
   }, [pill, editorRef, inputRef]);
 
-  // Autosize needs the new width at once, so the text's position is eased instead.
   const wasPill = useRef(pill);
   useLayoutEffect(() => {
     const changed = wasPill.current !== pill;

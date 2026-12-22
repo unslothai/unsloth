@@ -75,7 +75,6 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
   const load = useCallback(async () => {
     try {
       const opened = await getClawFile(file);
-      // What was typed while this was read stays.
       if (doc.current?.dirty && !refused.current) return;
       if (doc.current?.etag === opened.etag && !refused.current) return;
       refused.current = false;

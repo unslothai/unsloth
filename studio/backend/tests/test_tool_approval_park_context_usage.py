@@ -129,41 +129,24 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
 
         def generate_chat_completion_with_tools(self, **kwargs):
             lease_log.append("tracks-slot" if kwargs.get("on_decode_slot") else "no-slot-tracking")
-            for call in ("call_1", "call_2"):
-                yield {
-                    "type": "tool_start",
-                    "tool_name": "terminal",
-                    "tool_call_id": call,
-                    "arguments": {},
-                    "provenance": {"provisional": True},
-                    "argument_preview": True,
-                }
+
+            def event(kind, call, **fields):
+                return {"type": kind, "tool_name": "terminal", "tool_call_id": call, **fields}
+
+            provisional = {"provenance": {"provisional": True}}
+            calls = ("call_1", "call_2")
+            for call in calls:
+                yield event("tool_start", call, arguments = {}, argument_preview = True, **provisional)
             lease_log.append("writing-arguments")
-            for call in ("call_1", "call_2"):
-                yield {
-                    "type": "tool_start",
-                    "tool_name": "terminal",
-                    "tool_call_id": call,
-                    "arguments": {"command": "sleep 60"},
-                    "provenance": {"provisional": True},
-                }
+            for call in calls:
+                yield event("tool_start", call, arguments = {"command": "sleep 60"}, **provisional)
             lease_log.append("tools-running")
             yield {"type": "heartbeat"}
             yield {"type": "tool_output", "tool_call_id": "call_1", "text": "partial"}
             yield {"type": "status", "text": "Running terminal"}
-            yield {
-                "type": "tool_end",
-                "tool_name": "terminal",
-                "tool_call_id": "call_1",
-                "result": "a",
-            }
+            yield event("tool_end", "call_1", result = "a")
             lease_log.append("one-tool-left")
-            yield {
-                "type": "tool_end",
-                "tool_name": "terminal",
-                "tool_call_id": "call_2",
-                "result": "b",
-            }
+            yield event("tool_end", "call_2", result = "b")
             lease_log.append("model-writes")
             yield {"type": "content", "text": "done"}
             yield {"type": "metadata", "finish_reason": "stop"}

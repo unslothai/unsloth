@@ -452,9 +452,13 @@ function lastFocusOutsideMenus(): HTMLElement | null {
 export function FullAccessConfirmContent({
   onConfirm,
   onClose,
+  description,
+  risks,
 }: {
   onConfirm: () => void;
   onClose: () => void;
+  description?: string;
+  risks?: string;
 }) {
   const t = useT();
   const openSettings = useSettingsDialogStore((s) => s.openDialog);
@@ -476,7 +480,7 @@ export function FullAccessConfirmContent({
           {t("permissionMenu.fullAccess.title")}
         </AlertDialogTitle>
         <AlertDialogDescription className="text-pretty leading-relaxed">
-          {t("permissionMenu.fullAccess.description")}
+          {description ?? t("permissionMenu.fullAccess.description")}
         </AlertDialogDescription>
       </AlertDialogHeader>
       <ul className="flex flex-col rounded-xl bg-muted/50 px-5 py-1.5">
@@ -497,7 +501,7 @@ export function FullAccessConfirmContent({
         ))}
       </ul>
       <p className="text-pretty text-xs leading-relaxed text-muted-foreground">
-        {t("permissionMenu.fullAccess.risks")}{" "}
+        {risks ?? t("permissionMenu.fullAccess.risks")}{" "}
         <button
           type="button"
           className="cursor-pointer text-foreground underline underline-offset-2"

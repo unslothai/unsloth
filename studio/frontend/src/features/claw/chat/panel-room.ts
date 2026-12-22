@@ -12,7 +12,6 @@ const CHAT_MIN_PX = 360;
 
 const browserDocked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
 
-/** Beside the docked browser the summary would squeeze the chat to a sliver, so it steps aside. */
 export function usePanelCrowded(stage: RefObject<HTMLElement | null>): void {
   const docked = useBrowserStore(browserDocked);
   const { width, scale } = useClawPanelWidth();
@@ -33,13 +32,11 @@ export function usePanelCrowded(stage: RefObject<HTMLElement | null>): void {
   }, [docked, width, scale, stage]);
 }
 
-/** For a panel asked for by name: whatever took its place gives way. The browser keeps its pages. */
 export function uncoverPanel(): void {
   if (useClawStore.getState().panelCrowded) useBrowserStore.getState().closePanel();
   useClawStore.setState({ runSettingsOpen: false });
 }
 
-/** Over the side panel while that is open, in the summary's place otherwise. */
 export function showAgentRunSettings(): void {
   useClawStore.setState({ runSettingsOpen: true });
 }
