@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Tells WebView2 when nobody can see the main window. It does not follow its parent window: minimised or
-//! closed to the tray, the page stayed "visible" and kept drawing. macOS and Linux webviews follow their
-//! window by themselves.
+//! Tells WebView2 when nobody can see the main window: unlike the macOS and Linux webviews, it does not follow it.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-/// What the page was last told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
-    /// Nothing yet: the page itself shows the window once it has started, and needs animation frames for it.
+    /// Not told yet: the page needs animation frames to show its window.
     Starting,
     Shown,
     Hidden,
@@ -66,7 +63,7 @@ mod follower {
         page: Cell<Page>,
     }
 
-    /// On the window's own thread.
+    /// SetWindowSubclass only works on the window's own thread.
     pub fn attach(parent: HWND, controller: ICoreWebView2Controller) {
         let follower = Box::into_raw(Box::new(Follower {
             controller,
@@ -120,7 +117,6 @@ mod follower {
             }
             let shown = page == Page::Shown;
             if let Err(error) = self.controller.SetIsVisible(shown) {
-                // Tried again on the next window change.
                 self.page.set(was);
                 warn!("Could not tell the page it is shown={shown}: {error}");
                 return;
