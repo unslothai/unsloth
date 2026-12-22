@@ -1460,6 +1460,7 @@ export const hi = {
       custom: "कस्टम ऐप",
       add: "जोड़ें",
       manageApps: "कनेक्टेड ऐप्स प्रबंधित करें",
+      moreAppsOn: "और चालू ऐप्स ({count})",
       connect: "कनेक्ट करें",
       signIn: "साइन इन करें",
       signOut: "साइन आउट करें",

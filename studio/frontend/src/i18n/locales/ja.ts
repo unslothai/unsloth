@@ -1457,6 +1457,7 @@ export const ja = {
       custom: "カスタムアプリ",
       add: "追加",
       manageApps: "連携アプリを管理",
+      moreAppsOn: "ほかにオンのアプリ ({count})",
       connect: "接続",
       signIn: "ログイン",
       signOut: "ログアウト",

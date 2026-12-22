@@ -1562,6 +1562,7 @@ export const cs = {
       custom: "Vlastní aplikace",
       add: "Přidat",
       manageApps: "Spravovat propojené aplikace",
+      moreAppsOn: "Další zapnuté aplikace ({count})",
       connect: "Připojit",
       signIn: "Přihlásit se",
       signOut: "Odhlásit se",
