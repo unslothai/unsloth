@@ -238,3 +238,12 @@ def test_auto_pair_supplies_two_message_lists_to_trl():
     flat = {"prompt": "Sky?", "completion": "Blue"}
     result = format_dataset(Dataset.from_list([flat]))["dataset"][0]
     assert all(result[key] == value for key, value in flat.items())
+
+
+@pytest.mark.parametrize("completion", ["Blue", [_assistant("Blue")]], ids = ["text", "messages"])
+def test_auto_pair_prompt_starts_with_the_system_column(completion):
+    row = {"system": _SYSTEM["content"], "prompt": [_user("Sky?")], "completion": completion}
+    result = format_dataset(Dataset.from_list([row]))["dataset"][0]
+
+    assert result["prompt"] == [_SYSTEM, _user("Sky?")]
+    assert result["completion"] == [_assistant("Blue")]
