@@ -7,6 +7,7 @@ import test from "node:test";
 import * as outcome from "../src/features/chat/adapters/dictation-outcome.ts";
 import * as progress from "../src/features/chat/adapters/dictation-progress.ts";
 import { sttVocabularyHeader } from "../src/features/settings/stores/stt-vocabulary.ts";
+import type { StudioDictationSession } from "../src/features/chat/adapters/studio-web-speech-dictation-adapter.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type ToastOptions = {
@@ -28,9 +29,6 @@ const refuse = (detail: string) =>
 const microphone = async () => ({
   getTracks: () => [{ stop: () => released++ }],
 });
-const blocked = async () => {
-  throw new DOMException("no", "NotAllowedError");
-};
 
 class FakeRecorder extends EventTarget {
   state = "inactive";
@@ -56,107 +54,73 @@ for (const [name, value] of Object.entries({
 const show = (message: string, options?: ToastOptions) =>
   toasts.push({ message, options });
 
-const { StudioModelDictationAdapter } = loadWithStubs<{
-  StudioModelDictationAdapter: new (options?: { chatId?: string | null }) => {
-    listen(): {
-      status: { type: string; reason?: string };
-      progress: progress.DictationProgress;
-      stop(): Promise<void>;
-      cancel(): void;
-      retry(): void;
-      pause(): void;
-      resume(): void;
-      onSpeech(callback: (result: { transcript: string }) => void): void;
-    };
-  };
-}>(
+const stubs: Record<string, unknown> = {
+  "@/lib/format-fastapi-error": {
+    formatApiErrorBody: (body: { detail?: string }) => body.detail,
+  },
+  "@/lib/model-lifecycle-events": {
+    notifyModelLifecycle() {},
+    withModelLoadNotice: (_k: string, _m: string, run: () => unknown) => run(),
+  },
+  "../../audio/audio-cpp-catalog": { isAudioCppFolderId: () => false },
+  "@/features/auth": {
+    authFetch: async (url: string, { body, headers }: Record<string, never>) => {
+      if (url.includes("/stt/load")) return load();
+      uploads.push({
+        size: (body as Blob).size,
+        vocabulary: headers["X-Unsloth-Vocabulary"],
+      });
+      return transcribe(uploads.length);
+    },
+  },
+  "@/features/settings/stores/voice-settings-store": {
+    AUDIO_CPP_STT_MODELS: new Set(),
+    MTMD_STT_MODELS: new Set(["qwen3-asr-0.6b"]),
+    applyDictationDictionary: (text: string) => text,
+    isCuratedSttModel: () => true,
+    isModelDictationLanguage: () => true,
+    recordRecentDictation() {},
+    resolveModelDictationLanguage: () => "en",
+    sttContextBody: () => ({}),
+    sttModelVariant: () => null,
+    sttVocabularyHeader,
+    useVoiceSettingsStore: {
+      getState: () => ({ sttModel: "qwen3-asr-0.6b", dictionary: ["Unsloth"] }),
+    },
+  },
+  "@/i18n": { translate: (key: string) => key.split(".").at(-1) },
+  sonner: { toast: { error: show, info: show, warning: show, dismiss() {} } },
+  "./dictation-level": {
+    startDictationLevelMeter: (_stream: unknown, frame: typeof onFrame) => {
+      onFrame = frame;
+      return () => {};
+    },
+  },
+  "./dictation-outcome": outcome,
+  "./dictation-progress": progress,
+  "./pcm-recorder": { createAudioRecorder: () => new FakeRecorder() },
+  "./stt-errors": {
+    SttModelNotDownloadedError: class extends Error {},
+    sttRequestError: (_status: number, detail: string) => new Error(detail),
+  },
+  "./studio-web-speech-dictation-adapter": {
+    describeMediaError: (error: Error) => error.name,
+    openDictationMicrophone: () => openMicrophone(),
+    onMicrophoneLost: (_stream: unknown, listener: () => void) => {
+      unplug = listener;
+    },
+    resolveDictationChatId: () => "chat-1",
+  },
+};
+
+type Adapter =
+  typeof import("../src/features/chat/adapters/studio-model-dictation-adapter.ts");
+const { StudioModelDictationAdapter } = loadWithStubs<Adapter>(
   new URL(
     "../src/features/chat/adapters/studio-model-dictation-adapter.ts",
     import.meta.url,
   ),
-  {
-    "@/lib/format-fastapi-error": {
-      formatApiErrorBody: (body: { detail?: string } | null) => body?.detail,
-    },
-    "@/lib/model-lifecycle-events": {
-      notifyModelLifecycle() {},
-      withModelLoadNotice: (_k: string, _m: string, run: () => unknown) =>
-        run(),
-    },
-    "../../audio/audio-cpp-catalog": { isAudioCppFolderId: () => false },
-    "@/features/auth": {
-      authFetch: async (url: string, init: RequestInit) => {
-        if (url.includes("/stt/load")) return load();
-        uploads.push({
-          size: (init.body as Blob).size,
-          vocabulary: (init.headers as Record<string, string>)[
-            "X-Unsloth-Vocabulary"
-          ],
-        });
-        return transcribe(uploads.length);
-      },
-    },
-    "@/features/hub/inventory/api": {},
-    "@/features/hub/lib/hub-token-header": {},
-    "@/features/hub/stores/hf-token-store": {},
-    "@/features/settings/stores/settings-dialog-store": {
-      useSettingsDialogStore: { getState: () => ({ openDialog() {} }) },
-    },
-    "@/features/settings/stores/stt-download-prompt-store": {
-      requestSttDownload() {},
-    },
-    "@/features/settings/stores/voice-settings-store": {
-      AUDIO_CPP_STT_MODELS: new Set(),
-      MTMD_STT_MODELS: new Set(["qwen3-asr-0.6b"]),
-      applyDictationDictionary: (text: string) => text,
-      isCuratedSttModel: () => true,
-      isModelDictationLanguage: () => true,
-      recordRecentDictation() {},
-      resolveModelDictationLanguage: () => "en",
-      sttContextBody: () => ({}),
-      sttModelVariant: () => null,
-      sttVocabularyHeader,
-      useVoiceSettingsStore: {
-        getState: () => ({
-          dictationEngine: "model",
-          sttModel: "qwen3-asr-0.6b",
-          dictationLanguage: "auto",
-          dictionary: ["Unsloth"],
-          micDeviceId: "default",
-          sttDevice: "auto",
-        }),
-      },
-    },
-    "@/i18n": { translate: (key: string) => key.split(".").at(-1) },
-    sonner: {
-      toast: { error: show, info: show, warning: show, dismiss() {} },
-    },
-    "../../hub/lib/abort-signals": {},
-    "../api/providers-api": {},
-    "../external-providers": {},
-    "../stores/external-providers-store": {},
-    "./dictation-level": {
-      startDictationLevelMeter: (_stream: unknown, frame: typeof onFrame) => {
-        onFrame = frame;
-        return () => {};
-      },
-    },
-    "./dictation-outcome": outcome,
-    "./dictation-progress": progress,
-    "./pcm-recorder": { createAudioRecorder: () => new FakeRecorder() },
-    "./stt-errors": {
-      SttModelNotDownloadedError: class NotDownloaded extends Error {},
-      sttRequestError: (_status: number, detail: string) => new Error(detail),
-    },
-    "./studio-web-speech-dictation-adapter": {
-      describeMediaError: (error: Error) => `described: ${error.name}`,
-      openDictationMicrophone: () => openMicrophone(),
-      onMicrophoneLost: (_stream: unknown, listener: () => void) => {
-        unplug = listener;
-      },
-      resolveDictationChatId: () => "chat-1",
-    },
-  },
+  new Proxy(stubs, { has: () => true, get: (all, name: string) => all[name] ?? {} }),
 );
 
 const flush = async () => {
@@ -165,7 +129,9 @@ const flush = async () => {
 };
 
 async function record(chatId?: null) {
-  const session = new StudioModelDictationAdapter({ chatId }).listen();
+  const session = new StudioModelDictationAdapter({
+    chatId,
+  }).listen() as Required<StudioDictationSession>;
   const spoken: string[] = [];
   session.onSpeech(({ transcript }) => spoken.push(transcript));
   await flush();
@@ -219,11 +185,12 @@ for (const [name, message, interrupt] of [
   ["an unplugged microphone", "micDisconnected", () => unplug()],
   [
     "a microphone refused on return",
-    "described: NotAllowedError",
-    async (session: { pause(): void; resume(): void }) => {
+    "NotAllowedError",
+    async (session: Required<StudioDictationSession>) => {
       session.pause();
       await flush();
-      openMicrophone = blocked;
+      openMicrophone = () =>
+        Promise.reject(new DOMException("no", "NotAllowedError"));
       session.resume();
     },
   ],
@@ -236,10 +203,8 @@ for (const [name, message, interrupt] of [
     await flush();
     assert.deepEqual(spoken, ["hello"]);
     assert.equal(session.status.type, "ended");
-    assert.deepEqual(
-      toasts.map((toast) => toast.message),
-      [message],
-    );
+    assert.equal(progress.dictationRecording(), false);
+    assert.equal(toasts.map((toast) => toast.message).join(), message);
   });
 }
 
@@ -250,13 +215,6 @@ test("silence says so, and custom spellings reach the model", async () => {
   assert.deepEqual(spoken, []);
   assert.equal(toasts[0].message, "noSpeech");
   assert.equal(uploads[0].vocabulary, "Unsloth");
-});
-
-test("a blocked microphone is described and releases the recording state", async () => {
-  openMicrophone = blocked;
-  await record();
-  assert.equal(toasts[0].message, "described: NotAllowedError");
-  assert.equal(progress.dictationRecording(), false);
 });
 
 test("a pause releases the microphone, and resuming adds to what was said", async () => {

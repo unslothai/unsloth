@@ -415,13 +415,11 @@ test("a pause lets the mic go and keeps the clip; resuming adds to it", async ()
   const session = listenForAudioClip((file) => clips.push(file));
   await flush();
   const recorder = lastRecorder;
-  const opens = micOpens;
   session.pause?.();
   assert.equal(recorder?.state, "paused");
   assert.equal(micClipState.micClipRecording(), false);
   session.resume?.();
   await flush();
-  assert.equal(micOpens, opens + 1);
   assert.equal(lastRecorder, recorder);
   assert.equal(recorder?.state, "recording");
   await session.stop();

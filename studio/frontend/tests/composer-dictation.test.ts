@@ -47,42 +47,29 @@ function fakeSession() {
   };
 }
 
-test("text spoken in a chat the user left lands in that chat's draft, once", () => {
-  const draftKey = composerDraftKey("chat-a");
-  writeComposerDraft(draftKey, "Before");
-  const { session, say } = fakeSession();
-  leaveDictation(session, { composerId: "a", draftKey });
-  leaveDictation(session, { composerId: "a", draftKey });
-  say("after");
-  assert.equal(latestDraft(draftKey), "Before after");
-});
-
-test("a draft shared by all chats is published as well as saved", () => {
-  const draftKey = composerDraftKey("", true);
-  publishDraft("Shared", Symbol("test"));
-  const { session, say } = fakeSession();
-  leaveDictation(session, { composerId: "a", draftKey });
-  say("text");
-  assert.equal(latestDraft(draftKey), "Shared text");
-});
-
-for (const [id, expected] of [
-  ["a", []],
-  ["b", ["hello"]],
+const own = composerDraftKey("chat-a");
+const shared = composerDraftKey("", true);
+for (const [name, draftKey, mounted, shown, draft] of [
+  ["a chat the user left goes to its draft", own, null, [], "Before after"],
+  ["all chats' shared draft is published", shared, null, [], "Before after"],
+  ["the same composer is not repeated", own, "a", [], "Before"],
+  ["a new composer on that draft is shown", own, "b", ["after"], "Before"],
 ] as const) {
-  test(`composer ${id} back on the draft of a shows the text once`, () => {
-    const draftKey = composerDraftKey("chat-c");
-    const shown: string[] = [];
+  test(`text spoken in ${name}`, () => {
+    writeComposerDraft(draftKey, "Before");
+    if (draftKey === shared) publishDraft("Before", Symbol("test"));
+    const added: string[] = [];
     const unmount = setDictationComposer({
-      id,
-      draftKey: () => draftKey,
-      append: (text) => shown.push(text),
+      id: mounted ?? "elsewhere",
+      draftKey: () => (mounted ? draftKey : composerDraftKey("chat-b")),
+      append: (text) => added.push(text),
     });
     const { session, say } = fakeSession();
     leaveDictation(session, { composerId: "a", draftKey });
-    say("hello");
-    assert.deepEqual(shown, expected);
-    assert.equal(latestDraft(draftKey), "");
+    leaveDictation(session, { composerId: "a", draftKey });
+    say("after");
+    assert.deepEqual(added, shown);
+    assert.equal(latestDraft(draftKey), draft);
     unmount();
   });
 }
