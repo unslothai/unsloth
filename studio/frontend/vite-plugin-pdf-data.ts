@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Without PDF.js's character maps and JPEG 2000 decoder, some Asian text and scans are missing.
 // Versioned because /assets is cached for good.
 
 import { readFileSync, readdirSync } from "node:fs";
