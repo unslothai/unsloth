@@ -48,8 +48,28 @@ def largest_value(transformer: Any) -> float:
                 return math.inf
             found.append(length(norm))
         q, k = found
-        worst = max(worst, q, k, q * k / math.sqrt(module.head_dim))
-    return worst if math.isfinite(worst) and worst > 0 else math.inf
+        score = q * k / math.sqrt(module.head_dim)
+        if not math.isfinite(score):  # NaN: max() would skip it
+            return math.inf
+        worst = max(worst, q, k, score)
+    return worst or math.inf
+
+
+def wanted(transformer: Any, device: Any) -> bool:
+    """Whether an image load attends in float16. The INT8 route asks too: only these loads hand its kernel float16."""
+    if type(transformer).__name__ not in _IMAGE_DITS:
+        return False
+    if (os.environ.get(FP16_ATTENTION_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        norms = (m.weight for m in transformer.modules() if type(m).__name__ in _LENGTHS)
+        return (
+            card_has_only_fp16_tensor_cores(device)
+            and not any(str(w.dtype) == "torch.float16" for w in norms)
+            and largest_value(transformer) < _LARGEST
+        )
+    except Exception:  # noqa: BLE001 - an unreadable weight (meta) proves no bound
+        return False
 
 
 def _attention(query: Any, key: Any, value: Any, *args: Any, **kwargs: Any) -> Any:
@@ -78,12 +98,12 @@ def _attention(query: Any, key: Any, value: Any, *args: Any, **kwargs: Any) -> A
     return half.float().mul_(scale)
 
 
-def install(transformer: Any, modules: tuple) -> bool:
+def install(modules: tuple) -> bool:
     """``modules``: names of the modules whose attention processors read ``dispatch_attention_fn`` from their globals.
-    They are shared, so every load calls ``uninstall`` first. The caller checks the card."""
+    They are shared, so every load calls ``uninstall`` first. The caller checks ``wanted``."""
     from .diffusion_int8_attention_dispatch import original_dispatch
 
-    if original_dispatch() is None or not largest_value(transformer) < _LARGEST:
+    if original_dispatch() is None:
         return False
     with _LOCK:
         for name in modules:
@@ -101,21 +121,12 @@ def install_image(
     logger: Optional[Any] = None,
     explicit_off: bool = False,
 ) -> bool:
-    """Every image load calls this: the previous load's attention goes back first. ``explicit_off``: Speed off was
-    picked, which keeps the exact float32 render."""
+    """``explicit_off``: Speed off was picked, which keeps the exact float32 render."""
     uninstall()
     transformer = getattr(pipe, "transformer", None)
-    modules = _IMAGE_DITS.get(type(transformer).__name__)
-    if modules is None or explicit_off:
+    if explicit_off or not wanted(transformer, device):
         return False
-    if (os.environ.get(FP16_ATTENTION_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
-        return False
-    norms = (m.weight for m in transformer.modules() if type(m).__name__ in _LENGTHS)
-    if any(str(w.dtype) == "torch.float16" for w in norms) or not card_has_only_fp16_tensor_cores(
-        device
-    ):
-        return False
-    if not install(transformer, modules):
+    if not install(_IMAGE_DITS[type(transformer).__name__]):
         return False
     if logger is not None:
         logger.info(

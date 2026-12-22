@@ -3040,12 +3040,7 @@ INT8_ATTENTION_AUTO_TABLES = {
         }
     ),
     "SPEED_UNSET_DITS": frozenset(
-        {
-            "Flux3Transformer2DModel",
-            "MOSSImageTransformer",
-            "QwenImage21Transformer2DModel",
-            "ZImageTransformer2DModel",
-        }
+        {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel", "ZImageTransformer2DModel"}
     ),
     "ROCM_AUTO_DITS": {
         ("gfx1100", "linux"): frozenset(

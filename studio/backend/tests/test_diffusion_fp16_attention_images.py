@@ -124,17 +124,71 @@ def test_a_routed_int8_kernel_gets_the_dtype_it_was_checked_for(turing, monkeypa
     assert (out - exact).norm() / exact.norm() < 2e-3
 
 
-def test_every_image_load_puts_the_shared_attention_back(turing):
-    from pathlib import Path
+def _load(pipe):
+    from core.inference.diffusion_autoopt import patches
 
+    target = types.SimpleNamespace(torch_device = "cuda", dtype = torch.float32)
+    ctx = patches.PatchContext(pipe = pipe, target = target, device = "cuda", explicit_off = False)
+    return patches.install_stage(patches.STAGE_LOAD, ctx).get("moss_fp16_attn")
+
+
+def test_unload_puts_the_shared_attention_back(turing):
     from core.inference import diffusion
-
-    pipe = _pipe()
     before = moss.dispatch_attention_fn
-    assert fp16.install_image(pipe, "cuda")
-    assert moss.dispatch_attention_fn is not before
-    # A load of a model that is not in the table must not leave the wrapper of the previous one.
-    assert not fp16.install_image(types.SimpleNamespace(transformer = torch.nn.Linear(2, 2)), "cuda")
+    for _ in range(2):
+        assert _load(_pipe())
+        assert moss.dispatch_attention_fn is fp16._attention
+        diffusion._uninstall_fused_dit_patches()
+        assert moss.dispatch_attention_fn is before
+
+
+@pytest.mark.parametrize("case", ["meta", "nan", "over the limit"])
+def test_a_load_without_a_proven_bound_keeps_float32(turing, case):
+    pipe = _pipe()
+    norm = pipe.transformer.layers[0].q_norm
+    if case == "meta":
+        norm.to("meta")
+    else:
+        with torch.no_grad():
+            norm.weight[3] = math.nan if case == "nan" else 1e4
+    before = moss.dispatch_attention_fn
+    assert _load(pipe) is False
     assert moss.dispatch_attention_fn is before
-    source = Path(diffusion.__file__).read_text(encoding = "utf-8")
-    assert source.count("install_fp16_attention(") == 1
+
+
+@pytest.mark.parametrize("bad", [0.0, 1e-38, 3e38, math.inf, -math.inf, math.nan])
+def test_value_edge_cases_match_float32(turing, bad):
+    from core.inference import diffusion_int8_attention_dispatch as dispatch
+
+    g = torch.Generator().manual_seed(2)
+    q, k, v = (torch.randn(1, 9, 2, 32, generator = g) for _ in range(3))
+    v[:, :, 1] = 0.0 if bad == 0.0 else v[:, :, 1] * 1e-3
+    v[0, 4, 1, 7] = bad
+    exact = dispatch.routed_dispatch_attention_fn(q, k, v)
+    half = fp16._attention(q, k, v)
+    assert fp16.CALLS[0] == 1
+    # one scale per head: the other head never notices
+    assert (half[:, :, 0] - exact[:, :, 0]).norm() / exact[:, :, 0].norm() < 2e-3
+    if math.isfinite(bad):
+        assert torch.isfinite(half).all()
+        assert torch.allclose(half, exact, rtol = 0.02, atol = 2e-3 * float(v.abs().max()))
+    else:
+        assert not torch.isfinite(half[~torch.isfinite(exact)]).any()
+
+
+def test_a_lora_on_the_attention_keeps_the_bound(turing):
+    peft = pytest.importorskip("peft")
+    pipe = _pipe()
+    bound = fp16.largest_value(pipe.transformer)
+    config = peft.LoraConfig(r = 4, target_modules = ["q", "k", "v", "o"], init_lora_weights = False)
+    peft.inject_adapter_in_model(config, pipe.transformer)
+    with torch.no_grad():
+        for name, weight in pipe.transformer.named_parameters():
+            if "lora_B" in name:
+                weight.mul_(300)
+    exact = _run(pipe)
+    assert fp16.largest_value(pipe.transformer) == bound
+    assert fp16.install_image(pipe, "cuda")
+    half = _run(pipe)
+    assert fp16.CALLS[0] == 5
+    assert (half - exact).norm() / exact.norm() < 1e-2

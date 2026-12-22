@@ -362,7 +362,6 @@ def test_the_unset_speed_rule_leaves_wan_as_on_base(card, monkeypatch):
         D.SPEED_UNSET_DITS
         == {
             "Flux3Transformer2DModel",
-            "MOSSImageTransformer",
             "QwenImage21Transformer2DModel",
             "ZImageTransformer2DModel",
         }
