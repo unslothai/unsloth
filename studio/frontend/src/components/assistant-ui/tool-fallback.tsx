@@ -503,7 +503,11 @@ function ToolFallbackImages({
           type="button"
           aria-label={t("library.viewer.openImageNamed", { prompt: `Tool result ${i + 1}` })}
           onClick={() => open(i)}
-          className="max-w-full cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            "max-w-full cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            // An SVG without a pixel width collapses to nothing in a shrink-wrapped button.
+            /^image\/svg/i.test(img.mimeType) && "w-full",
+          )}
         >
           <img
             src={toolImageSrc(img)}

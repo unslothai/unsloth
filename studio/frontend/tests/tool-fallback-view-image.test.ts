@@ -91,6 +91,7 @@ test("a tool picture keeps its own size, capped, and opens in the image viewer",
   })(images);
   assert.match(classes.get("div") ?? "", /\bitems-start\b/);
   assert.match(classes.get("button") ?? "", /\bmax-w-full\b/);
+  assert.match(classes.get("button") ?? "", /svg\/i\.test\(img\.mimeType\) && "w-full"/);
   assert.match(
     classes.get("img") ?? "",
     /\bh-auto\b.*max-h-\[min\(70dvh,620px\)\].*\bmax-w-full\b/,
