@@ -2766,7 +2766,7 @@ async def offers_sign_in(url: str, refusal: McpAccessRefused, timeout: float) ->
 
     async def published(client, address: str) -> bool:
         try:
-            response = await client.get(address)
+            response = await asyncio.wait_for(client.get(address), timeout = timeout)
             found = response.json() if response.status_code == 200 else None
         except Exception:  # noqa: BLE001
             return False
@@ -2779,11 +2779,7 @@ async def offers_sign_in(url: str, refusal: McpAccessRefused, timeout: float) ->
         *build_oauth_authorization_server_metadata_discovery_urls(None, url),
     ]
     async with _tool_http_client_factory(loopback = _is_loopback_url(url)) as client:
-        checks = asyncio.gather(*(published(client, address) for address in addresses))
-        try:
-            return any(await asyncio.wait_for(checks, timeout = timeout))
-        except asyncio.TimeoutError:
-            return False
+        return any(await asyncio.gather(*(published(client, address) for address in addresses)))
 
 
 # Probe only on cache miss, off the chat send's critical path. Complete probes cached forever.

@@ -24,7 +24,7 @@ GOOD = {"Authorization": "Bearer good-token"}
 WRONG = {"Authorization": "Bearer wrong-token"}
 
 _SERVER = """
-import json, socket, sys
+import asyncio, json, socket, sys
 import uvicorn
 from fastmcp import FastMCP
 
@@ -49,6 +49,8 @@ async def app(scope, receive, send):
         await send(ok)
         found = json.dumps({"authorization_endpoint": "http://127.0.0.1/authorize"}).encode()
         return await send({"type": "http.response.body", "body": found})
+    if login == ["published"] and scope["path"] == "/.well-known/oauth-protected-resource":
+        await asyncio.sleep(30)
     if dict(scope["headers"]).get(b"authorization", b"").decode() == f"Bearer {valid}":
         return await (inner if scope["path"].startswith("/mcp") else sse)(scope, receive, send)
     body = json.dumps({"error": "invalid_token"}).encode()
@@ -315,8 +317,9 @@ def _import(servers):
 
 
 @pytest.mark.parametrize("login", ["advertised", "published"])
-def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault, login):
+def test_an_imported_server_that_asks_for_a_login_is_saved_for_sign_in(vault, login, monkeypatch):
     vault.accept("good-token", login = login)
+    monkeypatch.setattr(routes_mcp, "probe_timeout", lambda *_: 3.0)
     rows = _import({"Vault": {"url": vault.url}, "VS Code": {"type": "http", "url": vault.url}})
     rows |= _import({"Team": {"url": vault.url, "headers": {"X-Author-Team": "north"}}})
     for row in rows.values():
