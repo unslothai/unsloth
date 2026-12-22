@@ -160,6 +160,7 @@ export function DiffView({
   split = false,
   hideWhitespace = false,
   maxRows,
+  onMore,
   className,
 }: {
   diff: string;
@@ -170,6 +171,7 @@ export function DiffView({
   split?: boolean;
   hideWhitespace?: boolean;
   maxRows?: number;
+  onMore?: () => void;
   className?: string;
 }) {
   const t = useT();
@@ -182,6 +184,9 @@ export function DiffView({
     () => (maxRows ? all.slice(0, maxRows) : all),
     [all, maxRows],
   );
+  const left = all
+    .slice(rows.length)
+    .filter((row) => row.kind !== "hunk").length;
   const huge = rows.length > MAX_ROWS;
   const language = huge ? null : attachmentTextLanguage(name, null);
   const lines = useMemo(() => sourceLines(all, source), [all, source]);
@@ -411,6 +416,15 @@ export function DiffView({
             nextAfter,
           )
         : null}
+      {left > 0 && onMore ? (
+        <button
+          type="button"
+          onClick={onMore}
+          className="sticky start-1.5 m-1.5 cursor-pointer rounded-full px-2.5 py-1 font-sans text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          {t("chatExtras.edits.more", { count: left })}
+        </button>
+      ) : null}
     </div>
   );
 }

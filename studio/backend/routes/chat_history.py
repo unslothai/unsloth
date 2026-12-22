@@ -428,6 +428,7 @@ class ProjectFileSearch(BaseModel):
 class ProjectChange(BaseModel):
     path: str
     status: Literal["modified", "added", "deleted", "renamed", "untracked", "conflicted"]
+    oldPath: Optional[str] = None
     added: Optional[int] = None
     removed: Optional[int] = None
 

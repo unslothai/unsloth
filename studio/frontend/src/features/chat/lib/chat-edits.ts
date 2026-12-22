@@ -170,12 +170,23 @@ export function folderPath(path: string): string | null {
   return parts.length && !parts.includes("..") ? parts.join("/") : null;
 }
 
-// studio/backend/core/inference/tools.py: "Edited ./a.py (2 replacements)", "Created ./a.py (3 lines)".
-const RECEIPT = /^(?:Edited|Created) (.+) \([0-9]+ (?:replacements?|lines?)\)$/;
+// studio/backend/core/inference/tools.py: "Edited ./src/a.py (2 replacements)", "Created a.py (3 lines)".
+const RECEIPT = /^(Edited|Created) (.+) \([0-9]+ (?:replacements?|lines?)\)$/;
+
+/** Where a created file is in the folder: its receipt names it without its directory. */
+function createdPath(result: unknown): string | null {
+  const files = (result as { files?: unknown } | null)?.files;
+  const name = Array.isArray(files) && files.length === 1 && files[0]?.name;
+  return typeof name === "string" ? folderPath(name) : null;
+}
 
 function writtenPath(result: unknown, args: Args): string | null {
-  const receipt = RECEIPT.exec(resultText(result).split("\n")[0] ?? "")?.[1];
-  if (receipt) return receipt.startsWith("./") ? folderPath(receipt) : null;
+  const [, verb, receipt] =
+    RECEIPT.exec(resultText(result).split("\n")[0] ?? "") ?? [];
+  if (receipt?.startsWith("./")) return folderPath(receipt);
+  if (verb === "Edited") return null;
+  const created = createdPath(result);
+  if (created) return created;
   return folderPath(str(args, "path"));
 }
 

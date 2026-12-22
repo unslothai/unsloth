@@ -4,9 +4,10 @@
 import { create } from "zustand";
 import type { EditedFile } from "../lib/chat-edits";
 
-export const useEditsStore = create<{ files: EditedFile[] }>(() => ({
-  files: [],
-}));
+/** `session` is the sandbox folder the edits ran in: the project's, or the chat's own. */
+export const useEditsStore = create<{ files: EditedFile[]; session: string }>(
+  () => ({ files: [], session: "" }),
+);
 
 export function useChatEdits(): EditedFile[] {
   return useEditsStore((state) => state.files);
