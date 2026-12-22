@@ -162,9 +162,10 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
 
 
 # A fraction is one number: grade it by its value, not by its denominator.
+_INTEGER = r"[+-]?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
 _FRACTION = _re.compile(
-    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
-    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+    rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
+    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
 
 
@@ -174,10 +175,11 @@ def _trailing_fraction(text: str, number_end: int):
         top, bottom, sign, latex_top, latex_bottom = match.groups()
         if match.end(2 if top is not None else 5) != number_end:
             continue
+        if top is None:
+            top, bottom = latex_top, latex_bottom
         try:
-            if top is not None:
-                return int(top) / int(bottom)
-            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+            value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
+            return -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
             return None
     return False
@@ -196,8 +198,11 @@ def parse_number(value: Any) -> Optional[float]:
         pass
     if last is None:
         return None
-    if "/" in text or "frac" in text:
-        fraction = _trailing_fraction(text, last.end())
+    # Only a number right after "/" or "{" can be a denominator; skip the scan for the rest.
+    if text[: last.start()].rstrip().rstrip("+").rstrip().endswith(("/", "{")):
+        # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
+        number_end = last.start() + len(last.group().rstrip(","))
+        fraction = _trailing_fraction(text, number_end)
         if fraction is not False:
             return fraction
     try:
