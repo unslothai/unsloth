@@ -8133,6 +8133,8 @@ export const th = {
     previous: "ก่อนหน้า",
     next: "ถัดไป",
     scrollToBottom: "เลื่อนไปล่างสุด",
+    newRepliesOne: "คำตอบใหม่ 1 รายการ",
+    newRepliesMany: "คำตอบใหม่ {count} รายการ",
     cancelled: "ยกเลิกแล้ว",
     continuingAutomatically: "กำลังดำเนินการต่อโดยอัตโนมัติ",
     forkedFrom: "แยกมาจาก {title}",

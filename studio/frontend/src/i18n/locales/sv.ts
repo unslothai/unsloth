@@ -8271,6 +8271,8 @@ export const sv = {
     previous: "Föregående",
     next: "Nästa",
     scrollToBottom: "Rulla längst ned",
+    newRepliesOne: "1 nytt svar",
+    newRepliesMany: "{count} nya svar",
     cancelled: "Avbrutet.",
     continuingAutomatically: "Fortsätter automatiskt.",
     forkedFrom: "Förgrenad från {title}",
