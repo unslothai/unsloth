@@ -641,8 +641,6 @@ class _FakeModularPipeline:
 
 
 class _FakeHookedEncoder:
-    """A VAE encoder that runs forward pre-hooks as torch.nn.Module.__call__ does."""
-
     def __init__(self, calls, tag):
         self.calls, self.tag, self.hooks = calls, tag, {}
 
@@ -6131,7 +6129,6 @@ def test_h3_modular_stop_during_reference_encode(fake_runtime, monkeypatch, enab
     stop_after = [at]
 
     def encode_references():
-        # The Ref2VA reference encoder step: each tile of each reference chunk, then the soundtrack.
         for tile in (1, 2, 3):
             pipe.vae.encoder(tile)
             if len(calls) == stop_after[0]:

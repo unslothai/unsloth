@@ -1977,10 +1977,7 @@ def _h3_decode_stop(pipe: Any, check_cancel: Any):
 
 @contextlib.contextmanager
 def _h3_encode_stop(pipe: Any, check_cancel: Any):
-    """Stop before each video / audio VAE encoder call (every tile of every reference / keyframe chunk, every
-    soundtrack). A forward pre-hook, so the encoder's forward and the condition latent cache key stay as they are.
-    A call is submitted once the one before the last has finished: the device keeps a call queued, and a Stop does
-    not leave a long queue of encodes running behind it."""
+    """Stop before each VAE encoder call. Call n waits for call n-2, so at most one earlier encode is pending."""
     handles: list = []
     previous: list = []
 
@@ -2004,7 +2001,7 @@ def _h3_encode_stop(pipe: Any, check_cancel: Any):
             continue
         try:
             handles.append(register(before_call))
-        except Exception:  # noqa: BLE001 -- Stop then lands at set_timesteps, as before
+        except Exception:  # noqa: BLE001 -- Stop then lands at set_timesteps
             pass
     try:
         yield

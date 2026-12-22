@@ -2057,9 +2057,7 @@ def install_h3_te_read_capture(
 
 
 def settle_h3_te_offload(text_encoder: Any, *, logger: Any = None) -> None:
-    """Reset a leaf-streamed conditioner after a forward that stopped partway, so the next prompt starts clean: the
-    layer order diffusers records on the first forward starts over (a partial one wires prefetches to the wrong
-    leaves), and leaves still on the device (one prefetched, or a parent of the stopped layer) go back to the host."""
+    """Reset a leaf-streamed conditioner after a Stop: drop the layer order a partial first forward recorded."""
     from .diffusion_memory import _offload_groups
 
     target = getattr(text_encoder, "model", None)
@@ -2075,7 +2073,7 @@ def settle_h3_te_offload(text_encoder: Any, *, logger: Any = None) -> None:
         for stream in {id(g.stream): g.stream for g in groups if g.stream is not None}.values():
             stream.synchronize()  # a prefetch may still be copying
         for group in groups:
-            group.offload_()  # restores the host copy; a no-op for a leaf kept resident
+            group.offload_()
     except Exception as exc:  # noqa: BLE001 -- the Stop itself must still end the request
         if logger is not None:
             logger.warning("video.h3_te_stop: conditioner not reset after a Stop: %s", exc)
@@ -2088,7 +2086,6 @@ def h3_te_stop_scope(
     *,
     logger: Any = None,
 ):
-    """Check Stop before each Qwen3-VL vision block and decoder layer of the prompt encode."""
     text_encoder = getattr(pipe, "text_encoder", None)
     model = getattr(text_encoder, "model", None)
     vision = getattr(getattr(model, "visual", None), "blocks", None) or ()

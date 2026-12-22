@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: MiniMax-H3 Stop during the Qwen3-VL conditioner stops at the next vision block / decoder layer and
-settles diffusers leaf-level group-offload state (lazy execution trace + prefetched / parent groups + resident share)."""
+"""CPU tests: Stop in the MiniMax-H3 Qwen3-VL conditioner, and the leaf-level group-offload settle after it."""
 
 from __future__ import annotations
 
@@ -98,8 +97,6 @@ class _BufferInt8Linear(torch.nn.Module):
 class _DecoderLayer(torch.nn.Module):
     def __init__(self, width: int, calls: list, index: int):
         super().__init__()
-        # Subclass nn.Linear on one leaf and buffer-only leaf on the other; register _BufferInt8Linear in supported
-        # leaf classes during _attach_streamed_leaf_offload just as diffusers hooks Linear / quant leaves.
         self.q = _BufferInt8Linear(width)
         self.mlp = torch.nn.Linear(width, width, bias = False)
         self.calls = calls
@@ -199,8 +196,7 @@ def _attach_streamed_leaf_offload(monkeypatch, te: _TinyQwen3VL):
         keep_h3_embedding_on_host,
     )
 
-    # On a no-GPU host with low_cpu_mem_usage=True (the streamed-denoiser production path), clone() stands in
-    # for temporary pinned staging so every onload allocates distinct storage and offload_ restores cpu_param_dict.
+    # No GPU here: clone() stands in for pinned staging, so every onload allocates distinct storage.
     @contextlib.contextmanager
     def _cloned_staging(self):
         yield {param: tensor.clone() for param, tensor in self.cpu_param_dict.items()}
@@ -266,11 +262,7 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
         ).hidden_states[4]
         expected_txt = install_ref(input_ids = ids, output_hidden_states = True).hidden_states[4]
 
-    # 1. Without settle_h3_te_offload, aborting an image-conditioned first traced forward inside the vision tower
-    #    leaves LazyPrefetchGroupOffloadingHook.execution_order dirty: a subsequent text-only Render #2 wires
-    #    base_hook.next_group -> visual (stranded on onload storage on Render #3) and wires visual.blocks.0.proj ->
-    #    layers.0.q (onload_self=False), so on text-only Render #3 the buffer-only INT8 leaf layers.0.q (0 parameters,
-    #    so diffusers' parameter-only Helios fallback never triggers) runs WITHOUT being onloaded (cpu vs cuda crash).
+    # Negative control: without the settle, a dirty execution_order leaves an INT8 leaf un-onloaded on a later render.
     te_unsettled = copy.deepcopy(ref)
     _, unsettled_groups = _attach_streamed_leaf_offload(monkeypatch, te_unsettled)
     bad_handle = te_unsettled.model.visual.blocks[1].register_forward_pre_hook(
@@ -282,25 +274,18 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
     lazy_bad = te_unsettled.model._diffusers_hook.hooks["lazy_prefetch_group_offloading"]
     assert [name for name, _ in lazy_bad.execution_order] == ["visual", "visual.blocks.0.proj"]
     with torch.no_grad():
-        te_unsettled(
-            input_ids = ids, output_hidden_states = True
-        )  # Render #2 wires corrupted next_group chain
-        te_unsettled(input_ids = ids, output_hidden_states = True)  # Render #3 executes corrupted chain
+        te_unsettled(input_ids = ids, output_hidden_states = True)
+        te_unsettled(input_ids = ids, output_hidden_states = True)
     q0_bad = te_unsettled.model.language_model.layers[0].q
     q0_bad_group = q0_bad._diffusers_hook.get_hook("group_offloading").group
-    # q0 ran with its offloaded CPU buffer pointer (never onloaded!) and visual.pos_embed was left stranded onloaded.
     assert q0_bad.last_weight_ptr == q0_bad_group.cpu_param_dict[q0_bad.weight].data_ptr()
     assert not _all_groups_offloaded(unsettled_groups)
 
-    # 2. With h3_te_stop_scope, cancelling on Render #1 inside vision tower and Render #2 inside decoder layers
-    #    stops immediately, removes hooks, clears execution_order, offloads parent + leaf groups, and Render #3/#4
-    #    onload buffer-only leaves properly, leave zero stranded groups, and match bit-identically.
     te = copy.deepcopy(ref)
     stream, groups = _attach_streamed_leaf_offload(monkeypatch, te)
     pipe = types.SimpleNamespace(text_encoder = te)
     hooks_before = _hook_counts(te)
 
-    # Render #1: Stop after vision block 0 finishes (before vision block 1 runs).
     with pytest.raises(_Stopped), torch.no_grad():
         with h3_te_stop_scope(
             pipe,
@@ -314,7 +299,6 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
     assert lazy.execution_order == []
     assert _all_groups_offloaded(groups)
 
-    # Render #2: Stop after decoder layer 1 finishes (before decoder layer 2 runs).
     te.model.calls.clear()
     with pytest.raises(_Stopped), torch.no_grad():
         with h3_te_stop_scope(
@@ -328,7 +312,6 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
     assert lazy.execution_order == []
     assert _all_groups_offloaded(groups)
 
-    # Render #3 (text-only) and Render #4 (text-only, using wired prefetch chain): q0 buffer IS onloaded, 0 stranded!
     te.model.calls.clear()
     syncs_before = stream.syncs
     with torch.no_grad(), h3_te_stop_scope(pipe, lambda: None):
@@ -356,8 +339,6 @@ def test_stop_during_prefetched_forward_offloads_prefetched_leaf_and_keeps_devic
     ids = torch.tensor([[3, 5, 9]], dtype = torch.long)
     pixels = torch.randn(2, 16)
 
-    # 1. Prove that without settle_h3_te_offload, stopping at layer 2 on Render #2 (after lazy prefetching wired
-    #    layer 1's last leaf -> layer 2's buffer-only INT8 first leaf) strands layer 2's prefetched leaf onloaded.
     te_unsettled = _TinyQwen3VL(seed = 7)
     _, unsettled_groups = _attach_streamed_leaf_offload(monkeypatch, te_unsettled)
     with torch.no_grad():
@@ -370,8 +351,6 @@ def test_stop_during_prefetched_forward_offloads_prefetched_leaf_and_keeps_devic
     bad_handle.remove()
     assert not _all_groups_offloaded(unsettled_groups)
 
-    # 2. Now prove h3_te_stop_scope offloads both prefetched buffer-only leaves and parent groups while preserving
-    #    H3TeDeviceShare resident prefix groups.
     te = _TinyQwen3VL(seed = 7)
     stream, groups = _attach_streamed_leaf_offload(monkeypatch, te)
     pipe = types.SimpleNamespace(text_encoder = te)
@@ -384,10 +363,8 @@ def test_stop_during_prefetched_forward_offloads_prefetched_leaf_and_keeps_devic
         )
 
     share = H3TeDeviceShare(te, "cpu")
-    assert (
-        share.usable and len(share.groups) == 8
-    )  # 4 decoder layers x 2 leaves (q buffer + mlp param)
-    share.grow(2)  # keep layer 0's 2 leaves resident on device
+    assert share.usable and len(share.groups) == 8
+    share.grow(2)
     resident_groups = share.groups[:2]
     resident_ptrs = [
         next(iter(list(g.modules[0].parameters()) + list(g.modules[0].buffers()))).data_ptr()
@@ -395,7 +372,6 @@ def test_stop_during_prefetched_forward_offloads_prefetched_leaf_and_keeps_devic
     ]
     assert share.resident_count() == 2
 
-    # Stop at decoder layer 2 (after layer 1 prefetched layer 2's buffer-only first leaf).
     te.model.calls.clear()
     syncs_before = stream.syncs
     with pytest.raises(_Stopped), torch.no_grad():
@@ -414,7 +390,6 @@ def test_stop_during_prefetched_forward_offloads_prefetched_leaf_and_keeps_devic
     ] == resident_ptrs
     assert _all_groups_offloaded(groups, skip = resident_groups)
 
-    # Also test Stop mid-vision on a prefetched pass (parent visual.pos_embed onloaded + next vision leaf prefetched).
     te.model.calls.clear()
     with pytest.raises(_Stopped), torch.no_grad():
         with h3_te_stop_scope(
@@ -427,7 +402,6 @@ def test_stop_during_prefetched_forward_offloads_prefetched_leaf_and_keeps_devic
     assert share.resident_count() == 2
     assert _all_groups_offloaded(groups, skip = resident_groups)
 
-    # Next uncancelled render matches bit-identically.
     with torch.no_grad(), h3_te_stop_scope(pipe, lambda: None):
         out = te(input_ids = ids, pixel_values = pixels, output_hidden_states = True).hidden_states[4]
     assert torch.equal(out, ref_out)

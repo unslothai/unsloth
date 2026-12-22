@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 Stop during a reference / keyframe VAE encode: checked before every encoder tile call, with the
-encode output and the condition latent cache key unchanged."""
+"""MiniMax-H3 Stop during a reference / keyframe VAE encode: checked before every encoder tile call."""
 
 from __future__ import annotations
 
@@ -65,7 +64,6 @@ def test_stop_lands_before_the_next_encoder_tile(fused):
     if fused:
         assert h3_vae._install_encoder(vae, fp16 = False)
     pipe = _Pipe(vae)
-    # two temporal chunks x 2 x 2 spatial tiles = 8 encoder calls
     x = torch.randn(1, 3, 18, 24, 24)
     with torch.inference_mode():
         reference = vae.encode(x, return_dict = False)[0].mean
@@ -96,7 +94,6 @@ def test_stop_lands_before_the_next_encoder_tile(fused):
     assert len(calls) == total
     assert torch.equal(out, reference)
     assert ref_cache._vae_fingerprint(vae) == fingerprint
-    # the Stop is not taken for a failure of the fused encoder
     assert not getattr(vae.encoder, "_unsloth_fast_failed", False)
 
 
@@ -135,7 +132,6 @@ def test_a_stopped_reference_encode_leaves_no_cache_entry(monkeypatch):
 
 
 def test_calls_do_not_queue_up_ahead_of_the_device(monkeypatch):
-    """Call n waits for call n - 2, never for call n - 1, and a Stop during that wait is seen."""
     events, stopped = [], []
 
     class Event:
